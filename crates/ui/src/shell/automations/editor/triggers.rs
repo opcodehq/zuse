@@ -501,13 +501,29 @@ impl Shell {
             .child(
                 div()
                     .flex()
+                    .gap(px(10.0))
+                    .child(input("Status when work starts", &draft.start_status))
+                    .child(input(
+                        "Status when a pull request opens",
+                        &draft.review_status,
+                    )),
+            )
+            .child(
+                div()
+                    .flex()
                     .items_center()
                     .justify_between()
                     .gap(px(16.0))
                     .child(
                         div()
+                            .id(SharedString::from(format!(
+                                "automation-comment-label-{key}"
+                            )))
                             .text_size(c::xs())
-                            .child("Comment on the issue with the chat and its pull request"),
+                            .tooltip(w::text_tooltip(
+                                "Says when work starts and links the pull request.",
+                            ))
+                            .child("Comment on the issue"),
                     )
                     .child(
                         c::switch(
@@ -528,16 +544,6 @@ impl Shell {
                             })
                         })),
                     ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .gap(px(10.0))
-                    .child(input("Status when work starts", &draft.start_status))
-                    .child(input(
-                        "Status when a pull request opens",
-                        &draft.review_status,
-                    )),
             )
             .into_any_element()
     }

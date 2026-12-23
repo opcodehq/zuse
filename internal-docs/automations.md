@@ -23,15 +23,16 @@ execution). Unsaved changes ask before discarding; ⌘/Ctrl+Enter saves. Runs op
 a history sheet with status, source, time, duration, Cancel and Open. Describe and
 Suggest open an ordinary new chat in the project: Describe prefills "Create an automation that " for you to finish, Suggest sends a short request. The automation MCP tool descriptions tell the agent to read the catalog first, save new rules disabled and ask before enabling. Switches use the send key's olive dither texture.
 
-The web app has the same page for projects on the computer it is connected to, with
-the editor as a dialog and history as another. It leaves out More options, Describe
-and Suggest; saved values for those are kept.
+The web app has the same page and editor for projects on the computer it is
+connected to, with the editor and history as dialogs. It cannot pick another
+computer or a cloud agent, does not show a webhook's endpoint, and has no next-run
+preview; saved values for those are kept.
 
 Settings the PR exposed but this contract does not store are omitted: MCP server
 selection, metadata/agent drafts, child sessions, run-as, network access and the
 cloud fallback switch; spend limit reads "Unavailable in this environment."
 
-The original 16 templates are included, plus Better Stack alert triage and five for
+The original 16 templates are included, plus Better Stack alert triage and six for
 Linear and Jira issues. Templates
 are starting points: select the actual Slack channel and bot IDs, GitHub repository,
 agent and schedule before enabling. Alerts-only Slack rules require an explicit
@@ -69,29 +70,41 @@ A webhook cannot reach a local engine, and the engine never holds the tracker's
 credential, so there is no REST client. Both reading and writing go through the
 tools of the connected Linear or Jira plugin (`crates/engine/src/issue_tracker.rs`),
 which is the account people connect with the card in a chat. A signed-out or missing
-account is shown on the rule's row (`Automation.problem`) with a button that opens
-a chat to connect it.
+account is shown on the rule's row with a button that opens a chat to connect it:
+`Automation.problem` is the text and `Automation.problemAccount` the tracker to
+connect. Clients never read the text to decide anything. The plugin workspace is the
+one a new chat uses, not the one chosen on the Plugins page.
+
+Linear is read with `ListIssues` and `RetrieveEntities` and written with
+`PostComment` and `UpdateIssue`; Jira with the tools Atlassian lists for its server.
+Older tool names are still accepted. Tool names and Linear's arguments were checked
+against the published lists and schemas, not by running against a real account.
 
 - The first look after a rule is saved only records what already matches. Later
   looks start a chat for issues that were not there, at most one per issue and rule,
   so an issue that leaves a status and returns does not start another. What was
   seen is kept in `issue-intake.json` and survives a restart.
+- An issue that matched keeps its place until its run begins. One over the run limit,
+  or whose queued run was skipped because the rule was edited, starts later. Changing
+  what is written back does not start the watch over.
 - A look that finds more than 500 issues starts nothing and asks for a narrower
   trigger.
 - The issue (key, title, status, labels, description, comments and links) is
-  attached to the first message as `KEY.md` and is marked as untrusted. Interns and
+  attached to the first message as `KEY.md`. The file, and the title and link in the
+  message, are marked as untrusted. Interns and
   cloud computers get it in the message instead.
-- `comment` (on by default) posts a comment with a link to the chat, and another
-  with each pull request the chat opens. `startStatus` and `reviewStatus` move the
+- `comment` (on by default) posts a comment when work starts, and another with each
+  pull request the chat opens. `startStatus` and `reviewStatus` move the
   issue when the chat starts and when the pull request opens; unset leaves it alone.
-  Existing comments are checked before a retry, and a write the tracker refuses
-  three times is dropped. Zuse follows a run's pull requests for 30 days.
+  Existing comments are checked before a retry. A write the tracker refuses three
+  times is dropped without holding up the others, and an issue already in a status is
+  not moved. Zuse follows a run's pull requests for 30 days, less often while its chat
+  is idle, by the rule as it is now: turning the rule or its comments off stops it.
 - Pasting an issue link, or a key alone, into the composer attaches that issue
   through `automation.issue`. When no connected tracker knows it, only the text stays.
 
 Limits: a sleeping cloud computer does not wake for an issue, a chat on a cloud
-machine started by "Cloud machine" is not watched for pull requests, and comments
-from a cloud computer have no chat link. Apps older than this trigger cannot read
+machine started by "Cloud machine" is not watched for pull requests. Apps older than this trigger cannot read
 a list that has one. This is separate from the workspace-level Linear webhook in
 `crates/cloud`.
 

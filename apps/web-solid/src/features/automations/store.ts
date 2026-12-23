@@ -4,11 +4,12 @@ import { state } from "@/core/store";
 import { errorText } from "@/core/util";
 import { friendlyError } from "@/features/interns/automations-model";
 import { createStore, reconcile } from "solid-js";
-import type { Automation, AutomationConfig, Run, Template } from "./model";
+import type { Automation, AutomationConfig, Capabilities, Run, Template } from "./model";
 
 export const [automations, setAutomations] = createStore({
   rows: null as Automation[] | null,
   templates: null as Template[] | null,
+  capabilities: {} as Capabilities,
   error: null as string | null,
   pending: {} as Record<string, boolean>,
 });
@@ -32,6 +33,8 @@ export async function loadAutomations() {
   if (!automations.templates) {
     const templates = await automationCall<Template[]>("templates").catch(() => null);
     if (templates) setAutomations(draft => { draft.templates = templates; });
+    const capabilities = await automationCall<Capabilities>("capabilities").catch(() => null);
+    if (capabilities) setAutomations(draft => { draft.capabilities = capabilities; });
   }
 }
 /** Run one change of a row and read the list again. Throws what went wrong. */

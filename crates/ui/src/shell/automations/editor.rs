@@ -501,7 +501,7 @@ impl Shell {
             list_b: self.automation_input(b_placeholder, true, &list_b, field, subscriptions, cx),
             statuses: self.automation_input("To Do", true, &statuses, field, subscriptions, cx),
             start_status: self.automation_input(
-                "Don’t change it",
+                "No change",
                 true,
                 &start,
                 field,
@@ -509,7 +509,7 @@ impl Shell {
                 cx,
             ),
             review_status: self.automation_input(
-                "Don’t change it",
+                "No change",
                 true,
                 &review,
                 field,

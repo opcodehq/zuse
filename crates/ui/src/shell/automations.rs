@@ -807,7 +807,7 @@ impl ChatSurface {
         cx: &mut Context<Self>,
     ) {
         self.start_automation_chat(intent, cx);
-        if intent != AgentIntent::Suggest {
+        if intent == AgentIntent::Generate {
             window.focus(&self.chat.composer().focus_handle(cx), cx);
         }
     }
@@ -831,7 +831,7 @@ impl Shell {
                         composer.seed_draft("Create an automation that ".into(), cx)
                     }
                     AgentIntent::Connect(tracker) => {
-                        composer.seed_draft(format!("Connect {tracker}"), cx)
+                        composer.start_with_prompt(format!("Connect {tracker}"), cx)
                     }
                     AgentIntent::Suggest => composer.start_with_prompt(
                         "Look at this project's recent work and suggest automations worth setting \
@@ -1352,6 +1352,9 @@ impl Shell {
                         None,
                         format!("Connect {tracker}"),
                     )
+                    .when_some(note.clone(), |el, note| {
+                        el.tooltip(crate::settings::widgets::text_tooltip(note))
+                    })
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.open_automation_agent(AgentIntent::Connect(tracker), window, cx)
                     })),
@@ -1893,9 +1896,7 @@ impl Shell {
                                                                 .text_color(theme.text_muted)
                                                                 .child(format!(
                                                                     " · {}",
-                                                                    format::run_source_label(
-                                                                        &run.source
-                                                                    )
+                                                                    format::run_source(&run)
                                                                 )),
                                                         ),
                                                 )
@@ -2060,6 +2061,7 @@ impl Shell {
             needs_approval: false,
             paused_reason: None,
             problem: None,
+            problem_account: None,
         };
         let triage = rule(
             "triage",
@@ -2171,6 +2173,7 @@ impl Shell {
                     error: error.map(str::to_owned),
                     output: None,
                     cloud: None,
+                    issue: None,
                 };
                 self.automations.history = Some(HistorySheet {
                     automation: triage,

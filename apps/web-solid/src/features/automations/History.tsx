@@ -4,7 +4,7 @@ import { SettingsDialog } from "@/features/settings/widgets";
 import { describeTriggers } from "@/features/interns/automations-model";
 import { Button, toast } from "@/ui/primitives";
 import { createEffect, createSignal, For, Show } from "solid-js";
-import { runTime, runTone, sourceLabel, type Automation, type Run } from "./model";
+import { runTime, runTone, runSource, type Automation, type Run } from "./model";
 import { automationCall, failure, readRuns } from "./store";
 
 export function History(props: { automation: Automation; running: boolean; onRun: () => void; onClose: () => void }) {
@@ -33,7 +33,7 @@ export function History(props: { automation: Automation; running: boolean; onRun
                   <div class="am-run-line">
                     <span class="st-dot" data-tone={runTone(run.status)} />
                     <span class="am-row-text">
-                      <span>{run.status[0]!.toUpperCase() + run.status.slice(1)}<span class="am-muted"> · {sourceLabel(run.source)}</span></span>
+                      <span>{run.status[0]!.toUpperCase() + run.status.slice(1)}<span class="am-muted"> · {runSource(run)}</span></span>
                       <small>{runTime(run)}</small>
                     </span>
                     <Show when={run.status === "queued" || run.status === "running"}><Button size="sm" variant="ghost" onClick={() => void cancel(run)}>Cancel</Button></Show>

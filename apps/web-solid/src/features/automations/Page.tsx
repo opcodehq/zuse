@@ -2,23 +2,25 @@
 // (crates/ui/src/shell/automations.rs).
 import { state } from "@/core/store";
 import { uuid } from "@/core/util";
-import { setDraft } from "@/features/composer/drafts";
+import { clearDraft, setDraft, snapshotDraft } from "@/features/composer/drafts";
+import { submit } from "@/features/composer/send";
 import { defaults } from "@/features/composer/catalog";
 import { newChat } from "@/features/sidebar/actions";
-import { spaceName } from "@/features/sidebar/model";
+import { projectKey, spaceName } from "@/features/sidebar/model";
 import { Select, Switch } from "@/features/settings/widgets";
 import { PageBar } from "@/features/workspace/PageBar";
 import { Icon } from "@/ui/Icon";
-import { Button, Dialog, IconButton, Menu, toast, type MenuItem } from "@/ui/primitives";
-import { createEffect, createMemo, createSignal, For, Show, snapshot } from "solid-js";
+import { Button, Dialog, IconButton, Menu, toast, Tooltip, type MenuItem } from "@/ui/primitives";
+import { createEffect, createMemo, createSignal, flush, For, Show, snapshot } from "solid-js";
 import { Editor } from "./Editor";
 import { History } from "./History";
-import { connectTarget, describe, fromTemplate, newConfig, statusText, TRIGGER_ICONS, type AgentConfig, type Automation, type AutomationConfig, type Template } from "./model";
+import { attention, connectTarget, describe, filterRows, fromTemplate, newConfig, statusText, TRIGGER_ICONS, type AgentConfig, type Automation, type AutomationConfig, type Template } from "./model";
 import { automationCall, automations, change, failure, loadAutomations, saveAutomation } from "./store";
 import "@/features/settings/settings.css";
 import "./automations.css";
 
 const REFRESH = 10_000;
+const SUGGEST = "Look at this project's recent work and suggest automations worth setting up. For each, explain the trigger, what the agent would do and why it helps.";
 
 /** What a new automation runs with until its author picks something else: the last choice in the composer. */
 function newAgent(): AgentConfig {
@@ -54,12 +56,28 @@ export function AutomationsPage() {
     { label: "Run now", icon: "action-play", disabled: !row.config.enabled, onSelect: () => runNow(row) },
     { label: "Runs", icon: "automation-runs", onSelect: () => setHistory(row.id) },
     { label: "Edit", icon: "automation-edit", onSelect: () => edit(row) },
-    { label: "Duplicate", icon: "copy", onSelect: () => { const config = structuredClone(snapshot(row.config)); create({ ...config, name: `${config.name} copy`, enabled: false }); } },
+    { label: "Duplicate", icon: "copy", onSelect: () => { const config = structuredClone(snapshot(row.config)); create({ ...config, name: `${config.name} (copy)`, enabled: false }); } },
     { label: "", separator: true },
     { label: "Delete", icon: "trash-bin-minimalistic", danger: true, onSelect: () => setRemoving(snapshot(row)) },
   ];
-  /** Accounts connect through the card an agent shows in a chat. */
-  const connect = (tracker: string) => { newChat(); setDraft("", { text: `Connect ${tracker}` }); };
+  /** Ask an agent in a new chat of the project. A finished question is sent; what somebody was writing there stays. */
+  const ask = (project: string | undefined, text: string, send = true) => {
+    const space = project ? state.spaces[project] : undefined;
+    newChat(space ? projectKey(space) : undefined);
+    flush();
+    const kept = snapshotDraft("");
+    setDraft("", { ...kept, text });
+    flush();
+    if (!send) return requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>(".cmp-input")?.focus());
+    void submit({ openModelPicker: () => {} }).then(() => {
+      if (snapshotDraft("").text) return; // It wasn't sent, and says why.
+      if (kept.text.trim()) setDraft("", kept);
+      else clearDraft("");
+    });
+  };
+  const [query, setQuery] = createSignal("");
+  const shownRows = createMemo(() => filterRows(automations.rows ?? [], query()));
+  const first = () => projects()[0]?.id;
 
   const categories = createMemo(() => [...new Set((automations.templates ?? []).map(row => row.category))]);
   const templates = createMemo(() => (automations.templates ?? []).filter(row => category() === "all" || row.category === category()));
@@ -73,34 +91,39 @@ export function AutomationsPage() {
         <section class="am-page" aria-label="Automations">
           <header class="am-header">
             <div><h1>Automations</h1><p>Run agents on a schedule or when something happens.</p></div>
-            <Button variant="primary" icon="plus" disabled={!projects().length} onClick={() => start(project => newConfig(project, newAgent()))}>New</Button>
+            <Menu placement="bottom-end" trigger={trigger => <button {...trigger} type="button" class="btn" data-variant="primary"><Icon name="plus" size={14} />New</button>}
+              items={[
+                { label: "Blank automation", icon: "automation-edit", disabled: !first(), onSelect: () => start(project => newConfig(project, newAgent())) },
+                { label: "From a template", icon: "automation-templates", onSelect: () => document.querySelector(".am-templates")?.scrollIntoView({ behavior: "smooth", block: "center" }) },
+                { label: "", separator: true },
+                { label: "Describe to an agent", icon: "automation-describe", disabled: !first(), onSelect: () => ask(first(), "Create an automation that ", false) },
+                { label: "Suggest automations", icon: "automation-suggest", disabled: !first(), onSelect: () => ask(first(), SUGGEST) },
+              ]} />
           </header>
           <Show when={automations.error}>
             {error => <div class="st-error" role="alert"><Icon name="danger-triangle" size={16} /><div class="st-error-text">Couldn’t load automations. {error()}</div><Button size="sm" onClick={() => void loadAutomations()}>Retry</Button></div>}
           </Show>
           <Show when={automations.rows} fallback={<Show when={!automations.error}><div class="st-skeleton am-skeleton" /></Show>}>
             {rows => (
-              <Show when={rows().length} fallback={<div class="am-empty"><b>No automations yet</b><p>{projects().length ? "Pick a template below, or start from a blank one." : "Add a project first. Automations run inside one."}</p></div>}>
+              <Show when={rows().length} fallback={<div class="am-empty"><b>No automations yet</b><p>{first() ? "Pick a template below, or describe what you want and let an agent set it up." : "Add a project first. Automations run inside one."}</p>
+                <Show when={first()}><div class="am-empty-actions"><Button variant="outline" icon="automation-describe" onClick={() => ask(first(), "Create an automation that ", false)}>Describe to an agent</Button><Button variant="ghost" onClick={() => ask(first(), SUGGEST)}>Suggest for me</Button></div></Show></div>}>
                 <div class="am-section">
-                  <h2>Your automations</h2>
-                  <For each={rows()}>
+                  <div class="am-section-head"><h2>Your automations</h2><Show when={rows().length > 6}><input class="st-field am-search" type="search" aria-label="Search automations" placeholder="Search" value={query()} onInput={event => setQuery(event.currentTarget.value)} /></Show></div>
+                  <For each={shownRows()} fallback={<p class="am-none">Nothing matches.</p>}>
                     {row => {
                       const busy = () => !!automations.pending[row.id];
-                      const problem = () => (row.config.enabled ? row.problem : row.pausedReason) || null;
+                      const status = () => <span class="am-status" data-tone={row.needsApproval ? "strong" : attention(row) ? "danger" : undefined}>{statusText(row)}</span>;
+                      const right = () => <Show when={connectTarget(row)} fallback={status()}>{tracker => <Button size="sm" variant="outline" onClick={() => ask(row.config.projectId, `Connect ${tracker()}`)}>Connect {tracker()}</Button>}</Show>;
                       return (
                         <div class="am-row">
                           <button type="button" class="am-row-main" aria-label={`Edit ${row.config.name}`} onClick={() => edit(row)}>
                             <span class="am-glyph"><Icon name={TRIGGER_ICONS[row.config.triggers[0]?._tag ?? "manual"]} size={16} /></span>
                             <span class="am-row-text">
                               <b data-off={row.config.enabled ? undefined : "true"}>{row.config.name}</b>
-                              <Show when={problem()} fallback={<small>{describe(row, projects().length > 1 ? projectName(row.config.projectId) : undefined)}</small>}>
-                                {text => <small data-danger="true">{text()}</small>}
-                              </Show>
+                              <small>{describe(row, projects().length > 1 ? projectName(row.config.projectId) : undefined)}</small>
                             </span>
                           </button>
-                          <Show when={connectTarget(row)} fallback={<span class="am-status">{statusText(row)}</span>}>
-                            {tracker => <Button size="sm" onClick={() => connect(tracker())}>Connect {tracker()}</Button>}
-                          </Show>
+                          <Show when={attention(row)} fallback={right()}>{note => <Tooltip content={note()}>{right()}</Tooltip>}</Show>
                           <Switch label={row.config.enabled ? `Turn off ${row.config.name}` : `Turn on ${row.config.name}`} checked={row.config.enabled !== busy()} disabled={busy()} onChange={() => setEnabled(row, !row.config.enabled)} />
                           <Menu placement="bottom-end" items={actions(row)} trigger={trigger => <IconButton {...trigger} icon="more-horizontal" label="More actions" size="sm" />} />
                         </div>

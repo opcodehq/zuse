@@ -1,5 +1,8 @@
 //! Project automations, owned and executed by the project's host engine.
-use crate::{ChatConfig, issue_tracker::IssueTrigger};
+use crate::{
+    ChatConfig,
+    issue_tracker::{IssueTracker, IssueTrigger},
+};
 use serde::{Deserialize, Serialize};
 
 pub const LIST: &str = "automation.list";
@@ -65,8 +68,7 @@ pub enum AutomationTrigger {
 }
 impl AutomationTrigger {
     /// The tracker and rules of an issue trigger.
-    pub fn issue(&self) -> Option<(crate::issue_tracker::IssueTracker, &IssueTrigger)> {
-        use crate::issue_tracker::IssueTracker;
+    pub fn issue(&self) -> Option<(IssueTracker, &IssueTrigger)> {
         match self {
             Self::Linear(rules) => Some((IssueTracker::Linear, rules)),
             Self::Jira(rules) => Some((IssueTracker::Jira, rules)),
@@ -250,6 +252,10 @@ pub struct Automation {
     /// Jira account. Filled in when it is read, never stored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub problem: Option<String>,
+    /// The tracker whose account has to be connected, or signed in to again,
+    /// to clear `problem`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem_account: Option<IssueTracker>,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -288,6 +294,9 @@ pub struct AutomationRun {
     pub output: Option<String>,
     #[serde(default)]
     pub cloud: Option<AutomationCloudRun>,
+    /// Key of the Linear or Jira issue that started it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issue: Option<String>,
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

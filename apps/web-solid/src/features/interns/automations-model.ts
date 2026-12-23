@@ -2,7 +2,7 @@
 export type Trigger =
   | { _tag: "schedule"; cron: string; timezone: string; onceAt?: string | null }
   | { _tag: "github"; events: string[]; repositories: string[]; actions?: string[] }
-  | { _tag: "slack"; events: string[]; channelIds: string[]; keywords?: string[]; includeBotMessages?: boolean }
+  | { _tag: "slack"; events: string[]; channelIds: string[]; keywords?: string[]; includeBotMessages?: boolean; botIds?: string[] }
   | { _tag: "linear" | "jira"; events: string[]; projects: string[]; labels: string[]; statuses: string[]; comment?: boolean; startStatus?: string; reviewStatus?: string }
   | { _tag: "manual" } | { _tag: "webhook" } | { _tag: "security_scan" } | { _tag: "snapshot_build" };
 export interface AutomationRun { status: string; createdAt: number; startedAt?: number | null; finishedAt?: number | null; error?: string | null }
@@ -33,14 +33,14 @@ export function inOrder(rows: readonly InternAutomation[]) {
   return [...rows.filter(first), ...rows.filter(r => !first(r))];
 }
 
-const DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+export const DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 const GITHUB: Record<string, string> = { issue_comment: "Issue comment", issues: "Issue", pull_request: "Pull request", pull_request_review: "PR review", pull_request_review_comment: "PR review comment", check_run: "Check run", push: "Push" };
 const SLACK: Record<string, string> = { mention: "Mentions", message: "Channel messages", reaction: "Reactions" };
 const clock = (hour: number, minute: number) => `${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}`;
 const number = (value: string | undefined, max: number) => (value && /^\d{1,2}$/.test(value) && Number(value) <= max ? Number(value) : null);
 
-type Form = { kind: "hourly"; minute: number } | { kind: "daily"; hour: number; minute: number } | { kind: "weekly"; hour: number; minute: number; day: number } | { kind: "custom" };
-function scheduleForm(cron: string): Form {
+export type Form = { kind: "hourly"; minute: number } | { kind: "daily"; hour: number; minute: number } | { kind: "weekly"; hour: number; minute: number; day: number } | { kind: "custom" };
+export function scheduleForm(cron: string): Form {
   const [m, h, dom, month, dow, ...rest] = cron.trim().split(/\s+/);
   const minute = number(m, 59);
   if (minute === null || rest.length || dom !== "*" || month !== "*" || !dow) return { kind: "custom" };
@@ -91,19 +91,31 @@ function describeSchedule(trigger: Extract<Trigger, { _tag: "schedule" }>, here:
   return `${daysAndHours(trigger.cron) ?? `Cron ${trigger.cron}`}${zone}`;
 }
 const names = (values: string[], table: Record<string, string>) => values.map(v => table[v] ?? v).join(", ");
-function describeTrigger(trigger: Trigger, here: string): string {
+/** What a trigger waits for, beside its kind's name. */
+export function triggerDetail(trigger: Trigger, here = localTimezone()): string {
   switch (trigger._tag) {
     case "schedule": return describeSchedule(trigger, here);
-    case "github": return `GitHub ${(names(trigger.events, GITHUB) + (trigger.repositories.length ? ` in ${trigger.repositories.join(", ")}` : "")).toLowerCase()}`;
+    case "github": return names(trigger.events, GITHUB) + (trigger.repositories.length ? ` in ${trigger.repositories.join(", ")}` : "");
     case "slack": {
       const channels = trigger.channelIds.length;
-      return `Slack ${names(trigger.events, SLACK).toLowerCase()}${channels ? ` in ${channels} ${channels === 1 ? "channel" : "channels"}` : ""}`;
+      return `${names(trigger.events, SLACK)}${channels ? ` in ${channels} ${channels === 1 ? "channel" : "channels"}` : ""}`;
     }
     case "linear":
     case "jira": {
-      const when = trigger.events.map(event => event === "labeled" ? `labelled ${trigger.labels.join(" or ")}` : event === "status" ? `moved to ${trigger.statuses.join(" or ")}` : "assigned to me").join(" or ");
-      return `${trigger._tag === "jira" ? "Jira" : "Linear"} issue ${when}${trigger.projects.length ? ` in ${trigger.projects.join(", ")}` : ""}`;
+      const when = trigger.events.map(event => event === "labeled" ? `labeled ${trigger.labels.join(" or ")}` : event === "status" ? `moved to ${trigger.statuses.join(" or ")}` : "assigned to me").join(" or ");
+      return `issue ${when}${trigger.projects.length ? ` in ${trigger.projects.join(", ")}` : ""}`;
     }
+    case "manual": return "Started by hand";
+    default: return "Incoming events";
+  }
+}
+function describeTrigger(trigger: Trigger, here: string): string {
+  switch (trigger._tag) {
+    case "schedule": return triggerDetail(trigger, here);
+    case "github": return `GitHub ${triggerDetail(trigger, here).toLowerCase()}`;
+    case "slack": return `Slack ${triggerDetail(trigger, here).toLowerCase()}`;
+    case "linear": return `Linear ${triggerDetail(trigger, here)}`;
+    case "jira": return `Jira ${triggerDetail(trigger, here)}`;
     case "webhook": return "Webhook events";
     case "security_scan": return "Security scan events";
     case "snapshot_build": return "Snapshot build events";

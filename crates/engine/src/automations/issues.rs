@@ -7,11 +7,11 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
-    sync::OnceLock,
+    sync::{OnceLock, atomic::AtomicI64},
     time::{Duration, Instant},
 };
 use zuse_protocol::{
-    WorkspaceScope,
+    interns::InternStatus,
     issue_tracker::{
         IssueAttachment, IssueTracker, IssueTrigger, TrackedIssue, parse_issue_reference,
     },
@@ -24,6 +24,11 @@ const MAX_WAIT_MS: i64 = 5 * 60_000;
 const MAX_SEEN: usize = 10_000;
 /// A connection's tool list and sites are read again after this.
 const RECONNECT: Duration = Duration::from_secs(600);
+/// A chat with nothing new for its issue is read this rarely while it is idle.
+const IDLE_MS: i64 = 15 * 60_000;
+/// Moving `looked_at` forward is only worth a write this often: an older one
+/// makes the first look after a restart reach back further.
+const REMEMBER_MS: i64 = 60 * 60_000;
 /// How long a chat's later pull requests are still reported on its issue.
 const ANSWER_FOR_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 /// A refusal (no permission, no such status) is not going to change.
@@ -37,7 +42,6 @@ pub struct IssueServices {
     pub tools: Arc<dyn IssueTools>,
     pub uploads: crate::Uploads,
     pub links: Option<crate::pull_request_links::PullRequestLinks>,
-    pub scope: WorkspaceScope,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -58,51 +62,173 @@ struct Watch {
     looked_at: Option<i64>,
     /// Issues that already matched or started a run, and when.
     seen: BTreeMap<String, i64>,
+    /// Issues that matched and still have to start a run: there was no room,
+    /// or their run was skipped before it began.
+    #[serde(default)]
+    waiting: BTreeMap<String, Waiting>,
     #[serde(default)]
     failures: u32,
     #[serde(default)]
     next_at: i64,
     #[serde(default)]
-    problem: Option<String>,
+    problem: Option<Problem>,
+}
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+struct Waiting {
+    tracker: IssueTracker,
+    key: String,
+    site: String,
+    event: String,
+}
+/// Why issues don't arrive or aren't answered, in words.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(super) struct Problem {
+    pub(super) text: String,
+    /// The tracker to connect, or sign in to again, to clear it.
+    #[serde(default)]
+    pub(super) account: Option<IssueTracker>,
+}
+impl From<TrackerError> for Problem {
+    fn from(error: TrackerError) -> Self {
+        Self {
+            account: error.account(),
+            text: error.to_string(),
+        }
+    }
+}
+impl From<String> for Problem {
+    fn from(text: String) -> Self {
+        Self {
+            text,
+            account: None,
+        }
+    }
 }
 /// What a run still owes its issue.
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 struct Answer {
     automation_id: String,
     tracker: IssueTracker,
     key: String,
     site: String,
     chat_id: String,
+    /// The trigger that started the run, as it was then.
     rules: IssueTrigger,
     created_at: i64,
+    /// The first comment is posted, or wasn't wanted at the time. Likewise
+    /// for the two status moves.
     #[serde(default)]
-    linked: bool,
+    announced: bool,
     #[serde(default)]
     started: bool,
     #[serde(default)]
     reviewed: bool,
-    /// Pull requests already reported.
+    /// Pull requests already dealt with.
     #[serde(default)]
     pull_requests: Vec<String>,
+    /// What the tracker refused, by step, and how often.
+    #[serde(default)]
+    refused: BTreeMap<String, Refused>,
     #[serde(default)]
     failures: u32,
     #[serde(default)]
     next_at: i64,
     #[serde(default)]
-    problem: Option<String>,
+    problem: Option<Problem>,
+}
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+struct Refused {
+    times: u32,
+    text: String,
+}
+const COMMENT: &str = "comment";
+fn move_to(status: &str) -> String {
+    format!("status:{status}")
 }
 impl Answer {
-    fn open(&self, now: i64) -> bool {
+    /// Whether anything is left to do under the automation's `rules` now.
+    fn open(&self, rules: &IssueTrigger, now: i64) -> bool {
         now - self.created_at < ANSWER_FOR_MS
-            && ((self.rules.comment)
-                || (self.rules.start_status.is_some() && !self.started)
-                || (self.rules.review_status.is_some() && !self.reviewed))
+            && (!self.announced
+                || !self.started
+                || rules.comment
+                || (rules.review_status.is_some() && !self.reviewed))
+    }
+    /// The automation's rules for this issue as they are now. `None` stops
+    /// the answer: the automation is off or gone, or its trigger is.
+    fn rules_now(&self, automation: Option<&Automation>) -> Option<IssueTrigger> {
+        let config = &automation.filter(|a| a.config.enabled)?.config;
+        let mut same = config
+            .triggers
+            .iter()
+            .filter_map(AutomationTrigger::issue)
+            .filter(|(kind, _)| *kind == self.tracker)
+            .map(|(_, rules)| rules)
+            .collect::<Vec<_>>();
+        same.sort_by_key(|rules| watched(rules) != watched(&self.rules));
+        same.first().map(|rules| (*rules).clone())
+    }
+    /// Count one step's outcome. True when it is over: done, or refused so
+    /// often that asking again is pointless.
+    fn settle(
+        &mut self,
+        step: String,
+        result: std::result::Result<(), TrackerError>,
+    ) -> std::result::Result<bool, TrackerError> {
+        match result {
+            Ok(()) => {
+                self.refused.remove(&step);
+                Ok(true)
+            }
+            Err(error @ (TrackerError::Refused(..) | TrackerError::Unsupported(..))) => {
+                let refused = self.refused.entry(step).or_insert(Refused {
+                    times: 0,
+                    text: String::new(),
+                });
+                refused.times += 1;
+                refused.text = error.to_string();
+                Ok(refused.times >= MAX_REFUSALS)
+            }
+            Err(error) => Err(error),
+        }
+    }
+    fn trouble(&self, rules: &IssueTrigger) -> Option<Problem> {
+        let wanted = |step: &str| {
+            (rules.comment && step == COMMENT)
+                || [&rules.start_status, &rules.review_status]
+                    .into_iter()
+                    .flatten()
+                    .any(|status| step == move_to(status))
+        };
+        let refused = || {
+            let mut refused = self.refused.iter().filter(|(step, _)| wanted(step));
+            refused.next().map(|(_, r)| Problem::from(r.text.clone()))
+        };
+        self.problem
+            .clone()
+            .or_else(refused)
+            .map(|problem| Problem {
+                text: format!("Couldn't update {}. {}", self.key, problem.text),
+                ..problem
+            })
+    }
+}
+/// The part of a trigger that decides which issues match. What is written
+/// back can change without starting the watch over.
+fn watched(rules: &IssueTrigger) -> IssueTrigger {
+    IssueTrigger {
+        comment: true,
+        start_status: None,
+        review_status: None,
+        ..rules.clone()
     }
 }
 
 pub(super) struct Intake {
     path: PathBuf,
     saved: Mutex<Saved>,
+    /// When `saved` was last written.
+    written_at: AtomicI64,
     services: OnceLock<IssueServices>,
     trackers: tokio::sync::Mutex<HashMap<IssueTracker, (Instant, Arc<Tracker>)>>,
     /// Journal position each chat was last read at for pull requests.
@@ -135,6 +261,7 @@ impl Intake {
         Self {
             path,
             saved: Mutex::new(saved),
+            written_at: AtomicI64::new(0),
             services: OnceLock::new(),
             trackers: Default::default(),
             read_to: Default::default(),
@@ -151,22 +278,22 @@ impl Intake {
             .and_then(|()| file.as_file().sync_all())
             .map_err(|e| e.to_string())?;
         file.persist(&self.path).map_err(|e| e.to_string())?;
+        self.written_at.store(crate::now_ms(), Ordering::Release);
         Ok(value)
     }
     /// What stops an automation's issues from arriving or being answered.
-    pub(super) fn problem(&self, automation: &str) -> Option<String> {
+    pub(super) fn problem(&self, automation: &Automation) -> Option<Problem> {
         let saved = lock(&self.saved);
-        let watching = saved
-            .watches
-            .get(automation)
-            .and_then(|w| w.problem.clone());
-        watching.or_else(|| {
-            saved
+        let watching = saved.watches.get(&automation.id);
+        watching.and_then(|w| w.problem.clone()).or_else(|| {
+            let mut answers: Vec<&Answer> = saved
                 .answers
                 .values()
-                .filter(|a| a.automation_id == automation)
-                .max_by_key(|a| a.created_at)
-                .and_then(|a| a.problem.clone())
+                .filter(|a| a.automation_id == automation.id)
+                .collect();
+            answers.sort_by_key(|a| a.created_at);
+            let newest = answers.last()?;
+            newest.trouble(&newest.rules_now(Some(automation))?)
         })
     }
     /// Everything watched or owed is due now.
@@ -190,6 +317,11 @@ fn wait(failures: u32) -> i64 {
 fn identity(issue: &TrackedIssue) -> String {
     format!("{}:{}:{}", issue.tracker.source(), issue.site, issue.key)
 }
+/// The issue key of an event an issue caused.
+pub(super) fn key(event: &AutomationDispatch) -> Option<String> {
+    IssueTracker::from_source(&event.source)?;
+    event.context.get("key").cloned()
+}
 /// The chat title of a run an issue started.
 pub(super) fn chat_title(event: &AutomationDispatch) -> Option<String> {
     IssueTracker::from_source(&event.source)?;
@@ -204,9 +336,77 @@ fn triggers(config: &AutomationConfig) -> Vec<AutomationTrigger> {
     config
         .triggers
         .iter()
-        .filter(|t| t.issue().is_some())
-        .cloned()
+        .filter_map(|trigger| match trigger {
+            AutomationTrigger::Linear(rules) => Some(AutomationTrigger::Linear(watched(rules))),
+            AutomationTrigger::Jira(rules) => Some(AutomationTrigger::Jira(watched(rules))),
+            _ => None,
+        })
         .collect()
+}
+/// What an issue's event ID starts with under one watch.
+fn event_base(watch: &Watch, identity: &str) -> String {
+    format!("{}:{identity}", watch.started_at)
+}
+/// The runs an issue was given under one watch, oldest first.
+fn runs_for<'a>(
+    runs: &'a [StoredRun],
+    automation: &str,
+    watch: &Watch,
+    identity: &str,
+) -> Vec<&'a StoredRun> {
+    let base = event_base(watch, identity);
+    runs.iter()
+        .filter(|r| r.view.automation_id == automation)
+        .filter(|r| {
+            r.event
+                .event_id
+                .strip_prefix(&base)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('#'))
+        })
+        .collect()
+}
+/// Issues whose newest run never began because the automation was edited (or,
+/// with `queued`, is about to be skipped for that).
+fn unstarted(
+    runs: &[StoredRun],
+    automation: &str,
+    watch: &Watch,
+    queued: bool,
+) -> BTreeMap<String, Waiting> {
+    let mut found = BTreeMap::new();
+    let mine = runs.iter().filter(|r| r.view.automation_id == automation);
+    for run in mine {
+        let of = |name: &str| run.event.context.get(name).cloned().unwrap_or_default();
+        let Some(tracker) = IssueTracker::from_source(&run.event.source) else {
+            continue;
+        };
+        let identity = format!("{}:{}:{}", tracker.source(), of("site"), of("key"));
+        if !run
+            .event
+            .event_id
+            .starts_with(&event_base(watch, &identity))
+        {
+            continue;
+        }
+        let skipped = run.view.status == AutomationRunStatus::Skipped
+            && run.view.error.as_deref() == Some(CHANGED);
+        let doomed = queued
+            && run.view.status == AutomationRunStatus::Queued
+            && run.command.is_none()
+            && !run.cloud_launch_pending;
+        if skipped || doomed {
+            let waiting = Waiting {
+                tracker,
+                key: of("key"),
+                site: of("site"),
+                event: of("event"),
+            };
+            found.insert(identity, waiting);
+        } else {
+            found.remove(&identity);
+        }
+    }
+    found
 }
 
 impl Automations {
@@ -283,6 +483,7 @@ impl Automations {
             tracing::warn!(%error, "issue comments will retry");
         }
         let now = crate::now_ms();
+        let definitions = self.inner.store.read().definitions;
         let saved = lock(&self.inner.issues.saved);
         let next = saved
             .watches
@@ -292,7 +493,10 @@ impl Automations {
                 saved
                     .answers
                     .values()
-                    .filter(|a| a.open(now))
+                    .filter(|a| {
+                        a.rules_now(definitions.get(&a.automation_id))
+                            .is_some_and(|rules| a.open(&rules, now))
+                    })
                     .map(|a| a.next_at),
             )
             .min();
@@ -342,8 +546,19 @@ impl Automations {
         };
         if changed {
             // Turned off, deleted or edited: a new watch starts from the
-            // issues that match then, so old ones don't all start chats.
+            // issues that match then, so old ones don't all start chats. One
+            // that was about to start keeps its place across an edit.
+            let runs = self.inner.store.read().runs;
             self.inner.issues.update(|saved| {
+                let mut kept: BTreeMap<String, BTreeMap<String, Waiting>> = saved
+                    .watches
+                    .iter()
+                    .map(|(id, watch)| {
+                        let mut waiting = unstarted(&runs, id, watch, true);
+                        waiting.extend(watch.waiting.clone());
+                        (id.clone(), waiting)
+                    })
+                    .collect();
                 saved.watches.retain(|id, watch| {
                     wanted
                         .iter()
@@ -355,6 +570,7 @@ impl Automations {
                         started_at: now,
                         looked_at: None,
                         seen: BTreeMap::new(),
+                        waiting: kept.remove(&a.id).unwrap_or_default(),
                         failures: 0,
                         next_at: 0,
                         problem: None,
@@ -374,108 +590,182 @@ impl Automations {
             let looked = crate::now_ms();
             let result = self.look_for_issues(&automation, &watch).await;
             if let Err(error) = &result {
-                tracing::info!(automation = %automation.id, %error, "issue trigger will retry");
+                tracing::info!(automation = %automation.id, error = %error.text, "issue trigger will retry");
                 for trigger in &watch.triggers {
                     if let Some((kind, _)) = trigger.issue() {
                         self.forget_tracker(kind).await;
                     }
                 }
             }
-            self.inner.issues.update(|saved| {
+            let now = crate::now_ms();
+            let mut worth_writing = watch.looked_at.is_none()
+                || now - self.inner.issues.written_at.load(Ordering::Acquire) >= REMEMBER_MS;
+            let change = |saved: &mut Saved| {
                 let Some(watch) = saved.watches.get_mut(&automation.id) else {
                     return;
                 };
+                let before = watch.problem.take();
                 match result {
                     Ok(()) => {
                         watch.looked_at = Some(looked);
                         watch.failures = 0;
-                        watch.problem = None;
                     }
-                    Err(error) => {
+                    Err(problem) => {
                         // Someone may be connecting the account right now.
-                        let mut trackers =
-                            watch.triggers.iter().filter_map(AutomationTrigger::issue);
-                        let account = trackers.any(|(kind, _)| {
-                            error == TrackerError::NotConnected(kind).to_string()
-                                || error == TrackerError::NeedsAuth(kind).to_string()
-                        });
-                        watch.failures = match account {
-                            true => 0,
-                            false => watch.failures.saturating_add(1),
+                        watch.failures = match problem.account {
+                            Some(_) => 0,
+                            None => watch.failures.saturating_add(1),
                         };
-                        watch.problem = Some(error);
+                        watch.problem = Some(problem);
                     }
                 }
-                watch.next_at = crate::now_ms() + wait(watch.failures);
-            })?;
+                watch.next_at = now + wait(watch.failures);
+                worth_writing |= before != watch.problem;
+            };
+            change(&mut lock(&self.inner.issues.saved));
+            if worth_writing {
+                self.inner.issues.update(|_| ())?;
+            }
         }
         Ok(())
     }
-    async fn look_for_issues(&self, automation: &Automation, watch: &Watch) -> Result<()> {
+    /// Why an issue has to wait before it starts a run.
+    fn held_back(&self, automation: &Automation) -> bool {
+        let state = self.inner.store.read();
+        let paused = || {
+            automation.config.action == AutomationAction::Intern
+                && automation.config.intern_id.as_deref().is_some_and(|id| {
+                    self.intern(id)
+                        .is_ok_and(|intern| intern.status != InternStatus::Active)
+                })
+        };
+        no_room(&state, automation, crate::now_ms()).is_some() || paused()
+    }
+    async fn look_for_issues(
+        &self,
+        automation: &Automation,
+        watch: &Watch,
+    ) -> std::result::Result<(), Problem> {
         let since = watch.looked_at.map(|at| at - OVERLAP_MS);
-        let mut matched: Vec<(String, IssueTrigger, TrackedIssue)> = vec![];
+        let mut waiting = watch.waiting.clone();
+        let runs = self.inner.store.read().runs;
+        for (id, issue) in unstarted(&runs, &automation.id, watch, false) {
+            // Seen until its run was skipped; taken back once.
+            if watch.seen.contains_key(&id) {
+                waiting.entry(id).or_insert(issue);
+            }
+        }
         for trigger in &watch.triggers {
             let Some((kind, rules)) = trigger.issue() else {
                 continue;
             };
-            let tracker = self.tracker(kind).await.map_err(|e| e.to_string())?;
+            let tracker = self.tracker(kind).await?;
             for event in &rules.events {
-                let found = tracker
-                    .find(rules, event, since)
-                    .await
-                    .map_err(|e| e.to_string())?;
+                let found = tracker.find(rules, event, since).await?;
                 if !found.complete {
-                    return Err(format!(
-                        "Too many {} issues match. Narrow the trigger to fewer projects.",
+                    return Err(Problem::from(format!(
+                        "Too many {} issues match. Narrow the trigger.",
                         kind.name()
-                    ));
+                    )));
                 }
-                for issue in found.issues {
-                    let id = identity(&issue);
-                    if !watch.seen.contains_key(&id)
-                        && !matched.iter().any(|(_, _, m)| identity(m) == id)
-                    {
-                        matched.push((event.clone(), rules.clone(), issue));
-                    }
+                let new: Vec<TrackedIssue> = found
+                    .issues
+                    .into_iter()
+                    .filter(|issue| {
+                        let id = identity(issue);
+                        !watch.seen.contains_key(&id) && !waiting.contains_key(&id)
+                    })
+                    .collect();
+                if watch.looked_at.is_none() {
+                    let now = crate::now_ms();
+                    self.see(&automation.id, new.iter().map(|i| (identity(i), now)))?;
+                    continue;
                 }
+                waiting.extend(new.into_iter().map(|issue| {
+                    let place = Waiting {
+                        tracker: kind,
+                        event: event.clone(),
+                        key: issue.key.clone(),
+                        site: issue.site.clone(),
+                    };
+                    (identity(&issue), place)
+                }));
             }
         }
-        if watch.looked_at.is_none() {
-            let now = crate::now_ms();
-            return self.see(
-                &automation.id,
-                matched.iter().map(|(_, _, i)| (identity(i), now)),
-            );
+        if waiting != watch.waiting {
+            // From here on none is lost, whatever becomes of its run.
+            self.inner.issues.update(|saved| {
+                if let Some(watch) = saved.watches.get_mut(&automation.id) {
+                    watch.seen.retain(|id, _| !waiting.contains_key(id));
+                    watch.waiting = waiting.clone();
+                }
+            })?;
         }
-        for (event, rules, issue) in matched {
-            let tracker = self
-                .tracker(issue.tracker)
-                .await
-                .map_err(|e| e.to_string())?;
-            let site = Some(issue.site.as_str()).filter(|site| !site.is_empty());
-            let issue = tracker
-                .issue(&issue.key, site)
-                .await
-                .map_err(|e| e.to_string())?;
+        for (id, place) in waiting {
+            if self.held_back(automation) {
+                break;
+            }
+            let tracker = self.tracker(place.tracker).await?;
+            let site = Some(place.site.as_str()).filter(|site| !site.is_empty());
+            let issue = match tracker.issue(&place.key, site).await {
+                Ok(issue) => issue,
+                // Deleted or moved while it waited: the others still start.
+                Err(TrackerError::Refused(_, error)) => {
+                    tracing::info!(key = %place.key, %error, "a waiting issue can't be read");
+                    self.pass_over(&automation.id, &id)?;
+                    continue;
+                }
+                Err(error) => return Err(error.into()),
+            };
             let labels: Vec<&str> = issue.labels.iter().map(String::as_str).collect();
-            if !rules.matches(&event, issue.project(), &labels, &issue.status) {
-                continue; // It changed again before it was read.
+            let wanted = watch
+                .triggers
+                .iter()
+                .filter_map(AutomationTrigger::issue)
+                .any(|(kind, rules)| {
+                    kind == place.tracker
+                        && rules.matches(&place.event, issue.project(), &labels, &issue.status)
+                });
+            if !wanted {
+                // It changed again before it was read; a later match is new.
+                self.pass_over(&automation.id, &id)?;
+                continue;
             }
-            let dispatch = self.issue_event(automation, watch, &event, &issue)?;
-            match self.dispatch(dispatch).await {
-                Ok(_) => {}
-                // Dispatched before a restart; the issue has changed since.
-                Err(error) if error.contains("already used") => {}
-                Err(error) => return Err(error),
+            // The number of runs it already had keeps the ID the same after a
+            // restart and different after a run that never began.
+            let begun = |r: &&StoredRun| r.view.status != AutomationRunStatus::Skipped;
+            let state = self.inner.store.read();
+            let past = runs_for(&state.runs, &automation.id, watch, &id);
+            if past.last().filter(|r| begun(r)).is_none() {
+                let event_id = match past.len() {
+                    0 => event_base(watch, &id),
+                    n => format!("{}#{n}", event_base(watch, &id)),
+                };
+                let dispatch = self.issue_event(automation, event_id, &place.event, &issue)?;
+                if self.dispatch(dispatch).await?.status == AutomationRunStatus::Skipped {
+                    continue; // The room went to another run; its place is kept.
+                }
             }
-            self.see(&automation.id, [(identity(&issue), crate::now_ms())])?;
+            self.see(&automation.id, [(id, crate::now_ms())])?;
         }
         Ok(())
     }
+    /// It doesn't match now, and starts a run if it does again.
+    fn pass_over(&self, automation: &str, issue: &str) -> Result<()> {
+        self.inner.issues.update(|saved| {
+            if let Some(watch) = saved.watches.get_mut(automation) {
+                watch.waiting.remove(issue);
+            }
+        })
+    }
+    /// These issues need no run any more.
     fn see(&self, id: &str, issues: impl IntoIterator<Item = (String, i64)>) -> Result<()> {
         self.inner.issues.update(|saved| {
             if let Some(watch) = saved.watches.get_mut(id) {
-                watch.seen.extend(issues);
+                for (issue, at) in issues {
+                    watch.waiting.remove(&issue);
+                    watch.seen.insert(issue, at);
+                }
                 while watch.seen.len() > MAX_SEEN {
                     let oldest = watch.seen.iter().min_by_key(|(_, at)| **at);
                     let Some(oldest) = oldest.map(|(id, _)| id.clone()) else {
@@ -489,7 +779,7 @@ impl Automations {
     fn issue_event(
         &self,
         automation: &Automation,
-        watch: &Watch,
+        event_id: String,
         event: &str,
         issue: &TrackedIssue,
     ) -> Result<AutomationDispatch> {
@@ -497,7 +787,10 @@ impl Automations {
         let mut context: BTreeMap<String, String> = [
             ("event", event.to_owned()),
             ("key", issue.key.clone()),
-            ("title", short(&issue.title)),
+            (
+                "title",
+                short(&issue.title.split_whitespace().collect::<Vec<_>>().join(" ")),
+            ),
             ("url", short(&issue.url)),
             ("project", issue.project().to_owned()),
             ("status", short(&issue.status)),
@@ -525,8 +818,7 @@ impl Automations {
         };
         Ok(AutomationDispatch {
             automation_id: automation.id.clone(),
-            // The same issue may start a run again only under a new watch.
-            event_id: format!("{}:{}", watch.started_at, identity(issue)),
+            event_id,
             source: issue.tracker.source().into(),
             prompt,
             context,
@@ -535,70 +827,88 @@ impl Automations {
 
     async fn answer_issues(&self) -> Result<()> {
         let now = crate::now_ms();
-        let runs = self.inner.store.read().runs;
+        let state = self.inner.store.read();
+        let (runs, definitions) = (&state.runs, &state.definitions);
         let owed: Vec<(String, Answer)> = {
             let saved = lock(&self.inner.issues.saved);
             runs.iter()
                 .filter(|r| r.view.started_at.is_some())
+                .filter(|r| definitions.contains_key(&r.view.automation_id))
                 .filter(|r| !saved.answers.contains_key(&r.view.id))
                 .filter_map(|r| Some((r.view.id.clone(), answer_for(r)?)))
                 .collect()
         };
+        // Kept while the run is, so an answered one isn't owed again.
+        let keep = |id: &str, a: &Answer| {
+            definitions.contains_key(&a.automation_id)
+                && (now - a.created_at < ANSWER_FOR_MS || runs.iter().any(|r| r.view.id == *id))
+        };
         let old = lock(&self.inner.issues.saved)
             .answers
             .iter()
-            .any(|(id, a)| {
-                now - a.created_at >= ANSWER_FOR_MS && !runs.iter().any(|r| r.view.id == *id)
-            });
+            .any(|(id, a)| !keep(id, a));
         if !owed.is_empty() || old {
             self.inner.issues.update(|saved| {
                 saved.answers.extend(owed);
-                saved.answers.retain(|id, a| {
-                    now - a.created_at < ANSWER_FOR_MS || runs.iter().any(|r| r.view.id == *id)
-                });
+                saved.answers.retain(|id, a| keep(id, a));
+                lock(&self.inner.issues.read_to).retain(|id, _| saved.answers.contains_key(id));
             })?;
         }
-        let due: Vec<(String, Answer)> = lock(&self.inner.issues.saved)
+        let due: Vec<(String, Answer, IssueTrigger)> = lock(&self.inner.issues.saved)
             .answers
             .iter()
-            .filter(|(_, a)| a.open(now) && a.next_at <= now)
-            .map(|(id, a)| (id.clone(), a.clone()))
+            .filter(|(_, a)| a.next_at <= now)
+            .filter_map(|(id, a)| {
+                let rules = a.rules_now(definitions.get(&a.automation_id))?;
+                a.open(&rules, now).then(|| (id.clone(), a.clone(), rules))
+            })
             .collect();
-        for (run, mut answer) in due {
-            match self.answer(&run, &mut answer).await {
-                Ok(()) => {
-                    answer.failures = 0;
-                    answer.problem = None;
-                }
+        for (run, mut answer, rules) in due {
+            let before = answer.clone();
+            answer.problem = None;
+            let pending = match self.answer(&run, &mut answer, &rules).await {
+                Ok(pending) => pending,
                 Err(error) => {
-                    self.forget_tracker(answer.tracker).await;
-                    answer.failures += 1;
-                    answer.problem = Some(format!("Couldn't update {}. {error}", answer.key));
                     tracing::info!(%run, %error, "issue answer will retry");
-                    if matches!(
-                        error,
-                        TrackerError::Refused(..) | TrackerError::Unsupported(..)
-                    ) && answer.failures >= MAX_REFUSALS
-                    {
-                        // Leave the reason up and stop asking.
-                        answer.rules.comment = false;
-                        answer.rules.start_status = None;
-                        answer.rules.review_status = None;
-                    }
+                    answer.problem = Some(error.into());
+                    true
                 }
+            };
+            answer.failures = match pending {
+                true => (answer.failures + 1).min(8),
+                false => 0,
+            };
+            if pending {
+                self.forget_tracker(answer.tracker).await;
             }
-            answer.next_at = crate::now_ms() + wait(answer.failures);
-            self.inner.issues.update(|saved| {
-                saved.answers.insert(run, answer);
-            })?;
+            let changed = answer != before;
+            let busy = runs
+                .iter()
+                .any(|r| r.view.id == run && !r.view.status.terminal())
+                || self.inner.sessions.turn_in_flight(&answer.chat_id);
+            answer.next_at = crate::now_ms()
+                + match pending || changed || busy {
+                    true => wait(answer.failures),
+                    false => IDLE_MS,
+                };
+            if changed {
+                self.inner.issues.update(|saved| {
+                    saved.answers.insert(run, answer);
+                })?;
+            } else {
+                lock(&self.inner.issues.saved).answers.insert(run, answer);
+            }
         }
         Ok(())
     }
+    /// Do what is left for one issue. Every step stands alone: one the tracker
+    /// refuses doesn't hold up the others. True while a refused one is retried.
     async fn answer(
         &self,
         run: &str,
         answer: &mut Answer,
-    ) -> std::result::Result<(), TrackerError> {
+        rules: &IssueTrigger,
+    ) -> std::result::Result<bool, TrackerError> {
         // Each step is saved as soon as it is done, so a restart or a later
         // failure doesn't repeat it.
         let save = |answer: &Answer| {
@@ -606,83 +916,89 @@ impl Automations {
                 saved.answers.insert(run.to_owned(), answer.clone());
             });
         };
-        if answer.rules.comment && !answer.linked {
-            let text = match self.chat_link(&answer.chat_id) {
-                Some(link) => format!("Zuse started a chat for this issue: {link}"),
-                None => "Zuse started a chat for this issue.".into(),
+        let mut pending = false;
+        if !answer.announced {
+            answer.announced = !rules.comment || {
+                let text = "Zuse started work on this issue.";
+                let result = self.comment_once(answer, text, text).await;
+                answer.settle(COMMENT.into(), result)?
             };
-            self.comment_once(answer, &text).await?;
-            answer.linked = true;
+            pending |= !answer.announced;
             save(answer);
         }
-        if let Some(status) = answer.rules.start_status.clone()
-            && !answer.started
-        {
-            self.tracker(answer.tracker)
-                .await?
-                .set_status(&answer.key, &answer.site, &status)
-                .await?;
-            answer.started = true;
+        if !answer.started {
+            answer.started = match &rules.start_status {
+                None => true,
+                Some(status) => {
+                    let result = self.move_issue(answer, status).await;
+                    answer.settle(move_to(status), result)?
+                }
+            };
+            pending |= !answer.started;
             save(answer);
         }
         let opened = self.pull_requests_of(run, &answer.chat_id);
+        let mut all_reported = true;
         for url in opened.iter().flat_map(|(_, urls)| urls) {
             if answer.pull_requests.contains(url) {
                 continue;
             }
-            if answer.rules.comment {
+            let over = !rules.comment || {
                 let text = format!("Zuse opened a pull request for this issue: {url}");
-                self.comment_once(answer, &text).await?;
+                let result = self.comment_once(answer, &text, url).await;
+                answer.settle(COMMENT.into(), result)?
+            };
+            if over {
+                answer.pull_requests.push(url.clone());
+                save(answer);
             }
-            answer.pull_requests.push(url.clone());
+            all_reported &= over;
+        }
+        pending |= !all_reported;
+        let any = !answer.pull_requests.is_empty() || !all_reported;
+        if any && !answer.reviewed {
+            answer.reviewed = match &rules.review_status {
+                None => true,
+                Some(status) => {
+                    let result = self.move_issue(answer, status).await;
+                    answer.settle(move_to(status), result)?
+                }
+            };
+            pending |= !answer.reviewed;
             save(answer);
         }
-        if let Some(status) = answer.rules.review_status.clone()
-            && !answer.reviewed
-            && !answer.pull_requests.is_empty()
-        {
-            self.tracker(answer.tracker)
-                .await?
-                .set_status(&answer.key, &answer.site, &status)
-                .await?;
-            answer.reviewed = true;
-            save(answer);
-        }
-        if let Some((cursor, _)) = opened {
+        if let Some((cursor, _)) = opened.filter(|_| all_reported) {
             lock(&self.inner.issues.read_to).insert(run.to_owned(), cursor);
         }
-        Ok(())
+        Ok(pending)
     }
-    /// A comment whose reply was lost must not be posted again.
+    async fn move_issue(
+        &self,
+        answer: &Answer,
+        status: &str,
+    ) -> std::result::Result<(), TrackerError> {
+        self.tracker(answer.tracker)
+            .await?
+            .set_status(&answer.key, &answer.site, status)
+            .await
+    }
+    /// A comment whose reply was lost must not be posted again; `mark` is what
+    /// gives it away on the issue.
     async fn comment_once(
         &self,
         answer: &Answer,
         text: &str,
+        mark: &str,
     ) -> std::result::Result<(), TrackerError> {
         let tracker = self.tracker(answer.tracker).await?;
         let site = Some(answer.site.as_str()).filter(|site| !site.is_empty());
         if answer.failures > 0 {
             let issue = tracker.issue(&answer.key, site).await?;
-            if issue.comments.iter().any(|c| c.body.contains(text)) {
+            if issue.comments.iter().any(|c| c.body.contains(mark)) {
                 return Ok(());
             }
         }
         tracker.comment(&answer.key, &answer.site, text).await
-    }
-    fn chat_link(&self, chat: &str) -> Option<String> {
-        // A chat inside a cloud computer has no link of its own here.
-        if self.inner.remote_schedules.load(Ordering::Acquire) || chat.is_empty() {
-            return None;
-        }
-        let auth = lock(&self.inner.cloud_identity)
-            .as_ref()
-            .map(|identity| identity.state().to_proto());
-        let locator = crate::chat_links::workspace_locator(
-            Some(self.inner.issues.services.get()?.scope),
-            auth.as_ref(),
-            Some(self.inner.docs.device_id()),
-        )?;
-        Some(crate::chat_links::zuse_conversation_link(chat, &locator))
     }
     /// Pull requests the run's chat opened, and the journal position they were
     /// read at. An unmoved journal is not read again; pull requests opened with
@@ -741,10 +1057,11 @@ fn answer_for(run: &StoredRun) -> Option<Answer> {
         chat_id: run.view.chat_id.clone(),
         rules,
         created_at: run.view.created_at,
-        linked: false,
+        announced: false,
         started: false,
         reviewed: false,
         pull_requests: vec![],
+        refused: BTreeMap::new(),
         failures: 0,
         next_at: 0,
         problem: None,

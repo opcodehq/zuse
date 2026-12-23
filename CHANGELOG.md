@@ -5,7 +5,7 @@
 ### Added
 
 - Claude Fable 5.2, Sonnet 5.6 and Sonnet 5.5.
-- Automations can start a chat from a Linear or Jira issue when it is assigned to you, gets a label or moves to a status. Zuse comments on the issue with the chat and its pull request, and can move its status. You can turn both off.
+- Automations can start a chat from a Linear or Jira issue when it is assigned to you, gets a label or moves to a status. Zuse comments on the issue when work starts and when a pull request opens, and can move its status. You can turn both off.
 - Paste a Linear or Jira issue link or key into the composer to attach the issue.
 - The web app has the Automations page.
 

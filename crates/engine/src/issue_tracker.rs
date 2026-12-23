@@ -17,6 +17,23 @@ use zuse_protocol::{
 
 const PAGE: usize = 50;
 const MAX_PAGES: usize = 10;
+/// The tools each tracker is used through, newest name first. A long tool list
+/// is cut short by the plugin service, so one that is missing is searched for.
+const LINEAR_TOOLS: [&[&str]; 4] = [
+    &["ListIssues"],
+    &["RetrieveEntities", "get_issue"],
+    &["PostComment", "save_comment", "create_comment"],
+    &["UpdateIssue", "save_issue"],
+];
+const JIRA_TOOLS: [&[&str]; 7] = [
+    &["getAccessibleAtlassianResources"],
+    &["searchJiraIssuesUsingJql"],
+    &["getJiraIssue"],
+    &["listJiraIssueComments"],
+    &["addOrEditJiraIssueComment", "addCommentToJiraIssue"],
+    &["listJiraIssueTransitions", "getTransitionsForJiraIssue"],
+    &["transitionJiraIssue"],
+];
 
 /// The connected account's plugin tools, with no chat behind them.
 #[async_trait]
@@ -26,9 +43,9 @@ pub trait IssueTools: Send + Sync {
 
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum TrackerError {
-    #[error("{name} isn't connected. Ask for it in a chat to connect it.", name = .0.name())]
+    #[error("{name} isn't connected.", name = .0.name())]
     NotConnected(IssueTracker),
-    #[error("{name} needs you to sign in again. Ask for it in a chat to reconnect it.", name = .0.name())]
+    #[error("{name} needs you to sign in again.", name = .0.name())]
     NeedsAuth(IssueTracker),
     #[error("The connected {name} account can't {1}.", name = .0.name())]
     Unsupported(IssueTracker, &'static str),
@@ -36,6 +53,15 @@ pub enum TrackerError {
     Refused(IssueTracker, String),
     #[error("Couldn't reach {name}. {1}", name = .0.name())]
     Unavailable(IssueTracker, String),
+}
+impl TrackerError {
+    /// The tracker somebody has to connect, or sign in to again.
+    pub fn account(&self) -> Option<IssueTracker> {
+        match self {
+            Self::NotConnected(kind) | Self::NeedsAuth(kind) => Some(*kind),
+            _ => None,
+        }
+    }
 }
 type Result<T> = std::result::Result<T, TrackerError>;
 
@@ -131,14 +157,9 @@ fn properties(value: &Value, depth: usize) -> Option<Map<String, Value>> {
 }
 fn unauthorized(text: &str) -> bool {
     let text = text.to_lowercase();
-    [
-        "unauthorized",
-        "401",
-        "invalid_token",
-        "authentication required",
-    ]
-    .iter()
-    .any(|sign| text.contains(sign))
+    ["unauthorized", "invalid_token", "authentication required"]
+        .iter()
+        .any(|sign| text.contains(sign))
 }
 
 impl Tracker {
@@ -153,7 +174,14 @@ impl Tracker {
         };
         let mut addresses = HashMap::new();
         let mut refused = None;
-        for row in rows.as_array().into_iter().flatten() {
+        let mut rows: Vec<&Value> = rows.as_array().into_iter().flatten().collect();
+        // "Assigned to me" means this person, not whoever shared an account.
+        rows.sort_by_key(|row| row["owner"] != "personal");
+        let wanted: &[&[&str]] = match kind {
+            IssueTracker::Linear => &LINEAR_TOOLS,
+            IssueTracker::Jira => &JIRA_TOOLS,
+        };
+        for row in rows {
             let of = |key: &str| row[key].as_str().unwrap_or_default().to_owned();
             let (id, label, connection) = (of("pluginId"), of("label"), of("connectionId"));
             if connection.is_empty()
@@ -161,24 +189,38 @@ impl Tracker {
             {
                 continue;
             }
-            let found = match tools
-                .request(&PluginToolRequest::Search { query: label })
-                .await
-            {
-                Ok(found) => found,
-                Err(error) => {
-                    refused = Some(failure(kind, &error));
+            let queries = std::iter::once((None, label.clone())).chain(
+                wanted
+                    .iter()
+                    .map(|names| (Some(names), format!("{label} {}", names[0]))),
+            );
+            for (names, query) in queries {
+                if names.is_some_and(|names| {
+                    names
+                        .iter()
+                        .any(|name| addresses.contains_key(&plain(name)))
+                }) {
                     continue;
                 }
-            };
-            for tool in found.as_array().into_iter().flatten() {
-                if let Some(address) = tool["address"].as_str()
-                    && address.contains(&connection)
-                    && let Some(name) = address.rsplit('.').next()
-                {
-                    addresses
-                        .entry(plain(name))
-                        .or_insert_with(|| address.to_owned());
+                let found = match tools.request(&PluginToolRequest::Search { query }).await {
+                    Ok(found) => found,
+                    Err(error) => {
+                        refused = Some(failure(kind, &error));
+                        break;
+                    }
+                };
+                for tool in found.as_array().into_iter().flatten() {
+                    if let Some(address) = tool["address"].as_str()
+                        && address.contains(&connection)
+                        && let Some(name) = address.rsplit('.').next()
+                    {
+                        addresses
+                            .entry(plain(name))
+                            .or_insert_with(|| address.to_owned());
+                    }
+                }
+                if addresses.is_empty() {
+                    break;
                 }
             }
             if !addresses.is_empty() {
@@ -212,6 +254,13 @@ impl Tracker {
         for row in rows(&value, |row| {
             row["id"].is_string() && row["url"].is_string()
         }) {
+            // A site that was only granted Confluence can't search issues.
+            if row["scopes"].as_array().is_some_and(|scopes| {
+                let jira = |scope: &Value| scope.as_str().is_some_and(|s| s.contains("jira"));
+                !scopes.is_empty() && !scopes.iter().any(jira)
+            }) {
+                continue;
+            }
             let id = row["id"].as_str().unwrap_or_default();
             if !sites.iter().any(|site| site.id == id) {
                 sites.push(Site {
@@ -357,7 +406,8 @@ impl Tracker {
             issues: vec![],
             complete: true,
         };
-        for site in &self.sites {
+        let mut refused = vec![];
+        'sites: for site in &self.sites {
             let mut page: Option<Value> = None;
             for number in 1.. {
                 let mut arguments: Vec<(&[&str], Value)> = vec![
@@ -372,9 +422,19 @@ impl Tracker {
                 if let Some(page) = page.take() {
                     arguments.push((&["nextPageToken", "cursor"], page));
                 }
-                let value = self
+                let found = self
                     .call(&["searchJiraIssuesUsingJql"], "search issues", arguments)
-                    .await?;
+                    .await;
+                let value = match found {
+                    Ok(value) => value,
+                    // Jira refuses a search naming a project or status the
+                    // site doesn't have; another site may have it.
+                    Err(error @ TrackerError::Refused(..)) => {
+                        refused.push(error);
+                        continue 'sites;
+                    }
+                    Err(error) => return Err(error),
+                };
                 let rows = rows(&value, |row| {
                     row["key"].is_string() && row["fields"].is_object()
                 });
@@ -393,9 +453,108 @@ impl Tracker {
                 }
             }
         }
+        match refused.pop() {
+            Some(error) if refused.len() + 1 == self.sites.len() => Err(error),
+            _ => Ok(all),
+        }
+    }
+    /// Newest change first, so reading stops at the first issue that hasn't
+    /// changed since `since`: the filter itself only knows whole days.
+    async fn find_linear(
+        &self,
+        rules: &IssueTrigger,
+        event: &str,
+        since: Option<i64>,
+    ) -> Result<Found> {
+        if self.address(&["RetrieveEntities"]).is_none() {
+            return self.find_linear_flat(rules, event, since).await;
+        }
+        let names = |values: &[String]| -> Value {
+            values.iter().map(|v| v.trim()).collect::<Vec<_>>().into()
+        };
+        // An issue already closed isn't new work, unless its status is what
+        // the trigger waits for.
+        let closed = json!({"$not": ["completed", "canceled", "duplicate"]});
+        let filter = match event {
+            ASSIGNED => json!({"assignee": {"$is": "current"}, "statusType": closed}),
+            LABELED => json!({"labels": {"$any": names(&rules.labels)}, "statusType": closed}),
+            _ => json!({"status": {"$is": names(&rules.statuses)}}),
+        };
+        let since = since.and_then(chrono::DateTime::from_timestamp_millis);
+        let mut all = Found {
+            issues: vec![],
+            complete: true,
+        };
+        for number in 0.. {
+            let arguments: Vec<(&[&str], Value)> = vec![
+                (&["view"], json!({"type": "All"})),
+                (&["filter"], filter.clone()),
+                (&["orderBy"], json!("updatedAt")),
+                (&["orderDirection"], json!("DESC")),
+                (&["limit"], json!(PAGE)),
+                (&["skip"], json!(number * PAGE)),
+                (
+                    &["select"],
+                    json!({"identifier": true, "title": true, "url": true, "status": true,
+                        "labels": true, "updatedAt": true}),
+                ),
+            ];
+            let value = self
+                .call(&["ListIssues"], "search issues", arguments)
+                .await?;
+            let rows = rows(&value, |row| {
+                linear_key(row).is_some() && row["title"].is_string()
+            });
+            let full = rows.len() >= PAGE;
+            let mut reached = false;
+            for row in rows {
+                let at = row["updatedAt"].as_str().unwrap_or_default();
+                let at = chrono::DateTime::parse_from_rfc3339(at).ok();
+                reached = since.zip(at).is_some_and(|(since, at)| at < since);
+                if reached {
+                    break;
+                }
+                all.issues.extend(linear_issue(row));
+            }
+            let more = field(&value, &["hasMore"], 3)
+                .and_then(Value::as_bool)
+                .unwrap_or(full);
+            if reached || !more {
+                break;
+            }
+            if number + 1 == MAX_PAGES {
+                all.complete = false;
+                break;
+            }
+        }
         Ok(all)
     }
-    async fn find_linear(
+    /// The issue's own ID, which writes ask for, and its status.
+    async fn linear_target(&self, key: &str) -> Result<(String, String)> {
+        let value = self
+            .retrieve(key, json!({"identifier": true, "status": true}))
+            .await?;
+        let id = value["id"].as_str().ok_or_else(|| self.missing(key))?;
+        Ok((id.into(), named(&value["status"])))
+    }
+    async fn retrieve(&self, key: &str, select: Value) -> Result<Value> {
+        let value = self
+            .call(
+                &["RetrieveEntities"],
+                "read issues",
+                vec![
+                    (&["entities"], json!([{"type": "Issue", "id": key}])),
+                    (&["selectByType"], json!({"Issue": select})),
+                ],
+            )
+            .await?;
+        rows(&value, |row| linear_key(row).is_some())
+            .first()
+            .map(|row| (*row).clone())
+            .ok_or_else(|| self.missing(key))
+    }
+    /// Servers that list one argument per filter instead of a view.
+    async fn find_linear_flat(
         &self,
         rules: &IssueTrigger,
         event: &str,
@@ -476,6 +635,13 @@ impl Tracker {
     /// The whole issue: description, comments and links.
     pub async fn issue(&self, key: &str, site: Option<&str>) -> Result<TrackedIssue> {
         match self.kind {
+            IssueTracker::Linear if self.address(&["RetrieveEntities"]).is_some() => {
+                let select = json!({"identifier": true, "title": true, "url": true,
+                    "status": true, "labels": true, "description": true,
+                    "attachments": true, "relations": true,
+                    "comments": {"select": {"body": true, "author": true, "createdAt": true}}});
+                linear_issue(&self.retrieve(key, select).await?).ok_or_else(|| self.missing(key))
+            }
             IssueTracker::Linear => {
                 let id = json!(key);
                 let row = self
@@ -571,6 +737,17 @@ impl Tracker {
     pub async fn comment(&self, key: &str, site: &str, body: &str) -> Result<()> {
         let body = json!(body);
         match self.kind {
+            IssueTracker::Linear if self.address(&["PostComment"]).is_some() => {
+                let (id, _) = self.linear_target(key).await?;
+                let target = json!({"type": "Issue", "id": id});
+                self.call(
+                    &["PostComment"],
+                    "comment on issues",
+                    vec![(&["body"], body), (&["target"], target)],
+                )
+                .await
+                .map(drop)
+            }
             IssueTracker::Linear => self
                 .call(
                     &["save_comment", "create_comment"],
@@ -581,7 +758,7 @@ impl Tracker {
                 .map(drop),
             IssueTracker::Jira => self
                 .call(
-                    &["addCommentToJiraIssue", "addOrEditJiraIssueComment"],
+                    &["addOrEditJiraIssueComment", "addCommentToJiraIssue"],
                     "comment on issues",
                     vec![
                         (&["cloudId"], json!(site)),
@@ -593,9 +770,27 @@ impl Tracker {
                 .map(drop),
         }
     }
-    /// Move the issue to `status`. Jira only offers what its workflow allows
-    /// from where the issue is.
+    /// Move the issue to `status`, unless it is there. Jira only offers what
+    /// its workflow allows from where the issue is, which is never that status.
     pub async fn set_status(&self, key: &str, site: &str, status: &str) -> Result<()> {
+        let status = status.trim();
+        if self.kind == IssueTracker::Linear && self.address(&["RetrieveEntities"]).is_some() {
+            let (id, now) = self.linear_target(key).await?;
+            if now.eq_ignore_ascii_case(status) {
+                return Ok(());
+            }
+            return self
+                .call(
+                    &["UpdateIssue"],
+                    "change issues",
+                    vec![
+                        (&["issue"], json!({"id": id})),
+                        (&["state"], json!({"name": status})),
+                    ],
+                )
+                .await
+                .map(drop);
+        }
         if self.kind == IssueTracker::Linear {
             return self
                 .call(
@@ -615,9 +810,21 @@ impl Tracker {
                 (&["issueIdOrKey", "issueKey"], json!(key)),
             ]
         };
+        let mut arguments = who();
+        arguments.push((&["fields"], json!(["status"])));
+        let value = self
+            .call(&["getJiraIssue"], "read issues", arguments)
+            .await?;
+        let row = rows(&value, |row| row["fields"]["status"].is_object());
+        if row
+            .first()
+            .is_some_and(|row| named(&row["fields"]["status"]).eq_ignore_ascii_case(status))
+        {
+            return Ok(());
+        }
         let value = self
             .call(
-                &["getTransitionsForJiraIssue", "listJiraIssueTransitions"],
+                &["listJiraIssueTransitions", "getTransitionsForJiraIssue"],
                 "change statuses",
                 who(),
             )
@@ -625,7 +832,7 @@ impl Tracker {
         let same = |value: &Value| {
             value
                 .as_str()
-                .is_some_and(|name| name.eq_ignore_ascii_case(status.trim()))
+                .is_some_and(|name| name.eq_ignore_ascii_case(status))
         };
         let moves = rows(&value, |row| {
             row["id"].is_string() && (row["to"].is_object() || row["name"].is_string())
@@ -697,7 +904,10 @@ fn named(value: &Value) -> String {
         .to_owned()
 }
 fn labels(value: &Value) -> Vec<String> {
-    let list = value.as_array().or(value["nodes"].as_array());
+    let list = value
+        .as_array()
+        .or(value["nodes"].as_array())
+        .or(value["items"].as_array());
     list.into_iter()
         .flatten()
         .map(named)
@@ -810,7 +1020,13 @@ fn linear_issue(row: &Value) -> Option<TrackedIssue> {
             });
         }
     }
-    for (name, inner) in row["relations"].as_object().into_iter().flatten() {
+    // Either grouped by what they are, or a list that says it of each.
+    let grouped = row["relations"].as_object().into_iter().flatten();
+    let listed = row["relations"].as_array().into_iter().flatten();
+    let related = grouped
+        .map(|(name, inner)| (name.as_str(), inner))
+        .chain(listed.map(|one| (one["relationType"].as_str().unwrap_or("related"), one)));
+    for (name, inner) in related {
         for other in rows(inner, |other| linear_key(other).is_some()) {
             links.push(IssueLink {
                 title: format!(
@@ -835,7 +1051,12 @@ fn linear_issue(row: &Value) -> Option<TrackedIssue> {
             .map(named)
             .find(|name| !name.is_empty())
             .unwrap_or_default(),
-        labels: labels(&row["labels"]),
+        // A grouped label is listed as "Area › Frontend" and named "Frontend".
+        labels: labels(&row["labels"])
+            .iter()
+            .filter_map(|name| name.rsplit(" › ").next())
+            .map(str::to_owned)
+            .collect(),
         description: body(&row["description"]),
         comments: comments(&row["comments"]),
         links,

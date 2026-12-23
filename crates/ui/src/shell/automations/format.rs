@@ -539,7 +539,7 @@ pub(super) fn trigger_detail(t: &a::AutomationTrigger) -> String {
                 .events
                 .iter()
                 .map(|event| match event.as_str() {
-                    "labeled" => format!("labelled {}", rules.labels.join(" or ")),
+                    "labeled" => format!("labeled {}", rules.labels.join(" or ")),
                     "status" => format!("moved to {}", rules.statuses.join(" or ")),
                     _ => "assigned to me".to_owned(),
                 })
@@ -640,6 +640,13 @@ pub(super) fn run_source_label(source: &str) -> String {
     }
 }
 
+/// What started a run: the issue itself when one did.
+pub(super) fn run_source(run: &a::AutomationRun) -> String {
+    run.issue
+        .clone()
+        .unwrap_or_else(|| run_source_label(&run.source))
+}
+
 pub(super) fn format_duration(ms: i64) -> String {
     let seconds = (ms.max(0) as f64 / 1000.0).round() as i64;
     if seconds < 60 {
@@ -685,17 +692,10 @@ pub(super) fn status(record: &a::Automation) -> String {
 
 /// The issue tracker whose account keeps a row that is on from working.
 pub(super) fn connect_target(record: &a::Automation) -> Option<&'static str> {
-    let problem = record
-        .problem
-        .as_deref()
-        .filter(|_| record.config.enabled)?;
-    [IssueTracker::Linear, IssueTracker::Jira]
-        .into_iter()
+    record
+        .problem_account
+        .filter(|_| record.config.enabled)
         .map(IssueTracker::name)
-        .find(|name| {
-            problem.starts_with(&format!("{name} isn't connected"))
-                || problem.starts_with(&format!("{name} needs you to sign in again"))
-        })
 }
 
 /// What the owner should know: why Zuse turned a row off, what keeps one that
@@ -785,7 +785,8 @@ mod status_tests {
                 "agent":{"harness":"codex","model":null,"reasoning":null,"modelOptions":{},"sandbox":"workspace-write"}}
         }))
         .unwrap();
-        record.problem = Some("Jira isn't connected. Ask for it in a chat to connect it.".into());
+        record.problem = Some("Jira isn't connected.".into());
+        record.problem_account = Some(IssueTracker::Jira);
         assert_eq!(status(&record), "Needs attention");
         assert_eq!(connect_target(&record), Some("Jira"));
         record.config.enabled = false;

@@ -51,7 +51,7 @@ impl Automations {
             .ok_or_else(|| "Interns are unavailable on this host".into())
     }
 
-    fn intern(&self, id: &str) -> Result<Intern> {
+    pub(super) fn intern(&self, id: &str) -> Result<Intern> {
         self.interns()?.get(id).map_err(|e| e.to_string())
     }
 

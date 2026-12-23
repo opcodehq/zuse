@@ -30,6 +30,7 @@ In any chat, ask **Connect Jira** or **Connect Linear**. The agent shows a card 
 1. Open **Automations** in the sidebar.
 2. Under **Templates**, choose one of the Linear or Jira templates, such as **Start on My Jira Issues**.
 3. Choose which events start a chat: **Assigned to me**, **Label added** or **Moved to a status**. Any one of them is enough.
+   Enter Linear labels and statuses exactly as Linear spells them, capitals included.
 4. To limit it, enter team or project keys, such as `WEB`.
 5. Choose the project, action, model and permissions, then save and turn it on.
 
@@ -37,8 +38,10 @@ Issues that already match are left alone. Each new match starts one chat, and th
 
 ## What Zuse writes on the issue
 
-- **Comment on the issue** is on by default. Zuse comments with a link to the chat, and again with each pull request the chat opens. Turn it off to write no comments.
+- **Comment on the issue** is on by default. Zuse says when work starts, and links each pull request the chat opens. Turn it off to write no comments, also for chats that already started.
 - **Status when work starts** and **Status when a pull request opens** move the issue. Leave them empty to keep its status.
+
+Turning the automation off or deleting it stops all of this.
 
 ## Attach one issue yourself
 
@@ -46,12 +49,13 @@ Paste an issue link, or just its key, into the composer. Zuse attaches the issue
 
 ## Verify
 
-- The automation's **Runs** show **Linear issue** or **Jira issue** as the source, and **Open** goes to the chat.
-- The issue has a comment with the chat link.
+- The automation's **Runs** show the issue's key, and **Open** goes to the chat.
+- The issue has a comment that Zuse started work.
 
 ## Troubleshooting and recovery
 
-- **Jira isn't connected** or **needs you to sign in again:** choose **Connect Jira** on the automation and use the card in the chat.
-- **Too many issues match:** limit the trigger to fewer projects.
+- **Connect Jira** or **Connect Linear** is on the automation: the account isn't connected or needs you to sign in again. Choose it and use the card in the chat.
+- **Needs attention** is on the automation: point at it to see why.
+- **Too many issues match:** choose a rarer label or status, or fewer Jira projects.
 - **Nothing starts:** check that the automation is on and Zuse is open on that computer. A sleeping cloud computer does not wake up for an issue.
 - **The status did not change:** check that the issue's workflow allows the move and that the name matches exactly.

@@ -518,7 +518,8 @@ impl Plugins {
         Ok(response)
     }
     /// Tools for the engine's own work, such as issue triggers, with no chat
-    /// to bind an account to: the signed-in account's selected workspace.
+    /// to bind an account to. The same rule as a new chat's: this profile's
+    /// workspace, or else the person's own connections.
     pub async fn account_tools(
         &self,
         request: &PluginToolRequest,
@@ -534,10 +535,7 @@ impl Plugins {
         let credential = PluginCredentials::current(&self.account).await?;
         let tenant = match self.checked_scope(&credential.subject)? {
             Some(scope) => scope.to_owned(),
-            None => selected(
-                &self.bindings.lock().unwrap_or_else(|e| e.into_inner()),
-                &credential.subject,
-            )?,
+            None => format!("personal:{}", credential.subject),
         };
         let local = match self.local_root {
             Some(_) => Some(self.local(&credential.subject).await?),
