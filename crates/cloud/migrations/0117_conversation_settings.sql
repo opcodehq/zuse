@@ -56,7 +56,7 @@ CREATE TRIGGER zuse_rust_message_attempt_stamp AFTER UPDATE ON zuse_rust_task_co
     ) EXECUTE FUNCTION zuse_rust_message_attempt_stamp();
 -- The attempt's message by its command, for the stamp above. Built under a
 -- lock that blocks writes to the table: when it is large, create it by hand
--- first with CONCURRENTLY and this statement finds it there.
+-- first without that lock, and this statement finds it there.
 CREATE INDEX IF NOT EXISTS zuse_rust_task_command_queue_attempt
     ON zuse_rust_task_command_queue(workspace_id,claimed_command_id) WHERE claimed_command_id IS NOT NULL;
 -- No index for a read since a revision: the primary key narrows it to one
