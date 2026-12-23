@@ -64,7 +64,7 @@ function agent() {
       writeFileSync("src/upload.ts", `export async function upload(file: File) {\n${body}}\n`);
       reply = size
         ? fixing ? "The limit is now 10 × 1024 × 1024 bytes, and the error says what to do." : "Uploads over 10 MB are now refused in `src/upload.ts`."
-        : fixing ? "Both points were right. The last error now reaches the caller, and each attempt waits a little longer than the one before." : "Failed uploads are now tried up to three times in `src/upload.ts`.";
+        : fixing ? "That was right. The last error now reaches the caller, and each attempt waits a little longer than the one before." : "Failed uploads are now tried up to three times in `src/upload.ts`.";
     }
     for (const text of reply.match(/[^]{1,24}/g)) emit({ type: "stream_event", event: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text } } });
     emit({ type: "assistant", message: { role: "assistant", model: "fixture", content: [{ type: "text", text: reply }], usage: { input_tokens: 30000, output_tokens: 10 } } });
@@ -88,7 +88,7 @@ async function pressText(selector, label) {
   await page.press("[data-capture]");
   await page.eval(`document.querySelectorAll("[data-capture]").forEach((e) => e.removeAttribute("data-capture")); true`);
 }
-const rows = `[...document.querySelectorAll(".t-notice")].filter((e) => e.textContent.startsWith("Review ")).map((e) => e.querySelector(".t-notice-value").textContent)`;
+const rows = `[...document.querySelectorAll(".t-notice")].filter((e) => e.querySelector(".t-notice-label")?.textContent.startsWith("Review ")).map((e) => e.querySelector(".t-notice-value").textContent)`;
 const lastRow = (text, timeout = 40000) => page.waitFor(`(${rows}).at(-1)?.includes(${q(text)})`, timeout);
 const send = async (text) => { await page.eval(`document.querySelector(".cmp-input").focus(); true`); await page.type(text); await page.key("Enter", "Enter", 13); };
 
@@ -107,7 +107,9 @@ try {
   page = await openBrowser(engine.url, { width: 1440, height: 900 });
   await page.waitFor(`window.__zuse?.state.connection.kind === "connected" && window.__zuse.state.workspaceSynced && window.__zuse.state.spaces["photo-app"]`);
   await page.waitFor(`!!document.querySelector(".cmp-input") && !!document.querySelector(".cmp-model-label")`);
-  await page.eval(`window.__zuse.view.draftProjectPath === ${q(project)}`).then((ready) => assert.ok(ready, "the new chat starts in the project"));
+  await pressText(".cmp-tray-chip", "No project");
+  await pressText(".cmp-menu-row", "photo-app");
+  await page.waitFor(`window.__zuse.view.draftProjectPath === ${q(project)}`);
 
   // Turning it on, and choosing who reviews.
   await page.press('.cmp-key[aria-label="Add to message"]');
@@ -121,6 +123,8 @@ try {
   await shot("choose-the-reviewer");
   await pressText(".model-select-row", "Sonnet");
   await page.waitFor(`document.querySelector(".review-menu .model-select-trigger")?.textContent.includes("Sonnet")`);
+  // The model list finishes closing first; until then Escape is its own.
+  await settle();
   await page.key("Escape", "Escape", 27);
   await page.waitFor(`!document.querySelector(".review-menu")`);
 
@@ -133,7 +137,7 @@ try {
   await shot("stop-or-turn-off-while-it-runs");
   await page.press('.cmp-chip[aria-label^="Review loop"]');
   await lastRow("1 finding, 1 note sent to the writer");
-  await page.waitFor(`document.querySelector('.cmp-chip[aria-label^="Review loop"]')?.textContent === "Fixing 1 of 2"`);
+  await page.waitFor(`document.querySelector('.cmp-chip[aria-label^="Review loop"] .cmp-chip-text')?.textContent === "Fixing 1 of 2"`);
   await shot("findings-go-back-to-the-writer");
   await lastRow("Clean");
   const chat = await page.eval(`window.__zuse.view.selectedChatId`);

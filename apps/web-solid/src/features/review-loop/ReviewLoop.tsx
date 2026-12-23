@@ -37,7 +37,7 @@ export function ReviewLoopItem() {
       <Glyph name="git-compare" size={15} style={{ color: "var(--text-muted)" }} />
       <span class="cmp-menu-text">
         <span class="cmp-menu-title">Review loop</span>
-        <span class="cmp-menu-desc">{(!loop().enabled && loop().unavailable) || "Another model reviews each change."}</span>
+        <span class="cmp-menu-desc">{(!loop().enabled && loop().unavailable) || "Reviews each change."}</span>
       </span>
       <span class="cmp-menu-check">
         <DropdownMenu.ItemIndicator><Icon name="check" size={14} /></DropdownMenu.ItemIndicator>
