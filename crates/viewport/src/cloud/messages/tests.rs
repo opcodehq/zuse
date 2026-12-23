@@ -1453,6 +1453,28 @@ fn the_outer_view_attaches_without_waking_for_somebody_who_may_only_read(
     assert_eq!(resumes(Value::Null), [json!(true)]);
 }
 
+#[gpui::test]
+fn send_with_no_chat_open_says_so_and_sends_nothing(cx: &mut gpui::TestAppContext) {
+    let mut f = fixture(cx);
+    f.window
+        .update(cx, |view, _, _| view.selected = None)
+        .unwrap();
+    f.type_text(cx, "hello");
+    f.drain();
+    let before = f.sent.len();
+    f.press_send(cx);
+    f.window
+        .update(cx, |view, _, _| {
+            assert_eq!(view.error.as_deref(), Some("Open a chat to send a message."));
+        })
+        .unwrap();
+    assert_eq!(f.composer(cx), "hello", "the draft stays");
+    f.drain();
+    for frame in &f.sent[before..] {
+        assert!(frame["ui"] == "saveDrafts", "nothing leaves, but {frame}");
+    }
+}
+
 fn history() -> Value {
     json!({"accountId":"owner","workspace":{"workspaceId":"workspace","state":"paused"},
         "head":{"schemaVersion":1,"payloadFormat":"zuse-cloud-admission-v1",
