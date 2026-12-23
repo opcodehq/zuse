@@ -150,7 +150,7 @@ async function run(scenario: Scenario, killAfter: number | null) {
 }
 
 for (const scenario of scenarios) {
-  test(`sender suite: ${scenario.name}`, { skip: binary ? false : "ZUSE_FAKE_MESSAGES is not set", timeout: 120_000 }, async () => {
+  (binary ? test : test.skip)(`sender suite: ${scenario.name}`, { timeout: 120_000 }, async () => {
     await run(scenario, null);
     if (scenario.killAtEachStep) for (let index = 0; index < scenario.client.length; index++) await run(scenario, index);
   });
