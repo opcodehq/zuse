@@ -181,7 +181,7 @@ mod tests {
 
     fn target(controller: Arc<Controller>) -> crate::state::CloudTarget {
         crate::state::CloudTarget {
-            controller: crate::state::EngineHandle::from_test_client(zuse_rpc::memory_client(
+            controller: crate::state::Controller::from_test_client(zuse_rpc::memory_client(
                 controller,
             )),
             subject: "owner".into(),

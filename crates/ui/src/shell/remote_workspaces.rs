@@ -3689,7 +3689,7 @@ mod tests {
         let mut boot = test_boot(dir.path());
         boot.target = Some(crate::state::RemoteTarget::Cloud(
             crate::state::CloudTarget {
-                controller: crate::state::EngineHandle::from_test_client(zuse_rpc::memory_client(
+                controller: crate::state::Controller::from_test_client(zuse_rpc::memory_client(
                     controller.clone(),
                 )),
                 subject: "owner".into(),
@@ -4035,7 +4035,7 @@ mod tests {
                 state.apply_cloud_account(serde_json::json!({"user":{"id":"owner"},"orgId":null}))
             });
             let target = crate::state::CloudTarget {
-                controller: crate::state::EngineHandle::from_test_client(zuse_rpc::memory_client(
+                controller: crate::state::Controller::from_test_client(zuse_rpc::memory_client(
                     std::sync::Arc::new(PendingCloud),
                 )),
                 subject: "owner".into(),
@@ -5698,7 +5698,7 @@ mod tests {
         let _entered = runtime.enter();
         let view = root.update(cx, |root, cx| {
             let target = crate::state::CloudTarget {
-                controller: crate::state::EngineHandle::from_test_client(zuse_rpc::memory_client(
+                controller: crate::state::Controller::from_test_client(zuse_rpc::memory_client(
                     std::sync::Arc::new(PendingCloud),
                 )),
                 subject: "owner".into(),

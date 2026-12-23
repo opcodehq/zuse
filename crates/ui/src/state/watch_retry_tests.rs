@@ -427,8 +427,13 @@ impl WakeFixture {
         let (controller, client) = ScriptedRpc::new();
         let local = cx.new(|_| {
             let mut state = AppState::new();
-            state.engine = Some(EngineHandle::from_test_client(client));
+            state.set_test_engine(EngineHandle::from_test_client(old_client));
             state
+        });
+        // The computer was opened before this one's engine was replaced.
+        let opened = local.read_with(cx, |state, _| state.controller().unwrap());
+        local.update(cx, |state, _| {
+            state.set_test_engine(EngineHandle::from_test_client(client))
         });
         cx.update(|cx| {
             gpui_tokio::init_from_handle(cx, runtime.handle().clone());
@@ -443,7 +448,7 @@ impl WakeFixture {
                 ConnectionStatus::Failed(zuse_engine::cloud::environment::PAUSED_MESSAGE.into());
             state.boot_attempt.cloud = Some(EngineBootConfig {
                 target: Some(RemoteTarget::Cloud(CloudTarget {
-                    controller: EngineHandle::from_test_client(old_client),
+                    controller: opened,
                     subject: "owner".into(),
                     organization: None,
                     workspace: "workspace".into(),

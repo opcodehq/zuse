@@ -149,7 +149,7 @@ impl RuntimeControl {
             .collect();
         if !coordinators.is_empty()
             && let Err(error) = self
-                .runtime_register_sessions(id, credential, &coordinators, now)
+                .runtime_expect_coordinators(id, credential, &coordinators, now)
                 .await
         {
             tracing::warn!(workspace = %id, code = error.code, "Intern conversations not registered");
