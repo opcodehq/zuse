@@ -44,9 +44,8 @@ object CloudMessages {
             listOfNotNull(
                 since?.let { "since=$it" },
                 ids.takeIf { it.isNotEmpty() }?.joinToString(",", "ids=") { CloudClient.encodeSegment(it) },
-                "limit=200",
             )
-        return "${path(workspaceId, sessionId)}?${query.joinToString("&")}"
+        return path(workspaceId, sessionId) + if (query.isEmpty()) "" else "?" + query.joinToString("&")
     }
 
     /** What a message carries. */
@@ -54,7 +53,7 @@ object CloudMessages {
         obj(
             "text" to (if (text.isBlank() && files.isNotEmpty()) "Please review the attached files." else text).json(),
             "attachments" to JsonArray(emptyList()),
-            "computerFiles" to JsonArray(files.map { it.json() }),
+            "computerFiles" to files.takeIf { it.isNotEmpty() }?.let { JsonArray(it.map(String::json)) },
             "fileRefs" to JsonArray(emptyList()),
             "skillRefs" to JsonArray(emptyList()),
             "annotations" to JsonArray(emptyList()),
@@ -89,22 +88,36 @@ object CloudMessages {
 
     /** The bytes an act is sent as. Only an edit and a move name the [revision] they saw. */
     fun act(verb: Verb, revision: Long? = null): String {
-        val named =
+        val name =
             when (verb) {
-                Verb.Cancel -> obj("type" to "cancel".json())
-                Verb.Retry -> obj("type" to "retry".json())
-                Verb.Dismiss -> obj("type" to "dismiss".json())
-                Verb.SendNow -> obj("type" to "send-now".json())
-                Verb.JoinTurn -> obj("type" to "join-turn".json())
-                is Verb.Edit -> obj("type" to "edit".json(), "content" to verb.content)
-                is Verb.Move -> obj("type" to "move".json(), "toIndex" to verb.index.json())
+                Verb.Cancel -> "cancel"
+                Verb.Retry -> "retry"
+                Verb.Dismiss -> "dismiss"
+                Verb.SendNow -> "send-now"
+                Verb.JoinTurn -> "join-turn"
+                is Verb.Edit -> "edit"
+                is Verb.Move -> "move"
             }
-        val names = verb is Verb.Edit || verb is Verb.Move
-        return obj("verb" to named, "revision" to revision?.takeIf { names }?.json()).toString()
+        return obj(
+            "verb" to name.json(),
+            "content" to (verb as? Verb.Edit)?.content,
+            "toIndex" to (verb as? Verb.Move)?.index?.json(),
+            "revision" to revision?.takeIf { verb is Verb.Edit || verb is Verb.Move }?.json(),
+        ).toString()
+    }
+
+    /**
+     * The short name of a message in logs and support: the first 40 bits of the SHA-256 of its id,
+     * as 8 characters of Crockford base32.
+     */
+    fun reference(messageId: String): String {
+        val hash = java.security.MessageDigest.getInstance("SHA-256").digest(messageId.toByteArray())
+        val bits = hash.take(5).fold(0L) { all, byte -> (all shl 8) or (byte.toLong() and 0xff) }
+        return (7 downTo 0).map { "0123456789ABCDEFGHJKMNPQRSTVWXYZ"[((bits shr (it * 5)) and 31).toInt()] }.joinToString("")
     }
 
     /** The server has the message; [state] says where it is. */
-    data class Receipt(val messageId: String, val state: MessageRecord.State, val heldReason: String?)
+    data class Receipt(val messageId: String, val state: MessageRecord.State, val heldReason: String?, val attempt: Long, val revision: Long)
 
     /** The server will never take this request. */
     data class Refusal(val reason: String, val code: String) {
@@ -125,13 +138,15 @@ object CloudMessages {
 
     private fun parsed(body: String): JsonElement? = runCatching { WireJson.parseToJsonElement(body) }.getOrNull()
 
-    /** A receipt is a 200 that names a message and its state. Nothing else is one. */
+    /** A receipt is a 200 that names a message, its state, attempt and revision. Nothing else is one. */
     fun receipt(status: Int, body: String): Receipt? {
         val value = parsed(body)?.takeIf { status == 200 } ?: return null
         return Receipt(
             value.text("messageId") ?: return null,
             MessageRecord.State.of(value.text("state") ?: return null),
             value.text("heldReason"),
+            value.long("attempt") ?: return null,
+            value.long("revision") ?: return null,
         )
     }
 
@@ -222,6 +237,10 @@ data class MessageRecord(
                 "sender-access-changed" -> "The sender’s access to this chat changed"
                 else -> null
             }
+
+    /** What support asks for: why it waits or ended, as a code, and its short name in every log. */
+    val detail: String
+        get() = listOfNotNull(outcomeCode ?: heldReason, "Reference: ${CloudMessages.reference(messageId)}").joinToString(" · ")
 
     /** Why it ended, in the words of crates/protocol/src/failure_class.rs. */
     val endText: String
@@ -336,7 +355,7 @@ data class CloudConversation(
                         it.files,
                         it.heldReason == "being-edited",
                         it.revision,
-                        it.waitText,
+                        it.waitText?.let { text -> "$text · ${it.detail}" },
                     )
                 },
                 waiting.any { it.heldReason == "paused-by-person" },
