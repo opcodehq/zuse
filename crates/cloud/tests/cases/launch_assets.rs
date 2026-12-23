@@ -107,7 +107,7 @@ async fn launch_assets_round_trip_before_allocation_and_expired_upload_cleanup()
             .all(|b| !String::from_utf8_lossy(b).contains("private-context"))
     );
     // The computer the launch creates takes the staged id.
-    sqlx::query("INSERT INTO api_cloud_workspaces SELECT (jsonb_populate_record(NULL::api_cloud_workspaces,to_jsonb(w)||jsonb_build_object('workspace_id',$1::text))).* FROM api_cloud_workspaces w WHERE workspace_id='ws-bob'")
+    sqlx::query("INSERT INTO api_cloud_workspaces SELECT (jsonb_populate_record(NULL::api_cloud_workspaces,to_jsonb(w)||jsonb_build_object('workspace_id',$1::text,'idempotency_key','launch-assets-once','branch','cloud/launch-assets','chat_id','chat-launch-assets','initial_session_id','session-launch-assets'))).* FROM api_cloud_workspaces w WHERE workspace_id='ws-bob'")
         .bind(&workspace)
         .execute(&pool)
         .await
