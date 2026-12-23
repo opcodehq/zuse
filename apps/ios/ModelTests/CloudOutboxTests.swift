@@ -310,7 +310,7 @@ import ZuseCore
     try await until("says why") { model.refusedMessages.count == 1 }
     XCTAssertEqual(
       WorkspaceModel.status(of: model.refusedMessages[0]),
-      "Not sent · Needs a paid plan or credits")
+      "Not sent · A plan or more credits are needed to run this.")
     XCTAssertEqual(model.draft, "Hi")
     XCTAssertTrue(model.unansweredMessages.isEmpty && model.sendingMessages.isEmpty)
     let tries = cloud.submits.count

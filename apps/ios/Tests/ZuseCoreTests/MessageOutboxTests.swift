@@ -150,7 +150,7 @@ private struct Bench {
   #expect(bench.fake.submits.map(\.id) == ["a", "b"])
   var saved = try await bench.store.load("s")
   #expect(saved.draft == "First" && saved.attachments?.count == 1)
-  #expect(saved.outbox?.first?.refusal?.words == "Needs a paid plan or credits")
+  #expect(saved.outbox?.first?.refusal?.words == "A plan or more credits are needed to run this.")
   // Starting again changes nothing: it is not sent again, and not given back again.
   await bench.outbox().start()
   try await Task.sleep(for: .milliseconds(50))

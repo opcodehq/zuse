@@ -51,6 +51,11 @@ struct QueuedMessages: View {
               Text(wait).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
             }
           }
+          .contextMenu {
+            if let wait = message.row?.waitText {
+              Button("Copy reference") { NativePlatform.copy(wait) }
+            }
+          }
           Spacer(minLength: 0)
         }
         .frame(maxHeight: .infinity).contentShape(Rectangle())

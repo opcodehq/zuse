@@ -148,16 +148,47 @@ private func entries(_ fixture: JSONValue) -> [(name: String, value: JSONValue)]
   }
 }
 
-@Test func aReferenceIsWhatTheServersLogHas() {
-  for (id, reference) in [
-    ("m-1", "MHGV8WPB"), ("", "WERC8GMR"), ("héllo ✓", "ASBWVVWA"),
-    ("0193e2a4-7b1c-7d3e-9f00-5a6b7c8d9e0f", "S1WYFADV"),
-  ] {
-    #expect(CloudMessages.reference(of: id) == reference)
+/// A file of crates/message-trace/fixtures. Missing is a failure, never a skip.
+private func traceFixture(_ name: String) throws -> [JSONValue] {
+  var folders: [URL] = []
+  if let fixtures = ProcessInfo.processInfo.environment["ZUSE_TRACE_FIXTURES"] {
+    folders.append(URL(fileURLWithPath: fixtures))
+  }
+  var folder = URL(fileURLWithPath: #filePath).resolvingSymlinksInPath().deletingLastPathComponent()
+  for _ in 0..<12 {
+    folders.append(folder.appendingPathComponent("crates/message-trace/fixtures"))
+    folder.deleteLastPathComponent()
+  }
+  for folder in folders {
+    if let data = try? Data(contentsOf: folder.appendingPathComponent(name)) {
+      return try JSONDecoder().decode(JSONValue.self, from: data).array
+    }
+  }
+  throw ClientError("No \(name): run through scripts/test-portable.sh")
+}
+
+@Test func aReferenceIsWhatTheServersLogHas() throws {
+  let vectors = try traceFixture("references.json")
+  #expect(vectors.count >= 6)
+  for vector in vectors {
+    let id = try #require(vector["messageId"].string)
+    #expect(CloudMessages.reference(of: id) == vector["ref"].string, "\(id)")
   }
   #expect(
     CloudMessages.Refusal(reason: "invalid", code: "cloud_task_input_too_large").detail(of: "m-1")
-      == "cloud_task_input_too_large · Reference: MHGV8WPB")
+      == "(invalid) Reference: MHGV8WPB")
+}
+
+@Test func theCodeTableIsTheSharedOne() throws {
+  let codes = try traceFixture("codes.json")
+  #expect(!codes.isEmpty && codes.count == MessageCodes.texts.count)
+  for code in codes {
+    let name = try #require(code["code"].string)
+    #expect(MessageCodes.texts[name] == code["text"].string, "\(name)")
+  }
+  // A code nobody knows still says something, and is shown itself.
+  #expect(MessageCodes.text("solar-flare") == "Something went wrong")
+  #expect(MessageCodes.reference("solar-flare", of: "m-1") == "(solar-flare) Reference: MHGV8WPB")
 }
 
 @Test func onlyAReceiptOrARefusalIsAnAnswer() {
@@ -172,14 +203,12 @@ private func entries(_ fixture: JSONValue) -> [(name: String, value: JSONValue)]
   #expect(CloudMessages.answer(reply(401, #"{"error":"unauthorized"}"#), messageID: "m") == .none)
 }
 
-@Test func aRefusalSaysWhyInWordsWhateverTheReason() {
-  let known = [
-    "invalid", "not-allowed", "conversation-unavailable", "model-not-offered",
-    "agent-not-connected", "file-missing", "plan-or-credits-needed", "message-changed",
-  ]
+@Test func aRefusalSaysWhyInWordsWhateverTheReason() throws {
   let general = CloudMessages.Refusal(reason: "solar-flare", code: "x").words
-  #expect(!general.isEmpty)
-  for reason in known {
+  #expect(general == "Something went wrong")
+  // Every reason the contract names has words of its own.
+  guard case .object(let refusals) = try contractFixture("refusals") else { return }
+  for reason in refusals.keys where !reason.hasPrefix("_") && reason != "from-a-newer-server" {
     #expect(CloudMessages.Refusal(reason: reason, code: "x").words != general, "\(reason)")
   }
 }
@@ -214,12 +243,12 @@ private func entries(_ fixture: JSONValue) -> [(name: String, value: JSONValue)]
   #expect(held("computer-asleep").onItsWay && held("computer-updating").onItsWay)
   #expect(held("turn-running").wait == .turn && held("solar-flare").wait == .turn)
   #expect(held("plan-or-credits-needed").wait == .person)
-  #expect(held("plan-or-credits-needed").waitText != nil && held("turn-running").waitText == nil)
+  #expect(held("plan-or-credits-needed").waitText?.contains("(plan-or-credits-needed) Reference: ") == true)
   #expect(record(["state": .string("accepted")]).onItsWay)
   #expect(record(["state": .string("teleporting")]).state == .other)
   #expect(!record(["state": .string("finished")]).onItsWay)
   // Missing optional fields and unknown codes read as something, never as a crash.
   let bare = record([:])
   #expect(bare.state == .other && bare.attempt == 1 && bare.heldReason == nil && !bare.endText.isEmpty)
-  #expect(record(["state": .string("failed"), "outcomeCode": .string("solar_flare")]).endText == "This message failed")
+  #expect(record(["state": .string("failed"), "outcomeCode": .string("solar_flare")]).endText == "Something went wrong")
 }

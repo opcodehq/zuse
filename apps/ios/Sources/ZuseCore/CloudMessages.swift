@@ -123,21 +123,9 @@ public enum CloudMessages {
     }
     /// What the row shows under its words, for whoever is asked about it.
     public func detail(of messageID: String) -> String {
-      "\(code) · Reference: \(CloudMessages.reference(of: messageID))"
+      MessageCodes.reference(reason, of: messageID)
     }
-    public var words: String {
-      switch reason {
-      case "invalid": "This message can’t be sent"
-      case "not-allowed": "You can’t send to this chat"
-      case "conversation-unavailable": "This chat isn’t available"
-      case "model-not-offered": "This model isn’t offered here"
-      case "agent-not-connected": "Connect this agent first"
-      case "file-missing": "An attached file is missing"
-      case "plan-or-credits-needed": "Needs a paid plan or credits"
-      case "message-changed": "This message changed"
-      default: "The cloud refused this message"
-      }
-    }
+    public var words: String { MessageCodes.text(reason) }
   }
   public enum Answer: Equatable, Sendable {
     case receipt(Receipt)
@@ -228,14 +216,9 @@ public struct MessageRecord: Equatable, Sendable, Identifiable {
   }
   /// Sent, and on its way into the transcript.
   public var onItsWay: Bool { wait == .computer || state == .delivered || state == .started }
-  /// What to say when it waits for a person.
+  /// What a held message waits for, with what to quote when asking about it.
   public var waitText: String? {
-    switch heldReason {
-    case "computer-needs-attention": "This computer needs attention"
-    case "plan-or-credits-needed": "Needs a paid plan or credits"
-    case "sender-access-changed": "The sender’s access to this chat changed"
-    default: nil
-    }
+    heldReason.map { MessageCodes.text($0) + " " + MessageCodes.reference($0, of: messageID) }
   }
   /// Why it ended, in the words of crates/protocol/src/failure_class.rs.
   public var endText: String {
@@ -243,13 +226,10 @@ public struct MessageRecord: Equatable, Sendable, Identifiable {
     case "model_capacity": "Model at capacity"
     case "cli_model_unsupported": "Model needs a newer Codex"
     case "auth_failed": "Agent sign-in failed"
-    case "harness_crash": "Agent stopped unexpectedly"
-    case "runtime_lost": "Computer lost this turn"
     case "network": "Agent couldn’t reach its provider"
     case "timeout": "Agent timed out"
-    case "stalled": "Agent stopped responding"
     case "not_started": "Agent didn’t start"
-    default: state == .failed ? "This message failed" : "This message was interrupted"
+    default: MessageCodes.text(outcomeCode ?? "")
     }
   }
 }
