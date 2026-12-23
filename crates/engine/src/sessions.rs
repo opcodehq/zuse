@@ -594,13 +594,6 @@ impl SessionsEngine {
     pub(crate) fn intern_chat(&self, chat: &str) -> bool {
         self.inner.interns.get().is_some_and(|z| z.runs_chat(chat))
     }
-    /// Whether this chat is an Intern's coordinator conversation.
-    pub(crate) fn is_intern_coordinator(&self, chat: &str) -> bool {
-        self.inner
-            .interns
-            .get()
-            .is_some_and(|z| z.coordinator(chat).ok().flatten().is_some())
-    }
     pub(crate) fn permission_rules_path(&self) -> std::path::PathBuf {
         self.inner.journal.permission_rules_path()
     }
@@ -1614,6 +1607,14 @@ impl SessionsEngine {
             .get(chat_id)
             .map(|h| (h.runtime_config.harness_id, h.steerable));
         live.is_some_and(|(harness, steerable)| steerable && !self.steers_mid_turn(harness))
+    }
+
+    /// A prompt sent now cannot join the chat's running turn: the agent reads
+    /// it only at the turn's end, or the turn takes no messages at all. It
+    /// waits in the queue and runs next. A send never stops the turn.
+    pub fn waits_for_turn_end(&self, chat_id: &str) -> bool {
+        self.turn_in_flight(chat_id)
+            && (!self.live_run_steerable(chat_id) || self.defers_to_turn_end(chat_id))
     }
 
     /// Whether an accepted agent update gates the chat's live run, so a new

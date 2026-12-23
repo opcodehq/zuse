@@ -11020,6 +11020,7 @@ impl Composer {
             connected: engine.is_some() && !offline,
             queues: queues(capabilities::MESSAGE_QUEUE_V1),
             queues_files: queues(capabilities::MESSAGE_QUEUE_ATTACHMENTS_V1),
+            cloud: engine.is_some_and(|engine| engine.cloud_target().is_some()),
         }
     }
 
@@ -11781,12 +11782,7 @@ impl Composer {
         let send_profile_scope = self.profile_scope.clone();
         let route = Route::of_engine(&engine);
         let is_cloud = route.is_cloud();
-        // A cloud computer makes no suggestions from this device's setting:
-        // its server drops the option from every run, so a message that
-        // carried it never matched the turn it was sent into.
-        let settings = resolved
-            .clone()
-            .settings(!is_cloud && crate::settings::current(cx).prompt_suggestions_enabled);
+        let settings = route.settings(resolved.clone(), cx);
         let task = cx.spawn(async move |this, cx| {
             let take = std::cell::RefCell::new(take);
             // Hand the message over and wait until it is taken. The composer

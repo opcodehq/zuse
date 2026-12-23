@@ -146,6 +146,18 @@ impl Route {
     pub(crate) fn is_cloud(&self) -> bool {
         matches!(self, Self::Cloud(_))
     }
+    /// The settings a message sent this way carries. A cloud computer makes
+    /// no suggestions from this device's setting: its server drops the
+    /// option from every run, so a message that carried it never matched the
+    /// turn it was sent into.
+    pub(crate) fn settings(
+        &self,
+        resolved: crate::pickers::ResolvedRunConfig,
+        cx: &gpui::App,
+    ) -> Settings {
+        let suggestions = crate::settings::current(cx).prompt_suggestions_enabled;
+        resolved.settings(!self.is_cloud() && suggestions)
+    }
     /// The cloud conversation `chat` is, for this device's outbox.
     pub(crate) fn conversation(&self, chat: &str) -> Option<outbox::Conversation> {
         match self {
