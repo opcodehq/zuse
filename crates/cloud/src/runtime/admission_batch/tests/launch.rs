@@ -59,6 +59,14 @@ async fn launched(
     let preview = json!({"workspace_id":id,"account_id":access.owner_id,"chat_id":format!("chat:{id}"),"initial_session_id":format!("session:{id}"),"wrapped_transcript_key":wrapped,"state":"provisioning","desired_state":"ready","request_config":settings});
     let release = json!({"manifest":{"commandAdmission":{"managedAgentVersion":1}},"harnesses":[{"agent":"codex","catalog":{"id":"codex","name":"Fixture","defaultModel":"fixture","models":[{"id":"fixture","label":"Fixture"}]}}]});
     let intent = json!({"runtimeMode":"approval-required","model":"fixture","reasoning":null,"modelOptions":{},"firstMessage":TEXT,"commandId":format!("launch:{id}"),"turnId":format!("turn:{id}"),"title":"Launch fixture","attachments":[]});
+    plan["admissionCiphertext"] = json!(
+        master
+            .seal_api(
+                &format!("task-admission:{}:{id}", access.owner_id),
+                &intent.to_string()
+            )
+            .unwrap()
+    );
     plan["initialTaskCommand"] = serde_json::to_value(
         control
             .prepare_initial_task_command(&preview, access, &intent, &release)
