@@ -127,6 +127,13 @@ pub(super) enum Step {
     /// A resume in flight finds the computer archived and restores it: it
     /// comes up on a new disk.
     WakeRestored,
+    /// A request of a released app that is no message: pause, or an edit
+    /// lease.
+    OldApp {
+        command: String,
+        /// The request's action, as that app words it.
+        action: Value,
+    },
     /// An agent sends a message into the conversation: a worker thread's
     /// report to its Intern, or an agent of another conversation.
     Agent {
@@ -187,6 +194,8 @@ pub(super) struct World<'a> {
     answered: Option<(String, Act, Reply)>,
     /// The server's answer to each answer a person gave, by its command.
     pub answers: BTreeMap<String, Result<Value, String>>,
+    /// The server's answer to the last request of a released app.
+    pub old_app: Option<Result<Value, String>>,
 }
 
 impl<'a> World<'a> {
@@ -252,6 +261,7 @@ impl<'a> World<'a> {
             disk: None,
             answered: None,
             answers: BTreeMap::new(),
+            old_app: None,
         }
     }
 
@@ -973,6 +983,20 @@ impl<'a> World<'a> {
                 };
                 let died = !answer && self.fault.lock().unwrap().is_none();
                 *self.fault.lock().unwrap() = before;
+                // An act may name a message by the queue id an older app
+                // gave it: the books are kept under the message's id.
+                let sent = packet;
+                let mut packet = sent.clone();
+                if let Packet::Act { message, .. } = &mut packet
+                    && !self.last.messages.contains_key(message.as_str())
+                    && let Some((id, _)) = self
+                        .last
+                        .messages
+                        .iter()
+                        .find(|(_, seen)| seen.row["queue_id"] == message.as_str())
+                {
+                    *message = id.clone();
+                }
                 if died {
                     // It had its answer when it died. What that was is read
                     // back for the model's books; no client hears it.
@@ -1055,10 +1079,10 @@ impl<'a> World<'a> {
                 };
                 self.say(
                     &format!("api-{server}"),
-                    format!("handled {} -> {text}", packet.label()),
+                    format!("handled {} -> {text}", sent.label()),
                 );
                 if answer {
-                    self.replies.push(Answer { to: packet, reply });
+                    self.replies.push(Answer { to: sent, reply });
                 } else {
                     // The process died after its commit: the reply is lost and
                     // a new process has none of the old one's memory.
@@ -1416,6 +1440,20 @@ impl<'a> World<'a> {
                         }
                     ),
                 );
+            }
+            Step::OldApp { command, action } => {
+                let said = server::old_app(&self.servers[0], &ids, &command, action, now).await;
+                self.say(
+                    "api-0",
+                    format!(
+                        "handled old app request {command} -> {}",
+                        match &said {
+                            Ok(answer) => answer.to_string(),
+                            Err(code) => format!("refused code={code}"),
+                        }
+                    ),
+                );
+                self.old_app = Some(said);
             }
             Step::WakeRestored => {
                 if lifecycle::waking(self.db).await.is_none() {

@@ -35,6 +35,43 @@ fn reply<T>(
     }
 }
 
+/// The request shape of an app that names its queued message by a queue id
+/// other than the message id.
+pub(super) const OWN_QUEUE_ID: u32 = 9;
+
+/// A request of a released app that is not a message: it pauses the queue,
+/// or takes, renews or finishes an edit of a waiting message.
+pub(super) async fn old_app(
+    control: &RuntimeControl,
+    ids: &db::Ids,
+    command: &str,
+    action: Value,
+    now: i64,
+) -> Result<Value, String> {
+    let action: wire::Action =
+        serde_json::from_value(action).map_err(|error| format!("harness: {error}"))?;
+    let request = wire::Request {
+        command_id: command.into(),
+        session_id: ids.session.clone(),
+        wake: wire::WakePolicy::PreserveSleep,
+        action,
+    };
+    control
+        .task_command_submit(&ids.workspace, &ids.access(), request, now)
+        .await
+        .map_err(|error| error.code.to_owned())
+}
+
+/// Whether the conversation's queue reads as paused.
+pub(super) async fn paused(control: &RuntimeControl, ids: &db::Ids) -> Result<bool, String> {
+    let query = ReadQuery {
+        since: None,
+        ids: None,
+        limit: None,
+    };
+    Ok(page(control, ids, &query).await?.paused.is_some())
+}
+
 /// A message goes in. `shape` 0 is the message route. Any other is the
 /// request a released app sends for the same message (its own command id):
 /// the plan's dedupe is the message id alone, so it must not matter.
@@ -66,7 +103,12 @@ pub(super) async fn submit(
         session_id: ids.session.clone(),
         wake: wire::WakePolicy::PreserveSleep,
         action: wire::Action::Queue {
-            queue_id: id.clone(),
+            // Older apps gave a queued message a queue id of its own.
+            queue_id: if shape == OWN_QUEUE_ID {
+                format!("q:{id}")
+            } else {
+                id.clone()
+            },
             message_id: id.clone(),
             input: submit.content.clone().into_input(submit.settings.clone()),
             hold_for_turn_end: submit.intent == Intent::Queue,

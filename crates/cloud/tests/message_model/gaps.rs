@@ -63,7 +63,7 @@ pub(super) enum Gap {
 }
 
 /// Empty when the server branch implements the plan.
-pub(super) const OPEN: &[Gap] = &[Gap::BusyAsleep];
+pub(super) const OPEN: &[Gap] = &[];
 
 /// Named cases that fail today because of an open gap: the case, the finding
 /// reported to the server stream, and words its failure must contain. A
