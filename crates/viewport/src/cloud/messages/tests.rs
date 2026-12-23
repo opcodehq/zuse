@@ -560,7 +560,16 @@ fn the_queue_list_and_the_activity_line_follow_the_records(cx: &mut gpui::TestAp
         json!({"sessionId":"chat","messageId":"next","act":{"verb":"retry"}})
     );
     assert_eq!(line(&f, cx), (true, "Waiting for agent…".to_owned()));
+    // Nothing changes: the reads go on, less and less often.
     f.tick(cx, 4);
+    assert_eq!(f.read(cx, 31, vec![])["since"], 31);
+    f.tick(cx, 4);
+    assert!(f.calls(methods::READ_MESSAGES).is_empty());
+    f.tick(cx, 2);
+    f.read(cx, 31, vec![]);
+    f.tick(cx, 8);
+    assert!(f.calls(methods::READ_MESSAGES).is_empty());
+    f.tick(cx, 1);
     f.read(
         cx,
         33,

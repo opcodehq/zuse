@@ -26,8 +26,10 @@ use zuse_protocol::presentation::QueueAction;
 pub(crate) const TICK: std::time::Duration = std::time::Duration::from_millis(500);
 /// An attempt without a reply is given up after 20 s and sent again.
 const ATTEMPT_TICKS: u32 = 40;
-/// While a record is on its way the records are read every 2 s.
+/// While a record is on its way the records are read: 2 s after anything
+/// changed, then less often, up to every 15 s.
 const POLL_TICKS: u32 = 4;
+const POLL_MAX_TICKS: u32 = 30;
 const ASSET_PREFIX: &str = "cloud-asset://";
 
 /// Ticks before the next attempt: 0.5 s, doubling to 5 s.
@@ -105,6 +107,8 @@ pub(crate) struct State {
     /// The last read had no answer.
     read_failed: bool,
     poll: u32,
+    /// Ticks between two polls; grows while nothing changes.
+    poll_every: u32,
     /// Messages shown from here because the transcript does not hold them.
     overlay: std::collections::HashSet<String>,
     ticker: Option<Task<()>>,
@@ -579,6 +583,10 @@ impl WorkspaceView {
     /// Read the open conversation's records: everything on the first read,
     /// then what changed since the last revision.
     pub(crate) fn read_cloud_messages(&mut self, cx: &mut Context<Self>) {
+        self.cloud.messages.poll_every = POLL_TICKS;
+        self.request_cloud_records(cx);
+    }
+    fn request_cloud_records(&mut self, cx: &mut Context<Self>) {
         if !self.cloud_server_commands() {
             return;
         }
@@ -599,7 +607,7 @@ impl WorkspaceView {
         messages.read = Some(id);
         messages.read_age = 0;
         messages.read_again = false;
-        messages.poll = POLL_TICKS;
+        messages.poll = messages.poll_every.max(POLL_TICKS);
         self.ensure_cloud_ticker(cx);
     }
     /// The records kept are those of `session`: another conversation's go.
@@ -629,6 +637,11 @@ impl WorkspaceView {
         if messages.revision.is_none() {
             messages.records.clear();
         }
+        if !read.records.is_empty() {
+            // Something moved: look again soon.
+            messages.poll_every = POLL_TICKS;
+            messages.poll = POLL_TICKS;
+        }
         for record in read.records {
             if Some(record.session_id.as_str()) != messages.session.as_deref() {
                 continue;
@@ -652,7 +665,7 @@ impl WorkspaceView {
             self.queue_unconfirmed.remove(&session);
         }
         if std::mem::take(&mut self.cloud.messages.read_again) {
-            self.read_cloud_messages(cx);
+            self.request_cloud_records(cx);
         }
     }
     /// Remove the messages shown from the records: the transcript's own
@@ -813,7 +826,9 @@ impl WorkspaceView {
         {
             messages.poll = messages.poll.saturating_sub(1);
             if messages.poll == 0 {
-                self.read_cloud_messages(cx);
+                messages.poll_every =
+                    (messages.poll_every.max(POLL_TICKS) * 3 / 2).min(POLL_MAX_TICKS);
+                self.request_cloud_records(cx);
             }
         }
         let busy = self.cloud_messages_busy();

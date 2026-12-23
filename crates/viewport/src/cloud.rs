@@ -515,7 +515,6 @@ impl WorkspaceView {
                 for key in [
                     "commandDeliveryMode",
                     "commandAdmissionVersion",
-                    "queueRunSelectionVersion",
                     "taskCommandCanEdit",
                 ] {
                     if merged[key].is_null() && !target[key].is_null() {
@@ -1506,7 +1505,6 @@ impl WorkspaceView {
                             for key in [
                                 "commandDeliveryMode",
                                 "commandAdmissionVersion",
-                                "queueRunSelectionVersion",
                                 "taskCommandCanEdit",
                             ] {
                                 target[key] = value[key].clone();
