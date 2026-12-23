@@ -89,7 +89,9 @@ pub(crate) fn history_context(
 }
 
 impl RuntimeControl {
-    pub(super) async fn save_task_admission_tx(
+    /// An admission as creation's batch stores it.
+    #[cfg(test)]
+    async fn save_task_admission_tx(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         owner: &str,

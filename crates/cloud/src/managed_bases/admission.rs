@@ -200,6 +200,11 @@ async fn admission_case_with(
         include_str!("../../migrations/0020_staging_managed_base_candidates.sql"),
         include_str!("../../migrations/0023_managed_base_admission_lock.sql"),
         include_str!("../../migrations/0025_admission_read_batch.sql"),
+        include_str!("../../migrations/0017_account_events.sql"),
+        include_str!("../../migrations/0021_runtime_repairs.sql"),
+        include_str!("../../migrations/0026_task_command_admission.sql"),
+        crate::runtime::messages::MIGRATION,
+        include_str!("../../migrations/0034_runtime_releases.sql"),
         include_str!("../../migrations/0031_machine_images.sql"),
         if user_image {
             crate::project_caches::user_images::MIGRATION
@@ -306,7 +311,7 @@ async fn admission_case_with(
             .code,
         "managed_base_unavailable_for_agent"
     );
-    let mut r = release();
+    let mut r = super::tests::admitted();
     r.manifest.rust_github_credentials_version = Some(1);
     if user_image {
         r.initial_runtime_bootstrap =

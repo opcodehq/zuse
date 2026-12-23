@@ -857,12 +857,6 @@ pub fn router(state: AppState, origins: Vec<HeaderValue>) -> Router {
                 post(provider_grant).layer(DefaultBodyLimit::max(24 * 1024)),
             )
             .route(
-                "/v1/cloud/workspaces/{id}/commands",
-                post(command_enqueue).layer(DefaultBodyLimit::max(
-                    zuse_protocol::cloud_commands::MAX_ENVELOPE_BYTES,
-                )),
-            )
-            .route(
                 "/v1/cloud/workspaces/{id}/commands/watch",
                 get(command_watch),
             )
@@ -2458,28 +2452,6 @@ async fn archive_status(
     ))
 }
 
-async fn command_enqueue(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-    headers: HeaderMap,
-    body: Result<Json<zuse_protocol::cloud_commands::CommandEnvelope>, JsonRejection>,
-) -> Result<(StatusCode, Json<Value>), ApiError> {
-    let access = state.access(&headers, AccessKind::Content).await?;
-    state.store.workspace(&access, &id).await?;
-    let Json(command) = body.map_err(|_| ApiError::bad_request("cloud_command_not_eligible"))?;
-    let runtime = state
-        .runtime
-        .as_ref()
-        .ok_or_else(|| ApiError::unavailable("cloud_runtime_disabled"))?;
-    Ok((
-        StatusCode::ACCEPTED,
-        Json(
-            runtime
-                .command_enqueue(&id, &access, command, chrono::Utc::now().timestamp_millis())
-                .await?,
-        ),
-    ))
-}
 async fn command_status(
     State(state): State<AppState>,
     Path((id, command)): Path<(String, String)>,

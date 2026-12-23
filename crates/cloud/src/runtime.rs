@@ -90,7 +90,6 @@ pub struct RuntimeConfig {
     staging_candidate: Option<Arc<crate::managed_bases::candidate::StagingBasePin>>,
     master: MasterKey,
     signer: TicketSigner,
-    command_admission_creation: bool,
     idle_ms: i64,
     creation_accounts: crate::access_policy::Accounts,
     legacy_auth_url: Option<String>,
@@ -135,15 +134,6 @@ impl RuntimeConfig {
                 .filter(|s| !s.is_empty())
                 .map(str::to_owned)
                 .collect(),
-            // Current desktops send every follow-up message as a task
-            // command; a workspace created without command admission accepts
-            // only its first message. On unless explicitly turned off.
-            command_admission_creation: match env::var("ZUSE_CLOUD_COMMAND_ADMISSION_V2") {
-                Err(env::VarError::NotPresent) => true,
-                Ok(v) if v == "true" => true,
-                Ok(v) if v == "false" => false,
-                _ => anyhow::bail!("Invalid ZUSE_CLOUD_COMMAND_ADMISSION_V2"),
-            },
             idle_ms,
             master: MasterKey::parse(&encryption)
                 .map_err(|_| anyhow::anyhow!("Invalid cloud data encryption key"))?,
@@ -185,7 +175,6 @@ pub struct RuntimeControl {
     pub(crate) user_image_control: crate::project_caches::user_images::worker::UserImageControl,
     task_command_schema_ready: tokio::sync::OnceCell<bool>,
     update_swap_schema_ready: tokio::sync::OnceCell<bool>,
-    command_admission_creation: bool,
     recreation_schema_ready: tokio::sync::OnceCell<bool>,
     fast_start_accounts: crate::access_policy::Accounts,
     master: MasterKey,
@@ -334,7 +323,6 @@ impl RuntimeControl {
         control.runtime_releases = runtime_updates::RuntimeReleaseConfig::from_env()?;
         control.harness_bundles = harness_updates::HarnessBundleConfig::from_env()?;
         control.idle_ms = config.idle_ms;
-        control.command_admission_creation = config.command_admission_creation;
         control.recovery_enabled = config.recovery_enabled;
         control.recovery_workspaces = config.recovery_workspaces;
         control.creation_accounts = config.creation_accounts;
@@ -409,7 +397,6 @@ impl RuntimeControl {
             startup_schema: tokio::sync::OnceCell::new(),
             task_command_schema_ready: tokio::sync::OnceCell::new(),
             update_swap_schema_ready: tokio::sync::OnceCell::new(),
-            command_admission_creation: false,
             fast_start_accounts: Default::default(),
             pool,
             master,
@@ -485,7 +472,7 @@ impl RuntimeControl {
         self.task_command_delivery_available().await?;
         if self.creation_enabled() {
             self.admission_batch_available().await?;
-            if self.command_admission_creation && !self.task_command_creation_available().await? {
+            if !self.task_command_creation_available().await? {
                 return Err(ApiError::unavailable("cloud_task_command_schema_not_ready"));
             }
             self.allocation_ready().await?;
