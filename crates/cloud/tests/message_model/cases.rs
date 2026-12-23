@@ -1762,8 +1762,7 @@ case!(
         let reply = deliver(world).await?;
         expect(
             world,
-            receipt(&reply) == Some(MessageState::Held)
-                && state(world, &steer) == Some(S::Waiting),
+            receipt(&reply) == Some(MessageState::Held) && state(world, &steer) == Some(S::Waiting),
             &format!(
                 "the steer with a file to be accepted and held until the turn ends; the answer was {}, the record is {:?}",
                 said(&reply),
