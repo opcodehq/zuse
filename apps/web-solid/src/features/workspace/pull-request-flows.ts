@@ -89,9 +89,10 @@ export const queued = (flows: PullRequestFlows, url: string) => flows.queue.find
 export const repositoryQueue = (flows: PullRequestFlows, repository: string) =>
   flows.queue.filter((entry) => entry.repository.toLowerCase() === repository.toLowerCase());
 
-/** The latest restack that touched `url`. */
-export function restackFor(flows: PullRequestFlows, url: string): Restack | undefined {
-  return flows.restacks.filter((restack) => restack.items.some((item) => item.url === url)).reduce<Restack | undefined>((latest, restack) => (!latest || restack.updatedAt >= latest.updatedAt ? restack : latest), undefined);
+/** The latest restack that touched the stack `url` is in: one that starts higher up doesn't list those below it. */
+export function restackFor(flows: PullRequestFlows, url: string, stack: PullRequestStack | null): Restack | undefined {
+  const urls = new Set([url, ...(stack?.entries ?? []).map((entry) => entry.url)]);
+  return flows.restacks.filter((restack) => restack.items.some((item) => urls.has(item.url))).reduce<Restack | undefined>((latest, restack) => (!latest || restack.updatedAt >= latest.updatedAt ? restack : latest), undefined);
 }
 
 export interface StackRow {
@@ -111,7 +112,7 @@ export interface StackRow {
 export function stackRows(stack: PullRequestStack, flows: PullRequestFlows, url: string): StackRow[] {
   const urls = new Set(stack.entries.map((entry) => entry.url));
   const group = queued(flows, url)?.stack;
-  const restack = restackFor(flows, url);
+  const restack = restackFor(flows, url, stack);
   const rows: StackRow[] = stack.entries.map((entry) => {
     const inQueue = queued(flows, entry.url);
     const step = restack && restack.state !== "done" ? restack.items.find((item) => item.url === entry.url)?.step : undefined;
@@ -131,7 +132,7 @@ export function stackRows(stack: PullRequestStack, flows: PullRequestFlows, url:
 
 /** The one sentence under the stack: why it needs attention, or how far a merge has come. */
 export function stackNote(stack: PullRequestStack, flows: PullRequestFlows, url: string): { text: string; tone: "danger" | "warning" | "muted"; chatId?: string } | null {
-  const restack = restackFor(flows, url);
+  const restack = restackFor(flows, url, stack);
   if (restack?.state === "running") return null;
   const group = queued(flows, url)?.stack;
   const members = group ? flows.queue.filter((entry) => entry.stack === group) : [];
@@ -155,7 +156,7 @@ export interface StackActions {
 }
 
 export function stackActions(stack: PullRequestStack, flows: PullRequestFlows, url: string): StackActions {
-  const running = restackFor(flows, url)?.state === "running";
+  const running = restackFor(flows, url, stack)?.state === "running";
   const merging = stack.entries.some((entry) => { const row = queued(flows, entry.url); return !!row && !finished(row); });
   const behind = stack.entries.some((entry) => entry.needsRestack);
   const draft = [...stack.entries].reverse().find((entry) => entry.isDraft);
@@ -167,8 +168,8 @@ export function stackActions(stack: PullRequestStack, flows: PullRequestFlows, u
 }
 
 /** Changes to these mean the stack itself may have changed, so it is read again. */
-export function stackKey(flows: PullRequestFlows, url: string): string {
-  const restack = restackFor(flows, url);
+export function stackKey(flows: PullRequestFlows, url: string, stack: PullRequestStack | null): string {
+  const restack = restackFor(flows, url, stack);
   const group = queued(flows, url)?.stack;
   const merged = flows.queue.filter((entry) => entry.url === url || (group && entry.stack === group)).map((entry) => `${entry.number}:${finished(entry) ? entry.state : ""}`);
   return JSON.stringify([restack?.id, restack?.state, merged]);

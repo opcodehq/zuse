@@ -37,6 +37,13 @@ test("a conflict names the chat resolving it", () => {
   assert.deepEqual(stackNote(stack([2, 3]), stopped, url(1)), { text: "Handed over.", tone: "danger", chatId: "c" });
 });
 
+test("a pull request below shows a restack that starts above it", () => {
+  const above: Restack = { ...restack("conflict", [], { message: "Handed over.", chatId: "c" }), items: [{ number: 3, url: url(3), step: "conflict" }] };
+  assert.equal(stackRows(stack([3]), flows([], [above]), url(1))[0]!.status?.label, "Conflict");
+  assert.equal(stackNote(stack([3]), flows([], [above]), url(1))?.text, "Handed over.");
+  assert.equal(stackActions(stack([3]), flows([], [{ ...above, state: "running" }]), url(1)).restack, false);
+});
+
 test("merging a stack keeps the merged ones under the open ones", () => {
   const merging = flows([entry(2, "waitingForChecks"), entry(3, "queued", { position: 2 }), entry(1, "merged")]);
   const rows = stackRows(stack([], [3, 2]), merging, url(3));
@@ -58,7 +65,7 @@ test("the queue belongs to one repository and carries its reasons", () => {
 });
 
 test("the stack is read again when something merged or a restack ended, not on every step", () => {
-  const before = stackKey(flows([entry(1, "updating"), entry(2, "queued")]), url(2));
-  assert.equal(stackKey(flows([entry(1, "waitingForChecks"), entry(2, "queued")]), url(2)), before);
-  assert.notEqual(stackKey(flows([entry(1, "merged"), entry(2, "queued")]), url(2)), before);
+  const before = stackKey(flows([entry(1, "updating"), entry(2, "queued")]), url(2), null);
+  assert.equal(stackKey(flows([entry(1, "waitingForChecks"), entry(2, "queued")]), url(2), null), before);
+  assert.notEqual(stackKey(flows([entry(1, "merged"), entry(2, "queued")]), url(2), null), before);
 });

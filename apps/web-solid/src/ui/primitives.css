@@ -41,7 +41,7 @@
 .menu-item[data-highlighted] { background: var(--hover); }
 .menu-item[data-disabled] { opacity: 0.5; cursor: default; }
 .menu-item[data-danger="true"] { color: var(--danger); }
-.menu-sep { height: 1px; margin: 4px 2px; background: var(--border); }
+.menu-sep { height: 1px; border: 0; margin: 4px 2px; background: var(--border); }
 .menu-label { padding: 6px 8px 2px; font-size: var(--text-xs); color: var(--text-faint); }
 .dialog-overlay { position: fixed; inset: 0; background: rgb(0 0 0 / 0.5); z-index: 60; }
 .dialog {

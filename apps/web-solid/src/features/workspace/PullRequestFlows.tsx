@@ -43,7 +43,7 @@ export function createStack(target: () => Target, url: () => string, version: ()
   const [stack, setStack] = createSignal<PullRequestStack | null>(null);
   let seq = 0;
   // By value: a frame that changes nothing here must not drop the read under way.
-  const due = createMemo(() => { const value = flows(), at = version(); return value && at ? JSON.stringify([at, stackKey(value, url()), url()]) : null; });
+  const due = createMemo(() => { const value = flows(), at = version(); return value && at ? JSON.stringify([at, stackKey(value, url(), stack()), url()]) : null; });
   createEffect(() => [due(), url()] as const, ([ready, link]) => {
     if (!ready) return;
     const read = () => {
@@ -251,7 +251,8 @@ export function StartOnTop(props: { target: Target; url: string; number: number;
       }
     >
       <form id="ws-stack-start" class="ws-stack-start" onSubmit={submit}>
-        <TextField aria-label="Title" placeholder="Title" value={title()} onInput={(e) => setTitle(e.currentTarget.value)} autofocus />
+        {/* After the menu this opened from hands focus back. */}
+        <TextField aria-label="Title" placeholder="Title" value={title()} onInput={(e) => setTitle(e.currentTarget.value)} ref={(input: HTMLInputElement) => { requestAnimationFrame(() => input.focus()); }} />
         <Show when={error()}><div class="ws-danger ws-small" role="alert">{error()}</div></Show>
       </form>
     </Dialog>

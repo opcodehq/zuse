@@ -220,4 +220,16 @@ impl PullRequestFlows {
             .filter(|restack| restack.items.iter().any(|item| item.url == url))
             .max_by_key(|restack| restack.updated_at)
     }
+
+    /// The latest restack that touched any of the stack `url` is in: one that
+    /// starts higher up doesn't list the pull requests below it.
+    pub fn stack_restack(&self, stack: Option<&PullRequestStack>, url: &str) -> Option<&Restack> {
+        stack
+            .into_iter()
+            .flat_map(|stack| &stack.entries)
+            .map(|pr| pr.url.as_str())
+            .chain([url])
+            .filter_map(|url| self.restack(url))
+            .max_by_key(|restack| restack.updated_at)
+    }
 }

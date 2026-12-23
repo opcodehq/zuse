@@ -107,7 +107,7 @@ fn stack_note(
     flows: &PullRequestFlows,
     url: &str,
 ) -> Option<(String, Tone)> {
-    let restack = flows.restack(url);
+    let restack = flows.stack_restack(Some(stack), url);
     if restack.is_some_and(|restack| restack.state == RestackState::Running) {
         return None;
     }
@@ -327,7 +327,9 @@ impl PullRequestFlowControl {
             .filter(|e| e.url == self.url || (group.is_some() && e.stack == group))
             .map(|e| (e.number, e.state.finished().then_some(e.state)))
             .collect();
-        let restack = flows.restack(&self.url).map(|r| (&r.id, r.state));
+        let restack = flows
+            .stack_restack(self.stack.as_ref(), &self.url)
+            .map(|r| (&r.id, r.state));
         let key = format!("{shown}\n{work:?}{restack:?}");
         if key == self.stack_key {
             return;
@@ -520,7 +522,7 @@ impl PullRequestFlowControl {
         };
         let active = |url: &str| flows.queued(url).is_some_and(|e| !e.state.finished());
         let running = flows
-            .restack(&control.url)
+            .stack_restack(Some(stack), &control.url)
             .is_some_and(|restack| restack.state == RestackState::Running);
         let merging = stack.entries.iter().any(|pr| active(&pr.url));
         let restack = stack.needs_restack() && !running && !merging;
@@ -1051,6 +1053,8 @@ mod tests {
             Some(("Rebasing".into(), Tone::Running))
         );
         assert_eq!(stack_note(&stack(Some(2)), &flows, &url(2)), None);
+        // One below it, which the restack doesn't list, says the same.
+        assert_eq!(stack_note(&stack(Some(2)), &flows, &url(1)), None);
     }
 
     #[test]
