@@ -8,7 +8,7 @@ import { Icon } from "@/ui/Icon";
 import { GlyphSpinner } from "@/ui/loaders";
 import { IconButton, Menu, type MenuItem } from "@/ui/primitives";
 import { createEffect, createMemo, createSignal, For, Show, untrack } from "solid-js";
-import { active, backendName, findingLocation, openLine, resolvedFindings, samePr, severityLabel, statusLine, type Backend, type Choice, type Detail, type Finding, type Request, type ReviewThread, type Run } from "./model";
+import { active, autoLine, backendName, findingLocation, openLine, resolvedFindings, samePr, severityLabel, statusLine, type AutoReview, type Backend, type Choice, type Detail, type Finding, type Request, type ReviewThread, type Run } from "./model";
 
 import "./reviews.css";
 
@@ -42,6 +42,7 @@ export function PullRequestReview(props: {
   const connected = () => state.connection.kind === "connected";
   const [expanded, setExpanded] = createSignal(true);
   const [runs, setRuns] = createSignal<Run[]>([]);
+  const [auto, setAuto] = createSignal<AutoReview | null>(null);
   const [setup, setSetup] = createSignal<Setup | null>(null);
   const [accounts, setAccounts] = createSignal<Account[]>([]);
   const [picked, setPicked] = createSignal<Choice | null>(storedChoice());
@@ -96,10 +97,15 @@ export function PullRequestReview(props: {
     lastRefresh = Date.now();
     const fence = context();
     try {
-      const value = await rpc.call<Run[] | null>(M.LIST_CODE_REVIEWS, target());
+      const [value, automatic] = await Promise.all([
+        rpc.call<Run[] | null>(M.LIST_CODE_REVIEWS, target()),
+        // An older device has no automatic review.
+        rpc.call<AutoReview | null>(M.GET_AUTO_REVIEW, { ...target(), url: props.url }).catch(() => null),
+      ]);
       const rows = (Array.isArray(value) ? value : []).filter((r) => r?.request && samePr(r.request.url, props.url));
       if (fence !== context()) return;
       setRuns(rows);
+      setAuto(automatic);
       // Refresh the pane once a run lands on GitHub so the posted comments show up in Feedback.
       const head = rows[0];
       const seen = head ? `${head.id}:${head.stage}` : "";
@@ -118,6 +124,7 @@ export function PullRequestReview(props: {
     () =>
       untrack(() => {
         setRuns([]);
+        setAuto(null);
         setSetup(null);
         setAccounts([]);
         setNotice("");
@@ -214,7 +221,8 @@ export function PullRequestReview(props: {
   const disabled = () => starting() || running() || !connected() || setup()?.installed !== true;
   const error = () => notice() || (latest() && !active(latest()!.stage) ? latest()!.error : null);
   /** Why the button is off on this device; a plain note, not an error. */
-  const note = () => (setup() && !setup()!.installed ? setup()!.message : null);
+  const note = () => (setup() && !setup()!.installed ? setup()!.message : null) ?? (running() ? null : auto()?.reason);
+  const line = (text: string) => [text, autoLine(auto(), latest())].filter(Boolean).join(" · ");
 
   return (
     <section class="ws-pr-section pr-review" aria-label="Zuse Review">
@@ -233,14 +241,14 @@ export function PullRequestReview(props: {
           when={!running() && rows().length}
           fallback={
             <p class="pr-review-status" role="status">
-              {statusLine(latest(), props.head)}
+              {line(statusLine(latest(), props.head))}
             </p>
           }
         >
           <div class="pr-review-result" role="status">
             <p class="pr-review-headline">{detail()?.headline || statusLine(latest(), props.head)}</p>
             <p class="pr-review-status">
-              {openLine(rows(), resolved()) ?? statusLine(latest(), props.head)}
+              {line(openLine(rows(), resolved()) ?? statusLine(latest(), props.head))}
               {stale() ? " · new commits since this review" : ""}
             </p>
           </div>

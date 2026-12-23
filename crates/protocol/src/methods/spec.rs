@@ -671,6 +671,9 @@ pub const METHODS: &[Method] = &[
     m(LIST_CODE_REVIEWS).device(),
     m(GET_CODE_REVIEW).device(),
     m(CANCEL_CODE_REVIEW).device(),
+    m(GET_AUTO_REVIEW).device().read(),
+    m(GET_REVIEW_SETTINGS).device().read(),
+    m(SET_REVIEW_SETTINGS).device(),
     m(POST_CHANGE_REQUEST_COMMENT)
         .device()
         .activity()

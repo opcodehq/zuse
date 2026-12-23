@@ -24,9 +24,10 @@ const BillingPage = lazy(() => import("@/features/plugins-cloud/cloud/BillingPag
 const MachineSettings = lazy(() => import("@/features/plugins-cloud/cloud/MachineSettings").then((m) => ({ default: m.MachineSettings })));
 const AgentAccounts = lazy(() => import("@/features/plugins-cloud/cloud/AgentAccounts").then((m) => ({ default: m.AgentAccounts })));
 const Environments = lazy(() => import("@/features/plugins-cloud/cloud/Environments").then((m) => ({ default: m.Environments })));
+const PullRequests = lazy(() => import("./pages/PullRequests").then((m) => ({ default: m.PullRequests })));
 const Shortcuts = lazy(() => import("./pages/Shortcuts").then((m) => ({ default: m.Shortcuts })));
 
-export type SectionId = "general" | "providers" | "defaults" | "plugins" | "devices" | "cloud" | "appearance" | "notifications" | "shortcuts" | "experimental" | "archived"
+export type SectionId = "general" | "providers" | "defaults" | "plugins" | "devices" | "cloud" | "appearance" | "notifications" | "pull-requests" | "shortcuts" | "experimental" | "archived"
   // Workspace and cloud pages of the hosted app, which has no computer of its own to set up.
   | "workspace" | "billing" | "slack" | "machine" | "subscriptions" | "environments";
 
@@ -47,6 +48,7 @@ const SECTIONS: Section[] = [
   { id: "cloud", icon: "cloud", label: () => t("native-cloud_workspaces", "Cloud workspaces") },
   { id: "appearance", icon: "pen", label: () => t("settings-settings_page_appearance", "Appearance") },
   { id: "notifications", icon: "bell", label: () => t("settings-settings_page_notifications", "Notifications") },
+  { id: "pull-requests", icon: "git-branch", label: () => t("native-pull_requests", "Pull requests") },
   { id: "shortcuts", icon: "keyboard", label: () => t("settings-settings_page_keyboard_shortcuts", "Keyboard shortcuts") },
   { id: "experimental", icon: "flag", label: () => t("settings-experimental", "Experimental") },
   { id: "archived", icon: "archive-minimalistic", label: () => t("projects-projects_sidebar_archived_chats", "Archived chats") },
@@ -88,6 +90,7 @@ const ALIASES: Record<string, SectionId> = {
   cloud: "cloud",
   appearance: "appearance",
   notifications: "notifications",
+  "pull-requests": "pull-requests",
   shortcuts: "shortcuts",
   experimental: "experimental",
   archived: "archived",
@@ -348,6 +351,7 @@ export function Settings() {
             <Match when={section() === "defaults"}><Scroll><Defaults /></Scroll></Match>
             <Match when={section() === "appearance"}><Scroll><Appearance /></Scroll></Match>
             <Match when={section() === "notifications"}><Scroll><Notifications /></Scroll></Match>
+            <Match when={section() === "pull-requests"}><Scroll><PullRequests /></Scroll></Match>
             <Match when={section() === "shortcuts"}><Scroll><Shortcuts /></Scroll></Match>
             <Match when={section() === "experimental"}><Scroll><Experimental /></Scroll></Match>
             <Match when={section() === "devices"}><Scroll><DevicesSettings /></Scroll></Match>

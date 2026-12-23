@@ -808,6 +808,8 @@ impl EngineCore {
         let usage = usage::Usage::local(profile.store_root().join("journals"));
         let pr_watches =
             pr_watch::PrWatches::open(profile.store_root(), workspace.clone(), doc_host.clone())?;
+        let code_reviews = code_reviews::CodeReviews::shared(data_dir);
+        pr_watches.set_reviewer(code_reviews.clone(), agent_accounts.clone());
         pr_watches.start();
         pr_watches.follow_sessions(sessions.watch_sessions());
         boot.mark("access_pr_watches");
@@ -894,7 +896,7 @@ impl EngineCore {
             spaces_sync,
             uploads,
             visuals: visuals::Visuals::default(),
-            _code_reviews: code_reviews::CodeReviews::shared(data_dir),
+            _code_reviews: code_reviews,
             runtime_phones: std::sync::atomic::AtomicBool::new(false),
             simulators: zuse_simulator::Simulators::managed(
                 profile.store_root().join("simulator-tools"),
@@ -940,6 +942,10 @@ impl EngineCore {
     /// Attach the auth service (before building the RPC service / relays).
     pub fn set_auth(&self, auth: Auth) {
         self.use_account_phones(
+            cloud::identity::CloudIdentity::workspace(auth.clone())
+                .with_account(Some(self.account.clone())),
+        );
+        self.pr_watches.set_review_identity(
             cloud::identity::CloudIdentity::workspace(auth.clone())
                 .with_account(Some(self.account.clone())),
         );

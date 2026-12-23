@@ -76,6 +76,44 @@ pub struct ReviewRun {
     /// was handed over; then Medium-or-worse counts as posted, the reviewer's rule.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub posted_findings: Option<Vec<String>>,
+    /// Started by the engine for a new pull request or a push, not by a person.
+    #[serde(default)]
+    pub automatic: bool,
+}
+
+/// What automatic review is doing for one pull request (`GetAutoReview`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AutoReviewPhase {
+    /// Nothing to say beyond the latest run.
+    #[default]
+    Idle,
+    /// A review or a fix is due; `reason` says what it waits for.
+    Waiting,
+    /// A review or a fix is due but can't run here; `reason` says why.
+    Skipped,
+    /// The latest findings were sent to the chat, which is working on them.
+    Fixing,
+    /// The chat finished that work without pushing a commit.
+    NotFixed,
+    /// Findings are still open after the last allowed round.
+    Stopped,
+    /// The review after a round of fixes found nothing open.
+    Resolved,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutoReviewStatus {
+    /// The settings that apply to this pull request's repository.
+    pub auto_review: bool,
+    pub fix_review_findings: bool,
+    pub phase: AutoReviewPhase,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// Rounds of fixes sent to the chat since the findings were last clear.
+    pub round: usize,
+    pub max_rounds: usize,
 }
 
 /// How serious a finding is, worst first.

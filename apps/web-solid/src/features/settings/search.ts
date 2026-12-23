@@ -185,6 +185,28 @@ export const SETTING_SEARCH_ENTRIES: readonly SettingSearchEntry[] = [
     description: "Run agents on cloud computers that keep working after you close the browser.",
     keywords: ["cloud", "workspaces", "vm", "remote", "repositories"],
   },
+  // ---- Pull requests ----
+  {
+    section: "pull-requests",
+    group: "Zuse Review",
+    title: "Review new pull requests",
+    description: "Review pull requests your chats open, and again when they push.",
+    keywords: ["review", "code review", "automatic", "pr", "github"],
+  },
+  {
+    section: "pull-requests",
+    group: "Zuse Review",
+    title: "Fix what the review finds",
+    description: "Send findings back to the chat that opened the pull request.",
+    keywords: ["review", "findings", "fix", "pr"],
+  },
+  {
+    section: "pull-requests",
+    group: "Repositories",
+    title: "Repositories",
+    description: "Turn automatic review and fixes on or off for one repository.",
+    keywords: ["review", "repository", "override", "pr"],
+  },
   // ---- Shortcuts ----
   {
     section: "shortcuts",

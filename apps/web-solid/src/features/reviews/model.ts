@@ -22,6 +22,18 @@ export interface Run {
   error: string | null;
   activity?: string[];
   reviewUrl?: string | null;
+  /** Started by the engine for a new pull request or a push. */
+  automatic?: boolean;
+}
+/** GetAutoReview (protocol `AutoReviewStatus`): what automatic review is doing for one pull request. */
+export interface AutoReview {
+  autoReview: boolean;
+  fixReviewFindings: boolean;
+  phase: "idle" | "waiting" | "skipped" | "fixing" | "notFixed" | "stopped" | "resolved";
+  /** One sentence for a wait or a refusal. */
+  reason?: string | null;
+  round: number;
+  maxRounds: number;
 }
 export interface Choice {
   backend: Backend;
@@ -58,6 +70,25 @@ export function statusLine(run: Run | undefined, head?: string): string {
       if (head && run.head && run.head !== head) return "New commits since the last review";
       const found = run.unresolved ? `${run.findings} inline · ${run.unresolved} unverified` : run.findings ? issues(run.findings) : "No inline findings";
       return run.reviewUrl ? `${found} · posted to GitHub` : found;
+  }
+}
+
+const rounds = (n: number) => `${n} round${n === 1 ? "" : "s"}`;
+
+/** What automatic review adds to the status line, after a dot; null when it has nothing to add. */
+export function autoLine(auto: AutoReview | null, run: Run | undefined): string | null {
+  if (run && active(run.stage)) return run.automatic ? "started automatically" : null;
+  switch (auto?.phase) {
+    case "fixing":
+      return `fixing, round ${auto.round} of ${auto.maxRounds}`;
+    case "notFixed":
+      return "the chat pushed no fix";
+    case "stopped":
+      return `stopped after ${rounds(auto.round)} of fixes`;
+    case "resolved":
+      return `fixed in ${rounds(auto.round)}`;
+    default:
+      return null;
   }
 }
 

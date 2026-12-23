@@ -72,6 +72,7 @@ pub struct PullRequestReview {
     picked: Option<Choice>,
     accounts: Vec<AgentAccount>,
     runs: Vec<ReviewRun>,
+    auto: AutoReviewStatus,
     installed: Option<bool>,
     setup_message: Option<String>,
     starting: bool,
@@ -140,6 +141,31 @@ pub(crate) fn status_line(run: Option<&ReviewRun>, head: Option<&str>) -> String
     }
 }
 
+/// What automatic review adds to the status line, after a dot; `None` when it
+/// has nothing to add.
+pub(crate) fn auto_line(auto: &AutoReviewStatus, run: Option<&ReviewRun>) -> Option<String> {
+    if let Some(run) = run.filter(|r| r.stage.active()) {
+        return run.automatic.then(|| "started automatically".into());
+    }
+    let rounds = || {
+        format!(
+            "{} round{}",
+            auto.round,
+            if auto.round == 1 { "" } else { "s" }
+        )
+    };
+    match auto.phase {
+        AutoReviewPhase::Fixing => Some(format!(
+            "fixing, round {} of {}",
+            auto.round, auto.max_rounds
+        )),
+        AutoReviewPhase::NotFixed => Some("the chat pushed no fix".into()),
+        AutoReviewPhase::Stopped => Some(format!("stopped after {} of fixes", rounds())),
+        AutoReviewPhase::Resolved => Some(format!("fixed in {}", rounds())),
+        AutoReviewPhase::Idle | AutoReviewPhase::Waiting | AutoReviewPhase::Skipped => None,
+    }
+}
+
 impl PullRequestReview {
     pub fn new(
         state: Entity<AppState>,
@@ -161,6 +187,7 @@ impl PullRequestReview {
             picked: None,
             accounts: vec![],
             runs: vec![],
+            auto: Default::default(),
             installed: None,
             setup_message: None,
             starting: false,
@@ -295,7 +322,18 @@ impl PullRequestReview {
                         .client()
                         .call(methods::LIST_CODE_REVIEWS, params.clone())
                         .await;
+                    let mut target = params.clone();
+                    let _ = this.update(cx, |page, _| target["url"] = page.url.clone().into());
+                    // An older device has no automatic review.
+                    let auto = engine
+                        .client()
+                        .call(methods::GET_AUTO_REVIEW, target)
+                        .await
+                        .ok()
+                        .and_then(|value| serde_json::from_value(value).ok())
+                        .unwrap_or_default();
                     let _ = this.update(cx, |page, cx| {
+                        page.auto = auto;
                         match rows {
                             Ok(value) => page.accept(value, cx),
                             Err(e) => page.notice = Some(format!("Couldn't load reviews: {e}")),
@@ -482,6 +520,16 @@ impl Render for PullRequestReview {
                     .then(|| self.setup_message.clone())
                     .flatten()
             });
+
+        // Why an automatic review or fix is waiting; a plain note, not an error.
+        let note = self
+            .auto
+            .reason
+            .clone()
+            .filter(|_| !running && error.is_none());
+        let suffix = auto_line(&self.auto, latest.as_ref())
+            .map(|text| format!(" · {text}"))
+            .unwrap_or_default();
 
         let header = div()
             .flex()
@@ -700,7 +748,7 @@ impl Render for PullRequestReview {
                                 .text_size(crate::typography::text_xs())
                                 .text_color(theme.text_faint)
                                 .child(format!(
-                                    "{progress}{}",
+                                    "{progress}{suffix}{}",
                                     if stale {
                                         " · new commits since this review"
                                     } else {
@@ -903,7 +951,10 @@ impl Render for PullRequestReview {
                                 .flex_1()
                                 .min_w_0()
                                 .truncate()
-                                .child(status_line(latest.as_ref(), self.head.as_deref())),
+                                .child(format!(
+                                    "{}{suffix}",
+                                    status_line(latest.as_ref(), self.head.as_deref())
+                                )),
                         )
                         .when(running, |row| {
                             row.child(
@@ -950,6 +1001,14 @@ impl Render for PullRequestReview {
                     .px(px(8.0))
                     .text_size(crate::typography::text_xs())
                     .text_color(theme.danger)
+                    .child(text)
+            }))
+            .children(note.map(|text| {
+                div()
+                    .px(px(8.0))
+                    .text_center()
+                    .text_size(crate::typography::text_xs())
+                    .text_color(theme.text_faint)
                     .child(text)
             }))
     }

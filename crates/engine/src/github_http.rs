@@ -925,6 +925,20 @@ pub struct GitHubHttpClient {
     etags: Arc<Mutex<EtagCache>>,
 }
 
+/// GitHub's REST base and GraphQL URL. Acceptance builds may point both at a
+/// fixture on this computer; shipped builds have no such setting.
+fn endpoints() -> (String, String) {
+    #[cfg(feature = "local-acceptance")]
+    if let Some(origin) = std::env::var("ZUSE_LOCAL_GITHUB_ORIGIN")
+        .ok()
+        .filter(|origin| origin.starts_with("http://127.0.0.1:"))
+    {
+        let base = origin.trim_end_matches('/');
+        return (base.to_owned(), format!("{base}/graphql"));
+    }
+    (GITHUB_API_BASE.to_owned(), GITHUB_GRAPHQL_URL.to_owned())
+}
+
 impl GitHubHttpClient {
     pub fn new(data_dir: Option<&Path>) -> Self {
         let http = reqwest::Client::builder()
@@ -934,10 +948,11 @@ impl GitHubHttpClient {
             .unwrap_or_else(|_| reqwest::Client::new());
         let app = GitHubAppSignIn::new(http.clone(), data_dir);
         let credentials = GitHubCredentials::new(app);
+        let (api_base, graphql_url) = endpoints();
         Self {
             http,
-            api_base: GITHUB_API_BASE.to_owned(),
-            graphql_url: GITHUB_GRAPHQL_URL.to_owned(),
+            api_base,
+            graphql_url,
             credentials,
             quota: GitHubQuota::new(),
             slots: Arc::new(Semaphore::new(MAX_CONCURRENCY)),

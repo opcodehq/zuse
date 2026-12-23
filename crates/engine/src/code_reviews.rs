@@ -140,7 +140,7 @@ impl CodeReviews {
             .unwrap_or_else(|| PathBuf::from("zuse-review"));
         Self::with_executable(data, executable)
     }
-    fn with_executable(data: &Path, executable: PathBuf) -> Self {
+    pub(crate) fn with_executable(data: &Path, executable: PathBuf) -> Self {
         let root = data.join("code-reviews");
         let mut runs = vec![];
         if private_dir(&root).is_ok()
@@ -246,6 +246,24 @@ impl CodeReviews {
             run,
         })
     }
+    /// The reviewer's own words for each finding, keyed by ID, for the agent that fixes
+    /// them. Untrusted text: quote it as data.
+    pub(crate) fn candidates(&self, id: &str) -> HashMap<String, Value> {
+        let report = self
+            .dir(id)
+            .ok()
+            .map(|dir| dir.join("report.json"))
+            .filter(|path| std::fs::metadata(path).is_ok_and(|m| m.len() <= 4_000_000))
+            .and_then(|path| std::fs::read(path).ok())
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+            .unwrap_or_default();
+        report["findings"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|f| Some((f["id"].as_str()?.to_owned(), f["candidate"].clone())))
+            .collect()
+    }
     fn update(&self, id: &str, change: impl FnOnce(&mut ReviewRun)) -> Result<()> {
         let mut runs = self.0.runs.lock().unwrap();
         let run = runs
@@ -293,9 +311,27 @@ impl CodeReviews {
     }
     pub fn start(
         &self,
+        request: StartReview,
+        home: PathBuf,
+        publish: Publisher,
+    ) -> Result<ReviewRun> {
+        self.admit(request, home, publish, false)
+    }
+    /// [`Self::start`] for a review nobody asked for by hand.
+    pub(crate) fn start_automatic(
+        &self,
+        request: StartReview,
+        home: PathBuf,
+        publish: Publisher,
+    ) -> Result<ReviewRun> {
+        self.admit(request, home, publish, true)
+    }
+    fn admit(
+        &self,
         mut request: StartReview,
         home: PathBuf,
         publish: Publisher,
+        automatic: bool,
     ) -> Result<ReviewRun> {
         request.url = canonical_pr(&request.url)?;
         ensure!(
@@ -324,6 +360,7 @@ impl CodeReviews {
             activity: vec![],
             review_url: None,
             posted_findings: None,
+            automatic,
         };
         {
             let mut runs = self.0.runs.lock().unwrap();
@@ -334,6 +371,13 @@ impl CodeReviews {
                 );
                 return Ok(existing.clone());
             }
+            ensure!(
+                !runs
+                    .iter()
+                    .any(|r| r.stage.active()
+                        && r.request.url.eq_ignore_ascii_case(&run.request.url)),
+                "This pull request is already being reviewed."
+            );
             ensure!(
                 runs.iter().filter(|r| r.stage.active()).count() < 8,
                 "Review queue is full. Wait for a running review to finish."
@@ -797,6 +841,7 @@ mod tests {
             activity: vec![],
             review_url: None,
             posted_findings: None,
+            automatic: false,
         };
         for line in [
             "review-stage: reviewing",
@@ -1247,6 +1292,7 @@ json.dump({'schema_version':1,'mode':'live','summary':'Checked','status':'comple
             activity: vec![],
             review_url: None,
             posted_findings: None,
+            automatic: false,
         };
         private_dir(&service.dir(&id).unwrap()).unwrap();
         let file = service.dir(&id).unwrap().join("run.json");
@@ -1288,8 +1334,23 @@ json.dump({'schema_version':1,'mode':'live','summary':'Checked','status':'comple
         let first = service
             .start(request(), temp.path().to_owned(), unused())
             .unwrap();
+        // One review at a time per pull request.
+        assert!(
+            service
+                .start(request(), temp.path().to_owned(), unused())
+                .unwrap_err()
+                .to_string()
+                .contains("already being reviewed")
+        );
         let second = service
-            .start(request(), temp.path().to_owned(), unused())
+            .start(
+                StartReview {
+                    url: "owner/repo#8".into(),
+                    ..request()
+                },
+                temp.path().to_owned(),
+                unused(),
+            )
             .unwrap();
         service.cancel(&second.id).unwrap();
         assert_eq!(

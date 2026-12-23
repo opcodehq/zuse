@@ -1,6 +1,7 @@
 //! Settings → Pull requests: how chats name branches and open pull requests,
 //! what Zuse does once one is open, and Zuse Review. The Zuse Review frame
-//! only appears on a computer whose reviewer can actually run.
+//! only appears on a computer whose reviewer can actually run, or where it is
+//! still on. The engine keeps its settings, so the web client shows the same.
 
 use gpui::{
     AnyElement, Context, Entity, EventEmitter, SharedString, Subscription, Task, Window, div,
@@ -9,7 +10,8 @@ use gpui::{
 use serde_json::json;
 use zuse_protocol::code_review::ReviewBackend;
 use zuse_protocol::pull_request_settings::{
-    BranchNaming, PullRequestOpenAs, PullRequestSettings, normalize_prefix,
+    BranchNaming, PullRequestOpenAs, PullRequestSettings, RepositoryReviewSettings,
+    ReviewSettings, ReviewSettingsChange, ReviewSettingsView, ReviewerChoice, normalize_prefix,
 };
 use zuse_protocol::{AgentAccount, AgentAuthKind, HarnessId, Model};
 use zuse_rpc::methods;
@@ -25,12 +27,15 @@ pub enum PullRequestsEvent {
     Changed(PullRequestSettings),
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Flag {
     BotComments,
     AutoReview,
     FixFindings,
 }
+
+/// A repository's own choice in the order its select lists them.
+const REPOSITORY_CHOICES: [Option<bool>; 3] = [None, Some(true), Some(false)];
 
 /// Reviewer availability on the engine's computer. Unknown stays hidden so
 /// the frame never flashes in and back out.
@@ -76,6 +81,12 @@ pub struct PullRequestsPage {
     auto_fix_select: widgets::SelectState,
     account_select: widgets::SelectState,
     model_select: widgets::SelectState,
+    /// The engine's review settings; `None` until loaded or on an older engine.
+    review: Option<ReviewSettingsView>,
+    review_error: Option<String>,
+    reviewer_message: Option<String>,
+    review_save: Option<Task<()>>,
+    repository_selects: std::collections::HashMap<(String, Flag), widgets::SelectState>,
     load: Option<Task<()>>,
     model_load: Option<Task<()>>,
 }
@@ -94,6 +105,16 @@ fn backend_name(backend: ReviewBackend) -> &'static str {
         ReviewBackend::Codex => "Codex",
         ReviewBackend::Claude => "Claude",
     }
+}
+
+fn repository_entry<'a>(
+    settings: &'a ReviewSettings,
+    repository: &str,
+) -> Option<&'a RepositoryReviewSettings> {
+    settings
+        .repositories
+        .iter()
+        .find(|r| r.repository.eq_ignore_ascii_case(repository))
 }
 
 impl PullRequestsPage {
@@ -121,6 +142,11 @@ impl PullRequestsPage {
             auto_fix_select: Default::default(),
             account_select: Default::default(),
             model_select: Default::default(),
+            review: None,
+            review_error: None,
+            reviewer_message: None,
+            review_save: None,
+            repository_selects: Default::default(),
             load: None,
             model_load: None,
         };
@@ -155,6 +181,19 @@ impl PullRequestsPage {
                 return true;
             }
         }
+        let open = self
+            .repository_selects
+            .iter()
+            .find(|(_, select)| select.is_open())
+            .map(|(key, _)| key.clone());
+        if let Some(key) = open {
+            widgets::close_select(
+                self,
+                move |p: &mut Self| p.repository_selects.entry(key.clone()).or_default(),
+                cx,
+            );
+            return true;
+        }
         false
     }
 
@@ -165,14 +204,97 @@ impl PullRequestsPage {
     }
 
     fn toggle(&mut self, flag: Flag, cx: &mut Context<Self>) {
-        self.change(
-            |s| {
-                let value = match flag {
-                    Flag::BotComments => &mut s.act_on_bot_comments,
-                    Flag::AutoReview => &mut s.auto_review,
-                    Flag::FixFindings => &mut s.fix_review_findings,
-                };
-                *value = !*value;
+        let on = |f: fn(&ReviewSettings) -> bool| self.review.as_ref().map(|v| !f(&v.settings));
+        match flag {
+            Flag::BotComments => {
+                self.change(|s| s.act_on_bot_comments = !s.act_on_bot_comments, cx);
+            }
+            Flag::AutoReview => {
+                let auto_review = on(|s| s.auto_review);
+                self.change_review(
+                    ReviewSettingsChange {
+                        auto_review,
+                        ..Default::default()
+                    },
+                    cx,
+                );
+            }
+            Flag::FixFindings => {
+                let fix_review_findings = on(|s| s.fix_review_findings);
+                self.change_review(
+                    ReviewSettingsChange {
+                        fix_review_findings,
+                        ..Default::default()
+                    },
+                    cx,
+                );
+            }
+        }
+    }
+
+    /// Show the change at once; the engine's answer is what stays.
+    fn change_review(&mut self, change: ReviewSettingsChange, cx: &mut Context<Self>) {
+        let (Some(engine), Some(view)) = (
+            self.state.read(cx).engine().cloned(),
+            self.review.as_mut(),
+        ) else {
+            return;
+        };
+        let before = view.clone();
+        view.settings.apply(change.clone());
+        self.load_models(cx);
+        cx.notify();
+        // One change at a time, so answers can't arrive out of order.
+        let previous = self.review_save.take();
+        self.review_save = Some(cx.spawn(async move |this, cx| {
+            if let Some(previous) = previous {
+                previous.await;
+            }
+            let result = engine
+                .client()
+                .call(
+                    methods::SET_REVIEW_SETTINGS,
+                    serde_json::to_value(change).unwrap_or_default(),
+                )
+                .await;
+            let _ = this.update(cx, |page, cx| {
+                match result.map(serde_json::from_value::<ReviewSettingsView>) {
+                    Ok(Ok(view)) => {
+                        page.review = Some(view);
+                        page.review_error = None;
+                    }
+                    Ok(Err(_)) => {}
+                    Err(error) => {
+                        page.review = Some(before);
+                        page.review_error =
+                            Some(format!("Couldn't save the review settings: {error}"));
+                    }
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    fn choose_for_repository(
+        &mut self,
+        repository: &str,
+        flag: Flag,
+        choice: Option<bool>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(view) = &self.review else { return };
+        let mut entry = repository_entry(&view.settings, repository)
+            .cloned()
+            .unwrap_or_default();
+        entry.repository = repository.to_owned();
+        match flag {
+            Flag::FixFindings => entry.fix_review_findings = choice,
+            _ => entry.auto_review = choice,
+        }
+        self.change_review(
+            ReviewSettingsChange {
+                repository: Some(entry),
+                ..Default::default()
             },
             cx,
         );
@@ -188,6 +310,12 @@ impl PullRequestsPage {
                 .client()
                 .call(methods::GET_CODE_REVIEW_SETUP, json!({}))
                 .await;
+            let review = engine
+                .client()
+                .call(methods::GET_REVIEW_SETTINGS, json!({}))
+                .await
+                .ok()
+                .and_then(|value| serde_json::from_value::<ReviewSettingsView>(value).ok());
             let mut github_app = engine
                 .client()
                 .call(methods::GET_GITHUB_APP_STATUS, json!({}))
@@ -210,9 +338,17 @@ impl PullRequestsPage {
                 .call(methods::LIST_AGENT_ACCOUNTS, json!({"forceUsage": false}))
                 .await
                 .ok()
-                .and_then(|value| serde_json::from_value::<Vec<AgentAccount>>(value).ok())
+                .and_then(|value| {
+                    serde_json::from_value::<Vec<AgentAccount>>(value["accounts"].clone()).ok()
+                })
                 .unwrap_or_default();
             let _ = this.update(cx, |page, cx| {
+                page.reviewer_message = setup
+                    .as_ref()
+                    .ok()
+                    .and_then(|value| value["message"].as_str())
+                    .map(str::to_owned);
+                page.review = review;
                 page.reviewer = match setup {
                     Ok(value) if value["installed"] == true => Reviewer::Available,
                     _ => Reviewer::Unavailable,
@@ -347,7 +483,9 @@ impl PullRequestsPage {
     }
 
     fn load_models(&mut self, cx: &mut Context<Self>) {
-        let backend = self.settings.review_backend;
+        let Some(backend) = self.review.as_ref().map(|v| v.settings.review_backend) else {
+            return;
+        };
         if self.models_for == Some(backend) || self.reviewer != Reviewer::Available {
             return;
         }
@@ -676,8 +814,19 @@ impl Render for PullRequestsPage {
                 !auto_fix_on,
             ));
 
-        // Zuse Review — only where the reviewer runs.
-        let review = (self.reviewer == Reviewer::Available).then(|| {
+        // Zuse Review: where the reviewer runs, or to turn it off where it no longer does.
+        let view = self.review.clone().filter(|v| {
+            let s = &v.settings;
+            match self.reviewer {
+                Reviewer::Available => true,
+                Reviewer::Unavailable => {
+                    s.auto_review || s.fix_review_findings || !s.repositories.is_empty()
+                }
+                Reviewer::Unknown => false,
+            }
+        });
+        let review = view.as_ref().map(|view| {
+            let s = &view.settings;
             let choices = self.account_choices();
             let picked = choices
                 .iter()
@@ -704,18 +853,22 @@ impl Render for PullRequestsPage {
                 let Some((backend, id, _)) = page.account_choices().get(ix).cloned() else {
                     return;
                 };
-                let switched = backend != page.settings.review_backend;
-                page.change(
-                    |s| {
-                        s.review_backend = backend;
-                        s.review_account_id = id;
-                        if switched {
-                            s.review_model = None;
-                        }
+                let Some(current) = page.review.as_ref().map(|v| v.settings.clone()) else {
+                    return;
+                };
+                page.change_review(
+                    ReviewSettingsChange {
+                        reviewer: Some(ReviewerChoice {
+                            backend,
+                            account_id: id,
+                            model: current
+                                .review_model
+                                .filter(|_| backend == current.review_backend),
+                        }),
+                        ..Default::default()
                     },
                     cx,
                 );
-                page.load_models(cx);
             })
             .render(&self.account_select, cx);
             let models: Vec<(Option<String>, String)> =
@@ -747,7 +900,20 @@ impl Render for PullRequestsPage {
                     } else {
                         page.models.get(ix - 1).map(|m| m.id.clone())
                     };
-                    page.change(|s| s.review_model = id, cx);
+                    let Some(current) = page.review.as_ref().map(|v| v.settings.clone()) else {
+                        return;
+                    };
+                    page.change_review(
+                        ReviewSettingsChange {
+                            reviewer: Some(ReviewerChoice {
+                                backend: current.review_backend,
+                                account_id: current.review_account_id,
+                                model: id,
+                            }),
+                            ..Default::default()
+                        },
+                        cx,
+                    );
                 })
                 .render(&self.model_select, cx);
             widgets::section_card(&theme)
@@ -757,7 +923,7 @@ impl Render for PullRequestsPage {
                     copy(
                         &theme,
                         "Review new pull requests",
-                        "Starts a review when one of your chats opens a pull request",
+                        "Starts a review when one of your chats opens a pull request, and again when it pushes",
                     ),
                     switch(
                         "pr-auto-review",
@@ -790,7 +956,7 @@ impl Render for PullRequestsPage {
                     copy(
                         &theme,
                         "Fix what the review finds",
-                        "Sends findings back to the chat that opened the pull request",
+                        "Sends findings back to the chat that opened the pull request, up to 3 times",
                     ),
                     switch(
                         "pr-fix-findings",
@@ -802,6 +968,76 @@ impl Render for PullRequestsPage {
                     ),
                     false,
                 ))
+        });
+
+        let known = view
+            .as_ref()
+            .map(|v| v.known_repositories.clone())
+            .unwrap_or_default();
+        for repository in &known {
+            for flag in [Flag::AutoReview, Flag::FixFindings] {
+                self.repository_selects
+                    .entry((repository.clone(), flag))
+                    .or_default();
+            }
+        }
+        let repositories = view.as_ref().filter(|_| !known.is_empty()).map(|view| {
+            let mut card = widgets::section_card(&theme).mt_0();
+            for (ix, repository) in known.iter().enumerate() {
+                let entry = repository_entry(&view.settings, repository);
+                let mut choose = |flag: Flag, label: &str, options: [&'static str; 3]| {
+                    let current = entry.and_then(|r| match flag {
+                        Flag::FixFindings => r.fix_review_findings,
+                        _ => r.auto_review,
+                    });
+                    let key = (repository.clone(), flag);
+                    let reach = key.clone();
+                    let target = repository.clone();
+                    widgets::select(
+                        format!("pr-repository-{ix}-{}", (flag == Flag::FixFindings) as u8),
+                        format!("{label} {repository}"),
+                        &theme,
+                        move |p: &mut Self| p.repository_selects.entry(reach.clone()).or_default(),
+                    )
+                    .options(
+                        options.map(widgets::SelectOption::new),
+                        REPOSITORY_CHOICES
+                            .iter()
+                            .position(|c| *c == current)
+                            .unwrap_or(0),
+                    )
+                    .width(148.)
+                    .on_select(move |page, ix, _, cx| {
+                        page.choose_for_repository(&target, flag, REPOSITORY_CHOICES[ix], cx);
+                    })
+                    .render(&self.repository_selects[&key], cx)
+                };
+                let review = choose(
+                    Flag::AutoReview,
+                    "Review pull requests in",
+                    ["Default review", "Always review", "Never review"],
+                );
+                let fix = choose(
+                    Flag::FixFindings,
+                    "Fix review findings in",
+                    ["Default fixes", "Always fix", "Never fix"],
+                );
+                card = card.child(row(
+                    ix == 0,
+                    copy(&theme, repository, ""),
+                    div()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(review)
+                        .child(fix)
+                        .into_any_element(),
+                    false,
+                ));
+            }
+            widgets::group(&theme, "Repositories", "Use something else for a repository")
+                .child(card)
         });
 
         let github_app_section =
@@ -993,7 +1229,25 @@ impl Render for PullRequestsPage {
                                                 "Reviews on this computer with your own plan, and posts as the Zuse GitHub app",
                                             )
                                             .child(card)
-                                        })),
+                                            .children(
+                                                (self.reviewer == Reviewer::Unavailable).then(
+                                                    || {
+                                                        widgets::warning_strip(
+                                                            &theme,
+                                                            self.reviewer_message
+                                                                .clone()
+                                                                .unwrap_or_else(|| {
+                                                                    "Zuse Review isn't installed on this device yet.".into()
+                                                                }),
+                                                        )
+                                                    },
+                                                ),
+                                            )
+                                            .children(self.review_error.clone().map(|error| {
+                                                widgets::error_strip(&theme, error)
+                                            }))
+                                        }))
+                                        .children(repositories),
                                 ),
                         ),
                 )

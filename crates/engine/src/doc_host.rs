@@ -7503,6 +7503,11 @@ impl DocHost {
         Ok(self.open(chat_id)?.doc.read_entries()?)
     }
 
+    pub(crate) fn chat_turn_in_flight(&self, chat_id: &str) -> bool {
+        self.sessions()
+            .is_some_and(|sessions| sessions.turn_in_flight(chat_id))
+    }
+
     /// Automation never interrupts an active turn, bypasses a queued message,
     /// or thaws a queue the user paused with Stop.
     pub(crate) fn ci_repair_idle(&self, chat_id: &str) -> Result<bool, EngineError> {

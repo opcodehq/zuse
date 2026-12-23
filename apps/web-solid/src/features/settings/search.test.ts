@@ -12,6 +12,7 @@ const LOCAL_SECTIONS = new Map<SectionId, string>([
   ["cloud", "Cloud workspaces"],
   ["appearance", "Appearance"],
   ["notifications", "Notifications"],
+  ["pull-requests", "Pull requests"],
   ["shortcuts", "Keyboard shortcuts"],
   ["experimental", "Experimental"],
   ["archived", "Archived chats"],
@@ -64,6 +65,11 @@ test("only returns sections visible in the current mode", () => {
 
   const hostedBilling = searchSettings("billing", HOSTED_SECTIONS);
   assert.equal(hostedBilling[0]!.section, "billing");
+});
+
+test("automatic review is found by what it does, only where a computer runs it", () => {
+  assert.equal(searchSettings("code review", LOCAL_SECTIONS)[0]!.section, "pull-requests");
+  assert.deepEqual(searchSettings("code review", HOSTED_SECTIONS), []);
 });
 
 test("groups multiple hits under the same section once", () => {

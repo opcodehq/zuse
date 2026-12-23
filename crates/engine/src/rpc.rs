@@ -3595,6 +3595,9 @@ impl EngineRpc {
                 | methods::LIST_CODE_REVIEWS
                 | methods::GET_CODE_REVIEW
                 | methods::CANCEL_CODE_REVIEW
+                | methods::GET_AUTO_REVIEW
+                | methods::GET_REVIEW_SETTINGS
+                | methods::SET_REVIEW_SETTINGS
         ) {
             return self.code_review(method, params).await;
         }

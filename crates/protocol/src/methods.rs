@@ -617,6 +617,12 @@ pub const LIST_CODE_REVIEWS: &str = "ListCodeReviews";
 pub const GET_CODE_REVIEW: &str = "GetCodeReview";
 pub const CANCEL_CODE_REVIEW: &str = "CancelCodeReview";
 pub const GET_CODE_REVIEW_SETUP: &str = "GetCodeReviewSetup";
+/// What automatic review is doing for a pull request (`{url}`).
+pub const GET_AUTO_REVIEW: &str = "GetAutoReview";
+/// Device-wide and per-repository review settings (`ReviewSettingsView`).
+pub const GET_REVIEW_SETTINGS: &str = "GetReviewSettings";
+/// Change some of them (`ReviewSettingsChange`).
+pub const SET_REVIEW_SETTINGS: &str = "SetReviewSettings";
 
 pub const CLOUD_WORKSPACE_NAME_UPDATE: &str = "CloudWorkspaceNameUpdate";
 pub const CLOUD_WORKSPACE_DELETION: &str = "CloudWorkspaceDeletion";

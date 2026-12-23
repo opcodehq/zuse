@@ -281,6 +281,13 @@ pub const ENTRIES: &[SettingEntry] = &[
         description: "Run automated code reviews on pull requests with your local agents.",
         keywords: &["review", "code review", "pr", "diff"],
     },
+    SettingEntry {
+        section: SettingsSection::PullRequests,
+        group: "Repositories",
+        title: "Repositories",
+        description: "Turn automatic review and fixes on or off for one repository.",
+        keywords: &["review", "repository", "override", "pr"],
+    },
     // ---- Voice ----
     SettingEntry {
         section: SettingsSection::Voice,

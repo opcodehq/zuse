@@ -1,6 +1,12 @@
 use super::*;
 use zuse_protocol::code_review::*;
 impl EngineRpc {
+    fn auto_reviews(&self) -> Result<&crate::pr_watch::PrWatches, RpcError> {
+        self.pr_watches
+            .as_ref()
+            .ok_or_else(|| RpcError::Failed("Automatic review is unavailable here.".into()))
+    }
+
     pub(super) async fn code_review(
         &self,
         method: &str,
@@ -50,6 +56,27 @@ impl EngineRpc {
                     self.code_reviews.cancel(&p.run_id).map_err(failed)?;
                 }
                 RpcReply::value(&self.code_reviews.get(&p.run_id).map_err(failed)?)
+            }
+            methods::GET_AUTO_REVIEW => {
+                #[derive(Deserialize)]
+                struct Request {
+                    url: String,
+                }
+                let p: Request = parse_params(params)?;
+                let url = crate::code_reviews::canonical_pr(&p.url).map_err(failed)?;
+                RpcReply::value(&self.auto_reviews()?.auto_review_status(&url))
+            }
+            methods::GET_REVIEW_SETTINGS => {
+                RpcReply::value(&self.auto_reviews()?.review_settings())
+            }
+            methods::SET_REVIEW_SETTINGS => {
+                let change = parse_params(params)?;
+                RpcReply::value(
+                    &self
+                        .auto_reviews()?
+                        .change_review_settings(change)
+                        .map_err(|e| RpcError::Failed(e.to_string()))?,
+                )
             }
             _ => Err(RpcError::UnknownMethod(method.into())),
         }

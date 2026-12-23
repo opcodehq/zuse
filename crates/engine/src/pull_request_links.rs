@@ -705,6 +705,13 @@ impl PullRequestLinks {
             {
                 event.action = EventAction::Context;
             }
+            // Automatic review hands its own findings to the chat.
+            if event.kind.is_feedback()
+                && crate::pr_watch::from_zuse_review(&event.body)
+                && self.inner.pr_watches.hands_over_findings(&event.repository)
+            {
+                event.action = EventAction::Ignore;
+            }
             // Delivered before a crash.
             if delivered.contains(&event.event_id) || event.action == EventAction::Ignore {
                 plan.skip.push(event.sequence);
