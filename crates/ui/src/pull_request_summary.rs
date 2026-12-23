@@ -309,13 +309,18 @@ fn checks_text(detail: &ChangeRequestDetail, state: CiState) -> String {
     let total = statuses.len();
     let passed = statuses
         .iter()
-        .filter(|status| matches!(status.as_str(), "SUCCESS" | "NEUTRAL" | "SKIPPED"))
+        .filter(|status| matches!(status.as_str(), "SUCCESS" | "SKIPPED"))
+        .count();
+    // Finished without passing, and doesn't block.
+    let neutral = statuses
+        .iter()
+        .filter(|status| *status == "NEUTRAL")
         .count();
     let failed = statuses
         .iter()
         .filter(|status| check_failed(status))
         .count();
-    let pending = total - passed - failed;
+    let pending = total - passed - neutral - failed;
     if total == 0 {
         match state {
             CiState::Unknown => "CI unavailable".to_owned(),
@@ -341,6 +346,9 @@ fn checks_text(detail: &ChangeRequestDetail, state: CiState) -> String {
         }
         if passed > 0 {
             parts.push(format!("{passed} passed"));
+        }
+        if neutral > 0 {
+            parts.push(format!("{neutral} neutral"));
         }
         parts.join(", ")
     }
@@ -597,7 +605,7 @@ impl PullRequestDetailPage {
                     })
                     .child(text)
             };
-            let host = crate::code_host::info(Some(detail), &self.url);
+            let host = self.host();
             let methods: Vec<AnyElement> = [
                 (
                     "pr-merge-squash",
@@ -950,6 +958,7 @@ impl PullRequestDetailPage {
             .take()
             .filter(|_| method == methods::UPDATE_CHANGE_REQUEST_AT_HEAD);
         let (cache, target, url) = (self.cache.clone(), self.target.clone(), self.url.clone());
+        let host_name = self.host().name;
         cache.borrow_mut().evict(&target, &url);
         self.updating_pr = true;
         // An admitted write, its comment and its cache retirement outlive
@@ -963,12 +972,12 @@ impl PullRequestDetailPage {
                     format!(
                         "Couldn't confirm the update. {} Check {} before trying again.",
                         crate::code_host::failure(&url, &error),
-                        crate::code_host::kind_of(&url).name()
+                        host_name
                     )
                 }),
                 futures::future::Either::Right(_) => Err(format!(
                     "The update timed out. Check {} before trying again.",
-                    crate::code_host::kind_of(&url).name()
+                    host_name
                 )),
             };
             let accepted = result
@@ -992,7 +1001,7 @@ impl PullRequestDetailPage {
                         .map_err(|error| crate::code_host::failure(&url, &error).into_owned()),
                     futures::future::Either::Right(_) => Err(format!(
                         "The comment request timed out; check {} before posting it again.",
-                        crate::code_host::kind_of(&url).name()
+                        host_name
                     )),
                 };
                 let key = (target.clone(), url.clone());
@@ -1029,7 +1038,7 @@ impl PullRequestDetailPage {
                         }
                         notice = Some(format!(
                             "{} took the merge, but the comment wasn't posted. {reason}",
-                            crate::code_host::kind_of(&page.url).name()
+                            page.host().name
                         ));
                     }
                     None => {}
@@ -2769,6 +2778,7 @@ pub(super) fn merge_goes_through(detail: &ChangeRequestDetail) -> bool {
     detail.state.eq_ignore_ascii_case("open")
         && !detail.is_draft
         && !detail.mergeable.eq_ignore_ascii_case("CONFLICTING")
+        && !detail.policy_blocked
         && zuse_protocol::change_request_assessment::valid_head_oid(&detail.head_ref_oid)
         && assessment.blockers.is_empty()
         && !matches!(assessment.ci.state, CiState::Pending | CiState::Failed)
@@ -2803,6 +2813,8 @@ fn merge_blocker(detail: &ChangeRequestDetail) -> &'static str {
         blocker.label()
     } else if assessment.ci.state == CiState::Pending {
         "Waiting on checks"
+    } else if detail.policy_blocked {
+        "Blocked by policy"
     } else {
         "Merge status unknown"
     }
@@ -2908,6 +2920,17 @@ mod tests {
         assert_eq!(checks_text(&detail, CiState::Pending), "Checks running");
         let skipped = with_check("COMPLETED", "SKIPPED");
         assert_eq!(checks_text(&skipped, CiState::Skipped), "Checks skipped");
+        let mut allowed = detail.clone();
+        allowed
+            .status_check_rollup
+            .push(zuse_protocol::ChangeRequestCheck {
+                conclusion: "NEUTRAL".into(),
+                ..Default::default()
+            });
+        assert_eq!(
+            checks_text(&allowed, CiState::Passed),
+            "1 passed, 1 neutral"
+        );
     }
 
     /// Hosts the page and keeps the chips its Fix pills stage.

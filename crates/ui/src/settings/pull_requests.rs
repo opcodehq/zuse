@@ -141,6 +141,12 @@ impl PullRequestsPage {
         }
     }
 
+    /// A person comes back here after signing in with a host's own tool.
+    pub(crate) fn refresh_on_visit(&mut self, cx: &mut Context<Self>) {
+        self.code_hosts
+            .update(cx, |section, cx| section.refresh(cx));
+    }
+
     pub fn dismiss_on_escape(&mut self, cx: &mut Context<Self>) -> bool {
         if self
             .code_hosts
@@ -813,67 +819,65 @@ impl Render for PullRequestsPage {
                 ))
         });
 
-        let github_app_section =
-            (self.github_app.enabled || self.github_app.signed_in).then(|| {
-                let mut card = widgets::section_card(&theme).mt_0();
-                if self.github_app.signed_in {
-                    card = card.child(row(
-                        true,
-                        copy(
-                            &theme,
-                            "Zuse for GitHub",
-                            "Dedicated App rate limits · falls back to gh CLI on other repos",
-                        ),
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.0))
-                            .child(widgets::badge_active(&theme, "Connected"))
-                            .child(
-                                widgets::text_action(
-                                    &theme,
-                                    widgets::ActionTone::Quiet,
-                                    "Sign out",
-                                )
+        // Under GitHub's own row, so the page shows GitHub in one place.
+        let first = !self.code_hosts.read(cx).starts_with_github();
+        let github_row = |left: gpui::Div, control: AnyElement| {
+            widgets::card_row(&theme, first)
+                .child(widgets::row_tile(&theme, crate::icons::SITE_GITHUB))
+                .child(left)
+                .child(control)
+                .into_any_element()
+        };
+        let github_app_row = (self.github_app.enabled || self.github_app.signed_in).then(|| {
+            if self.github_app.signed_in {
+                github_row(
+                    copy(
+                        &theme,
+                        "Zuse for GitHub",
+                        "Dedicated App rate limits · falls back to gh CLI on other repos",
+                    ),
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(widgets::badge_active(&theme, "Connected"))
+                        .child(
+                            widgets::text_action(&theme, widgets::ActionTone::Quiet, "Sign out")
                                 .id("pr-github-app-signout")
-                                .on_click(cx.listener(
-                                    |page, _, _, cx| {
-                                        page.sign_out_github_app(cx);
-                                    },
-                                )),
-                            )
-                            .into_any_element(),
-                        false,
-                    ));
-                } else {
-                    let busy = self.github_app_busy || self.github_app.pending.is_some();
-                    card = card.child(row(
-                        true,
-                        copy(
-                            &theme,
-                            "Zuse for GitHub",
-                            "Higher rate limits and PR attribution via the GitHub App",
-                        ),
-                        widgets::text_action(
-                            &theme,
-                            widgets::ActionTone::Filled,
-                            if busy { "Signing in…" } else { "Sign in" },
+                                .on_click(cx.listener(|page, _, _, cx| {
+                                    page.sign_out_github_app(cx);
+                                })),
                         )
-                        .id("pr-github-app-signin")
-                        .on_click(cx.listener(|page, _, _, cx| {
-                            page.start_github_app_sign_in(cx);
-                        }))
                         .into_any_element(),
-                        false,
-                    ));
-                }
-                let error = self
-                    .github_app
-                    .error
-                    .as_ref()
-                    .map(|msg| widgets::error_strip(&theme, msg.clone()));
-                widgets::section(&theme, "GitHub", card).children(error)
-            });
+                )
+            } else {
+                let busy = self.github_app_busy || self.github_app.pending.is_some();
+                github_row(
+                    copy(
+                        &theme,
+                        "Zuse for GitHub",
+                        "Higher rate limits and PR attribution via the GitHub App",
+                    ),
+                    widgets::text_action(
+                        &theme,
+                        widgets::ActionTone::Filled,
+                        if busy { "Signing in…" } else { "Sign in" },
+                    )
+                    .id("pr-github-app-signin")
+                    .on_click(cx.listener(|page, _, _, cx| {
+                        page.start_github_app_sign_in(cx);
+                    }))
+                    .into_any_element(),
+                )
+            }
+        });
+        let github_app_error = self
+            .github_app
+            .error
+            .as_ref()
+            .map(|msg| widgets::error_strip(&theme, msg.clone()));
+        self.code_hosts
+            .update(cx, |section, _| section.github_app = github_app_row);
 
         let device_dialog = self.github_app.pending.as_ref().map(|pending| {
             let code = pending.user_code.clone();
@@ -984,8 +988,11 @@ impl Render for PullRequestsPage {
                                 ))
                                 .child(
                                     widgets::section_stack()
-                                        .child(self.code_hosts.clone())
-                                        .children(github_app_section)
+                                        .child(
+                                            div()
+                                                .child(self.code_hosts.clone())
+                                                .children(github_app_error),
+                                        )
                                         .child(widgets::section(&theme, "Branches", branches))
                                         .child(widgets::section(&theme, "Opening pull requests", opening))
                                         .child(

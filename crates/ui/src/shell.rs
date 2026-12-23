@@ -7646,6 +7646,11 @@ impl Shell {
                 page.update(cx, |page, cx| page.refresh_on_visit(cx));
             }
         }
+        if section == SettingsSection::PullRequests {
+            if let Some(page) = &self.pr_settings_page {
+                page.update(cx, |page, cx| page.refresh_on_visit(cx));
+            }
+        }
         if !matches!(self.route, Route::Settings(_)) {
             self.settings_focus_pending = true;
             self.settings_return_route = self.route;

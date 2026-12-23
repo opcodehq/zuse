@@ -15,7 +15,15 @@ pub(crate) fn kind_of(url: &str) -> CodeHostKind {
 pub(crate) fn info(detail: Option<&ChangeRequestDetail>, url: &str) -> CodeHostInfo {
     detail
         .and_then(|detail| detail.host.clone())
-        .unwrap_or_else(|| kind_of(url).info())
+        .unwrap_or_else(|| {
+            let kind = kind_of(url);
+            let address = url::Url::parse(url).ok();
+            let host = address.as_ref().and_then(|url| url.host_str());
+            CodeHostInfo {
+                name: kind.name_at(host.unwrap_or_default()).into(),
+                ..kind.info()
+            }
+        })
 }
 
 /// `#12`, or `!12` where the host writes it that way.
@@ -23,8 +31,8 @@ pub(crate) fn number(url: &str, number: impl std::fmt::Display) -> String {
     format!("{}{number}", kind_of(url).info().prefix)
 }
 
-pub(crate) fn open_on(url: &str) -> String {
-    format!("Open on {}", kind_of(url).name())
+pub(crate) fn open_on(host: &CodeHostInfo) -> String {
+    format!("Open on {}", host.name)
 }
 
 /// "Merge request" at the start of a sentence.
@@ -65,7 +73,9 @@ mod tests {
     fn a_request_is_named_the_way_its_host_does() {
         assert_eq!(number(GITLAB, 4), "!4");
         assert_eq!(number(GITHUB, 4), "#4");
-        assert_eq!(open_on(GITLAB), "Open on GitLab");
+        assert_eq!(open_on(&info(None, GITLAB)), "Open on GitLab");
+        let codeberg = "https://codeberg.org/a/b/pulls/4";
+        assert_eq!(open_on(&info(None, codeberg)), "Open on Forgejo");
         assert_eq!(capitalized(&info(None, GITLAB).noun), "Merge request");
     }
 

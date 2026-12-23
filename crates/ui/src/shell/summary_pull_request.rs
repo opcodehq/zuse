@@ -527,12 +527,13 @@ impl ChatSurface {
                 cx,
             ));
         }
+        let host = crate::code_host::info(detail.as_ref(), &github_url);
         menu.child(
             self.pr_menu_item(
                 theme,
                 "pr-menu-github",
-                icons::PR_GITHUB,
-                crate::code_host::open_on(&github_url),
+                icons::code_host(host.kind),
+                crate::code_host::open_on(&host),
                 true,
                 None,
                 cx,

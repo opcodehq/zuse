@@ -1166,6 +1166,11 @@ impl PullRequestDetailPage {
         (crate::icons::PULL_REQUEST, theme.text_muted)
     }
 
+    /// How this request's host is called and what it offers.
+    pub(super) fn host(&self) -> zuse_protocol::code_hosts::CodeHostInfo {
+        crate::code_host::info(self.detail.as_ref(), &self.url)
+    }
+
     pub(crate) fn watch_in_chat(&mut self, chat_id: String, cx: &mut Context<Self>) {
         self.watch_chat = Some(chat_id.clone());
         // Only GitHub's activity reaches a linked chat.
@@ -1266,7 +1271,7 @@ impl PullRequestDetailPage {
             .child(
                 action(
                     "pr-open-github",
-                    crate::code_host::open_on(&self.url),
+                    crate::code_host::open_on(&self.host()),
                     &theme,
                 )
                 .rounded_full()
@@ -1420,10 +1425,10 @@ impl PullRequestDetailPage {
             .map(|detail| detail.head_ref_name.clone())
             .filter(|branch| !branch.is_empty());
         let open_url = copy_url.clone();
-        let host = crate::code_host::info(self.detail.as_ref(), &self.url);
+        let host = self.host();
         let starred = crate::pull_requests::is_starred(&star_url, cx);
         let star_key = crate::pull_requests::star_key(&star_url);
-        let row = |id: &'static str, glyph: &'static str, label: SharedString| {
+        let named_row = |id: &'static str, glyph: &'static str, label: SharedString| {
             crate::popover::menu_row(theme, false, label.clone())
                 .id(id)
                 .debug_selector(move || id.to_owned())
@@ -1437,6 +1442,9 @@ impl PullRequestDetailPage {
                         .text_color(theme.text_muted),
                 )
                 .child(div().flex_1().min_w_0().truncate().child(label))
+        };
+        let row = |id: &'static str, glyph: &'static str, label: &'static str| {
+            named_row(id, glyph, label.into())
         };
         let menu = self.more_open.then(|| {
             gpui::deferred(
@@ -1457,7 +1465,7 @@ impl PullRequestDetailPage {
                         cx.notify();
                     }))
                     .child(
-                        row("pr-menu-timeline", crate::icons::HISTORY, "Timeline".into()).on_click(
+                        row("pr-menu-timeline", crate::icons::HISTORY, "Timeline").on_click(
                             cx.listener(|page, _, _, cx| {
                                 page.more_open = false;
                                 page.select_tab(Tab::Timeline, cx);
@@ -1467,39 +1475,32 @@ impl PullRequestDetailPage {
                     .child(crate::popover::menu_separator())
                     .when(has_detail, |el| {
                         el.child(
-                            row("pr-edit-title", crate::icons::PEN, "Edit title".into()).on_click(
+                            row("pr-edit-title", crate::icons::PEN, "Edit title").on_click(
                                 cx.listener(|page, _, window, cx| {
                                     page.begin_title_edit(window, cx)
                                 }),
                             ),
                         )
                         .child(
-                            row(
-                                "pr-edit-description",
-                                crate::icons::PEN,
-                                "Edit description".into(),
-                            )
-                            .on_click(cx.listener(
-                                |page, _, window, cx| page.begin_description_edit(window, cx),
-                            )),
+                            row("pr-edit-description", crate::icons::PEN, "Edit description")
+                                .on_click(cx.listener(|page, _, window, cx| {
+                                    page.begin_description_edit(window, cx)
+                                })),
                         )
                         .child(
-                            row(
-                                "pr-add-reviewers",
-                                crate::icons::EYE,
-                                "Add reviewers".into(),
-                            )
-                            .on_click(cx.listener(
-                                |page, _, window, cx| page.begin_reviewers_edit(window, cx),
-                            )),
+                            row("pr-add-reviewers", crate::icons::EYE, "Add reviewers").on_click(
+                                cx.listener(|page, _, window, cx| {
+                                    page.begin_reviewers_edit(window, cx)
+                                }),
+                            ),
                         )
                         .child(crate::popover::menu_separator())
                     })
                     .child(
-                        row(
+                        named_row(
                             "pr-external",
-                            crate::icons::PR_GITHUB,
-                            crate::code_host::open_on(&self.url).into(),
+                            crate::icons::code_host(host.kind),
+                            crate::code_host::open_on(&host).into(),
                         )
                         .on_click(cx.listener(move |page, _, _, cx| {
                             page.more_open = false;
@@ -1508,22 +1509,22 @@ impl PullRequestDetailPage {
                         })),
                     )
                     .child(
-                        row("pr-copy-url", crate::icons::COPY, "Copy link".into()).on_click(
-                            cx.listener(move |page, _, _, cx| {
+                        row("pr-copy-url", crate::icons::COPY, "Copy link").on_click(cx.listener(
+                            move |page, _, _, cx| {
                                 page.more_open = false;
                                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(
                                     copy_url.clone(),
                                 ));
                                 cx.notify();
-                            }),
-                        ),
+                            },
+                        )),
                     )
                     .when_some(branch, |el, branch| {
                         el.child(
                             row(
                                 "pr-copy-branch",
                                 crate::icons::GIT_BRANCH,
-                                "Copy branch name".into(),
+                                "Copy branch name",
                             )
                             .on_click(cx.listener(
                                 move |page, _, _, cx| {
@@ -1541,7 +1542,7 @@ impl PullRequestDetailPage {
                             row(
                                 "pr-add-context",
                                 crate::icons::PR_ADD_TO_CHAT,
-                                "Add to chat".into(),
+                                "Add to chat",
                             )
                             .on_click(cx.listener(
                                 |page, _, window, cx| {
@@ -1566,7 +1567,7 @@ impl PullRequestDetailPage {
                             } else {
                                 crate::icons::STAR
                             },
-                            if starred { "Unstar" } else { "Star" }.into(),
+                            if starred { "Unstar" } else { "Star" },
                         )
                         .on_click(cx.listener(move |page, _, _, cx| {
                             page.more_open = false;
@@ -1575,7 +1576,7 @@ impl PullRequestDetailPage {
                         })),
                     )
                     .child(
-                        row("pr-detail-refresh", crate::icons::REFRESH, "Refresh".into()).on_click(
+                        row("pr-detail-refresh", crate::icons::REFRESH, "Refresh").on_click(
                             cx.listener(|page, _, _, cx| {
                                 page.more_open = false;
                                 page.refresh(cx);
@@ -1590,7 +1591,7 @@ impl PullRequestDetailPage {
                             row(
                                 "pr-menu-draft",
                                 crate::icons::PULL_REQUEST_DRAFT,
-                                "Convert to draft".into(),
+                                "Convert to draft",
                             )
                             .on_click(
                                 cx.listener(|page, _, _, cx| page.update_pr(Update::MarkDraft, cx)),
@@ -1618,7 +1619,7 @@ impl PullRequestDetailPage {
                     })
                     .when(is_closed && host.reopen, |el| {
                         el.child(
-                            row(
+                            named_row(
                                 "pr-menu-reopen",
                                 crate::icons::PULL_REQUEST,
                                 format!("Reopen {}", host.noun).into(),
@@ -1733,7 +1734,7 @@ impl PullRequestDetailPage {
                         el.child(
                             action(
                                 "pr-comment-open",
-                                crate::code_host::open_on(&self.url),
+                                crate::code_host::open_on(&self.host()),
                                 theme,
                             )
                             .on_click(move |_, _, cx| cx.open_url(&link)),

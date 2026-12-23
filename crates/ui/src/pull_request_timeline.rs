@@ -272,7 +272,7 @@ impl PullRequestDetailPage {
                                                 .role(gpui::Role::Link)
                                                 .aria_label(format!(
                                                     "Open commit on {}",
-                                                    crate::code_host::kind_of(&self.url).name()
+                                                    self.host().name
                                                 ))
                                                 .tab_index(0)
                                                 .size(px(20.0))
@@ -281,10 +281,7 @@ impl PullRequestDetailPage {
                                                 .items_center()
                                                 .justify_center()
                                                 .cursor_pointer()
-                                                .tip(format!(
-                                                    "Open commit on {}",
-                                                    crate::code_host::kind_of(&self.url).name()
-                                                ))
+                                                .tip(format!("Open commit on {}", self.host().name))
                                                 .child(
                                                     crate::icons::icon(
                                                         crate::icons::ARROW_UP_RIGHT,
@@ -330,10 +327,7 @@ impl PullRequestDetailPage {
             body = body.child(
                 action(
                     "pr-timeline-more",
-                    format!(
-                        "View full history on {}",
-                        crate::code_host::kind_of(&self.url).name()
-                    ),
+                    format!("View full history on {}", self.host().name),
                     theme,
                 )
                 .mt(px(12.0))

@@ -248,6 +248,9 @@ pub fn stage(
     if detail.is_draft {
         return Stage::Draft;
     }
+    if detail.policy_blocked {
+        return Stage::Blocked("blocked by policy");
+    }
     if detail.mergeable == "UNKNOWN" || detail.mergeable.is_empty() {
         return Stage::Checking;
     }
@@ -1514,7 +1517,9 @@ impl PullRequestCard {
                 (icons::CLOSE_CIRCLE, theme.danger, "failed")
             } else if pending(&status) {
                 (icons::CLOCK_CIRCLE, theme.text_muted, "running")
-            } else if matches!(status.as_str(), "SKIPPED" | "NEUTRAL") {
+            } else if status == "NEUTRAL" {
+                (icons::HALF_CIRCLE_FILLED, theme.text_muted, "neutral")
+            } else if status == "SKIPPED" {
                 (icons::CHECK, theme.text_muted, "skipped")
             } else {
                 (icons::CHECK, theme.success, "passed")
@@ -1803,10 +1808,11 @@ impl PullRequestCard {
                 )
                 .into_any_element(),
                 self.url.clone().map(|url| {
+                    let host = crate::code_host::info(self.detail.as_ref(), &url);
                     button(
                         "pr-card-github",
-                        crate::code_host::kind_of(&url).name().into(),
-                        Some(icons::code_host(crate::code_host::kind_of(&url))),
+                        host.name.into(),
+                        Some(icons::code_host(host.kind)),
                         theme.text_muted,
                     )
                     .on_click(move |_, _, cx| cx.open_url(&url))
@@ -2004,20 +2010,22 @@ pub fn composer_chips(
     let url = summary.url.clone();
     let device = (state.local_device_id.as_deref() != Some(chat.device_id.as_str()))
         .then(|| chat.device_id.clone());
-    let chip =
-        retro_chip(theme, cx)
-            .id("composer-pr-chip")
-            .debug_selector(|| "composer-pr-chip".to_owned())
-            .cursor_pointer()
-            .hover(|style| style.bg(theme.element_active))
-            .on_click(move |_, window, cx| {
-                crate::pull_request_detail::open_on_device(&url, device.clone(), window, cx)
-            })
-            .child(pixel_light(tone))
-            .child(div().text_color(theme.text).child(SharedString::from(
-                crate::code_host::number(&summary.url, summary.number),
-            )))
-            .child(div().text_color(tone).child(label));
+    let number = crate::code_host::number(&summary.url, summary.number);
+    let chip = retro_chip(theme, cx)
+        .id("composer-pr-chip")
+        .debug_selector(|| "composer-pr-chip".to_owned())
+        .cursor_pointer()
+        .hover(|style| style.bg(theme.element_active))
+        .on_click(move |_, window, cx| {
+            crate::pull_request_detail::open_on_device(&url, device.clone(), window, cx)
+        })
+        .child(pixel_light(tone))
+        .child(
+            div()
+                .text_color(theme.text)
+                .child(SharedString::from(number)),
+        )
+        .child(div().text_color(tone).child(label));
     Some(
         div()
             .w_full()

@@ -29,28 +29,28 @@ const CHOICES: [Choice; 4] = [
         label: "GitLab",
         address: Some(("Server address", "gitlab.com")),
         address_required: false,
-        access: "The token needs the api scope.",
+        access: "Needs the api scope.",
     },
     Choice {
         kind: CodeHostKind::Bitbucket,
         label: "Bitbucket",
         address: None,
         address_required: false,
-        access: "The token needs to read your account, repositories and pipelines, and to read and write pull requests.",
+        access: "Needs to read your account, repositories and pipelines, and to write pull requests.",
     },
     Choice {
         kind: CodeHostKind::Gitea,
         label: "Gitea or Forgejo",
         address: Some(("Server address", "codeberg.org")),
         address_required: true,
-        access: "The token needs to read your user, and to read and write repositories and issues.",
+        access: "Needs to read your user, and to write repositories and issues.",
     },
     Choice {
         kind: CodeHostKind::Azure,
         label: "Azure DevOps",
         address: Some(("Organization", "dev.azure.com/your-organization")),
         address_required: true,
-        access: "The token needs to read and write code, and to read builds and identities.",
+        access: "Needs to write code, and to read builds and identities.",
     },
 ];
 
@@ -97,11 +97,15 @@ struct Form {
     token: Entity<TextInput>,
     busy: bool,
     error: Option<SharedString>,
+    _address_events: [Subscription; 2],
     _events: Vec<Subscription>,
 }
 
 pub(super) struct CodeHostsSection {
     state: Entity<AppState>,
+    /// The Zuse for GitHub row, which the page owns. Handed over for one paint.
+    pub(super) github_app: Option<AnyElement>,
+    loading: bool,
     connections: Option<Vec<CodeHostConnection>>,
     error: Option<SharedString>,
     form: Option<Form>,
@@ -112,16 +116,40 @@ pub(super) struct CodeHostsSection {
 
 impl CodeHostsSection {
     pub(super) fn new(state: Entity<AppState>, cx: &mut Context<Self>) -> Self {
+        // The engine can connect after the page opened.
+        cx.observe(&state, |section: &mut Self, _, cx| {
+            if section.connections.is_none() && section.error.is_none() {
+                section.refresh(cx);
+            }
+        })
+        .detach();
         let mut section = Self {
             state,
+            github_app: None,
+            loading: false,
             connections: None,
             error: None,
             form: None,
             host_select: Default::default(),
             removing: None,
         };
-        section.call(methods::GET_CODE_HOSTS, json!({}), cx);
+        section.refresh(cx);
         section
+    }
+
+    /// Checks every sign-in again. The rows shown stay until the answer.
+    pub(super) fn refresh(&mut self, cx: &mut Context<Self>) {
+        if !self.loading {
+            self.call(methods::GET_CODE_HOSTS, json!({}), cx);
+        }
+    }
+
+    /// Whether a row comes before the Zuse for GitHub one.
+    pub(super) fn starts_with_github(&self) -> bool {
+        match &self.connections {
+            Some(rows) => rows.iter().any(|row| row.kind == CodeHostKind::Github),
+            None => self.error.is_none(),
+        }
     }
 
     /// Every method here answers with the connections as they now are.
@@ -129,6 +157,7 @@ impl CodeHostsSection {
         let Some(engine) = self.state.read(cx).engine().cloned() else {
             return;
         };
+        self.loading |= method == methods::GET_CODE_HOSTS;
         cx.spawn(async move |this, cx| {
             let result = engine
                 .client()
@@ -140,6 +169,9 @@ impl CodeHostsSection {
                 });
             let _ = this.update(cx, |section, cx| {
                 section.removing = None;
+                if method == methods::GET_CODE_HOSTS {
+                    section.loading = false;
+                }
                 match result {
                     Ok(hosts) => {
                         section.connections = Some(hosts.connections);
@@ -178,26 +210,53 @@ impl CodeHostsSection {
         }
     }
 
-    fn open_form(&mut self, choice: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let placeholder = CHOICES[choice].address.map_or("", |(_, example)| example);
-        let address = cx.new(|cx| TextInput::new(placeholder, window, cx));
+    fn open_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let username = cx.new(|cx| TextInput::new("", window, cx));
         let token = cx.new(|cx| TextInput::password("", window, cx));
-        let mut events: Vec<_> = [&address, &username, &token]
-            .into_iter()
+        let (address, events) = Self::address_input(0, window, cx);
+        let mut typed: Vec<_> = [&username, &token]
             .map(|input| cx.subscribe(input, |section, _, _: &Submitted, cx| section.connect(cx)))
-            .collect();
-        // Whether Connect is ready, and where a token is made, follow typing.
-        events.extend([&address, &token].map(|input| cx.observe(input, |_, _, cx| cx.notify())));
+            .into();
+        // Whether Connect is ready follows typing.
+        typed.push(cx.observe(&token, |_, _, cx| cx.notify()));
         self.form = Some(Form {
-            choice,
+            choice: 0,
             address,
             username,
             token,
             busy: false,
             error: None,
-            _events: events,
+            _address_events: events,
+            _events: typed,
         });
+        cx.notify();
+    }
+
+    /// Each host's address looks different, so it has an input of its own.
+    fn address_input(
+        choice: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (Entity<TextInput>, [Subscription; 2]) {
+        let placeholder = CHOICES[choice].address.map_or("", |(_, example)| example);
+        let input = cx.new(|cx| TextInput::new(placeholder, window, cx));
+        let events = [
+            cx.subscribe(&input, |section, _, _: &Submitted, cx| section.connect(cx)),
+            // Where a token is made follows typing.
+            cx.observe(&input, |_, _, cx| cx.notify()),
+        ];
+        (input, events)
+    }
+
+    /// Another host has another address; what was typed below it stays.
+    fn choose(&mut self, choice: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let (address, events) = Self::address_input(choice, window, cx);
+        if let Some(form) = &mut self.form {
+            form.choice = choice;
+            form.address = address;
+            form._address_events = events;
+            form.error = None;
+        }
         cx.notify();
     }
 
@@ -249,10 +308,10 @@ impl CodeHostsSection {
             (None, Some(account)) => facts.push(text(format!("Signed in as {account}"))),
             (None, None) => facts.push(text("Signed in".into())),
         }
-        if connection.source == CodeHostSource::Cli && connection.error.is_none() {
-            facts.push(text("From its command-line tool".into()));
+        if let (Some(tool), None) = (&connection.tool, &connection.error) {
+            facts.push(text(format!("{tool} CLI")));
         }
-        // GitHub's own sign-in has its row below.
+        // GitHub signs out where it signed in: with `gh`, or the row below.
         let disconnect = (connection.source == CodeHostSource::Token
             && connection.kind != CodeHostKind::Github)
             .then(|| {
@@ -303,7 +362,10 @@ impl CodeHostsSection {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let choice = &CHOICES[form.choice];
-        let field = |label: &'static str, input: AnyElement, hint: Option<&'static str>| {
+        let field = |label: &'static str,
+                     link: Option<AnyElement>,
+                     input: AnyElement,
+                     hint: Option<&'static str>| {
             div()
                 .mt(px(14.0))
                 .flex()
@@ -311,9 +373,11 @@ impl CodeHostsSection {
                 .gap(px(6.0))
                 .child(
                     div()
-                        .text_size(crate::typography::text_xs())
-                        .font_weight(gpui::FontWeight::MEDIUM)
-                        .child(label),
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(widgets::field_label(theme, label))
+                        .children(link),
                 )
                 .child(input)
                 .children(hint.map(|hint| {
@@ -336,7 +400,7 @@ impl CodeHostsSection {
             form.choice,
         )
         .width(320.)
-        .on_select(|section, ix, window, cx| section.open_form(ix, window, cx))
+        .on_select(|section, ix, window, cx| section.choose(ix, window, cx))
         .render(&self.host_select, cx);
         let create = token_page(choice.kind, &form.address.read(cx).value(cx)).map(|url| {
             widgets::text_action(theme, widgets::ActionTone::Quiet, "Create a token")
@@ -345,29 +409,31 @@ impl CodeHostsSection {
                 .tab_index(0)
                 .cursor_pointer()
                 .on_click(move |_, _, cx| cx.open_url(&url))
+                .into_any_element()
         });
         let ready = self.ready(cx);
         let card = popover::dialog_card(theme)
             .child(popover::dialog_title(theme, "Connect a code host"))
-            .child(field("Host", host.into_any_element(), None))
+            .child(field("Host", None, host.into_any_element(), None))
             .children(
                 choice
                     .address
-                    .map(|(label, _)| field(label, boxed(&form.address), None)),
+                    .map(|(label, _)| field(label, None, boxed(&form.address), None)),
             )
             .when(choice.kind == CodeHostKind::Bitbucket, |card| {
                 card.child(field(
                     "Atlassian email",
+                    None,
                     boxed(&form.username),
-                    Some("Leave empty for a repository, project or workspace access token."),
+                    Some("Leave empty for a repository, project or workspace token."),
                 ))
             })
             .child(field(
                 "Access token",
+                create,
                 boxed(&form.token),
                 Some(choice.access),
             ))
-            .children(create.map(|create| div().mt(px(8.0)).flex().child(create)))
             .children(
                 form.error
                     .clone()
@@ -415,17 +481,38 @@ impl Render for CodeHostsSection {
             .role(gpui::Role::Button)
             .tab_index(0)
             .cursor_pointer()
-            .on_click(cx.listener(|section, _, window, cx| section.open_form(0, window, cx)));
-        let connections = self.connections.clone();
-        let rows = connections
-            .filter(|rows| !rows.is_empty())
-            .map(|connections| {
-                let mut card = widgets::section_card(&theme).mt_0();
-                for (index, connection) in connections.iter().enumerate() {
-                    card = card.child(self.row(index == 0, connection, &theme, cx));
-                }
-                card
-            });
+            .on_click(cx.listener(|section, _, window, cx| section.open_form(window, cx)));
+        let mut rows: Vec<AnyElement> = Vec::new();
+        // GitHub's rows come first and stay together.
+        let (github, others): (Vec<_>, Vec<_>) = self
+            .connections
+            .iter()
+            .flatten()
+            .cloned()
+            .partition(|row| row.kind == CodeHostKind::Github);
+        if self.connections.is_none() && self.error.is_none() {
+            let loader =
+                crate::loaders::retro_loader("code-hosts-loading", 14.0, theme.loader_glyph());
+            rows.push(
+                widgets::card_row(&theme, true)
+                    .child(loader)
+                    .child(widgets::meta_line(
+                        &theme,
+                        vec![div().child("Checking sign-ins…").into_any_element()],
+                    ))
+                    .into_any_element(),
+            );
+        }
+        for connection in &github {
+            let row = self.row(rows.is_empty(), connection, &theme, cx);
+            rows.push(row.into_any_element());
+        }
+        rows.extend(self.github_app.take());
+        for connection in &others {
+            let row = self.row(rows.is_empty(), connection, &theme, cx);
+            rows.push(row.into_any_element());
+        }
+        let rows = (!rows.is_empty()).then(|| widgets::section_card(&theme).mt_0().children(rows));
         let dialog = self
             .form
             .as_ref()
@@ -433,14 +520,29 @@ impl Render for CodeHostsSection {
         widgets::group_with_action(
             &theme,
             "Code hosts",
-            "Sign-ins stay on this computer. A host's own command-line tool is used when it is signed in.",
+            "Signed in on this computer, with a token or the host's own CLI",
             Some(connect.into_any_element()),
         )
-        .children(
-            self.error
-                .clone()
-                .map(|error| widgets::error_strip(&theme, error)),
-        )
+        .children(self.error.clone().map(|error| {
+            div()
+                .mb(px(8.0))
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .child(widgets::inline_error(&theme, error).flex_1())
+                .child(
+                    widgets::text_action(&theme, widgets::ActionTone::Outlined, "Retry")
+                        .id("code-hosts-retry")
+                        .role(gpui::Role::Button)
+                        .tab_index(0)
+                        .cursor_pointer()
+                        .on_click(cx.listener(|section, _, _, cx| {
+                            section.error = None;
+                            section.refresh(cx);
+                            cx.notify();
+                        })),
+                )
+        }))
         .children(rows)
         .children(dialog)
     }

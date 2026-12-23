@@ -178,6 +178,7 @@ impl PullRequestDetailPage {
         let engine = route.engine;
         params["body"] = body.clone().into();
         let (cache, target, url) = (self.cache.clone(), self.target.clone(), self.url.clone());
+        let host_name = self.host().name;
         // Detached: leaving the pull request neither stops the post nor loses
         // its outcome.
         cx.spawn(async move |_, cx| {
@@ -189,7 +190,7 @@ impl PullRequestDetailPage {
                     format!(
                         "Couldn’t confirm your comment was posted. {} Your draft is kept; check {} before sending again.",
                         crate::code_host::failure(&url, &error),
-                        crate::code_host::kind_of(&url).name()
+                        host_name
                     )
                 })
                 .and_then(|value| {
