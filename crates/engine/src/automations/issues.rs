@@ -626,7 +626,7 @@ impl Automations {
             save(answer);
         }
         let opened = self.pull_requests_of(run, &answer.chat_id);
-        for url in opened.iter().flatten() {
+        for url in opened.iter().flat_map(|(_, urls)| urls) {
             if answer.pull_requests.contains(url) {
                 continue;
             }
@@ -648,9 +648,7 @@ impl Automations {
             answer.reviewed = true;
             save(answer);
         }
-        if opened.is_some()
-            && let Ok(cursor) = self.inner.sessions.journal_cursor(&answer.chat_id)
-        {
+        if let Some((cursor, _)) = opened {
             lock(&self.inner.issues.read_to).insert(run.to_owned(), cursor);
         }
         Ok(())
@@ -678,7 +676,7 @@ impl Automations {
         }
         let auth = lock(&self.inner.cloud_identity)
             .as_ref()
-            .map(|identity| identity.state());
+            .map(|identity| identity.state().to_proto());
         let locator = crate::chat_links::workspace_locator(
             Some(self.inner.issues.services.get()?.scope),
             auth.as_ref(),
@@ -688,8 +686,9 @@ impl Automations {
     }
     /// Pull requests the run's chat opened, or `None` when the chat hasn't
     /// moved since it was last read. A chat that several issues continue
-    /// counts each one for the issue it was working on.
-    fn pull_requests_of(&self, run: &str, chat: &str) -> Option<Vec<String>> {
+    /// counts each one for the issue it was working on. Comes with where the
+    /// reading started, so later work is read next time.
+    fn pull_requests_of(&self, run: &str, chat: &str) -> Option<(u64, Vec<String>)> {
         if chat.is_empty() {
             return None;
         }
@@ -732,7 +731,7 @@ impl Automations {
                 urls.push(owned.url);
             }
         }
-        Some(urls)
+        Some((cursor, urls))
     }
 }
 fn answer_for(run: &StoredRun) -> Option<Answer> {
