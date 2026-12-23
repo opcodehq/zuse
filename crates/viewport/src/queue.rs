@@ -248,7 +248,11 @@ impl WorkspaceView {
             self.queue_unconfirmed.insert(id.to_owned());
         }
         if self.cloud_server_commands() {
-            if self.selected.as_ref().is_some_and(|selected| selected["id"] == chat["id"]) {
+            if self
+                .selected
+                .as_ref()
+                .is_some_and(|selected| selected["id"] == chat["id"])
+            {
                 self.read_cloud_messages(cx);
             }
             return;

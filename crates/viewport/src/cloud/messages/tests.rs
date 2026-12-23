@@ -54,7 +54,9 @@ impl Fixture {
     fn reply(&mut self, cx: &mut gpui::TestAppContext, call: &Value, reply: Value) {
         let id = call["id"].as_u64().unwrap();
         self.window
-            .update(cx, |view, _, cx| view.receive(json!({"id":id,"ok":reply}), cx))
+            .update(cx, |view, _, cx| {
+                view.receive(json!({"id":id,"ok":reply}), cx)
+            })
             .unwrap();
         cx.run_until_parked();
     }
@@ -86,7 +88,9 @@ impl Fixture {
     }
     fn press_send(&mut self, cx: &mut gpui::TestAppContext) {
         self.window
-            .update(cx, |view, window, cx| view.submit(&crate::Submit, window, cx))
+            .update(cx, |view, window, cx| {
+                view.submit(&crate::Submit, window, cx)
+            })
             .unwrap();
         cx.run_until_parked();
     }
@@ -205,10 +209,14 @@ fn a_dropped_reply_sends_the_same_bytes_again_and_makes_one_record(cx: &mut gpui
         .position(|frame| frame["id"] == first["id"])
         .unwrap();
     assert!(
-        f.sent[..sent_at].iter().any(|frame| frame["ui"] == "saveDrafts"
-            && frame["value"]["recovery"]
-                .as_array()
-                .is_some_and(|rows| rows.iter().any(|row| row["messageId"] == message.as_str()))),
+        f.sent[..sent_at]
+            .iter()
+            .any(|frame| frame["ui"] == "saveDrafts"
+                && frame["value"]["recovery"]
+                    .as_array()
+                    .is_some_and(|rows| rows
+                        .iter()
+                        .any(|row| row["messageId"] == message.as_str()))),
         "the journal holds the message before it is sent"
     );
     // The reply is lost: an error is no answer.
@@ -216,7 +224,11 @@ fn a_dropped_reply_sends_the_same_bytes_again_and_makes_one_record(cx: &mut gpui
     f.window
         .update(cx, |view, _, cx| {
             view.receive(json!({"id":id,"err":"cloud_message_no_answer"}), cx);
-            assert_eq!(view.input.read(cx).value(cx), "", "no answer never returns a draft");
+            assert_eq!(
+                view.input.read(cx).value(cx),
+                "",
+                "no answer never returns a draft"
+            );
             assert!(view.uncertain_drafts.is_empty());
         })
         .unwrap();
@@ -246,14 +258,24 @@ fn a_dropped_reply_sends_the_same_bytes_again_and_makes_one_record(cx: &mut gpui
         })
         .unwrap();
     let read = f.read(cx, 6, vec![record(&message, "accepted", 6, json!({}))]);
-    assert!(read.get("since").is_none(), "the first read asks for everything");
+    assert!(
+        read.get("since").is_none(),
+        "the first read asks for everything"
+    );
     f.window
         .update(cx, |view, _, _| {
-            assert_eq!(user_messages(view), vec![message.clone()], "one record, shown once");
+            assert_eq!(
+                user_messages(view),
+                vec![message.clone()],
+                "one record, shown once"
+            );
         })
         .unwrap();
     f.tick(cx, 30);
-    assert!(f.calls(methods::SUBMIT_MESSAGE).is_empty(), "answered: never sent again");
+    assert!(
+        f.calls(methods::SUBMIT_MESSAGE).is_empty(),
+        "answered: never sent again"
+    );
     f.drain();
     let journal = f
         .sent
@@ -261,7 +283,11 @@ fn a_dropped_reply_sends_the_same_bytes_again_and_makes_one_record(cx: &mut gpui
         .rev()
         .find(|frame| frame["ui"] == "saveDrafts")
         .unwrap();
-    assert_eq!(journal["value"]["recovery"], json!([]), "the row is gone with its receipt");
+    assert_eq!(
+        journal["value"]["recovery"],
+        json!([]),
+        "the row is gone with its receipt"
+    );
     f.nothing_old_was_sent();
 }
 
@@ -272,7 +298,8 @@ fn a_refusal_or_a_cancelled_receipt_returns_the_draft_and_nothing_else_does(
     let mut f = fixture(cx);
     f.window
         .update(cx, |view, _, _| {
-            view.attachments = vec![json!({"path":"/home/zuse/uploads/notes.txt","name":"notes.txt"})];
+            view.attachments =
+                vec![json!({"path":"/home/zuse/uploads/notes.txt","name":"notes.txt"})];
         })
         .unwrap();
     let call = f.send(cx, "Use the other model");
@@ -298,11 +325,17 @@ fn a_refusal_or_a_cancelled_receipt_returns_the_draft_and_nothing_else_does(
             let error = view.error.clone().unwrap();
             assert!(error.contains("model is not offered"), "{error}");
             assert!(error.contains("cloud_task_model_unavailable"), "{error}");
-            assert!(user_messages(view).is_empty(), "a refused message is not shown as sent");
+            assert!(
+                user_messages(view).is_empty(),
+                "a refused message is not shown as sent"
+            );
         })
         .unwrap();
     f.tick(cx, 30);
-    assert!(f.calls(methods::SUBMIT_MESSAGE).is_empty(), "a refusal is final");
+    assert!(
+        f.calls(methods::SUBMIT_MESSAGE).is_empty(),
+        "a refusal is final"
+    );
     // The same draft, sent again, is a new message.
     f.window
         .update(cx, |view, _, _| view.attachments.clear())
@@ -312,7 +345,10 @@ fn a_refusal_or_a_cancelled_receipt_returns_the_draft_and_nothing_else_does(
         again["params"]["submit"]["messageId"],
         call["params"]["submit"]["messageId"]
     );
-    let message = again["params"]["submit"]["messageId"].as_str().unwrap().to_owned();
+    let message = again["params"]["submit"]["messageId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     f.reply(cx, &again, receipt(&message, "cancelled", 9));
     f.window
         .update(cx, |view, _, cx| {
@@ -354,13 +390,15 @@ fn queue_actions_are_acts_with_the_revision_on_screen_and_take_no_lease(
     assert_eq!(on_screen[1]["id"], "q2");
     assert_eq!(on_screen[1]["revision"], 9);
     let act = |f: &mut Fixture,
-                   cx: &mut gpui::TestAppContext,
-                   action: QueueAction,
-                   row: usize,
-                   position: Option<usize>| {
+               cx: &mut gpui::TestAppContext,
+               action: QueueAction,
+               row: usize,
+               position: Option<usize>| {
         let item = on_screen[row].clone();
         f.window
-            .update(cx, |view, _, cx| view.queue_action(action, &item, position, cx))
+            .update(cx, |view, _, cx| {
+                view.queue_action(action, &item, position, cx)
+            })
             .unwrap();
         f.act(cx, 9, rows())
     };
@@ -382,7 +420,9 @@ fn queue_actions_are_acts_with_the_revision_on_screen_and_take_no_lease(
         json!({"sessionId":"chat","messageId":"q2","act":{"verb":"cancel","revision":9}})
     );
     f.window
-        .update(cx, |view, _, cx| assert_eq!(view.input.read(cx).value(cx), ""))
+        .update(cx, |view, _, cx| {
+            assert_eq!(view.input.read(cx).value(cx), "")
+        })
         .unwrap();
 
     // Edit: the composer opens on the record's text with no call at all, and
@@ -391,17 +431,23 @@ fn queue_actions_are_acts_with_the_revision_on_screen_and_take_no_lease(
     f.drain();
     f.seen = f.sent.len();
     f.window
-        .update(cx, |view, _, cx| view.begin_queue_edit(on_screen[1].clone(), cx))
+        .update(cx, |view, _, cx| {
+            view.begin_queue_edit(on_screen[1].clone(), cx)
+        })
         .unwrap();
     cx.run_until_parked();
     f.drain();
     assert!(
-        !f.sent[f.seen..].iter().any(|frame| frame["method"].is_string()),
+        !f.sent[f.seen..]
+            .iter()
+            .any(|frame| frame["method"].is_string()),
         "opening an edit makes no call: {:?}",
         &f.sent[f.seen..]
     );
     f.window
-        .update(cx, |view, _, cx| assert_eq!(view.input.read(cx).value(cx), "text of q2"))
+        .update(cx, |view, _, cx| {
+            assert_eq!(view.input.read(cx).value(cx), "text of q2")
+        })
         .unwrap();
     f.type_text(cx, "edited q2");
     f.window
@@ -416,13 +462,19 @@ fn queue_actions_are_acts_with_the_revision_on_screen_and_take_no_lease(
     f.window
         .update(cx, |view, _, cx| {
             assert!(view.queue_edit.is_none());
-            assert_eq!(view.input.read(cx).value(cx), "my own draft", "the person's own draft is back");
+            assert_eq!(
+                view.input.read(cx).value(cx),
+                "my own draft",
+                "the person's own draft is back"
+            );
         })
         .unwrap();
 
     // A stale edit is refused: the text is kept as a copy, never lost.
     f.window
-        .update(cx, |view, _, cx| view.begin_queue_edit(on_screen[0].clone(), cx))
+        .update(cx, |view, _, cx| {
+            view.begin_queue_edit(on_screen[0].clone(), cx)
+        })
         .unwrap();
     f.type_text(cx, "edited q1");
     f.window
@@ -441,7 +493,11 @@ fn queue_actions_are_acts_with_the_revision_on_screen_and_take_no_lease(
         .update(cx, |view, _, cx| {
             assert!(view.queue_edit.is_none());
             assert!(view.error.as_deref().unwrap().contains("changed"));
-            assert!(view.uncertain_drafts.iter().any(|draft| draft.text == "edited q1"));
+            assert!(
+                view.uncertain_drafts
+                    .iter()
+                    .any(|draft| draft.text == "edited q1")
+            );
             assert_eq!(view.input.read(cx).value(cx), "my own draft");
         })
         .unwrap();
@@ -449,7 +505,9 @@ fn queue_actions_are_acts_with_the_revision_on_screen_and_take_no_lease(
     // Cancelling an edit is local: nothing was taken on the server.
     f.calls(methods::ACT_ON_MESSAGE);
     f.window
-        .update(cx, |view, _, cx| view.begin_queue_edit(on_screen[0].clone(), cx))
+        .update(cx, |view, _, cx| {
+            view.begin_queue_edit(on_screen[0].clone(), cx)
+        })
         .unwrap();
     cx.run_until_parked();
     f.window
@@ -461,7 +519,9 @@ fn queue_actions_are_acts_with_the_revision_on_screen_and_take_no_lease(
         .unwrap();
     cx.run_until_parked();
     f.window
-        .update(cx, |view, _, cx| assert_eq!(view.input.read(cx).value(cx), "my own draft"))
+        .update(cx, |view, _, cx| {
+            assert_eq!(view.input.read(cx).value(cx), "my own draft")
+        })
         .unwrap();
     f.drain();
     assert!(
@@ -540,7 +600,12 @@ fn the_queue_list_and_the_activity_line_follow_the_records(cx: &mut gpui::TestAp
         cx,
         30,
         vec![
-            record("next", "interrupted", 28, json!({"noticeOpen":true,"canRetry":true})),
+            record(
+                "next",
+                "interrupted",
+                28,
+                json!({"noticeOpen":true,"canRetry":true}),
+            ),
             record("last", "cancelled", 30, json!({})),
         ],
     );
@@ -579,7 +644,11 @@ fn the_queue_list_and_the_activity_line_follow_the_records(cx: &mut gpui::TestAp
         .update(cx, |view, _, cx| view.dismiss_cloud_message("next", cx))
         .unwrap();
     assert_eq!(
-        f.act(cx, 34, vec![record("next", "failed", 34, json!({"noticeOpen":false}))]),
+        f.act(
+            cx,
+            34,
+            vec![record("next", "failed", 34, json!({"noticeOpen":false}))]
+        ),
         json!({"sessionId":"chat","messageId":"next","act":{"verb":"dismiss"}})
     );
     f.nothing_old_was_sent();
@@ -626,17 +695,27 @@ fn a_message_to_an_intern_mid_turn_joins_the_turn_whatever_it_carries(
     // Send, and let the server finish the message at once.
     let mut intent = |f: &mut Fixture, cx: &mut gpui::TestAppContext, text: &str| {
         let call = f.send(cx, text);
-        let message = call["params"]["submit"]["messageId"].as_str().unwrap().to_owned();
+        let message = call["params"]["submit"]["messageId"]
+            .as_str()
+            .unwrap()
+            .to_owned();
         revision += 1;
         f.reply(cx, &call, receipt(&message, "accepted", revision));
-        f.read(cx, revision, vec![record(&message, "finished", revision, json!({}))]);
+        f.read(
+            cx,
+            revision,
+            vec![record(&message, "finished", revision, json!({}))],
+        );
         f.window
             .update(cx, |view, _, cx| {
                 assert_eq!(view.input.read(cx).value(cx), "");
                 assert!(view.error.is_none(), "{:?}", view.error);
             })
             .unwrap();
-        call["params"]["submit"]["intent"].as_str().unwrap().to_owned()
+        call["params"]["submit"]["intent"]
+            .as_str()
+            .unwrap()
+            .to_owned()
     };
     let file = |f: &Fixture, cx: &mut gpui::TestAppContext| {
         f.window
@@ -656,7 +735,10 @@ fn a_message_to_an_intern_mid_turn_joins_the_turn_whatever_it_carries(
     file(&f, cx);
     assert_eq!(intent(&mut f, cx, "a file needs its own turn"), "queue");
     model(&f, cx, "another-grok");
-    assert_eq!(intent(&mut f, cx, "new settings need their own turn"), "queue");
+    assert_eq!(
+        intent(&mut f, cx, "new settings need their own turn"),
+        "queue"
+    );
 
     // The same conversation is an Intern's: always into the running turn.
     f.window.update(cx,|view,_,_|{
@@ -664,7 +746,10 @@ fn a_message_to_an_intern_mid_turn_joins_the_turn_whatever_it_carries(
             "config":{"name":"Scout","purpose":"Watch the build","homeDeviceId":"host","repositories":[],"coordinatorModel":{"harness":"grok","model":"chosen-grok"},"workerDeviceId":"host","maxConcurrentWorkers":1,"maxFollowups":1}})).unwrap()];
         assert!(view.selected_intern().is_some());
     }).unwrap();
-    assert_eq!(intent(&mut f, cx, "new settings, to an Intern"), "join-turn");
+    assert_eq!(
+        intent(&mut f, cx, "new settings, to an Intern"),
+        "join-turn"
+    );
     file(&f, cx);
     assert_eq!(intent(&mut f, cx, "a file, to an Intern"), "join-turn");
     working(&f, cx, false);
@@ -679,14 +764,23 @@ fn messages_of_one_conversation_go_one_at_a_time_in_order(cx: &mut gpui::TestApp
     f.type_text(cx, "two");
     f.press_send(cx);
     f.window
-        .update(cx, |view, _, cx| assert_eq!(view.input.read(cx).value(cx), "", "saved, not left in the composer"))
+        .update(cx, |view, _, cx| {
+            assert_eq!(
+                view.input.read(cx).value(cx),
+                "",
+                "saved, not left in the composer"
+            )
+        })
         .unwrap();
     f.tick(cx, 6);
     assert!(
         f.calls(methods::SUBMIT_MESSAGE).is_empty(),
         "the second waits for the first one's answer"
     );
-    let message = first["params"]["submit"]["messageId"].as_str().unwrap().to_owned();
+    let message = first["params"]["submit"]["messageId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     f.reply(cx, &first, receipt(&message, "accepted", 1));
     let second = f.one(methods::SUBMIT_MESSAGE);
     assert_eq!(second["params"]["submit"]["content"]["text"], "two");
@@ -706,7 +800,10 @@ fn a_cloud_conversation_reads_its_records_and_never_sends_an_old_call(
     f.window
         .update(cx, |view, _, cx| {
             let watch = view.call(methods::WATCH_SESSIONS, json!({"delta":true}));
-            view.receive(json!({"id":watch,"item":[{"chatId":"chat","status":"working"}]}), cx);
+            view.receive(
+                json!({"id":watch,"item":[{"chatId":"chat","status":"working"}]}),
+                cx,
+            );
         })
         .unwrap();
     cx.run_until_parked();
@@ -742,7 +839,10 @@ fn a_cloud_conversation_reads_its_records_and_never_sends_an_old_call(
         .unwrap();
     let call = f.send(cx, "while it works");
     assert_eq!(call["params"]["submit"]["intent"], "queue");
-    let message = call["params"]["submit"]["messageId"].as_str().unwrap().to_owned();
+    let message = call["params"]["submit"]["messageId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     f.reply(cx, &call, receipt(&message, "held", 5));
     f.read(cx, 5, vec![queued(&message, 5, 1)]);
     f.window
@@ -858,10 +958,19 @@ fn the_outer_view_passes_the_three_calls_through_named_with_the_conversation(
     // does an error (no answer).
     window
         .update(cx, |view, _, cx| {
-            assert!(view.receive_cloud(&json!({"id":passed[1]["id"],"err":"cloud_message_no_answer"}), cx));
+            assert!(view.receive_cloud(
+                &json!({"id":passed[1]["id"],"err":"cloud_message_no_answer"}),
+                cx
+            ));
             assert!(view.receive_cloud(&json!({"id":passed[2]["id"],"ok":records(3, vec![])}), cx));
-            assert!(view.cloud.status_request.is_none(), "an act or a read never attaches");
-            assert!(view.receive_cloud(&json!({"id":passed[0]["id"],"ok":receipt("m1", "held", 4)}), cx));
+            assert!(
+                view.cloud.status_request.is_none(),
+                "an act or a read never attaches"
+            );
+            assert!(view.receive_cloud(
+                &json!({"id":passed[0]["id"],"ok":receipt("m1", "held", 4)}),
+                cx
+            ));
             assert!(view.cloud.forwards.is_empty());
         })
         .unwrap();
@@ -870,7 +979,10 @@ fn the_outer_view_passes_the_three_calls_through_named_with_the_conversation(
         .update(cx, |view, _, cx| {
             let child = view.cloud.child.clone().unwrap();
             for id in child_ids {
-                assert!(!child.read(cx).pending.contains_key(&id), "the guest view got its answer");
+                assert!(
+                    !child.read(cx).pending.contains_key(&id),
+                    "the guest view got its answer"
+                );
             }
             assert!(
                 view.cloud.status_request.is_some(),

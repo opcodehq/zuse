@@ -162,9 +162,9 @@ pub(crate) fn content(text: &str, attachments: &[Value]) -> Result<Content, &'st
     for file in attachments {
         let path = file["path"].as_str().unwrap_or_default();
         if path.starts_with(ASSET_PREFIX) {
-            content
-                .attachments
-                .push(asset_of(path).ok_or("A file of this message is unreadable. Attach it again.")?);
+            content.attachments.push(
+                asset_of(path).ok_or("A file of this message is unreadable. Attach it again.")?,
+            );
         } else if path.starts_with('/') {
             content.computer_files.push(path.to_owned());
         } else {
@@ -186,11 +186,17 @@ fn file_paths(record: &MessageRecord) -> Vec<String> {
 fn on_its_way(record: &MessageRecord) -> bool {
     matches!(
         record.state,
-        MessageState::Accepted | MessageState::Held | MessageState::Delivered | MessageState::Started
+        MessageState::Accepted
+            | MessageState::Held
+            | MessageState::Delivered
+            | MessageState::Started
     )
 }
 fn ended_badly(record: &MessageRecord) -> bool {
-    matches!(record.state, MessageState::Failed | MessageState::Interrupted) && record.notice_open
+    matches!(
+        record.state,
+        MessageState::Failed | MessageState::Interrupted
+    ) && record.notice_open
 }
 /// Whether the agent's turn for `message` has ended in the transcript: the
 /// newest assistant entry after it is complete or aborted.
@@ -325,7 +331,8 @@ impl WorkspaceView {
             .map(str::to_owned)
     }
     fn cloud_records_of_selection(&self) -> &[MessageRecord] {
-        if self.cloud.messages.session.is_some() && self.cloud.messages.session == self.cloud_session()
+        if self.cloud.messages.session.is_some()
+            && self.cloud.messages.session == self.cloud_session()
         {
             &self.cloud.messages.records
         } else {
@@ -382,9 +389,9 @@ impl WorkspaceView {
         let files = file_paths(record)
             .into_iter()
             .map(|path| {
-                let name = asset_of(&path).map(|asset| asset.original_name).unwrap_or_else(|| {
-                    path.rsplit(['/', '\\']).next().unwrap_or(&path).to_owned()
-                });
+                let name = asset_of(&path)
+                    .map(|asset| asset.original_name)
+                    .unwrap_or_else(|| path.rsplit(['/', '\\']).next().unwrap_or(&path).to_owned());
                 json!({"path":path,"name":name})
             })
             .collect();
@@ -426,7 +433,10 @@ impl WorkspaceView {
         attachments: Vec<Value>,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(session) = self.cloud_session().filter(|_| self.cloud_server_commands()) else {
+        let Some(session) = self
+            .cloud_session()
+            .filter(|_| self.cloud_server_commands())
+        else {
             return false;
         };
         let Some(selection) = self.selected_cloud_run_selection() else {
@@ -500,12 +510,18 @@ impl WorkspaceView {
 
     // ------------------------------------------------------------ acts
 
-    fn cloud_act(&mut self, message: &str, verb: Verb, revision: Option<i64>, then: Then, cx: &mut Context<Self>) {
+    fn cloud_act(
+        &mut self,
+        message: &str,
+        verb: Verb,
+        revision: Option<i64>,
+        then: Then,
+        cx: &mut Context<Self>,
+    ) {
         let Some(session) = self.cloud_session() else {
             return;
         };
-        let params =
-            json!({"sessionId":session,"messageId":message,"act":Act { verb, revision }});
+        let params = json!({"sessionId":session,"messageId":message,"act":Act { verb, revision }});
         self.cloud.messages.acting.push(Acting {
             call: Call::new(methods::ACT_ON_MESSAGE, params),
             session,
@@ -717,8 +733,8 @@ impl WorkspaceView {
         }
         let mut seen: std::collections::HashSet<String> =
             self.messages.iter().map(|m| m.id.clone()).collect();
-        let entry = |id: &str, text: &str, files: &[String], at: i64, device: &str| {
-            SessionMessageEntry {
+        let entry =
+            |id: &str, text: &str, files: &[String], at: i64, device: &str| SessionMessageEntry {
                 id: id.into(),
                 role: zuse_model::MessageRole::User,
                 parts: vec![zuse_model::MessagePart::Text {
@@ -730,8 +746,7 @@ impl WorkspaceView {
                 status: None,
                 continuation_of: None,
                 duration_ms: None,
-            }
-        };
+            };
         let device = self.device_id.clone().unwrap_or_default();
         let mut shown = Vec::new();
         for record in self.cloud_records_of_selection() {
