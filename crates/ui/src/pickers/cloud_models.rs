@@ -286,7 +286,7 @@ mod model_name_tests {
         picker.update(cx, |picker, cx| {
             picker.bind_cloud_task(
                 crate::state::CloudTarget {
-                    controller,
+                    controller: controller.into(),
                     subject: "owner".into(),
                     organization: None,
                     workspace: "computer".into(),

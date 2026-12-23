@@ -10,7 +10,7 @@ use zuse_protocol::methods;
 mod preferences;
 
 pub(crate) fn open_setup(
-    controller: crate::state::EngineHandle,
+    controller: crate::state::Controller,
     subject: String,
     organization: Option<String>,
     cx: &mut gpui::App,
@@ -18,7 +18,7 @@ pub(crate) fn open_setup(
     open_draft(controller, subject, organization, None, cx)
 }
 pub(crate) fn open_project(
-    controller: crate::state::EngineHandle,
+    controller: crate::state::Controller,
     subject: String,
     organization: Option<String>,
     project: Value,
@@ -27,7 +27,7 @@ pub(crate) fn open_project(
     open_draft(controller, subject, organization, Some(project), cx)
 }
 fn open_draft(
-    controller: crate::state::EngineHandle,
+    controller: crate::state::Controller,
     subject: String,
     organization: Option<String>,
     project: Option<Value>,
@@ -167,9 +167,9 @@ impl Shared {
             }
         }));
         this.account = Some(cx.spawn(async move |this, cx| {
-            let mut stream = match target
-                .controller
-                .client()
+            // Held while watching: a replaced connection is no account change.
+            let client = target.controller.client();
+            let mut stream = match client
                 .subscribe_scoped(methods::CLOUD_ACCOUNT_STATUS, json!({}))
                 .await
             {
@@ -304,7 +304,9 @@ impl Shared {
         self.calls.insert(
             id,
             cx.spawn(async move |_, _| {
-                let mut stream = match controller.client().forward(&method, params).await {
+                // Held until the reply ends: it arrives on this connection.
+                let client = controller.client();
+                let mut stream = match client.forward(&method, params).await {
                     Ok(s) => s,
                     Err(error) => {
                         let _ = events.unbounded_send(json!({"id":id,"err":error.to_string()}));
@@ -431,15 +433,16 @@ async fn upload_files(
     };
     let Some(workspace) = frame["cloudWorkspaceId"].as_str() else {
         for file in &files {
-            let path = crate::attachments::upload_attachment(
-                &target.controller,
+            let path = crate::uploads::upload_attachment(
+                &target.controller.engine(),
                 executor,
-                None,
+                crate::uploads::Destination::Engine,
                 &file.id,
                 file,
                 None,
             )
-            .await?;
+            .await
+            .map_err(|error| format!("{} couldn't be uploaded: {error}", file.name))?;
             attached(file, path);
         }
         return Ok(());
@@ -447,15 +450,15 @@ async fn upload_files(
     // Holding the environment keeps the computer's connection open while the
     // files upload.
     let _environment = computer_ready(target, workspace, executor).await?;
-    let call = |method: &'static str, params: Value, timeout: std::time::Duration| {
-        computer_call(target, workspace, executor, method, params, timeout).boxed_local()
+    let call = |method: &'static str, params: Value| {
+        computer_call(target, workspace, method, params).boxed_local()
     };
     use futures::{FutureExt as _, TryStreamExt as _};
     let mut uploads = futures::stream::iter(files.iter())
         .map(|file| {
             let call = &call;
             async move {
-                crate::attachments::upload_with(call, executor, &file.id, file, None)
+                crate::uploads::upload_one(call, executor, &file.id, file, None)
                     .await
                     .map(|path| (file, path))
             }
@@ -514,42 +517,31 @@ async fn computer_ready(
 async fn computer_call(
     target: &CloudTarget,
     workspace: &str,
-    executor: &gpui::BackgroundExecutor,
     method: &'static str,
     mut params: Value,
-    timeout: std::time::Duration,
-) -> Result<Value, String> {
+) -> Result<Value, crate::uploads::UploadError> {
     params["computer"] = json!(true);
-    let call = async {
-        let mut reply = target
-            .controller
-            .client()
-            .subscribe_scoped(
-                methods::CLOUD_RPC,
-                json!({"workspaceId":workspace,"expectedAccountId":target.subject,
-                    "expectedOrganizationId":target.organization,"requestId":0,
-                    "method":method,"params":params}),
-            )
-            .await
-            .map_err(|error| error.to_string())?;
-        let frame = reply
-            .recv()
-            .await
-            .ok_or_else(|| "The computer ended the upload without a reply.".to_owned())?;
-        if let Some(error) = frame["err"].as_str() {
-            return Err(error.to_owned());
-        }
-        frame
-            .get("ok")
-            .cloned()
-            .ok_or_else(|| "The computer ended the upload without a reply.".to_owned())
-    };
-    let timer = executor.timer(timeout);
-    futures::pin_mut!(call);
-    match futures::future::select(call, timer).await {
-        futures::future::Either::Left((result, _)) => result,
-        futures::future::Either::Right(_) => Err(format!("{method} timed out")),
+    let client = target.controller.client();
+    let mut reply = client
+        .subscribe_scoped(
+            methods::CLOUD_RPC,
+            json!({"workspaceId":workspace,"expectedAccountId":target.subject,
+                "expectedOrganizationId":target.organization,"requestId":0,
+                "method":method,"params":params}),
+        )
+        .await?;
+    // A stream that ends without an answer is a connection that dropped.
+    let frame = reply
+        .recv()
+        .await
+        .ok_or(crate::uploads::UploadError::Offline)?;
+    if let Some(error) = frame["err"].as_str() {
+        return Err(error.into());
     }
+    frame
+        .get("ok")
+        .cloned()
+        .ok_or(crate::uploads::UploadError::Offline)
 }
 impl Render for Shared {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -720,7 +712,7 @@ pub(crate) fn fixture(
     cx: &mut gpui::App,
 ) -> gpui::AnyWindowHandle {
     let target = CloudTarget {
-        controller: crate::state::EngineHandle::from_test_client(client),
+        controller: crate::state::Controller::from_test_client(client),
         subject: "fixture-owner".into(),
         organization: None,
         workspace: "fixture-computer".into(),
@@ -748,7 +740,7 @@ mod upload_tests {
 
     fn target(client: zuse_rpc::RpcClient) -> CloudTarget {
         CloudTarget {
-            controller: crate::state::EngineHandle::from_test_client(client),
+            controller: crate::state::Controller::from_test_client(client),
             subject: "owner".into(),
             organization: None,
             workspace: "project:p".into(),
