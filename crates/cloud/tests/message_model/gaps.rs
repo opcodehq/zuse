@@ -55,6 +55,11 @@ pub(super) enum Gap {
     /// (`cloud_task_dispatch_execution_fenced`): no message and no answer
     /// reaches the computer any more.
     LeaseWedge,
+    /// Flow 18: a turn whose computer is gone does not leave the chat busy.
+    /// Today a turn the computer had taken or was running still reads so
+    /// after the server forced that computer to sleep while the account had
+    /// no plan: nothing ends it until a message wakes the computer.
+    BusyAsleep,
 }
 
 /// Empty when the server branch implements the plan.
@@ -63,6 +68,7 @@ pub(super) const OPEN: &[Gap] = &[
     Gap::RetryOrder,
     Gap::SealedWake,
     Gap::LeaseWedge,
+    Gap::BusyAsleep,
 ];
 
 /// Named cases that fail today because of an open gap: the case, the finding

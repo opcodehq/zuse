@@ -419,6 +419,10 @@ pub(super) async fn at_rest(world: &World<'_>) -> Result<(), String> {
                     )
                 });
             }
+            S::Delivered | S::Started
+                if gaps::open(Gap::BusyAsleep)
+                    && !world.model.plan
+                    && lifecycle::machine(&snapshot.workspace) == Machine::Asleep => {}
             S::Delivered | S::Started => {
                 return Err(format!(
                     "liveness: {id} is {:?} at rest: the conversation reads busy and nothing runs",

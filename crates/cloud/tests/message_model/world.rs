@@ -814,10 +814,21 @@ impl<'a> World<'a> {
                         );
                     }
                     Ok(None) => self.clients[client].chunked = Some(name),
-                    Err(code) => self.say(
-                        &format!("client-{client}"),
-                        format!("upload_failed message={} code={code}", row.id),
-                    ),
+                    Err(code) => {
+                        self.say(
+                            &format!("client-{client}"),
+                            format!("upload_failed message={} code={code}", row.id),
+                        );
+                        if code == "launch_asset_released" {
+                            // Final: the server no longer takes this upload
+                            // (it sat unfinished past its age). The message
+                            // was refused before it was sent: a draft again.
+                            let unsent = self.clients[client].row(&row.id);
+                            unsent.state = client::RowState::Refused(code);
+                            unsent.draft_cause = Some("refusal");
+                            self.clients[client].chunked = None;
+                        }
+                    }
                 }
             }
             Step::Send { client } => {
@@ -1603,6 +1614,7 @@ impl<'a> World<'a> {
     /// order, until a whole round and every timer change nothing.
     pub(super) async fn settle(&mut self) -> Result<(), String> {
         self.say("scheduler", "settling: no more faults".into());
+        *self.fault.lock().unwrap() = None;
         let mut quiet = 0;
         for _round in 0..400 {
             let before = self.fingerprint();
