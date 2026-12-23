@@ -120,8 +120,7 @@ async fn a_slack_request_launches_a_server_admitted_chat_like_the_desktop() {
     )
     .with_creation_accounts(vec!["user-test".into()])
     .with_fast_start_accounts(vec!["user-test".into()])
-    .with_credential_authority(authority.clone())
-    .with_task_command_creation(true);
+    .with_credential_authority(authority.clone());
     let github =
         crate::github::native::admission_fixture::connected(&pool, "user-test", "user-test").await;
     control
@@ -248,6 +247,73 @@ async fn a_slack_request_launches_a_server_admitted_chat_like_the_desktop() {
         config["title"],
         "Request from Slack (thread 1, from Ada Lovelace in #engineering):"
     );
+
+    // Whatever a request asks for, the server takes its computer's messages.
+    let unasked = |key: &str, branch: &str| {
+        let mut body = serde_json::to_value(request(key, branch)).unwrap();
+        body.as_object_mut()
+            .unwrap()
+            .remove("initialMessageDelivery");
+        serde_json::from_value::<crate::runtime::creation::CreateWorkspace>(body).unwrap()
+    };
+    let (plain, _) = control
+        .create_workspace(&access, unasked("unasked", "task/unasked"), now)
+        .await
+        .unwrap();
+    let (chat, _) = control
+        .create_slack_workspace(
+            &access,
+            unasked("slack-thread:unasked", "task/slack-unasked"),
+            Some(&source),
+            now,
+        )
+        .await
+        .unwrap();
+    for created in [plain, chat] {
+        assert_eq!(
+            created["initialMessageDelivery"],
+            zuse_protocol::cloud_task_commands::MODE
+        );
+        let id = created["workspace"]["workspaceId"].as_str().unwrap();
+        let (config, _) = launch(id).await;
+        assert_eq!(
+            [
+                &config["commandDeliveryMode"],
+                &config["rustCommandAdmissionVersion"],
+                &config["rustCommandMailboxEnabled"],
+                &config["runtimeRpcProtocol"],
+            ],
+            [
+                &json!(zuse_protocol::cloud_task_commands::MODE),
+                &json!(zuse_protocol::cloud_task_commands::VERSION),
+                &json!(true),
+                &json!(zuse_protocol::cloud_gateway::RUST_RPC),
+            ]
+        );
+        let sealed: i64 = sqlx::query_scalar("SELECT (SELECT count(*) FROM zuse_rust_task_command_policies WHERE workspace_id=$1)+(SELECT count(*) FROM zuse_rust_task_command_sessions WHERE workspace_id=$1)")
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(sealed, 2, "its policy and its conversation");
+    }
+    // No request can ask for a computer an app seals commands for.
+    let mut sealed_by_app = serde_json::to_value(request("by-app", "task/by-app")).unwrap();
+    sealed_by_app["initialMessageDelivery"] = json!("mailbox-v1");
+    assert_eq!(
+        control
+            .create_workspace(&access, serde_json::from_value(sealed_by_app).unwrap(), now)
+            .await
+            .unwrap_err()
+            .code,
+        "invalid_initial_message_delivery"
+    );
+    let older: i64 = sqlx::query_scalar("SELECT count(*) FROM api_cloud_workspaces WHERE request_config->>'commandDeliveryMode' IS DISTINCT FROM $1")
+        .bind(zuse_protocol::cloud_task_commands::MODE)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(older, 0);
     pool.close().await;
     admin.close().await;
 }

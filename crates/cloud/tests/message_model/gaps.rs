@@ -49,6 +49,17 @@ pub(super) enum Gap {
     /// by the runtime saying that it acts before it does (the model's
     /// computer does); a runtime from before `acted` keeps the plan's rule.
     ActedUnreported,
+    /// Liveness: the computer's lease is answered. Today, when a computer
+    /// that started again reports a command it kept before the server handed
+    /// it out again, every later lease is refused
+    /// (`cloud_task_dispatch_execution_fenced`): no message and no answer
+    /// reaches the computer any more.
+    LeaseWedge,
+    /// Flow 18: a turn whose computer is gone does not leave the chat busy.
+    /// Today a turn the computer had taken or was running still reads so
+    /// after the server forced that computer to sleep while the account had
+    /// no plan: nothing ends it until a message wakes the computer.
+    BusyAsleep,
 }
 
 /// Empty when the server branch implements the plan.
@@ -56,6 +67,8 @@ pub(super) const OPEN: &[Gap] = &[
     Gap::FileExpiry,
     Gap::RetryOrder,
     Gap::SealedWake,
+    Gap::LeaseWedge,
+    Gap::BusyAsleep,
 ];
 
 /// Named cases that fail today because of an open gap: the case, the finding
@@ -65,6 +78,16 @@ pub(super) const OPEN: &[Gap] = &[
 /// here, so a gap that closes is seen. A listed case that fails any other way
 /// fails the test.
 pub(super) const PENDING: &[(&str, &str, &str)] = &[
+    (
+        "steer_with_other_settings_joins_the_running_turn",
+        "ZUSE-316 (a steer with other settings joins the running turn; contract-3)",
+        "to join the running turn",
+    ),
+    (
+        "command_reported_before_it_is_handed_out_again_does_not_stop_the_lease",
+        "finding 14 (every lease is refused after a restarted computer reports a kept command first)",
+        "the lease to be answered",
+    ),
     (
         "gap_wake_is_tried_three_times_then_asks_for_attention",
         "finding 12 (a sealed message is not woken again after its computer's start failed)",

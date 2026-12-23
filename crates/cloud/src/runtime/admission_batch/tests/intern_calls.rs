@@ -386,25 +386,5 @@ async fn the_owner_changes_a_team_intern_through_the_relay_and_a_teammate_is_ref
             .code,
         "zapper_call_not_found"
     );
-    // Nobody can slip an Intern call into the mailbox around this check.
-    let mut forged = serde_json::from_value::<zuse_protocol::cloud_commands::CommandEnvelope>(
-        sqlx::query_scalar::<_, Value>(
-            "SELECT envelope FROM zuse_rust_mailbox_commands WHERE workspace_id=$1 AND command_id='pause'",
-        )
-        .bind(WS)
-        .fetch_one(&pool)
-        .await
-        .unwrap(),
-    )
-    .unwrap();
-    forged.command_id = "forged".into();
-    assert_eq!(
-        control
-            .command_enqueue(WS, &bob, forged, now)
-            .await
-            .unwrap_err()
-            .code,
-        "cloud_command_not_eligible"
-    );
     fixture.close().await;
 }

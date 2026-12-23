@@ -352,8 +352,9 @@ impl RuntimeControl {
     }
 
     /// A message meant for the running turn, just accepted as a waiting one,
-    /// joins it. `None` when it does not fit that turn or the computer can't
-    /// take it now: it stays the next turn.
+    /// joins it, whatever settings it carries. `None` when no turn has named
+    /// itself yet, it brings files, or the computer can't take it now: it
+    /// stays the next turn.
     #[allow(clippy::too_many_arguments)]
     async fn join_turn_tx(
         &self,

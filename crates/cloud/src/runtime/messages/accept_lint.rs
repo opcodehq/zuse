@@ -33,14 +33,7 @@ const ALLOWED: &[(&str, &[(&str, &str)])] = &[
                 "runtime/task_commands/admission.rs",
                 "insert_task_envelope_tx",
             ),
-            // Commands an app sealed itself, for computers from before the
-            // server accepted messages. Refused for every other computer.
-            ("runtime/mailbox.rs", "command_enqueue"),
         ],
-    ),
-    (
-        "command_enqueue",
-        &[("routes.rs", "router"), ("routes.rs", "command_enqueue")],
     ),
     (
         "insert_task_envelope_tx",
@@ -247,15 +240,12 @@ fn the_one_exception_seals_nothing() {
 
 #[test]
 fn the_check_sees_a_planted_bypass() {
-    // A function that seals a run by itself, a batch that writes the
-    // computer's command in its own SQL, and an older enqueue.
+    // A function that seals a run by itself, and a batch that writes the
+    // computer's command in its own SQL.
     let planted = r##"
         impl RuntimeControl {
             async fn shortcut(&self) {
                 self.insert_task_envelope_tx(tx, row, &envelope, "task-execution:s", now).await?;
-            }
-            async fn older(&self) {
-                tokio::join!(self.command_enqueue(id, access, envelope, now));
             }
             fn reads(&self) {
                 sqlx::query("SELECT 1 FROM zuse_rust_mailbox_commands WHERE command_id=$1");
@@ -276,7 +266,6 @@ fn the_check_sees_a_planted_bypass() {
         found,
         [
             ("BATCH".to_owned(), INSERT),
-            ("older".to_owned(), "command_enqueue"),
             ("shortcut".to_owned(), "insert_task_envelope_tx"),
         ]
     );
