@@ -7,7 +7,7 @@ use lifecycle::Machine;
 use model::S;
 use server::Reply;
 use world::{Step, World};
-use zuse_protocol::messages::{MessageState, RefusalReason};
+use zuse_protocol::messages::{Intent, MessageState, RefusalReason};
 
 /// Run a case on its own schema; print the trace when it fails.
 macro_rules! case {
