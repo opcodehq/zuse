@@ -295,7 +295,7 @@ impl Db {
         let intent = json!({"workspaceId":ws,"chatId":"chat-model","sessionId":ids.session,"commandId":ids.launch_command(),"turnId":ids.launch_message(),"runtimeMode":"approval-required","model":"fixture","reasoning":null,"modelOptions":{},"firstMessage":LAUNCH_TEXT,"title":"Model","attachments":[]});
         let release = json!({"harnesses":[{"agent":"codex","catalog":{"id":"codex","name":"Codex","defaultModel":"fixture","models":[{"id":"fixture","label":"Fixture"}]}}]});
         let initial = control
-            .prepare_initial_task_command(&row, &ids.access(), &intent, &release, now)
+            .prepare_initial_task_command(&row, &ids.access(), &intent, &release)
             .unwrap_or_else(|error| panic!("launch message: {}", error.code));
         let plan = crate::runtime::admission_batch::FreshAdmissionWrite {
             workspace_id: ws.into(),

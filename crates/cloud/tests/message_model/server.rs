@@ -256,7 +256,7 @@ pub(super) async fn sweep(control: &RuntimeControl, now: i64) -> String {
 }
 
 /// The hook the lifecycle worker calls when a pause completed
-/// (`lifecycle/worker.rs`, under the same condition).
+/// (`lifecycle/worker.rs`).
 pub(super) async fn pause_completed(
     control: &RuntimeControl,
     ids: &db::Ids,
@@ -264,18 +264,13 @@ pub(super) async fn pause_completed(
     now: i64,
 ) -> String {
     let mut tx = control.pool.begin().await.unwrap();
-    let row: Value = sqlx::query_scalar(
-        "SELECT to_jsonb(w) FROM api_cloud_workspaces w WHERE workspace_id=$1 FOR UPDATE",
-    )
-    .bind(&ids.workspace)
-    .fetch_one(&mut *tx)
-    .await
-    .unwrap();
-    if row["request_config"]["rustWakeAfterPause"]["pauseOperationId"] != pause {
-        return "no wake was asked for".into();
-    }
+    sqlx::query("SELECT 1 FROM api_cloud_workspaces WHERE workspace_id=$1 FOR UPDATE")
+        .bind(&ids.workspace)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
     let woke = control
-        .wake_after_pause_tx(&mut tx, &ids.workspace, pause, now)
+        .wake_when_paused_tx(&mut tx, &ids.workspace, pause, now)
         .await;
     tx.commit().await.unwrap();
     match woke {
