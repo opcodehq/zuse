@@ -491,7 +491,7 @@ async fn full_backup_verification_barrier_precedes_exact_source_retirement_and_l
     assert!(
         f.api
             .control
-            .begin_recovery("ws-bob", chrono::Utc::now().timestamp_millis(), false)
+            .begin_recovery("ws-bob", chrono::Utc::now().timestamp_millis())
             .await
             .unwrap()
             .is_none()
@@ -502,7 +502,7 @@ async fn full_backup_verification_barrier_precedes_exact_source_retirement_and_l
     std::fs::write(f.machine.repository.join("untracked-large.bin"), &bytes).unwrap();
     let plan = f
         .control
-        .begin_recovery("ws-bob", chrono::Utc::now().timestamp_millis(), false)
+        .begin_recovery("ws-bob", chrono::Utc::now().timestamp_millis())
         .await
         .unwrap()
         .unwrap();
@@ -595,7 +595,7 @@ async fn full_backup_verification_barrier_precedes_exact_source_retirement_and_l
 async fn corrupt_backup_retains_source_and_unarchive_cancels_before_the_barrier() {
     let f = ArchiveFixture::start().await;
     f.control
-        .begin_recovery("ws-bob", chrono::Utc::now().timestamp_millis(), false)
+        .begin_recovery("ws-bob", chrono::Utc::now().timestamp_millis())
         .await
         .unwrap()
         .unwrap();
@@ -638,7 +638,7 @@ async fn retired_archive_restores_into_fresh_generation_and_continues_original_c
     .await
     .unwrap();
         f.control
-            .begin_recovery("ws-bob", chrono::Utc::now().timestamp_millis(), false)
+            .begin_recovery("ws-bob", chrono::Utc::now().timestamp_millis())
             .await
             .unwrap()
             .unwrap();
