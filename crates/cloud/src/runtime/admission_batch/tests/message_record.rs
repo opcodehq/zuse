@@ -1345,6 +1345,7 @@ async fn a_conversations_settings_are_its_latest_pick_or_message() {
         sealed(&f, "first:1").await["payload"]["request"]["plan"],
         true
     );
+    execute(&f.control, "first:1", &[E::Starting], f.now + 1).await;
     send(&f, with_access("own", "workspace-write"), f.now + 2)
         .await
         .unwrap();
@@ -1361,13 +1362,9 @@ async fn a_conversations_settings_are_its_latest_pick_or_message() {
     send(&f, queue("follows", "Then this"), f.now + 3)
         .await
         .unwrap();
-    execute(
-        &f.control,
-        "first:1",
-        &[E::Starting, E::Completed],
-        f.now + 4,
-    )
-    .await;
+    progress(&f, "first:1", 2, E::Completed, None, f.now + 4)
+        .await
+        .unwrap();
     drain(&f, f.now + 40_000).await;
     let run = sealed(&f, "own:1").await["payload"]["request"].clone();
     assert_eq!(run["sandbox"], "workspace-write");
