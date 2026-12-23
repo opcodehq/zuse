@@ -26,7 +26,6 @@ pub(crate) fn answered(params: &Value, state: OutgoingState) -> Value {
 pub(in crate::composer) struct Chat {
     pub(in crate::composer) composer: Entity<Composer>,
     pub(in crate::composer) state: Entity<AppState>,
-    engine: crate::state::EngineHandle,
     requests: tokio::sync::mpsc::Receiver<String>,
     replies: tokio::sync::mpsc::Sender<String>,
     /// The read of what an earlier run of the app left unsent.
@@ -44,10 +43,10 @@ impl Chat {
         )
     }
     pub(in crate::composer) fn with(config: Value, cx: &mut gpui::TestAppContext) -> Self {
-        let mut chat = Self::unbound(cx, |_, _| {});
+        let (mut chat, engine) = Self::unbound(cx, |_, _| {});
         chat.composer.update(cx, |c, cx| {
             let target = crate::state::CloudTarget {
-                controller: chat.engine.clone().into(),
+                controller: engine.into(),
                 subject: "owner".into(),
                 organization: None,
                 workspace: "task".into(),
@@ -77,11 +76,12 @@ impl Chat {
             state.connection = crate::state::ConnectionStatus::Ready;
             state.confirm_configuration_for_test();
         })
+        .0
     }
     fn unbound(
         cx: &mut gpui::TestAppContext,
         open: impl FnOnce(&mut AppState, crate::state::EngineHandle),
-    ) -> Self {
+    ) -> (Self, crate::state::EngineHandle) {
         cx.update(|cx| cx.set_global(Theme::dark()));
         let runtime: &'static tokio::runtime::Runtime = Box::leak(Box::new(
             tokio::runtime::Builder::new_current_thread()
@@ -104,16 +104,16 @@ impl Chat {
             state
         });
         let composer = cx.new(|cx| Composer::new(state.clone(), cx));
-        Self {
+        let chat = Self {
             composer,
             state,
             requests,
             replies,
             runtime,
             earlier: Value::Null,
-            engine,
             _entered: entered,
-        }
+        };
+        (chat, engine)
     }
     pub(in crate::composer) fn settle(&self, cx: &mut gpui::TestAppContext) {
         for _ in 0..8 {
