@@ -13,7 +13,7 @@ use zuse_protocol::messages::{
     RefusalReason, Submit, answer_of,
 };
 
-fn contract(name: &str) -> Value {
+pub(super) fn contract(name: &str) -> Value {
     let path = format!(
         "{}/../protocol/fixtures/messages/{name}",
         env!("CARGO_MANIFEST_DIR")
@@ -933,5 +933,283 @@ async fn a_turn_the_computer_started_itself_has_one_record() {
     assert_eq!(refused.code, "cloud_task_message_not_retryable");
     assert!(lease(&f, f.now + 12).await.is_empty());
     assert_eq!(count(&f, operations).await, before, "it wakes nothing");
+    f.close().await;
+}
+
+/// A record says who sent it and what they asked, as stored; a read says
+/// that the conversation's queue is paused, also when nothing waits.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_record_says_its_origin_and_intent_and_a_read_says_paused() {
+    use crate::runtime::messages::{NewMessage, Origin};
+    use zuse_protocol::messages::{Intent, origin};
+    let f = idle().await;
+    let now = f.now;
+    submit(&f, message("runs", "Go", "run"), now).await.unwrap();
+    execute(&f.control, "send:runs", &[E::Starting], now).await;
+    submit(&f, message("waits", "Then", "queue"), now + 1)
+        .await
+        .unwrap();
+    f.control
+        .accept_message(
+            WS,
+            &access(),
+            NewMessage {
+                session: SESSION.into(),
+                command: "from-chat".into(),
+                id: "from-chat-message".into(),
+                input: w::Input::text("From a chat app".into()),
+                origin: Origin::Chat,
+            },
+            now + 2,
+        )
+        .await
+        .unwrap();
+    let page = read(&f, json!({})).await;
+    assert!(page.paused.is_none());
+    let of = |id: &str| {
+        let record = page
+            .records
+            .iter()
+            .find(|record| record.message_id == id)
+            .unwrap_or_else(|| panic!("no record of {id}"));
+        (record.origin.clone().unwrap(), record.intent)
+    };
+    assert_eq!(of("runs"), (origin::APP.to_owned(), Intent::Run));
+    assert_eq!(of("waits"), (origin::APP.to_owned(), Intent::Queue));
+    // It waits behind the turn, whatever its sender asked.
+    assert_eq!(
+        of("from-chat-message"),
+        (origin::CHAT.to_owned(), Intent::Queue)
+    );
+    assert_eq!(
+        of(&format!("turn:{WS}")),
+        (origin::LAUNCH.to_owned(), Intent::Run)
+    );
+    assert!(
+        page.records
+            .iter()
+            .all(|record| origin::ALL.contains(&record.origin.as_deref().unwrap()))
+    );
+    let written = json!(page);
+    assert_eq!(written["records"][0]["intent"], "run");
+    assert!(written.get("paused").is_none());
+
+    sqlx::query("UPDATE zuse_rust_task_command_sessions SET queue_paused=true WHERE workspace_id=$1 AND session_id=$2")
+        .bind(WS).bind(SESSION).execute(&f.pool).await.unwrap();
+    for query in [
+        json!({}),
+        json!({"since":page.revision}),
+        json!({"ids":"nothing"}),
+    ] {
+        let paused = read(&f, query.clone()).await;
+        assert!(paused.paused.is_some(), "{query}");
+        assert_eq!(json!(paused)["paused"], json!({}), "{query}");
+    }
+    f.close().await;
+}
+
+/// A released app holds an edit lease on a waiting message. A new client
+/// has no leases: its act wins and ends the lease, and the released app's
+/// own finish is then refused the way it already knows.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn an_act_ends_the_edit_lease_of_a_released_app() {
+    let f = idle().await;
+    let now = f.now;
+    submit(&f, message("runs", "Go", "run"), now).await.unwrap();
+    execute(&f.control, "send:runs", &[E::Starting], now).await;
+    let old = |command: &str, action: w::Action| w::Request {
+        command_id: command.into(),
+        session_id: SESSION.into(),
+        wake: Default::default(),
+        action,
+    };
+    for (index, (id, verb)) in [
+        ("edited", json!({"verb":"edit","content":{"text":"Edited"}})),
+        ("moved", json!({"verb":"move","toIndex":0})),
+        ("removed", json!({"verb":"cancel"})),
+        ("sent", json!({"verb":"send-now"})),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let at = now + 10 * (index as i64 + 1);
+        submit(&f, message(id, "Waits", "queue"), at).await.unwrap();
+        let begin = w::Action::BeginEdit {
+            queue_id: id.into(),
+            revision: 1,
+            editor_device_id: "device".into(),
+            editor_instance_id: "instance".into(),
+        };
+        let begun = send(&f, old(&format!("begin:{id}"), begin), at + 1)
+            .await
+            .unwrap();
+        let lease = begun["leaseId"].as_str().unwrap().to_owned();
+        assert!(stored(&f, id).await["edit_lease_hash"].is_string());
+
+        let mut body = verb;
+        body["revision"] = json!(seen(&f, id).await);
+        let receipt = act(&f, id, body, at + 2)
+            .await
+            .unwrap_or_else(|refused| panic!("{id} was refused: {}", refused.code));
+        assert_eq!(receipt.message_id, id);
+        assert!(stored(&f, id).await["edit_lease_hash"].is_null(), "{id}");
+        let finish = w::Action::Edit {
+            queue_id: id.into(),
+            revision: 1,
+            input: w::Input::text("The old app's words".into()),
+            lease_id: Some(lease),
+        };
+        let refused = send(&f, old(&format!("finish:{id}"), finish), at + 3)
+            .await
+            .unwrap_err();
+        assert!(
+            [
+                "cloud_task_queue_edit_locked",
+                "cloud_task_queue_changed",
+                "cloud_task_queue_not_found",
+                "cloud_task_queue_already_claimed"
+            ]
+            .contains(&refused.code),
+            "{id}: {}",
+            refused.code
+        );
+    }
+    let page = read(&f, json!({"ids":"edited"})).await;
+    assert_eq!(page.records[0].input.text, "Edited");
+    f.close().await;
+}
+
+/// The act path takes the message id, and for a message an older app queued
+/// under another queue id, that queue id too.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn an_act_finds_a_message_by_its_message_id_or_its_queue_id() {
+    let f = idle().await;
+    let now = f.now;
+    submit(&f, message("runs", "Go", "run"), now).await.unwrap();
+    execute(&f.control, "send:runs", &[E::Starting], now).await;
+    for (queue, id) in [("q-one", "m-one"), ("q-two", "m-two")] {
+        let queued = w::Request {
+            command_id: format!("c-{id}"),
+            session_id: SESSION.into(),
+            wake: Default::default(),
+            action: w::Action::Queue {
+                queue_id: queue.into(),
+                message_id: id.into(),
+                input: w::Input::text("From an older app".into()),
+                hold_for_turn_end: true,
+                join_turn: false,
+            },
+        };
+        send(&f, queued, now + 1).await.unwrap();
+    }
+    let by_queue = act(&f, "q-one", json!({"verb":"cancel"}), now + 2)
+        .await
+        .unwrap();
+    assert_eq!(
+        (by_queue.message_id.as_str(), by_queue.state),
+        ("m-one", S::Cancelled)
+    );
+    let by_message = act(&f, "m-two", json!({"verb":"cancel"}), now + 3)
+        .await
+        .unwrap();
+    assert_eq!(
+        (by_message.message_id.as_str(), by_message.state),
+        ("m-two", S::Cancelled)
+    );
+    // Again by either id: the same receipt, and no row for the queue id.
+    for id in ["q-one", "m-one"] {
+        let again = act(&f, id, json!({"verb":"cancel"}), now + 4)
+            .await
+            .unwrap();
+        assert_eq!(again, by_queue, "{id}");
+    }
+    assert_eq!(
+        count(&f, "SELECT count(*) FROM zuse_rust_task_command_queue WHERE workspace_id=$1 AND message_id IN ('q-one','q-two')").await,
+        0
+    );
+    f.close().await;
+}
+
+/// A message for the running turn that brings a file can't join it: it is
+/// taken all the same and waits as the next turn, and its record says so the
+/// way any queued message's does. With nothing running it is simply next.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_steer_with_files_waits_as_an_ordinary_queued_message() {
+    use zuse_protocol::messages::Intent;
+    let f = idle().await;
+    let now = f.now;
+    let asset = upload(&f.control, "asset-1", now).await;
+    let steer = |id: &str, files: Value| -> Submit {
+        serde_json::from_value(json!({"messageId":id,"intent":"join-turn",
+            "content":{"text":"Use this too","attachments":files}}))
+        .unwrap()
+    };
+    let record = |page: &Records, id: &str| {
+        page.records
+            .iter()
+            .find(|record| record.message_id == id)
+            .unwrap_or_else(|| panic!("no record of {id}"))
+            .clone()
+    };
+    // Nothing runs: it is the next turn, not a queue row.
+    let alone = submit(&f, steer("alone", json!([])), now).await.unwrap();
+    assert_ne!(alone.held_reason.as_deref(), Some("turn-running"));
+    assert_eq!(
+        record(&read(&f, json!({})).await, "alone").intent,
+        Intent::Run
+    );
+    drain(&f, now + 1).await;
+    let running = stored(&f, "alone").await["claimed_command_id"]
+        .as_str()
+        .expect("it runs")
+        .to_owned();
+    execute(&f.control, &running, &[E::Starting], now + 2).await;
+    let fingerprint = attempt(&f, &running).await["fingerprint"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    f.control
+        .task_command_progress(
+            WS,
+            "runtime-fixture",
+            &w::Progress {
+                command_id: running.clone(),
+                fingerprint,
+                storage_incarnation_id: DISK.into(),
+                revision: 3,
+                state: E::Running,
+                turn_id: Some("turn-1".into()),
+                error_code: None,
+                acted: None,
+            },
+            now + 3,
+        )
+        .await
+        .unwrap();
+
+    let taken = submit(&f, steer("with-file", json!([asset])), now + 4)
+        .await
+        .unwrap_or_else(|refused| panic!("refused: {}", refused.code));
+    assert_eq!(
+        (taken.state, taken.held_reason.as_deref()),
+        (S::Held, Some("turn-running"))
+    );
+    let shown = record(&read(&f, json!({})).await, "with-file");
+    assert_eq!(shown.intent, Intent::Queue);
+    assert_eq!(shown.state, S::Held);
+    assert!(shown.position.is_some() && !shown.notice_open && shown.outcome_code.is_none());
+    assert_eq!(shown.input.attachments.len(), 1);
+    assert_eq!(attempts(&f, "with-file").await, 0);
+
+    // The turn ends and it runs as the next one, with its file.
+    progress(&f, &running, 4, E::Completed, None, now + 5)
+        .await
+        .unwrap();
+    drain(&f, now + 40_000).await;
+    assert_eq!(attempts(&f, "with-file").await, 1);
     f.close().await;
 }

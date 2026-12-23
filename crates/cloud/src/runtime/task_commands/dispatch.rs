@@ -156,16 +156,16 @@ impl RuntimeControl {
         sandbox: &str,
         disk: &str,
         now: i64,
-    ) -> Result<(), ApiError> {
-        // Retain one revision per command and the exact execution binding
-        // predicate. The caller still owns the workspace lock and transaction;
-        // a failed execution fence rolls back both the lease and revision.
-        let (leased,bound):(i64,i64)=sqlx::query_as("WITH revision AS (UPDATE zuse_rust_mailboxes SET revision=revision+1 WHERE workspace_id=$1 RETURNING revision), leased AS (UPDATE zuse_rust_mailbox_commands SET state='leased',ever_leased=true,lease_token=$3,lease_deadline=$4,runtime_generation=$5,provider_sandbox_id=$6,storage_incarnation_id=$7,revision=revision.revision,updated_at=$8 FROM revision WHERE workspace_id=$1 AND command_id=$2 RETURNING command_id), bound AS (UPDATE zuse_rust_task_command_execution e SET runtime_generation=$5,storage_incarnation_id=$7,updated_at=$8 FROM leased l WHERE e.workspace_id=$1 AND e.command_id=l.command_id AND e.state='queued' AND ((e.runtime_generation IS NULL AND e.storage_incarnation_id IS NULL) OR (e.runtime_generation=$5 AND e.storage_incarnation_id=$7)) RETURNING e.command_id) SELECT (SELECT count(*) FROM leased),(SELECT count(*) FROM bound)")
+    ) -> Result<bool, ApiError> {
+        // One statement: the attempt is bound, and only then is its command
+        // leased under one new revision. An attempt nobody has is bound to
+        // this computer. One this computer already holds (same start, same
+        // disk) is handed to it once more for its answer, whatever it has
+        // reported of it: it started again and kept it, and it runs a command
+        // it has once only. Any other attempt is another computer's.
+        let leased:i64=sqlx::query_scalar("WITH bound AS (UPDATE zuse_rust_task_command_execution e SET runtime_generation=$5,storage_incarnation_id=$7,updated_at=$8 WHERE e.workspace_id=$1 AND e.command_id=$2 AND ((e.state='queued' AND e.runtime_generation IS NULL AND e.storage_incarnation_id IS NULL) OR (e.state IN ('queued','starting','running','waiting-input') AND e.runtime_generation=$5 AND e.storage_incarnation_id=$7)) RETURNING e.command_id), revision AS (UPDATE zuse_rust_mailboxes SET revision=revision+1 WHERE workspace_id=$1 AND EXISTS(SELECT 1 FROM bound) RETURNING revision), leased AS (UPDATE zuse_rust_mailbox_commands SET state='leased',ever_leased=true,lease_token=$3,lease_deadline=$4,runtime_generation=$5,provider_sandbox_id=$6,storage_incarnation_id=$7,revision=revision.revision,updated_at=$8 FROM revision WHERE workspace_id=$1 AND command_id=$2 RETURNING command_id) SELECT count(*) FROM leased")
             .bind(id).bind(command).bind(token).bind(deadline).bind(generation).bind(sandbox).bind(disk).bind(now).fetch_one(&mut **tx).await?;
-        if leased != 1 || bound != 1 {
-            return Err(error("cloud_task_dispatch_execution_fenced"));
-        }
-        Ok(())
+        Ok(leased == 1)
     }
 }
 

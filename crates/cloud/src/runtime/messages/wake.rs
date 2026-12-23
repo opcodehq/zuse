@@ -448,6 +448,12 @@ mod tests {
                 "{origin:?}"
             );
         }
+        // The words a record shows are the stored ones, each once.
+        let mut stored: Vec<&str> = ORIGINS.iter().map(|(origin, _)| origin.as_str()).collect();
+        let mut shown = zuse_protocol::messages::origin::ALL.to_vec();
+        stored.sort_unstable();
+        shown.sort_unstable();
+        assert_eq!(stored, shown);
         assert!(stored_may_wake(None), "from before origins were stored");
         assert!(!stored_may_wake(Some("somebody-new")));
     }
