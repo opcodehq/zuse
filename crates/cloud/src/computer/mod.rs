@@ -23,6 +23,8 @@ mod holds;
 mod legacy;
 mod policy;
 mod record;
+#[cfg(test)]
+mod replay_tests;
 mod rollout;
 mod shadow;
 #[cfg(test)]
@@ -37,6 +39,8 @@ mod tests;
 pub use holds::{Hold, HoldReason, Limits, Span, Work, holds};
 pub(crate) use legacy::Doing;
 use record::Record;
+#[cfg(test)]
+pub(crate) use replay_tests::merge;
 pub use record::{
     Desired, Effect, Fact, Failure, GuestAbility, InProgress, Machine, Millis, Observed, Presence,
     Runtime, Seen, Sha256, Sighting, Source, Step, StepKind, Storage, Subject, SwapSafety, Version,

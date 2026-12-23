@@ -1,0 +1,158 @@
+//! Whole operations under the controller, and who may act on a computer.
+use super::{
+    recording::{Lab, Story, Who},
+    *,
+};
+
+/// The controller takes every operation to the same end as the older code,
+/// with the same calls to the machine, while the older workers try to take
+/// part after each of its turns (see `Lab::work`).
+async fn told(story: Story) {
+    let lab = Lab::new(Who::Controller, true).await;
+    story.tell(&lab).await;
+    let mut calls = lab.hw.calls();
+    if story == Story::NeverStarts {
+        calls.dedup();
+    }
+    assert_eq!(calls, story.calls(), "{:#}", lab.w.why().await);
+    lab.close().await;
+}
+macro_rules! told {
+    ($($name:ident: $story:ident,)*) => {$(
+        #[tokio::test]
+        #[ignore = "requires isolated localhost PostgreSQL"]
+        async fn $name() {
+            told(Story::$story).await;
+        }
+    )*};
+}
+told! {
+    a_sleep_and_a_wake_end_as_they_did: SleepAndWake,
+    a_message_during_a_sleep_ends_as_it_did: MessageDuringSleep,
+    an_update_ends_as_it_did: Update,
+    a_failed_update_ends_as_it_did: FailedUpdate,
+    an_unconfirmed_start_ends_as_it_did: UnconfirmedStart,
+    a_computer_that_never_starts_ends_as_it_did: NeverStarts,
+    a_repair_ends_as_it_did: Repair,
+    a_rebuild_ends_as_it_did: Rebuild,
+    an_archive_ends_as_it_did: Archive,
+    a_delete_ends_as_it_did: Delete,
+}
+
+/// The kill switch in the middle of each operation: from then on only the
+/// older code acts, and it finishes what the controller began.
+#[tokio::test]
+#[ignore = "requires isolated localhost PostgreSQL"]
+async fn the_older_code_finishes_a_rebuild_after_the_kill_switch() {
+    let lab = Lab::new(Who::Controller, true).await;
+    lab.recreate().await;
+    lab.work().await;
+    let off = lab.w.controller.apply_rollout(Switch::Off, clock()).await;
+    assert_eq!(off.unwrap(), 1);
+    *lab.who.lock().unwrap() = Who::Legacy;
+    lab.finish_rebuild().await;
+    assert_eq!(lab.hw.calls(), Story::Rebuild.calls());
+    lab.close().await;
+}
+#[tokio::test]
+#[ignore = "requires isolated localhost PostgreSQL"]
+async fn the_controller_finishes_a_rebuild_the_older_code_began() {
+    let lab = Lab::new(Who::Legacy, true).await;
+    lab.recreate().await;
+    lab.work().await;
+    lab.w.mode(Mode::Controller).await;
+    *lab.who.lock().unwrap() = Who::Controller;
+    lab.finish_rebuild().await;
+    assert_eq!(lab.hw.calls(), Story::Rebuild.calls());
+    lab.close().await;
+}
+
+/// A supervisor that does not announce the contract: whatever the rollout
+/// asks for, the older code drives the computer through a whole life.
+#[tokio::test]
+#[ignore = "requires isolated localhost PostgreSQL"]
+async fn a_computer_with_an_older_supervisor_is_driven_by_the_older_code() {
+    let lab = Lab::new(Who::Legacy, false).await;
+    lab.w.mode(Mode::Controller).await;
+    assert!(lab.w.row().await["request_config"][MARKER].is_null());
+    Story::FailedUpdate.tell(&lab).await;
+    assert_eq!(lab.hw.calls(), Story::FailedUpdate.calls());
+    lab.close().await;
+}
+
+/// It announced the contract, and what serves now does not: an older runtime
+/// came back with a rebuild. The next look at the rollout gives it back.
+#[tokio::test]
+#[ignore = "requires isolated localhost PostgreSQL"]
+async fn a_computer_whose_supervisor_became_older_goes_back() {
+    let lab = Lab::new(Who::Controller, true).await;
+    lab.sleep().await;
+    lab.w.run("UPDATE api_cloud_workspaces SET request_config=jsonb_set(request_config,'{rustStorageEnrollment,capabilities}',(request_config#>'{rustStorageEnrollment,capabilities}')-'rust-computer-controller-v1')").await;
+    let moved = lab.w.controller.apply_rollout(Switch::On, clock()).await;
+    assert_eq!(moved.unwrap(), 1);
+    assert!(lab.w.row().await["request_config"][MARKER].is_null());
+    *lab.who.lock().unwrap() = Who::Legacy;
+    lab.message("again").await;
+    lab.wake().await;
+    lab.close().await;
+}
+
+/// The record says `controller`, and the workspace has no marker: the older
+/// code is not kept away, so the controller has to keep away itself.
+#[tokio::test]
+#[ignore = "requires isolated localhost PostgreSQL"]
+async fn a_record_alone_does_not_let_the_controller_act() {
+    let lab = Lab::new(Who::Legacy, false).await;
+    lab.sleep().await;
+    lab.w.mode(Mode::Controller).await;
+    lab.w
+        .run("UPDATE zuse_rust_computers SET mode='controller'")
+        .await;
+    lab.message("again").await;
+    let before = lab.everything().await;
+    for _ in 0..3 {
+        lab.controller_turn().await;
+    }
+    assert_eq!(lab.everything().await, before, "two act on this computer");
+    lab.close().await;
+}
+
+/// A backup that stopped for a person: the machine is kept, nothing is asked
+/// of it again and again, and it does not cost anything meanwhile.
+#[tokio::test]
+#[ignore = "requires isolated localhost PostgreSQL"]
+async fn a_backup_that_stopped_is_left_for_a_person() {
+    let lab = Lab::new(Who::Controller, true).await;
+    lab.sleep().await;
+    lab.w
+        .runtime
+        .lifecycle_action("ws-bob", &bob(), lifecycle::Action::Archive, None, clock())
+        .await
+        .unwrap();
+    lab.pass(25 * HOUR).await;
+    lab.until("being backed up", |_| lab.hw.times("capture") == 1)
+        .await;
+    lab.w.run("UPDATE zuse_rust_jobs SET state='failed',last_error_code='archive-capture-failed',lease_token=NULL,lease_expires_at=NULL WHERE kind='workspace-recovery'").await;
+    lab.hw.sleep("machine-bob").await.unwrap();
+    let before = lab.hw.calls();
+    let mut turns = 0;
+    lab.w.run("UPDATE zuse_rust_computers SET due_at=0").await;
+    while turns < 20
+        && lab
+            .w
+            .runtime
+            .controller_once(&lab.w.controller, &lab.hw, clock)
+            .await
+            .unwrap()
+    {
+        turns += 1;
+    }
+    assert_eq!(lab.hw.calls(), before);
+    assert!(lab.hw.state("machine-bob").is_some(), "its files are gone");
+    assert!(
+        turns < 20,
+        "it looks without a pause: {:#}",
+        lab.w.why().await
+    );
+    lab.close().await;
+}
