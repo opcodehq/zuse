@@ -395,6 +395,17 @@ impl RpcClient {
         self.call_inner(method, params, false, true).await
     }
 
+    /// A unary call that names its own workspace (`SelectOrg`) and so holds
+    /// whichever one is open: it carries no workspace stamp, and a switch
+    /// asked for while another is landing is never refused as stale.
+    pub async fn call_unstamped(
+        &self,
+        method: &str,
+        params: serde_json::Value,
+    ) -> Result<serde_json::Value, RpcError> {
+        self.call_inner(method, params, false, false).await
+    }
+
     /// A unary call whose caller may cancel execution by dropping the future.
     /// Use only for handlers designed to tolerate cancellation during execution.
     pub async fn call_scoped(

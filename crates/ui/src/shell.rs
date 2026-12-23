@@ -143,6 +143,8 @@ mod thread_search;
 mod usage_dashboard;
 mod workspace_identity;
 mod workspace_layout;
+#[cfg(test)]
+mod workspace_switch_tests;
 use side_chats::SideChatTab;
 use sidebar_model::RowId;
 mod cloud_activity;
@@ -2586,6 +2588,9 @@ pub struct Shell {
     /// The workspace profile whose private panes are on screen; a switch
     /// retires them and swaps navigation history.
     private_pane_scope: String,
+    /// The panes were reset for the workspace on screen; its engine has
+    /// not named their profile yet.
+    private_panes_replacing: bool,
     profile_navigation: std::collections::HashMap<String, NavHistory>,
     sidebar_undo: Option<sidebar_undo::Undo>,
     /// What the sidebar keeps between frames for each computer's rows, by key.
@@ -2731,6 +2736,7 @@ pub struct Shell {
     pr_settings_page: Option<Entity<settings::pull_requests::PullRequestsPage>>,
     shortcuts_page: Option<Entity<ShortcutsPage>>,
     workspace_card: Option<Entity<zuse_viewport::workspace_team::TeamCard>>,
+    workspace_switch: Option<workspace_identity::WorkspaceSwitch>,
     workspace_card_events: Option<Subscription>,
     chat_sharing: Option<Entity<zuse_viewport::chat_sharing::ChatSharing>>,
     chat_sharing_events: Option<Subscription>,
@@ -3638,6 +3644,8 @@ impl Shell {
             pr_settings_page: None,
             shortcuts_page: None,
             workspace_card: None,
+            workspace_switch: None,
+            private_panes_replacing: false,
             workspace_card_events: None,
             chat_sharing: None,
             chat_sharing_events: None,
@@ -4008,17 +4016,18 @@ impl Shell {
                 "workspace switch: replacing the foreground runtime"
             );
             if state.read(cx).has_workspace_runtime_host() {
-                self.space_boot_applied = self.workspace_switch_landing;
                 // The device host retains the original execution graph. Only
                 // foreground views/receivers are replaced here.
-                state.update(cx, |state, cx| state.prepare_runtime_replacement(cx));
-                AppState::bootstrap(state.clone(), self.boot.clone(), cx);
-                cx.notify();
+                self.replace_runtime(cx);
             } else {
-                self.start_local_runtime_transition(cx);
+                self.start_local_runtime_transition(None, cx);
             }
             return;
         }
+        if state.read(cx).engine().is_some() {
+            self.workspace_switch = None;
+        }
+        state.update(cx, |state, cx| state.save_workspace_soon(cx));
         self.close_ended_conversations(cx);
         self.refresh_pr_watches(cx);
         self.refresh_pull_request_links(cx);
@@ -4476,7 +4485,15 @@ impl Shell {
     }
 
     fn sync_private_pane_scope(&mut self, cx: &mut Context<Self>) {
+        if self.state.read(cx).replacing_foreground() {
+            return;
+        }
         let next = self.current_panel_cache_prefix(cx);
+        if std::mem::take(&mut self.private_panes_replacing) {
+            // Reset when the switch was made: only their key is new.
+            self.private_pane_scope = next;
+            return;
+        }
         if self.private_pane_scope == next {
             return;
         }
@@ -4489,6 +4506,11 @@ impl Shell {
         if let Some(nav) = self.profile_navigation.remove(&next) {
             self.nav = nav;
         }
+        self.retire_private_panes(cx);
+    }
+
+    /// Drop what the window opened for the workspace before.
+    fn retire_private_panes(&mut self, cx: &mut Context<Self>) {
         // Retire private presentation, never the retained execution graph.
         self.with_chat(cx, |chat, cx| chat.reset_private_presentation(cx));
         self.pull_requests_page = None;
@@ -4504,12 +4526,10 @@ impl Shell {
         self.usage_project = None;
         self.cloud_billing_page = None;
         self.cloud_page_sub = None;
-        self.workspace_card = None;
-        self.workspace_card_events = None;
+        // The workspace card stays: it follows its owner, and drops what
+        // belonged to the one before itself.
         self.chat_sharing = None;
         self.chat_sharing_events = None;
-        self.sidebar_controls
-            .update(cx, |controls, cx| controls.set_workspace_switcher(None, cx));
         self.usage_pending = true;
         self.pending_exit = None;
         self.chat_menu = Default::default();
@@ -9131,11 +9151,15 @@ impl ChatSurface {
 impl Shell {
     /// Without the runtime host, a workspace change stops the running engine
     /// and boots the newly selected workspace's runtime in its place.
-    fn start_local_runtime_transition(&mut self, cx: &mut Context<Self>) {
+    fn start_local_runtime_transition(
+        &mut self,
+        engine: Option<crate::state::EngineHandle>,
+        cx: &mut Context<Self>,
+    ) {
         if self.runtime_change_task.is_some() {
             return;
         }
-        let Some(engine) = self.state.read(cx).engine().cloned() else {
+        let Some(engine) = engine.or_else(|| self.state.read(cx).engine().cloned()) else {
             self.show_notice(crate::toast::ToastKind::Error, "Engine not connected", cx);
             return;
         };
@@ -9144,8 +9168,6 @@ impl Shell {
         let transition = Tokio::spawn(cx, async move {
             stop_synced_runtime(engine, ipc_port, &data_dir).await
         });
-        let state = self.state.clone();
-        let boot = self.boot.clone();
         self.runtime_change_task = Some(cx.spawn(async move |this, cx| {
             let result = match transition.await {
                 Ok(result) => result,
@@ -9154,12 +9176,16 @@ impl Shell {
             this.update(cx, |shell, cx| {
                 shell.runtime_change_task = None;
                 match result {
-                    Ok(()) => {
-                        shell.space_boot_applied = shell.workspace_switch_landing;
-                        state.update(cx, |state, cx| state.prepare_runtime_replacement(cx));
-                        AppState::bootstrap(state.clone(), boot, cx);
+                    // A switch made here already replaced the foreground.
+                    Ok(()) if shell.state.read(cx).replacing_foreground() => {
+                        AppState::bootstrap(shell.state.clone(), shell.boot.clone(), cx);
                     }
+                    Ok(()) => shell.replace_runtime(cx),
                     Err(error) => {
+                        if shell.state.read(cx).replacing_foreground() {
+                            // The runtime still runs: attach to it again.
+                            AppState::bootstrap(shell.state.clone(), shell.boot.clone(), cx);
+                        }
                         shell.show_notice(
                             crate::toast::ToastKind::Error,
                             format!("Could not switch workspaces: {error}"),
