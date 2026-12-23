@@ -44,9 +44,10 @@ const ask = (method, params) => page.eval(`new Promise((resolve, reject) => {
     }
   };
 })`);
+let who;
+let workspaceId;
+let started;
 try {
-  let who;
-  let workspaceId;
   await step("the app opens signed in on the engine", async () => {
     await page.waitFor("!location.hash.includes('token=')", 30000);
     const account = await ask("CloudAccountStatus", {});
@@ -62,7 +63,8 @@ try {
       ...who, projectId: context.projects[0].projectId, providerId: context.computerCapabilities.defaultProvider, baseRef: "main", initialMessageDelivery: "server-admitted-v2",
       agentConnectionId: paying.connectionId, agent: agent.id, model: agent.defaultModel, runtimeMode: "persistent", idempotencyKey: crypto.randomUUID(), firstMessage: "single word: alpha",
     });
-    workspaceId = (reply.workspace.workspace ?? reply.workspace).workspaceId;
+    started = reply.workspace.workspace ?? reply.workspace;
+    workspaceId = started.workspaceId;
     assert.ok(workspaceId);
   });
   await step("the chat opens from the sidebar and shows the first message's reply", async () => {
@@ -84,6 +86,11 @@ try {
 } catch (error) {
   await page.screenshot(`${out}/failed.png`).catch(() => {});
   console.error(`On screen: ${String(await page.eval(`${everywhere}.map(view => view.location.pathname + view.location.search + "\\n" + view.body.innerText).join("\\n----\\n")`).catch(() => "")).slice(0, 2500)}`);
+  // What the server says of the conversation, under each of the chat's two names.
+  for (const sessionId of started ? [started.initialSessionId, started.chatId] : []) {
+    const read = await ask("ReadMessages", { ...who, workspaceId, sessionId }).then(body => body.records.map(record => `${record.messageId} ${record.state} ${record.heldReason ?? ""}`), error => `error: ${error.message}`);
+    console.error(`ReadMessages ${sessionId}: ${JSON.stringify(read)}`);
+  }
   console.error(`Errors the page logged: ${JSON.stringify(page.errors.slice(0, 10))}`);
   throw error;
 } finally { await page.close?.(); }
