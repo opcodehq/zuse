@@ -303,7 +303,7 @@ mod tests {
             let composer = cx.new(|cx| Composer::new(state.clone(), cx));
             composer.update(cx, |c, cx| {
                 let target = crate::state::CloudTarget {
-                    controller,
+                    controller: controller.into(),
                     subject: "owner".into(),
                     organization: None,
                     workspace: "task".into(),

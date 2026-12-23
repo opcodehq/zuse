@@ -86,8 +86,28 @@ fn one_list_holds_every_workspace_and_personal_is_selected_by_id(cx: &mut TestAp
             let (_, kind) = card.pending.unwrap();
             assert!(kind == Kind::Select);
 
-            // While that request is in flight, another selection waits.
-            assert!(!card.select_workspace("team-2".into(), cx));
+            // Another choice while that request is in flight wins, and the
+            // first one's late refusal is not shown.
+            let (first, _) = card.pending.unwrap();
+            assert!(card.select_workspace("team-2".into(), cx));
+            card.receive(first, Err("Workspace changed.".into()), cx);
+            assert!(matches!(card.pending, Some((id, Kind::Select)) if id != first));
+            assert!(card.error.is_none());
+
+            // The switch keeps the list, so nothing in the switcher blanks
+            // and the next shortcut works at once.
+            card.set_owner(Some(("alice".into(), Some("team-2".into()))), cx);
+            assert_eq!(card.current_name(), "Two");
+            assert_eq!(card.choices().len(), 3);
+            card.step_workspace(true, cx);
+            assert!(matches!(card.pending, Some((_, Kind::Select))));
+            card.set_owner(Some(("alice".into(), None)), cx);
+            card.select_slot(1, cx);
+            assert!(matches!(card.pending, Some((_, Kind::Select))));
+
+            // Another account starts with nothing of this one's.
+            card.set_owner(Some(("bob".into(), None)), cx);
+            assert!(card.choices().is_empty());
         })
         .unwrap();
 }

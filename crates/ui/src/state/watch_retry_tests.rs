@@ -12,13 +12,13 @@ use tokio::{
 };
 use zuse_rpc::{ClientFrame, ServerFrame};
 
-pub(super) struct ScriptedRpc {
+pub(crate) struct ScriptedRpc {
     requests: mpsc::Receiver<String>,
     replies: mpsc::Sender<String>,
 }
 
 impl ScriptedRpc {
-    pub(super) fn new() -> (Self, RpcClient) {
+    pub(crate) fn new() -> (Self, RpcClient) {
         let (send, requests) = mpsc::channel(128);
         let (replies, receive) = mpsc::channel(128);
         (Self { requests, replies }, RpcClient::new(send, receive))
@@ -32,14 +32,14 @@ impl ScriptedRpc {
         frames
     }
 
-    pub(super) fn requests(&mut self) -> Vec<ClientFrame> {
+    pub(crate) fn requests(&mut self) -> Vec<ClientFrame> {
         self.frames()
             .into_iter()
             .filter(|frame| !frame.cancel)
             .collect()
     }
 
-    pub(super) fn reply(&self, frame: ServerFrame) {
+    pub(crate) fn reply(&self, frame: ServerFrame) {
         self.replies
             .try_send(serde_json::to_string(&frame).unwrap())
             .unwrap();
@@ -62,14 +62,14 @@ impl ScriptedRpc {
     }
 }
 
-pub(super) fn runtime() -> Runtime {
+pub(crate) fn runtime() -> Runtime {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .unwrap()
 }
 
-pub(super) fn pump(runtime: &Runtime, cx: &mut TestAppContext) {
+pub(crate) fn pump(runtime: &Runtime, cx: &mut TestAppContext) {
     for _ in 0..4 {
         cx.run_until_parked();
         runtime.block_on(tokio::task::yield_now());
@@ -427,8 +427,13 @@ impl WakeFixture {
         let (controller, client) = ScriptedRpc::new();
         let local = cx.new(|_| {
             let mut state = AppState::new();
-            state.engine = Some(EngineHandle::from_test_client(client));
+            state.set_test_engine(EngineHandle::from_test_client(old_client));
             state
+        });
+        // The computer was opened before this one's engine was replaced.
+        let opened = local.read_with(cx, |state, _| state.controller().unwrap());
+        local.update(cx, |state, _| {
+            state.set_test_engine(EngineHandle::from_test_client(client))
         });
         cx.update(|cx| {
             gpui_tokio::init_from_handle(cx, runtime.handle().clone());
@@ -443,7 +448,7 @@ impl WakeFixture {
                 ConnectionStatus::Failed(zuse_engine::cloud::environment::PAUSED_MESSAGE.into());
             state.boot_attempt.cloud = Some(EngineBootConfig {
                 target: Some(RemoteTarget::Cloud(CloudTarget {
-                    controller: EngineHandle::from_test_client(old_client),
+                    controller: opened,
                     subject: "owner".into(),
                     organization: None,
                     workspace: "workspace".into(),

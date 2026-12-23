@@ -116,7 +116,7 @@ impl SignedInAccount {
 }
 
 /// Set on every account update so every [`AppState`] hears it.
-struct Announcement;
+pub(super) struct Announcement;
 
 impl gpui::Global for Announcement {}
 
@@ -141,6 +141,7 @@ impl AppState {
         let changed = self.apply_cloud_account(value);
         if changed {
             announce(cx);
+            self.account_reported(cx);
         }
         changed
     }

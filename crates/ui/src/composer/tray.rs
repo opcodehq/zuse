@@ -4107,7 +4107,7 @@ mod tests {
         composer.update(cx, |c, cx| {
             c.set_cloud_task(
                 crate::state::CloudTarget {
-                    controller,
+                    controller: controller.into(),
                     subject: "owner".into(),
                     organization: None,
                     workspace: "task".into(),
