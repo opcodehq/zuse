@@ -566,6 +566,7 @@ async fn run_organization_fixture(candidate_mode: bool) {
     let caps = vec![
         "rust-rpc-v1".to_owned(),
         "rust-session-commands-v1".into(),
+        zuse_protocol::cloud_task_commands::CAPABILITY.into(),
         "rust-workspace-lifecycle-v1".into(),
         "rust-memory-sleep-v1".into(),
         "rust-transcript-projection-v1".into(),
