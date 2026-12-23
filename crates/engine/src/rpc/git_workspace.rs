@@ -309,16 +309,16 @@ impl EngineRpc {
                             Some(url) => url,
                             None => this
                                 .github
-                                .create_pull_request(
-                                    &repository,
-                                    &source.branch.head_branch,
+                                .create_pull_request(crate::source_control::NewPullRequest {
+                                    head_repository: &repository,
+                                    head_branch: &source.branch.head_branch,
                                     head_sha,
                                     title,
                                     body,
                                     base,
-                                    base_repo,
-                                    *draft,
-                                )
+                                    base_repository: base_repo,
+                                    draft: *draft,
+                                })
                                 .await
                                 .map_err(change_request_rpc_error)?,
                         };
