@@ -55,10 +55,6 @@ pub const LAUNCH_SLACK_SOURCE: &str = "slackSource";
 /// [`RuntimeBinding::cut_off`]. The server keeps what such a computer already
 /// had across its restarts, and retries what was interrupted by itself.
 pub const MESSAGE_LIFECYCLE_CAPABILITY: &str = "rust-message-lifecycle-v1";
-/// The computer keeps its chats' settings in step with the server's: it takes
-/// changes with its lease poll and sends the server a pick made on it. Without
-/// it, an Intern's own turns see a pick only once a message carries it.
-pub const CONVERSATION_SETTINGS_CAPABILITY: &str = "rust-conversation-settings-v1";
 /// In a computer's bootstrap: the server keeps messages it already delivered
 /// here, so one no agent got may run after a crash too. Without it the server
 /// may have given such a message up, and running it could run it twice.
@@ -291,7 +287,7 @@ impl Input {
         }
     }
 }
-pub use crate::messages::{MESSAGE_RECORD_VERSION, MessageRecord, MessageState};
+pub use crate::messages::{MessageRecord, MessageState};
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Request {
@@ -418,6 +414,12 @@ pub struct Progress {
     pub turn_id: Option<String>,
     #[serde(default)]
     pub error_code: Option<String>,
+    /// Whether this attempt has done anything yet: true from its first tool
+    /// call or first output on, false until then. A runtime from before this
+    /// field sends none, which reads as acted: the server retries a lost
+    /// attempt by itself only when it provably did nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acted: Option<bool>,
 }
 /// Unresolved paths are private operational binding, not part of the rendered
 /// transcript. The original envelope/fingerprint is checked before resolution.

@@ -166,6 +166,7 @@ fn refusal(reason: RefusalReason, code: &str) -> Reply {
             reason,
             code: code.into(),
             reference: None,
+            missing: vec![],
         }),
     )
 }

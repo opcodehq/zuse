@@ -50,6 +50,11 @@ public struct CloudChatChoices: Codable, Equatable, Sendable {
     levels[chat] = level.map { Pick(over: Self.reasoningKey(config), value: $0) }
     self.levels = levels.isEmpty ? nil : levels
   }
+  /// Takes back everything picked in a chat.
+  public mutating func forget(chat: String) {
+    picks[chat] = nil
+    levels?[chat] = nil
+  }
   /// A session added to a chat starts with what is picked there.
   public mutating func inherit(from chat: String, to session: String) {
     if let chosen = picks[chat] { picks[session] = chosen }

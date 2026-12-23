@@ -781,14 +781,7 @@ async fn run() -> Result<()> {
         zuse_cloud_runtime::updates::locally_proven();
         authority.commit_storage(&bootstrap, &enrollment).await?;
         let rpc = if canonical_task {
-            zuse_cloud_runtime::engine::CanonicalTaskRpc::new(
-                zuse_cloud_runtime::engine::SettingsRpc::new(
-                    core.rpc_service(),
-                    core.clone(),
-                    authority.clone(),
-                    updates.clone(),
-                ),
-            )
+            zuse_cloud_runtime::engine::CanonicalTaskRpc::new(core.rpc_service())
         } else {
             core.rpc_service()
         };

@@ -203,6 +203,7 @@ impl RuntimeControl {
                 turn: report.turn_id.as_deref(),
                 code: error_code.as_deref(),
                 unchanged: still_waiting,
+                acted: report.acted,
             },
             now,
         )
@@ -241,35 +242,12 @@ impl RuntimeControl {
             )
             .await?;
         }
-        // The computer fetches every server-held file a run binds before its
-        // turn starts, so from then on it has them. A turn that may run again
-        // keeps them here too: only one that finished or was stopped is done
-        // with them. A command that ends without starting only stops holding
-        // its files.
-        let may_repeat =
-            self.message_parts.on(messages::Part::Retries) && existing["message_id"].is_string();
-        let started = matches!(
-            existing["state"].as_str(),
-            Some("running" | "waiting-input")
-        );
-        let release = match reported {
-            wire::ExecutionState::Completed => {
-                self.settle_command_assets_tx(&mut tx, id, &report.command_id, true, now)
-                    .await?
-            }
-            wire::ExecutionState::Cancelled if may_repeat && started => {
-                self.settle_command_assets_tx(&mut tx, id, &report.command_id, true, now)
-                    .await?
-            }
-            wire::ExecutionState::Running | wire::ExecutionState::WaitingInput if !may_repeat => {
-                self.settle_command_assets_tx(&mut tx, id, &report.command_id, true, now)
-                    .await?
-            }
-            state if state.terminal() => {
-                self.settle_command_assets_tx(&mut tx, id, &report.command_id, false, now)
-                    .await?
-            }
-            _ => vec![],
+        // A message that is over lets go of its files (`assets/release.rs`).
+        let release = if reported.terminal() {
+            self.settle_command_assets_tx(&mut tx, id, &report.command_id, now)
+                .await?
+        } else {
+            vec![]
         };
         let retried = reported.terminal()
             && !self
@@ -295,6 +273,7 @@ impl RuntimeControl {
             .await?;
         }
         tx.commit().await?;
+        self.wrote("report")?;
         self.notify_task_drain();
         // Object deletes run after commit; the sweep retries a failure.
         if !release.is_empty()

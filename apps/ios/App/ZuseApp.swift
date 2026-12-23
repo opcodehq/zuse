@@ -1297,17 +1297,33 @@ struct WorkspaceView: View {
           .allowsHitTesting(false)
         }
       }
-      if live, !workspace.waitingMessages.isEmpty {
+      if live, !workspace.waitingMessages.isEmpty || workspace.messageNotice != nil {
         ScrollView(.horizontal) {
           HStack {
+            if let notice = workspace.messageNotice {
+              VStack(alignment: .leading, spacing: 5) {
+                Text(notice.text).lineLimit(2)
+                HStack {
+                  Text(notice.endText).foregroundStyle(.secondary)
+                  if notice.canRetry {
+                    Button("Retry") { Task { await workspace.settle(notice, retry: true) } }
+                  }
+                  Button("Dismiss") { Task { await workspace.settle(notice, retry: false) } }
+                }
+                .disabled(workspace.actingOnQueue.contains(notice.id))
+              }.font(.caption).padding(10).frame(maxWidth: 320).background(
+                .quaternary, in: RoundedRectangle(cornerRadius: 12))
+            }
             ForEach(workspace.waitingMessages) { message in
               VStack(alignment: .leading, spacing: 5) {
                 Text(message.text).lineLimit(2)
                 HStack {
-                  Text(message.delivery == .queued ? "Queued" : "Delivery unconfirmed")
-                    .foregroundStyle(.secondary)
-                  if message.delivery == .uncertain {
-                    Button("Retry") {
+                  Text(waiting(message)).lineLimit(3)
+                    .foregroundStyle(message.rejected == nil ? .secondary : Color.red)
+                  if message.rejected != nil
+                    || (message.delivery == .uncertain && !workspace.sendsItself(message))
+                  {
+                    Button(message.rejected == nil ? "Retry" : "Try again") {
                       Task { await workspace.flushOutbox(retryID: message.id) }
                     }
                   }
@@ -1338,6 +1354,12 @@ struct WorkspaceView: View {
     .task(id: drawn && !live && workspace.sessionPages[session.id] == nil) {
       if drawn && !live { await workspace.loadSessionPage(session.id) }
     }
+  }
+  /// What a message still on this device waits for.
+  private func waiting(_ message: PendingMessage) -> String {
+    if let reason = message.rejected { return "Not sent · " + reason }
+    if message.delivery == .queued { return "Queued" }
+    return workspace.sendsItself(message) ? "Not delivered yet. Trying again…" : "Delivery unconfirmed"
   }
   /// The composer's place in a session that isn't open.
   private func restingComposer(_ session: SessionRow) -> some View {

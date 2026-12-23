@@ -74,6 +74,7 @@ class CloudClient(
                             else -> "Cloud request failed (${response.code})."
                         },
                         if (response.code == 403 || response.code == 404) "access-unavailable" else code,
+                        code,
                     )
                 }
                 val text = response.body?.string().orEmpty()

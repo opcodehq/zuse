@@ -3187,10 +3187,7 @@ impl CloudApi {
                             reply["runtimeGeneration"] = saved["runtimeGeneration"].clone();
                             reply["cursor"] = saved["cursor"].clone();
                             reply["sessionId"] = json!(session);
-                            reply["commandAdmissions"] = saved["commandAdmissions"].clone();
-                            reply["registeredConversations"] =
-                                saved["registeredConversations"].clone();
-                            reply["queuePaused"] = saved["queuePaused"].clone();
+                            carry_history(&mut reply, &saved);
                             break 'history reply;
                         } else if let Some(mut head) = reauthorized.filter(|head| {
                             params["incremental"] == true || head.older_message_sequence.is_none()
@@ -3206,10 +3203,7 @@ impl CloudApi {
                                 history_base_reply(&account, &workspace, &command_metadata);
                             reply["head"] = serde_json::to_value(head)?;
                             reply["source"] = json!("postgres");
-                            reply["commandAdmissions"] = saved["commandAdmissions"].clone();
-                            reply["registeredConversations"] =
-                                saved["registeredConversations"].clone();
-                            reply["queuePaused"] = saved["queuePaused"].clone();
+                            carry_history(&mut reply, &saved);
                             reply["historyPage"] = json!(false);
                             reply["requestedBefore"] = Value::Null;
                             break 'history reply;
@@ -3247,6 +3241,9 @@ impl CloudApi {
                         }
                     }
                 }
+                // What the server says of the conversation's messages and settings goes with the reply, whichever shape its
+                // history takes below.
+                let mut kept = Value::Null;
                 if let Ok(saved) = saved_result {
                     #[cfg(not(target_arch = "wasm32"))]
                     if saved["cacheProjection"].is_object() && saved["source"] != "runtime" {
@@ -3274,9 +3271,7 @@ impl CloudApi {
                         reply["source"] = json!("admission");
                         reply["admission"] = saved["admission"].clone();
                         reply["session"] = saved["session"].clone();
-                        reply["commandAdmissions"] = saved["commandAdmissions"].clone();
-                        reply["registeredConversations"] = saved["registeredConversations"].clone();
-                        reply["queuePaused"] = saved["queuePaused"].clone();
+                        carry_history(&mut reply, &saved);
                         reply["acceptedAt"] = saved["acceptedAt"].clone();
                         break 'history reply;
                     }
@@ -3294,15 +3289,13 @@ impl CloudApi {
                                 history_base_reply(&account, &workspace, &command_metadata);
                             reply["head"] = serde_json::to_value(head)?;
                             reply["source"] = json!("postgres");
-                            reply["commandAdmissions"] = saved["commandAdmissions"].clone();
-                            reply["registeredConversations"] =
-                                saved["registeredConversations"].clone();
-                            reply["queuePaused"] = saved["queuePaused"].clone();
+                            carry_history(&mut reply, &saved);
                             reply["historyPage"] = json!(before.is_some());
                             reply["requestedBefore"] = json!(before);
                             break 'history reply;
                         }
                     }
+                    kept = saved;
                 }
                 let mut head: Head = history
                     .head(&token, id, session)
@@ -3331,6 +3324,7 @@ impl CloudApi {
                     head.older_message_sequence = page.older_message_sequence;
                     let mut reply = history_base_reply(&account, &workspace, &command_metadata);
                     reply["head"] = serde_json::to_value(head)?;
+                    carry_history(&mut reply, &kept);
                     reply["historyPage"] = json!(true);
                     reply["requestedBefore"] = json!(before);
                     break 'history reply;
@@ -3338,6 +3332,7 @@ impl CloudApi {
                 if params["incremental"] == true {
                     let mut reply = history_base_reply(&account, &workspace, &command_metadata);
                     reply["head"] = serde_json::to_value(head)?;
+                    carry_history(&mut reply, &kept);
                     break 'history reply;
                 }
                 // Fully materialize saved pages for the existing transcript renderer, without opening an execution channel.
@@ -3369,6 +3364,7 @@ impl CloudApi {
                 head.older_message_sequence = None;
                 let mut reply = history_base_reply(&account, &workspace, &command_metadata);
                 reply["head"] = serde_json::to_value(head)?;
+                carry_history(&mut reply, &kept);
                 reply
             }
             CLEANUP_MIRROR => {
@@ -3721,6 +3717,22 @@ fn task_history_query(before: Option<i64>, include_projection: bool) -> Vec<(Str
     query
 }
 
+/// What a saved conversation says besides its transcript.
+fn carry_history(reply: &mut Value, saved: &Value) {
+    for field in [
+        "commandAdmissions",
+        "registeredConversations",
+        "queuePaused",
+        "messageRecordVersion",
+        "messages",
+        "conversationSettingsVersion",
+        "conversationSettings",
+    ] {
+        if let Some(value) = saved.get(field) {
+            reply[field] = value.clone();
+        }
+    }
+}
 fn history_base_reply(account: &str, workspace: &Workspace, command_metadata: &Value) -> Value {
     let mut reply = json!({
         "accountId": account,

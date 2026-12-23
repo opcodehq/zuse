@@ -209,6 +209,7 @@ async fn report(
                 state,
                 turn_id: None,
                 error_code: None,
+                acted: None,
             },
             now,
         )
@@ -326,6 +327,7 @@ pub(super) async fn fixture_as(
         include_str!("../../../../migrations/0025_admission_read_batch.sql"),
         include_str!("../../../../migrations/0026_task_command_admission.sql"),
         crate::runtime::messages::MIGRATION,
+        zuse_message_trace::store::MIGRATION,
         include_str!("../../../../migrations/0034_runtime_releases.sql"),
         crate::runtime::assets::RELEASE_MIGRATION,
         include_str!("../../../../migrations/0063_direct_attachment_uploads.sql"),
@@ -407,34 +409,38 @@ pub(super) async fn fixture_as(
     let release = json!({"harnesses":[{"agent":"codex","catalog":{"id":"codex","name":"Codex","defaultModel":"fixture","models":[{"id":"fixture","label":"Fixture"}]}}]});
     let plan = json!({
         "workspaceId":WS,"ownerId":owner,"projectId":"project","buildId":"legacy-image","provider":"boxd","chatId":"chat-release","sessionId":SESSION,"branch":"task/release","baseRef":"main","wrappedTranscriptKey":wrapped,"idempotencyKey":"key:release","requestConfig":config,"bootTokenHash":"fixture-hash","bootExpiresAt":now+60000,"commandId":format!("launch:{WS}"),"turnId":format!("turn:{WS}"),"launchCiphertext":"fixture-ciphertext","launchExpiresAt":now+60000,"admissionCiphertext":master.seal_api(&format!("task-admission:{owner}:{WS}"),&intent.to_string()).unwrap(),"operationId":"allocate:release","snapshotId":"fixture-snapshot","machineName":"machine-release","storageIncarnationId":DISK,"sealedBootToken":"fixture-ciphertext","jobId":"job:release","now":now,
-        "initialTaskCommand":control.prepare_initial_task_command(&row, access, &intent, &release, now).unwrap(),
+        "initialTaskCommand":control.prepare_initial_task_command(&row, access, &intent, &release).unwrap(),
     });
-    sqlx::query_scalar::<_, Value>(WRITE_V2.as_str())
+    // As creation does: the computer, then its declared files, then its first
+    // message, whose command holds them.
+    let mut tx = application.begin().await.unwrap();
+    let created: Value = sqlx::query_scalar(WRITE_V2.as_str())
         .bind(plan)
-        .fetch_one(&application)
+        .fetch_one(&mut *tx)
         .await
         .unwrap();
-    if !pending.is_empty() {
-        let mut tx = application.begin().await.unwrap();
-        control
-            .reserve_pending_assets_tx(&mut tx, owner, WS, &pending, now)
-            .await
-            .unwrap();
-        control
-            .hold_assets_tx(
-                &mut tx,
-                WS,
-                crate::runtime::assets::Holder::Command {
-                    session: SESSION,
-                    command: &format!("launch:{WS}"),
-                },
-                &pending,
-                now,
-            )
-            .await
-            .unwrap();
-        tx.commit().await.unwrap();
-    }
+    control
+        .reserve_pending_assets_tx(&mut tx, owner, WS, &pending, now)
+        .await
+        .unwrap();
+    control
+        .accept_launch_tx(
+            &mut tx,
+            &created,
+            access,
+            &intent,
+            // A chat app's worker says so when it starts a computer.
+            if intent["origin"] == "chat" {
+                crate::runtime::messages::Origin::Chat
+            } else {
+                crate::runtime::messages::Origin::Launch
+            },
+            None,
+            now,
+        )
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
     let enrollment = json!({"runtimeBootstrapReceipt":{"workspaceId":WS,"generation":1,"gatewayEpoch":1},"runtimeCredentialExpiresAtMs":now+3600000,"runtimeCredentialKeyThumbprint":"key","runtimeSigningKeyThumbprint":"sign","rustStorageEnrollment":{"phase":"committed","generation":1,"sourceSandboxId":"release-machine","storageIncarnationId":DISK,"credentialKeyThumbprint":"key","signingKeyThumbprint":"sign","capabilities":["rust-session-commands-v1",w::CAPABILITY]}});
     sqlx::query("UPDATE api_cloud_workspaces SET state='ready',desired_state='ready',runtime_state='online',provider_sandbox_id='release-machine',runtime_credential_hash=$2,request_config=request_config||$3 WHERE workspace_id=$1").bind(WS).bind(hash("runtime-fixture")).bind(enrollment).execute(&application).await.unwrap();
     Fixture {
@@ -693,13 +699,34 @@ async fn delivered_attachments_leave_object_storage_and_undelivered_ones_expire(
         .unwrap();
     assert_eq!(lingering().await, 0);
 
-    // Never delivered: expires after the TTL, not a moment before.
+    // Never delivered. While its failed message shows Retry it stays, also
+    // past the TTL; once that is dismissed nothing names it, and it expires
+    // after the TTL, not a moment before.
     let ttl = crate::runtime::assets::UNDELIVERED_ASSET_TTL_MS;
     control
         .sweep_asset_releases_once(now + ttl - 1)
         .await
         .unwrap();
     assert_eq!(state(&application, &refused).await.0, "ready");
+    control.sweep_asset_releases_once(now + ttl).await.unwrap();
+    assert_eq!(state(&application, &refused).await.0, "ready");
+    assert_eq!(objects.keys(refused_id), 2, "Retry needs it");
+    control
+        .task_command_submit(
+            WS,
+            &access(),
+            w::Request {
+                command_id: "dismiss-c".into(),
+                session_id: SESSION.into(),
+                wake: w::WakePolicy::PreserveSleep,
+                action: w::Action::Dismiss {
+                    message_id: "m:run:c".into(),
+                },
+            },
+            now,
+        )
+        .await
+        .unwrap();
     assert!(control.sweep_asset_releases_once(now + ttl).await.unwrap());
     assert_eq!(
         state(&application, &refused).await,
@@ -1155,4 +1182,237 @@ async fn directly_uploaded_files_wait_for_a_runtime_that_reads_them() {
     assert!(claimed.is_some(), "sent once the computer can read it");
     assert_eq!(mailbox().await, before + 1);
     fixture.close().await;
+}
+
+/// A message of the message routes that names `files`.
+fn with_files(id: &str, intent: &str, files: &[&Value]) -> zuse_protocol::messages::Submit {
+    serde_json::from_value(json!({"messageId":id,"content":{"text":"Read the file","attachments":files},"intent":intent,
+        "settings":{"harness":"codex","model":"fixture","reasoning":null,"modelOptions":{},"sandbox":"workspace-write"}}))
+    .unwrap()
+}
+async fn cancel(f: &Fixture, id: &str, now: i64) -> zuse_protocol::messages::Receipt {
+    let cancel = serde_json::from_value(json!({"verb":"cancel"})).unwrap();
+    f.control
+        .message_act(WS, &access(), SESSION, id, &cancel, now)
+        .await
+        .unwrap()
+}
+/// The computer's runtime fetches files straight from object storage.
+async fn reads_links(f: &Fixture) {
+    sqlx::query("UPDATE api_cloud_workspaces SET request_config=jsonb_set(request_config,'{runtimeBootstrapReceipt,capabilities}',COALESCE(request_config#>'{runtimeBootstrapReceipt,capabilities}','[]'::jsonb)||$2) WHERE workspace_id=$1")
+        .bind(WS)
+        .bind(json!([w::ASSET_LINKS_CAPABILITY]))
+        .execute(&f.pool)
+        .await
+        .unwrap();
+}
+/// The command a message was sealed as.
+async fn sealed_as(f: &Fixture, id: &str) -> String {
+    super::message_record::stored(f, id).await["claimed_command_id"]
+        .as_str()
+        .expect("sealed for its computer")
+        .to_owned()
+}
+
+/// The contract's file rule (`sender-suite/README.md`, "Files of a cancelled
+/// or refused message"): a cancel lets go of no file, the cancelled record
+/// keeps what it was sent with, and a new message that names the same file
+/// gets it and holds it until it is over. The bytes are in object storage
+/// only: nothing of them is in PostgreSQL, and the server relays none.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_cancelled_messages_files_stay_for_the_next_message_that_names_them() {
+    use w::ExecutionState::{Completed, Running, Starting};
+    use zuse_protocol::messages::MessageState as S;
+    let f = super::message_record::idle().await;
+    reads_links(&f).await;
+    let now = f.now;
+    let bytes = b"private bytes of kept".to_vec();
+    let file = upload_direct(&f.control, &f.objects, "kept", &bytes, None, now)
+        .await
+        .unwrap()["asset"]
+        .clone();
+    let id = file["assetId"].as_str().unwrap();
+    let parts = f.objects.keys(id);
+    assert!(parts > 0);
+
+    // Cancelled while it waits, and cancelled once sealed for its computer.
+    for (round, (message, intent)) in [("waited", "queue"), ("sealed", "run")]
+        .into_iter()
+        .enumerate()
+    {
+        let at = now + 10 * (round as i64 + 1);
+        let sent = f
+            .control
+            .message_submit(
+                WS,
+                &access(),
+                SESSION,
+                with_files(message, intent, &[&file]),
+                at,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            (sent.state, sent.held_reason.as_deref()),
+            (S::Accepted, None),
+            "{message}"
+        );
+        assert_eq!(cancel(&f, message, at + 1).await.state, S::Cancelled);
+        f.control.sweep_asset_releases_once(at + 2).await.unwrap();
+        assert_eq!(state(&f.application, &file).await.0, "ready", "{message}");
+        assert_eq!(f.objects.keys(id), parts, "{message}");
+        // Any device rebuilds the draft from the record.
+        let query = serde_json::from_value(json!({"ids":message})).unwrap();
+        let read = f
+            .control
+            .message_records(WS, &access(), SESSION, &query)
+            .await
+            .unwrap();
+        assert_eq!(read.records.len(), 1, "{message}");
+        assert_eq!(read.records[0].state, S::Cancelled, "{message}");
+        assert_eq!(read.records[0].input.text, "Read the file");
+        assert_eq!(json!(read.records[0].input.attachments), json!([file]));
+    }
+
+    // The draft sent again is a new message: the file follows it.
+    let next = f
+        .control
+        .message_submit(
+            WS,
+            &access(),
+            SESSION,
+            with_files("next", "run", &[&file]),
+            now + 40,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        (next.state, next.held_reason.as_deref()),
+        (S::Accepted, None)
+    );
+    let command = sealed_as(&f, "next").await;
+    execute(&f.control, &command, &[Starting, Running], now + 41).await;
+    f.control.sweep_asset_releases_once(now + 42).await.unwrap();
+    assert_eq!(state(&f.application, &file).await.0, "ready");
+    assert_eq!(
+        fetch_direct(&f.control, &f.objects, id, now + 42).await,
+        bytes
+    );
+    super::message_record::progress(&f, &command, 3, Completed, None, now + 43)
+        .await
+        .unwrap();
+    assert_eq!(
+        state(&f.application, &file).await,
+        ("released".into(), Some("delivered".into()))
+    );
+    assert_eq!(f.objects.keys(id), 0);
+
+    // No table holds anything readable of the file, as text or as bytes.
+    let tables: Vec<String> = sqlx::query_scalar("SELECT table_name::text FROM information_schema.tables WHERE table_schema=current_schema() AND table_type='BASE TABLE'")
+        .fetch_all(&f.pool)
+        .await
+        .unwrap();
+    assert!(tables.len() > 20, "found only {} tables", tables.len());
+    for table in tables {
+        let found: i64 = sqlx::query_scalar(&format!("SELECT count(*) FROM \"{table}\" t WHERE to_jsonb(t)::text LIKE '%private bytes%' OR to_jsonb(t)::text LIKE '%'||encode('private bytes'::bytea,'hex')||'%'"))
+            .fetch_one(&f.pool)
+            .await
+            .unwrap();
+        assert_eq!(found, 0, "{table} holds file bytes");
+    }
+    f.close().await;
+}
+
+/// A file goes seven days after its upload, and a draft sent with it after
+/// that is refused with `file-missing` and stays a draft.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_file_goes_seven_days_after_its_upload_and_a_draft_naming_it_is_refused() {
+    use zuse_protocol::messages::{MessageState as S, RefusalReason};
+    let f = super::message_record::idle().await;
+    reads_links(&f).await;
+    let now = f.now;
+    let mut files = Vec::new();
+    for name in ["unsent", "dropped"] {
+        let bytes = format!("private bytes of {name}").into_bytes();
+        let file = upload_direct(&f.control, &f.objects, name, &bytes, None, now)
+            .await
+            .unwrap()["asset"]
+            .clone();
+        files.push(file);
+    }
+    let (unsent, dropped) = (&files[0], &files[1]);
+    let key = |file: &Value| file["assetId"].as_str().unwrap().to_owned();
+    // One was never sent; one was sent and cancelled.
+    f.control
+        .message_submit(
+            WS,
+            &access(),
+            SESSION,
+            with_files("draft", "queue", &[dropped]),
+            now + 1,
+        )
+        .await
+        .unwrap();
+    assert_eq!(cancel(&f, "draft", now + 2).await.state, S::Cancelled);
+
+    // Seven days after the uploads.
+    sqlx::query(
+        "UPDATE zuse_rust_launch_assets SET created_at=created_at-$2-1 WHERE workspace_id=$1",
+    )
+    .bind(WS)
+    .bind(crate::runtime::assets::UNDELIVERED_ASSET_TTL_MS)
+    .execute(&f.pool)
+    .await
+    .unwrap();
+    assert!(f.control.sweep_asset_releases_once(now + 6).await.unwrap());
+    for gone in [unsent, dropped] {
+        assert_eq!(
+            state(&f.application, gone).await,
+            ("released".into(), Some("expired".into()))
+        );
+        assert_eq!(f.objects.keys(&key(gone)), 0);
+    }
+
+    // The draft sent again after its file is gone: a refusal that names the
+    // file that is gone and not the one still held, and no record.
+    let held = upload_direct(&f.control, &f.objects, "held", b"still here", None, now + 7)
+        .await
+        .unwrap()["asset"]
+        .clone();
+    for (message, file) in [("late", unsent), ("again", dropped)] {
+        let refused = f
+            .control
+            .message_submit(
+                WS,
+                &access(),
+                SESSION,
+                with_files(message, "run", &[&held, file]),
+                now + 7,
+            )
+            .await
+            .unwrap_err();
+        let refusal = f
+            .control
+            .refusal(WS, &refused, Some(message), &[key(&held), key(file)])
+            .await
+            .unwrap_or_else(|| panic!("{} is not a refusal", refused.code));
+        assert_eq!(
+            refusal.reason,
+            RefusalReason::FileMissing,
+            "{}",
+            refused.code
+        );
+        assert_eq!(refusal.missing, [key(file)], "{message}");
+        let query = serde_json::from_value(json!({"ids":message})).unwrap();
+        let read = f
+            .control
+            .message_records(WS, &access(), SESSION, &query)
+            .await
+            .unwrap();
+        assert!(read.records.is_empty(), "{message} stays a draft");
+    }
+
+    f.close().await;
 }

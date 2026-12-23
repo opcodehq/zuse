@@ -99,6 +99,7 @@ impl Server for Fake {
                 reason,
                 code: "cloud_task_refused".into(),
                 reference: None,
+                missing: vec![],
             }),
             None => {
                 self.take(&id);

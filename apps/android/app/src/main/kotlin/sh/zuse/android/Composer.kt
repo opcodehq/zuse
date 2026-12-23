@@ -81,7 +81,7 @@ fun Composer(workspace: WorkspaceViewModel) {
     val placeholder =
         when {
             dictation.active -> "Listening…"
-            workspace.source != null && !workspace.connected -> "Reconnecting to your computer…"
+            workspace.source != null && !workspace.connected && !workspace.cloudTakesMessages -> "Reconnecting to your computer…"
             running -> "Send a follow-up…"
             else -> "Ask Zuse"
         }
@@ -394,7 +394,7 @@ fun QueuedMessages(workspace: WorkspaceViewModel) {
 @Composable
 private fun QueuedRow(workspace: WorkspaceViewModel, row: MessageQueue.Row) {
     val busy = row.id in workspace.actingOnQueue
-    val online = workspace.connected
+    val online = workspace.connected || workspace.cloudTakesMessages
     val title =
         row.text.trim().replace('\n', ' ').ifEmpty {
             if (row.files == 1) "1 file" else "${row.files} files"
@@ -423,12 +423,23 @@ private fun QueuedRow(workspace: WorkspaceViewModel, row: MessageQueue.Row) {
                 Modifier.size(16.dp),
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            Text(
-                title,
-                style = MaterialTheme.typography.bodyMedium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            Column {
+                Text(
+                    title,
+                    style = MaterialTheme.typography.bodyMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                row.waitText?.let {
+                    Text(
+                        it,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
         }
         if (busy) {
             Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) {

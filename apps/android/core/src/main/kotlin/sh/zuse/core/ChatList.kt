@@ -348,5 +348,7 @@ enum class CheckoutMode(val label: String) {
  */
 object RequestOutcome {
     fun uncertain(failure: Throwable): Boolean =
-        failure !is RpcRequestFailure && failure !is IllegalArgumentException
+        failure !is RpcRequestFailure &&
+            failure !is IllegalArgumentException &&
+            failure !is CloudSendFailure.Refused
 }

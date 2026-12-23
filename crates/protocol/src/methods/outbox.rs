@@ -182,6 +182,7 @@ mod tests {
                     reason: RefusalReason::ModelNotOffered,
                     code: "cloud_task_model_not_installed".into(),
                     reference: None,
+                    missing: vec![],
                 },
             },
         };

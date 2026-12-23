@@ -1,6 +1,6 @@
 use super::*;
 use std::path::{Component, Path};
-pub(super) fn id(value: &str) -> bool {
+pub(in crate::runtime) fn id(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 512
         && value
@@ -202,21 +202,6 @@ pub(super) fn request(request: &wire::Request) -> Result<(), ApiError> {
             }
         }
     }
-    // A message, and an answer to a question: a computer that slept while a
-    // turn waited for its answer keeps that turn, and the answer resumes it.
-    let can_wake = matches!(
-        &request.action,
-        wire::Action::Submit {
-            payload: zuse_protocol::session_commands::SessionCommandPayload::Run { .. }
-                | zuse_protocol::session_commands::SessionCommandPayload::RespondInput { .. },
-            ..
-        } | wire::Action::Queue { .. }
-            | wire::Action::SendNow { .. }
-            | wire::Action::Retry { .. }
-    );
-    if !can_wake && request.wake != wire::WakePolicy::PreserveSleep {
-        return Err(ApiError::bad_request("cloud_task_control_cannot_wake"));
-    }
     Ok(())
 }
 
@@ -247,39 +232,5 @@ mod computer_file_tests {
         ]));
         assert!(super::computer_files(&vec!["/u/a".to_owned(); 20]));
         assert!(!super::computer_files(&vec!["/u/a".to_owned(); 21]));
-    }
-}
-
-#[cfg(test)]
-mod wake_tests {
-    use super::*;
-    use zuse_protocol::session_commands::SessionCommandPayload as Payload;
-
-    fn submit(payload: Payload) -> wire::Request {
-        wire::Request {
-            command_id: "cmd_1".into(),
-            session_id: "chat_1".into(),
-            action: wire::Action::Submit {
-                message_id: "msg_1".into(),
-                payload,
-                attachments: vec![],
-                based_on: None,
-            },
-            wake: wire::WakePolicy::ExplicitResume,
-        }
-    }
-
-    #[test]
-    fn an_answer_wakes_a_sleeping_computer_but_a_stop_never_does() {
-        let answer = submit(Payload::RespondInput {
-            request_id: "question_1".into(),
-            answers: vec![],
-        });
-        assert!(request(&answer).is_ok());
-        let stop = submit(Payload::Interrupt {});
-        assert_eq!(
-            request(&stop).unwrap_err().code,
-            "cloud_task_control_cannot_wake"
-        );
     }
 }
