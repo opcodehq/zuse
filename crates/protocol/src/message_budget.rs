@@ -1,12 +1,9 @@
-//! How long an app keeps trying to hand a message over before it says so.
-//! The desktop engine, the hosted engine and the phones share these numbers.
+//! How an outbox paces the attempts to hand a message over. It never gives
+//! up: only a receipt or a refusal ends them.
 use std::time::Duration;
 
 /// An attempt with no answer by then counts as unanswered and goes again.
 pub const ATTEMPT: Duration = Duration::from_secs(20);
-/// Time spent online without a confirmation before a message shows as not
-/// sent. Time without a connection never counts.
-pub const CONFIRM: Duration = Duration::from_secs(60);
 const FIRST_WAIT: Duration = Duration::from_millis(500);
 const LONGEST_WAIT: Duration = Duration::from_secs(5);
 

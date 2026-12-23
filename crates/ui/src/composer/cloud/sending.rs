@@ -25,6 +25,9 @@ use zuse_protocol::failure_class::{FailureClass, Wording};
 use zuse_protocol::messages::{Act, MessageRecord, MessageState, Verb, held};
 use zuse_protocol::methods::outbox::{Conversation, LocalFile, Row, RowState, Watched};
 
+/// How long a draft may take to be read from disk before a message that
+/// came back joins what is there.
+const DRAFT_WAIT: Duration = Duration::from_secs(60);
 const LOOK_AGAIN: Duration = Duration::from_secs(1);
 
 /// Messages on their way back into a draft, in any window: one composer
@@ -155,6 +158,7 @@ fn held_wording(reason: &str) -> Option<(&'static str, &'static str)> {
 impl Composer {
     /// Send, queue or steer a cloud chat's message, as a chat on this device
     /// does. `false` when this is no cloud chat.
+    #[cfg(test)]
     pub(in crate::composer) fn send_cloud_task(
         &mut self,
         text: String,
@@ -679,6 +683,18 @@ impl Composer {
                 let files = executor
                     .spawn(async move { kept.iter().map(restaged).collect::<Vec<_>>() })
                     .await;
+                // What the disk has of this draft is read first: the message
+                // joins it.
+                let started = executor.now();
+                while this
+                    .read_with(cx, |this, cx| {
+                        this.profile_scope == scope && !this.draft_is_read(&key, cx)
+                    })
+                    .unwrap_or(false)
+                    && executor.now().duration_since(started) < DRAFT_WAIT
+                {
+                    executor.timer(LOOK_AGAIN).await;
+                }
                 let returned = this.update(cx, |this, cx| {
                     if this.profile_scope != scope {
                         return false;

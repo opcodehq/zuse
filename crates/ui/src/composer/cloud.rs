@@ -142,7 +142,6 @@ pub(crate) const CLOUD_READY_TIMEOUT: &str =
 struct NativeTask {
     target: crate::state::CloudTarget,
     wake: bool,
-    queue_selection_version: u32,
     /// Most files one message may carry, as its server advertises.
     attachment_limit: usize,
 }
@@ -250,8 +249,6 @@ impl Composer {
         self.cloud.native = Some(NativeTask {
             target,
             wake,
-            queue_selection_version: config["queueRunSelectionVersion"].as_u64().unwrap_or(0)
-                as u32,
             attachment_limit: zuse_protocol::cloud_assets::advertised_limit(
                 &config[zuse_protocol::cloud_assets::MESSAGE_LIMIT_FIELD],
             ),

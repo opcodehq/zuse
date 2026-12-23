@@ -99,7 +99,7 @@ impl CloudApi {
         submit: Value,
     ) -> (u16, Vec<u8>) {
         let message = submit["messageId"].as_str().unwrap_or_default().to_owned();
-        tracing::info!(event = "submit_sent", workspace = %to.workspace_id, session = %to.session_id, message_id = %message, "ref" = %zuse_message_trace::ref_of(message));
+        tracing::info!(event = "submit_sent", workspace = %to.workspace_id, session = %to.session_id, message_id = %message, "ref" = %zuse_message_trace::ref_of(&message));
         let path = messages_path(&to.workspace_id, &to.session_id);
         self.message_reply(auth, to, &path, Some(submit), &[]).await
     }
