@@ -140,10 +140,19 @@ impl RuntimeControl {
             });
         }
         // Nobody can run a message again whose files are gone.
-        for record in records.iter_mut().filter(|record| record.can_retry) {
-            record.can_retry = self
-                .assets_kept_tx(tx, id, &record.input.attachments)
-                .await?;
+        let files: Vec<&str> = records
+            .iter()
+            .filter(|record| record.can_retry)
+            .flat_map(|record| &record.input.attachments)
+            .map(|file| file.asset_id.as_str())
+            .collect();
+        if !files.is_empty() {
+            let kept: Vec<String> = sqlx::query_scalar("SELECT asset_id FROM zuse_rust_launch_assets WHERE workspace_id=$1 AND asset_id=ANY($2) AND state='ready'")
+                .bind(id).bind(&files).fetch_all(&mut **tx).await?;
+            for record in &mut records {
+                let files = &record.input.attachments;
+                record.can_retry &= files.iter().all(|file| kept.contains(&file.asset_id));
+            }
         }
         records.sort_by_key(|record| {
             // What waits comes last, in the order it will be sent.
