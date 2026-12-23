@@ -25,7 +25,13 @@ export async function startGithub(root) {
   const world = { prs: new Map(), stacks: [], githubQueue: false, inQueue: new Map(), latency: 0, writes: [], next: 44 };
   /** When each commit was first seen, so its checks take time to finish. */
   const seen = new Map();
-  const head = (pr) => pr.kept ?? git(bare, "rev-parse", `refs/heads/${pr.head}`);
+  let branches = new Map();
+  /** Branches as they are now, and the refs GitHub keeps for each pull request. */
+  const refresh = () => {
+    branches = new Map(git(bare, "for-each-ref", "--format=%(refname:lstrip=2) %(objectname)", "refs/heads").split("\n").filter(Boolean).map((line) => line.split(" ")));
+    execFileSync("git", ["update-ref", "--stdin"], { cwd: bare, env, input: [...world.prs.values()].map((pr) => `update refs/pull/${pr.number}/head ${head(pr)}\n`).join("") });
+  };
+  const head = (pr) => pr.kept ?? branches.get(pr.head);
   const stackOf = (number) => world.stacks.findIndex((stack) => stack.includes(number));
 
   const checkState = (pr) => {
@@ -104,6 +110,7 @@ export async function startGithub(root) {
     }
     if (kind === "pulls" && method === "POST") {
       const pr = add({ number: world.next++, title: body.title, head: body.head, base: body.base, draft: body.draft });
+      refresh();
       return { status: 201, body: rest(pr) };
     }
     if (kind === "pulls") {
@@ -181,6 +188,7 @@ export async function startGithub(root) {
     let text = "";
     for await (const chunk of request) text += chunk;
     try {
+      refresh();
       if (world.latency) await sleep(world.latency);
       const path = request.url.replace(/^\//, "");
       let status = 200, body;
@@ -214,7 +222,8 @@ process.exitCode = reply.ok ? 0 : 1;
   writeFileSync(join(bin, "package.json"), '{"type":"module"}');
 
   return {
-    world, work, add, git, head, url, checkout,
+    world, work, add, git, url, checkout,
+    head: (pr) => { refresh(); return head(pr); },
     /** For the engine: this GitHub instead of the real one, and no way out for anything else. */
     env: { PATH: `${bin}:${process.env.PATH}`, GH_TOKEN: "fixture", GITHUB_TOKEN: "fixture", ZUSE_GITHUB_API_URL: base, GIT_CONFIG_GLOBAL: gitconfig, GIT_CONFIG_SYSTEM: "/dev/null", HTTPS_PROXY: "http://127.0.0.1:9", https_proxy: "http://127.0.0.1:9", NO_PROXY: "127.0.0.1,localhost", no_proxy: "127.0.0.1,localhost" },
     /** Commit `files` on `branch`, made from `from`, and push it. */
