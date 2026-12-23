@@ -1076,10 +1076,6 @@ impl EngineRpc {
         if crate::cloud::beta_enabled() && tokio::runtime::Handle::try_current().is_ok() {
             let _ = self.outbox();
         }
-        // What an earlier run left unsent goes now, not at the next send.
-        if tokio::runtime::Handle::try_current().is_ok() {
-            let _ = self.outbox();
-        }
         self
     }
     fn outbox(&self) -> Result<&crate::submit::Submit, RpcError> {

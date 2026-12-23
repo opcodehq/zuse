@@ -28,6 +28,8 @@ struct Fake {
     started: Mutex<HashSet<String>>,
     acts: Mutex<Vec<String>>,
     uploads: Mutex<Vec<String>>,
+    /// The app is signed in to another account than the messages are for.
+    closed: std::sync::atomic::AtomicBool,
     /// Uploads that fail before one works; `None` hangs.
     upload_script: Mutex<VecDeque<Option<UploadFailed>>>,
 }
@@ -72,6 +74,9 @@ impl Fake {
 }
 #[async_trait]
 impl Server for Fake {
+    fn open(&self, _: &Conversation) -> bool {
+        !self.closed.load(Ordering::SeqCst)
+    }
     async fn submit(&self, _: &Conversation, body: &str) -> Answer {
         let message: Message = serde_json::from_str(body).unwrap();
         let id = message.message_id;
@@ -751,4 +756,26 @@ async fn a_row_says_how_far_its_files_are() {
     })
     .await;
     assert_eq!((rows[0].uploaded, rows[0].upload_total), (50, 160));
+}
+
+/// A message for an account or organization that is not the one open now
+/// waits, says why on its row, and goes as soon as its own is open again.
+#[tokio::test(start_paused = true)]
+async fn a_message_for_another_organization_says_it_waits_and_goes_when_it_is_open() {
+    let server = Fake::new(vec![]);
+    server.closed.store(true, Ordering::SeqCst);
+    let submit = Device::new().start(server.clone());
+    submit.send(message("m1")).await.unwrap();
+    let waiting = |rows: &[Row]| rows.iter().any(|row| row.waiting_for.is_some());
+    let rows = until(&submit, "s1", waiting).await;
+    assert_eq!(
+        rows[0].waiting_for.as_deref(),
+        Some(zuse_protocol::methods::outbox::ANOTHER_ACCOUNT_OPEN)
+    );
+    tokio::time::sleep(Duration::from_secs(600)).await;
+    assert!(server.sent().is_empty(), "nothing is asked meanwhile");
+    assert_eq!(state(&rows, "m1"), Some(RowState::Sending));
+    server.closed.store(false, Ordering::SeqCst);
+    until(&submit, "s1", |rows| rows.is_empty()).await;
+    assert_eq!(server.accepted(), ["m1"]);
 }

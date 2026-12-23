@@ -898,6 +898,19 @@ impl Composer {
                 .action(copy_action("copy-cloud-message-held", said, theme)),
         )
     }
+    /// A sent message that waits because the app is signed in to another
+    /// account or organization than it is sent as: it says so, never silent.
+    pub(in crate::composer) fn cloud_waiting_row(&self) -> Option<TrayPill> {
+        let rows = &self.cloud.sending.rows;
+        rows.iter().find(|row| row.waiting_for.is_some())?;
+        Some(
+            TrayPill::new("cloud-message-waiting", "Waiting for its workspace")
+                .subtitle(
+                    "Your message is sent as soon as you are back in the workspace it is for.",
+                )
+                .glyph(crate::icons::CLOUD),
+        )
+    }
     /// The server's record of the waiting message the queue lists as `id`.
     pub(crate) fn cloud_queue_record(&self, id: &str) -> Option<&MessageRecord> {
         let records = self.cloud.sending.records.iter();

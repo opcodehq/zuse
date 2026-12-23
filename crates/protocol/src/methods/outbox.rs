@@ -84,9 +84,16 @@ pub struct Row {
     pub uploaded: u64,
     #[serde(default)]
     pub upload_total: u64,
+    /// Why nothing is sent right now, when the reason is on this device
+    /// ([`ANOTHER_ACCOUNT_OPEN`]). It is sent as soon as that ends.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting_for: Option<String>,
     #[serde(flatten)]
     pub state: RowState,
 }
+/// [`Row::waiting_for`]: the app is signed in to another account or
+/// organization than the one the message is sent as.
+pub const ANOTHER_ACCOUNT_OPEN: &str = "another-account-open";
 
 /// `OutboxPrepare`: upload `file` for `conversation`'s computer now, ahead
 /// of the message it will go with. A stream of [`Prepared`] that stays open:
@@ -169,6 +176,7 @@ mod tests {
             cancelling: false,
             uploaded: 0,
             upload_total: 0,
+            waiting_for: None,
             state: RowState::Refused {
                 refusal: Refusal {
                     reason: RefusalReason::ModelNotOffered,

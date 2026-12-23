@@ -80,6 +80,12 @@ pub(crate) trait Server: std::marker::Send + Sync {
         file: &LocalFile,
         sent: &AtomicU64,
     ) -> Result<Placed, UploadFailed>;
+    /// Whether `to` can be sent to now: the app is signed in as its account
+    /// and organization. While it is not, nothing is asked and the row says
+    /// so.
+    fn open(&self, _to: &Conversation) -> bool {
+        true
+    }
     /// One item each time something on `to`'s computer may have changed.
     fn changes(&self, _to: &Conversation) -> BoxStream<'static, ()> {
         futures::stream::pending().boxed()
@@ -505,6 +511,7 @@ impl Submit {
                 cancelling: false,
                 uploaded: 0,
                 upload_total,
+                waiting_for: None,
                 state: RowState::Sending,
             },
             placed: Vec::new(),
@@ -706,6 +713,26 @@ impl Worker {
         if self.current != id {
             self.current = id.clone();
             self.retries = 0;
+        }
+        // Another account or organization is open: nobody can be asked.
+        // The row says so, and goes on the moment its own is back.
+        let waiting = (!self.server.open(&self.to))
+            .then(|| zuse_protocol::methods::outbox::ANOTHER_ACCOUNT_OPEN.to_owned());
+        if saved.row.waiting_for != waiting {
+            self.held.send_modify(|held| {
+                if let Some(saved) = held.rows.iter_mut().find(|saved| saved.id() == id) {
+                    saved.row.waiting_for = waiting.clone();
+                }
+            });
+        }
+        if waiting.is_some() {
+            let mut woke = zuse_sync::wake::subscribe();
+            tokio::select! {
+                () = tokio::time::sleep(self.timing.offline) => {}
+                Ok(()) = woke.recv() => {}
+                () = self.interrupted(&id) => {}
+            }
+            return;
         }
         if saved.row.cancelling {
             return self.cancel(&saved).await;

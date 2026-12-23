@@ -63,6 +63,9 @@ impl Server for Cloud {
             .ok_or_else(|| UploadFailed::NoAnswer("cloud not configured".into()))?;
         cloud::messages::upload(api, &self.auth, to, message, upload, file, sent).await
     }
+    fn open(&self, to: &Conversation) -> bool {
+        cloud::messages::open(&self.auth, to)
+    }
     fn changes(&self, to: &Conversation) -> BoxStream<'static, ()> {
         match &self.api {
             Some(api) => cloud::events::changes(api, &self.auth, &to.workspace_id),

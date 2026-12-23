@@ -51,7 +51,7 @@ pub(crate) fn conversation(params: &Value) -> Result<Conversation, RpcError> {
 
 /// Whether `auth` is the account and workspace `to` is sent as. While it is
 /// not, nobody can be asked.
-fn open(auth: &Auth, to: &Conversation) -> bool {
+pub(crate) fn open(auth: &Auth, to: &Conversation) -> bool {
     auth.user_id().as_deref() == Some(&to.account_id)
         && auth.state().org_id() == to.organization_id.as_deref()
 }

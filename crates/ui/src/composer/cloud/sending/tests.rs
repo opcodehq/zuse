@@ -741,9 +741,19 @@ fn a_sent_message_shows_its_upload(cx: &mut gpui::TestAppContext) {
     };
     assert!(shown(&chat, cx));
     row["uploaded"] = json!(10);
-    chat.rows = vec![row];
+    chat.rows = vec![row.clone()];
     chat.say(cx);
     assert!(!shown(&chat, cx));
+    // Its account is not the one open: the composer says it waits.
+    let waits = |chat: &Chat, cx: &mut gpui::TestAppContext| {
+        chat.composer
+            .read_with(cx, |c, _| c.cloud_waiting_row().is_some())
+    };
+    assert!(!waits(&chat, cx));
+    row["waitingFor"] = json!("another-account-open");
+    chat.rows = vec![row];
+    chat.say(cx);
+    assert!(waits(&chat, cx));
 }
 
 /// The files past what the computer takes are the ones marked, in order.
