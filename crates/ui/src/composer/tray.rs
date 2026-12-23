@@ -1263,7 +1263,11 @@ impl Composer {
 
     /// A message held for an offline computer: it sends when the computer is
     /// back, and Cancel leaves it as a draft.
-    fn held_send_row(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<TrayPill> {
+    pub(in crate::composer) fn held_send_row(
+        &self,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<TrayPill> {
         self.pending_held_send(cx)?;
         let state = self.state.read(cx);
         let name = offline_computer_name(state);

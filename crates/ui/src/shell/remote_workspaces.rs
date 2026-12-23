@@ -2858,14 +2858,12 @@ mod tests {
         });
     }
 
-    /// A message sent to a cloud Intern whose computer sleeps wakes it, and
-    /// waits held for it, to go once it is back.
+    /// A cloud computer that refused this window (deleted, another account)
+    /// never holds a message, in its composer or in its source: Send says why
+    /// under the draft, which stays as written.
     #[gpui::test]
-    fn sending_to_a_sleeping_cloud_intern_wakes_its_computer(cx: &mut TestAppContext) {
-        let controller = std::sync::Arc::new(CloudController {
-            paused: true.into(),
-            ..Default::default()
-        });
+    fn a_cloud_computer_that_refused_the_window_never_holds_a_message(cx: &mut TestAppContext) {
+        let controller = std::sync::Arc::new(CloudController::default());
         let (_dir, runtime, root, state, cx) = cloud_intern_window(cx, controller.clone());
         let _entered = runtime.enter();
         let coordinator = seo_intern().coordinator_chat_id;
@@ -2875,33 +2873,38 @@ mod tests {
         }));
         pump_cloud(&runtime, cx);
         let key = crate::computers::cloud_key("seo-computer");
-        let source = root.read_with(cx, |shell, cx| {
-            let client = shell.computers.client_of(&key).unwrap();
-            assert!(
-                client.read(cx).computer_asleep(),
-                "{:?}",
-                client.read(cx).connection
-            );
-            shell.computers.remote_source(&key).unwrap()
+        let (client, source) = root.read_with(cx, |shell, _| {
+            (
+                shell.computers.client_of(&key).unwrap(),
+                shell.computers.remote_source(&key).unwrap(),
+            )
         });
-        assert_eq!(
-            controller.wakes.load(std::sync::atomic::Ordering::SeqCst),
-            0
-        );
-        source.update(cx, |source, cx| {
-            source.hold(coordinator.clone(), "hey".into(), cx)
-        });
-        pump_cloud(&runtime, cx);
-        assert_eq!(
-            controller.wakes.load(std::sync::atomic::Ordering::SeqCst),
-            1
-        );
-        source.read_with(cx, |source, _| {
+        client.update(cx, |client, cx| {
+            client.test_cloud_computer_was_up();
+            client.connection = ConnectionStatus::Failed("This computer was deleted.".into());
             assert_eq!(
-                source.held(&coordinator).map(|m| m.text.as_str()),
-                Some("hey")
+                client.computer_refusal(),
+                Some("This computer was deleted.")
             );
+            assert!(!client.cloud_computer_coming_up());
+            cx.notify();
         });
+        let composer = root.read_with(cx, |root, cx| root.chat(cx).composer().clone());
+        set_prompt(&composer, "are you there?", cx);
+        composer.update(cx, |composer, cx| composer.submit_for_test(cx));
+        pump_cloud(&runtime, cx);
+        composer.read_with(cx, |c, cx| {
+            assert_eq!(c.state_entity(), client, "its computer's composer");
+            assert!(c.held_send.is_none(), "never held");
+            assert!(c.pending_held_send(cx).is_none(), "never held");
+            assert_eq!(c.input.read(cx).text(), "are you there?", "the draft stays");
+            let failure = c.visible_failure().expect("Send says why");
+            assert!(failure.contains("This computer was deleted."), "{failure}");
+        });
+        source.read_with(cx, |source, _| {
+            assert!(source.held(&coordinator).is_none(), "nor in its source");
+        });
+        assert!(controller.admitted.lock().unwrap().is_empty());
     }
 
     /// Prod 0.28.5: a cloud Intern on a sleeping computer read "Couldn't

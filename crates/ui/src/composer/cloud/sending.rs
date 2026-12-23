@@ -83,7 +83,7 @@ impl State {
         self.paused
     }
     #[cfg(test)]
-    pub(super) fn set_records(&mut self, records: Vec<MessageRecord>) {
+    pub(in crate::composer) fn set_records(&mut self, records: Vec<MessageRecord>) {
         self.records = records;
     }
     #[cfg(test)]
@@ -907,6 +907,10 @@ impl Composer {
                     theme,
                 )),
         )
+    }
+    /// What Retry on the held notice does, when it has one.
+    pub(in crate::composer) fn cloud_held_retry(&self, _cx: &App) -> Option<Box<dyn Fn(&mut App)>> {
+        None
     }
     /// A sent message that waits because the app is signed in to another
     /// account or organization than it is sent as: it says so, never silent.
