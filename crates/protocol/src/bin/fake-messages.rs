@@ -1092,9 +1092,8 @@ mod tests {
                 .client
                 .iter()
                 .filter_map(|step| match step {
-                    scenario::Step::Send { label, .. } | scenario::Step::SendDraft { label, .. } => {
-                        Some(label.as_str())
-                    }
+                    scenario::Step::Send { label, .. }
+                    | scenario::Step::SendDraft { label, .. } => Some(label.as_str()),
                     _ => None,
                 })
                 .collect();
