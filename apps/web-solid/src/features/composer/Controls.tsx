@@ -120,7 +120,7 @@ export function AccessPicker() {
         <Glyph name={details().icon} size={15} />
       </DropdownMenu.Trigger>
       <DropdownMenu.Portal>
-        <DropdownMenu.Content class="cmp-popover cmp-menu" style={{ width: "260px" }} onCloseAutoFocus={closeFocus}>
+        <DropdownMenu.Content class="cmp-popover cmp-menu" style={{ width: "284px" }} onCloseAutoFocus={closeFocus}>
           <DropdownMenu.Group>
             <DropdownMenu.GroupLabel class="cmp-menu-heading">Agent access</DropdownMenu.GroupLabel>
             <DropdownMenu.RadioGroup value={r().sandbox} onChange={(value) => apply({ sandbox: value as Sandbox })}>

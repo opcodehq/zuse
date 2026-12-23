@@ -504,7 +504,14 @@ pub const ENTRIES: &[SettingEntry] = &[
         group: "All chats on this computer",
         title: "Sandbox commands",
         description: "Keep the commands Zuse's agent runs inside the chat's folder and off the network.",
-        keywords: &["sandbox", "network", "permissions", "safety", "commands", "isolation"],
+        keywords: &[
+            "sandbox",
+            "network",
+            "permissions",
+            "safety",
+            "commands",
+            "isolation",
+        ],
     },
     // ---- Devices / Remote access ----
     SettingEntry {

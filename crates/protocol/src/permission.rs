@@ -61,10 +61,7 @@ impl PermissionAction {
                 Some("network") => {
                     return Self::Other {
                         tool: "network".into(),
-                        summary: input["command"]
-                            .as_str()
-                            .unwrap_or("Network access")
-                            .into(),
+                        summary: input["command"].as_str().unwrap_or("Network access").into(),
                     };
                 }
                 _ => {}

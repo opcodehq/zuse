@@ -9,6 +9,8 @@ use super::{SandboxMode, SandboxPolicy};
 use serde::{Deserialize, Serialize};
 use std::path::{Component, Path, PathBuf};
 
+/// Follows a report about a command nobody is waiting for any more.
+pub const RUN_AGAIN: &str = "Run the same command again to ask the user to allow it.";
 /// How the supervisor names a refused connection to Zuse's own local API.
 pub(super) const ZUSE: &str = "zuse";
 /// Comes before the name of a refused service on this computer.
@@ -63,14 +65,19 @@ impl Blocked {
             Self::Write { path } => {
                 format!("The sandbox blocked writing to {}.", path.display())
             }
-            Self::Network { target: Some(target) } => {
+            Self::Network {
+                target: Some(target),
+            } => {
                 format!("The sandbox blocked connecting to {target}.")
             }
             Self::Network { target: None } => "The sandbox blocked using the network.".into(),
-            Self::Service { name } => format!("The sandbox blocked connecting to {name}, which runs outside it."),
+            Self::Service { name } => {
+                format!("The sandbox blocked connecting to {name}, which runs outside it.")
+            }
             Self::Zuse => "The sandbox blocked connecting to Zuse itself.".into(),
-            Self::Unknown => "This command was denied permission. The sandbox may be the reason."
-                .into(),
+            Self::Unknown => {
+                "This command was denied permission. The sandbox may be the reason.".into()
+            }
         }
     }
     /// The narrowest permission that covers this. Opening the whole home
@@ -140,7 +147,10 @@ impl SandboxReport {
             }
             denied = true;
             // Some tools name the file a few lines before the reason.
-            for (distance, line) in lines[index.saturating_sub(4)..=index].iter().rev().enumerate()
+            for (distance, line) in lines[index.saturating_sub(4)..=index]
+                .iter()
+                .rev()
+                .enumerate()
             {
                 for path in paths(line, cwd) {
                     named |= distance == 0;
@@ -163,7 +173,9 @@ impl SandboxReport {
             if let Some(target) = refused.into_iter().next() {
                 // The name the command asked for says more than its address.
                 let target = lookup.flatten().unwrap_or(target);
-                blocked.push(Blocked::Network { target: Some(target) });
+                blocked.push(Blocked::Network {
+                    target: Some(target),
+                });
             } else if failed && let Some(target) = lookup {
                 blocked.push(Blocked::Network { target });
             }
@@ -177,9 +189,14 @@ impl SandboxReport {
 
 fn denies(line: &str) -> bool {
     let line = line.to_ascii_lowercase();
-    ["permission denied", "operation not permitted", "eacces", "eperm"]
-        .iter()
-        .any(|reason| line.contains(reason))
+    [
+        "permission denied",
+        "operation not permitted",
+        "eacces",
+        "eperm",
+    ]
+    .iter()
+    .any(|reason| line.contains(reason))
 }
 
 /// `Some` when this line says a name could not be looked up, with the name
@@ -211,7 +228,11 @@ fn failed_lookup(line: &str) -> Option<Option<String>> {
             && word.chars().any(|c| c.is_ascii_alphabetic());
         valid.then(|| word.to_owned())
     };
-    Some(after.split([' ', '/', ':', '\'', '"', '(', ')']).find_map(host))
+    Some(
+        after
+            .split([' ', '/', ':', '\'', '"', '(', ')'])
+            .find_map(host),
+    )
 }
 
 /// The files a line of error text names: quoted, or as a word with a folder.
@@ -299,7 +320,9 @@ mod tests {
             "touch: cannot touch '../other/notes.txt': Permission denied".to_owned(),
             format!("PermissionError: [Errno 13] Permission denied: '{shown}'"),
             format!("Error: EACCES: permission denied, open '{shown}'"),
-            format!("error: failed to write `{shown}`\n\nCaused by:\n  Permission denied (os error 13)"),
+            format!(
+                "error: failed to write `{shown}`\n\nCaused by:\n  Permission denied (os error 13)"
+            ),
             format!("zsh: operation not permitted: {shown}"),
         ] {
             assert_eq!(
@@ -336,15 +359,35 @@ mod tests {
         let home = home();
         let cwd = home.path().to_owned();
         let mut policy = SandboxPolicy::workspace_write(cwd.clone());
-        let network = |target: Option<&str>| [Blocked::Network { target: target.map(str::to_owned) }];
+        let network = |target: Option<&str>| {
+            [Blocked::Network {
+                target: target.map(str::to_owned),
+            }]
+        };
         for (output, refused, expected) in [
             ("", &["93.184.216.34:443"][..], Some("93.184.216.34:443")),
-            ("curl: (6) Could not resolve host: example.com", &[], Some("example.com")),
-            ("fatal: unable to access 'https://github.com/a/b/': Could not resolve host: github.com", &[], Some("github.com")),
-            ("npm error request to https://registry.npmjs.org/x failed, reason: getaddrinfo EAI_AGAIN registry.npmjs.org", &[], Some("registry.npmjs.org")),
+            (
+                "curl: (6) Could not resolve host: example.com",
+                &[],
+                Some("example.com"),
+            ),
+            (
+                "fatal: unable to access 'https://github.com/a/b/': Could not resolve host: github.com",
+                &[],
+                Some("github.com"),
+            ),
+            (
+                "npm error request to https://registry.npmjs.org/x failed, reason: getaddrinfo EAI_AGAIN registry.npmjs.org",
+                &[],
+                Some("registry.npmjs.org"),
+            ),
             ("ping: Temporary failure in name resolution", &[], None),
         ] {
-            assert_eq!(explain(&policy, &cwd, output, refused), network(expected), "{output}");
+            assert_eq!(
+                explain(&policy, &cwd, output, refused),
+                network(expected),
+                "{output}"
+            );
         }
         policy.allow_network = true;
         assert!(explain(&policy, &cwd, "Could not resolve host: example.com", &[]).is_empty());
@@ -359,7 +402,9 @@ mod tests {
         let grant = |path: PathBuf| Blocked::Write { path }.grant(Some(&real));
         assert_eq!(
             grant(project.join("new/file")),
-            SandboxGrant::Write { path: project.clone() }
+            SandboxGrant::Write {
+                path: project.clone()
+            }
         );
         assert_eq!(grant(real.join(".profile")), SandboxGrant::Unsandboxed);
         assert_eq!(grant("/file".into()), SandboxGrant::Unsandboxed);

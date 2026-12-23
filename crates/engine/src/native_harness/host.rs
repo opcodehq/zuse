@@ -228,7 +228,13 @@ impl ProcessNotifier for Notices {
             .notify_process(
                 notice.id,
                 &notice.agent_id,
-                format!("{}: {} ({:?})", notice.kind, notice.label, notice.status),
+                [
+                    format!("{}: {} ({:?})", notice.kind, notice.label, notice.status),
+                    notice.blocked.unwrap_or_default(),
+                ]
+                .join("\n")
+                .trim_end()
+                .into(),
             )
             .await
     }

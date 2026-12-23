@@ -70,6 +70,13 @@ pub struct ProcessRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sandbox: Option<SandboxReport>,
 }
+impl ProcessRecord {
+    /// A command that worked needs no permission, whatever it was refused.
+    pub fn stopped_by_sandbox(&self) -> Option<&SandboxReport> {
+        let failed = self.status != ProcessStatus::Running && self.exit_code != Some(0);
+        self.sandbox.as_ref().filter(|_| failed)
+    }
+}
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProcessNotice {
@@ -81,6 +88,9 @@ pub struct ProcessNotice {
     pub exit_code: Option<i32>,
     pub label: String,
     pub artifact: PathBuf,
+    /// Why the sandbox made it fail, and how to get it allowed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocked: Option<String>,
 }
 #[async_trait]
 pub trait ProcessNotifier: Send + Sync {
@@ -143,6 +153,8 @@ struct Entry {
     storage_error: AtomicBool,
     // 0: tool owns cancellation; 1: handed to session; 2: cancellation won.
     ownership: AtomicU8,
+    /// Its tool call returned before it ended, without saying how.
+    unanswered: AtomicBool,
 }
 struct Inner {
     options: Arc<ProcessOptions>,
@@ -203,6 +215,12 @@ async fn deliver(entry: &Entry, options: &ProcessOptions) {
             continue;
         }
         let kind = if ready { "ready" } else { "completed" };
+        // A call that waited for the end already asked, and may have run the
+        // command again since.
+        let blocked = record
+            .stopped_by_sandbox()
+            .filter(|_| entry.unanswered.load(Ordering::Acquire))
+            .map(|report| format!("{} {}", report.message, sandbox::RUN_AGAIN));
         let notice = ProcessNotice {
             id: format!("{}:{kind}", record.id),
             process_id: record.id.clone(),
@@ -212,6 +230,7 @@ async fn deliver(entry: &Entry, options: &ProcessOptions) {
             exit_code: record.exit_code,
             label: record.label,
             artifact: artifact(&options.directory, &record.id),
+            blocked,
         };
         if !matches!(
             tokio::time::timeout(Duration::from_secs(5), options.notifier.notify(notice)).await,
@@ -351,6 +370,7 @@ impl Processes {
                 delivery: AsyncMutex::new(()),
                 storage_error: AtomicBool::new(false),
                 ownership: AtomicU8::new(0),
+                unanswered: AtomicBool::new(false),
             });
             persist(&entry, &options.directory).await?;
             entries.insert(id.to_owned(), entry);
@@ -486,6 +506,7 @@ impl Processes {
             delivery: AsyncMutex::new(()),
             storage_error: AtomicBool::new(false),
             ownership: AtomicU8::new(0),
+            unanswered: AtomicBool::new(false),
         });
         persist(&entry, &self.0.options.directory).await?;
         if self.0.closed.load(Ordering::Acquire) || context.cancel.is_cancelled() {
@@ -670,6 +691,14 @@ impl Processes {
         };
         tokio::select! {biased;_=cancel.cancelled()=>Err(Error::Interrupted),_=entry.stop.cancelled()=>Err(failed("Process stdin is closed")),result=send=>result}
     }
+    /// The call returns while the command still runs, so its notice must say
+    /// what the call could not.
+    pub(crate) fn leave_unanswered(&self, id: &str, agent: &str) -> Result<(), Error> {
+        self.own(id, agent)?
+            .unanswered
+            .store(true, Ordering::Release);
+        Ok(())
+    }
     /// Transfer a successfully returned command from its tool invocation to the
     /// session. This trusted host operation is never exposed as a model tool.
     /// Explicit process/agent interruption and manager shutdown retain ownership.
@@ -753,6 +782,7 @@ async fn run_process(
     } = launch;
     let (policy, cwd) = (spec.sandbox.clone(), spec.cwd.clone());
     let mut refused = Vec::new();
+    let mut ended = None;
     let spec = serde_json::to_value(spec).map_err(|_| failed("Invalid command specification"))?;
     write_control(&entry.input, spec).await?;
     let mut started = Some(started);
@@ -842,34 +872,45 @@ async fn run_process(
                 }
             }
             Some("exit") => {
-                let mut record = lock(&entry.record);
-                if record.status == ProcessStatus::Running {
-                    record.status = match value["status"].as_str() {
-                        Some("exited") => ProcessStatus::Exited,
-                        Some("cancelled") => ProcessStatus::Cancelled,
-                        Some("timed_out") => ProcessStatus::TimedOut,
-                        _ => ProcessStatus::Failed,
-                    };
-                }
-                record.exit_code = value["code"].as_i64().and_then(|code| code.try_into().ok());
+                let status = match value["status"].as_str() {
+                    Some("exited") => ProcessStatus::Exited,
+                    Some("cancelled") => ProcessStatus::Cancelled,
+                    Some("timed_out") => ProcessStatus::TimedOut,
+                    _ => ProcessStatus::Failed,
+                };
+                ended = Some((
+                    status,
+                    value["code"].as_i64().and_then(|code| code.try_into().ok()),
+                ));
                 refused = serde_json::from_value(value["blocked"].clone()).unwrap_or_default();
                 break;
             }
             _ => return Err(failed("Unknown supervisor response")),
         }
     }
-    output.flush().await.map_err(|_| Error::Storage)?;
-    output.sync_all().await.map_err(|_| Error::Storage)?;
+    let written = match output.flush().await {
+        Ok(()) => output.sync_all().await,
+        error => error,
+    };
+    let exit_code = ended.and_then(|(_, code)| code);
+    let mut report = None;
     if policy.is_enabled() {
-        let (id, exit_code) = {
-            let record = lock(&entry.record);
-            (record.id.clone(), record.exit_code)
-        };
+        let id = lock(&entry.record).id.clone();
         let end = tail_of(&artifact(&options.directory, &id)).await;
-        let report = sandbox::SandboxReport::explain(&policy, &cwd, exit_code, &end, refused);
-        lock(&entry.record).sandbox = report;
+        report = sandbox::SandboxReport::explain(&policy, &cwd, exit_code, &end, refused);
     }
-    Ok(())
+    // All at once: whoever sees that it ended also sees why.
+    {
+        let mut record = lock(&entry.record);
+        if let Some((status, _)) = ended {
+            if record.status == ProcessStatus::Running {
+                record.status = status;
+            }
+            record.exit_code = exit_code;
+        }
+        record.sandbox = report;
+    }
+    written.map_err(|_| Error::Storage)
 }
 /// The last lines a command printed, where it says why it stopped.
 async fn tail_of(path: &Path) -> String {

@@ -20,5 +20,5 @@ export function describeAccess(level: Sandbox, harness: string | undefined, stat
     sandboxed = true;
   }
   if (level === "auto") return sandboxed ? "Reviews actions. Sandboxed." : "Reviews actions. No sandbox.";
-  return sandboxed ? "Asks first. Commands are sandboxed." : "Asks first. No sandbox.";
+  return sandboxed ? "Asks first. Sandboxed." : "Asks first. No sandbox.";
 }

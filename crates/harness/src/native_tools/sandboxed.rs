@@ -5,7 +5,7 @@
 //! back with the reason, and runs again only once the user allows that one
 //! thing.
 use super::*;
-use crate::processes::{ProcessRecord, SandboxGrant, SandboxPolicy, SandboxReport};
+use crate::processes::{SandboxGrant, SandboxPolicy, SandboxReport, sandbox::RUN_AGAIN};
 use std::collections::HashMap;
 
 /// The approval's tool name; `zuse:sandbox` once the host names its harness.
@@ -118,7 +118,7 @@ impl NativeTools {
                 .wait(&id, &context.agent_id, command.yield_ms, &context.cancel)
                 .await?;
             let mut declined = false;
-            if let Some(report) = stopped_by_sandbox(&record)
+            if let Some(report) = record.stopped_by_sandbox()
                 && round < ROUNDS
             {
                 match self.ask(&command, report, context).await? {
@@ -132,6 +132,7 @@ impl NativeTools {
                 }
             }
             if record.status == crate::processes::ProcessStatus::Running {
+                self.processes.leave_unanswered(&id, &context.agent_id)?;
                 self.unfinished
                     .lock()
                     .insert(id.clone(), (command.text.clone(), command.cwd.clone()));
@@ -163,8 +164,8 @@ impl NativeTools {
                 continue;
             };
             if text == command.text && cwd == command.cwd {
-                found = stopped_by_sandbox(&record).cloned();
-            } else if stopped_by_sandbox(&record).is_some() {
+                found = record.stopped_by_sandbox().cloned();
+            } else if record.stopped_by_sandbox().is_some() {
                 unfinished.insert(record.id, (text, cwd));
             }
         }
@@ -219,24 +220,17 @@ impl NativeTools {
         declined: bool,
     ) -> Result<ToolOutput, Error> {
         let mut output = self.processes.output(id, agent, cursor, max).await?;
-        let failed = stopped_by_sandbox(&output.process).is_some();
+        let failed = output.process.stopped_by_sandbox().is_some();
         if let Some(report) = output.process.sandbox.as_mut().filter(|_| failed) {
-            report.message.push_str(if declined {
-                " The user did not allow it."
+            let next = if declined {
+                "The user did not allow it."
             } else {
-                " Run the same command again to ask the user to allow it."
-            });
+                RUN_AGAIN
+            };
+            report.message = format!("{} {next}", report.message);
         }
         Ok(ToolOutput::Text(
             serde_json::to_string(&output).map_err(|_| error("Could not encode process output"))?,
         ))
     }
-}
-
-/// A command that worked needs no permission, whatever it was refused.
-fn stopped_by_sandbox(record: &ProcessRecord) -> Option<&SandboxReport> {
-    record
-        .sandbox
-        .as_ref()
-        .filter(|_| record.exit_code != Some(0))
 }

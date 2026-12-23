@@ -28,7 +28,11 @@ pub(super) fn seatbelt_profile(policy: &SandboxPolicy, roots: &[PathBuf]) -> Str
     }
     // `(local ip)` would match every outgoing connection: it describes this end
     // of it. Only the remote end says where a command connects.
-    let reach = if policy.allow_network { "*:*" } else { "localhost:*" };
+    let reach = if policy.allow_network {
+        "*:*"
+    } else {
+        "localhost:*"
+    };
     profile.push_str(&format!(
         "(deny network-outbound)\n(allow network-outbound (remote ip \"{reach}\"))\n"
     ));

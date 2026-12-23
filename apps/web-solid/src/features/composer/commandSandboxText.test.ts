@@ -3,7 +3,7 @@ import test from "node:test";
 import { describeAccess } from "./commandSandboxText";
 
 test("each access level says what holds commands back", () => {
-  assert.equal(describeAccess("workspace-write", "zuse", { enabled: true }), "Asks first. Commands are sandboxed.");
+  assert.equal(describeAccess("workspace-write", "zuse", { enabled: true }), "Asks first. Sandboxed.");
   assert.equal(describeAccess("auto", "codex", undefined), "Reviews actions. Sandboxed.");
   assert.equal(describeAccess("danger-full-access", "zuse", { enabled: true }), "No approvals, no sandbox.");
 });

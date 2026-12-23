@@ -66,13 +66,15 @@ fn session_id(
 }
 /// The chat this run belongs to, when it belongs to one.
 fn originating_chat(request: &RunRequest, identity: Option<&RunIdentity>) -> Option<String> {
-    identity.map(|identity| identity.chat_id.clone()).or_else(|| {
-        request
-            .mcp
-            .as_ref()
-            .and_then(|mcp| mcp.env.get("ZUSE_CHAT_ID"))
-            .cloned()
-    })
+    identity
+        .map(|identity| identity.chat_id.clone())
+        .or_else(|| {
+            request
+                .mcp
+                .as_ref()
+                .and_then(|mcp| mcp.env.get("ZUSE_CHAT_ID"))
+                .cloned()
+        })
 }
 async fn checkout_manifest(directory: &Path, cwd: &Path, recovered: bool) -> Result<(), Error> {
     let manifest = directory.join("checkout.json");

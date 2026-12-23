@@ -59,7 +59,7 @@ pub fn access_description(
     Some(match (level, sandboxed) {
         (SandboxLevel::Auto, true) => "Reviews actions. Sandboxed.",
         (SandboxLevel::Auto, false) => "Reviews actions. No sandbox.",
-        (_, true) => "Asks first. Commands are sandboxed.",
+        (_, true) => "Asks first. Sandboxed.",
         (_, false) => "Asks first. No sandbox.",
     })
 }
@@ -78,7 +78,7 @@ mod tests {
         let on = status(true, None);
         let ask = SandboxLevel::WorkspaceWrite;
         for (status, says) in [
-            (&on, "Commands are sandboxed"),
+            (&on, "Sandboxed."),
             (&status(false, None), "is off"),
             (&status(true, Some("no Landlock")), "unavailable"),
         ] {

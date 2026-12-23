@@ -286,8 +286,7 @@ mod tests {
         assert_eq!(
             blocked(&record.to_string()).unwrap(),
             (
-                "The sandbox blocked writing to /etc/x.\n\ntouch: /etc/x: Permission denied"
-                    .into(),
+                "The sandbox blocked writing to /etc/x.\n\ntouch: /etc/x: Permission denied".into(),
                 true
             )
         );

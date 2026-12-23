@@ -49,7 +49,10 @@ impl DefaultsPage {
         let on = status.enabled && status.unavailable.is_none();
         let enabled = status.unavailable.is_none() && !crate::command_sandbox::saving(cx);
         let description = match &status.unavailable {
-            Some(why) => format!("{} {why}", tr(cx, msg::settings::command_sandbox_unavailable)),
+            Some(why) => format!(
+                "{} {why}",
+                tr(cx, msg::settings::command_sandbox_unavailable)
+            ),
             None => tr(cx, msg::settings::command_sandbox_description).to_string(),
         };
         let accent = theme.accent;

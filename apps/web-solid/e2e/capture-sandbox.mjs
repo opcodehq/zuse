@@ -34,7 +34,8 @@ const model = createServer(async (request, response) => {
   let body = "";
   for await (const chunk of request) body += chunk;
   if (request.url.endsWith("/models")) return response.end(JSON.stringify({ data: [{ id: "fixture" }] }));
-  const { messages } = JSON.parse(body);
+  // Notices about finished commands arrive as messages too; the script only follows the conversation.
+  const messages = JSON.parse(body).messages.filter(m => !JSON.stringify(m.content).includes('"text":"Background process event'));
   const users = messages.filter(m => m.role === "user").map(m => JSON.stringify(m.content));
   const step = script.findLast(s => users.some(text => text.includes(s.asks)));
   const last = messages.at(-1);
@@ -44,7 +45,7 @@ const model = createServer(async (request, response) => {
     : result.includes("did not allow") ? "I couldn't do that: the sandbox blocked it and it wasn't allowed. Nothing changed."
     : "Done. The release notes now say the checkout fix is ready.";
   const delta = step && !result
-    ? { tool_calls: [{ index: 0, id: `call_${users.length}_${messages.length}`, type: "function", function: { name: "exec_command", arguments: JSON.stringify({ command: step.command }) } }] }
+    ? { tool_calls: [{ index: 0, id: `call_${users.length}_${messages.length}`, type: "function", function: { name: "exec_command", arguments: JSON.stringify({ command: step.command, yield_time_ms: 20000 }) } }] }
     : { content: text };
   response.writeHead(200, { "content-type": "text/event-stream" });
   const send = value => response.write(`data: ${JSON.stringify(value)}\n\n`);
@@ -84,9 +85,14 @@ const settings = async () => {
   await press("Default models");
   await page.waitFor("[...document.querySelectorAll('[role=switch]')].some(e => e.getAttribute('aria-label') === 'Sandbox commands')");
 };
-/** Open the newest command so its output shows. */
+/** Open the newest turn, its group and its command, so the output shows. */
 const reveal = async () => {
-  await page.eval(`(() => { const chips = [...document.querySelectorAll('.t-root button')].filter(b => b.querySelector('.chip-code')); const last = chips.at(-1); if (last && last.getAttribute('aria-expanded') !== 'true') last.click(); })()`);
+  for (let step = 0; step < 3; step++) {
+    await page.eval(`(() => { const last = [...document.querySelectorAll('.t-root :is(.tool-group-head, .chip-head)')].at(-1); if (last?.getAttribute('aria-expanded') === 'false') last.click(); })()`);
+    await pause(400);
+  }
+  await page.eval("[...document.querySelectorAll('.t-root .chip-more')].at(-1)?.click()");
+  await page.waitFor("!!document.querySelector('.t-root .chip-output')");
 };
 try {
   page = await openBrowser(engine.url);
@@ -95,16 +101,16 @@ try {
   const deviceId = await page.eval("window.__zuse.state.localDeviceId");
   await engine.rpc("Mutate", { op: "createSpace", spaceId: "store", deviceId, path: project, name: "storefront", gitDetected: true });
   const { port } = model.address();
-  await engine.rpc("SaveInferenceEndpoint", { label: "Local model", endpoint: `http://127.0.0.1:${port}/v1`, protocol: "chatCompletions", models: [{ id: "fixture", label: "Local model", contextWindowTokens: 128000 }] });
+  await engine.rpc("SaveInferenceEndpoint", { label: "Local model", endpoint: `http://127.0.0.1:${port}/v1`, protocol: "chat-completions", models: [{ id: "fixture", label: "Local model", contextWindowTokens: 128000 }] });
   const [{ id }] = await engine.rpc("ListInferenceEndpoints");
   const config = { harness: "zuse", model: `api/${id}/fixture`, reasoning: null, sandbox: "workspace-write" };
-  await engine.rpc("Mutate", { op: "createChat", chatId: "notes", spaceId: "store", branch: "main", config });
-  await engine.rpc("Mutate", { op: "renameChat", chatId: "notes", title: "Release notes" });
+  await engine.rpc("Mutate", { op: "createChat", chatId: "chat-1", spaceId: "store", branch: "main", config });
+  await engine.rpc("Mutate", { op: "renameChat", chatId: "chat-1", title: "Launch checklist" });
   const status = await engine.rpc("GetCommandSandbox");
   console.log("sandbox:", JSON.stringify(status));
 
-  await page.waitFor(`!!document.querySelector('[data-chat-id="notes"] .sb-row-open')`, 60000);
-  await page.eval(`document.querySelector('[data-chat-id="notes"] .sb-row-open').click()`);
+  await page.waitFor(`!!document.querySelector('[data-chat-id="chat-1"] .sb-row-open')`, 60000);
+  await page.eval(`document.querySelector('[data-chat-id="chat-1"] .sb-row-open').click()`);
   await page.waitFor(`document.querySelector('[aria-label^="Permission mode"]') && document.querySelector('.cmp-input')`, 60000);
 
   if (status.unavailable) {
@@ -121,7 +127,7 @@ try {
     await shot("01-existing-chats-told-once");
     assert.equal((await engine.rpc("GetCommandSandbox")).introduce, false);
     await access();
-    assert.deepEqual(await levels(), ["Asks first. Commands are sandboxed.", "Not available for this agent", "No approvals, no sandbox."]);
+    assert.deepEqual(await levels(), ["Asks first. Sandboxed.", "Not available for this agent", "No approvals, no sandbox."]);
     await shot("02-access-levels");
     await page.key("Escape", "Escape", 27);
 

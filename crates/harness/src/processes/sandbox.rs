@@ -11,7 +11,7 @@ mod linux;
 mod macos;
 mod report;
 mod roots;
-pub use report::{Blocked, SandboxGrant, SandboxReport};
+pub use report::{Blocked, RUN_AGAIN, SandboxGrant, SandboxReport};
 pub use roots::workspace_roots;
 use serde::{Deserialize, Serialize};
 use std::{

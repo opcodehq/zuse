@@ -109,7 +109,9 @@ fn rules(policy: &SandboxPolicy) -> io::Result<(Rules, Option<Monitor>)> {
             paths.push((path, access));
         }
     };
-    for device in ["null", "zero", "full", "random", "urandom", "tty", "ptmx", "pts"] {
+    for device in [
+        "null", "zero", "full", "random", "urandom", "tty", "ptmx", "pts",
+    ] {
         open(&Path::new("/dev").join(device));
     }
     let roots = policy.writable();
@@ -616,9 +618,8 @@ fn local_service(
     let lookup = ["/run/nscd", "/run/systemd/resolve"]
         .iter()
         .any(|service| real.starts_with(service));
-    let trusted = |path: &Path| {
-        limits.online && (lookup || limits.ssh_agent.as_deref() == Some(path))
-    };
+    let trusted =
+        |path: &Path| limits.online && (lookup || limits.ssh_agent.as_deref() == Some(path));
     let own = |path: &Path| limits.roots.iter().any(|root| path.starts_with(root));
     if !trusted(&real) && !own(&real) {
         // Programs try these first and go on without them.
@@ -677,9 +678,10 @@ fn own_service(socket: &OwnedFd, name: &str, refused: &mpsc::Sender<String>) -> 
 fn sandboxed(process: i32) -> bool {
     std::fs::read_to_string(format!("/proc/{process}/status")).is_ok_and(|status| {
         let has = |name: &str, value: &str| {
-            status
-                .lines()
-                .any(|line| line.strip_prefix(name).is_some_and(|rest| rest.trim() == value))
+            status.lines().any(|line| {
+                line.strip_prefix(name)
+                    .is_some_and(|rest| rest.trim() == value)
+            })
         };
         has("NoNewPrivs:", "1") && has("Seccomp:", "2")
     })

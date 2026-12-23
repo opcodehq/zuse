@@ -21,10 +21,12 @@ use zuse_harness::{
     *,
 };
 
-struct Notices;
+#[derive(Default)]
+struct Notices(Mutex<Vec<ProcessNotice>>);
 #[async_trait]
 impl ProcessNotifier for Notices {
-    async fn notify(&self, _: ProcessNotice) -> Result<(), Error> {
+    async fn notify(&self, notice: ProcessNotice) -> Result<(), Error> {
+        self.0.lock().unwrap().push(notice);
         Ok(())
     }
 }
@@ -64,6 +66,7 @@ struct Place {
     home: PathBuf,
     checkout: PathBuf,
     neighbour: PathBuf,
+    notices: Arc<Notices>,
 }
 impl Place {
     fn new() -> Self {
@@ -80,6 +83,7 @@ impl Place {
             home,
             checkout,
             neighbour,
+            notices: Default::default(),
         }
     }
     fn env(&self) -> BTreeMap<String, String> {
@@ -102,9 +106,12 @@ impl Place {
         Processes::open(self.options()).await.unwrap()
     }
     fn options(&self) -> ProcessOptions {
-        let mut options =
-            ProcessOptions::new("root".into(), self.home.join("artifacts"), Arc::new(Notices))
-                .unwrap();
+        let mut options = ProcessOptions::new(
+            "root".into(),
+            self.home.join("artifacts"),
+            self.notices.clone(),
+        )
+        .unwrap();
         options.command_host = env!("CARGO_BIN_EXE_zuse-command-host").into();
         options.env = Some(self.env());
         options
@@ -142,7 +149,10 @@ impl Place {
         let output = output.unwrap();
         Finished {
             code: output.process.exit_code,
-            blocked: output.process.sandbox.map_or(vec![], |report| report.blocked),
+            blocked: output
+                .process
+                .sandbox
+                .map_or(vec![], |report| report.blocked),
             text: output.text,
         }
     }
@@ -223,7 +233,10 @@ async fn read_only_commands_read_and_change_nothing() {
     let place = Place::new();
     std::fs::write(place.checkout.join("hello.txt"), "hello").unwrap();
     let done = place
-        .run("cat hello.txt ../neighbour/notes.txt", SandboxPolicy::read_only())
+        .run(
+            "cat hello.txt ../neighbour/notes.txt",
+            SandboxPolicy::read_only(),
+        )
         .await;
     assert_eq!((done.code, done.text.as_str()), (Some(0), "hellokeep me"));
     for command in ["echo no > hello.txt", "touch new.txt", "touch /tmp/zuse-no"] {
@@ -290,7 +303,10 @@ socket.socket(socket.AF_UNIX).connect('own.sock')",
     let _terminal = std::os::unix::net::UnixListener::bind(&terminal).unwrap();
     for policy in [place.policy(), online.clone()] {
         for path in [&terminal, &service] {
-            let connect = format!("socket.socket(socket.AF_UNIX).connect('{}')", path.display());
+            let connect = format!(
+                "socket.socket(socket.AF_UNIX).connect('{}')",
+                path.display()
+            );
             let done = place.run(&python(&connect), policy.clone()).await;
             assert_ne!(done.code, Some(0));
             let name = path.canonicalize().unwrap().display().to_string();
@@ -313,7 +329,12 @@ socket.socket(socket.AF_UNIX).connect('own.sock')",
             online,
         )
         .await;
-    assert_eq!((done.code, done.blocked), (Some(0), vec![]), "{}", done.text);
+    assert_eq!(
+        (done.code, done.blocked),
+        (Some(0), vec![]),
+        "{}",
+        done.text
+    );
 }
 
 #[tokio::test]
@@ -338,7 +359,11 @@ async fn git_works_in_a_linked_worktree_without_opening_the_shared_config() {
         )
         .await;
     // Git grumbles about its shared list of refs here, and commits all the same.
-    assert_eq!((done.code, &done.blocked[..]), (Some(0), &[][..]), "{done:?}");
+    assert_eq!(
+        (done.code, &done.blocked[..]),
+        (Some(0), &[][..]),
+        "{done:?}"
+    );
     assert_eq!(done.text.lines().last(), Some("3"), "{done:?}");
     let common = place.neighbour.join(".git");
     for command in [
@@ -429,7 +454,10 @@ impl NativeCallbacks for Person {
         true
     }
     async fn approve(&self, request: ApprovalRequest, _: ToolContext) -> Result<bool, Error> {
-        self.asked.lock().unwrap().push((request.tool, request.input));
+        self.asked
+            .lock()
+            .unwrap()
+            .push((request.tool, request.input));
         Ok(self.answers.lock().unwrap().pop_front().unwrap_or(false))
     }
 }
@@ -534,6 +562,20 @@ async fn a_command_blocked_after_its_call_returned_is_asked_about_next_time() {
     let command = "sleep 1; echo late > ../neighbour/late.txt";
     let output = chat.exec(command, 0).await.unwrap();
     assert_eq!(output["process"]["status"], "running");
+    // The agent hears why when the command ends, not only that it did.
+    let mut heard = None;
+    for _ in 0..200 {
+        heard = chat.place.notices.0.lock().unwrap().pop();
+        if heard.is_some() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    let why = heard.expect("a notice").blocked.expect("a reason");
+    assert!(
+        why.contains("late.txt") && why.contains("Run the same command again"),
+        "{why}"
+    );
     let id = output["process"]["id"].clone();
     let input = serde_json::json!({"process_id": id, "timeout_ms": 10000});
     let output = chat.tools.execute("wait_process", input, context()).await;
