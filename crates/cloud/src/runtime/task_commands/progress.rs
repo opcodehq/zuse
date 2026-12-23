@@ -96,9 +96,17 @@ impl RuntimeControl {
             return Err(error("cloud_task_progress_runtime_fenced"));
         }
         if self.keeps_unstarted(&row) {
-            // A restarted computer may report before it asks for more work.
-            transitions::restarted_tx(&mut tx, id, generation, &report.storage_incarnation_id, now)
-                .await?;
+            // A restarted computer may report before it asks for more work:
+            // what it kept and what ended with its last start is settled
+            // here as it is at its lease.
+            self.task_fence_previous_executions_tx(
+                &mut tx,
+                &row,
+                generation,
+                &report.storage_incarnation_id,
+                now,
+            )
+            .await?;
         }
         let existing:Value=sqlx::query_scalar("SELECT to_jsonb(e) FROM zuse_rust_task_command_execution e WHERE workspace_id=$1 AND command_id=$2 FOR UPDATE").bind(id).bind(&report.command_id).fetch_optional(&mut *tx).await?.ok_or_else(||ApiError::not_found("cloud_task_command_not_found"))?;
         let ended = matches!(

@@ -405,8 +405,13 @@ pub(in crate::runtime) async fn report_tx(
 }
 
 /// The same computer started again on the same disk and says itself what became
-/// of each attempt: none is over yet. One it leased but never answered for is
-/// handed out again. The digest of its last report named the old generation.
+/// of each attempt it had not started, and of a turn that waits for a
+/// person's answer: those are not over yet. One it leased but never answered
+/// for is handed out again. The digest of its last report named the old
+/// generation. A turn whose start the server took (`running`) is not kept:
+/// no process carries a running turn across its own restart, and one that
+/// had not launched yet must not launch now, so it stays the old start's and
+/// ends with it ([`lost_tx`], `Lost::Replaced`), offered to the person again.
 pub(in crate::runtime) async fn restarted_tx(
     tx: &mut Transaction<'_, Postgres>,
     workspace: &str,
@@ -414,7 +419,7 @@ pub(in crate::runtime) async fn restarted_tx(
     disk: &str,
     now: i64,
 ) -> Result<(), ApiError> {
-    let kept: Vec<String> = sqlx::query_scalar(&format!("UPDATE zuse_rust_task_command_execution SET runtime_generation=$2,runtime_report_digest=NULL,updated_at=$4 WHERE workspace_id=$1 AND runtime_generation<$2 AND storage_incarnation_id=$3 AND state IN {OPEN} RETURNING command_id"))
+    let kept: Vec<String> = sqlx::query_scalar("UPDATE zuse_rust_task_command_execution SET runtime_generation=$2,runtime_report_digest=NULL,updated_at=$4 WHERE workspace_id=$1 AND runtime_generation<$2 AND storage_incarnation_id=$3 AND state IN ('queued','starting','waiting-input') RETURNING command_id")
         .bind(workspace).bind(generation).bind(disk).bind(now).fetch_all(&mut **tx).await?;
     let unanswered: Vec<String> = sqlx::query_scalar("SELECT command_id FROM zuse_rust_mailbox_commands WHERE workspace_id=$1 AND command_id=ANY($2) AND state IN ('leased','lease-expired-awaiting-fence') AND runtime_generation<$3")
         .bind(workspace).bind(&kept).bind(generation).fetch_all(&mut **tx).await?;

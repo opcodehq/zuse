@@ -998,9 +998,9 @@ pub(super) async fn sealed(f: &Fixture, command: &str) -> Value {
     serde_json::from_slice(&key.decrypt(&envelope).unwrap()).unwrap()
 }
 
-/// MSG-9: a computer that restarts on its disk keeps what it had. One it never
-/// answered for is handed out again, one it took is its own to settle, and the
-/// server ends neither.
+/// MSG-9: a computer that restarts on its disk keeps what it had not started.
+/// One it never answered for is handed out again, one it took is its own to
+/// settle, and the server ends neither.
 #[tokio::test]
 #[ignore = "requires explicit isolated localhost PostgreSQL"]
 async fn a_restarted_computer_keeps_the_messages_it_had() {
@@ -1047,15 +1047,13 @@ async fn a_restarted_computer_keeps_the_messages_it_had() {
     progress(&f, "run:leased", 2, E::Running, None, f.now + 3)
         .await
         .unwrap();
-    // A turn that runs is still its computer's to end, across a restart too.
-    restarted(&f, 4, true).await;
-    assert!(lease(&f, f.now + 4).await.is_empty());
-    assert_eq!(shown(&f, "m:run:leased").await.0, w::MessageState::Started);
-    progress(&f, "run:leased", 3, E::Completed, None, f.now + 5)
+    progress(&f, "run:leased", 3, E::Completed, None, f.now + 4)
         .await
         .unwrap();
     let done = record(&f, "m:run:leased").await;
     assert_eq!((done.state, done.attempt), (w::MessageState::Finished, 1));
+    // (A turn whose start was taken does not outlive its process:
+    // `a_runtime_that_restarts_after_its_start_was_taken_does_not_run_the_turn`.)
 
     // An older runtime after a rollback gave up what it had leased: that
     // attempt ends, and the message waits again (`flow_18_old_runtime`).
