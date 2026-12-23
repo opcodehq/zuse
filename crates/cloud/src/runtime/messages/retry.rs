@@ -58,7 +58,10 @@ impl RuntimeControl {
             } else {
                 promote::attempt_id(id, attempt)
             },
-            cut_off: attempt > 1 && cut_off(message["retry_cause"].as_str()),
+            // Only sent to a computer that reads the field.
+            cut_off: attempt > 1
+                && self.retries_messages(workspace)
+                && cut_off(message["retry_cause"].as_str()),
         })
     }
 
