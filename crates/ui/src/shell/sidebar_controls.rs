@@ -25,27 +25,25 @@ impl Shell {
             Event::CloudSettings => this.open_settings(SettingsSection::Billing, cx),
             Event::FullUsage => this.open_usage(None, false, cx),
             Event::Call { id, method, params } => {
-                let Some(engine) = crate::computers::local_engine(cx) else {
-                    controls.update(cx, |controls, cx| {
-                        controls.receive(
-                            *id,
-                            Err("The account connection is unavailable.".into()),
-                            cx,
-                        )
-                    });
-                    return;
-                };
+                let home =
+                    crate::computers::this_computer_state(cx).unwrap_or_else(|| this.state.clone());
+                // While a switch attaches, the call waits for its engine.
+                let engine = home.update(cx, |state, _| state.engine_when_ready());
                 let id = *id;
                 let method = *method;
-                // Sign-in is browser-only; the engine needs to know this client
-                // can follow its loopback redirect.
-                let params = if method == zuse_rpc::methods::CLOUD_ACCOUNT_SIGN_IN {
-                    engine.account_sign_in_params()
-                } else {
-                    params.clone()
-                };
+                let params = params.clone();
                 let controls = controls.clone();
                 let job = gpui_tokio::Tokio::spawn(cx, async move {
+                    let engine = engine
+                        .await
+                        .map_err(|_| "The account connection is unavailable.".to_owned())?;
+                    // Sign-in is browser-only; the engine needs to know this
+                    // client can follow its loopback redirect.
+                    let params = if method == zuse_rpc::methods::CLOUD_ACCOUNT_SIGN_IN {
+                        engine.account_sign_in_params()
+                    } else {
+                        params
+                    };
                     engine
                         .client()
                         .call_scoped(method, params)
@@ -75,7 +73,7 @@ impl Shell {
         };
         let properties = Properties {
             account: state.cloud_account().map(|status| (*status).clone()),
-            available: state.engine().is_some(),
+            available: state.engine().is_some() || state.replacing_foreground(),
             target: state.effective_device_id(),
             working,
         };

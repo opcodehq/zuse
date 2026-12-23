@@ -499,7 +499,7 @@ pub(crate) fn write_transcript(root: &Path, key: &str, cached: &CachedChat) -> a
 pub(crate) fn remove_transcript(root: &Path, key: &str) {
     let _ = std::fs::remove_file(root.join(TRANSCRIPTS).join(transcript_name(key)));
 }
-fn write_private(root: &Path, name: &str, bytes: &[u8]) -> anyhow::Result<()> {
+pub(crate) fn write_private(root: &Path, name: &str, bytes: &[u8]) -> anyhow::Result<()> {
     use std::io::Write;
     std::fs::create_dir_all(root)?;
     let mut temporary = tempfile::NamedTempFile::new_in(root)?;
