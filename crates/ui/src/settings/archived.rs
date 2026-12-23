@@ -376,7 +376,7 @@ impl ArchivedPage {
                                         scope.account,
                                         cx,
                                     )
-                                    .with_scope(scope.organization, value.clone(), cx)
+                                    .with_scope(scope.organization, cx)
                                 });
                                 page.cloud_history_sub = Some(cx.subscribe(
                                     &view,

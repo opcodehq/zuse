@@ -107,6 +107,27 @@ impl Publisher {
         }
         let mut db = out.connect()?;
         db.execute_batch("CREATE TABLE IF NOT EXISTS zuse_task_execution_progress(command_id TEXT PRIMARY KEY,workspace_id TEXT NOT NULL,session_id TEXT NOT NULL,message_id TEXT,fingerprint TEXT NOT NULL,generation INTEGER NOT NULL,disk TEXT NOT NULL,process_nonce TEXT NOT NULL,state TEXT NOT NULL,revision INTEGER NOT NULL,assistant_id TEXT);CREATE UNIQUE INDEX IF NOT EXISTS zuse_task_execution_mid ON zuse_task_execution_progress(workspace_id,session_id,message_id) WHERE message_id IS NOT NULL;CREATE TABLE IF NOT EXISTS zuse_task_execution_outbox(ordinal INTEGER PRIMARY KEY AUTOINCREMENT,command_id TEXT NOT NULL,revision INTEGER NOT NULL,body TEXT NOT NULL,UNIQUE(command_id,revision));")?;
+        // A question carried onto another generation or disk belongs to a turn
+        // the server has already closed. Resuming it could only break the
+        // fence in `record`, which stops the runtime, so it ends here with its
+        // card. A replaced computer normally ends it in its own last shutdown
+        // (`lifecycle::hold`); this covers a disk copied without one.
+        let replaced: Vec<(String, String)> = {
+            let mut rows = db.prepare("SELECT session_id,message_id FROM zuse_task_execution_progress WHERE workspace_id=?1 AND (generation<>?2 OR disk<>?3) AND message_id IS NOT NULL")?;
+            rows.query_map(params![out.workspace, out.generation, out.disk], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })?
+            .collect::<rusqlite::Result<_>>()?
+        };
+        for (session, message) in &replaced {
+            match core.chat_runtime.end_carried_question(session, message) {
+                Ok(true) => tracing::info!(%session, "question from a replaced computer dropped"),
+                Ok(false) => {}
+                Err(error) => {
+                    tracing::warn!(%session, %error, "question from a replaced computer left open");
+                }
+            }
+        }
         // Commands of this computer from before it was started again, that have
         // no end or an unsent report: this generation settles and reports them.
         db.execute_batch(
@@ -1168,6 +1189,77 @@ mod tests {
     fn boot() -> CloudRuntimeBootstrap {
         serde_json::from_value(json!({"workspaceId":"task","zuseAccountId":"owner","chatId":"session","initialSessionId":"session","runtimeCredential":"synthetic","runtimeGeneration":1,"gatewayEpoch":1,"runtimeCredentialExpiresAt":9007199254740000i64,"gatewayUrl":"wss://fixture.invalid","gatewayProtocol":"fixture","sealedTranscriptKey":"synthetic","runtimeStorage":{"format":"zuse-rust-engine-v1","storageIncarnationId":"disk"},"commandAdmissionVersion":2})).unwrap()
     }
+    /// Asks one question, then waits for its answer; later turns complete.
+    struct Asking(std::sync::atomic::AtomicUsize);
+    #[async_trait::async_trait]
+    impl zuse_providers::Harness for Asking {
+        fn id(&self) -> HarnessId {
+            HarnessId::Mock
+        }
+        fn display_name(&self) -> &str {
+            "Asking"
+        }
+        fn supports_steering(&self) -> bool {
+            false
+        }
+        fn steering_mode(&self) -> zuse_protocol::SteeringMode {
+            zuse_protocol::SteeringMode::TurnBoundary
+        }
+        fn reasoning_levels(&self) -> &[zuse_protocol::ReasoningLevel] {
+            &[zuse_protocol::ReasoningLevel::Medium]
+        }
+        async fn models(&self) -> Result<Vec<zuse_protocol::Model>, zuse_providers::HarnessError> {
+            Ok(Vec::new())
+        }
+        async fn run(
+            &self,
+            request: zuse_protocol::RunRequest,
+            controls: zuse_providers::RunControls,
+        ) -> Result<
+            futures::stream::BoxStream<'static, Result<AgentEvent, zuse_providers::HarnessError>>,
+            zuse_providers::HarnessError,
+        > {
+            use futures::StreamExt as _;
+            let first = self.0.fetch_add(1, Ordering::AcqRel) == 0;
+            let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+            let _ = tx.send(Ok(AgentEvent::SessionStarted {
+                harness: HarnessId::Mock,
+                model: "mock-1".into(),
+                tools: vec![],
+                cwd: request.cwd,
+                session_id: "asking".into(),
+                assistant_message_id: uuid::Uuid::new_v4().to_string(),
+            }));
+            // The engine asks for the next event once it has read the start;
+            // a real agent asks nothing before that.
+            let started = Arc::new(Notify::new());
+            let read = started.clone();
+            tokio::spawn(async move {
+                started.notified().await;
+                if first {
+                    let question = serde_json::from_value(json!([{"id":"q1","header":"Start","question":"Where?","options":["here"]}])).unwrap();
+                    let _ = (controls.request_input)(question).await;
+                    std::future::pending::<()>().await;
+                }
+                let _ = tx.send(Ok(AgentEvent::Done {
+                    status: DoneStatus::Completed,
+                    result: None,
+                    error: None,
+                    session_id: None,
+                }));
+            });
+            Ok(futures::stream::unfold((rx, 0), move |(mut rx, seen)| {
+                let read = read.clone();
+                async move {
+                    if seen == 1 {
+                        read.notify_one();
+                    }
+                    rx.recv().await.map(|event| (event, (rx, seen + 1)))
+                }
+            })
+            .boxed())
+        }
+    }
     fn payload(root: &Path) -> CloudSessionCommand {
         serde_json::from_value(json!({"commandId":"command","sessionId":"session","runtimeBinding":{"version":2,"policyRevision":1,"cwdRelative":"."},"payload":{"kind":"run","messageId":"message","request":{"prompt":"execute once","cwd":root,"harness":"mock","model":"fixture","sandbox":"workspace-write"}}})).unwrap()
     }
@@ -1210,6 +1302,166 @@ mod tests {
         );
         core.rpc_service().handle(methods::MUTATE,json!({"op":"createChat","chatId":"session","deviceId":core.device_id,"cwd":root,"config":{"harness":"mock","model":"fixture","sandbox":"workspace-write"}})).await.unwrap();
         core
+    }
+    /// `command` ran on generation 1 and its turn waits on a question.
+    async fn asked(root: &Path, agent: Arc<Asking>) -> (Arc<EngineCore>, Arc<Publisher>) {
+        let core = setup_with(root, agent).await;
+        core.workspace.rename_chat("session", "Titled").unwrap();
+        let progress = Publisher::open(&progress_database(root), &boot(), &core).unwrap();
+        core.chat_runtime
+            .complete_preparation(core.chat_runtime.preparation_epoch())
+            .unwrap();
+        let payload = payload(root);
+        progress.register(&payload, "hmac-sha256:fixture").unwrap();
+        admit(&core, "command", payload.payload).await;
+        reached(&progress, "waiting-input").await;
+        tokio::time::timeout(Duration::from_secs(20), async {
+            while open_card(&core).is_none() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the card shows");
+        (core, progress)
+    }
+    fn progress_database(root: &Path) -> PathBuf {
+        EngineProfile::legacy_personal(root, "owner")
+            .store_root()
+            .join("docs.sqlite3")
+    }
+    async fn admit(core: &EngineCore, id: &str, payload: SessionCommandPayload) {
+        let entry:zuse_doc::SessionCommandEntry=serde_json::from_value(json!({"id":id,"payload":payload,"issuedBy":"cloud-mailbox:hmac-sha256:fixture","issuedAt":crate::now_ms(),"expiresAt":9007199254740000i64,"status":"pending"})).unwrap();
+        core.chat_runtime
+            .admit("session", entry, None)
+            .await
+            .unwrap();
+        core.chat_runtime.drain("session").await.unwrap();
+    }
+    async fn reached(progress: &Publisher, state: &str) {
+        tokio::time::timeout(Duration::from_secs(20), async {
+            while progress_state(progress) != state {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("never {state}: {}", progress_state(progress)));
+    }
+    fn open_card(core: &EngineCore) -> Option<String> {
+        let handle = core.chat_runtime.reopen("session").unwrap();
+        handle
+            .doc()
+            .read_entries()
+            .unwrap()
+            .iter()
+            .flat_map(|entry| &entry.parts)
+            .find_map(|part| match part {
+                zuse_doc::MessagePart::Input {
+                    request_id,
+                    resolved: false,
+                    ..
+                } => Some(request_id.clone()),
+                _ => None,
+            })
+    }
+    fn directive(action: &str, full_shutdown: bool) -> zuse_protocol::cloud_lifecycle::Directive {
+        serde_json::from_value(json!({"operationId":"operation","action":action,"phase":"quiescing","generation":1,"storageIncarnationId":"disk","sourceMachineId":"machine","fullShutdown":full_shutdown})).unwrap()
+    }
+    /// INVARIANT ZAP-52 (review of 2026-12-23): recreating or updating the
+    /// computer, or archiving the chat, moves it to a new generation, which
+    /// the server never lets an old turn cross. A question open then, or kept
+    /// from an earlier sleep, ends as cancelled while its own generation can
+    /// still report it. An ordinary sleep keeps it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_question_ends_before_its_computer_is_replaced() {
+        let mut wrong = Vec::new();
+        for (action, full, slept, kept) in [
+            ("pause", false, false, true),
+            ("pause", true, false, false),
+            ("pause", true, true, false),
+            ("archive", false, false, false),
+        ] {
+            let case = format!("{action} full={full} slept={slept}");
+            let dir = tempfile::tempdir().unwrap();
+            let agent = Arc::new(Asking(Default::default()));
+            let (mut core, mut progress) = asked(dir.path(), agent.clone()).await;
+            if slept {
+                core.shutdown().await;
+                drop(core);
+                drop(progress);
+                core = setup_with(dir.path(), agent.clone()).await;
+                progress = Publisher::open(&progress_database(dir.path()), &boot(), &core).unwrap();
+                assert!(open_card(&core).is_some(), "{case}: kept by the sleep");
+            }
+            let mut boot = boot();
+            boot.runtime_generation = 1;
+            let held = crate::lifecycle::hold(&core, &boot, directive(action, full)).unwrap();
+            core.shutdown().await;
+            let expected = if kept { "waiting-input" } else { "cancelled" };
+            let state = progress_state(&progress);
+            if state != expected || open_card(&core).is_some() != kept {
+                wrong.push(format!("{case}: {state}"));
+            }
+            drop(held);
+        }
+        assert!(wrong.is_empty(), "{wrong:?}");
+    }
+    /// The same question on a copied disk that never got that shutdown: the
+    /// new generation drops it with its card. Its answer is refused and the
+    /// next message runs; the runtime never stops over it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_question_from_an_older_generation_is_dropped_and_never_fatal() {
+        let dir = tempfile::tempdir().unwrap();
+        let agent = Arc::new(Asking(Default::default()));
+        let (core, progress) = asked(dir.path(), agent.clone()).await;
+        let card = open_card(&core).unwrap();
+        core.shutdown().await;
+        drop(core);
+        drop(progress);
+        let core = setup_with(dir.path(), agent.clone()).await;
+        assert_eq!(open_card(&core).as_deref(), Some(card.as_str()));
+        let mut replaced = boot();
+        replaced.runtime_generation = 2;
+        let progress = Publisher::open(&progress_database(dir.path()), &replaced, &core).unwrap();
+        core.chat_runtime
+            .complete_preparation(core.chat_runtime.preparation_epoch())
+            .unwrap();
+        admit(
+            &core,
+            "answer",
+            serde_json::from_value(json!({"kind":"respondInput","requestId":card,"answers":[{"questionId":"q1","labels":["here"]}]})).unwrap(),
+        )
+        .await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(!progress.fatal.load(Ordering::Acquire), "never fatal");
+        assert_eq!(agent.0.load(Ordering::Acquire), 1, "nothing resumed");
+        assert_eq!(open_card(&core), None);
+        assert_eq!(core.chat_runtime.carried_question_message("session"), None);
+        let mut next = serde_json::to_value(payload(dir.path())).unwrap();
+        next["commandId"] = json!("next");
+        next["payload"]["messageId"] = json!("next-message");
+        let next: CloudSessionCommand = serde_json::from_value(next).unwrap();
+        progress.register(&next, "hmac-sha256:fixture").unwrap();
+        admit(&core, "next", next.payload).await;
+        tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                let state: String = progress
+                    .connect()
+                    .unwrap()
+                    .query_row(
+                        "SELECT state FROM zuse_task_execution_progress WHERE command_id='next'",
+                        [],
+                        |r| r.get(0),
+                    )
+                    .unwrap();
+                if state == "completed" {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the next message runs");
+        core.shutdown().await;
     }
     #[tokio::test]
     async fn turns_the_server_never_admitted_report_nothing_but_stale_generations_fail() {

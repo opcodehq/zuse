@@ -161,8 +161,9 @@ pub(crate) struct DraftSettings {
     project: Option<String>,
     branch: Option<String>,
     new_worktree: bool,
-    /// A cloud chat's picks its next message carries.
-    cloud: Option<zuse_protocol::ChatConfig>,
+    /// A cloud chat's picks its next message carries. (0.29.4 kept the whole
+    /// settings as `cloud`, which can't say what was picked.)
+    cloud_pick: Option<crate::cloud_settings::UnsavedPick>,
 }
 
 /// Where a new session runs (`local | worktree`). "Current
@@ -1173,7 +1174,7 @@ impl Pickers {
         if self.cloud.task_binding.is_some() {
             let cloud = self.unsent_cloud_task_choice();
             return Some(cloud.map(|choice| DraftSettings {
-                cloud: Some(choice),
+                cloud_pick: Some(choice),
                 ..Default::default()
             }));
         }
@@ -1195,7 +1196,7 @@ impl Pickers {
             project: self.space_owner.clone(),
             branch: config.branch.clone(),
             new_worktree: config.checkout == CheckoutKind::NewWorktree,
-            cloud: None,
+            cloud_pick: None,
         }))
     }
 
@@ -1205,8 +1206,8 @@ impl Pickers {
         settings: DraftSettings,
         cx: &mut Context<Self>,
     ) {
-        if let Some(choice) = settings.cloud {
-            self.pick_cloud_task_choice(choice, cx);
+        if let Some(choice) = settings.cloud_pick {
+            self.restore_cloud_task_choice(choice, cx);
             return;
         }
         let state = self.state.read(cx);
@@ -1662,7 +1663,7 @@ impl Pickers {
         self.cloud
             .task_binding
             .as_ref()
-            .and_then(|binding| binding.choice.as_ref())
+            .and_then(|binding| binding.shown.as_ref())
             .or_else(|| self.automation.as_ref().map(|binding| &binding.choice))
     }
 
@@ -1775,7 +1776,7 @@ impl Pickers {
         } else if self.settings_model.defaults {
             Mode::DefaultModel
         } else if let Some(binding) = &self.cloud.task_binding {
-            Mode::CloudTask(binding.choice.as_ref())
+            Mode::CloudTask(binding.shown.as_ref())
         } else if state.selected_chat.is_none() {
             Mode::Composer(Chat::New)
         } else {
@@ -2908,10 +2909,7 @@ impl Pickers {
         }
         if self.cloud.task_binding.is_some() {
             if let Some(mut choice) = self
-                .cloud
-                .task_binding
-                .as_ref()
-                .and_then(|binding| binding.choice.clone())
+                .cloud_settings()
                 .or_else(|| self.resolved(cx).chat_config())
             {
                 change(&mut choice);

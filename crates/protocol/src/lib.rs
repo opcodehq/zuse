@@ -43,6 +43,7 @@ pub mod invocation;
 pub mod machine_setup;
 pub mod managed_connection;
 pub mod messages;
+pub mod messages_fake;
 pub mod methods;
 pub mod model_defaults;
 pub mod model_maker;
@@ -105,6 +106,7 @@ pub fn version_triple(version: &str) -> Option<(u64, u64, u64)> {
 }
 
 pub mod message_attachments;
+pub mod message_budget;
 
 pub mod browser_drafts;
 pub mod browser_link;

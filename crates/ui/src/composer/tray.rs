@@ -1087,7 +1087,10 @@ impl Composer {
         } else if let Some(notice) = self.cloud_model_notice_row(&theme, cx) {
             rows.push(TrayRow::Pill(notice));
         }
-        rows.extend(self.cloud_unknown_row(&theme, cx).map(TrayRow::Pill));
+        rows.extend(self.cloud_outcome_row(&theme, cx).map(TrayRow::Pill));
+        rows.extend(self.cloud_held_row(&theme).map(TrayRow::Pill));
+        rows.extend(self.cloud_uploading_row().map(TrayRow::Pill));
+        rows.extend(self.cloud_waiting_row().map(TrayRow::Pill));
         rows.extend(self.cloud_runtime_update_row(&theme, cx).map(TrayRow::Pill));
         rows.extend(self.live_cloud_row(&theme, cx).map(TrayRow::Pill));
         rows.extend(
@@ -1098,7 +1101,6 @@ impl Composer {
         rows.extend(self.held_send_row(&theme, cx).map(TrayRow::Pill));
         rows.extend(self.connection_row(cx).map(TrayRow::Pill));
         rows.extend(self.attachment_limit_row(cx).map(TrayRow::Pill));
-        rows.extend(self.cloud_refused_row(&theme, cx).map(TrayRow::Pill));
         rows.extend(self.project_creation_row(&theme, cx).map(TrayRow::Pill));
         rows.extend(self.queued_after_turn_row(cx).map(TrayRow::Pill));
         rows.extend(
@@ -1235,77 +1237,6 @@ impl Composer {
             )
         } else {
             row
-        })
-    }
-
-    /// A refused cloud message back in the draft: why, Discard, and Split
-    /// when its files are only too large together.
-    pub(super) fn cloud_refused_row(
-        &self,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> Option<TrayPill> {
-        let tray = self.cloud_refused_tray(cx)?;
-        let discard = div()
-            .id("cloud-refused-discard")
-            .debug_selector(|| "cloud-refused-discard".into())
-            .h(px(TEXT_ACTION_HEIGHT - 4.0))
-            .flex_none()
-            .px(px(8.0))
-            .flex()
-            .items_center()
-            .rounded(px(6.0))
-            .cursor_pointer()
-            .role(gpui::Role::Button)
-            .aria_label("Discard this message")
-            .text_color(theme.text_muted)
-            .hover({
-                let (hover, text) = (theme.element_hover, theme.text);
-                move |s| s.bg(hover).text_color(text)
-            })
-            .child("Discard")
-            .on_click(cx.listener(|this, _, _, cx| this.discard_cloud_refused(cx)));
-        let split = tray.split.map(|n| {
-            crate::popover::solid_key(
-                div()
-                    .id("cloud-refused-split")
-                    .debug_selector(|| "cloud-refused-split".into())
-                    .role(gpui::Role::Button)
-                    .aria_label(format!("Send the files in {n} messages that fit"))
-                    .h(px(TEXT_ACTION_HEIGHT - 4.0))
-                    .flex_none()
-                    .px(px(10.0))
-                    .flex()
-                    .items_center()
-                    .rounded(px(6.0))
-                    .cursor_pointer()
-                    .font_weight(FontWeight::MEDIUM)
-                    .hover(|s| s.opacity(0.9)),
-                theme,
-                crate::popover::ActionTone::Primary,
-                6.0,
-            )
-            .child(
-                div()
-                    .relative()
-                    .child(SharedString::from(format!("Split into {n}"))),
-            )
-            .tip(format!(
-                "Send the files in {n} messages that each fit, the text with the first"
-            ))
-            .on_click(cx.listener(|this, _, _, cx| this.split_cloud_refused(cx)))
-        });
-        let pill = TrayPill::new("cloud-refused", tray.reason)
-            .icon_element(
-                icon(icons::DANGER_TRIANGLE)
-                    .size(px(GLYPH))
-                    .text_color(theme.warning),
-            )
-            .detail(tray.detail)
-            .action(discard);
-        Some(match split {
-            Some(split) => pill.action(split),
-            None => pill,
         })
     }
 
@@ -1701,7 +1632,12 @@ impl Composer {
             })
             .detach();
         }
-        let over = self.cloud_refused_over();
+        // A draft a refused message returned to may hold more than its
+        // computer takes: the files past the limit are marked.
+        let over = match self.cloud_attachment_limit(cx) {
+            Some(limit) => limit.over(self.staged()),
+            None => std::collections::HashSet::new(),
+        };
         let tiles: Vec<_> = self
             .staged()
             .iter()
@@ -2554,29 +2490,15 @@ impl Composer {
                         }))
                         .into_any_element(),
                 ]
-            } else if self.cloud_send_unsent() {
-                // The message is still in the chat: send it again as is, or
-                // take it back into the draft.
-                let mut actions = Vec::new();
-                if opens_billing(message.as_ref()) {
-                    // Cloud refused it for the plan: billing is where it's fixed.
-                    actions.push(
-                        tray_text_action("open-billing-cloud-send", "Open Billing", None, theme)
-                            .on_click(|_, window, cx| {
-                                window.dispatch_action(Box::new(crate::shell::OpenBilling), cx)
-                            })
-                            .into_any_element(),
-                    );
-                }
-                actions.extend([
-                    tray_text_action("retry-cloud-send", "Retry", None, theme)
-                        .on_click(cx.listener(|this, _, _, cx| this.retry_unsent_cloud_send(cx)))
+            } else if opens_billing(message.as_ref()) {
+                // Cloud refused it for the plan: billing is where it's fixed.
+                vec![
+                    tray_text_action("open-billing-cloud-send", "Open Billing", None, theme)
+                        .on_click(|_, window, cx| {
+                            window.dispatch_action(Box::new(crate::shell::OpenBilling), cx)
+                        })
                         .into_any_element(),
-                    tray_text_action("edit-cloud-send", "Edit", None, theme)
-                        .on_click(cx.listener(|this, _, _, cx| this.edit_unsent_cloud_send(cx)))
-                        .into_any_element(),
-                ]);
-                actions
+                ]
             } else if cloud_launch {
                 vec![
                     tray_text_action("retry-cloud-launch", "Retry", None, theme)
@@ -2617,9 +2539,6 @@ impl Composer {
                 actions,
                 theme,
                 cx.listener(|this, _, _, cx| {
-                    // Dismissing an unsent message's notice returns it to the
-                    // draft rather than leaving it in the chat unsent.
-                    this.edit_unsent_cloud_send(cx);
                     this.failure = None;
                     this.failure_key = None;
                     cx.notify();
@@ -4144,16 +4063,17 @@ mod tests {
                 .unwrap(),
             ]);
         });
-        // Without a command row (an Intern's own first turn) and with a
-        // stale running one (an end event the server never got).
-        for rows in [
+        // Without a record (an Intern's own first turn) and with a stale
+        // started one (a change the server never got).
+        for records in [
             serde_json::json!([]),
-            serde_json::json!([{"commandId":"turn","messageId":"turn-message",
-                "text":"Introduce yourself","executionState":"running","createdAt":1}]),
+            serde_json::json!([{"messageId":"turn-message","sessionId":"session",
+                "state":"started","attempt":1,"revision":1,"acceptedAt":1,
+                "input":{"text":"Introduce yourself"}}]),
         ] {
             composer.update(cx, |c, cx| {
-                c.apply_cloud_admissions(&rows, cx);
-                assert!(!c.run_live(cx), "the errored turn is over: {rows}");
+                c.set_cloud_records(serde_json::from_value(records.clone()).unwrap());
+                assert!(!c.run_live(cx), "the errored turn is over: {records}");
                 let (_, error) = c.provider_rows(&Theme::default(), cx);
                 let error = error.expect("the turn's error is on screen");
                 assert_eq!(error.id().as_ref(), "tray-provider-error");

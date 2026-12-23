@@ -14,6 +14,7 @@ mod intern_relay;
 pub mod launch;
 #[cfg(unix)]
 pub mod local_terminal;
+pub(crate) mod messages;
 #[cfg(unix)]
 pub mod mirror;
 pub mod poof_proxy;

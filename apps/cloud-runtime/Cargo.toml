@@ -28,3 +28,6 @@ zuse-providers.workspace = true
 zuse-mcp.workspace = true
 zuse-protocol.workspace = true
 zuse-rpc.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

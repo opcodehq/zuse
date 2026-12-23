@@ -1,473 +1,377 @@
-//! A message that has to wait for its computer lives in the server's queue,
-//! not in this app: it survives closing the app, sleep and Update computer,
-//! and every device shows it as a queued message.
+//! A cloud chat's waiting messages: its queue list, read from the server's
+//! records alone.
 //!
 //! ```text
-//! send ─▶ queued on the server { waitingFor } ─▶ update commits / recreation ready ─▶ sent
-//!            │
-//!            └─ had files ─▶ copied to server storage, the queued row switched to them
-//!                            (deleted from storage once the computer has them)
+//! records with a position ─▶ the queue's rows, in the order they will be sent
+//!   id        queueId, or messageId
+//!   text      input.text          files   input's, as the chat names them
+//!   revision  what Edit, Move, Send next and Steer name
+//! this device's queued sends the records don't know yet ─▶ after them
 //! ```
-//!
-//! Above the composer the queue's reason shows as a status: "Updating
-//! computer…" while it updates, or Update computer when only a recreation
-//! can update it. Older servers refuse instead; [`super::runtime_update`]
-//! keeps that path working.
-use super::launch_upload;
-use super::runtime_update::{NotSent, Phase, RESTART_NOTE, UPDATING};
 use super::*;
-use crate::composer::tray::{TrayPill, TrayTone, tray_text_action};
-use zuse_protocol::cloud_runtime_updates::{
-    RECREATING, RUNTIME_UPDATE_UNAVAILABLE, RUNTIME_UPDATING,
-};
+use zuse_doc::QueuedMessage;
+use zuse_protocol::chat_queue::QueueDeliveryGate;
+use zuse_protocol::messages::{MessageRecord, held};
 
-/// What the server's queue is waiting for, as a status above the composer.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Waiting {
-    /// The computer is updating its runtime in place.
-    Update,
-    Codex,
-    /// Update computer is recreating it.
-    Recreation,
-    /// It can't update in place: Update computer is needed.
-    UpdateComputer,
+/// The id the queue lists a waiting record under.
+pub(in crate::composer) fn queue_id(record: &MessageRecord) -> &str {
+    record.queue_id.as_deref().unwrap_or(&record.message_id)
 }
 
-pub(super) fn waiting(code: &str) -> Option<Waiting> {
-    match code {
-        zuse_protocol::cloud_runtime_updates::CODEX_UPDATING => Some(Waiting::Codex),
-        RUNTIME_UPDATING => Some(Waiting::Update),
-        RECREATING => Some(Waiting::Recreation),
-        RUNTIME_UPDATE_UNAVAILABLE
-        | zuse_protocol::cloud_runtime_updates::CODEX_UPDATE_REQUIRED => {
-            Some(Waiting::UpdateComputer)
-        }
-        _ => None,
+/// The records that wait, in the order they will be sent.
+pub(in crate::composer) fn waiting(records: &[MessageRecord]) -> Vec<&MessageRecord> {
+    let mut waiting: Vec<_> = records
+        .iter()
+        .filter(|record| record.position.is_some())
+        .collect();
+    waiting.sort_by_key(|record| (record.position, record.accepted_at));
+    waiting
+}
+
+/// A waiting record as the queue's row.
+fn row(record: &MessageRecord) -> QueuedMessage {
+    let input = &record.input;
+    // Files a server holds by their reference, files on the computer by
+    // their path there.
+    let held = input.attachments.iter();
+    let mut attachments: Vec<String> = held
+        .filter_map(|asset| zuse_engine::cloud::task_commands::asset_ref(asset).ok())
+        .collect();
+    attachments.extend(input.computer_files.iter().cloned());
+    // An app from before edits were one act holds it while it edits.
+    let editing = record.held_reason.as_deref() == Some(held::BEING_EDITED);
+    QueuedMessage {
+        id: queue_id(record).to_owned(),
+        text: input.text.clone(),
+        attachments,
+        hold_for_turn_end: true,
+        issued_by: String::new(),
+        issued_at: record.accepted_at,
+        edited_at: None,
+        delivery_gate: editing.then(|| QueueDeliveryGate::Editing {
+            lease_id: String::new(),
+            owner_device_id: "another device".into(),
+            owner_instance_id: String::new(),
+            acquired_at_ms: 0,
+            expires_at_ms: 0,
+            base_text_hash: String::new(),
+        }),
     }
 }
 
-/// The queued row's input for a waiting message, from the run it was sent as.
-fn queued_input(request: &Value) -> Option<Value> {
-    let run = &request["action"]["payload"]["request"];
-    if request["action"]["type"] != "submit" || !run.is_object() {
-        return None;
-    }
-    Some(json!({
-        "text": run["prompt"],
-        "runSelection": {
-            "harness": run["harness"],
-            "model": run["model"],
-            "reasoning": run["reasoning"],
-            "modelOptions": run.get("modelOptions").cloned().unwrap_or(json!({})),
-            "sandbox": run["sandbox"],
-        },
-    }))
-}
-
-/// The queued row with its files held in server storage instead of on the
-/// computer, or `None` when it can't be built.
-pub(super) fn edit_to_server_files(
-    request: &Value,
-    accepted: &Value,
-    assets: &[zuse_protocol::cloud_assets::Asset],
-) -> Option<Value> {
-    let mut input = queued_input(request)?;
-    input["attachments"] = json!(assets);
-    Some(json!({
-        "commandId": uuid::Uuid::new_v4().to_string(),
-        "sessionId": request["sessionId"],
-        "action": {
-            "type": "edit",
-            "queueId": accepted["id"].as_str()?,
-            "revision": accepted["revision"].as_i64()?,
-            "input": input,
-        },
-    }))
+/// What the queue's header says while the server holds the first waiting
+/// message for a reason its rows can't show.
+fn hold_wording(reason: &str) -> Option<&'static str> {
+    Some(match reason {
+        held::PLAN_OR_CREDITS_NEEDED => "Waiting: this workspace needs a paid plan",
+        held::COMPUTER_ASLEEP => "Waiting: sends when the computer wakes",
+        _ => return None,
+    })
 }
 
 impl Composer {
-    /// The server's queue status for this chat, if it waits for its computer.
-    pub(super) fn cloud_queue_waiting(&self, cx: &App) -> Option<Waiting> {
-        self.cloud.native.as_ref()?;
-        waiting(self.state.read(cx).selected_cloud_queue_error()?)
+    /// The server's records of the chat in front: every message that is not
+    /// over and the newest finished ones.
+    pub(crate) fn cloud_records(&self) -> &[MessageRecord] {
+        self.cloud.sending.records()
     }
-    /// Queued messages wait for Update computer: it can't update in place,
-    /// or an earlier Update computer from here didn't finish.
-    pub(super) fn cloud_queue_needs_update_computer(&self, cx: &App) -> bool {
-        match self.cloud_queue_waiting(cx) {
-            Some(Waiting::UpdateComputer) => {
-                !matches!(self.cloud.runtime.phase, Some(Phase::Recreating { .. }))
-            }
-            Some(Waiting::Recreation) => matches!(
-                self.cloud.runtime.phase,
-                Some(Phase::NotSent(NotSent::RecreationFailed(_)))
-            ),
-            _ => false,
-        }
-    }
-    /// The status above the composer while the server's queue waits for the
-    /// computer. Remove and edit stay on the queued rows themselves.
-    pub(super) fn cloud_queue_waiting_row(
-        &self,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> Option<TrayPill> {
-        let waiting = self.cloud_queue_waiting(cx)?;
-        if let Some(row) = self.waiting_copy_row(theme, cx) {
-            return Some(row);
-        }
-        let spinner = |cx: &mut Context<Self>| -> gpui::AnyElement {
-            crate::loaders::mini_mono_spinner(
-                "cloud-queue-waiting-spinner",
-                2.,
-                theme.text_muted,
-                cx.entity_id(),
-                cx,
-            )
-            .into_any_element()
-        };
-        let update_computer = |theme: &Theme, cx: &mut Context<Self>| {
-            tray_text_action("update-cloud-computer", "Update computer", None, theme)
-                .on_click(cx.listener(|this, _, _, cx| this.update_cloud_computer(cx)))
-        };
-        if self.cloud_queue_needs_update_computer(cx) {
-            let subtitle = match (&self.cloud.runtime.phase, waiting) {
-                (Some(Phase::NotSent(NotSent::RecreationFailed(error))), _) => {
-                    format!("The update didn't finish: {error} Your message stays queued.")
-                }
-                _ => format!(
-                    "This computer needs an update to take your message, which stays queued. {RESTART_NOTE}"
-                ),
-            };
-            return Some(
-                TrayPill::new("cloud-queue-waiting", "Waiting for an update")
-                    .subtitle(subtitle)
-                    .tone(TrayTone::Warning)
-                    .glyph(crate::icons::ALERT_CIRCLE)
-                    .action(update_computer(theme, cx)),
-            );
-        }
-        let recreating = waiting == Waiting::Recreation
-            || matches!(self.cloud.runtime.phase, Some(Phase::Recreating { .. }));
-        Some(
-            TrayPill::new(
-                "cloud-queue-waiting",
-                if waiting == Waiting::Codex {
-                    "Updating Codex on this computer…"
-                } else {
-                    UPDATING
-                },
-            )
-            .subtitle(if recreating {
-                RESTART_NOTE
-            } else {
-                "Your queued message sends as soon as it's done."
-            })
-            .icon_element(spinner(cx)),
-        )
-    }
-    /// A message queued to wait for its computer had files on the computer.
-    /// Copy them to server storage and point its queued row at them, so a
-    /// recreated computer still gets them. A copy that runs out of attempts
-    /// stays above the composer with Retry and Remove (send it without the
-    /// file); meanwhile the message keeps its files on the computer. If the
-    /// message was sent first, it keeps what it has.
-    pub(super) fn keep_waiting_files_on_server(
-        &mut self,
-        request: &Value,
-        accepted: &Value,
-        staged: Vec<StagedAttachment>,
-        cx: &mut Context<Self>,
-    ) {
-        if staged.is_empty() || self.cloud.native.is_none() {
-            return;
-        }
-        self.cloud.waiting_copy = Some(WaitingCopy {
-            request: request.clone(),
-            accepted: accepted.clone(),
-            staged,
-            progress: Default::default(),
-            failed: None,
-            task: None,
-        });
-        self.copy_waiting_files(cx);
-    }
-    /// (Re)start the copy, skipping files that already committed.
-    fn copy_waiting_files(&mut self, cx: &mut Context<Self>) {
-        let Some(target) = self.cloud.native.as_ref().map(|task| task.target.clone()) else {
-            return;
-        };
-        let Some(copy) = self.cloud.waiting_copy.as_mut() else {
-            return;
-        };
-        let progress = launch_upload::Progress::resume(&copy.staged, Some(&copy.progress));
-        copy.progress = progress.clone();
-        copy.failed = None;
-        let (request, accepted, staged) = (
-            copy.request.clone(),
-            copy.accepted.clone(),
-            copy.staged.clone(),
-        );
-        copy.task = Some(cx.spawn(async move |this, cx| {
-            let executor = cx.background_executor().clone();
-            let result = {
-                // For a computer that isn't up, so never through it.
-                uploads::to_cloud(&executor, &target, None, &staged, |_| Some(progress.clone())).await
-            };
-            if let Err(failure) = result {
-                tracing::warn!(error = %failure.error, "a waiting message's file didn't reach server storage");
-                let _ = this.update(cx, |this, cx| {
-                    if let Some(copy) = this.cloud.waiting_copy.as_mut() {
-                        copy.task = None;
-                        copy.failed = Some((failure.file, failure.name));
-                    }
-                    cx.notify();
-                });
-                return;
-            }
-            let assets: Vec<zuse_protocol::cloud_assets::Asset> = progress
-                .assets(&staged)
-                .into_iter()
-                .filter_map(|asset| serde_json::from_value(asset).ok())
-                .collect();
-            let edit = edit_to_server_files(&request, &accepted, &assets);
-            if let Some(edit) = edit
-                && let Err(error) = target
-                    .controller
-                    .client()
-                    .call_scoped(
-                        methods::CLOUD_TASK_COMMAND,
-                        json!({"workspaceId":target.workspace,"expectedAccountId":target.subject,
-                            "expectedOrganizationId":target.organization,"request":edit}),
-                    )
-                    .await
-            {
-                // Already sent with its files on the computer, or changed by
-                // someone: either way it keeps what it has.
-                tracing::info!(%error, "A waiting message kept its files on the computer");
-            }
-            let _ = this.update(cx, |this, cx| {
-                this.cloud.waiting_copy = None;
-                cx.notify();
-            });
-        }));
-        cx.notify();
-    }
-    /// The file whose copy ran out of attempts, while its message still waits.
-    pub(super) fn waiting_copy_failed(&self, cx: &App) -> Option<&str> {
-        self.cloud_queue_waiting(cx)?;
-        let copy = self.cloud.waiting_copy.as_ref()?;
-        copy.failed.as_ref().map(|(_, name)| name.as_str())
-    }
-    /// Retry the copy of the waiting message's files.
-    pub(super) fn retry_waiting_copy(&mut self, cx: &mut Context<Self>) {
-        if self
-            .cloud
-            .waiting_copy
-            .as_ref()
-            .is_some_and(|copy| copy.failed.is_some())
-        {
-            self.copy_waiting_files(cx);
-        }
-    }
-    /// Send the waiting message without the file that wouldn't copy.
-    pub(super) fn remove_waiting_copy_file(&mut self, cx: &mut Context<Self>) {
-        let Some(copy) = self.cloud.waiting_copy.as_mut() else {
-            return;
-        };
-        let Some((failed, _)) = copy.failed.clone() else {
-            return;
-        };
-        copy.staged.retain(|file| file.id != failed);
-        self.copy_waiting_files(cx);
-    }
-    fn waiting_copy_row(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<TrayPill> {
-        let name = self.waiting_copy_failed(cx)?;
-        Some(
-            TrayPill::new(
-                "cloud-waiting-copy",
-                format!("Couldn't save {name} for your queued message"),
-            )
-            .subtitle("It stays on the computer for now. Retry saves it; Remove sends the message without it.")
-            .tone(TrayTone::Danger)
-            .glyph(crate::icons::ALERT_CIRCLE)
-            .action(
-                tray_text_action("retry-cloud-waiting-copy", "Retry", None, theme)
-                    .debug_selector(|| "retry-cloud-waiting-copy".into())
-                    .on_click(cx.listener(|this, _, _, cx| this.retry_waiting_copy(cx))),
-            )
-            .action(
-                tray_text_action("remove-cloud-waiting-copy", "Remove", None, theme)
-                    .debug_selector(|| "remove-cloud-waiting-copy".into())
-                    .on_click(cx.listener(|this, _, _, cx| this.remove_waiting_copy_file(cx))),
-            ),
-        )
-    }
-}
 
-/// A waiting message's files being copied to server storage.
-pub(in crate::composer) struct WaitingCopy {
-    request: Value,
-    accepted: Value,
-    staged: Vec<StagedAttachment>,
-    progress: launch_upload::Progress,
-    /// The file (id, name) that ran out of attempts.
-    failed: Option<(String, String)>,
-    task: Option<Task<()>>,
+    /// The records as a read of them would leave them.
+    #[cfg(test)]
+    pub(crate) fn set_cloud_records(&mut self, records: Vec<MessageRecord>) {
+        self.cloud.sending.set_records(records);
+    }
+
+    /// The server's record of the waiting message the queue lists as `id`.
+    pub(crate) fn cloud_queue_record(&self, id: &str) -> Option<&MessageRecord> {
+        let records = self.cloud_records().iter();
+        let mut waiting = records.filter(|record| record.position.is_some());
+        waiting.find(|record| queue_id(record) == id)
+    }
+
+    /// Why the server holds the queue's first message, for the queue's
+    /// header.
+    pub(crate) fn cloud_queue_hold(&self) -> Option<&'static str> {
+        let first = waiting(self.cloud_records()).into_iter().next()?;
+        hold_wording(first.held_reason.as_deref()?)
+    }
+
+    /// Show what the records say waits in `chat`, the conversation they were
+    /// read for. Stop holds the queue while a waiting message says so.
+    pub(in crate::composer) fn show_waiting(&self, chat: &str, cx: &mut Context<Self>) {
+        let records = self.cloud_records();
+        let waiting = waiting(records);
+        let rows: Vec<_> = waiting.iter().map(|record| row(record)).collect();
+        let sends: HashMap<String, String> = waiting
+            .iter()
+            .map(|record| (queue_id(record).to_owned(), record.message_id.clone()))
+            .collect();
+        let paused = waiting
+            .iter()
+            .any(|record| record.held_reason.as_deref() == Some(held::PAUSED_BY_PERSON));
+        let recorded: HashSet<&str> = records
+            .iter()
+            .map(|record| record.message_id.as_str())
+            .collect();
+        self.state.update(cx, |state, cx| {
+            let before = (state.queue.clone(), state.selected_queue_paused());
+            state.set_queue_paused(chat, paused);
+            state.apply_cloud_queue(chat, rows, sends, |message| recorded.contains(message));
+            if before != (state.queue.clone(), state.selected_queue_paused()) {
+                cx.notify();
+            }
+        });
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::super::runtime_update::tests::{
-        composer_with_requests, echoed, next, reply, runtime, settle,
-    };
     use super::*;
+    use zuse_protocol::messages::MessageState;
 
-    /// The server queues a message that has to wait for its computer: the app
-    /// holds nothing, the queued row replaces the bubble, and the status comes
-    /// from the server's queue, so it survives this composer going away.
+    fn record(id: &str, state: MessageState) -> MessageRecord {
+        serde_json::from_value(json!({
+            "messageId": id, "sessionId": "session", "state": state, "attempt": 1,
+            "revision": 1, "acceptedAt": 1, "input": {"text": id},
+        }))
+        .expect("a record")
+    }
+    fn held_at(id: &str, position: i64, reason: &str) -> MessageRecord {
+        MessageRecord {
+            position: Some(position),
+            held_reason: Some(reason.into()),
+            ..record(id, MessageState::Held)
+        }
+    }
+
+    /// The queue lists exactly the records that wait, by their position:
+    /// never by when they were accepted, never one that runs or is over.
+    #[test]
+    fn the_queue_is_the_waiting_records_by_position() {
+        let mut moved_up = held_at("typed-last", 1, held::TURN_RUNNING);
+        moved_up.accepted_at = 9;
+        moved_up.revision = 7;
+        let mut older_app = held_at("message-older", 2, held::EARLIER_MESSAGE);
+        older_app.queue_id = Some("queue-older".into());
+        older_app.input.computer_files = vec!["/data/uploads/1-notes.txt".into()];
+        let records = vec![
+            record("running", MessageState::Started),
+            held_at("typed-first", 3, held::EARLIER_MESSAGE),
+            record("done", MessageState::Finished),
+            older_app,
+            moved_up,
+        ];
+        let rows: Vec<_> = waiting(&records).into_iter().map(row).collect();
+        let ids: Vec<_> = rows.iter().map(|row| row.id.as_str()).collect();
+        assert_eq!(ids, ["typed-last", "queue-older", "typed-first"]);
+        assert_eq!(rows[0].text, "typed-last");
+        assert_eq!(rows[1].attachments, ["/data/uploads/1-notes.txt"]);
+        assert!(rows.iter().all(|row| row.delivery_gate.is_none()));
+        // One an older app is editing can't be acted on meanwhile.
+        let editing = row(&held_at("edited", 1, held::BEING_EDITED));
+        assert!(editing.delivery_gate.is_some());
+    }
+
+    use super::super::test_chat::Chat;
+
+    /// A record as the server sends it: `position` only while it waits.
+    fn sent(id: &str, state: &str, position: Option<i64>, revision: i64) -> Value {
+        let mut record = json!({"messageId":id,"sessionId":"session","state":state,"attempt":1,
+            "revision":revision,"acceptedAt":revision,"input":{"text":id}});
+        if let Some(position) = position {
+            record["position"] = json!(position);
+            record["heldReason"] = json!(held::TURN_RUNNING);
+        }
+        record
+    }
+    fn asked_of_a_queue(chat: &mut Chat, cx: &mut gpui::TestAppContext) -> Vec<Value> {
+        let queue = [methods::WATCH_QUEUE, methods::CLOUD_RPC];
+        std::iter::from_fn(|| chat.next(cx))
+            .filter(|asked| queue.iter().any(|method| asked["method"] == *method))
+            .collect()
+    }
+
+    /// A cloud chat's queue is what its records say waits, in their order,
+    /// and nothing else is read for it. A message that stops waiting leaves
+    /// by its record alone.
     #[gpui::test]
-    fn a_message_waiting_for_its_computer_lives_in_the_servers_queue(
+    fn a_cloud_chats_queue_is_its_waiting_records(cx: &mut gpui::TestAppContext) {
+        let mut chat = Chat::new(cx);
+        chat.records = vec![
+            sent("running", "started", None, 1),
+            sent("typed first", "held", Some(2), 4),
+            sent("typed last", "held", Some(1), 9),
+        ];
+        chat.say(cx);
+        assert_eq!(chat.queued(cx), ["typed last", "typed first"]);
+        chat.records[2] = sent("typed last", "started", None, 10);
+        chat.say(cx);
+        assert_eq!(chat.queued(cx), ["typed first"]);
+        chat.records[1] = sent("typed first", "cancelled", None, 11);
+        chat.say(cx);
+        assert!(chat.queued(cx).is_empty());
+        assert_eq!(asked_of_a_queue(&mut chat, cx), Vec::<Value>::new());
+    }
+
+    /// A message queued here shows at once and stays, inert, until the
+    /// records know it; from then on its record alone says whether it waits.
+    #[gpui::test]
+    fn a_message_queued_here_shows_until_its_record_says_what_it_does(
         cx: &mut gpui::TestAppContext,
     ) {
-        let runtime = runtime();
-        let _entered = runtime.enter();
-        let (composer, state, mut requests, replies) = composer_with_requests(cx);
-        composer.update(cx, |c, cx| {
+        for ran_at_once in [false, true] {
+            let mut chat = Chat::new(cx);
+            chat.records = vec![sent("earlier", "held", Some(1), 2)];
+            chat.say(cx);
+            // Other settings than the running turn's: it can only wait.
+            chat.composer.update(cx, |c, cx| {
+                c.pickers.update(cx, |p, cx| {
+                    p.change_cloud_task_model_for_test("another-model", cx)
+                });
+            });
+            chat.send("and this", true, cx);
+            assert_eq!(chat.queued(cx), ["earlier", "and this"]);
+            let (request, message) = chat.handed_over(cx);
+            let id = message.submit.message_id.clone();
+            // The server took it; no read of the records has it yet.
+            chat.take(&request, cx);
+            assert_eq!(chat.queued(cx), ["earlier", "and this"]);
+            let inert = |chat: &Chat, cx: &mut gpui::TestAppContext| {
+                chat.state
+                    .read_with(cx, |state, _| state.optimistic_queued(&id).is_some())
+            };
+            assert!(inert(&chat, cx));
+            let mut record = sent(&id, "held", Some(2), 3);
+            record["input"]["text"] = json!("and this");
+            if ran_at_once {
+                record = sent(&id, "started", None, 3);
+            }
+            chat.records.push(record);
+            chat.say(cx);
+            assert!(!inert(&chat, cx));
+            let waits: &[&str] = if ran_at_once {
+                &["earlier"]
+            } else {
+                &["earlier", "and this"]
+            };
+            assert_eq!(chat.queued(cx), waits);
+        }
+    }
+
+    /// Send next, Move and Edit name the revision of the record the row was
+    /// read from: the newest one, never one kept from an earlier read.
+    #[gpui::test]
+    fn a_queue_verb_names_the_revision_of_its_record(cx: &mut gpui::TestAppContext) {
+        let mut chat = Chat::new(cx);
+        chat.state.update(cx, |state, _| {
+            state.chats = vec![
+                serde_json::from_value(json!({"id":"session","deviceId":"cloud:task",
+                    "archived":false,"cwd":".","createdAt":"2026-12-01T00:00:00Z",
+                    "config":{"harness":"codex","model":"gpt-6.1-sol","reasoning":null,
+                        "modelOptions":{},"sandbox":"danger-full-access"}}))
+                .unwrap(),
+            ];
+            state.confirm_configuration_for_test();
+        });
+        chat.records = vec![
+            sent("first", "held", Some(1), 4),
+            sent("second", "held", Some(2), 5),
+        ];
+        chat.say(cx);
+        chat.records[0] = sent("first", "held", Some(1), 7);
+        chat.say(cx);
+        chat.composer.read_with(cx, |c, _| {
+            assert_eq!(c.cloud_queue_record("first").unwrap().revision, 7);
+            assert!(c.cloud_queue_record("running").is_none());
+        });
+        let receipt = |revision: i64| {
+            let receipt =
+                json!({"messageId":"first","state":"held","attempt":1,"revision":revision});
+            json!({ "receipt": receipt })
+        };
+        chat.composer
+            .update(cx, |c, cx| c.send_queued_now("first".into(), cx));
+        let act = chat.asked(methods::ACT_ON_MESSAGE, cx);
+        assert_eq!(act["params"]["messageId"], "first");
+        assert_eq!(
+            act["params"]["act"],
+            json!({"verb":"send-now","revision":7})
+        );
+        chat.answer(&act, receipt(8), cx);
+        chat.composer.update(cx, |c, cx| c.move_queued(1, 0, cx));
+        let act = chat.asked(methods::ACT_ON_MESSAGE, cx);
+        assert_eq!(act["params"]["messageId"], "second");
+        assert_eq!(
+            act["params"]["act"],
+            json!({"verb":"move","toIndex":0,"revision":5})
+        );
+        chat.answer(&act, receipt(9), cx);
+        // An edit starts from the record and takes no lease.
+        chat.records = vec![sent("first", "held", Some(1), 12)];
+        chat.say(cx);
+        chat.composer
+            .update(cx, |c, cx| c.begin_queue_edit("first".into(), cx));
+        while chat.next(cx).is_some() {}
+        chat.composer.update(cx, |c, cx| {
+            assert_eq!(c.editing_queued.as_deref(), Some("first"));
+            assert_eq!(c.input.read(cx).text(), "first");
             c.input
-                .update(cx, |input, cx| input.set_text("Fix the build", cx));
-            assert!(c.send_cloud_task("Fix the build".into(), false, cx));
+                .update(cx, |input, cx| input.set_text("first, edited", cx));
+            assert!(c.commit_queue_edit(cx));
         });
-        settle(cx, &runtime);
-        let request = next(&mut requests).expect("the message is sent");
-        assert_eq!(request["method"], methods::CLOUD_TASK_COMMAND);
+        let asked: Vec<Value> = std::iter::from_fn(|| chat.next(cx)).collect();
+        let [act] = &asked[..] else {
+            panic!("one act and no lease: {asked:?}");
+        };
+        assert_eq!(act["method"], methods::ACT_ON_MESSAGE);
+        assert_eq!(act["params"]["act"]["verb"], "edit");
+        assert_eq!(act["params"]["act"]["revision"], 12);
+        assert_eq!(act["params"]["act"]["content"]["text"], "first, edited");
+    }
+
+    /// Stop holds the queue while a waiting message says a person paused
+    /// it, and the header names a hold the rows can't show.
+    #[gpui::test]
+    fn the_queue_says_why_the_server_holds_it(cx: &mut gpui::TestAppContext) {
+        let mut chat = Chat::new(cx);
+        let paused = |chat: &Chat, cx: &mut gpui::TestAppContext| {
+            chat.state
+                .read_with(cx, |state, _| state.selected_queue_paused())
+        };
+        let hold = |chat: &Chat, cx: &mut gpui::TestAppContext| {
+            chat.composer.read_with(cx, |c, _| c.cloud_queue_hold())
+        };
+        chat.records = vec![
+            sent("first", "held", Some(1), 1),
+            sent("second", "held", Some(2), 2),
+        ];
+        chat.say(cx);
+        assert!(!paused(&chat, cx));
+        assert_eq!(hold(&chat, cx), None);
+        chat.records[0]["heldReason"] = json!(held::PAUSED_BY_PERSON);
+        chat.say(cx);
+        assert!(paused(&chat, cx));
+        chat.records[0]["heldReason"] = json!(held::COMPUTER_ASLEEP);
+        chat.records[1]["heldReason"] = json!(held::EARLIER_MESSAGE);
+        chat.say(cx);
+        assert!(!paused(&chat, cx));
         assert_eq!(
-            request["params"][zuse_protocol::cloud_runtime_updates::QUEUE_WHILE_WAITING],
-            true,
-            "it asks the server to queue it rather than refuse it"
+            hold(&chat, cx),
+            Some("Waiting: sends when the computer wakes")
         );
-        let message = request["params"]["request"]["action"]["messageId"]
-            .as_str()
-            .unwrap()
-            .to_owned();
-        reply(
-            &runtime,
-            &replies,
-            json!({"id":request["id"],"ok":{"accountId":"owner","organizationId":null,
-                "data":{"commandId":request["params"]["request"]["commandId"],"durablyAdmitted":true,
-                    "id":message,"messageId":message,"revision":1,"state":"queued",
-                    "waitingFor":RUNTIME_UPDATING}}}),
-        );
-        settle(cx, &runtime);
-        composer.update(cx, |c, cx| {
-            assert!(c.cloud.pending_native.is_none());
-            assert!(c.cloud.admitted_native.is_none(), "not a running turn");
-            assert!(c.cloud.runtime.phase.is_none(), "nothing held in the app");
-            assert!(c.failure.is_none());
-            assert_eq!(c.input.read(cx).text(), "");
-            // A new message goes to the server too, not into an app hold.
-            assert!(!c.cloud_runtime_update_holds());
-        });
-        assert_eq!(
-            echoed(&state, cx).len(),
-            1,
-            "its bubble stays until its row arrives"
-        );
-        // The server's queue arrives with its reason: the row replaces the
-        // bubble and the status reads from the queue.
-        state.update(cx, |state, _| {
-            state.cloud_queue_error = Some(("session".into(), RUNTIME_UPDATING.into()));
-            state.apply_queue(vec![zuse_doc::QueuedMessage {
-                id: message.clone(),
-                text: "Fix the build".into(),
-                attachments: vec![],
-                hold_for_turn_end: true,
-                issued_by: "cloud-authority".into(),
-                issued_at: 0,
-                edited_at: None,
-                delivery_gate: None,
-            }]);
-        });
-        assert!(echoed(&state, cx).is_empty());
-        composer.read_with(cx, |c, cx| {
-            assert_eq!(c.cloud_queue_waiting(cx), Some(Waiting::Update));
-            assert!(!c.cloud_queue_needs_update_computer(cx));
-        });
-        // It can't update in place: Update computer is offered.
-        state.update(cx, |state, _| {
-            state.cloud_queue_error = Some(("session".into(), RUNTIME_UPDATE_UNAVAILABLE.into()));
-        });
-        composer.read_with(cx, |c, cx| {
-            assert!(c.cloud_queue_needs_update_computer(cx));
-        });
-        // Sent: the queue empties and the status goes with it.
-        state.update(cx, |state, _| {
-            state.cloud_queue_error = None;
-            state.apply_queue(vec![]);
-        });
-        composer.read_with(cx, |c, cx| assert_eq!(c.cloud_queue_waiting(cx), None));
-        // An initial envelope has no ordinary queue row. Its typed status
-        // stays visible until the server leases that same original message.
-        state.update(cx, |state, _| {
-            state.cloud_initial_turn_error = Some((
-                "session".into(),
-                zuse_protocol::cloud_runtime_updates::CODEX_UPDATING.into(),
-            ));
-        });
-        composer.read_with(cx, |c, cx| {
-            assert_eq!(c.cloud_queue_waiting(cx), Some(Waiting::Codex))
-        });
-        state.update(cx, |state, _| {
-            state.cloud_initial_turn_error =
-                Some(("session".into(), RUNTIME_UPDATE_UNAVAILABLE.into()));
-        });
-        composer.read_with(cx, |c, cx| assert!(c.cloud_queue_needs_update_computer(cx)));
-        state.update(cx, |state, _| state.cloud_initial_turn_error = None);
-        composer.read_with(cx, |c, cx| assert_eq!(c.cloud_queue_waiting(cx), None));
+        // Only the first message's reason is the queue's.
+        chat.records[0]["heldReason"] = json!(held::TURN_RUNNING);
+        chat.records[1]["heldReason"] = json!(held::COMPUTER_ASLEEP);
+        chat.say(cx);
+        assert_eq!(hold(&chat, cx), None);
     }
 
     #[test]
-    fn a_waiting_message_switches_to_server_files_with_its_settings_intact() {
-        let request = json!({"commandId":"c","sessionId":"s","action":{"type":"submit","messageId":"m",
-            "payload":{"kind":"run","messageId":"m","request":{"prompt":"look","harness":"codex","model":"fixture",
-            "reasoning":"high","modelOptions":{"speed":"fast"},"cwd":".","sandbox":"danger-full-access","autoApprove":true,
-            "attachments":["/home/zuse/.zuse-data/uploads/a-shot.png"]}}}});
-        let asset = zuse_protocol::cloud_assets::Asset {
-            asset_id: "asset_a".into(),
-            mime_type: "image/png".into(),
-            original_name: "shot.png".into(),
-            size_bytes: 3,
-            sha256: "digest".into(),
-        };
-        let edit = edit_to_server_files(
-            &request,
-            &json!({"id":"m","revision":1,"state":"queued"}),
-            std::slice::from_ref(&asset),
-        )
-        .unwrap();
-        let parsed: zuse_protocol::cloud_task_commands::Request =
-            serde_json::from_value(edit.clone()).unwrap();
-        let zuse_protocol::cloud_task_commands::Action::Edit {
-            queue_id,
-            revision,
-            input,
-            lease_id,
-        } = parsed.action
-        else {
-            panic!("an edit of the queued row");
-        };
-        assert_eq!((queue_id.as_str(), revision, lease_id), ("m", 1, None));
-        assert_eq!(parsed.session_id, "s");
-        assert_ne!(parsed.command_id, "c");
-        assert_eq!(input.text, "look");
-        assert!(input.attachments == [asset]);
-        assert!(input.computer_files.is_empty());
-        let selection = input.run_selection.unwrap();
-        assert_eq!(selection.model, "fixture");
-        assert_eq!(
-            selection.sandbox,
-            zuse_protocol::SandboxLevel::DangerFullAccess
-        );
-        assert_eq!(selection.model_options["speed"], "fast");
+    fn only_a_hold_the_rows_cannot_show_is_named_in_the_header() {
+        assert!(hold_wording(held::COMPUTER_ASLEEP).is_some());
+        assert!(hold_wording(held::PLAN_OR_CREDITS_NEEDED).is_some());
+        for everyday in [held::TURN_RUNNING, held::EARLIER_MESSAGE, "a-new-reason"] {
+            assert_eq!(hold_wording(everyday), None);
+        }
     }
 }

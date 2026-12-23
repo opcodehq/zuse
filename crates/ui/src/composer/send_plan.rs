@@ -9,7 +9,7 @@ use gpui::{App, Context, SharedString};
 
 use super::Composer;
 use super::cloud::AttachmentLimit;
-use super::draft_store::DraftTake;
+use super::draft_store::{self, DraftTake};
 use crate::localization::message as tr;
 use zuse_i18n::messages as msg;
 
@@ -249,9 +249,9 @@ impl Composer {
         // cloud computer still starting holds it the same way, until it is
         // up.
         // A cloud computer coming up takes it as a local chat would: the
-        // message shows in the chat now, with the working line, and goes
-        // once the computer is up. Nothing says the computer is away.
-        if refusal == Refusal::EngineOffline && self.wait_for_cloud_computer(cx) {
+        // message shows in the chat now, with the working line, and the
+        // server wakes the computer for it. Nothing says it is away.
+        if refusal == Refusal::EngineOffline && self.send_while_away(cx) {
             return;
         }
         let state = self.state.read(cx);
@@ -277,11 +277,8 @@ impl Composer {
     }
 
     /// Return a failed send's draft to `to` (files staged on `drain` since
-    /// join it). Its text goes into the editor when `to` is in front and the
-    /// editor is empty, into `to`'s saved draft when that is empty, and
-    /// otherwise into the failure notice, so a newer draft is never
-    /// overwritten. `reason` is the failure shown under `to`. Returns
-    /// whether the text found a place in a draft.
+    /// join it), ahead of what was written there meanwhile. `reason` is the
+    /// failure shown under `to`.
     pub(crate) fn return_draft(
         &mut self,
         take: DraftTake,
@@ -289,34 +286,23 @@ impl Composer {
         drain: &[&str],
         reason: Option<SharedString>,
         cx: &mut Context<Self>,
-    ) -> bool {
+    ) {
         let text = self.hand_back_draft(take, to, drain, cx);
-        let placed = if text.is_empty() {
-            true
-        } else if to == self.current_key {
-            let empty = self.input.read(cx).text().is_empty();
-            if empty {
-                self.input
-                    .update(cx, |input, cx| input.set_text(text.clone(), cx));
+        // Only the draft's own text is in the editor: a question or a queued
+        // message's edit gives it back when it is done.
+        if to == self.current_key && self.wizard.is_none() && !self.drafts.editor_borrowed() {
+            let input = self.input.clone();
+            if let Some(joined) = draft_store::joined(&text, input.read(cx).text()) {
+                input.update(cx, |input, cx| input.set_text(joined, cx));
             }
-            empty
-        } else if self.drafts.text(to).is_empty() {
-            self.drafts.save_text(to, text.clone());
-            true
         } else {
-            false
-        };
-        let unsent = (!placed).then(|| format!("This message wasn't sent: “{text}”"));
-        let failure = match (reason, unsent) {
-            (Some(reason), Some(unsent)) => Some(format!("{reason} {unsent}").into()),
-            (reason, unsent) => reason.or(unsent.map(SharedString::from)),
-        };
-        if let Some(failure) = failure {
-            self.failure = Some(failure);
+            self.drafts.join_text(to, &text);
+        }
+        if let Some(reason) = reason {
+            self.failure = Some(reason);
             self.failure_key = Some(to.to_owned());
         }
         cx.notify();
-        placed
     }
 }
 
@@ -992,27 +978,23 @@ mod tests {
             c.current_key = "chat-a".into();
             let take = c.take_draft("first".into(), false, cx);
             c.input.update(cx, |input, cx| input.set_text("newer", cx));
-            let placed = c.return_draft(take, "chat-a", &[], Some("Send failed.".into()), cx);
-            assert!(!placed);
-            assert_eq!(c.input.read(cx).text(), "newer");
-            assert_eq!(
-                c.visible_failure().as_deref(),
-                Some("Send failed. This message wasn't sent: “first”")
-            );
+            c.return_draft(take, "chat-a", &[], Some("Send failed.".into()), cx);
+            assert_eq!(c.input.read(cx).text(), "first\n\nnewer");
+            assert_eq!(c.visible_failure().as_deref(), Some("Send failed."));
 
             // The user moved on: the text waits in its own chat's draft,
             // never in the chat in front.
             let take = c.take_draft("second".into(), false, cx);
             c.current_key = "chat-b".into();
             c.input.update(cx, |input, cx| input.set_text("", cx));
-            assert!(c.return_draft(take, "chat-a", &[], None, cx));
+            c.return_draft(take, "chat-a", &[], None, cx);
             assert_eq!(c.input.read(cx).text(), "");
             assert_eq!(c.drafts.text("chat-a"), "second");
 
             // In front with an empty editor: back in the editor.
             c.current_key = "chat-a".into();
             let take = c.take_draft("third".into(), false, cx);
-            assert!(c.return_draft(take, "chat-a", &[], None, cx));
+            c.return_draft(take, "chat-a", &[], None, cx);
             assert_eq!(c.input.read(cx).text(), "third");
         });
     }

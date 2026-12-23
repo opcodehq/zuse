@@ -58,41 +58,6 @@ impl CloudTarget {
     }
 }
 impl CloudTarget {
-    /// One attempt at a command the server admits for this computer
-    /// (`QueueCommand`, `QueueMessage`): straight to the controller, which
-    /// admits it on the server. It never rides this computer's relayed
-    /// connection, which ends whenever the computer's gateway reconnects (a
-    /// runtime restart for an update, a server deploy) although admission
-    /// never needs the computer. [`crate::cloud_delivery`] repeats it.
-    pub(crate) async fn command(&self, method: &str, params: Value) -> Result<Value, RpcError> {
-        let client = self.controller.client();
-        let mut reply = client
-            .forward(
-                methods::CLOUD_RPC,
-                json!({"workspaceId":self.workspace,"expectedAccountId":self.subject,"expectedOrganizationId":self.organization,
-                    "logicalCommandId":params["cloudCommandId"],"requestId":1,"method":method,"params":params}),
-            )
-            .await?;
-        while let Some(mut frame) = reply.recv().await {
-            let (value, error) = match frame.item.take() {
-                Some(item) => (item["ok"].clone(), item["err"].as_str().map(str::to_owned)),
-                None => (Value::Null, frame.err.take()),
-            };
-            if let Some(error) = error {
-                tracing::warn!(workspace = %self.workspace, method, %error, "cloud command refused");
-                return Err(match error.strip_prefix("capability error: ") {
-                    Some(code) => RpcError::Capability(code.to_owned()),
-                    None => RpcError::Failed(error),
-                });
-            }
-            if !value.is_null() {
-                return Ok(value);
-            }
-        }
-        Err(RpcError::Transport(
-            "The cloud service closed the request before answering.".into(),
-        ))
-    }
     pub(crate) async fn unarchive(&self, command_id: &str) -> Result<Value, RpcError> {
         let value = self
             .controller
