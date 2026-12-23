@@ -61,6 +61,7 @@ pub struct PullRequestsPage {
     state: Entity<AppState>,
     scroll: widgets::PageScroll,
     settings: PullRequestSettings,
+    code_hosts: Entity<super::code_hosts::CodeHostsSection>,
     reviewer: Reviewer,
     github_app: GitHubAppStatus,
     github_app_busy: bool,
@@ -102,8 +103,11 @@ impl PullRequestsPage {
         settings: PullRequestSettings,
         cx: &mut Context<Self>,
     ) -> Self {
+        let code_hosts =
+            cx.new(|cx| super::code_hosts::CodeHostsSection::new(state.clone(), cx));
         let mut page = Self {
             state,
+            code_hosts,
             scroll: widgets::PageScroll::default(),
             settings,
             reviewer: Reviewer::Unknown,
@@ -139,6 +143,12 @@ impl PullRequestsPage {
     }
 
     pub fn dismiss_on_escape(&mut self, cx: &mut Context<Self>) -> bool {
+        if self
+            .code_hosts
+            .update(cx, |section, cx| section.dismiss_on_escape(cx))
+        {
+            return true;
+        }
         if self.github_app.pending.is_some() {
             self.cancel_github_app_sign_in(cx);
             return true;
@@ -975,6 +985,7 @@ impl Render for PullRequestsPage {
                                 ))
                                 .child(
                                     widgets::section_stack()
+                                        .child(self.code_hosts.clone())
                                         .children(github_app_section)
                                         .child(widgets::section(&theme, "Branches", branches))
                                         .child(widgets::section(&theme, "Opening pull requests", opening))

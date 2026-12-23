@@ -34,6 +34,7 @@ pub(crate) mod computers;
 pub(crate) mod squircle;
 pub use zuse_engine::cloud_ssh;
 mod background_work;
+mod code_host;
 pub mod code_reviews;
 mod comment_ui;
 pub mod comments;

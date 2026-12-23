@@ -361,10 +361,8 @@ pub(crate) fn state_glyph(state: &str, draft: bool, theme: &Theme) -> (&'static 
 }
 
 pub fn open_on_device(url: &str, device: Option<String>, window: &mut Window, cx: &mut App) {
-    // The native view reads github.com through `gh`; pull requests on other
-    // hosts open in the browser.
-    let on_github = url::Url::parse(url).is_ok_and(|url| url.host_str() == Some("github.com"));
-    if !on_github
+    // Links of no code host's shape open in the browser.
+    if zuse_protocol::code_hosts::CodeHostKind::of_url(url).is_none()
         || settings::current(cx).pull_request_destination == PullRequestDestination::External
     {
         cx.open_url(url);
@@ -1134,7 +1132,7 @@ impl PullRequestDetailPage {
                     .map(|item| (item.number, item.title.clone()))
             })
             .map_or_else(
-                || (None, "Pull request".to_owned()),
+                || (None, crate::code_host::capitalized(&crate::code_host::info(None, &self.url).noun)),
                 |(number, title)| (Some(number), title),
             )
     }
@@ -1163,15 +1161,19 @@ impl PullRequestDetailPage {
 
     pub(crate) fn watch_in_chat(&mut self, chat_id: String, cx: &mut Context<Self>) {
         self.watch_chat = Some(chat_id.clone());
-        self.link_control = Some(cx.new(|cx| {
-            crate::pull_request_link::PullRequestLinkControl::new(
-                self.state.clone(),
-                chat_id.clone(),
-                self.url.clone(),
-                self.target.clone(),
-                cx,
-            )
-        }));
+        // Only GitHub's activity reaches a linked chat.
+        let links = crate::code_host::kind_of(&self.url).info().chat_links;
+        self.link_control = links.then(|| {
+            cx.new(|cx| {
+                crate::pull_request_link::PullRequestLinkControl::new(
+                    self.state.clone(),
+                    chat_id.clone(),
+                    self.url.clone(),
+                    self.target.clone(),
+                    cx,
+                )
+            })
+        });
         self.offer_head_to_link(cx);
         self.watch_control = Some(cx.new(|cx| {
             crate::pr_watch::PrWatchControl::new(
@@ -1255,7 +1257,7 @@ impl PullRequestDetailPage {
             .gap(px(2.0))
             .children(self.link_control.clone())
             .child(
-                action("pr-open-github", "Open on GitHub", &theme)
+                action("pr-open-github", crate::code_host::open_on(&self.url), &theme)
                     .rounded_full()
                     .on_click(move |_, _, cx| cx.open_url(&external_url)),
             )
@@ -1273,7 +1275,10 @@ impl PullRequestDetailPage {
                     .debug_selector(|| "pr-toolbar-title".into())
                     .role(gpui::Role::Toolbar)
                     .aria_label(match number {
-                        Some(number) => format!("Pull request {number}: {title}"),
+                        Some(number) => format!(
+                            "{} {number}: {title}",
+                            crate::code_host::capitalized(&crate::code_host::info(None, &self.url).noun)
+                        ),
                         None => title.clone(),
                     })
                     .w_full()
@@ -1402,10 +1407,11 @@ impl PullRequestDetailPage {
             .map(|detail| detail.head_ref_name.clone())
             .filter(|branch| !branch.is_empty());
         let open_url = copy_url.clone();
+        let host = crate::code_host::info(self.detail.as_ref(), &self.url);
         let starred = crate::pull_requests::is_starred(&star_url, cx);
         let star_key = crate::pull_requests::star_key(&star_url);
-        let row = |id: &'static str, glyph: &'static str, label: &'static str| {
-            crate::popover::menu_row(theme, false, label)
+        let row = |id: &'static str, glyph: &'static str, label: SharedString| {
+            crate::popover::menu_row(theme, false, label.clone())
                 .id(id)
                 .debug_selector(move || id.to_owned())
                 .role(gpui::Role::MenuItem)
@@ -1438,7 +1444,7 @@ impl PullRequestDetailPage {
                         cx.notify();
                     }))
                     .child(
-                        row("pr-menu-timeline", crate::icons::HISTORY, "Timeline").on_click(
+                        row("pr-menu-timeline", crate::icons::HISTORY, "Timeline".into()).on_click(
                             cx.listener(|page, _, _, cx| {
                                 page.more_open = false;
                                 page.select_tab(Tab::Timeline, cx);
@@ -1448,20 +1454,20 @@ impl PullRequestDetailPage {
                     .child(crate::popover::menu_separator())
                     .when(has_detail, |el| {
                         el.child(
-                            row("pr-edit-title", crate::icons::PEN, "Edit title").on_click(
+                            row("pr-edit-title", crate::icons::PEN, "Edit title".into()).on_click(
                                 cx.listener(|page, _, window, cx| {
                                     page.begin_title_edit(window, cx)
                                 }),
                             ),
                         )
                         .child(
-                            row("pr-edit-description", crate::icons::PEN, "Edit description")
+                            row("pr-edit-description", crate::icons::PEN, "Edit description".into())
                                 .on_click(cx.listener(|page, _, window, cx| {
                                     page.begin_description_edit(window, cx)
                                 })),
                         )
                         .child(
-                            row("pr-add-reviewers", crate::icons::EYE, "Add reviewers").on_click(
+                            row("pr-add-reviewers", crate::icons::EYE, "Add reviewers".into()).on_click(
                                 cx.listener(|page, _, window, cx| {
                                     page.begin_reviewers_edit(window, cx)
                                 }),
@@ -1470,7 +1476,12 @@ impl PullRequestDetailPage {
                         .child(crate::popover::menu_separator())
                     })
                     .child(
-                        row("pr-external", crate::icons::PR_GITHUB, "Open on GitHub").on_click(
+                        row(
+                            "pr-external",
+                            crate::icons::PR_GITHUB,
+                            crate::code_host::open_on(&self.url).into(),
+                        )
+                        .on_click(
                             cx.listener(move |page, _, _, cx| {
                                 page.more_open = false;
                                 cx.open_url(&open_url);
@@ -1479,7 +1490,7 @@ impl PullRequestDetailPage {
                         ),
                     )
                     .child(
-                        row("pr-copy-url", crate::icons::COPY, "Copy link").on_click(cx.listener(
+                        row("pr-copy-url", crate::icons::COPY, "Copy link".into()).on_click(cx.listener(
                             move |page, _, _, cx| {
                                 page.more_open = false;
                                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(
@@ -1494,7 +1505,7 @@ impl PullRequestDetailPage {
                             row(
                                 "pr-copy-branch",
                                 crate::icons::GIT_BRANCH,
-                                "Copy branch name",
+                                "Copy branch name".into(),
                             )
                             .on_click(cx.listener(
                                 move |page, _, _, cx| {
@@ -1512,7 +1523,7 @@ impl PullRequestDetailPage {
                             row(
                                 "pr-add-context",
                                 crate::icons::PR_ADD_TO_CHAT,
-                                "Add to chat",
+                                "Add to chat".into(),
                             )
                             .on_click(cx.listener(
                                 |page, _, window, cx| {
@@ -1537,7 +1548,7 @@ impl PullRequestDetailPage {
                             } else {
                                 crate::icons::STAR
                             },
-                            if starred { "Unstar" } else { "Star" },
+                            if starred { "Unstar" } else { "Star" }.into(),
                         )
                         .on_click(cx.listener(move |page, _, _, cx| {
                             page.more_open = false;
@@ -1546,7 +1557,7 @@ impl PullRequestDetailPage {
                         })),
                     )
                     .child(
-                        row("pr-detail-refresh", crate::icons::REFRESH, "Refresh").on_click(
+                        row("pr-detail-refresh", crate::icons::REFRESH, "Refresh".into()).on_click(
                             cx.listener(|page, _, _, cx| {
                                 page.more_open = false;
                                 page.refresh(cx);
@@ -1561,7 +1572,7 @@ impl PullRequestDetailPage {
                             row(
                                 "pr-menu-draft",
                                 crate::icons::PULL_REQUEST_DRAFT,
-                                "Convert to draft",
+                                "Convert to draft".into(),
                             )
                             .on_click(
                                 cx.listener(|page, _, _, cx| page.update_pr(Update::MarkDraft, cx)),
@@ -1581,18 +1592,18 @@ impl PullRequestDetailPage {
                                         .flex_none()
                                         .text_color(theme.danger),
                                 )
-                                .child("Close pull request")
+                                .child(format!("Close {}", host.noun))
                                 .on_click(
                                     cx.listener(|page, _, _, cx| page.update_pr(Update::Close, cx)),
                                 ),
                         )
                     })
-                    .when(is_closed, |el| {
+                    .when(is_closed && host.reopen, |el| {
                         el.child(
                             row(
                                 "pr-menu-reopen",
                                 crate::icons::PULL_REQUEST,
-                                "Reopen pull request",
+                                format!("Reopen {}", host.noun).into(),
                             )
                             .on_click(
                                 cx.listener(|page, _, _, cx| page.update_pr(Update::Reopen, cx)),
@@ -1658,7 +1669,7 @@ impl PullRequestDetailPage {
                     .gap(px(8.0))
                     .child(super::pull_request_media::avatar_with_url(
                         &comment.author.login,
-                        comment.author.avatar_url.as_deref(),
+                        crate::code_host::face(&self.url, comment.author.avatar_url.clone()).as_deref(),
                         format!("pr-actor-{index}").into(),
                         avatar,
                         theme,
@@ -1701,7 +1712,7 @@ impl PullRequestDetailPage {
                     )
                     .when(!link.is_empty(), |el| {
                         el.child(
-                            action("pr-comment-open", "Open on GitHub", theme)
+                            action("pr-comment-open", crate::code_host::open_on(&self.url), theme)
                                 .on_click(move |_, _, cx| cx.open_url(&link)),
                         )
                     }),
@@ -1816,7 +1827,7 @@ impl PullRequestDetailPage {
             .hover(|style| style.bg(theme.glass_hover()))
             .child(super::pull_request_media::avatar_with_url(
                 &root.author.login,
-                root.author.avatar_url.as_deref(),
+                crate::code_host::face(&self.url, root.author.avatar_url.clone()).as_deref(),
                 format!("pr-thread-avatar-{thread_ix}").into(),
                 16.0,
                 theme,
@@ -2169,9 +2180,10 @@ impl PullRequestDetailPage {
         let engine = route.engine;
         self.loading = true;
         self.error = None;
+        let failed_url = self.url.clone();
         self.task = Some(cx.spawn(async move |this, cx| {
             let result = read_request(&engine, methods::GET_CHANGE_REQUEST, params, cx.background_executor().clone()).await
-                .map_err(|error| format!("Couldn’t load this pull request. {}", failure_reason(&error)))
+                .map_err(|error| format!("Couldn’t load this {}. {}", crate::code_host::info(None, &failed_url).noun, crate::code_host::failure(&failed_url, &error)))
                 .and_then(|value| serde_json::from_value::<ChangeRequestDetail>(value).map_err(|_| "The device sent a pull request this version can’t read. Update Zuse on the selected device.".to_owned()));
             // Large descriptions and review threads must not stall the UI thread.
             let result = cx.background_executor().spawn(async move {
@@ -2512,7 +2524,7 @@ impl PullRequestDetailPage {
                 cx.background_executor().clone(),
             )
             .await
-            .map_err(|error| format!("Couldn’t load the diff. {}", failure_reason(&error)))
+            .map_err(|error| format!("Couldn’t load the diff. {}", crate::code_host::failure(&failed_url, &error)))
             .and_then(|value| {
                 serde_json::from_value::<String>(value)
                     .map_err(|_| "The device returned an invalid diff.".to_owned())
@@ -2829,7 +2841,11 @@ impl PullRequestDetailPage {
                 })
                 .when(mode == EditMode::Reviewers, |el| {
                     el.child(field(
-                        "GitHub usernames or team slugs",
+                        if crate::code_host::kind_of(&self.url) == zuse_protocol::code_hosts::CodeHostKind::Github {
+                            "GitHub usernames or team slugs"
+                        } else {
+                            "Usernames"
+                        },
                         self.edit_reviewers.clone(),
                     ))
                 })
@@ -3821,7 +3837,12 @@ fn activity_time(raw: &str) -> String {
         .unwrap_or_else(|_| raw.to_owned())
 }
 
-fn action(id: &'static str, label: &'static str, theme: &Theme) -> gpui::Stateful<gpui::Div> {
+fn action(
+    id: &'static str,
+    label: impl Into<SharedString>,
+    theme: &Theme,
+) -> gpui::Stateful<gpui::Div> {
+    let label = label.into();
     let icon_only = matches!(
         id,
         "pr-more"
@@ -3855,7 +3876,7 @@ fn action(id: &'static str, label: &'static str, theme: &Theme) -> gpui::Statefu
         .id(id)
         .debug_selector(move || id.to_owned())
         .role(gpui::Role::Button)
-        .aria_label(label)
+        .aria_label(label.clone())
         .tab_index(0)
         .border_1()
         .border_color(gpui::transparent_black())
@@ -3871,7 +3892,7 @@ fn action(id: &'static str, label: &'static str, theme: &Theme) -> gpui::Statefu
                 .px_0()
                 .py_0()
                 .justify_center()
-                .tip(label)
+                .tip(label.clone())
         })
         .children(glyph.map(|glyph| {
             crate::icons::icon(glyph)
@@ -3901,13 +3922,18 @@ fn ci_status(detail: &ChangeRequestDetail) -> &'static str {
     }
 }
 
-fn assessment_ci_empty_copy(detail: &ChangeRequestDetail) -> &'static str {
+fn assessment_ci_empty_copy(detail: &ChangeRequestDetail) -> SharedString {
     if Facts::from_detail(detail).assess().ci.state == CiState::Unknown {
-        "CI metadata is unavailable. Refresh to try again."
+        "CI metadata is unavailable. Refresh to try again.".into()
     } else if Facts::from_detail(detail).assess().ci.state == CiState::NoChecks {
-        "No checks reported."
+        "No checks reported.".into()
     } else {
-        "Check details are unavailable. Open this pull request on GitHub."
+        let host = crate::code_host::info(Some(detail), &detail.url);
+        format!(
+            "Check details are unavailable. Open this {} on {}.",
+            host.noun, host.name
+        )
+        .into()
     }
 }
 
@@ -3991,7 +4017,10 @@ impl Render for PullRequestDetailPage {
                 .detail
                 .as_ref()
                 .is_some_and(|detail| detail.activity_comments().next().is_none());
-        if self.tab == Tab::Summary && self.detail.is_some() {
+        if self.tab == Tab::Summary
+            && self.detail.is_some()
+            && crate::code_host::info(self.detail.as_ref(), &self.url).chat_links
+        {
             if self.zuse_review.is_none() {
                 let review = cx.new(|cx| {
                     crate::code_reviews::PullRequestReview::new(

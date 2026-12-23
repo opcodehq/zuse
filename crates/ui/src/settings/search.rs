@@ -262,6 +262,23 @@ pub const ENTRIES: &[SettingEntry] = &[
     // ---- Pull requests ----
     SettingEntry {
         section: SettingsSection::PullRequests,
+        group: "Code hosts",
+        title: "Code hosts",
+        description: "Connect GitLab, Bitbucket, Gitea, Forgejo or Azure DevOps with an access token.",
+        keywords: &[
+            "github",
+            "gitlab",
+            "bitbucket",
+            "gitea",
+            "forgejo",
+            "azure",
+            "merge request",
+            "token",
+            "self-hosted",
+        ],
+    },
+    SettingEntry {
+        section: SettingsSection::PullRequests,
         group: "Branches",
         title: "Branch prefix",
         description: "Prefix used when chats create new Git branches for pull requests.",

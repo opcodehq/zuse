@@ -232,7 +232,7 @@ impl ChatSurface {
                 Ok(value) => value["refusal"].as_str().map(str::to_owned),
                 Err(error) => Some(format!(
                     "Couldn’t update the pull request. {}",
-                    crate::pull_request_detail::failure_reason(&error)
+                    crate::code_host::failure(&url, &error)
                 )),
             };
             let _ = this.update(cx, |this, cx| {
@@ -303,7 +303,7 @@ impl ChatSurface {
                     .when_some(step.filter(|_| !self.chat.summary_pr.busy), |meta, step| {
                         meta.child(self.render_next_step(step, theme, cx))
                     })
-                    .child(SharedString::from(format!("#{}", model.number)))
+                    .child(model.number.clone())
                     .child(if self.chat.summary_pr.busy {
                         crate::loaders::retro_loader(
                             "session-info-pull-request-busy",
@@ -531,7 +531,7 @@ impl ChatSurface {
                 theme,
                 "pr-menu-github",
                 icons::PR_GITHUB,
-                "Open on GitHub",
+                crate::code_host::open_on(&github_url),
                 true,
                 None,
                 cx,
@@ -551,7 +551,7 @@ impl ChatSurface {
         theme: &Theme,
         id: &'static str,
         glyph: &'static str,
-        label: &'static str,
+        label: impl Into<SharedString>,
         enabled: bool,
         meta: Option<AnyElement>,
         cx: &mut Context<Self>,
@@ -678,6 +678,7 @@ impl ChatSurface {
         };
         let count = |n: usize| (n > 0).then(|| SharedString::from(n.to_string()));
         let open = detail.state == "OPEN";
+        let host = crate::code_host::info(Some(&detail), &detail.url);
         let mut card = popover::popover_card(theme)
             .w(px(236.0))
             .relative()
@@ -740,6 +741,9 @@ impl ChatSurface {
                     ("pr-merge-commit", "Create a merge commit", Method::Merge),
                     ("pr-merge-rebase", "Rebase and merge", Method::Rebase),
                 ] {
+                    if !host.merge_methods.contains(&method) {
+                        continue;
+                    }
                     card = card.child(item(id, icons::GIT_MERGE, label, mergeable, None).when(
                         mergeable,
                         |row| {
@@ -762,6 +766,8 @@ impl ChatSurface {
                         .on_click(cx.listener(move |this, _, _, cx| {
                             update(this, Update::DisableAutoMerge, cx)
                         }))
+                    } else if !host.auto_merge {
+                        div()
                     } else {
                         item(
                             "pr-merge-auto",
@@ -813,7 +819,8 @@ impl ChatSurface {
                             }))
                         }),
                     )
-                    .child(if detail.state == "CLOSED" {
+                    .children(if detail.state == "CLOSED" {
+                        host.reopen.then(|| {
                         item(
                             "pr-status-reopen",
                             icons::PULL_REQUEST,
@@ -824,8 +831,9 @@ impl ChatSurface {
                         .on_click(
                             cx.listener(move |this, _, _, cx| update(this, Update::Reopen, cx)),
                         )
+                        })
                     } else {
-                        item(
+                        Some(item(
                             "pr-status-close",
                             icons::PULL_REQUEST_CLOSED,
                             "Close",
@@ -834,7 +842,7 @@ impl ChatSurface {
                         )
                         .on_click(
                             cx.listener(move |this, _, _, cx| update(this, Update::Close, cx)),
-                        )
+                        ))
                     });
             }
         }

@@ -187,8 +187,9 @@ impl PullRequestDetailPage {
                 .await
                 .map_err(|error| {
                     format!(
-                        "Couldn’t confirm your comment was posted. {} Your draft is kept; check GitHub before sending again.",
-                        super::failure_reason(&error)
+                        "Couldn’t confirm your comment was posted. {} Your draft is kept; check {} before sending again.",
+                        crate::code_host::failure(&url, &error),
+                        crate::code_host::kind_of(&url).name()
                     )
                 })
                 .and_then(|value| {
@@ -395,7 +396,7 @@ impl PullRequestDetailPage {
                     .w_full()
                     .child(super::super::pull_request_media::avatar_with_url(
                         &choice.login,
-                        choice.avatar_url.as_deref(),
+                        crate::code_host::face(&self.url, choice.avatar_url.clone()).as_deref(),
                         format!("pr-mention-avatar-{index}").into(),
                         18.0,
                         theme,

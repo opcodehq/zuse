@@ -241,6 +241,9 @@ icon_assets![
     (HALF_CIRCLE_FILLED, "half-circle-filled"),
     (CHAT_FILLED, "chat-filled"),
     (SITE_GITLAB, "site-gitlab"),
+    (SITE_BITBUCKET, "site-bitbucket"),
+    (SITE_GITEA, "site-gitea"),
+    (SITE_AZURE, "site-azure"),
     (SITE_FIGMA, "site-figma"),
     (SITE_NOTION, "site-notion"),
     (SITE_LINEAR, "site-linear"),
@@ -277,6 +280,18 @@ pub const PR_ADD_TO_CHAT: &str = "icons/pr-add-to-chat.svg";
 pub const PR_GITHUB: &str = "icons/pr-github.svg";
 /// A thought in the agent's activity.
 pub const BRAIN: &str = "icons/brain.svg";
+
+/// A code host's mark.
+pub fn code_host(kind: zuse_protocol::code_hosts::CodeHostKind) -> &'static str {
+    use zuse_protocol::code_hosts::CodeHostKind as Kind;
+    match kind {
+        Kind::Github => SITE_GITHUB,
+        Kind::Gitlab => SITE_GITLAB,
+        Kind::Bitbucket => SITE_BITBUCKET,
+        Kind::Gitea => SITE_GITEA,
+        Kind::Azure => SITE_AZURE,
+    }
+}
 
 /// The cloud computer card's machine rows.
 pub const CLOUD_CPU: &str = "icons/cloud-cpu.svg";

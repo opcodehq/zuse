@@ -37,6 +37,7 @@ mod managed_access;
 pub mod notifications;
 pub mod pairing;
 pub mod plugins;
+mod code_hosts;
 pub mod pull_requests;
 pub mod search;
 pub mod shortcuts;

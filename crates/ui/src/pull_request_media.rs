@@ -662,6 +662,10 @@ pub(super) fn avatar_with_url(
     // A picture GitHub gave for this account anywhere (the board, a
     // comment) serves wherever it comes without one, so the same person
     // looks the same across the page.
+    // An empty address is an account that isn't GitHub's: only its initial.
+    if avatar_url == Some("") {
+        return fallback();
+    }
     let trusted = avatar_url.and_then(trusted_avatar_url);
     if let Some(url) = &trusted {
         remember_avatar(login, url);

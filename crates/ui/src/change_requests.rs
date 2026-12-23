@@ -44,7 +44,11 @@ impl ChangeRequestBadgeTone {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ChangeRequestBadgeModel {
+    /// With its host's mark, such as `#12`.
     pub number: SharedString,
+    /// "PR" or "MR".
+    pub abbreviation: SharedString,
+    pub noun: SharedString,
     pub state_label: &'static str,
     pub title: SharedString,
     pub tone: ChangeRequestBadgeTone,
@@ -52,17 +56,20 @@ pub(crate) struct ChangeRequestBadgeModel {
 
 impl ChangeRequestBadgeModel {
     pub fn from_summary(summary: &ChangeRequestSummary) -> Self {
-        Self::from_fields(summary.number, &summary.title, summary.state)
+        Self::from_fields(&summary.url, summary.number, &summary.title, summary.state)
     }
 
-    fn from_fields(number: u64, title: &str, state: ChangeRequestState) -> Self {
+    fn from_fields(url: &str, number: u64, title: &str, state: ChangeRequestState) -> Self {
         let (state_label, tone) = match state {
             ChangeRequestState::Open => ("Open", ChangeRequestBadgeTone::Open),
             ChangeRequestState::Merged => ("Merged", ChangeRequestBadgeTone::Merged),
             ChangeRequestState::Closed => ("Closed", ChangeRequestBadgeTone::Closed),
         };
+        let host = crate::code_host::info(None, url);
         Self {
-            number: number.to_string().into(),
+            number: crate::code_host::number(url, number).into(),
+            abbreviation: host.abbreviation.into(),
+            noun: host.noun.into(),
             state_label,
             title: title.replace(['\r', '\n'], " ").into(),
             tone,
@@ -101,8 +108,8 @@ impl Render for ChangeRequestTooltip {
                     .font_weight(gpui::FontWeight::MEDIUM)
                     .text_color(self.model.tone.color(theme))
                     .child(SharedString::from(format!(
-                        "PR #{} · {}",
-                        self.model.number, self.model.state_label
+                        "{} {} · {}",
+                        self.model.abbreviation, self.model.number, self.model.state_label
                     ))),
             )
             .child(
@@ -239,8 +246,10 @@ pub(crate) fn pull_request_state_inline(
     let color = model.tone.color(theme);
     let tooltip_model = model.clone();
     let accessible_label = format!(
-        "Pull request {} {}: {}",
-        model.number, model.state_label, model.title
+        "{} {} {}: {}",
+        crate::code_host::capitalized(&model.noun),
+        model.number,
+        model.state_label, model.title
     );
     let url = summary.url;
     div()
@@ -284,7 +293,7 @@ pub(crate) fn pull_request_state_inline(
         .child(
             div()
                 .flex_none()
-                .child(SharedString::from(format!("#{}", model.number))),
+                .child(model.number.clone()),
         )
         .into_any_element()
 }
@@ -298,7 +307,7 @@ pub(crate) fn pull_request_list_badge(
 ) -> AnyElement {
     render_badge_model(
         id,
-        ChangeRequestBadgeModel::from_fields(item.number, &item.title, item.state),
+        ChangeRequestBadgeModel::from_fields(&item.url, item.number, &item.title, item.state),
         item.url.clone(),
         ChangeRequestBadgeSurface::Sidebar,
         None,
@@ -323,8 +332,8 @@ fn render_badge_model(
     let composer = surface == ChangeRequestBadgeSurface::Composer;
     let inline = surface == ChangeRequestBadgeSurface::SidebarInline;
     let accessible_label = format!(
-        "{} pull request #{}: {}",
-        model.state_label, model.number, model.title
+        "{} {} {}: {}",
+        model.state_label, model.noun, model.number, model.title
     );
 
     div()
@@ -378,7 +387,7 @@ fn render_badge_model(
             div()
                 .font_family(theme.font_mono.clone())
                 .child(crate::popover::search_highlight(
-                    format!("#{}", model.number).into(),
+                    model.number.clone(),
                     query,
                     theme,
                 )),

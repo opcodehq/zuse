@@ -194,8 +194,9 @@ impl PullRequestDetailPage {
                                     .text_size(crate::typography::text_xs())
                                     .text_color(theme.text_muted)
                                     .when_some(login, |el, login| {
-                                        el.child(crate::pull_request_media::avatar(
+                                        el.child(crate::pull_request_media::avatar_with_url(
                                             login,
+                                            crate::code_host::face(&self.url, None).as_deref(),
                                             format!("pr-commit-author-{index}").into(),
                                             14.0,
                                             theme,
@@ -269,7 +270,7 @@ impl PullRequestDetailPage {
                                                     format!("pr-open-commit-{index}")
                                                 })
                                                 .role(gpui::Role::Link)
-                                                .aria_label("Open commit on GitHub")
+                                                .aria_label(format!("Open commit on {}", crate::code_host::kind_of(&self.url).name()))
                                                 .tab_index(0)
                                                 .size(px(20.0))
                                                 .flex_none()
@@ -277,7 +278,7 @@ impl PullRequestDetailPage {
                                                 .items_center()
                                                 .justify_center()
                                                 .cursor_pointer()
-                                                .tip("Open commit on GitHub")
+                                                .tip(format!("Open commit on {}", crate::code_host::kind_of(&self.url).name()))
                                                 .child(
                                                     crate::icons::icon(
                                                         crate::icons::ARROW_UP_RIGHT,
@@ -321,7 +322,7 @@ impl PullRequestDetailPage {
         if commits.len() >= 100 {
             let url = format!("{}/commits", self.url.trim_end_matches('/'));
             body = body.child(
-                action("pr-timeline-more", "View full history on GitHub", theme)
+                action("pr-timeline-more", format!("View full history on {}", crate::code_host::kind_of(&self.url).name()), theme)
                     .mt(px(12.0))
                     .self_start()
                     .on_click(move |_, _, cx| cx.open_url(&url)),

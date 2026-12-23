@@ -1079,7 +1079,7 @@ impl PullRequestsPage {
                     serde_json::from_value::<Option<String>>(value)
                         .map_err(|_| "The device returned an unreadable repository. Try again.")
                         .and_then(|repo| repo.filter(|repo| valid_repository_filter(repo))
-                            .ok_or("This project has no GitHub remote. Enter owner/repository to open it directly."))
+                            .ok_or("This project has no remote on GitHub or a connected code host. Enter owner/repository to open it directly."))
                 }
                 futures::future::Either::Left((Err(_), _)) => Err("Couldn’t read this project’s repository. Check the device connection and try again."),
                 futures::future::Either::Right(_) => Err("Repository detection timed out. Try again or enter owner/repository."),
@@ -2307,7 +2307,7 @@ impl PullRequestsPage {
             PullRequestsLoadState::Failed(error) => error_copy(error),
             _ if self.repository.is_none() => (
                 "Choose a repository".into(),
-                "No GitHub repository was found for this project. Choose one to load your open pull requests.".into(),
+                "No repository was found for this project. Choose one to load your open pull requests.".into(),
             ),
             PullRequestsLoadState::Idle => (
                 "Ready when you are".into(),
@@ -2732,7 +2732,7 @@ impl Render for PullRequestsPage {
             .aria_description(if loading {
                 "Loading pull requests"
             } else {
-                "Fetch the latest results from GitHub"
+                "Fetch the latest results"
             })
             .tab_index(0)
             .flex_none()
@@ -3385,7 +3385,7 @@ fn render_pr_meta(item: &ChangeRequestListItem, tight: bool, theme: &Theme) -> A
                 .min_w_0()
                 .child(super::pull_request_media::avatar_with_url(
                     &item.author.login,
-                    item.author.avatar_url.as_deref(),
+                    crate::code_host::face(&item.url, item.author.avatar_url.clone()).as_deref(),
                     format!("pr-list-author-{}", pull_request_key(item)).into(),
                     16.0,
                     theme,
@@ -3655,14 +3655,15 @@ fn toast_page_error(error: &PullRequestsPageError, suffix: Option<&str>, cx: &mu
 
 fn valid_repository_filter(value: &str) -> bool {
     let parts: Vec<_> = value.split('/').collect();
-    parts.len() == 2
+    // `owner/repository` on GitHub, `host/path` on other code hosts.
+    parts.len() >= 2
         && parts.iter().all(|part| {
             !part.is_empty()
                 && *part != "."
                 && *part != ".."
                 && part
                     .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+                    .all(|b| b.is_ascii_alphanumeric() || b"-_.:%".contains(&b))
         })
 }
 

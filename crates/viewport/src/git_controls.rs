@@ -314,7 +314,10 @@ impl GitControls {
             Err(error) => {
                 if mutation {
                     self.notice = Some(if self.pending_pr {
-                        format!("{error} Check pull requests before trying Create again.")
+                        format!(
+                            "{error} Check {}s before trying Create again.",
+                            self.host().noun
+                        )
                     } else {
                         error
                     });
@@ -486,6 +489,13 @@ impl GitControls {
             .when(self.pending.is_some(), |d| d.opacity(0.45))
     }
     /// The one filled button a view offers.
+    /// How the branch's code host names its pull requests.
+    fn host(&self) -> zuse_protocol::code_hosts::CodeHostInfo {
+        self.snapshot
+            .as_ref()
+            .and_then(|snapshot| snapshot.host.clone())
+            .unwrap_or_else(|| zuse_protocol::code_hosts::CodeHostKind::Github.info())
+    }
     fn primary_button(&self, id: impl Into<ElementId>, text: &str) -> Stateful<Div> {
         self.button(id, text)
             .border_color(self.colors.text)
@@ -563,7 +573,7 @@ impl GitControls {
                 )
                 .child(self.menu_separator())
                 .child(
-                    self.menu_item("git-create-pr", "Create pull request…")
+                    self.menu_item("git-create-pr", &format!("Create {}…", self.host().noun))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.menu_open = false;
                             this.branch_form = None;
@@ -680,7 +690,7 @@ impl Render for GitControls {
                 .primary_button("git-primary", &format!("Push {ahead}"))
                 .on_click(cx.listener(|this, _, _, cx| this.send(Some(GitOperation::Push), cx))),
             PrimaryAction::OpenPullRequest(url) => self
-                .primary_button("git-primary", "Open PR")
+                .primary_button("git-primary", &format!("Open {}", self.host().abbreviation))
                 .on_click(move |_, _, cx| cx.open_url(&url)),
         });
         let menu = self

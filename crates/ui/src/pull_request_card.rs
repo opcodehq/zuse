@@ -749,7 +749,7 @@ impl PullRequestCard {
                         cx.background_executor().clone(),
                     )
                     .await
-                    .map_err(|error| format!("Couldn't refresh this pull request. {}", failure_reason(&error)))
+                    .map_err(|error| format!("Couldn't refresh this {}. {}", crate::code_host::info(None, url).noun, crate::code_host::failure(url, &error)))
                     .and_then(|value| serde_json::from_value::<ChangeRequestDetail>(value).map(Some).map_err(|_| "The device returned an unreadable pull request. Update Zuse on the selected device.".to_string())),
                 None => Ok(None),
             };
@@ -1805,8 +1805,8 @@ impl PullRequestCard {
                 self.url.clone().map(|url| {
                     button(
                         "pr-card-github",
-                        "GitHub".into(),
-                        Some(icons::SITE_GITHUB),
+                        crate::code_host::kind_of(&url).name().into(),
+                        Some(icons::code_host(crate::code_host::kind_of(&url))),
                         theme.text_muted,
                     )
                     .on_click(move |_, _, cx| cx.open_url(&url))
@@ -2016,7 +2016,7 @@ pub fn composer_chips(
         .child(
             div()
                 .text_color(theme.text)
-                .child(SharedString::from(format!("#{}", summary.number))),
+                .child(SharedString::from(crate::code_host::number(&summary.url, summary.number))),
         )
         .child(div().text_color(tone).child(label));
     Some(

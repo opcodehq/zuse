@@ -76,7 +76,7 @@ pub(super) fn short_reference(url: &str, number: u64) -> String {
         .filter(|repository| !repository.is_empty());
     match repository {
         Some(repository) => format!("{repository}#{number}"),
-        None => format!("#{number}"),
+        None => crate::code_host::number(url, number),
     }
 }
 
@@ -597,6 +597,7 @@ impl PullRequestDetailPage {
                     })
                     .child(text)
             };
+            let host = crate::code_host::info(Some(detail), &self.url);
             let methods: Vec<AnyElement> = [
                 (
                     "pr-merge-squash",
@@ -618,6 +619,7 @@ impl PullRequestDetailPage {
                 ),
             ]
             .into_iter()
+            .filter(|(_, _, _, method)| host.merge_methods.contains(method))
             .map(|(id, title, about, method)| {
                 let enabled = live || mode != MergeMenu::Now;
                 choice(id, title, about.into(), enabled, false)
@@ -641,12 +643,12 @@ impl PullRequestDetailPage {
                     let (title, about) = if mode == MergeMenu::WhenReady {
                         (
                             "Enable auto-merge",
-                            "Merges once checks pass and GitHub's requirements are met.",
+                            format!("Merges once checks pass and {}'s requirements are met.", host.name),
                         )
                     } else {
                         (
                             "Force merge",
-                            "Asks GitHub to merge now. Branch protection still applies.",
+                            format!("Asks {} to merge now. Branch protection still applies.", host.name),
                         )
                     };
                     body.push(
@@ -713,7 +715,7 @@ impl PullRequestDetailPage {
                     }
                     if can_defer {
                         let drills = [
-                            armed.is_none().then_some((
+                            (armed.is_none() && host.auto_merge).then_some((
                                 "pr-merge-auto",
                                 "Enable auto-merge",
                                 "Merge when checks pass",
@@ -953,12 +955,16 @@ impl PullRequestDetailPage {
             let result = match futures::future::select(call, deadline).await {
                 futures::future::Either::Left((result, _)) => result.map_err(|error| {
                     format!(
-                        "Couldn't confirm the update. {} Check GitHub before trying again.",
-                        failure_reason(&error)
+                        "Couldn't confirm the update. {} Check {} before trying again.",
+                        crate::code_host::failure(&url, &error),
+                        crate::code_host::kind_of(&url).name()
                     )
                 }),
                 futures::future::Either::Right(_) => {
-                    Err("The update timed out. Check GitHub before trying again.".into())
+                    Err(format!(
+                        "The update timed out. Check {} before trying again.",
+                        crate::code_host::kind_of(&url).name()
+                    ))
                 }
             };
             let accepted = result
@@ -979,11 +985,11 @@ impl PullRequestDetailPage {
                 let outcome = match futures::future::select(call, deadline).await {
                     futures::future::Either::Left((result, _)) => result
                         .map(|_| ())
-                        .map_err(|error| failure_reason(&error).to_owned()),
-                    futures::future::Either::Right(_) => Err(
-                        "The comment request timed out; check GitHub before posting it again."
-                            .into(),
-                    ),
+                        .map_err(|error| crate::code_host::failure(&url, &error).into_owned()),
+                    futures::future::Either::Right(_) => Err(format!(
+                        "The comment request timed out; check {} before posting it again.",
+                        crate::code_host::kind_of(&url).name()
+                    )),
                 };
                 let key = (target.clone(), url.clone());
                 let mut kept = cache.borrow_mut();
@@ -1018,7 +1024,8 @@ impl PullRequestDetailPage {
                                 .update(cx, |input, cx| input.set_text(&body, cx));
                         }
                         notice = Some(format!(
-                            "GitHub took the merge, but the comment wasn't posted. {reason}"
+                            "{} took the merge, but the comment wasn't posted. {reason}",
+                            crate::code_host::kind_of(&page.url).name()
                         ));
                     }
                     None => {}
@@ -1423,7 +1430,7 @@ impl PullRequestDetailPage {
             .text_size(crate::typography::text_sm())
             .child(super::super::pull_request_media::avatar_with_url(
                 &detail.author.login,
-                self.author_avatar(detail).as_deref(),
+                crate::code_host::face(&self.url, self.author_avatar(detail)).as_deref(),
                 "pr-author".into(),
                 22.0,
                 theme,
@@ -1742,7 +1749,7 @@ impl PullRequestDetailPage {
                             .tip(login.clone())
                             .child(super::super::pull_request_media::avatar_with_url(
                                 &login,
-                                url.as_deref(),
+                                crate::code_host::face(&page_url, url).as_deref(),
                                 format!("{prefix}-avatar-{index}").into(),
                                 STATUS_AVATAR,
                                 theme,
@@ -2141,7 +2148,7 @@ impl PullRequestDetailPage {
                     .aria_label(format!("Request a review from {login}"))
                     .child(super::super::pull_request_media::avatar_with_url(
                         &login,
-                        avatar.as_deref(),
+                        crate::code_host::face(&self.url, avatar).as_deref(),
                         format!("pr-reviewer-avatar-{ix}").into(),
                         18.0,
                         theme,
@@ -2244,7 +2251,13 @@ impl PullRequestDetailPage {
                         .text_size(crate::typography::text_xs())
                         .text_color(theme.text_muted)
                         .child(if query.is_empty() {
-                            "Type a GitHub username or team, then Enter"
+                            if crate::code_host::kind_of(&self.url)
+                                == zuse_protocol::code_hosts::CodeHostKind::Github
+                            {
+                                "Type a GitHub username or team, then Enter"
+                            } else {
+                                "Type a username, then Enter"
+                            }
                         } else {
                             "Press Enter to request a review"
                         }),
