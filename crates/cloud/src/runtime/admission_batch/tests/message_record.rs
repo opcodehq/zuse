@@ -2033,7 +2033,8 @@ async fn a_wake_that_fails_is_asked_three_times_then_the_computer_needs_attentio
     assert_eq!(wakes(&f).await, 0);
     assert_eq!(wake_tries(&f, "m1").await.0, 3);
     assert_eq!(shown(&f, "m1").await, attention, "still said so");
-    // Removed and sent again, it is a new wish.
+    // Removed, its id is spent; the same words sent as a new message are a
+    // new wish.
     let revision = stored(&f, "m1").await["revision"].as_i64().unwrap();
     let remove = w::Request {
         command_id: "remove".into(),
@@ -2046,11 +2047,11 @@ async fn a_wake_that_fails_is_asked_three_times_then_the_computer_needs_attentio
         },
     };
     send(&f, remove, f.now + 1_000_001).await.unwrap();
-    let mut again = queue("m1", "Hello again");
-    again.command_id = "c:m1:again".into();
-    send(&f, again, f.now + 1_000_002).await.unwrap();
+    send(&f, queue("m2", "Hello again"), f.now + 1_000_002)
+        .await
+        .unwrap();
     assert_eq!(wakes(&f).await, 1);
-    assert_eq!(wake_tries(&f, "m1").await, (1, Some(f.now + 1_030_002)));
+    assert_eq!(wake_tries(&f, "m2").await, (1, Some(f.now + 1_030_002)));
     f.close().await;
 }
 
