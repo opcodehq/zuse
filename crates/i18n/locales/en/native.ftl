@@ -444,6 +444,31 @@ native-run_on_worktree_creation = Run on worktree creation
 
 native-runs_on_new_worktrees = Runs on new worktrees
 
+native-run_automatically_on_worktree_removal = Run automatically on worktree removal
+
+# What each new Git worktree of a project gets: network ports and copied files.
+native-worktree_environment = Worktree environment
+
+native-used_for_each_new_worktree_of_this_project = Used for each new worktree of this project.
+
+native-ports_per_worktree = Ports per worktree
+
+native-files_to_copy = Files to copy
+
+native-one_path_per_line_only_files_git_ignores_are_copied = One path per line. Only files Git ignores are copied.
+
+# zuse.json is a file name; do not translate it.
+native-use_zuse_json = Use zuse.json
+
+# A network port number.
+native-port = Port
+
+native-ports = Ports
+
+native-copy_port = Copy port { $port }
+
+native-port_copied = Port { $port } copied
+
 native-available_in_project_files = Available in project files
 
 native-review_and_import = Review and import

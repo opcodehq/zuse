@@ -1,4 +1,4 @@
-// Captures worktree environments: settings, setup output, session details, terminals and teardown.
+// Captures worktree environments: actions, settings, setup output, terminals, session details and teardown.
 // Everything but the agent is real: the engine makes real Git worktrees and runs real commands in them.
 // Usage: ZUSE_SHOTS=<folder> node e2e/capture-worktree-env.mjs
 import { buildApp, openBrowser, startEngine } from "./harness.mjs";
@@ -62,13 +62,28 @@ const openCard = async () => { await page.press(`[aria-label="Toggle environment
 const closeCard = async () => { if (await page.eval(`!!document.querySelector(${q(card)})`)) { await page.press(`[aria-label="Toggle environment summary"]`); await page.waitFor(`!document.querySelector(${q(card)})`); } };
 const terminalText = `[...document.querySelectorAll(".ws-term-view:not([hidden]) .xterm-rows > div")].map((e) => e.textContent).join("\\n")`;
 const environment = (id) => engine.rpc("GetWorktreeEnvironment", { chatId: id });
-const saveAction = async (label, name, command) => {
-  await page.press(`[aria-label="Add ${label} action"]`);
+const openActions = async () => {
+  await openCard();
+  await page.waitFor(`!!document.querySelector(".pj-actions-head")`);
+  if (await page.eval(`document.querySelector(".pj-actions-head").ariaExpanded === "false"`)) await page.press(".pj-actions-head");
+};
+const addAction = async (name, command, when) => {
+  await openActions();
+  await pick(`${card} button`, "Add action");
   await page.waitFor(`!!document.querySelector("#pj-action-name")`);
   await fill("#pj-action-name", name);
   await fill("#pj-action-command", command);
+  await pick(".dialog .pj-check", `Run automatically on worktree ${when}`);
+};
+const saveAction = async () => {
   await pick(".dialog button", "Save action");
-  await page.waitFor(`!!document.querySelector("#pj-env-ports") && !!document.querySelector('[aria-label="Edit ${label} action"]')`);
+  await page.waitFor(`!document.querySelector("#pj-action-name")`);
+  await closeCard();
+};
+const openSettings = async () => {
+  await openActions();
+  await pick(`${card} button`, "Worktree environment");
+  await page.waitFor(`!!document.querySelector("#pj-env-ports")`);
 };
 const forkIntoWorktree = async (source) => {
   await page.press(`[aria-label="Fork chat"]`);
@@ -91,22 +106,45 @@ try {
   await send("Which port do you have?");
   await page.waitFor(`document.body.innerText.includes("ZUSE_PORT is not set here.")`, 30000);
 
-  // The project's settings: what zuse.json says, then a setup and a teardown action.
-  await openCard();
-  await pick(`${card} button`, "Actions");
-  await pick(`${card} button`, "Worktree environment");
-  await page.waitFor(`document.querySelector("#pj-env-ports")?.value === "4"`);
-  await saveAction("setup", "Install", "echo \"Setting up $ZUSE_WORKTREE_NAME\"\necho \"PORT=$ZUSE_PORT\" >> .env\ncat .env");
-  await saveAction("teardown", "Stop services", "echo \"Stopping services on port $ZUSE_PORT\"\necho 'database is still in use' >&2\nexit 1");
-  await shot("01-project-environment-settings");
-  await theme(true);
-  await shot("02-project-environment-settings-dark");
-  await theme(false);
+  // A setup and a teardown action, from the ordinary action editor.
+  await addAction("Install", "echo \"Setting up $ZUSE_WORKTREE_NAME\"\necho \"PORT=$ZUSE_PORT\" >> .env\ncat .env", "creation");
+  await saveAction();
+  await addAction("Stop services", "echo \"Stopping services on port $ZUSE_PORT\"\necho 'database is still in use' >&2\nexit 1", "removal");
+  await shot("01-action-editor-run-on-removal");
+  await saveAction();
+  await openActions();
+  await page.waitFor(`document.querySelector(${q(card)}).innerText.includes("Worktree environment")`);
+  await shot("02-actions-and-worktree-environment-link");
+  await closeCard();
+
+  // The project's settings: what zuse.json says, refused values, and a saved change.
+  await openSettings();
+  assert.equal(await page.eval(`document.querySelector("#pj-env-ports").value`), "4");
+  await fill("#pj-env-ports", "80");
+  await pick(".dialog button", "Save");
+  await page.waitFor(`document.querySelector(".pj-editor-error")?.innerText.includes("0 to 50")`);
+  await shot("03-refused-port-count");
+  await fill("#pj-env-ports", "5");
   await fill("#pj-env-files", "../outside.env");
   await pick(".dialog button", "Save");
-  await page.waitFor(`!!document.querySelector(".pj-editor-error")`);
-  await shot("03-refused-path");
+  await page.waitFor(`document.querySelector(".pj-editor-error")?.innerText.includes("inside the project")`);
+  await shot("04-refused-path");
   await fill("#pj-env-files", ".env\n.env.local");
+  await pick(".dialog button", "Save");
+  await page.waitFor(`!document.querySelector("#pj-env-ports")`);
+  await closeCard();
+  await openSettings();
+  await page.waitFor(`document.querySelector(".dialog").innerText.includes("Use zuse.json")`);
+  await shot("05-saved-settings");
+  await theme(true);
+  await shot("06-saved-settings-dark");
+  await theme(false);
+  // Going back to the file, and saving again for the rest of the run.
+  await pick(".dialog button", "Use zuse.json");
+  await page.waitFor(`!document.querySelector("#pj-env-ports")`);
+  await closeCard();
+  await openSettings();
+  assert.equal(await page.eval(`document.querySelector("#pj-env-ports").value`), "4");
   await fill("#pj-env-ports", "5");
   await pick(".dialog button", "Save");
   await page.waitFor(`!document.querySelector("#pj-env-ports")`);
@@ -122,7 +160,7 @@ try {
   assert.ok(readFileSync(join(own.path, ".env"), "utf8").includes(`PORT=${own.ports[0]}`));
   assert.equal(execFileSync("git", ["status", "--porcelain"], { cwd: own.path, encoding: "utf8" }), "", "copies are not Git changes");
   await engine.rpc("Mutate", { op: "renameChat", chatId: first, title: "Build the checkout page" });
-  await shot("04-setup-output-ports-and-copied-files");
+  await shot("07-setup-output-ports-and-copied-files");
 
   // A terminal and the agent see the same variables.
   await page.press(`[aria-label="New terminal"]`);
@@ -134,12 +172,16 @@ try {
   await page.waitFor(`${terminalText}.includes("ZUSE_PORT_4=${own.ports[4]}")`);
   await send("Which port do you have now?");
   await page.waitFor(`document.body.innerText.includes("ZUSE_PORT is ${own.ports[0]}.")`, 30000);
-  await shot("05-terminal-and-agent-variables");
+  await shot("08-terminal-and-agent-variables");
 
   await openCard();
-  await page.waitFor(`document.querySelector(${q(card)}).innerText.includes("Ports ${own.ports[0]}")`);
-  await page.press(`${card} [aria-label="Environment"]`);
-  await shot("06-session-details-with-ports");
+  await page.waitFor(`document.querySelector(${q(card)}).innerText.includes("${own.ports[0]}–${own.ports[4]}")`);
+  await shot("09-session-details-with-ports");
+  await theme(true);
+  await shot("10-session-details-with-ports-dark");
+  await theme(false);
+  await page.press(`[aria-label="Copy port ${own.ports[0]}"]`);
+  await page.waitFor(`document.body.innerText.includes("Port ${own.ports[0]} copied")`);
   await closeCard();
 
   // A second worktree of the same project never shares a port with the first.
@@ -148,24 +190,17 @@ try {
   const other = await environment(second);
   assert.equal(other.ports.filter((port) => own.ports.includes(port)).length, 0);
   await engine.rpc("Mutate", { op: "renameChat", chatId: second, title: "Fix the cart total" });
-  await openCard();
-  await page.waitFor(`document.querySelector(${q(card)}).innerText.includes("Ports ${other.ports[0]}")`);
-  await shot("07-second-chat-different-ports");
-  await closeCard();
-
   // Archiving runs the teardown; it fails here, is reported, and the archive still completes.
   await page.press(`[data-chat-id="${first}"]`);
   await page.waitFor(`window.__zuse.view.selectedChatId === ${q(first)}`);
   await page.eval(`(document.querySelector('[aria-label="Archive Build the checkout page"]').click(), true)`);
-  await page.waitFor(`document.body.innerText.includes("Stop services (teardown) failed")`, 30000);
+  await page.waitFor(`document.body.innerText.includes("Teardown action failed: exited with status 1")`, 30000);
   assert.equal(existsSync(own.path), false, "the worktree is gone");
-  await shot("08-teardown-failure-notice");
   const after = await environment(first);
   assert.deepEqual(after.ports, []);
   assert.match(after.teardown.error, /status 1/);
   await page.waitFor(`${terminalText}.includes("database is still in use")`, 15000);
-  await openCard();
-  await shot("09-teardown-output-of-archived-chat");
+  await shot("11-teardown-failure-and-output");
   assert.deepEqual(page.errors, []);
   console.log("ok", { first: own.ports, second: other.ports, shots });
 } catch (error) {

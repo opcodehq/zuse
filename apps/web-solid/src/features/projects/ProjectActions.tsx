@@ -131,19 +131,15 @@ export function ActionDialogs() {
   );
 }
 
-/** What each new worktree of the project gets: ports, copied files, and the setup and teardown actions. */
+/** What each new worktree of the project gets: ports and copied files. */
 function EnvironmentEditor() {
   const current = () => environmentEditor();
   const snapshot = () => snapshotOf(actionsStatus(actionsContext()));
   const settings = () => snapshot()?.environment;
-  const automatic = () => [
-    { label: "Setup", action: snapshot()?.actions.find((a) => a.runOnWorktreeCreate), draft: { icon: "configure", runOnWorktreeCreate: true } as const },
-    { label: "Teardown", action: snapshot()?.actions.find((a) => a.runOnWorktreeRemove), draft: { icon: "configure", runOnWorktreeRemove: true } as const },
-  ];
   return (
     <Dialog
-      open={!!current() && !editor()}
-      onOpenChange={(open) => !open && !editor() && !current()?.saving && closeEnvironment()}
+      open={!!current()}
+      onOpenChange={(open) => !open && !current()?.saving && closeEnvironment()}
       title="Worktree environment"
       description="Used for each new worktree of this project."
     >
@@ -180,31 +176,6 @@ function EnvironmentEditor() {
               onInput={(e) => updateEnvironment({ copyFiles: e.currentTarget.value, error: null })}
             />
             <div class="pj-field-hint">One path per line. Only files Git ignores are copied.</div>
-            <For each={automatic()}>
-              {(row) => (
-                <>
-                  <span class="pj-field-label">{row.label}</span>
-                  <button
-                    type="button"
-                    class="pj-field pj-field-action"
-                    aria-label={row.action ? `Edit ${row.label.toLowerCase()} action` : `Add ${row.label.toLowerCase()} action`}
-                    title={row.action?.command}
-                    disabled={draft().saving}
-                    onClick={() => openEditor(row.action, row.draft)}
-                  >
-                    <Show when={row.action} fallback={<span class="pj-field-empty">Add action</span>}>
-                      {(action) => (
-                        <>
-                          <Icon name={actionGlyph(action().icon)} size={16} class="pj-glyph" />
-                          <span>{action().name}</span>
-                          <code>{action().command.split("\n")[0]}</code>
-                        </>
-                      )}
-                    </Show>
-                  </button>
-                </>
-              )}
-            </For>
             <Show when={draft().error}>
               <div class="pj-editor-error" role="alert">
                 {draft().error}

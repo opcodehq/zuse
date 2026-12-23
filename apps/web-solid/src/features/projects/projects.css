@@ -467,11 +467,6 @@ button.pj-crumb:hover { background: var(--pj-ink-6); color: var(--text); }
 .pj-field:focus { border-color: color-mix(in srgb, var(--text-muted) 60%, var(--border-strong)); }
 .pj-field-command { height: 88px; resize: none; font-family: var(--font-mono); font-size: var(--text-sm); line-height: 1.5; }
 .pj-field-hint { margin-top: 5px; font-size: var(--text-xs); color: var(--text-muted); }
-.pj-field-action { display: flex; align-items: center; gap: 8px; min-height: 32px; text-align: left; font-size: var(--text-sm); cursor: pointer; }
-.pj-field-action:hover { background: var(--pj-wash); }
-.pj-field-action > span { flex: none; }
-.pj-field-action > code { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-mono); font-size: var(--text-xs); color: var(--text-muted); }
-.pj-field-empty { color: var(--text-muted); }
 .pj-icons { display: flex; gap: 6px; }
 .pj-icon-choice {
   width: 34px; height: 34px;

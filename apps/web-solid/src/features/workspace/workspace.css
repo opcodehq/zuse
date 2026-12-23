@@ -84,6 +84,7 @@
 }
 .ws-summary-icon { width: 16px; height: 16px; flex-shrink: 0; display: inline-flex; align-items: center; justify-content: center; color: var(--text-muted); }
 .ws-summary-meta { flex-shrink: 0; display: inline-flex; align-items: center; gap: 6px; font-size: var(--text-xs); color: var(--text-muted); }
+.ws-summary-ports { padding-right: 4px; }
 .ws-summary-action { cursor: pointer; }
 .ws-summary-action:hover { background: color-mix(in srgb, var(--text) 6%, transparent); }
 .ws-summary-action:focus-visible { outline: none; background: color-mix(in srgb, var(--text) 6%, transparent); }
@@ -106,8 +107,6 @@
 .ws-summary-stop-all { min-height: 22px; justify-content: flex-end; }
 .ws-summary-stop-all button { border: 0; padding: 0; background: transparent; font-size: var(--text-xs); color: color-mix(in srgb, var(--text-muted) 80%, transparent); cursor: pointer; }
 .ws-summary-stop-all button:hover { color: var(--text); }
-.ws-summary-variable { min-height: 36px; padding-right: 4px; gap: 4px; color: var(--text); }
-.ws-summary-file { padding-top: 3px; padding-bottom: 3px; overflow-wrap: anywhere; }
 /* The faint rule between the workspace rows and the session's activity, fading out toward both edges. */
 .ws-fade-rule { flex-shrink: 0; height: 1px; margin: 6px 10px; background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--text) 15%, transparent) 50%, transparent); }
 
@@ -494,6 +493,8 @@
 .ws-term-tabs { height: 34px; flex-shrink: 0; display: flex; align-items: center; gap: 4px; padding: 0 8px; }
 .ws-term-tablist { flex: 1; min-width: 0; display: flex; align-items: center; gap: 4px; overflow-x: auto; scrollbar-width: none; }
 .ws-term-tab { width: 118px; }
+/* The title keeps its room; the note beside it gives way first. */
+.ws-term-tab-main > .ws-faint { flex-shrink: 100000; }
 .ws-term-body { flex: 1; min-height: 0; position: relative; }
 .ws-term-view { position: absolute; inset: 0; padding: 6px 4px 4px 10px; }
 .ws-term-view[hidden] { display: none; }

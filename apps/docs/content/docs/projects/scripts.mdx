@@ -87,7 +87,7 @@ The setup terminal starts with the worktree's ports and a line for each file tha
 
 ## Give each worktree its own ports
 
-Each new worktree reserves 10 ports that no other Zuse worktree on the computer uses, so two chats can run the same development server at the same time. A worktree keeps its ports until it is archived or deleted, including after Zuse restarts. Point your commands at the variables:
+Each new worktree reserves 10 ports that no other Zuse worktree on the computer uses, so two chats can run the same development server at the same time. A worktree keeps its ports until it is archived or removed, including after Zuse restarts. Point your commands at the variables:
 
 ```bash
 bun run dev --port "${ZUSE_PORT:-3000}"
@@ -97,7 +97,7 @@ Ports come from 20000 to 29999. Zuse skips a port that something is already list
 
 To change how many ports a project reserves, expand **Actions** in the environment summary and choose **Worktree environment**. Use a number from 0 to 50. The change applies to new worktrees.
 
-To see a worktree's ports and variables, expand **Environment** in the same summary. Each value has a copy button.
+The same summary shows a worktree chat's ports. The copy button copies the first one, which is `ZUSE_PORT`.
 
 ## Copy local files into new worktrees
 
@@ -108,15 +108,17 @@ A new worktree has only the files Git tracks. To bring ignored files such as `.e
 - A link that leads outside the project folder is skipped, and so is a file the worktree already has.
 - Up to 50 files, 5 MB each and 20 MB in total.
 
-A skipped file does not stop the worktree. The reason is shown above the setup output and under **Environment**.
+A skipped file does not stop the worktree. The reason is shown above the setup output, or in a notice when the project has no setup action.
 
 ## Clean up before a worktree is removed
 
-One action per project can have **Run automatically on worktree removal** turned on. Use it to stop containers or drop a database that belongs to the worktree. Zuse runs it in the worktree when you archive or delete the chat, before the files are removed. It has the same variables as setup.
+One action per project can have **Run automatically on worktree removal** turned on. Use it to stop containers or drop a database that belongs to the worktree. Zuse runs it in the worktree when you archive the chat, or delete it in the desktop app, before the files are removed. It has the same variables as setup.
 
-Teardown has two minutes to finish, then Zuse stops it. If it fails or is stopped, Zuse shows a notice and still archives or deletes the chat. The output of an archived chat's teardown stays in its terminal panel, in a tab named `<action name> (teardown)`, for about 30 minutes.
+Deleting a chat in the browser app keeps the worktree and its ports, so teardown does not run. Archive the chat first to clean up.
 
-Make it safe to run twice: if an archive cannot finish and you try again, teardown runs again. It does not run while another active chat uses the same worktree.
+Teardown has two minutes to finish, then Zuse stops it. If it fails or is stopped, Zuse shows a notice and still archives or deletes the chat. The output of an archived chat's teardown stays in its terminal panel, in a tab named **Teardown**, for about 30 minutes.
+
+Make it safe to run twice: if an archive cannot finish and you try again, teardown runs again. Zuse tells you when teardown ran but the worktree stayed, so you can run setup again. Teardown does not run while another active chat uses the same worktree.
 
 ## Diagnose a failed setup
 

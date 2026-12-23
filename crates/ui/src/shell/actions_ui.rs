@@ -4,7 +4,7 @@ use zuse_i18n::messages as msg;
 
 use zuse_protocol::{
     ProjectAction, ProjectActionDraft, ProjectActionIcon, ProjectActionRun, ProjectActionsSnapshot,
-    ProjectEnvironment, WorktreeTeardown,
+    ProjectEnvironment, WorktreeEnvironment, WorktreeFileCopy, WorktreeTeardown,
 };
 
 use crate::project_actions::{
@@ -28,6 +28,10 @@ impl ChatSurface {
         target_device_id: Option<String>,
         cx: &mut Context<Self>,
     ) {
+        if setup_action.is_none() && setup_error.is_none() {
+            // No setup output will say what became of the project's files.
+            self.report_copied_files(&chat_id, target_device_id.as_deref(), cx);
+        }
         if let Some(error) = setup_error {
             self.show_notice(
                 crate::toast::ToastKind::Error,
@@ -69,6 +73,37 @@ impl ChatSurface {
         cx.notify();
     }
 
+    fn report_copied_files(
+        &mut self,
+        chat_id: &str,
+        target_device_id: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(engine) = self.source().read(cx).engine().cloned() else {
+            return;
+        };
+        let mut params = serde_json::json!({ "chatId": chat_id });
+        if let Some(target) = target_device_id {
+            params["targetDeviceId"] = target.into();
+        }
+        cx.spawn(async move |this, cx| {
+            let environment = engine
+                .client()
+                .call_as::<Option<WorktreeEnvironment>>(methods::GET_WORKTREE_ENVIRONMENT, params)
+                .await;
+            let Ok(Some(environment)) = environment else {
+                return;
+            };
+            if let Some(line) = copied_files(&environment.files) {
+                this.update(cx, |this, cx| {
+                    this.show_notice(crate::toast::ToastKind::Info, line, cx)
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
     /// Keep a finished teardown's output with its archived chat.
     pub(super) fn attach_worktree_teardown(
         &mut self,
@@ -87,7 +122,7 @@ impl ChatSurface {
             (state.local_device_id.as_deref() != Some(chat.device_id.as_str()))
                 .then(|| chat.device_id.clone())
         };
-        let title = format!("{} (teardown)", teardown.action_name);
+        let title = "Teardown".to_string();
         let session = zuse_protocol::TerminalSession {
             id: terminal_id,
             cwd: String::new(),
@@ -717,7 +752,7 @@ impl ChatSurface {
                         &theme,
                         "action-teardown-toggle",
                         teardown,
-                        "Run automatically on worktree removal",
+                        tr(cx, msg::native::run_automatically_on_worktree_removal),
                     )
                     .mt(px(10.0))
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -908,15 +943,19 @@ impl ChatSurface {
         cx.notify();
     }
 
-    /// What each new worktree of the project gets: ports, copied files, and
-    /// the setup and teardown actions.
+    /// What each new worktree of the project gets: ports and copied files.
     fn render_project_environment_overlay(
         &mut self,
         viewport: gpui::Size<Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let snapshot = self.chat.project_actions.active_snapshot().cloned();
+        let from_file = self
+            .chat
+            .project_actions
+            .active_snapshot()
+            .and_then(|snapshot| snapshot.environment.as_ref())
+            .is_some_and(|settings| settings.saved && settings.in_project_file);
         let editor = self.chat.project_actions.environment.as_mut()?;
         if std::mem::take(&mut editor.focus_pending) {
             window.focus(&editor.ports.focus_handle(cx), cx);
@@ -926,159 +965,113 @@ impl ChatSurface {
         let files = editor.files.clone();
         let saving = editor.saving;
         let error = editor.error.clone();
-        let from_file = snapshot
-            .as_ref()
-            .and_then(|snapshot| snapshot.environment.as_ref())
-            .is_some_and(|settings| settings.saved && settings.in_project_file);
-        let actions = snapshot
-            .map(|snapshot| snapshot.actions)
-            .unwrap_or_default();
-        let setup = actions
-            .iter()
-            .find(|action| action.run_on_worktree_create)
-            .cloned();
-        let teardown = actions
-            .iter()
-            .find(|action| action.run_on_worktree_remove)
-            .cloned();
-        let mut card = popover::dialog_card(&theme)
-            .w(px(440.0))
-            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
-                if event.keystroke.key == "escape" {
-                    this.chat.project_actions.environment = None;
-                    cx.notify();
-                }
-            }))
-            .child(popover::dialog_title(&theme, "Worktree environment"))
-            .child(div().mt(px(6.0)).child(popover::dialog_body(
-                &theme,
-                "Used for each new worktree of this project.",
-            )))
-            .child(action_field_label(&theme, "Ports per worktree"))
-            .child(popover::dialog_field(ports.into_any_element()))
-            .child(action_field_label(&theme, "Files to copy"))
-            .child(
-                popover::dialog_field(
-                    div()
-                        .h(px(88.0))
-                        .overflow_hidden()
-                        .child(files)
-                        .into_any_element(),
-                )
-                .font_family(theme.font_mono.clone()),
-            )
-            .child(
-                div()
-                    .mt(px(5.0))
-                    .text_size(crate::typography::text_xs())
-                    .text_color(theme.text_muted)
-                    .child("One path per line. Only files Git ignores are copied."),
-            );
-        for (label, action, removal) in [("Setup", setup, false), ("Teardown", teardown, true)] {
-            let row = match &action {
-                Some(action) => div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.0))
-                    .min_w_0()
-                    .child(
-                        icon(action_icon(action.icon))
-                            .size(px(16.0))
-                            .text_color(theme.text_muted),
+        let card =
+            popover::dialog_card(&theme)
+                .w(px(440.0))
+                .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
+                    if event.keystroke.key == "escape" {
+                        this.chat.project_actions.environment = None;
+                        cx.notify();
+                    }
+                }))
+                .child(popover::dialog_title(
+                    &theme,
+                    &tr(cx, msg::native::worktree_environment),
+                ))
+                .child(div().mt(px(6.0)).child(popover::dialog_body(
+                    &theme,
+                    tr(cx, msg::native::used_for_each_new_worktree_of_this_project),
+                )))
+                .child(action_field_label(
+                    &theme,
+                    &tr(cx, msg::native::ports_per_worktree),
+                ))
+                .child(popover::dialog_field(ports.into_any_element()))
+                .child(action_field_label(
+                    &theme,
+                    &tr(cx, msg::native::files_to_copy),
+                ))
+                .child(
+                    popover::dialog_field(
+                        div()
+                            .h(px(88.0))
+                            .overflow_hidden()
+                            .child(files)
+                            .into_any_element(),
                     )
-                    .child(div().flex_none().child(action.name.clone()))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .font_family(theme.font_mono.clone())
-                            .text_size(crate::typography::text_xs())
-                            .text_color(theme.text_muted)
-                            .child(
-                                action
-                                    .command
-                                    .lines()
-                                    .next()
-                                    .unwrap_or_default()
-                                    .to_string(),
-                            ),
-                    ),
-                None => div()
-                    .text_color(theme.text_muted)
-                    .child(tr(cx, msg::native::add_action)),
-            };
-            card = card.child(action_field_label(&theme, label)).child(
-                div()
-                    .id(SharedString::from(format!("environment-{label}")))
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        let draft = ProjectActionDraft {
-                            name: String::new(),
-                            command: String::new(),
-                            icon: ProjectActionIcon::Configure,
-                            run_on_worktree_create: !removal,
-                            run_on_worktree_remove: removal,
-                        };
-                        this.open_project_action_editor(action.clone(), Some(draft), cx)
-                    }))
-                    .child(popover::dialog_field(row.into_any_element())),
-            );
-        }
-        let card = card
-            .when_some(error, |card, error| {
-                card.child(
-                    div()
-                        .mt(px(10.0))
-                        .text_size(px(12.0))
-                        .text_color(theme.danger)
-                        .child(SharedString::from(error)),
+                    .font_family(theme.font_mono.clone()),
                 )
-            })
-            .child(
-                popover::dialog_footer(&theme)
-                    .justify_between()
-                    .child(div().when(from_file && !saving, |el| {
-                        el.child(
-                            popover::btn_ghost(&theme, "Use zuse.json", "environment-from-file")
-                                .id("environment-from-file")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.save_project_environment(true, cx)
-                                })),
-                        )
-                    }))
-                    .child(
+                .child(
+                    div()
+                        .mt(px(5.0))
+                        .text_size(crate::typography::text_xs())
+                        .text_color(theme.text_muted)
+                        .child(tr(
+                            cx,
+                            msg::native::one_path_per_line_only_files_git_ignores_are_copied,
+                        )),
+                )
+                .when_some(error, |card, error| {
+                    card.child(
                         div()
-                            .flex()
-                            .gap(px(8.0))
-                            .child(
+                            .mt(px(10.0))
+                            .text_size(px(12.0))
+                            .text_color(theme.danger)
+                            .child(SharedString::from(error)),
+                    )
+                })
+                .child(
+                    popover::dialog_footer(&theme)
+                        .justify_between()
+                        .child(div().when(from_file && !saving, |el| {
+                            el.child(
                                 popover::btn_ghost(
                                     &theme,
-                                    &tr(cx, msg::common::cancel),
-                                    "environment-cancel",
+                                    &tr(cx, msg::native::use_zuse_json),
+                                    "environment-from-file",
                                 )
-                                .id("environment-cancel")
+                                .id("environment-from-file")
                                 .on_click(cx.listener(
-                                    |this, _, _, cx| {
-                                        this.chat.project_actions.environment = None;
-                                        cx.notify();
-                                    },
+                                    |this, _, _, cx| this.save_project_environment(true, cx),
                                 )),
                             )
-                            .child(
-                                popover::btn_primary(
-                                    &theme,
-                                    if saving { "Saving…" } else { "Save" },
+                        }))
+                        .child(
+                            div()
+                                .flex()
+                                .gap(px(8.0))
+                                .child(
+                                    popover::btn_ghost(
+                                        &theme,
+                                        &tr(cx, msg::common::cancel),
+                                        "environment-cancel",
+                                    )
+                                    .id("environment-cancel")
+                                    .on_click(cx.listener(
+                                        |this, _, _, cx| {
+                                            this.chat.project_actions.environment = None;
+                                            cx.notify();
+                                        },
+                                    )),
                                 )
-                                .id("environment-save")
-                                .when(!saving, |button| {
-                                    button.on_click(cx.listener(|this, _, _, cx| {
-                                        this.save_project_environment(false, cx)
-                                    }))
-                                }),
-                            ),
-                    ),
-            );
+                                .child(
+                                    popover::btn_primary(
+                                        &theme,
+                                        &if saving {
+                                            "Saving…".into()
+                                        } else {
+                                            tr(cx, msg::common::save)
+                                        },
+                                    )
+                                    .id("environment-save")
+                                    .when(!saving, |button| {
+                                        button.on_click(cx.listener(|this, _, _, cx| {
+                                            this.save_project_environment(false, cx)
+                                        }))
+                                    }),
+                                ),
+                        ),
+                );
         Some(popover::modal(
             "project-environment",
             viewport,
@@ -1092,7 +1085,7 @@ fn action_toggle(
     theme: &Theme,
     id: &'static str,
     on: bool,
-    label: &'static str,
+    label: impl Into<SharedString>,
 ) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
@@ -1115,7 +1108,28 @@ fn action_toggle(
                     el.child(icon(icons::CHECK).size(px(12.0)).text_color(theme.on_solid))
                 }),
         )
-        .child(SharedString::from(label))
+        .child(label.into())
+}
+
+/// One line on what became of the files a project copies into a new worktree.
+fn copied_files(files: &[WorktreeFileCopy]) -> Option<String> {
+    let skipped: Vec<_> = files
+        .iter()
+        .filter_map(|file| Some((&file.path, file.skipped.as_ref()?)))
+        .collect();
+    let copied = files.len() - skipped.len();
+    let copied = match files.iter().find(|file| file.skipped.is_none()) {
+        Some(file) if copied == 1 => Some(format!("Copied {}", file.path)),
+        Some(_) => Some(format!("Copied {copied} files")),
+        None => None,
+    };
+    let skipped = match skipped.as_slice() {
+        [] => None,
+        [(path, reason)] => Some(format!("Skipped {path}: {reason}")),
+        many => Some(format!("Skipped {} files", many.len())),
+    };
+    let lines: Vec<String> = copied.into_iter().chain(skipped).collect();
+    (!lines.is_empty()).then(|| lines.join(". "))
 }
 
 fn project_action_params(

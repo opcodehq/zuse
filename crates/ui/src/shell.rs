@@ -2539,7 +2539,7 @@ pub(super) struct ChatArea {
     /// The card's sections the user toggled away from their default (by key).
     session_info_folded: std::collections::HashSet<&'static str>,
     /// The open card's worktree ports, variables and copied files.
-    worktree_environment: Option<session_info::LoadedWorktreeEnvironment>,
+    worktree_ports: Option<session_info::LoadedWorktreePorts>,
     /// The cloud card's Performance submenu, keyboard highlight and hover
     /// intent.
     cloud_menu: popover::Submenus,
@@ -3310,7 +3310,7 @@ impl ChatArea {
             session_info_shown: false,
             session_info_overlay: false,
             session_info_folded: Default::default(),
-            worktree_environment: None,
+            worktree_ports: None,
             cloud_menu: Default::default(),
             background_stops: Default::default(),
             summary_pr: Default::default(),
@@ -9073,7 +9073,7 @@ impl Shell {
         if let Some(error) = &teardown.error {
             self.show_notice(
                 crate::toast::ToastKind::Error,
-                format!("{} (teardown) failed: {error}", teardown.action_name),
+                format!("Teardown action failed: {error}"),
                 cx,
             );
         }

@@ -7,8 +7,9 @@ import { openPanel } from "@/features/workspace/store";
 import { toast } from "@/ui/primitives";
 import { setView, view } from "@/core/view";
 import { createEffect, createRoot, createStore } from "solid-js";
+import { copiedFiles } from "./copied-files";
 import { errorText, target, unknownMethod } from "./hosts";
-import type { ProjectAction, ProjectEnvironment, ProjectActionDraft, ProjectActionIcon, ProjectActionRun, ProjectActionsSnapshot, WorktreeSetup, WorktreeTeardown } from "./types";
+import type { ProjectAction, ProjectEnvironment, ProjectActionDraft, ProjectActionIcon, ProjectActionRun, ProjectActionsSnapshot, WorktreeEnvironment, WorktreeSetup, WorktreeTeardown } from "./types";
 
 export const ACTION_ICONS: { icon: ProjectActionIcon; label: string }[] = [
   { icon: "play", label: "Play" },
@@ -139,10 +140,10 @@ export function updateEditor(patch: Partial<Editor>) {
   if (editorState.value) setEditorState(draft => { Object.assign(draft["value"]!, { ...patch }); });
 }
 
-export function openEditor(action?: ProjectAction, draft?: Partial<ProjectActionDraft>) {
+export function openEditor(action?: ProjectAction, draft?: ProjectActionDraft) {
   const context = actionsContext();
   if (!context) return;
-  const source: Partial<ProjectActionDraft> | undefined = action ?? draft;
+  const source = action ?? draft;
   setEditor({
     key: context.key,
     actionId: action?.id ?? null,
@@ -340,14 +341,20 @@ export function showWorktreeSetup(chatId: string, deviceId: string, setup: Workt
   if (run) {
     addTerminal({ chatId, deviceId, terminalId: run.terminal.id, title: run.terminal.title ?? `${run.actionName} (setup)`, reveal: true });
   }
-  if (setup.setupError) toast(`Worktree setup failed: ${setup.setupError}`, "danger");
+  if (setup.setupError) toast(`Setup action failed: ${setup.setupError}`, "danger");
+  if (run || setup.setupError) return;
+  // No setup output will say what became of the project's files.
+  rpc.call<WorktreeEnvironment | null>(M.GET_WORKTREE_ENVIRONMENT, target(deviceId, { chatId })).then((environment) => {
+    const line = copiedFiles(environment?.files ?? []);
+    if (line) toast(line);
+  }, () => {});
 }
 
 /** Keep a finished teardown's output with its chat, and say so when it failed. */
 export function reportTeardown(chatId: string, deviceId: string, teardown: WorktreeTeardown | null | undefined) {
   if (!teardown) return;
-  if (teardown.terminalId) addTerminal({ chatId, deviceId, terminalId: teardown.terminalId, title: `${teardown.actionName} (teardown)` });
-  if (teardown.error) toast(`${teardown.actionName} (teardown) failed: ${teardown.error}`, "danger");
+  if (teardown.terminalId) addTerminal({ chatId, deviceId, terminalId: teardown.terminalId, title: "Teardown" });
+  if (teardown.error) toast(`Teardown action failed: ${teardown.error}`, "danger");
 }
 
 const LAST_ACTIONS = "projectActionBySpace";
