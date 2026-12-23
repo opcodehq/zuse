@@ -590,16 +590,13 @@ fn computer_seed() -> Value {
         {"id":"fixture-assistant","role":"assistant","parts":[{"id":"fixture-result","kind":"text","text":"The clone step fetched every branch on each start. It now does a shallow fetch of the task branch only, and the setup cache is keyed by the lockfile, so a warm start skips the install. Startup went from 48 s to 19 s in three runs."}],"createdAt":1793361601000_i64,"deviceId":"cloud:fixture-computer","status":"complete"}
     ]);
     // `FIXTURE_QUEUE=1`: a follow-up is running (the agent mid-turn).
-    let (messages, admissions) = if queued() {
+    let messages = if queued() {
         let mut messages = messages.as_array().unwrap().clone();
         messages.push(json!({"id":"fixture-follow-up","role":"user","parts":[{"id":"fixture-follow-up-text","kind":"text","text":"Now make the warm start skip the install entirely."}],"createdAt":1793361650000_i64,"deviceId":"cloud:fixture-computer"}));
         messages.push(json!({"id":"fixture-working","role":"assistant","parts":[{"id":"fixture-working-text","kind":"text","text":"Checking which install steps the lockfile cache already covers."}],"createdAt":1793361651000_i64,"deviceId":"cloud:fixture-computer","status":"streaming"}));
-        (
-            json!(messages),
-            json!([{"commandId":"follow-up","messageId":"fixture-follow-up","text":"Now make the warm start skip the install entirely.","executionState":"running","createdAt":1793361650000_i64}]),
-        )
+        json!(messages)
     } else {
-        (messages, json!([]))
+        messages
     };
     // `FIXTURE_COMPUTERS=running|all`: the agent ran tests on this Mac and is
     // building on the Linux box.
@@ -618,8 +615,7 @@ fn computer_seed() -> Value {
     } else {
         messages
     };
-    let queue = if queued() { queue_rows() } else { json!([]) };
-    json!({"apiOrigin":"https://fixture-api.example.test","accountId":"fixture-owner","workspace":workspace,"commandDeliveryMode":"server-admitted-v2","commandAdmissionVersion":2,"taskCommandCanEdit":true,"commandAdmissions":admissions,"head":{"schemaVersion":1,"payloadFormat":"zuse-transcript-v1","workspaceId":"fixture-computer","sessionId":"fixture-session","runtimeGeneration":1,"cursor":{"epoch":"fixture-checkpoint","version":4},"chat":chat,"conversations":[chat],"transcript":{"reset":messages},"queue":queue,"queuePaused":false,"olderMessageSequence":null}})
+    json!({"apiOrigin":"https://fixture-api.example.test","accountId":"fixture-owner","workspace":workspace,"commandDeliveryMode":"server-admitted-v2","commandAdmissionVersion":2,"taskCommandCanEdit":true,"head":{"schemaVersion":1,"payloadFormat":"zuse-transcript-v1","workspaceId":"fixture-computer","sessionId":"fixture-session","runtimeGeneration":1,"cursor":{"epoch":"fixture-checkpoint","version":4},"chat":chat,"conversations":[chat],"transcript":{"reset":messages},"queue":[],"queuePaused":false,"olderMessageSequence":null}})
 }
 
 /// Three messages queued behind the running turn, in server order.
