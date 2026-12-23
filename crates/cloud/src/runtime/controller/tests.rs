@@ -728,3 +728,54 @@ async fn no_stuck_computer_stays_awake_in_controller_mode() {
     assert!(wrong.is_empty(), "{wrong:#?}");
     w.close().await;
 }
+
+/// Whoever starts an operation on a computer has to leave a controlled one
+/// alone, or only carry out a wish or a step of the controller. A new file
+/// that starts one fails here until somebody has looked at that.
+#[test]
+fn every_place_that_starts_an_operation_knows_about_the_controller() {
+    const KNOWN: &[(&str, &str)] = &[
+        ("lifecycle.rs", "a person's pause or resume; next phases"),
+        ("lifecycle/admission_intent.rs", "a message"),
+        ("lifecycle/backstop.rs", "skips it in awake.sql"),
+        ("lifecycle/idle.rs", "skips it in idle_candidates.sql"),
+        ("lifecycle/reconciliation_pause.rs", "asks `controlled`"),
+        ("lifecycle/task_wake.rs", "a message, or the controller's wake"),
+        ("recovery.rs", "a person's archive"),
+        ("recreation.rs", "a person's rebuild"),
+        ("repair.rs", "a person's repair"),
+        ("repair/worker.rs", "a job, claimed by whoever runs it"),
+        ("restore.rs", "a job, claimed by whoever runs it"),
+    ];
+    fn walk(at: &std::path::Path, found: &mut Vec<std::path::PathBuf>) {
+        for entry in std::fs::read_dir(at).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                walk(&path, found);
+            } else {
+                found.push(path);
+            }
+        }
+    }
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = vec![];
+    walk(&root, &mut files);
+    let mut starts: Vec<String> = files
+        .into_iter()
+        .filter(|file| !file.to_str().unwrap().contains("tests"))
+        .filter(|file| {
+            std::fs::read_to_string(file).is_ok_and(|text| {
+                let code = text.split("#[cfg(test)]\nmod tests {").next().unwrap();
+                code.contains(concat!("INSERT INTO ", "zuse_rust_lifecycle_operations"))
+            })
+        })
+        .map(|file| {
+            let file = file.strip_prefix(&root).unwrap().to_str().unwrap();
+            file.trim_start_matches("runtime/").to_owned()
+        })
+        .collect();
+    starts.sort();
+    let mut known: Vec<_> = KNOWN.iter().map(|(file, _)| file.to_string()).collect();
+    known.sort();
+    assert_eq!(starts, known);
+}

@@ -1,6 +1,6 @@
 # One controller per cloud computer
 
-Status: phase 1 (contract, record, step function) is in the code and not in use. Tracks ZUSE-306 (track B). Code references are to main `d6f30a138` (0.29.3), read on 2026-12-22. The description of today's code comes from reading it, not from measuring it; numbers marked "about" are estimates from file sizes.
+Status: phases 1 to 5 are in the code (PR #1237) and off by default: a computer is compared or taken over only when the rollout table names it (section 5). **As built** notes say where the code differs from the plan; where they disagree with the text around them, the note is right. Tracks ZUSE-306 (track B). Code references are to main `d6f30a138` (0.29.3), read on 2026-12-22. The description of today's code comes from reading it, not from measuring it; numbers marked "about" are estimates from file sizes.
 
 Paths are shortened: `rt/` is `crates/cloud/src/runtime/`, `guest/` is `crates/cloud-runtime/src/`, `infra/` is `infra/cloud/`.
 
@@ -155,7 +155,7 @@ pub async fn view(conn: &mut PgConnection, computer: &ComputerId) -> Result<Comp
 pub async fn reconcile_once(&self, now: Millis) -> Result<Option<Advanced>, ApiError>;
 ```
 
-In phase 1 `reconcile_once` claims only computers in `shadow` mode, saves the decision and performs nothing. No worker calls it.
+**As built.** The worker calls `Controller::take`, `confirm`, `renew` and `finish` (`computer/takeover.rs`) for computers in `controller` mode and `compare_once` (`computer/shadow.rs`) for those in `shadow` mode. Intents and facts are read from the older code's rows at each turn (`computer/legacy.rs`, `snapshot.sql`) instead of being written by its 25 callers. No caller can forget to report, and nothing has to be converted when a computer changes mode.
 
 Everything else is private: the record, the step function, the policy and deadline tables, leases and effects. The deletion test passes: without this module, its logic returns to the 11 files that insert operations today.
 
@@ -189,7 +189,7 @@ Two checks turn habits into database rules: a step without a numeric `deadlineAt
 
 | Existing | Becomes |
 |---|---|
-| `api_cloud_workspaces.state`, `desired_state`, `runtime_state`, `status_code` | Projection, written by one function in the same transaction. Apps keep reading the same words. |
+| `api_cloud_workspaces.state`, `desired_state`, `runtime_state`, `status_code` | (As built: still the source, see 5.1.) Projection, written by one function in the same transaction. Apps keep reading the same words. |
 | `request_config.rustLifecycleOperation` | Projection while old runtimes need the lifecycle directive |
 | `zuse_rust_lifecycle_operations` | History for old rows; the directive source for old runtimes until the window ends |
 | `zuse_rust_jobs`, lifecycle and repair kinds | Not used. `due_at` and the lease on the record replace them. |
@@ -237,9 +237,16 @@ pub struct Decision {
 `Observed` and `Step` are in `computer/record.rs`. The steps are `Look`, `Create`, `Wake`, `Start`, `Quiesce`, `Sleep`, `PrepareLauncher`, `Swap`, `Restore`, `Repair`, `Capture`, `Remove` and `GiveUp`. Points that matter to a reader:
 
 - A machine is `Absent`, `Starting`, `Running`, `Standby` or `Asleep`. Not knowing is the absence of a fact, not a sixth state. The provider adapter decides which of its states count as asleep.
-- **`Look` never occupies the step slot.** It reads a fact. A guest that does not answer is a fact too (`Unreachable`).
+- **`Look` never occupies the step slot.** It reads a fact from the machine, from the guest, or from our own records (`Look(Records)`: did the child job report, is there an archive). A guest that does not answer is a fact too (`Unreachable`).
 - A timed-out step is reported as `StepOver(cause)` with `check_at = now`. The caller records that failure and decides again, so `step` stays pure.
 - Facts are stamped. A machine fact older than 60 s is not enough to change a machine on.
+
+Rules the simulation added, each with the run that found it:
+
+- **An open wish does not run out.** `awake_until` is about a computer nobody uses. `wished_at` marks a wish that was never met; it stays open until the computer serves, bounded by the limits below and by 4 hours for a rebuild. Before this rule a capture longer than an hour ended the wish, the computer counted as idle, and the message that asked was dropped (seed 8, a controller fault).
+- **A start whose answer was lost may have done work** (`maybe_working`). Such a machine is slept and our records are asked before it is removed or replaced. Before this rule it could be removed with work that was in no archive.
+- **A new wish clears an old give-up, for an archive too.** A computer that could not be woken and was then archived was never backed up or removed (seed 146). An archive that was given up on stays so until somebody asks again.
+- **An archived computer keeps its sleeping machine until `keep_until`**, the present one day. The first version of this design had left that out.
 
 Rules, in order:
 
@@ -325,6 +332,8 @@ How a late worker is stopped:
 
 **Swap grants come from the API process.** The runtime asks `serve` for the swap at the moment it is quiet, and waits only 2.5 s. The route calls the module's `grant_swap`, which runs the same `step` function in one short transaction and answers "yes" only if the answer is `Swap`. So "one reconciler" means one module and one lease, not one process.
 
+**As built.** The lease is renewed while a provider or guest call of the older code runs, and `confirm` repeats the decision under the workspace lock before anything is started. The epoch check in the guest exists for `swap` only, because that is the only command sent there yet.
+
 ### 2.7 Connections and locks
 
 - **Worker:** no new pool and no session locks. Default pool is 3. The controller runs at most 4 computers at once; each holds a connection only for claim, save step and save result. Allocation today already runs 4 at once on this pool.
@@ -399,6 +408,18 @@ The supervisor keeps its socket and its strict parser. `ping` already advertises
 
 **Restarting a killed runtime stays in the supervisor** (KILL-3, 4, 6). This is a standing instruction given with `start`: "if killed, start the same version again, at most 3 times in 10 minutes". It chooses no version and changes no desired state. Moving it to the server would turn a 1-second recovery into a lost-contact timeout.
 
+**As built.** The supervisor announces `controllerVersion: 1` and serves `facts` and `swap`. `start`, `stop` and `restore` are refused with `computer_control_action_not_served`: starts and stops still go through today's launch command and directives. The server does not read `facts` yet; it learns the outcome of a swap from the runtime that serves afterwards. The order travels in the swap lease the runtime already asks for. The runtime hands it to the supervisor, which stores it in `runtime-updates/order.json`; the runtime writes how far it got to `proof.json` beside it. While an order for its own version is in progress in the same boot, the runtime never rolls itself back.
+
+What the supervisor restores for:
+
+| Seen before the proof | Answer |
+|---|---|
+| Exit 126 or 127 | Restore, `cannot-exec` |
+| Another exit, and the process never reported that it started | Restore, `launcher-refused` |
+| Exit or crash signal after it started | Start again once, the second time restore, `exited-before-proof` |
+| Alive and silent for 60 s | Restore, `no-proof-in-time` |
+| Killed, out of memory, exit 0, or waiting for our server | Never a restore |
+
 ### 2.11 Health proof
 
 Two proofs, because they answer different questions:
@@ -408,13 +429,15 @@ Two proofs, because they answer different questions:
 
 Only the absence of **local** proof is evidence against a binary. Missing serving proof is `ServerUnreachable`, `CredentialExpired` or similar. `proven_sha256` is set when the server has seen both.
 
+**As built.** Local proof is storage committed on the computer and the local socket open, reported before the server is contacted to commit storage. A runtime that waits for the server says so, and that is not silence.
+
 This requires moving the health report in `apps/cloud-runtime/src/main.rs` ahead of enrollment. The engine is adopted after storage commit today, so phase 4 must first confirm that the engine can open its store without the server's answer. If it cannot, local proof ends at "opened the storage journal and answered its capability check", which is weaker but still needs no network.
 
 ### 2.12 One contract
 
 - **Types:** `crates/protocol/src/computer_control.rs`, the only definition.
 - **Fixtures:** `crates/protocol/fixtures/computer-control/v1/*.json`. Each has the frame, `valid` or the exact refusal code, and for failures the expected `Cause`.
-- **Conformance:** a Rust test encodes and decodes every fixture. `infra/cloud/tests/computer-control.py` sends the same files through the real supervisor parser and helper. A new fixture that only one side understands fails CI. The pattern exists: `fixtures/runtime-release-v1.json` is already read by both sides.
+- **Conformance:** a Rust test encodes and decodes every fixture. `infra/cloud/tests/computer-control.py` sends the same files through the parser of the real `runtime-supervisor.py`. The parser is in that file and not beside it, so every base builder that ships the supervisor ships it too. A new fixture that only one side understands fails CI.
 - **Ids:** the server issues `[A-Za-z0-9_-]{1,128}`. Guests accept what they accept today, so old ids stay valid.
 - **Skew:** facts tolerate unknown fields. Commands stay strict, and new ones are sent only where advertised. An unknown cause reads as `Unrecognized`.
 
@@ -526,9 +549,43 @@ Total removed: about 7,200 lines. Added: about 5,800, of which roughly half is t
 
 ## 5. Phases
 
-**Phases ship as separate PRs**, merged in order. Each must run in production before the next one merges.
+The owner decided on 2026-12-22 to ship this within about a day instead of one PR per phase over weeks. **Phases 1 to 5 are one PR (#1237), switched on per computer. Phase 6, the deletion, is a second PR that merges only after every computer has run under the controller.** The phase texts below stay as the description of the content; where they name separate PRs or a 48 hour shadow period, 5.1 to 5.3 replace them.
 
-Each phase can ship alone. `mode` on the record selects behaviour per computer, and moves only while no step or legacy operation is in progress. **Code that a phase replaces is deleted in a follow-up PR, after the phase has run in production.** That is what makes each phase reversible without a schema change.
+### 5.1 The older operations are the hands
+
+The controller does not repeat the provider and guest calls of the older code. It decides, and moves the older code's own operation and job rows one step further under its lease:
+
+```
+rows ─▶ step(desired, observed, now) ─▶ plan ─▶ start / continue / replace one older operation
+```
+
+- **One actor per computer.** Taking a computer over writes `rustComputerController` into its `request_config` in the same transaction as the mode. Every older worker and automatic decider skips a computer that has it. Tests run the older workers against a controlled computer and expect no change, and a source test lists every file that starts an operation, so a new one fails CI until somebody has looked at it.
+- **Outside the fence on purpose:** the sweep that sleeps computers of an account without credit and the one that ends silent turns. They state a wish or a fact about a turn; the controller then acts on it.
+- **Going back is one row.** The rows stay as the older code wrote them, so it goes on where the controller stopped. An older server does not know the marker and simply runs the computer, which makes a server rollback safe.
+- **Children keep their own phases.** Rebuild, repair, archive, delete and create run their existing steps and deadlines. Only the controller moves them on.
+- **Kept as is:** the server's launch repair (`rt/launch_repair.rs`) restores for the same codes as `BinaryCannotStart`, and only for those.
+
+### 5.2 Who runs which computer
+
+`zuse_rust_computer_rollout` holds a mode per computer, per account or team, or for all; the narrowest wins and no row means `legacy`. The worker applies it every few seconds.
+
+| `ZUSE_COMPUTER_CONTROLLER` | Effect |
+|---|---|
+| unset or `on` | The table decides |
+| `shadow` | Nobody is taken over; `controller` rows are compared |
+| `off` | Every computer goes back to the older code |
+
+An unreadable value stops the server at start instead of guessing. The table changes without a deploy (`computer-mode`); the environment value needs a restart.
+
+**A computer is taken over only if its runtime and supervisor announce `rust-computer-controller-v1`.** Until then a `controller` row has the effect of `shadow`, and the report counts it as `waitingForNewBase`. No production computer announces it today: a new base and a runtime that ship with this change come first.
+
+### 5.3 What replaces the long shadow period
+
+- `computer-differences` lists what the controller would have done differently, by kind, with an example computer. Known and wanted differences are marked `expected`.
+- The simulation runs every kind of step, with lost, late and doubled answers, bad releases, dead machines and clock jumps, over thousands of seeds, and fails if a kind of step hardly occurs.
+- Sequences of rows as the older code writes them (sleep, wake, update, failed update and restore, rebuild) are replayed through the controller. They are written from its transitions, not recorded in production.
+
+**Order:** shadow for all and read the report; new base and runtime; one own computer in `controller`; one team; all. Go back at the first unexplained difference.
 
 ### Phase 1. Contract, record and step function (0 deleted)
 
@@ -540,7 +597,7 @@ Each phase can ship alone. `mode` on the record selects behaviour per computer, 
 
 - **Server:** after each legacy transition, and when a legacy sweep acts, the module builds the record from the legacy rows, computes its decision and compares it with what the legacy code did. A difference is one log line and a counter: `because`, the legacy action, and the computer id. It runs after the legacy transaction commits, in its own short transaction. It performs no provider or guest call and writes only its own tables.
 - **Expected differences**, listed up front so they are not noise: message during a pause, sleep during a swap, a refusal treated as a provider failure, probation deaths.
-- **Exit:** at least 48 hours in production **and** at least 500 observed lifecycle transitions across at least 20 computers, with every difference outside the list above explained.
+- **Exit:** hours, not the 48 first planned (5.3). Every difference outside the list above is explained.
 - **Rollback:** `ZUSE_COMPUTER_CONTROLLER=off`. A shadow error is logged. It cannot fail the legacy write, which has already committed.
 
 ### Phase 3. Wake and sleep (about 900 added, 2,300 deleted in the follow-up PR)
@@ -557,13 +614,13 @@ Each phase can ship alone. `mode` on the record selects behaviour per computer, 
 - **Runtime:** capability `rust-computer-controller-v1`. Reports local proof before contacting the server. Hands the swap to the supervisor when both sides support it; otherwise it swaps itself as today.
 - **Base:** a new base with the supervisor and the two manifest fields, certified by a real first start and update. It ships with a runtime release (ROLL-10).
 - **Old bases:** `LegacyGuest`. Their watchdog still restores after any death in probation. The server records it as a fact with cause `Unrecognized`, counts one failure for that release, and offers it again.
-- **Rollback:** `controller_updates=off` returns to the old offer path. The runtime keeps its own swap code until phase 6, so no computer is stranded.
+- **Rollback:** the computer's mode, as in every phase. The runtime keeps its own swap code until phase 6, so no computer is stranded.
 
 ### Phase 5. Create, repair, recreate, restore, archive, delete (about 1,000 added, 2,700 deleted)
 
 - **Server:** the rest of the step function, with capture and restore as child jobs. Moved one at a time: repair, create, archive and restore, recreate, delete. Delete goes last because its mistakes cannot be undone.
 - **Runtime, supervisor, base:** no change.
-- **Rollback:** by operation kind. In-progress captures finish under the controller that started them.
+- **Rollback:** the computer's mode. An operation in progress goes on under the older code.
 
 ### Phase 6. End of the window (about 200 added, 1,400 deleted)
 
@@ -596,6 +653,8 @@ Rules behind the table:
 - An existing base's supervisor is never replaced in place. It is the parent of the running runtime, so replacing it would restart the user's computer. Those computers get the new one through "Update computer".
 
 ---
+
+**As built, one gap.** If a computer is moved from a runtime that knows the standing order back to one that predates it, the older runtime writes no proof stage. The supervisor then judges by the older journal and healthy commit, and an outage of ours during that one swap can still restore the previous version, as today.
 
 ## 7. Test plan
 
@@ -685,6 +744,12 @@ So the pull request before phase 3 adds a mode in which the local computer runs 
 - **The projection is a contract.** Apps, old runtimes, billing and support read `state`, `status_code` and `rustLifecycleOperation`. Changing a word there breaks a released app. Shadow mode compares projected values too.
 - **The supervisor is long-lived.** A bug in its swap code stays on every computer made from that base. This is why its command set is small and phase 4 waits for a certified base.
 - **Provider effects cannot be fenced.** A very late provider request can still land after a new owner looked. Settle time makes this unlikely; the auditor catches the rest.
+
+**Open after phases 1 to 5**
+
+- A working turn has no maximum yet in practice (COST-15): each heartbeat moves the start the rows show, so the 8 hours never pass. As before this change.
+- The server does not read the supervisor's `facts`, so the cause it shows for a failed swap is less exact than the supervisor's.
+- Nothing of this has run on a real provider or in the real app.
 
 **Not determined from the code**
 
