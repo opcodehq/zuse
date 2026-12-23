@@ -310,6 +310,9 @@ async fn every_model_gets_the_same_prompt_in_its_own_worktree_of_one_commit() {
     }
     let seen = rig.seen.lock().unwrap().clone();
     assert_eq!(seen.len(), 3);
+    let mut models: Vec<_> = seen.iter().map(|s| s.model.as_str()).collect();
+    models.sort_unstable();
+    assert_eq!(models, ["one", "three", "two"]);
     let folders: std::collections::HashSet<_> = seen.iter().map(|s| s.cwd.clone()).collect();
     assert_eq!(folders.len(), 3, "one worktree each");
     assert!(

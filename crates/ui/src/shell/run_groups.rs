@@ -169,12 +169,12 @@ impl ChatSurface {
                 });
                 match result {
                     Ok(resolved) => this.candidate_chosen(resolved, winner, selected, cx),
-                    Err(error) => crate::toast::error(
-                        cx,
-                        tr(cx, |l| {
+                    Err(error) => {
+                        let notice = tr(cx, |l| {
                             msg::native::run_group_choose_failed(l, error.as_str())
-                        }),
-                    ),
+                        });
+                        crate::toast::error(cx, notice);
+                    }
                 }
             });
         })
