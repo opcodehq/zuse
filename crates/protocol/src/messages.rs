@@ -154,6 +154,11 @@ pub enum Verb {
     /// cancelled, so a late copy of its submit answers `cancelled` too.
     /// Started: the receipt says so and the record stands (stopping a
     /// running turn is a control, not this).
+    ///
+    /// The cancelled record keeps its `input`, and the cancel does not
+    /// release its server-held files: they stay as long as an upload nobody
+    /// sent does and follow the next message that names them. So a draft is
+    /// rebuilt with its files from the sender's own copy or from the record.
     Cancel,
     /// Failed or interrupted: run it again under the same id, as its next
     /// attempt.

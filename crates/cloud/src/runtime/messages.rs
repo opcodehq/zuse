@@ -19,9 +19,9 @@ use super::*;
 use zuse_protocol::cloud_task_commands as wire;
 
 mod accept;
-mod act;
 #[cfg(test)]
 mod accept_lint;
+mod act;
 pub(in crate::runtime) mod held;
 mod legacy;
 mod promote;

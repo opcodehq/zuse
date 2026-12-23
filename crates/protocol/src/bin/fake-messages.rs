@@ -856,6 +856,11 @@ mod scenario {
             #[serde(default)]
             discard: bool,
         },
+        SendDraft {
+            label: String,
+            of: String,
+            text: String,
+        },
         Kill,
         Restart,
         Offline,
@@ -1087,7 +1092,9 @@ mod tests {
                 .client
                 .iter()
                 .filter_map(|step| match step {
-                    scenario::Step::Send { label, .. } => Some(label.as_str()),
+                    scenario::Step::Send { label, .. } | scenario::Step::SendDraft { label, .. } => {
+                        Some(label.as_str())
+                    }
                     _ => None,
                 })
                 .collect();

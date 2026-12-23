@@ -25,6 +25,7 @@ Steps:
 |---|---|
 | `send {label, text, workspace?, session?, files?, intent?}` | hands the outbox a new message (defaults `ws-1`, `session-1`, `run`) and remembers `label` → the id the client minted. Each file is `bytes` bytes of anything, uploaded with `PUT /uploads/{name}`, which answers the `Asset` to put in `content.attachments`. |
 | `act {label, verb, text?, toIndex?, stale?, discard?}` | does what the person would: `cancel` on a message still in the outbox is the outbox's own cancel. `stale` = send a `revision` one lower than the record's. `discard` = the person pressed Remove: the same `cancel` on the wire, but the client keeps no draft (cancel-to-edit, without `discard`, returns the draft). |
+| `send-draft {label, of, text}` | sends the draft that message `of` became (after a cancel or a refusal) as a new message `label`: a new id, the text changed to `text`, the same files, which are not uploaded again. Afterwards `of` no longer has a draft; its expected end state still says what it was before this step. |
 | `kill` / `restart` | drops the client without any shutdown code / builds it again from what it saved. |
 | `offline` / `online` | makes every request fail before it leaves / lets them through. |
 | `open-workspace {workspace}` | switches the open computer, as the person does. |
@@ -53,3 +54,11 @@ revision the person saw and is refused with `message-changed` when the record ch
 (`BeginEdit`, `RenewEdit`, `CancelEdit`) exist only on the old route for the released desktop, until it is gone; a
 client that holds a lease and then edits through the act route is refused by its own lease, so delete the lease
 calls together with the old request builders.
+
+## Files of a cancelled or refused message
+
+A cancel does not release the files the server holds for the message, and a refusal never held them: they stay for as
+long as an upload nobody sent does (7 days from the upload) and follow the next message that names them. A client
+rebuilds the draft, with its files, from its own outbox row, or for a message another device sent from the record
+(`GET …/messages?ids=<id>`: a cancelled record keeps its `input`). A draft sent after its files are gone is refused
+with `file-missing` and stays a draft.

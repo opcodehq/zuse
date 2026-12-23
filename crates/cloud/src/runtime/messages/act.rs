@@ -214,8 +214,7 @@ impl RuntimeControl {
                     .await?
                         == 1
                 {
-                    self.settle_command_assets_tx(tx, id, sealed, now)
-                        .await?;
+                    self.settle_command_assets_tx(tx, id, sealed, now).await?;
                 }
                 None
             }
