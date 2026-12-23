@@ -12,6 +12,9 @@ import { draftFor, fail, holdPersistedDraft, setDraft, snapshotDraft, type Draft
 
 export interface QueuedMessage {
   id: string;
+  /** Set when the server keeps a record of the message. */
+  messageId?: string;
+  heldReason?: string;
   text: string;
   /** The row's version on hosts that check it before a change. */
   revision?: number;
