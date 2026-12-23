@@ -150,6 +150,9 @@ pub(super) enum Chat<'a> {
 pub(super) struct Catalog<'a> {
     pub harnesses: &'a Loadable<Vec<HarnessDescriptor>>,
     pub models: &'a HashMap<HarnessId, Loadable<Vec<Model>>>,
+    /// Models turned off in Settings, looked up only for a pick already on
+    /// one: they are never offered and never a default.
+    pub hidden: Option<&'a HashMap<HarnessId, Vec<Model>>>,
     pub source: Source<'a>,
     /// A cloud catalogue's offers. When present, a pick the catalogue
     /// doesn't list is settled by the shared Launch resolver
@@ -342,7 +345,8 @@ pub(super) fn select<'a>(sources: Sources<'a>, catalog: Catalog<'a>) -> Selectio
         .and_then(|(harness, models)| match (&sources.mode, model_id) {
             // An unset title model means "cheapest", not the catalog default.
             (Mode::Titles(_), None) => None,
-            (_, Some(id)) => resolve_model(harness, models, id),
+            (_, Some(id)) => resolve_model(harness, models, id)
+                .or_else(|| resolve_model(harness, catalog.hidden?.get(&harness)?, id)),
             // Credits are spent only on a model the user picked.
             (_, None) => default_model(models),
         });
@@ -1039,6 +1043,7 @@ mod tests {
         cloud: Option<Option<CloudAgentCatalog>>,
         /// The server's offers behind a cloud catalogue.
         offers: Option<Offers>,
+        hidden: HashMap<HarnessId, Vec<Model>>,
     }
 
     impl World {
@@ -1062,6 +1067,7 @@ mod tests {
                 stale_models: HashSet::new(),
                 cloud: None,
                 offers: None,
+                hidden: HashMap::new(),
             }
         }
 
@@ -1113,6 +1119,7 @@ mod tests {
                 Catalog {
                     harnesses: &self.harnesses,
                     models: &self.models,
+                    hidden: Some(&self.hidden),
                     source,
                     offers: self.offers.as_ref(),
                 },
@@ -1884,6 +1891,32 @@ mod tests {
 
     /// Older chats saved a bare family alias: it is the row it names, with
     /// that model's efforts, not an extra model the catalog doesn't list.
+    #[test]
+    fn a_chat_on_a_model_turned_off_in_settings_keeps_its_effort() {
+        let mut world = World::local(&[HarnessId::ClaudeCode]).models(
+            HarnessId::ClaudeCode,
+            vec![laddered("claude-fable-5-2", "Fable 5.2")],
+        );
+        world.hidden.insert(
+            HarnessId::ClaudeCode,
+            vec![laddered("claude-opus-4-8", "Opus 4.8")],
+        );
+        let config = chat_config(
+            HarnessId::ClaudeCode,
+            "claude-opus-4-8",
+            serde_json::json!({}),
+        );
+        let chat = world.select(Mode::Composer(Chat::Listed(Some(&config))));
+        assert_eq!(chat.model_id, Some("claude-opus-4-8"));
+        assert_eq!(chat.label().as_deref(), Some("Opus 4.8"));
+        assert!(!chat.ladder().is_empty());
+        // A new chat never starts on it.
+        assert_eq!(
+            world.new_chat().model.map(|m| m.id.as_str()),
+            Some("claude-fable-5-2")
+        );
+    }
+
     #[test]
     fn a_family_alias_is_the_row_it_names() {
         let mut world = World::local(&[HarnessId::ClaudeCode]).models(

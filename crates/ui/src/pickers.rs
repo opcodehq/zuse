@@ -1091,6 +1091,9 @@ pub struct Pickers {
     accounts: accounts::State,
     harnesses: Loadable<Vec<HarnessDescriptor>>,
     models: HashMap<HarnessId, Loadable<Vec<Model>>>,
+    /// Models turned off in Settings: never listed, but a chat already on
+    /// one keeps its reasoning levels and options.
+    hidden_models: HashMap<HarnessId, Vec<Model>>,
     model_refresh_errors: HashMap<HarnessId, String>,
     /// The loaded harness list belongs to the previous device: reload it
     /// once, keeping its rows on screen meanwhile (see the state observer).
@@ -1506,6 +1509,7 @@ impl Pickers {
             accounts: Default::default(),
             harnesses: Loadable::Idle,
             models: HashMap::new(),
+            hidden_models: HashMap::new(),
             model_refresh_errors: HashMap::new(),
             harnesses_stale: false,
             harnesses_revalidating: false,
@@ -1744,6 +1748,7 @@ impl Pickers {
             run_selection::Catalog {
                 harnesses: &self.cloud.harnesses,
                 models: &self.cloud.models,
+                hidden: None,
                 source: run_selection::Source::Cloud(self.cloud.catalog.as_ref()),
                 offers: Some(&self.cloud.offers),
             }
@@ -1751,6 +1756,7 @@ impl Pickers {
             run_selection::Catalog {
                 harnesses: &self.harnesses,
                 models: &self.models,
+                hidden: Some(&self.hidden_models),
                 source: run_selection::Source::Local {
                     harnesses_stale: self.harnesses_stale,
                     stale_models: &self.stale_models,
@@ -2314,7 +2320,9 @@ impl Pickers {
             self.catalog_rev += 1;
         }
         cx.spawn(async move |this, cx| {
-            let mut params = serde_json::json!({ "harness": harness, "force": force });
+            let mut params = serde_json::json!({
+                "harness": harness, "force": force, "includeHidden": true,
+            });
             if let (Some(target), Some(object)) = (&target, params.as_object_mut()) {
                 object.insert(
                     "targetDeviceId".into(),
@@ -2352,24 +2360,32 @@ impl Pickers {
             if let Some(delay) = slow_catalog_delay() {
                 cx.background_executor().timer(delay).await;
             }
-            let loaded = cx
+            let (loaded, hidden) = cx
                 .background_executor()
                 .spawn(async move {
-                    match result {
-                        Ok(value) => match serde_json::from_value::<Vec<Model>>(value) {
-                            Ok(mut models) => {
-                                offered_rows(Placement::Local, &mut models);
-                                Loadable::Ready(normalize_model_rows(harness, models))
-                            }
-                            Err(err) => Loadable::Error(err.to_string()),
-                        },
-                        Err(err) => Loadable::Error(err.to_string()),
+                    let rows = result
+                        .map_err(|err| err.to_string())
+                        .and_then(|value| split_hidden_rows(value).map_err(|e| e.to_string()));
+                    match rows {
+                        Ok((mut models, mut hidden)) => {
+                            offered_rows(Placement::Local, &mut models);
+                            offered_rows(Placement::Local, &mut hidden);
+                            (
+                                Loadable::Ready(normalize_model_rows(harness, models)),
+                                Some(normalize_model_rows(harness, hidden)),
+                            )
+                        }
+                        Err(err) => (Loadable::Error(err), None),
                     }
                 })
                 .await;
             this.update(cx, |pickers, cx| {
                 if pickers.target_generation != generation {
                     return;
+                }
+                if let Some(mut hidden) = hidden {
+                    zuse_protocol::model_names::name_rows(&mut hidden);
+                    pickers.hidden_models.insert(harness, hidden);
                 }
                 pickers.land_model_reload(harness, loaded, cx);
             })
@@ -6962,6 +6978,22 @@ fn empty_list_note(theme: &Theme, copy: &str) -> AnyElement {
         .text_center()
         .child(SharedString::from(copy.to_string()))
         .into_any_element()
+}
+
+/// A `ListModels` reply as the rows to offer and the ones the engine marks
+/// `hidden` (turned off in Settings). Older engines never mark any.
+fn split_hidden_rows(value: serde_json::Value) -> serde_json::Result<(Vec<Model>, Vec<Model>)> {
+    let rows: Vec<serde_json::Value> = serde_json::from_value(value)?;
+    let (mut shown, mut hidden) = (Vec::new(), Vec::new());
+    for row in rows {
+        let rows = if row["hidden"] == true {
+            &mut hidden
+        } else {
+            &mut shown
+        };
+        rows.push(serde_json::from_value(row)?);
+    }
+    Ok((shown, hidden))
 }
 
 /// Display-side model-list hygiene, mirroring the engine's discovery-side

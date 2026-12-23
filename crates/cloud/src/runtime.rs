@@ -29,6 +29,7 @@ pub(crate) mod capabilities;
 pub mod cloud_orchestration;
 pub(crate) mod cloud_orchestration_transcript;
 mod computer_updates;
+mod controller;
 pub mod creation;
 pub mod deletion;
 mod drive_cleanup;
@@ -47,6 +48,8 @@ pub mod intern_threads;
 mod internal_observations;
 pub mod keep_running;
 mod launch_repair;
+#[cfg(test)]
+pub(crate) use launch_repair::rollback_eligible;
 mod launch_report;
 pub mod lifecycle;
 pub(crate) mod machine_layout;
@@ -579,6 +582,11 @@ impl RuntimeControl {
 
     pub fn shared_pool(&self) -> PgPool {
         self.pool.clone()
+    }
+    /// The one controller per computer, with this deployment's idle time.
+    pub fn computer_controller(&self) -> crate::computer::Controller {
+        crate::computer::Controller::new(self.pool.clone())
+            .with_idle(self.idle_ms.saturating_add(activity::COALESCE_MS))
     }
     /// Forwards mailbox changes committed by other processes (database
     /// `NOTIFY`) to command long-polls waiting in this process, and with

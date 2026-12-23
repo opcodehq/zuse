@@ -1,0 +1,17 @@
+{
+  "kind": "command",
+  "refusal": "computer_control_frame_invalid",
+  "frame": {
+    "version": 1,
+    "generation": 3,
+    "stepId": "step-7f",
+    "command": {
+      "action": "start",
+      "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "restartIfKilled": {
+        "times": 3,
+        "withinMs": 600000
+      }
+    }
+  }
+}

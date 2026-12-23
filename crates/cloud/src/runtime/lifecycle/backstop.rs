@@ -339,4 +339,4 @@ pub(in crate::runtime) async fn settle_lost_turns_tx(
 }
 
 #[cfg(test)]
-mod tests;
+pub(in crate::runtime) mod tests;

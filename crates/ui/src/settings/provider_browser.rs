@@ -2529,7 +2529,7 @@ impl HarnessesPage {
                     .child(Self::block_title(
                         theme,
                         "Models",
-                        "Choose which models appear in the model picker. Add a model ID the agent doesn't list yet, like a new release or a proxy's model name.",
+                        "Choose which models appear in the model picker. Older models start turned off. Add a model ID the agent doesn't list yet, like a new release or a proxy's model name.",
                     ).flex_1().min_w_0())
                     .child(
                         widgets::text_action(theme, widgets::ActionTone::Quiet, "Refresh")
