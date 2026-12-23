@@ -271,6 +271,7 @@ mod tests {
                         "modelOptions":{},"sandbox":"danger-full-access"}}))
                 .unwrap(),
             ];
+            state.confirm_configuration_for_test();
         });
         chat.records = vec![
             sent("first", "held", Some(1), 4),
