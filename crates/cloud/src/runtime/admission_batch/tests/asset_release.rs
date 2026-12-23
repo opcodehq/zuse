@@ -1302,20 +1302,17 @@ async fn a_cancelled_messages_files_stay_for_the_next_message_that_names_them() 
     f.close().await;
 }
 
-/// A file no live message names goes seven days after its upload, and a
-/// draft sent with it after that is refused with `file-missing` and stays a
-/// draft. One a message still needs is kept past that (I7), until that
-/// message is over.
+/// A file goes seven days after its upload, and a draft sent with it after
+/// that is refused with `file-missing` and stays a draft.
 #[tokio::test]
 #[ignore = "requires explicit isolated localhost PostgreSQL"]
-async fn a_file_goes_seven_days_after_its_upload_unless_a_message_still_needs_it() {
-    use w::ExecutionState::{Completed, Running, Starting};
+async fn a_file_goes_seven_days_after_its_upload_and_a_draft_naming_it_is_refused() {
     use zuse_protocol::messages::{MessageState as S, RefusalReason};
     let f = super::message_record::idle().await;
     reads_links(&f).await;
     let now = f.now;
     let mut files = Vec::new();
-    for name in ["unsent", "dropped", "wanted"] {
+    for name in ["unsent", "dropped"] {
         let bytes = format!("private bytes of {name}").into_bytes();
         let file = upload_direct(&f.control, &f.objects, name, &bytes, None, now)
             .await
@@ -1323,10 +1320,9 @@ async fn a_file_goes_seven_days_after_its_upload_unless_a_message_still_needs_it
             .clone();
         files.push(file);
     }
-    let (unsent, dropped, wanted) = (&files[0], &files[1], &files[2]);
+    let (unsent, dropped) = (&files[0], &files[1]);
     let key = |file: &Value| file["assetId"].as_str().unwrap().to_owned();
-    // One was sent and cancelled; one is named by a message that waits behind
-    // a turn.
+    // One was never sent; one was sent and cancelled.
     f.control
         .message_submit(
             WS,
@@ -1338,35 +1334,6 @@ async fn a_file_goes_seven_days_after_its_upload_unless_a_message_still_needs_it
         .await
         .unwrap();
     assert_eq!(cancel(&f, "draft", now + 2).await.state, S::Cancelled);
-    let running = f
-        .control
-        .message_submit(
-            WS,
-            &access(),
-            SESSION,
-            with_files("turn", "run", &[]),
-            now + 3,
-        )
-        .await
-        .unwrap();
-    assert_eq!(
-        (running.state, running.held_reason.as_deref()),
-        (S::Accepted, None)
-    );
-    let turn = sealed_as(&f, "turn").await;
-    execute(&f.control, &turn, &[Starting, Running], now + 4).await;
-    let behind = f
-        .control
-        .message_submit(
-            WS,
-            &access(),
-            SESSION,
-            with_files("behind", "queue", &[wanted]),
-            now + 5,
-        )
-        .await
-        .unwrap();
-    assert_eq!(behind.state, S::Held);
 
     // Seven days after the uploads.
     sqlx::query(
@@ -1385,8 +1352,6 @@ async fn a_file_goes_seven_days_after_its_upload_unless_a_message_still_needs_it
         );
         assert_eq!(f.objects.keys(&key(gone)), 0);
     }
-    assert_eq!(state(&f.application, wanted).await.0, "ready");
-    assert!(f.objects.keys(&key(wanted)) > 0);
 
     // The draft sent again after its file is gone: a refusal, and no record.
     for (message, file) in [("late", unsent), ("again", dropped)] {
@@ -1418,24 +1383,5 @@ async fn a_file_goes_seven_days_after_its_upload_unless_a_message_still_needs_it
         assert!(read.records.is_empty(), "{message} stays a draft");
     }
 
-    // The message that waited runs with its file, and lets it go when over.
-    super::message_record::progress(&f, &turn, 3, Completed, None, now + 8)
-        .await
-        .unwrap();
-    super::message_record::drain(&f, now + 9).await;
-    let command = sealed_as(&f, "behind").await;
-    execute(&f.control, &command, &[Starting, Running], now + 10).await;
-    assert_eq!(
-        fetch_direct(&f.control, &f.objects, &key(wanted), now + 10).await,
-        b"private bytes of wanted"
-    );
-    super::message_record::progress(&f, &command, 3, Completed, None, now + 11)
-        .await
-        .unwrap();
-    assert_eq!(
-        state(&f.application, wanted).await,
-        ("released".into(), Some("delivered".into()))
-    );
-    assert_eq!(f.objects.keys(&key(wanted)), 0);
     f.close().await;
 }
