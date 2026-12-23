@@ -74,16 +74,26 @@ impl Fixture {
         self.read(cx, revision, rows);
         call["params"].clone()
     }
-    /// Type `text` and press Send. Returns the one `SubmitMessage` call.
-    fn send(&mut self, cx: &mut gpui::TestAppContext, text: &str) -> Value {
+    /// Type `text`. The editor takes it once the app has settled.
+    fn type_text(&mut self, cx: &mut gpui::TestAppContext, text: &str) {
         self.window
-            .update(cx, |view, window, cx| {
+            .update(cx, |view, _, cx| {
                 view.input
                     .update(cx, |input, cx| input.set_value(text.into(), cx));
-                view.submit(&crate::Submit, window, cx);
             })
             .unwrap();
         cx.run_until_parked();
+    }
+    fn press_send(&mut self, cx: &mut gpui::TestAppContext) {
+        self.window
+            .update(cx, |view, window, cx| view.submit(&crate::Submit, window, cx))
+            .unwrap();
+        cx.run_until_parked();
+    }
+    /// Type `text` and press Send. Returns the one `SubmitMessage` call.
+    fn send(&mut self, cx: &mut gpui::TestAppContext, text: &str) -> Value {
+        self.type_text(cx, text);
+        self.press_send(cx);
         self.one(methods::SUBMIT_MESSAGE)
     }
     fn tick(&mut self, cx: &mut gpui::TestAppContext, ticks: u32) {
@@ -377,12 +387,11 @@ fn queue_actions_are_acts_with_the_revision_on_screen_and_take_no_lease(
 
     // Edit: the composer opens on the record's text with no call at all, and
     // saving is one act guarded by the revision the person saw.
+    f.type_text(cx, "my own draft");
+    f.drain();
+    f.seen = f.sent.len();
     f.window
-        .update(cx, |view, _, cx| {
-            view.input
-                .update(cx, |input, cx| input.set_value("my own draft".into(), cx));
-            view.begin_queue_edit(on_screen[1].clone(), cx);
-        })
+        .update(cx, |view, _, cx| view.begin_queue_edit(on_screen[1].clone(), cx))
         .unwrap();
     cx.run_until_parked();
     f.drain();
@@ -392,12 +401,11 @@ fn queue_actions_are_acts_with_the_revision_on_screen_and_take_no_lease(
         &f.sent[f.seen..]
     );
     f.window
-        .update(cx, |view, _, cx| {
-            assert_eq!(view.input.read(cx).value(cx), "text of q2");
-            view.input
-                .update(cx, |input, cx| input.set_value("edited q2".into(), cx));
-            view.commit_queue_edit(cx);
-        })
+        .update(cx, |view, _, cx| assert_eq!(view.input.read(cx).value(cx), "text of q2"))
+        .unwrap();
+    f.type_text(cx, "edited q2");
+    f.window
+        .update(cx, |view, _, cx| view.commit_queue_edit(cx))
         .unwrap();
     cx.run_until_parked();
     let edit = f.act(cx, 10, rows());
@@ -414,12 +422,11 @@ fn queue_actions_are_acts_with_the_revision_on_screen_and_take_no_lease(
 
     // A stale edit is refused: the text is kept as a copy, never lost.
     f.window
-        .update(cx, |view, _, cx| {
-            view.begin_queue_edit(on_screen[0].clone(), cx);
-            view.input
-                .update(cx, |input, cx| input.set_value("edited q1".into(), cx));
-            view.commit_queue_edit(cx);
-        })
+        .update(cx, |view, _, cx| view.begin_queue_edit(on_screen[0].clone(), cx))
+        .unwrap();
+    f.type_text(cx, "edited q1");
+    f.window
+        .update(cx, |view, _, cx| view.commit_queue_edit(cx))
         .unwrap();
     cx.run_until_parked();
     let stale = f.one(methods::ACT_ON_MESSAGE);
@@ -440,14 +447,22 @@ fn queue_actions_are_acts_with_the_revision_on_screen_and_take_no_lease(
         .unwrap();
 
     // Cancelling an edit is local: nothing was taken on the server.
+    f.calls(methods::ACT_ON_MESSAGE);
+    f.window
+        .update(cx, |view, _, cx| view.begin_queue_edit(on_screen[0].clone(), cx))
+        .unwrap();
+    cx.run_until_parked();
     f.window
         .update(cx, |view, _, cx| {
-            view.begin_queue_edit(on_screen[0].clone(), cx);
+            assert_eq!(view.input.read(cx).value(cx), "text of q1");
             view.cancel_queue_edit(cx);
             assert!(view.queue_edit.is_none());
         })
         .unwrap();
     cx.run_until_parked();
+    f.window
+        .update(cx, |view, _, cx| assert_eq!(view.input.read(cx).value(cx), "my own draft"))
+        .unwrap();
     f.drain();
     assert!(
         !f.sent[f.seen..]
@@ -652,14 +667,11 @@ fn a_message_to_an_intern_mid_turn_joins_the_turn_whatever_it_carries(
 fn messages_of_one_conversation_go_one_at_a_time_in_order(cx: &mut gpui::TestAppContext) {
     let mut f = fixture(cx);
     let first = f.send(cx, "one");
+    f.type_text(cx, "two");
+    f.press_send(cx);
     f.window
-        .update(cx, |view, window, cx| {
-            view.input
-                .update(cx, |input, cx| input.set_value("two".into(), cx));
-            view.submit(&crate::Submit, window, cx);
-        })
+        .update(cx, |view, _, cx| assert_eq!(view.input.read(cx).value(cx), "", "saved, not left in the composer"))
         .unwrap();
-    cx.run_until_parked();
     f.tick(cx, 6);
     assert!(
         f.calls(methods::SUBMIT_MESSAGE).is_empty(),
@@ -721,10 +733,11 @@ fn a_cloud_conversation_reads_its_records_and_never_sends_an_old_call(
             assert_eq!(view.queue.len(), 1);
             let row = view.queue[0].clone();
             view.begin_queue_edit(row, cx);
-            view.input
-                .update(cx, |input, cx| input.set_value("q1, edited".into(), cx));
-            view.commit_queue_edit(cx);
         })
+        .unwrap();
+    f.type_text(cx, "q1, edited");
+    f.window
+        .update(cx, |view, _, cx| view.commit_queue_edit(cx))
         .unwrap();
     cx.run_until_parked();
     f.act(cx, 7, vec![queued("q1", 7, 0)]);

@@ -265,7 +265,7 @@ mod tests {
         cx.run_until_parked();
     }
     #[gpui::test]
-    fn admitted_cached_run_opens_passive_stream_and_preserves_same_child_transcript_and_draft(
+    fn an_accepted_message_opens_a_passive_stream_and_preserves_same_child_transcript_and_draft(
         cx: &mut TestAppContext,
     ) {
         cx.update(initialize);
@@ -304,11 +304,10 @@ mod tests {
         }).unwrap();
         cx.run_until_parked();
         while outgoing.try_recv().is_ok() {}
-        let hint = json!({"mode":"passive","accountId":"owner","organizationId":"org-a","workspaceId":"workspace","sessionId":"initial","commandId":"admitted-once"});
         window.update(cx,|view,window,cx| {
-            view.cloud.forwards.insert(700,(701,methods::QUEUE_COMMAND.into()));
-            assert!(view.receive_cloud(&json!({"id":700,"item":{"id":701,"ok":{"durablyAdmitted":true,"commandId":"admitted-once","passiveAttachment":hint}}}),cx));
-            let fresh=view.cloud.status_request.expect("admitted Run must own a passive status subscription");
+            view.cloud.forwards.insert(700,(701,methods::SUBMIT_MESSAGE.into()));
+            assert!(view.receive_cloud(&json!({"id":700,"ok":{"receipt":{"messageId":"sent-once","state":"held","heldReason":"computer-asleep","attempt":1,"revision":4}}}),cx));
+            let fresh=view.cloud.status_request.expect("an accepted message must own a passive status subscription");
             assert_ne!(fresh,old_status,"retired paused subscription must be replaced");
             assert!(view.receive_cloud(&json!({"id":fresh,"item":{"state":"ready","epoch":2}}),cx));
             view.prepare_cloud_workspace(window,cx);
