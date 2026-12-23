@@ -358,6 +358,9 @@ impl Source {
         // Every other status, and a watch that ends, keeps it: the last
         // computer status stays until the reopened watch reports the next.
         let task = tokio::spawn(async move {
+            // The computer's workspace is the open one. While another is,
+            // the engine refuses this watch: it rests until the return.
+            let mut open = true;
             loop {
                 tokio::select! {biased;
                     _=cancel.cancelled()=>return,
@@ -370,12 +373,13 @@ impl Source {
                         };
                         let check=check(&value,&subject,organization.as_deref());
                         if check.ends_connection(){
-                            tracing::warn!(%workspace, ?check, "cloud computer connection ended: the account changed");
+                            tracing::info!(%workspace, ?check, "cloud computer connection ended: the account changed");
                             cancel.cancel();
                             return;
                         }
+                        open=!matches!(check,Check::OtherScope{..});
                     },
-                    value=updates.next()=>match value {
+                    value=updates.next(),if open=>match value {
                         Some(value)=>{send.send_replace(value);},
                         None=>{
                             tracing::warn!(%workspace, "cloud computer connection ended: its controller is gone");
