@@ -666,21 +666,10 @@ async fn update_boundary_excludes_live_turn_and_replays_message_arriving_during_
         runtime.try_park_for_cli(&[HarnessId::Mock]).is_none(),
         "a working turn holds its own agent's CLI adoption"
     );
-    // The message that started the turn is still being settled for a moment
-    // after its prompt is out (its command's outcome, its admission), and the
-    // boundary declines while it is; the runtime asks again at the next idle
-    // hint, and so does this.
-    let mut other = None;
-    wait_for(
-        || {
-            other = runtime.try_park_for_cli(&[HarnessId::Codex]);
-            other.is_some()
-        },
-        "another agent's working turn holds no CLI adoption",
-    )
-    .await;
-    assert!(runtime.any_working(), "the turn is still working");
-    runtime.resume(other.unwrap()).unwrap();
+    let other = runtime
+        .try_park_for_cli(&[HarnessId::Codex])
+        .expect("another agent's working turn holds no CLI adoption");
+    runtime.resume(other).unwrap();
     rig.finish.send(()).unwrap();
     wait_for(|| !runtime.turn_in_flight(CHAT), "idle boundary").await;
     assert!(!runtime.any_working());
