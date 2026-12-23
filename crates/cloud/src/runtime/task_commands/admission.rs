@@ -475,9 +475,7 @@ impl RuntimeControl {
                 self.send_waiting_tx(tx, row, access, request, origin, now)
                     .await?
             }
-            wire::Action::Retry { .. } => {
-                self.retry_message_tx(tx, row, request, now).await?
-            }
+            wire::Action::Retry { .. } => self.retry_message_tx(tx, row, request, now).await?,
             _ => messages::Accepted {
                 acceptance: self
                     .control_tx(tx, row, access, request, origin, now)

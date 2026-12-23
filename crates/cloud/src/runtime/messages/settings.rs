@@ -353,9 +353,7 @@ impl RuntimeControl {
         row: &Value,
         after: Option<i64>,
     ) -> Result<Vec<SettingsView>, ApiError> {
-        let Some(after) =
-            after.filter(|_| command_mode(row))
-        else {
+        let Some(after) = after.filter(|_| command_mode(row)) else {
             return Ok(vec![]);
         };
         let entries: Vec<Value> = sqlx::query_scalar("SELECT to_jsonb(s) FROM zuse_rust_task_command_sessions s WHERE workspace_id=$1 AND settings_revision>$2 AND state='active' ORDER BY settings_revision LIMIT $3")

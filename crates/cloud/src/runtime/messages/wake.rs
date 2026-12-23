@@ -415,7 +415,10 @@ mod tests {
         assert_eq!(Wake::NotWanted.held(), None);
         assert_eq!(Wake::Started(json!({"state":"waking"})).held(), None);
         assert_eq!(Wake::Later.held(), Some(QUEUE_COMPUTER_ASLEEP));
-        assert_eq!(Wake::Failed(UNAVAILABLE).held(), Some(QUEUE_COMPUTER_ASLEEP));
+        assert_eq!(
+            Wake::Failed(UNAVAILABLE).held(),
+            Some(QUEUE_COMPUTER_ASLEEP)
+        );
         assert_eq!(
             held::reason(Wake::GaveUp(UNAVAILABLE).held().unwrap()),
             zuse_protocol::messages::held::COMPUTER_NEEDS_ATTENTION

@@ -1787,10 +1787,7 @@ async fn a_wake_refused_for_the_plan_uses_no_wake_and_says_what_is_needed() {
     let accepted = send(&f, queue("m1", "Hello"), f.now).await.unwrap();
     assert_eq!(accepted["durablyAdmitted"], true);
     assert_eq!(accepted["wake"]["state"], "held");
-    let needed = (
-        w::MessageState::Held,
-        Some("plan-or-credits-needed".into()),
-    );
+    let needed = (w::MessageState::Held, Some("plan-or-credits-needed".into()));
     assert_eq!(shown(&f, "m1").await, needed);
     drain(&f, f.now + 31_000).await;
     assert_eq!(wakes(&f).await, 0);
