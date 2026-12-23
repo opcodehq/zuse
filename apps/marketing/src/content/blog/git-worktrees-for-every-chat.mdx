@@ -1,7 +1,7 @@
 ---
 title: "Run each agent chat in its own git worktree: Claude Code, Codex, or Zuse"
-seoTitle: "Git Worktrees for Parallel Claude Code & Codex Agents"
-description: "Run parallel Claude Code, Codex, and multi-agent sessions in isolated Git worktrees. Compare built-in flags, setup, diff review, and cleanup side by side."
+seoTitle: "Git Worktrees for Parallel Coding Agents: Setup Guide"
+description: "Give each parallel Claude Code, Codex or other agent its own Git worktree and branch. Setup commands, built-in app options, diff review and cleanup."
 date: "2026-05-28"
 updated: "2026-12-21"
 category: "Guide"
@@ -29,6 +29,8 @@ faq:
   - q: "What does it cost?"
     a: "Claude Code requires a Pro, Max, Ultra, Team, Enterprise, or Console account, or a third-party API provider such as Amazon Bedrock; the free Claude plan doesn't include it. Codex lists worktrees for ChatGPT Plus at $20 a month and up. The Zuse desktop app is free during the beta and never charges for model tokens, but you still need the agent plans you already pay for."
 ---
+
+To run coding agents in parallel without them overwriting each other, give each agent chat its own Git worktree and branch. Claude Code and Codex can each do this for their own sessions, and Zuse does it for whichever agent you pick.
 
 If you only run Claude Code, start each task with `claude --worktree <name>` in its own terminal. Each session gets its own worktree and branch, and that is enough for parallel work with one vendor. If you only run Codex, pick **Worktree** under the composer in the ChatGPT desktop app, or start the CLI with `codex --worktree`. Codex can also move a running chat between your main folder and a worktree, which Zuse can't. Pick Zuse when one repo has agents from different vendors and you want isolated workspaces, centralized diff review before a pull request, and automatic worktree cleanup: each chat you start in **Worktree** gets its own folder and branch, every agent shares one **Diff** view, and archiving a merged chat removes the worktree so leftover checkouts don't eat your disk. You can also hand a chat to another agent on the same branch. Worktrees keep agents apart while they work; you still merge each branch yourself. We make Zuse.
 
@@ -114,7 +116,7 @@ Claude Code and Codex both review their own agent's work: Claude's desktop diff 
 
 Open **Diff** for the chat. It always shows the active chat's checkout, so a worktree chat reviews its own branch. **Latest turn** shows only what the agent's most recent turn changed. Comments you leave on diff lines go into the **Annotations** tray and are sent with your next message. When it looks right, click **Source control and commit** to open the Git panel, check the files you want to stage, write a **Commit message** and click **Commit**; only staged files are committed. Pull only fast-forwards, and nothing force-pushes. To get a second opinion, use the **+** beside the conversation tabs to ask another agent to review the same branch.
 
-Worktrees don't make conflicts go away. Two agents that edited the same lines still meet when you merge their branches.
+Worktrees don't make conflicts go away. Two agents that edited the same lines still meet when you merge their branches. When several agents finish around the same time, [reviewing diffs from multiple agents](/blog/review-diffs-from-multiple-agents) walks through checking which files overlap, test-merging branches and reading each pull request.
 
 ## What the worktree flags actually create on disk
 
@@ -162,5 +164,7 @@ A worktree carries only the working files, not a second copy of the history ([gi
 ## When you merge, clean up
 
 In Zuse, **Archive** the chat when its branch is merged: the conversation and the branch stay, the working files are checkpointed, and Zuse removes the worktree it created unless another active chat uses it. Claude Code removes clean unnamed worktrees on exit, and Codex keeps its 15 most recent; for everything else, follow [clean up coding agent worktrees](/blog/clean-up-agent-worktrees).
+
+For bigger goals that span many threads, [Interns](/product/interns) split the work across your coding agents, and the [features page](/features) lists what Zuse has shipped recently.
 
 Next step: [download Zuse](https://zuse.sh/download) if you don't have it, then in Zuse open a Git project, choose **Worktree** on the workspace chip, and start two chats with a different agent in each. Open **Toggle environment summary** in each chat: the branch rows should differ, and a change made in one chat should appear only in that chat's **Diff** ([run tasks in parallel with worktrees](https://docs.zuse.sh/how-to/local-parallel-worktrees)).
