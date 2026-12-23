@@ -122,7 +122,7 @@ function AssistantEntry(props: { entry: SessionMessageEntry; ctx: EntryContext }
         <Show when={speaks() && speaker()}>{z => <div class="zp-speaker"><Avatar avatar={avatarOf(z())} image={z().config.avatarImage} size={16} /><strong>{z().config.name}</strong></div>}</Show>
         <ItemList items={items()} entry={props.entry} ctx={props.ctx} />
         <Show when={speaker() && settledCopy()}>{text => <ReactionBadge chatId={props.ctx.chatId} entryId={props.entry.id} text={text()} onReply />}</Show>
-        <Show when={!streaming()}>
+        <Show when={!streaming() && props.entry.parts[0]?.kind !== "codeRestored"}>
           <MetaStrip entry={props.entry} copy={settledCopy()} align="start" fork={!!settledCopy()} chatId={props.ctx.chatId} react={speaker() ? props.ctx.chatId : undefined} />
         </Show>
       </div>

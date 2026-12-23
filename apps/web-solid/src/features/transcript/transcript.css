@@ -165,8 +165,7 @@
 /* Restoring code: the reply's menu and the confirmation's file list */
 .t-restore-menu { max-width: 280px; }
 .t-restore-menu .menu-label { padding-bottom: 6px; line-height: 16px; }
-.t-restore-files { margin: 0 -8px; }
-.t-restore-file { display: flex; align-items: center; gap: 12px; height: 24px; padding: 0 8px; color: var(--text); font: var(--text-xs) var(--font-mono); }
+.t-restore-file { display: flex; align-items: center; gap: 12px; height: 24px; color: var(--text); font: var(--text-xs) var(--font-mono); }
 .t-restore-change { flex: none; color: var(--text-muted); font-family: var(--font-sans); }
 .t-restore-note { margin: 8px 0 0; font-size: var(--text-sm); color: var(--text-muted); }
 

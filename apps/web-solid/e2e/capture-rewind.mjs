@@ -95,7 +95,7 @@ const send = async (text) => {
 };
 const replied = async (text) => {
   await page.waitFor(`${texts("assistant")}.some((m) => m.parts.some((p) => p.text?.includes(${q(text)})))`, 30000);
-  await page.waitFor(`!["running", "starting"].includes(window.__zuse.state.sessions[window.__zuse.view.selectedChatId]?.status)`, 30000);
+  await page.waitFor(`!document.querySelector("[aria-label^='Stop']")`, 30000);
   await sleep(1500); // the files are saved just after the reply ends
 };
 /** Open the Restore menu of the reply containing `text`. */
@@ -107,7 +107,8 @@ const openMenu = async (text) => {
   await page.press("[data-rewind]");
   await page.waitFor(`!!document.querySelector(".t-restore-menu")`);
 };
-const marker = (undone) => `${`window.__zuse.state.transcript.messages`}.flatMap((m) => m.parts).filter((p) => p.kind === "codeRestored").at(-1)?.undone === ${undone}`;
+const changes = `document.querySelector("#ws-surface-changes").innerText`;
+const marker = (undone) => `!!window.__zuse.state.transcript.messages.flatMap((m) => m.parts).filter((p) => p.kind === "codeRestored").filter((p, i, all) => i === all.length - 1 && !!p.undone === ${undone}).length`;
 
 try {
   engine = await startEngine({ assets, env: { HOME: join(scratch, "home") } });
@@ -140,10 +141,14 @@ try {
   const before = Object.fromEntries(["README.md", "src/cli.js", "src/greet.js", "src/shout.js", "test/greet.test.js", "docs/notes.md"].map((name) => [name, read(name)]));
 
   await step("the changes panel before", async () => {
-    if (!(await page.eval(`!!document.querySelector("[aria-label='Panel surfaces']")`))) await press("[aria-label*='right panel' i], [aria-label*='panel' i]");
-    await press("[aria-label='Add to panel']");
-    await press(".ws-add-menu-row", "Changes");
-    await page.waitFor(`document.body.innerText.includes("shout.js")`);
+    await press("[aria-label='Show panel']");
+    await page.waitFor(`!!document.querySelector(".ws-right")`);
+    await sleep(800); // the panel slides in
+    if (!(await page.eval(`!!document.querySelector("#ws-tab-changes")`))) {
+      await press("[aria-label='Add to panel']");
+      await press(".ws-add-menu-row", "Changes");
+    } else await press("#ws-tab-changes");
+    await page.waitFor(`${changes}.includes("shout.js")`);
     await shot("changes-before");
   });
 
@@ -156,7 +161,7 @@ try {
   await step("the confirmation lists every file", async () => {
     await press(".t-restore-menu .menu-item", "Restore code to here");
     await page.waitFor(`document.querySelectorAll(".t-restore-file").length === 5`);
-    const list = await page.eval(`document.querySelector(".t-restore-files").innerText`);
+    const list = await page.eval(`document.querySelector("[aria-label='Files that change']").innerText`);
     for (const name of ["README.md", "src/greet.js", "src/shout.js", "test/greet.test.js", "docs/notes.md"]) expect(list.includes(name), `${name} listed in ${list}`);
     expect(await page.eval(`document.querySelector("[role=dialog]").innerText.includes("outside this chat's turns")`), "the hand edit is called out");
     expect(read("README.md") === edited, "nothing changed before confirming");
@@ -165,12 +170,12 @@ try {
 
   await step("restoring puts the files back", async () => {
     await press("[role=dialog] button", "Restore");
-    await page.waitFor(marker(false) + ` || ${marker("undefined")}`);
+    await page.waitFor(marker(false));
     expect(read("src/greet.js") === GREET, "greet.js is as the first turn left it");
     expect(read("src/shout.js") === null && read("test/greet.test.js") === null, "later files are gone");
     expect(read("docs/notes.md")?.startsWith("# Notes"), "the deleted file is back");
     expect(!read("README.md").includes("Ada"), "the hand edit is not in the folder");
-    await page.waitFor(`!document.querySelector("[aria-label='Panel surfaces']").parentElement.parentElement.innerText.includes("shout.js")`);
+    await page.waitFor(`!${changes}.includes("shout.js")`);
     await shot("restored-with-undo");
   });
 
@@ -179,20 +184,19 @@ try {
     await page.waitFor(marker(true));
     for (const [name, text] of Object.entries(before)) expect(read(name) === text, `${name} is back`);
     await page.waitFor(`document.body.innerText.includes("Code restore undone")`);
-    await page.waitFor(`document.querySelector("[aria-label='Panel surfaces']").parentElement.parentElement.innerText.includes("shout.js")`);
+    await page.waitFor(`${changes}.includes("shout.js")`);
     await shot("after-undo");
   });
 
   await step("a running turn holds it back, and the agent was told", async () => {
     await send("Run the full test suite");
-    await page.waitFor(`window.__zuse.state.sessions[window.__zuse.view.selectedChatId]?.status === "running"`);
+    await page.waitFor(`!!document.querySelector("[aria-label^='Stop']")`);
     await openMenu("now lives in");
     await page.waitFor(`!!document.querySelector(".t-restore-menu .menu-label")`);
     await shot("unavailable-while-running");
     await page.key("Escape", "Escape", 27);
     await replied("All tests pass");
     const told = readFileSync(prompts, "utf8").trim().split("\n").at(-1);
-    console.log(told.slice(0, 900));
     expect(/restor/i.test(told), "the next prompt mentions the restore");
   });
 

@@ -39,4 +39,4 @@ The menu asks `GetCodeRestore` when it opens and shows the reason in place: noth
 
 ## The agent
 
-Every chat working in the folder is told once, at the start of its next turn, through the same activity note that carries other events. The conversation itself is not cut. "Restore code and fork from here" also opens a fork whose conversation ends at the reply.
+Every chat working in the folder is told once, at the start of its next turn, through the same activity note that carries other events. The conversation itself is not cut. "Restore code and fork from here" also opens a fork whose conversation ends at the reply. The restore row and its Undo stay in the original chat.

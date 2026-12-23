@@ -41,7 +41,14 @@ fn description(request: &CodeRestoreRequest, preview: &CodeRestorePreview) -> St
     if request.undoes == Some(false) {
         format!("{count} {verb} back to how they were before the restore. You can take this back.")
     } else {
-        format!("{count} {verb} back to how they were after this message. You can undo this.")
+        let place = if request.fork {
+            " in the original chat"
+        } else {
+            ""
+        };
+        format!(
+            "{count} {verb} back to how they were after this message. You can undo this{place}."
+        )
     }
 }
 

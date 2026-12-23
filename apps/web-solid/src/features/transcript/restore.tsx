@@ -141,7 +141,7 @@ export function RestoreDialog() {
     const verb = files().length === 1 ? "goes" : "go";
     return undoing()
       ? `${count} ${verb} back to how they were before the restore. You can take this back.`
-      : `${count} ${verb} back to how they were after this message. You can undo this.`;
+      : `${count} ${verb} back to how they were after this message. You can undo this${request()?.fork ? " in the original chat" : ""}.`;
   };
   const notes = () => {
     const found = preview();
@@ -177,7 +177,7 @@ export function RestoreDialog() {
       }
     >
       <Show when={files().length}>
-        <ul class="ws-changed-list t-restore-files" aria-label="Files that change">
+        <ul class="ws-changed-list" aria-label="Files that change">
           <For each={files()}>
             {(file) => (
               <li class="t-restore-file">

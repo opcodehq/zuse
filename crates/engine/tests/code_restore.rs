@@ -675,11 +675,7 @@ async fn only_recent_turns_are_kept_and_the_kept_ones_still_restore() {
     let mut replies = Vec::new();
     for turn in 0..62 {
         let text = format!("turn {turn}\n");
-        replies.push(
-            world
-                .turn(move |cwd| write(cwd, "src/app.txt", text))
-                .await,
-        );
+        replies.push(world.turn(move |cwd| write(cwd, "src/app.txt", text)).await);
     }
     let old = world.status(&replies[0]).await.unavailable.unwrap();
     assert!(old.contains("too far back"), "{old}");
@@ -697,7 +693,13 @@ async fn the_transcript_shows_the_restore_and_the_agent_hears_about_it_once() {
     let first = world.turn(|cwd| write(cwd, "src/app.txt", "two\n")).await;
     world.turn(|cwd| write(cwd, "created.txt", "x\n")).await;
     let (_, restored) = world.restore(&first).await;
-    let entries = world.core.doc_host.open("chat").unwrap().doc().read_entries();
+    let entries = world
+        .core
+        .doc_host
+        .open("chat")
+        .unwrap()
+        .doc()
+        .read_entries();
     let marker = entries.unwrap().pop().unwrap();
     assert_eq!(marker.role, MessageRole::System);
     assert!(matches!(
