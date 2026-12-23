@@ -335,7 +335,7 @@ class SenderSuiteTests(private val name: String, private val killAfter: Int) {
                         // Still on its way: the outbox's own cancel.
                         now != null && !onItsWay -> {
                             onItsWay = true
-                            if (discard) model.removeSending(message.id) else model.rewriteSending(message.id)
+                            if (discard) model.removeSending(now) else model.rewriteSending(now)
                             false
                         }
                         // The server's by now, maybe since the tap above, which then did nothing: the
@@ -418,7 +418,7 @@ class SenderSuiteTests(private val name: String, private val killAfter: Int) {
             val right =
                 when (wanted.jsonPrimitive.content) {
                     // The server's, read from its records; nothing of it left in the outbox or the composer.
-                    "record" -> row == null && !drafted && stands && (!shows(message) || (shown && !composed && model.sendingMessages.none { it.messageId == message.id }))
+                    "record" -> (row == null || row.refusal?.reason == OutboxRow.SENT) && !drafted && stands && (!shows(message) || (shown && !composed && model.sendingMessages.none { it.messageId == message.id }))
                     // Back in its chat's composer, text and files; nothing on its way, nothing at the server.
                     "draft" -> (row == null || row.refusal != null) && drafted && !stands && (!shows(message) || composed)
                     // Removed: nowhere at all.

@@ -231,18 +231,41 @@ class CloudOutboxTests {
     fun whatTheReleasedAppLeftWaitingIsSentAtLaunchUnderItsOwnId() {
         val released = WireJson.parseToJsonElement(javaClass.getResource("/released-0.29.4-cloud-pending.json")!!.readText())
         val ids = released.field("value").array("pending").map { it.text("messageId")!! }
+        settings = """{"sessionId":"s","settings":{"harness":"codex","model":"gpt-6.3-astra","reasoning":"high","modelOptions":{"speed":"fast"},"sandbox":"workspace-write","plan":false},"revision":3,"fixed":[]}"""
         vault { write("archive:$key", released.field("value").toString()) }
         model = WorkspaceViewModel(app)
         // Nobody opens the chat: they go all the same, in the order they were written, once each.
         until("sends them") { accepted.toList() == ids && saved().outbox.isEmpty() }
         assertEquals(ids, bodies.map { WireJson.parseToJsonElement(it).text("messageId") })
         assertEquals(listOf("run", "queue"), bodies.map { WireJson.parseToJsonElement(it).text("intent") })
+        // The first was written with model options: it is sent with exactly those, on the chat's settings
+        // for what the released app never saved with a message. The second had none: the chat's own.
+        assertEquals(
+            WireJson.parseToJsonElement("""{"harness":"codex","model":"gpt-6.3-astra","modelOptions":{"reasoning":"high"},"sandbox":"workspace-write","plan":false,"reasoning":"high"}"""),
+            WireJson.parseToJsonElement(bodies[0]).field("settings"),
+        )
+        assertFalse("settings" in WireJson.parseToJsonElement(bodies[1]).jsonObject)
         assertTrue(saved().pending.isEmpty())
         // And once only, however often it is launched.
         kill()
         model = WorkspaceViewModel(app)
         shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(300))
         assertEquals(2, bodies.size)
+    }
+
+    @Test
+    fun editTappedJustAfterTheAnswerStillBringsItBack() {
+        takes = false
+        open()
+        send("Hi")
+        until("is trying") { bodies.isNotEmpty() }
+        val shown = saved().outbox.single()
+        takes = true
+        until("is answered") { accepted.size == 1 && saved().outbox.isEmpty() }
+        // The person's finger was already on Edit.
+        model.rewriteSending(shown)
+        until("is a draft again") { model.draft == "Hi" && saved().outbox.isEmpty() && states[shown.messageId] == "cancelled" }
+        assertEquals(1, accepted.size)
     }
 
     @Test
@@ -253,7 +276,7 @@ class CloudOutboxTests {
         until("lands unanswered") { accepted.size == 1 }
         val id = accepted.single()
         model.updateDraft("typed since")
-        model.removeSending(id)
+        model.removeSending(saved().outbox.single { it.messageId == id })
         until("asks the server") { "cancel $id" in acts }
         until("is gone") { saved().outbox.isEmpty() && model.sendingMessages.isEmpty() }
         assertEquals("cancelled", states[id])
@@ -269,7 +292,7 @@ class CloudOutboxTests {
         send("Hi")
         until("lands unanswered") { accepted.size == 1 }
         val id = accepted.single()
-        model.rewriteSending(id)
+        model.rewriteSending(saved().outbox.single { it.messageId == id })
         assertEquals("not before the server says so", "", model.draft)
         until("asks the server") { "cancel $id" in acts }
         until("is a draft again") { model.draft == "Hi" && saved().outbox.isEmpty() }

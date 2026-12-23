@@ -9,3 +9,6 @@ messages apart by id alone: the same id is the same message, however often it ar
 
 A file is uploaded by the driver's own step in front of the outbox, as a phone's files are on the chat's computer
 before Send.
+
+`record` as an end state allows one thing in the outbox: the notice that a message was taken back too late and
+stands ("already sent"), which is not a message on its way.

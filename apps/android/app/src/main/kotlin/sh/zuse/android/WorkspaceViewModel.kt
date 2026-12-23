@@ -2591,8 +2591,40 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
     private suspend fun startOutbox() {
         if (!signedIn) return
         val owner = "${account.identity}|workspace:"
-        vault.carryPending(owner, account.workspace.organizationId)
         app.outbox.start(owner)
+        if (carrying?.isActive == true) return
+        carrying =
+            viewModelScope.launch {
+                while (!carryReleased(owner)) delay(5_000)
+            }
+    }
+
+    private var carrying: Job? = null
+
+    /**
+     * Hands the outbox what the released app left waiting for cloud chats. A message saved with
+     * model options needs the chat's settings to be sent with them, which only the server has;
+     * false when a chat's couldn't be read, to try again.
+     */
+    private suspend fun carryReleased(owner: String): Boolean {
+        var all = true
+        for ((conversation, held) in vault.releasedPending(owner)) {
+            var settings: JsonElement? = null
+            if (held.pending.any { !it.modelOptions.isNullOrEmpty() }) {
+                val workspace = conversation.substringAfter("|workspace:").substringBefore("|")
+                try {
+                    settings = cloud.records(workspace, held.pending.first().sessionId, ids = held.pending.map { it.messageId }).settings?.settings
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    all = false
+                    continue
+                }
+            }
+            vault.carryPending(conversation, account.workspace.organizationId, settings)
+        }
+        app.outbox.start(owner)
+        return all
     }
 
     /** What the outbox did with a message of the open chat. */
@@ -2616,16 +2648,16 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    /** Removes a message the server hasn't answered for: the server is asked to cancel it, and it is gone. */
-    fun removeSending(messageId: String) = action {
+    /** Removes a message on its way, as it is shown: the server is asked to cancel it, and it is gone. */
+    fun removeSending(row: OutboxRow) = action {
         val session = selectedSession ?: return@action
-        app.outbox.cancel(archiveKey(session), messageId, discard = true)
+        app.outbox.cancel(archiveKey(session), row, discard = true)
     }
 
-    /** Takes a message the server hasn't answered for back into the composer, once the server has cancelled it. */
-    fun rewriteSending(messageId: String) = action {
+    /** Takes a message on its way, as it is shown, back into the composer, once the server has cancelled it. */
+    fun rewriteSending(row: OutboxRow) = action {
         val session = selectedSession ?: return@action
-        app.outbox.cancel(archiveKey(session), messageId)
+        app.outbox.cancel(archiveKey(session), row)
         focusComposer = true
     }
 
@@ -3089,7 +3121,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
                 return CanonicalWorkspace(rpc ?: return false).act(action, row, session.id)
             if (action == QueueAction.Remove) {
                 // Saved first: the server is asked to cancel it until it answers, and then it is gone.
-                app.outbox.takeBack(archiveKey(session), row.messageId, workspaceId, session.id, row.text, account.workspace.organizationId, discard = true)
+                app.outbox.cancel(archiveKey(session), OutboxRow(row.messageId, workspaceId, session.id, "", row.text, organizationId = account.workspace.organizationId), discard = true)
                 if (current == sessionGeneration) queue = queue.copy(rows = queue.rows.filterNot { it.id == row.id })
                 return true
             }
@@ -3118,7 +3150,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         val session = selectedSession ?: return@action
         (source as? Source.Cloud)?.chat?.let { chat ->
             // Saved first: once the server says it is cancelled, the outbox gives its text and files back.
-            app.outbox.takeBack(archiveKey(session), row.messageId, chat.workspaceId, session.id, row.text, account.workspace.organizationId, attachments = row.attachments)
+            app.outbox.cancel(archiveKey(session), OutboxRow(row.messageId, chat.workspaceId, session.id, "", row.text, row.attachments, organizationId = account.workspace.organizationId))
             focusComposer = true
             return@action
         }

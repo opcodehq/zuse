@@ -250,16 +250,21 @@ class Vault(context: Context) {
                 updateMetadata(conversation, change)
         }
 
-    /** Moves what the released app left waiting for [owner]'s cloud chats into the outbox, a chat a write. */
-    suspend fun carryPending(owner: String, organizationId: String?) = storage {
-        for (identity in indexUnsafe().toList()) {
-            val conversation = identity.removePrefix("archive:")
-            if (conversation == identity || !conversation.startsWith(owner)) continue
-            val carried = metadataUnsafe(conversation).carried(conversation, organizationId) ?: continue
-            val known = outboxUnsafe()
-            if (conversation !in known) writeUnsafe(OUTBOX, WireJson.encodeToString(known + conversation))
-            writeUnsafe(identity, WireJson.encodeToString(carried))
-        }
+    /** [owner]'s cloud chats in which the released app left messages waiting, with what it saved for each. */
+    suspend fun releasedPending(owner: String): Map<String, SessionMetadata> = storage {
+        indexUnsafe()
+            .toList()
+            .filter { it.startsWith("archive:$owner") }
+            .associate { it.removePrefix("archive:") to metadataUnsafe(it.removePrefix("archive:")) }
+            .filterValues { it.pending.isNotEmpty() }
+    }
+
+    /** Moves them into the outbox, in one write: see [carried]. */
+    suspend fun carryPending(conversation: String, organizationId: String?, settings: JsonElement?) = storage {
+        val carried = metadataUnsafe(conversation).carried(conversation, organizationId, settings) ?: return@storage
+        val known = outboxUnsafe()
+        if (conversation !in known) writeUnsafe(OUTBOX, WireJson.encodeToString(known + conversation))
+        writeUnsafe("archive:$conversation", WireJson.encodeToString(carried))
     }
 
     private fun outboxUnsafe(): Set<String> =

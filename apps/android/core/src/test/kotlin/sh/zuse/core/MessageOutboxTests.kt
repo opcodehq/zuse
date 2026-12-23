@@ -92,6 +92,9 @@ class MessageOutboxTests {
     private fun row(id: String, text: String = "Text of $id", files: List<JsonElement> = emptyList()) =
         OutboxRow(id, "w", "s", CloudMessages.submit(id, CloudMessages.content(text), null, CloudMessages.Intent.Run), text, files)
 
+    /** A message the server has, as a person sees it listed. */
+    private fun record(id: String, files: List<JsonElement> = emptyList()) = OutboxRow(id, "w", "s", "", "Text of $id", files)
+
     private suspend fun until(what: String, condition: suspend () -> Boolean) {
         try {
             withTimeout(10_000) { while (!condition()) delay(2) }
@@ -194,7 +197,7 @@ class MessageOutboxTests {
         outbox.send(key, row("m1"))
         outbox.send(key, row("m2"))
         until("is asking") { server.asked.isNotEmpty() }
-        outbox.cancel(key, "m1")
+        outbox.cancel(key, row("m1"))
         assertEquals("", draft(), "not before the server says so")
         server.down = false
         until("both are answered") { rows().isEmpty() }
@@ -210,7 +213,7 @@ class MessageOutboxTests {
         store.update(key) { it.copy(draft = "typed") }
         outbox.send(key, row("m1")) { it }
         until("is asking") { server.asked.isNotEmpty() }
-        outbox.cancel(key, "m1", discard = true)
+        outbox.cancel(key, row("m1"), discard = true)
         outbox.stop()
         // The app died meanwhile: what the person meant was saved.
         server.down = false
@@ -231,10 +234,11 @@ class MessageOutboxTests {
         server.down = false
         until("landed unanswered") { server.accepted.isNotEmpty() }
         server.states["m1"] = "started"
-        outbox.cancel(key, "m1")
-        until("is answered") { rows().isEmpty() }
+        outbox.cancel(key, row("m1"))
+        until("says it was already sent") { rows().singleOrNull()?.refusal?.reason == OutboxRow.SENT }
         assertEquals("", draft())
         assertEquals(listOf("m1"), server.records)
+        assertEquals("CANCEL m1", server.asked.last())
     }
 
     @Test
@@ -267,7 +271,7 @@ class MessageOutboxTests {
         server.script += listOf("lose", "drop")
         server.down = true
         val file = obj("path" to "/home/zuse/uploads/shot.png".json(), "name" to "shot.png".json())
-        outbox.takeBack(key, "m1", "w", "s", "Text of m1", null, attachments = listOf(file))
+        outbox.cancel(key, record("m1", listOf(file)))
         assertEquals(listOf(true), rows().map { it.cancelling }, "saved before the server answers")
         server.down = false
         until("is given back") { rows().isEmpty() }
@@ -277,20 +281,21 @@ class MessageOutboxTests {
         // Removed, not taken back to edit: cancelled, it is gone and the composer is left alone.
         server.states["m0"] = "held"
         server.down = true
-        outbox.takeBack(key, "m0", "w", "s", "Text of m0", null, discard = true)
+        outbox.cancel(key, record("m0"), discard = true)
         assertEquals(listOf(true), rows().map { it.discard }, "which of the two is saved before the server answers")
         server.down = false
         until("is removed") { rows().isEmpty() }
         assertEquals("cancelled", server.states["m0"])
         assertEquals("Text of m1", draft())
-        // Started by then: it stands, and nothing comes back.
+        // Started by then: it stands, nothing comes back, and the row says it was already sent.
         server.states["m2"] = "started"
-        outbox.takeBack(key, "m2", "w", "s", "Text of m2", null)
-        until("is answered") { rows().isEmpty() }
+        outbox.cancel(key, record("m2"))
+        until("says so") { rows().singleOrNull()?.refusal?.reason == OutboxRow.SENT }
+        outbox.dismiss(key, "m2")
         assertEquals("Text of m1", draft())
         // Refused: what the server has stands, and nothing is sent in its place.
         server.script += "refuse:message-changed"
-        outbox.takeBack(key, "m3", "w", "s", "Text of m3", null)
+        outbox.cancel(key, record("m3"))
         until("is refused") { rows().isEmpty() }
         assertEquals("Text of m1", draft())
         assertTrue(server.asked.none { it.startsWith("POST") })
@@ -326,19 +331,31 @@ class MessageOutboxTests {
     }
 
     @Test
-    fun `a cancel that comes after the answer changes nothing, and the message is taken back as the server's`() = runBlocking {
+    fun `a tap that comes just after the answer is still asked of the server, whose answer decides`() = runBlocking {
         val outbox = outbox()
+        // Edit: cancelled, it is a draft again.
         outbox.send(key, row("m1"))
         until("is answered") { rows().isEmpty() }
-        outbox.cancel(key, "m1")
-        delay(50)
-        assertTrue(rows().isEmpty())
-        assertEquals("", draft())
-        assertEquals("accepted", server.states["m1"])
-        assertTrue(server.asked.none { it.startsWith("CANCEL") })
-        outbox.takeBack(key, "m1", "w", "s", "Text of m1", null)
+        outbox.cancel(key, row("m1"))
         until("is given back") { rows().isEmpty() && draft() == "Text of m1" }
         assertEquals("cancelled", server.states["m1"])
+        assertEquals(listOf("POST m1", "CANCEL m1"), server.asked.toList(), "never sent again")
+        // Remove: cancelled, it is gone, and the composer is left alone.
+        outbox.send(key, row("m2"), alongside = { it })
+        until("is answered") { rows().isEmpty() }
+        outbox.cancel(key, row("m2"), discard = true)
+        until("is cancelled") { server.states["m2"] == "cancelled" && rows().isEmpty() }
+        assertEquals("Text of m1", draft())
+        // Started by then: it stands, and the row stays to say it was already sent.
+        outbox.send(key, row("m3"), alongside = { it })
+        until("is answered") { rows().isEmpty() }
+        server.states["m3"] = "started"
+        outbox.cancel(key, row("m3"))
+        until("says so") { rows().singleOrNull()?.refusal?.reason == OutboxRow.SENT }
+        assertEquals("Text of m1", draft())
+        assertEquals(false, rows().single().cancelling)
+        outbox.dismiss(key, "m3")
+        assertTrue(rows().isEmpty())
     }
 
     @Test
@@ -459,17 +476,12 @@ class MessageOutboxTests {
             var tapped = false
             killedAt(at + 1, arrived) {
                 it.send(key, row("m2"))
-                it.cancel(key, "m2")
+                it.cancel(key, row("m2"))
                 tapped = true
             }
             again = App()
-            when {
-                // Answered just before the tap: the tap did nothing (seen once in 200 loaded runs as a
-                // draft that never came), and the person takes it back as the server's message it is.
-                rows().isEmpty() && server.states["m2"] == "accepted" -> again.outbox.takeBack(key, "m2", "w", "s", "Text of m2", null)
-                // Dead before the tap was saved: the person taps in the app that came back.
-                !tapped -> again.outbox.cancel(key, "m2")
-            }
+            // Dead before the tap was saved: the person taps in the app that came back.
+            if (!tapped) again.outbox.cancel(key, row("m2"))
             again.outbox.start("account")
             until("is cancelled at=$at") { rows().isEmpty() }
             again.kill()

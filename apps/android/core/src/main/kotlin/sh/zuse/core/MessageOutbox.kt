@@ -5,6 +5,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
 
 /**
  * One message of a cloud chat on its way to the server, saved before anything is sent. [body] is
@@ -33,11 +34,18 @@ data class OutboxRow(
     @Serializable data class Refusal(val reason: String, val code: String)
 
     val notSent: String?
-        get() = refusal?.let { "Not sent · ${CloudMessages.Refusal(it.reason, it.code).words}" }
+        get() = refusal?.let { if (it.reason == SENT) "Already sent, so it stays in the chat" else "Not sent · ${CloudMessages.Refusal(it.reason, it.code).words}" }
 
     /** Why it isn't sent yet or won't be, with its code and the reference every log names it by. */
     val detail: String
-        get() = MessageCodes.text(refusal?.let { if (it.reason in MessageCodes.texts) it.reason else it.code } ?: "no-answer", messageId)
+        get() =
+            if (refusal?.reason == SENT) "Reference: ${CloudMessages.reference(messageId)}"
+            else MessageCodes.text(refusal?.let { if (it.reason in MessageCodes.texts) it.reason else it.code } ?: "no-answer", messageId)
+
+    companion object {
+        /** Not a refusal of the server's: the person took it back after it had started, and it stands. */
+        const val SENT = "already-sent"
+    }
 }
 
 /** Where rows are kept: beside each chat's draft, so that a row and its draft change in one write. */
@@ -129,33 +137,20 @@ class MessageOutbox(
     }
 
     /**
-     * Takes a message back: the server is asked to cancel it, whether or not it got there. Cancelled,
-     * it is a draft again, or with [discard] gone for good; which of the two is saved before asking.
+     * Takes a message back, on its way or the server's already: the server is asked to cancel it
+     * and its answer decides. Cancelled, it is a draft again, text and files, or with [discard]
+     * gone for good; which of the two is saved before asking, however often the app dies
+     * meanwhile. [row] is the message as the person saw it.
      */
-    suspend fun cancel(conversation: String, messageId: String, discard: Boolean = false) {
-        changed(conversation) { row -> if (row.messageId == messageId && row.refusal == null) row.copy(cancelling = true, discard = discard) else row }
-        log("outbox $messageId cancelling")
-        kick(conversation)
-    }
-
-    /**
-     * Takes back a message the server already has, saved first like a message: once the server says
-     * it is cancelled its text and files are a draft again, or with [discard] it is gone, however
-     * often the app died meanwhile.
-     */
-    suspend fun takeBack(
-        conversation: String,
-        messageId: String,
-        workspaceId: String,
-        sessionId: String,
-        text: String,
-        organizationId: String?,
-        discard: Boolean = false,
-        attachments: List<JsonElement> = emptyList(),
-    ) {
+    suspend fun cancel(conversation: String, row: OutboxRow, discard: Boolean = false) {
         store.remember(conversation)
-        val row = OutboxRow(messageId, workspaceId, sessionId, "", text, attachments, organizationId = organizationId, cancelling = true, discard = discard)
-        val saved = store.update(conversation) { held -> if (held.outbox.any { it.messageId == row.messageId }) held else held.copy(outbox = held.outbox + row) }
+        val saved =
+            store.update(conversation) { held ->
+                if (held.outbox.any { it.messageId == row.messageId })
+                    held.copy(outbox = held.outbox.map { if (it.messageId == row.messageId && it.refusal == null) it.copy(cancelling = true, discard = discard) else it })
+                else if (row.body.isNotEmpty()) held
+                else held.copy(outbox = held.outbox + row.copy(cancelling = true, discard = discard, refusal = null))
+            }
         log("outbox ${row.messageId} cancelling")
         changes.tryEmit(OutboxEvent.Changed(conversation, saved))
         kick(conversation)
@@ -309,10 +304,12 @@ class MessageOutbox(
 /**
  * What the released app kept as `pending` for the cloud chat [conversation], as outbox rows: each
  * goes under the id it always had, so the server takes it once whether or not it arrived before.
- * One that can't be sent as it is (its file never reached the computer) is a draft again. Null when
- * there is nothing to carry.
+ * The model options saved with a message are the ones it is sent with, on the chat's [settings] for
+ * all the released app never saved with it; a message without any runs on the chat's own. One that
+ * can't be sent as it is (its file never reached the computer) is a draft again. Null when there is
+ * nothing to carry.
  */
-fun SessionMetadata.carried(conversation: String, organizationId: String?): SessionMetadata? {
+fun SessionMetadata.carried(conversation: String, organizationId: String?, settings: JsonElement?): SessionMetadata? {
     val workspace = conversation.substringAfter("|workspace:", "").substringBefore("|")
     if (workspace.isEmpty() || pending.isEmpty()) return null
     var next = copy(pending = emptyList())
@@ -328,8 +325,11 @@ fun SessionMetadata.carried(conversation: String, organizationId: String?): Sess
                         attachments = next.attachments + item.attachments.filterNot { it in next.attachments },
                     )
                 else -> {
+                    val picked = item.modelOptions.orEmpty()
+                    val with =
+                        (settings as? JsonObject)?.takeIf { picked.isNotEmpty() }?.let { JsonObject(it + ("modelOptions" to JsonObject(picked.mapValues { option -> option.value.json() }))) }
                     val intent = if (item.followUp) CloudMessages.Intent.Queue else CloudMessages.Intent.Run
-                    val body = CloudMessages.submit(item.messageId, CloudMessages.content(item.text, files), null, intent)
+                    val body = CloudMessages.submit(item.messageId, CloudMessages.content(item.text, files), with, intent)
                     next.copy(outbox = next.outbox + OutboxRow(item.messageId, workspace, item.sessionId, body, item.text, item.attachments, organizationId = organizationId))
                 }
             }
