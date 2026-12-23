@@ -16,11 +16,11 @@ import { cancelLogin, login, providerName, reopenLoginPage, signsIn, startLogin,
 import { beginQueueEdit, cancelQueueEdit, commitQueueEdit, queueEdit, queuedRows, queueTitle, type QueuedMessage } from "./queueEdit";
 import { classifyError, providerErrorMessage, type ErrorKind } from "./failureClass";
 import { goalPill, queueHeader } from "./cloudSend";
-import { act, conversation, forget, resumeQueue, sendAgain } from "./messages";
-import { heldLabel, notice, responseStarted, type Notice } from "./messages/shown";
+import { act, conversation, resumeQueue } from "./messages";
+import { heldLabel, notice } from "./messages/contract";
 import { openCloud } from "./cloudCatalog";
 import { useUsageResume } from "./usageResume";
-import { draftKey, hasContent, lastPrompt, queueAction, restoreMessage, retry, runLive } from "./send";
+import { draftKey, hasContent, lastPrompt, queueAction, retry, runLive } from "./send";
 
 type Tone = "default" | "warning" | "danger" | "accent";
 
@@ -153,38 +153,39 @@ function TranscriptNotice() {
   );
 }
 
-/** A cloud message that was not sent, or ended failed or interrupted with nobody having dealt with it. */
+/** How long a message goes unanswered before the tray offers to cancel it. */
+const SLOW_SEND = 20_000;
+/** A cloud message that ended failed or interrupted with nobody having dealt with it, or one the cloud hasn't answered for. */
 function DeliveryRow() {
   const chatId = () => view.selectedChatId;
   const [busy, setBusy] = createSignal(false);
+  const [now, setNow] = createSignal(Date.now());
+  createEffect(() => !!openCloud && conversation(chatId()).sending.length > 0, sending => {
+    if (!sending) return;
+    const timer = setInterval(() => setNow(Date.now()), 5_000);
+    return () => clearInterval(timer);
+  });
   const row = () => {
     const id = chatId();
     if (!openCloud || !id || busy()) return null;
-    const item = notice(conversation(id), message => responseStarted(state.transcript?.messages ?? [], message));
+    const item = notice(conversation(id).records);
     // The transcript's own error says more, and a running turn has moved on.
-    return item && item.from === "server" && (runLive(id) || (item.failed && latestError())) ? null : item;
+    if (item && !(runLive(id) || (item.failed && latestError()))) return { ...item, dismiss: "Dismiss", verb: "dismiss" as const };
+    const slow = conversation(id).sending.find(message => now() - message.createdAt > SLOW_SEND);
+    return slow ? { messageId: slow.messageId, title: "Still sending", subtitle: slow.content.text.trim() ? `“${slow.content.text.trim()}”` : undefined, retry: false, dismiss: "Cancel", verb: "cancel" as const } : null;
   };
-  const run = (item: Notice, verb: "retry" | "dismiss") => {
+  const run = (messageId: string, verb: "retry" | "dismiss" | "cancel") => {
     const id = chatId()!;
     clearFailure();
-    if (item.from === "device") {
-      if (verb === "retry") return sendAgain(id, item.messageId);
-      const message = forget(id, item.messageId);
-      if (message) { restoreMessage(id, message.messageId, message.input.text); focusComposer(); }
-      return;
-    }
     setBusy(true);
-    act(id, item.messageId, { verb }).then(text => {
-      // Answered or running, it is in the chat already.
-      if (text !== null && item.retry) { restoreMessage(id, item.messageId, text); focusComposer(); }
-    }).catch((error: Error) => fail(id, error.message)).finally(() => setBusy(false));
+    act(id, messageId, { verb }).then(() => { if (verb === "cancel") focusComposer(); }, (error: Error) => fail(id, error.message)).finally(() => setBusy(false));
   };
   return (
     <Show when={row()}>
       {item => (
         <TrayPill role="alert" tone="warning" icon="alert-circle" title={item().title} subtitle={item().subtitle}>
-          <Show when={item().retry}><button type="button" class="cmp-text-action" onClick={() => run(item(), "retry")}>Retry</button></Show>
-          <button type="button" class="cmp-text-action" onClick={() => run(item(), "dismiss")}>{item().dismiss}</button>
+          <Show when={item().retry}><button type="button" class="cmp-text-action" onClick={() => run(item().messageId, "retry")}>Retry</button></Show>
+          <button type="button" class="cmp-text-action" onClick={() => run(item().messageId, item().verb)}>{item().dismiss}</button>
         </TrayPill>
       )}
     </Show>
@@ -580,7 +581,7 @@ function QueuePanel() {
                           data-primary="true"
                           aria-label={primary() ? PRIMARY_TIP[primary()!] : "Waiting for provider capabilities"}
                           title={primary() ? PRIMARY_TIP[primary()!] : "Waiting for provider capabilities"}
-                          disabled={!primary() || (!conversation(chatId()).recordsKept && state.connection.kind !== "connected")}
+                          disabled={!primary() || (!openCloud && state.connection.kind !== "connected")}
                           onClick={() => {
                             const p = primary();
                             if (p) void queueAction(p === "sendNow" ? "sendNow" : "steer", chatId()!, row.id);

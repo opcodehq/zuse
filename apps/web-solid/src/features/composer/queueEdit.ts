@@ -9,7 +9,8 @@ import { view } from "@/core/view";
 import { createEffect, createRoot, createSignal } from "solid-js";
 import { rowRevision } from "./cloudSend";
 import { openCloud } from "./cloudTarget";
-import { queuedMessages } from "./messages";
+import { act, queuedMessages } from "./messages";
+import { contentOf } from "./messages/contract";
 import { draftFor, fail, holdPersistedDraft, setDraft, snapshotDraft, type Draft } from "./drafts";
 
 export interface QueuedMessage {
@@ -27,10 +28,10 @@ export interface QueuedMessage {
   deliveryGate?: { kind: "editing" | "reviewRequired" | string; ownerDeviceId?: string; previousLeaseId?: string } | null;
 }
 
-/** The messages waiting in a chat. Where the server keeps message records, they say which. */
+/** The messages waiting in a chat. In the cloud the server's records say which. */
 export function queuedRows(chatId: string | null): QueuedMessage[] {
   if (!chatId) return [];
-  return (openCloud && queuedMessages(chatId)) || ((state.queue[chatId] ?? []) as QueuedMessage[]);
+  return openCloud ? queuedMessages(chatId) : ((state.queue[chatId] ?? []) as QueuedMessage[]);
 }
 
 interface Lease { id: string; baseTextHash: string; attachments: string[] }
@@ -142,6 +143,7 @@ async function finish(action: "commit" | "cancel" | "discard") {
   if (!current?.lease || current.finishing) return false;
   setEdit({ ...current, finishing: true });
   const text = canonicalText(draftFor(current.chatId));
+  if (openCloud && action !== "cancel") return finishInCloud(current as Edit & { lease: Lease }, action, text);
   try {
     const reply = await rpc.call<Record<string, unknown>>(
       M.FINISH_QUEUED_MESSAGE_EDIT,
@@ -167,6 +169,20 @@ async function finish(action: "commit" | "cancel" | "discard") {
   } catch (error) {
     setEdit({ ...current, finishing: false });
     fail(current.chatId, `Couldn't reach the chat host; your edit is still in the editor (${errorText(error)})`);
+  }
+  return true;
+}
+
+/** In the cloud the server changes or removes the message, at the version this edit began from; the lease only kept it from running. */
+async function finishInCloud(current: Edit & { lease: Lease }, action: "commit" | "discard", text: string) {
+  const messageId = queuedMessages(current.chatId).find(row => row.id === current.id)?.messageId ?? current.id;
+  try {
+    await act(current.chatId, messageId, action === "commit" ? { verb: "edit", content: contentOf(text, current.lease.attachments) } : { verb: "cancel" }, current.revision);
+    void release(current.chatId, current.id, current.lease.id, current.lease.baseTextHash);
+    leave();
+  } catch (error) {
+    setEdit({ ...current, finishing: false });
+    fail(current.chatId, `${errorText(error)} Your edit is still in the editor.`);
   }
   return true;
 }

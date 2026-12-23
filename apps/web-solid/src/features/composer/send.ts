@@ -9,12 +9,12 @@ import { openPanel } from "@/features/workspace/store";
 import { pref } from "@/features/settings/prefs";
 import { filePreviewUrl } from "@/ui/imageUrl";
 import { createEffect, createRoot } from "solid-js";
-import { deleteAttachments, loadAttachments, pruneAttachments, type StoredAttachment } from "./attachmentStore";
+import { deleteAttachments, loadAttachments, pruneAttachments, saveAttachment, type StoredAttachment } from "./attachmentStore";
 import { attachmentOnlyText, withAttachments } from "./attachmentNote";
 import { cloudTarget, openCloud } from "./cloudCatalog";
 import { rowRevision, runSelection, sendIntent, steersInto } from "./cloudSend";
-import { act, composerHandles, conversation, queuedMessages, sendCloudMessage } from "./messages";
-import { inputOf, type Verb } from "./messages/contract";
+import { act, fileKey, queuedMessages, sendCloudMessage, startMessages, type Row } from "./messages";
+import { contentOf, type Verb } from "./messages/contract";
 import { catalog, chatConfig, cloudPayer, draftSpace, resolve, selectedChat, setCatalog, targetDeviceId } from "./catalog";
 import { canonicalText, workspaceCommandFor, type WorkspaceCommand } from "./completion";
 import { addAttachment, attachmentsFor, removeAttachment, clearDraft, clearFailure, composer, draftFor, fail, restoreAttachments, setComposer, setDraft, snapshotDraft, takeAttachments, updateAttachment, type Attachment, type Draft, } from "./drafts";
@@ -84,8 +84,8 @@ function stageFile(file: File, key: string, restored?: StoredAttachment, onEngin
   if (onEngine) Object.assign(row, { uploadId: restored!.uploadId, path: restored!.path });
   addAttachment(key, row);
   if (row.error || onEngine) return;
-  // A new cloud chat has no computer yet: its files go up once the chat is accepted.
-  if (cloudTarget()) return updateAttachment(key, id, { path: AWAITING_CHAT });
+  // A new cloud chat has no computer yet, and an open one's may sleep: the files go up once the chat or the message is accepted.
+  if (cloudTarget() || (openCloud && state.connection.kind !== "connected")) return updateAttachment(key, id, { path: AWAITING_CHAT });
   startStageUpload(key, row);
 }
 
@@ -181,16 +181,13 @@ export async function submit(options: { steer?: boolean; openModelPicker: () => 
   return run(key, draft);
 }
 
-/** Drafts of messages the cloud hasn't answered for, to put back when it refuses one. */
-const written = new Map<string, { draft: Draft; files: Attachment[] }>();
-
-/** In a cloud chat: starts a turn, joins the running one, or waits for the next when it carries files or new settings. */
 /** What the open cloud chat runs with. */
 function cloudSelection(chatId: string) {
   const r = resolve();
   const config = chatConfig(r);
   return runSelection(config && { ...config, ...cloudPayer(chatId, config.harness, config.model ?? "") }, r.model);
 }
+/** In a cloud chat: starts a turn, joins the running one, or waits for the next when it carries files or new settings. */
 function sendToCloud(key: string, draft: Draft) {
   const chat = selectedChat();
   if (!chat) return;
@@ -201,28 +198,36 @@ function sendToCloud(key: string, draft: Draft) {
   const steers = r.harnessInfo?.supportsSteering === true && r.harnessInfo.steeringMode === "step-boundary";
   const changed = !steers || !running || !steersInto(selection, running, r.model ? [r.model] : []);
   const files = takeAttachments(key);
-  const paths = files.map(f => f.path!);
+  // On the computer already, or still here: those go up with the message.
+  const paths = files.filter(f => f.path !== AWAITING_CHAT).map(f => f.path!);
+  const here = files.filter(f => f.path === AWAITING_CHAT);
   const body = canonicalText(draft);
   clearDraft(key);
   clearFailure();
-  const id = uuid();
-  written.set(id, { draft, files });
-  if (written.size > 16) written.delete(written.keys().next().value!);
-  sendCloudMessage(chat.id, inputOf(body.trim() ? body : attachmentOnlyText(paths), selection, [], paths), sendIntent(runLive(chat.id), files.length, changed), id);
+  const messageId = uuid();
+  for (const f of here) void saveAttachment({ id: f.id, key: fileKey(messageId), name: f.name, mime: f.mime, size: f.size, file: f.file, savedAt: f.savedAt ?? Date.now() });
+  sent.set(messageId, files);
+  if (sent.size > 16) sent.delete(sent.keys().next().value!);
+  sendCloudMessage({
+    messageId, conversation: chat.id, createdAt: Date.now(), content: contentOf(body.trim() ? body : attachmentOnlyText(files.map(f => f.path === AWAITING_CHAT ? f.name : f.path!)), paths),
+    settings: selection, intent: sendIntent(runLive(chat.id), files.length, changed), draft, files: here.map(f => f.id),
+  }, here);
 }
-/** Puts a message that won't be sent back in the composer. Text typed meanwhile stays, below it. */
-export function restoreMessage(chatId: string, messageId: string, text: string) {
-  const { draft, files } = written.get(messageId) ?? { draft: { text, mentions: [], skills: [] } as Draft, files: [] };
-  written.delete(messageId);
+/** The files of messages sent from this page, with their previews, for a message that comes back. */
+const sent = new Map<string, Attachment[]>();
+/** Puts a message the cloud didn't take back in the composer, once. Text typed meanwhile stays, below it. */
+async function restoreMessage(row: Row, why: string) {
+  const chatId = row.conversation;
+  const draft = (row.draft as Draft | null) ?? { text: row.content.text, mentions: [], skills: [] };
   const typed = draftFor(chatId).text.trim() ? snapshotDraft(chatId) : null;
-  setDraft(chatId, typed ? { ...draft, text: `${draft.text}\n\n${typed.text}`, mentions: [...draft.mentions, ...typed.mentions], skills: [...draft.skills, ...typed.skills] } : draft);
+  // The page died after the draft was written and before the row was dropped.
+  if (!typed?.text.includes(draft.text) || !draft.text) setDraft(chatId, typed ? { ...draft, text: `${draft.text}\n\n${typed.text}`, mentions: [...draft.mentions, ...typed.mentions], skills: [...draft.skills, ...typed.skills] } : draft);
+  if (why) fail(chatId, why);
+  const files = sent.get(row.messageId) ?? (await loadAttachments()).filter(file => file.key === fileKey(row.messageId)).map(file => ({ ...file, preview: filePreviewUrl(file.file), path: AWAITING_CHAT }));
+  sent.delete(row.messageId);
   restoreAttachments(chatId, files);
 }
-composerHandles({
-  refused: (chatId, message, reason) => { restoreMessage(chatId, message.messageId, message.input.text); fail(chatId, reason); },
-  pickRefused: (chatId, reason) => fail(chatId, `Couldn't change the settings: ${reason}`),
-  selection: chatId => (selectedChat()?.id === chatId ? cloudSelection(chatId) : null),
-});
+startMessages((row, why) => void restoreMessage(row, why));
 
 async function queueMessage(key: string, draft: Draft, steer: boolean) {
   const chat = selectedChat();
@@ -380,12 +385,12 @@ const QUEUE_FAILURES: Record<QueueAction, string> = {
   move: "Couldn't reorder the queue",
 };
 
-const QUEUE_VERBS: Record<Exclude<QueueAction, "move">, Verb> = { remove: { verb: "remove" }, steer: { verb: "join-turn" }, sendNow: { verb: "send-now" } };
+const QUEUE_VERBS: Record<Exclude<QueueAction, "move">, Verb> = { remove: { verb: "cancel" }, steer: { verb: "join-turn" }, sendNow: { verb: "send-now" } };
 
 export async function queueAction(action: QueueAction, chatId: string, id: string, toIndex?: number) {
   try {
-    if (openCloud && conversation(chatId).recordsKept) {
-      const messageId = queuedMessages(chatId)?.find(row => row.id === id)?.messageId;
+    if (openCloud) {
+      const messageId = queuedMessages(chatId).find(row => row.id === id)?.messageId;
       if (!messageId) return fail(chatId, "That message had already left the queue");
       return await act(chatId, messageId, action === "move" ? { verb: "move", toIndex: toIndex! } : QUEUE_VERBS[action]);
     }
@@ -394,7 +399,7 @@ export async function queueAction(action: QueueAction, chatId: string, id: strin
     const confirmed = reply?.[action === "move" ? "changed" : action === "remove" ? "removed" : "sent"];
     if (confirmed === false && action !== "move") fail(chatId, action === "remove" ? "That message had already left the queue" : QUEUE_FAILURES[action]);
   } catch (error) {
-    fail(chatId, `${QUEUE_FAILURES[action]}: ${errorText(error)}`);
+    fail(chatId, openCloud ? errorText(error) : `${QUEUE_FAILURES[action]}: ${errorText(error)}`);
   }
 }
 

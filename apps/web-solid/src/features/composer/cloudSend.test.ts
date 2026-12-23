@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { Model } from "./catalog";
-import { goalPill, queueHeader, readFailure, rowRevision, runSelection, sendIntent, steersInto } from "./cloudSend";
+import { goalPill, queueHeader, rowRevision, runSelection, sendIntent, steersInto } from "./cloudSend";
 
 const models: Model[] = [{ id: "m", label: "M", reasoningLevels: ["low", "high"], options: [{ id: "serviceTier", label: "Tier", defaultChoice: "standard", choices: [{ id: "standard", label: "Standard" }, { id: "fast", label: "Fast" }] }] }];
 const selection = { harness: "codex", model: "m", reasoning: "high", modelOptions: {}, sandbox: "danger-full-access" };
@@ -38,16 +38,6 @@ test("the queue says what it waits for", () => {
   assert.equal(queueHeader({ degraded: false, paused: true, error: "workspace_plan_required" }), "Queue paused");
   assert.equal(queueHeader({ degraded: true, paused: true, error: null }), "Waiting for connection");
   assert.equal(queueHeader({ degraded: false, paused: false, error: "other" }), "Queued");
-});
-
-test("only a clear refusal is final", () => {
-  assert.deepEqual(readFailure("capability error: cloud_task_rejected:Pick another model."), { kind: "refused", refusal: { reason: "other", code: "" }, message: "Pick another model." });
-  assert.equal(readFailure("capability error: cloud_task_unknown_outcome:review-required").kind, "review");
-  for (const text of ["capability error: cloud_task_unreachable", "transport: gone", "The engine is not connected. This request was not sent.", "capability error: cloud_task_rejected:cloud_computer_runtime_updating"])
-    assert.equal(readFailure(text).kind, "no-answer", text);
-  assert.equal(readFailure("Reconnected.", true).kind, "no-answer");
-  const changed = readFailure("Cloud changed (cloud_task_queue_changed). Try again.");
-  assert.equal(changed.kind === "refused" && changed.refusal.reason, "message-changed");
 });
 
 test("a goal shows until it is complete", () => {

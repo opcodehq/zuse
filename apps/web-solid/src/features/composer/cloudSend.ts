@@ -1,7 +1,6 @@
-// The settings a message to an open cloud chat carries, and how the server's refusals read.
+// The settings a message to an open cloud chat carries.
 import type { Model } from "./catalog";
-import type { Failure } from "./messages/client";
-import { refusalOf, type Intent, type RunSelection } from "./messages/contract";
+import type { Intent, RunSelection } from "./messages/contract";
 
 export interface SavedConfig { harness: string; model?: string | null; reasoning?: string | null; modelOptions?: Record<string, unknown> | null; sandbox?: string | null; plan?: boolean; payer?: Record<string, unknown> | null }
 
@@ -50,21 +49,6 @@ export function queueHoldMessage(code: unknown): string | null {
 /** The queue panel's header. A dropped connection outranks a pause, which outranks a server hold. */
 export const queueHeader = (queue: { degraded: boolean; paused: boolean; error: unknown }) =>
   queue.degraded ? "Waiting for connection" : queue.paused ? "Queue paused" : queueHoldMessage(queue.error) ?? "Queued";
-
-const CODE = /\b(?:cloud|workspace|agent)_[a-z0-9_]+\b/;
-/** Codes that mean "not yet": the computer takes the same message once it has updated or opened the chat. */
-const NOT_YET = ["cloud_computer_runtime_updating", "cloud_computer_codex_updating", "cloud_task_session_not_registered"];
-/** What the cloud's host said about a request that failed. Only a clear refusal is final. */
-export function readFailure(raw: string, outcomeUnknown = false): Failure {
-  const text = raw.replace(/^(transport|capability error|bad params): /, "");
-  if (text.startsWith("cloud_task_unknown_outcome:")) return { kind: "review" };
-  if (outcomeUnknown || text === "cloud_task_unreachable" || raw.startsWith("transport: ") || text === "connection closed" || text.startsWith("The engine is not connected")) return { kind: "no-answer" };
-  const words = text.startsWith("cloud_task_rejected:") ? text.slice("cloud_task_rejected:".length) : text;
-  const code = CODE.exec(words)?.[0] ?? "";
-  if (NOT_YET.includes(code)) return { kind: "no-answer" };
-  // A bare code means nothing to a person.
-  return { kind: "refused", refusal: refusalOf(code), message: words === code ? "This computer needs an update before it can take this message. Your draft is kept." : words };
-}
 
 /** A goal the agent keeps working on (crates/ui/src/composer/tray.rs goal_pill). */
 export function goalPill(goal: unknown): { title: string; objective: string } | null {

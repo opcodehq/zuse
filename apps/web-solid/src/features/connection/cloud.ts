@@ -27,8 +27,8 @@ export function openCloudWorkspace(target: CloudTarget) {
  */
 const [controller, setController] = createSignal<RpcClient | null>(null);
 export const cloudController = controller;
-/** Not named `Cloud…`, and still the controller's own (crates/protocol/src/methods.rs PICK_CONVERSATION_SETTINGS). */
-export const PICK_CONVERSATION_SETTINGS = "PickConversationSettings";
+/** Not named `Cloud…`, and still the controller's own: it hands a message, an act or a read to the server as it is. */
+export const MESSAGES = { submit: "SubmitMessage", act: "ActOnMessage", read: "ReadMessages" } as const;
 
 export class CloudTransport implements Transport {
   onMessage: ((text: string) => void) | null = null;
@@ -80,7 +80,7 @@ export class CloudTransport implements Transport {
     const frame = JSON.parse(text) as { id: number; method: string; params: unknown; cancel?: boolean };
     if (frame.cancel) { this.subscriptions.get(frame.id)?.cancel(); this.subscriptions.delete(frame.id); return; }
     // Account/cloud settings remain on the controller; engine tools use the workspace.
-    const controllerMethod = frame.method.startsWith("Cloud") || frame.method === M.SELECT_ORG || frame.method === PICK_CONVERSATION_SETTINGS;
+    const controllerMethod = frame.method.startsWith("Cloud") || frame.method === M.SELECT_ORG || (Object.values(MESSAGES) as string[]).includes(frame.method);
     const params = frame.params as Record<string, unknown> | null;
     const commandId = params?.cloudCommandId ?? params?.commandId ?? (!isRead(frame.method, frame.params) ? uuid() : undefined);
     const subscription = this.controller.subscribe<unknown>(controllerMethod ? frame.method : M.CLOUD_RPC,
