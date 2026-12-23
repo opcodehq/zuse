@@ -257,6 +257,14 @@ impl RuntimeControl {
         query: &ReadQuery,
     ) -> Result<Records, ApiError> {
         let id = required(row, "workspace_id")?;
+        // A wrong id is never read as an empty chat. A conversation is known
+        // from the moment it is opened or its computer is created, before it
+        // has a message.
+        if super::super::task_commands::command_mode(row)
+            && !self.conversation_known_tx(tx, row, session).await?
+        {
+            return Err(ApiError::not_found("cloud_task_session_not_registered"));
+        }
         let now: i64 = sqlx::query_scalar(
             "SELECT COALESCE((SELECT revision FROM zuse_rust_mailboxes WHERE workspace_id=$1),0)",
         )
