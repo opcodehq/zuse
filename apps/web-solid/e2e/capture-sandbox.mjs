@@ -67,7 +67,7 @@ const pause = ms => new Promise(done => setTimeout(done, ms));
 const shot = async name => { await pause(500); await page.screenshot(join(out, `${name}.png`)); console.log(name); };
 const theme = async value => {
   await page.call("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value }, { name: "prefers-reduced-motion", value: "reduce" }] });
-  await pause(3000);
+  await pause(6000);
 };
 const button = label => `[...document.querySelectorAll('button')].find(b => b.textContent.trim() === ${JSON.stringify(label)} && !b.disabled)`;
 const press = async label => { await page.waitFor(`!!${button(label)}`, 60000); await page.eval(`${button(label)}.click()`); };
@@ -97,6 +97,7 @@ const reveal = async () => {
   }
   await page.eval("[...document.querySelectorAll('.t-root .chip-more')].at(-1)?.click()");
   await page.waitFor("!!document.querySelector('.t-root .chip-output')");
+  await pause(1500);
   // Long paths: wrap the lines so the whole reason is in view.
   await page.eval("[...document.querySelectorAll('.t-root .chip-wrap-toggle')].at(-1)?.click()");
 };
