@@ -1,0 +1,63 @@
+{
+  "name": "offline-three-then-online",
+  "about": "Three messages written offline are saved first and sent in order once the device is online.",
+  "invariants": [
+    "I2",
+    "I5",
+    "I11"
+  ],
+  "killAtEachStep": false,
+  "timing": {
+    "attemptMs": 400,
+    "backoffMs": [
+      20,
+      40,
+      80
+    ]
+  },
+  "server": [],
+  "client": [
+    {
+      "step": "offline"
+    },
+    {
+      "step": "send",
+      "label": "a",
+      "text": "Message a"
+    },
+    {
+      "step": "send",
+      "label": "b",
+      "text": "Message b"
+    },
+    {
+      "step": "send",
+      "label": "c",
+      "text": "Message c"
+    },
+    {
+      "step": "kill"
+    },
+    {
+      "step": "restart"
+    },
+    {
+      "step": "online"
+    },
+    {
+      "step": "settle"
+    }
+  ],
+  "expect": {
+    "accepted": [
+      "a",
+      "b",
+      "c"
+    ],
+    "client": {
+      "a": "record",
+      "b": "record",
+      "c": "record"
+    }
+  }
+}

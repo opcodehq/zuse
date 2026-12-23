@@ -3,7 +3,7 @@ use super::*;
 use state::{Attempt, Facts, state_of};
 use zuse_protocol::cloud_task_commands::{Input, MessageRecord, MessageState};
 use zuse_protocol::failure_class::FailureClass;
-use zuse_protocol::messages::MessageReceipt;
+use zuse_protocol::messages::Receipt;
 
 /// Messages one read returns, besides everything still waiting.
 const RECENT: i64 = 64;
@@ -175,7 +175,7 @@ impl RuntimeControl {
         workspace: &str,
         session: &str,
         key: &str,
-    ) -> Result<Option<MessageReceipt>, ApiError> {
+    ) -> Result<Option<Receipt>, ApiError> {
         let found: Option<(Value, Option<Value>, bool, bool)> = sqlx::query_as("SELECT to_jsonb(q),to_jsonb(e),
               EXISTS(SELECT 1 FROM zuse_rust_task_command_queue b WHERE b.workspace_id=q.workspace_id AND b.session_id=q.session_id AND b.state='queued' AND (b.position,b.queue_id)<(q.position,q.queue_id)),
               EXISTS(SELECT 1 FROM zuse_rust_task_command_execution r WHERE r.workspace_id=q.workspace_id AND r.session_id=q.session_id AND r.message_id IS NOT NULL AND r.state IN ('queued','starting','running','waiting-input'))
@@ -186,7 +186,7 @@ impl RuntimeControl {
             return Ok(None);
         };
         let shown = shown(Some(&message), attempt.as_ref(), behind, turn_running);
-        Ok(Some(MessageReceipt {
+        Ok(Some(Receipt {
             message_id: required(&message, "message_id")?.to_owned(),
             state: shown.state,
             held_reason: shown.held.map(str::to_owned),
@@ -195,6 +195,7 @@ impl RuntimeControl {
                 .and_then(|attempt| u32::try_from(attempt).ok())
                 .unwrap_or(1),
             revision: message["revision"].as_i64().unwrap_or(1),
+            reference: None,
         }))
     }
 

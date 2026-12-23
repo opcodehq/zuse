@@ -1,116 +1,191 @@
-//! The message contract as fixtures. The phone and web apps are held to the
-//! same files, so a change here is a change for every app.
+//! The message contract as fixtures. Every app is held to the same files, so
+//! a change here is a change for every app.
 use serde_json::{Value, json};
-use zuse_protocol::{
-    cloud_task_commands::{Input, Request, RunSelection},
-    messages::*,
-};
+use zuse_protocol::{cloud_assets::Asset, cloud_task_commands::RunSelection, messages::*};
+
+const BASE: &str = "/v1/cloud/workspaces/ws-1/conversations/session-1/messages";
 
 fn fixture(name: &str) -> Value {
     let path = format!("{}/fixtures/messages/{name}", env!("CARGO_MANIFEST_DIR"));
     serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
 }
-/// Null and absent read the same everywhere.
-fn without_nulls(value: Value) -> Value {
-    match value {
-        Value::Object(fields) => fields
-            .into_iter()
-            .filter(|(_, value)| !value.is_null())
-            .map(|(key, value)| (key, without_nulls(value)))
-            .collect::<serde_json::Map<_, _>>()
-            .into(),
-        Value::Array(items) => items.into_iter().map(without_nulls).collect(),
-        other => other,
+fn settings() -> RunSelection {
+    serde_json::from_value(fixture("requests.json")["submit-run"]["body"]["settings"].clone())
+        .unwrap()
+}
+fn submit(intent: Intent) -> Submit {
+    Submit {
+        message_id: "message-1".into(),
+        content: Content::text("Fix the build"),
+        settings: Some(settings()),
+        intent,
     }
 }
-fn input() -> Input {
-    let selection: RunSelection = serde_json::from_value(
-        fixture("requests.json")["run"]["action"]["input"]["runSelection"].clone(),
-    )
-    .unwrap();
-    Input {
-        run_selection: Some(selection),
-        ..Input::text("Fix the build".into())
-    }
-}
-fn assert_request(name: &str, request: Request) {
-    assert_eq!(
-        without_nulls(serde_json::to_value(&request).unwrap()),
-        fixture("requests.json")[name],
-        "{name}"
-    );
+fn cases(file: &str) -> Vec<(String, Value)> {
+    fixture(file)
+        .as_object()
+        .unwrap()
+        .iter()
+        .filter(|(name, _)| !name.starts_with('_'))
+        .map(|(name, case)| (name.clone(), case.clone()))
+        .collect()
 }
 
 #[test]
 fn a_message_is_one_request_whatever_was_asked_for() {
+    let requests = fixture("requests.json");
+    assert_eq!(
+        format!("/{}", messages_path("ws-1", "session-1").join("/")),
+        BASE
+    );
     for (name, intent) in [
-        ("run", Intent::Run),
-        ("queue", Intent::Queue),
-        ("join-turn", Intent::JoinTurn),
+        ("submit-run", Intent::Run),
+        ("submit-queue", Intent::Queue),
+        ("submit-join-turn", Intent::JoinTurn),
     ] {
-        assert_request(
-            name,
-            message_request("session-1", "message-1", input(), intent),
-        );
+        assert_eq!(requests[name]["path"], BASE, "{name}");
+        assert_eq!(json!(submit(intent)), requests[name]["body"], "{name}");
     }
-}
-
-#[test]
-fn an_act_names_its_message_as_the_server_knows_it() {
-    let mut record: MessageRecord =
-        serde_json::from_value(fixture("history.json")["messages"][3].clone()).unwrap();
-    record.message_id = "message-1".into();
-    for (name, verb) in [
-        ("retry", Verb::Retry),
-        ("dismiss", Verb::Dismiss),
-        ("remove", Verb::Remove),
-        ("move", Verb::Move { to_index: 0 }),
-        ("send-now", Verb::SendNow),
-        ("steer-now", Verb::JoinTurn),
-        (
-            "edit",
-            Verb::Edit {
-                input: Box::new(input()),
-            },
-        ),
-    ] {
-        assert_request(name, act_request("click-1", &record, verb));
-    }
-    record.queue_id = None;
-    let request = json!(act_request("click-1", &record, Verb::Remove));
-    assert_eq!(request["action"]["queueId"], "message-1");
-}
-
-#[test]
-fn a_reply_reads_from_every_server() {
-    let reply = |name: &str| -> SendReply {
-        serde_json::from_value(fixture("replies.json")[name].clone()).unwrap()
+    let asset: Asset = serde_json::from_value(
+        requests["submit-with-files"]["body"]["content"]["attachments"][0].clone(),
+    )
+    .unwrap();
+    let with_files = Submit {
+        content: Content {
+            attachments: vec![asset],
+            computer_files: vec!["/home/zuse/uploads/trace.log".into()],
+            ..Content::text("Look at this")
+        },
+        ..submit(Intent::Run)
+    };
+    assert_eq!(json!(with_files), requests["submit-with-files"]["body"]);
+    let plain = Submit {
+        settings: None,
+        ..submit(Intent::Run)
     };
     assert_eq!(
-        reply("accepted").message.unwrap().state,
-        MessageState::Accepted
+        json!(plain),
+        requests["submit-on-conversation-settings"]["body"]
+    );
+    // The least a sender may write: an id and a text.
+    let least: Submit =
+        serde_json::from_value(json!({"messageId":"m","content":{"text":"Hi"}})).unwrap();
+    assert_eq!(least.intent, Intent::Run);
+    // What is sent is what is stored, with its settings.
+    let stored = with_files.content.clone().into_input(with_files.settings);
+    assert_eq!(Content::of(&stored), with_files.content);
+}
+
+#[test]
+fn an_act_names_its_message_in_the_path() {
+    let requests = fixture("requests.json");
+    assert_eq!(
+        format!("/{}", act_path("ws-1", "session-1", "message-1").join("/")),
+        requests["act-cancel"]["path"].as_str().unwrap()
+    );
+    let act = |verb, revision| Act { verb, revision };
+    for (name, act) in [
+        ("act-cancel", act(Verb::Cancel, None)),
+        ("act-retry", act(Verb::Retry, None)),
+        ("act-dismiss", act(Verb::Dismiss, None)),
+        ("act-move", act(Verb::Move { to_index: 0 }, Some(3))),
+        ("act-send-now", act(Verb::SendNow, None)),
+        ("act-join-turn", act(Verb::JoinTurn, None)),
+        (
+            "act-edit",
+            act(
+                Verb::Edit {
+                    content: Box::new(Content::text("Fix the build and the tests")),
+                },
+                Some(3),
+            ),
+        ),
+    ] {
+        assert_eq!(json!(act), requests[name]["body"], "{name}");
+        let read: Act = serde_json::from_value(requests[name]["body"].clone()).unwrap();
+        assert_eq!(read, act, "{name}");
+    }
+    for name in ["read-first", "read-since", "read-ids"] {
+        let query: ReadQuery = serde_json::from_value(requests[name]["query"].clone()).unwrap();
+        assert_eq!(json!(query), requests[name]["query"], "{name}");
+    }
+}
+
+#[test]
+fn every_reply_is_a_receipt_a_refusal_or_no_answer() {
+    for (name, reply) in cases("replies.json") {
+        let status = reply["status"].as_u64().unwrap() as u16;
+        let body = match &reply["body"] {
+            Value::Null => vec![],
+            Value::String(text) => text.clone().into_bytes(),
+            other => serde_json::to_vec(other).unwrap(),
+        };
+        let kind = match answer_of(status, &body) {
+            Answer::Receipt(_) => "receipt",
+            Answer::Refused(_) => "refused",
+            Answer::None => "none",
+        };
+        assert_eq!(kind, reply["answer"], "{name}");
+    }
+    let reply = |name: &str| -> Receipt {
+        serde_json::from_value(fixture("replies.json")[name]["body"].clone()).unwrap()
+    };
+    assert_eq!(reply("accepted").state, MessageState::Accepted);
+    assert_eq!(
+        reply("held").held_reason.as_deref(),
+        Some(held::COMPUTER_ASLEEP)
     );
     assert_eq!(
-        reply("held").message.unwrap().held_reason.as_deref(),
-        Some(held::COMPUTER_UPDATING)
+        reply("cancel-of-an-id-never-seen"),
+        reply("late-submit-after-its-cancel")
     );
-    assert_eq!(reply("before-message-records").message, None);
-    let newer = reply("from-a-newer-server").message.unwrap();
+    assert_eq!(
+        reply("cancel-of-a-started-message").state,
+        MessageState::Started
+    );
+    let newer = reply("from-a-newer-server");
     assert_eq!(newer.state, MessageState::Other);
     assert_eq!(newer.held_reason.as_deref(), Some("solar-flare"));
 }
 
 #[test]
-fn a_history_read_carries_records_and_settings() {
-    let page = fixture("history.json");
-    assert_eq!(page["messageRecordVersion"], MESSAGE_RECORD_VERSION);
+fn a_refusal_says_why_and_keeps_its_code() {
+    for (name, refusal) in cases("refusals.json") {
+        let status = refusal["status"].as_u64().unwrap() as u16;
+        let body = serde_json::to_vec(&refusal["body"]).unwrap();
+        let Answer::Refused(read) = answer_of(status, &body) else {
+            panic!("{name} is a refusal");
+        };
+        assert_eq!(read.code, refusal["body"]["code"], "{name}");
+        if name == "from-a-newer-server" {
+            assert_eq!(read.reason, RefusalReason::Other);
+        } else {
+            assert_eq!(json!(read.reason), name, "{name}");
+            assert_eq!(json!(read), refusal["body"], "{name}");
+        }
+        assert!(!held::ALL.contains(&name.as_str()) || name == held::PLAN_OR_CREDITS_NEEDED);
+    }
+}
+
+#[test]
+fn a_read_carries_records_a_revision_and_the_settings() {
+    for (name, page) in cases("records.json") {
+        let read: Records = serde_json::from_value(page.clone()).unwrap();
+        let mut written = json!(read);
+        if let Some(asked) = page.get("asked") {
+            written["asked"] = asked.clone();
+            let _: ReadQuery = serde_json::from_value(asked.clone()).unwrap();
+        }
+        assert_eq!(written, page, "{name}");
+        assert!(
+            read.records.iter().all(|r| r.revision <= read.revision),
+            "{name}"
+        );
+        assert!(read.records.len() <= MAX_READ);
+    }
+    let first: Records = serde_json::from_value(fixture("records.json")["first"].clone()).unwrap();
     assert_eq!(
-        page["conversationSettingsVersion"],
-        CONVERSATION_SETTINGS_VERSION
-    );
-    let messages: Vec<MessageRecord> = serde_json::from_value(page["messages"].clone()).unwrap();
-    assert_eq!(
-        messages.iter().map(|m| m.state).collect::<Vec<_>>(),
+        first.records.iter().map(|m| m.state).collect::<Vec<_>>(),
         [
             MessageState::Finished,
             MessageState::Interrupted,
@@ -118,28 +193,7 @@ fn a_history_read_carries_records_and_settings() {
             MessageState::Held
         ]
     );
-    assert!(messages[1].can_retry && messages[1].notice_open);
-    assert!(messages[2].waiting_for_person);
-    let settings: SettingsView =
-        serde_json::from_value(page["conversationSettings"].clone()).unwrap();
-    assert_eq!(settings.revision, 41);
-    assert_eq!(json!(settings), page["conversationSettings"]);
-}
-
-#[test]
-fn a_pick_names_only_what_changed() {
-    for (name, wire) in fixture("picks.json").as_object().unwrap() {
-        let pick: SettingsPick = serde_json::from_value(wire.clone()).unwrap();
-        assert_eq!(json!(pick), *wire, "{name}");
-    }
-}
-
-#[test]
-fn a_refusal_says_why_and_keeps_its_code() {
-    for (code, reason) in REFUSALS {
-        let refusal = Refusal::from_code(code);
-        assert_eq!((&refusal.reason, refusal.code.as_str()), (reason, *code));
-        assert!(!held::ALL.contains(code), "{code} is held, not refused");
-    }
-    assert_eq!(Refusal::from_code("new_code").reason, RefusalReason::Other);
+    assert!(first.records[1].can_retry && first.records[1].notice_open);
+    assert!(first.records[2].waiting_for_person);
+    assert_eq!(first.settings.revision, 41);
 }

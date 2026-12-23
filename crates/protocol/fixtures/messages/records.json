@@ -1,0 +1,281 @@
+{
+  "_about": "Answers of GET \u2026/messages. `first`: no `since` (every unfinished record and the newest 64 finished, in accept order). `since`: only what changed after the revision asked, oldest change first. `more`: read again since `revision`. A cancelled record is in a `since` read so every device learns it; an id cancelled before its message arrived is in no read unless `ids` names it.",
+  "first": {
+    "records": [
+      {
+        "messageId": "finished",
+        "sessionId": "session-1",
+        "state": "finished",
+        "waitingForPerson": false,
+        "attempt": 1,
+        "noticeOpen": false,
+        "canRetry": false,
+        "revision": 12,
+        "acceptedAt": 1000,
+        "input": {
+          "text": "First",
+          "attachments": [],
+          "fileRefs": [],
+          "skillRefs": [],
+          "annotations": [],
+          "asGoal": false
+        },
+        "turnId": "turn-1",
+        "deliveredAt": 1100,
+        "startedAt": 1200,
+        "finishedAt": 9000
+      },
+      {
+        "messageId": "interrupted",
+        "sessionId": "session-1",
+        "state": "interrupted",
+        "waitingForPerson": false,
+        "attempt": 2,
+        "noticeOpen": true,
+        "canRetry": true,
+        "revision": 37,
+        "acceptedAt": 2000,
+        "input": {
+          "text": "Second",
+          "attachments": [],
+          "fileRefs": [],
+          "skillRefs": [],
+          "annotations": [],
+          "asGoal": false
+        },
+        "outcomeCode": "runtime_lost",
+        "retryCause": "runtime_lost"
+      },
+      {
+        "messageId": "asking",
+        "sessionId": "session-1",
+        "state": "started",
+        "waitingForPerson": true,
+        "attempt": 1,
+        "noticeOpen": false,
+        "canRetry": false,
+        "revision": 40,
+        "acceptedAt": 3000,
+        "input": {
+          "text": "Third",
+          "attachments": [],
+          "fileRefs": [],
+          "skillRefs": [],
+          "annotations": [],
+          "asGoal": false
+        }
+      },
+      {
+        "messageId": "waiting",
+        "sessionId": "session-1",
+        "state": "held",
+        "waitingForPerson": false,
+        "attempt": 1,
+        "noticeOpen": false,
+        "canRetry": false,
+        "revision": 44,
+        "acceptedAt": 4000,
+        "input": {
+          "text": "Fourth",
+          "attachments": [],
+          "fileRefs": [],
+          "skillRefs": [],
+          "annotations": [],
+          "asGoal": false
+        },
+        "heldReason": "turn-running",
+        "position": 12,
+        "queueId": "queue-1"
+      }
+    ],
+    "revision": 44,
+    "more": false,
+    "settings": {
+      "sessionId": "session-1",
+      "settings": {
+        "harness": "codex",
+        "model": "gpt-6.3-astra",
+        "reasoning": "high",
+        "modelOptions": {},
+        "sandbox": "workspace-write",
+        "plan": false
+      },
+      "revision": 41,
+      "changedBy": "user-1",
+      "changedAt": 3500,
+      "fixed": [
+        "access"
+      ]
+    }
+  },
+  "since": {
+    "asked": {
+      "since": 44
+    },
+    "records": [
+      {
+        "messageId": "waiting",
+        "sessionId": "session-1",
+        "state": "accepted",
+        "waitingForPerson": false,
+        "attempt": 1,
+        "noticeOpen": false,
+        "canRetry": false,
+        "revision": 45,
+        "acceptedAt": 4000,
+        "input": {
+          "text": "Fourth",
+          "attachments": [],
+          "fileRefs": [],
+          "skillRefs": [],
+          "annotations": [],
+          "asGoal": false
+        },
+        "queueId": "queue-1"
+      },
+      {
+        "messageId": "removed",
+        "sessionId": "session-1",
+        "state": "cancelled",
+        "waitingForPerson": false,
+        "attempt": 1,
+        "noticeOpen": false,
+        "canRetry": false,
+        "revision": 46,
+        "acceptedAt": 4500,
+        "input": {
+          "text": "Never mind",
+          "attachments": [],
+          "fileRefs": [],
+          "skillRefs": [],
+          "annotations": [],
+          "asGoal": false
+        }
+      }
+    ],
+    "revision": 46,
+    "more": false,
+    "settings": {
+      "sessionId": "session-1",
+      "settings": {
+        "harness": "codex",
+        "model": "gpt-6.3-astra",
+        "reasoning": "high",
+        "modelOptions": {},
+        "sandbox": "workspace-write",
+        "plan": false
+      },
+      "revision": 41,
+      "changedBy": "user-1",
+      "changedAt": 3500,
+      "fixed": [
+        "access"
+      ]
+    }
+  },
+  "more": {
+    "asked": {
+      "since": 0,
+      "limit": 2
+    },
+    "records": [
+      {
+        "messageId": "finished",
+        "sessionId": "session-1",
+        "state": "finished",
+        "waitingForPerson": false,
+        "attempt": 1,
+        "noticeOpen": false,
+        "canRetry": false,
+        "revision": 12,
+        "acceptedAt": 1000,
+        "input": {
+          "text": "First",
+          "attachments": [],
+          "fileRefs": [],
+          "skillRefs": [],
+          "annotations": [],
+          "asGoal": false
+        },
+        "turnId": "turn-1",
+        "deliveredAt": 1100,
+        "startedAt": 1200,
+        "finishedAt": 9000
+      },
+      {
+        "messageId": "interrupted",
+        "sessionId": "session-1",
+        "state": "interrupted",
+        "waitingForPerson": false,
+        "attempt": 2,
+        "noticeOpen": true,
+        "canRetry": true,
+        "revision": 37,
+        "acceptedAt": 2000,
+        "input": {
+          "text": "Second",
+          "attachments": [],
+          "fileRefs": [],
+          "skillRefs": [],
+          "annotations": [],
+          "asGoal": false
+        },
+        "outcomeCode": "runtime_lost",
+        "retryCause": "runtime_lost"
+      }
+    ],
+    "revision": 37,
+    "more": true,
+    "settings": {
+      "sessionId": "session-1",
+      "settings": {
+        "harness": "codex",
+        "model": "gpt-6.3-astra",
+        "reasoning": "high",
+        "modelOptions": {},
+        "sandbox": "workspace-write",
+        "plan": false
+      },
+      "revision": 41,
+      "changedBy": "user-1",
+      "changedAt": 3500,
+      "fixed": [
+        "access"
+      ]
+    }
+  },
+  "nothing-new": {
+    "asked": {
+      "since": 46
+    },
+    "records": [],
+    "revision": 46,
+    "more": false,
+    "settings": {
+      "sessionId": "session-1",
+      "settings": {
+        "harness": "codex",
+        "model": "gpt-6.3-astra",
+        "reasoning": "high",
+        "modelOptions": {},
+        "sandbox": "workspace-write",
+        "plan": false
+      },
+      "revision": 41,
+      "changedBy": "user-1",
+      "changedAt": 3500,
+      "fixed": [
+        "access"
+      ]
+    }
+  },
+  "empty-conversation": {
+    "records": [],
+    "revision": 0,
+    "more": false,
+    "settings": {
+      "sessionId": "session-1",
+      "revision": 0
+    }
+  }
+}
