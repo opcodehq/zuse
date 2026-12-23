@@ -1,7 +1,7 @@
 ---
 title: "2026 年最佳雲端程式設計代理"
-seoTitle: "2026 年最佳雲端程式設計代理：價格與取捨"
-description: "從價格、自帶訂閱、Git 託管平台支援和自託管等角度，對比 2026 年的 11 款雲端程式設計代理：Codex、Claude Code、Cursor、Copilot、Devin 等。"
+seoTitle: "2026 年最佳雲端程式設計代理：11 款比較"
+description: "Codex、Claude Code、Cursor、Copilot、Devin：從價格、使用自己的訂閱、Git 託管平台支援和自託管等方面比較 11 款雲端程式設計代理。"
 date: "2026-11-15"
 updated: "2026-12-20"
 category: "Guide"
@@ -13,6 +13,8 @@ authorAvatar: "/app-icon.png"
 ---
 
 雲端程式設計代理是一種擁有自己機器的代理。它把你的儲存庫複製到一台虛擬機或容器中，安裝依賴、編輯檔案、執行命令，並在你合上筆電後交回一個分支或拉取要求。到了 2026 年，幾乎每一款正經的程式設計工具都有雲端代理。Cursor [把 Background Agents 改名為 Cloud Agents](https://cursor.com/docs/cloud-agent)，GitHub 現在在[雲端沙箱](https://docs.github.com/en/copilot/concepts/copilot-surfaces/copilot-on-github)中執行 Copilot 會話，Anthropic 和 OpenAI 也都在自己的基礎設施上執行代理。
+
+沒有哪一款雲端程式設計代理適合所有人。如果你已經在為 ChatGPT 或 Claude 付費，可以從 ChatGPT 或 Claude 內建的雲端代理開始，它們從 ChatGPT Plus 和 Claude Pro 起就已包含。如果你想繼續使用自己的代理，可以比較價格、Git 託管平台支援，以及能否自託管。
 
 因此，“哪個最好”不如“哪些取捨適合我的團隊”來得有用。這些產品在四個維度上的差異，比任何演示都更重要：
 
@@ -145,7 +147,7 @@ OpenHands 已經從一個單一的開源代理發展為 [Agent Canvas](https://g
 - **隔離的雲端工作區。** 一個[雲端對話](https://docs.zuse.sh/how-to/cloud-start-chat)在自己的電腦上、一個新分支上執行，桌面應用程式關閉後仍會繼續，並可以透過 Zuse GitHub App 開啟拉取要求。[電腦由 Zuse 執行並計費](https://docs.zuse.sh/how-to/choose-cloud-provider)：每個 Cloud 方案都包含 Standard（4 vCPU / 16 GB）和 Large（8 vCPU / 32 GB）。電腦在安靜約 10 分鐘後休眠，你傳送訊息時喚醒。
 - **本機同樣隔離。** 每個本機對話都可以擁有自己的 [Git worktree](https://docs.zuse.sh/how-to/local-parallel-worktrees)，這樣並行的代理不會互相覆蓋檔案（[更多關於 worktree 的內容](/zh-Hant/blog/git-worktrees-for-every-chat)）。
 - **在工作旁邊審查。** 對話、終端、檔案檢視器、Changes diff、PR 分頁和 CI 檢查都在同一個視窗中。
-- **其他入口。** 你可以[從 Slack 啟動雲端任務](https://docs.zuse.sh/how-to/slack-start-task)，用[公開 API](https://docs.zuse.sh/api-reference)從自己的指令碼建立工作區，或用 [Zuse Serve](https://docs.zuse.sh/serve) 把一台 Mac 或 Linux 機器變成與帳號關聯的環境。
+- **其他入口。** 你可以[從 Slack 啟動雲端任務](https://docs.zuse.sh/how-to/slack-start-task)，用[公開 API](https://docs.zuse.sh/api-reference)從自己的指令碼建立工作區，或用 [Zuse Serve](https://docs.zuse.sh/serve) 把一台 Mac 或 Linux 機器變成與帳號關聯的環境。 對於更大的目標，[Interns](/zh-Hant/product/interns) 會把工作拆分成多個執行緒，分給你的各個程式設計代理，只在需要你做決定時才詢問你。
 - **開源。** 正在釋出的工作區在 [opcodehq/zuse](https://github.com/opcodehq/zuse) 中以 [AGPL-3.0](https://github.com/opcodehq/zuse/blob/main/LICENSE) 釋出。
 
 費用方面，[Zuse 在 Beta 期間本機使用免費](/zh-Hant/pricing)。Cloud 首週 $1（8 vCPU 小時），之後每月 $20，含 160 vCPU 小時；或每月 $50 的 Cloud Max（400 vCPU 小時）。模型用量仍記在你自己的 Claude、ChatGPT 或其他代理帳號上。
@@ -185,6 +187,6 @@ Imbue 的 [Sculptor](https://github.com/imbue-ai/sculptor) 是一款用於並行
 4. **用哪個程式碼託管平台？** Codex 和 Replicas 支援 GitHub 和 GitLab。Cursor 和 Devin 覆蓋的託管平台最多。Copilot、Conductor Cloud 和 Zuse 雲端對話僅支援 GitHub，Claude Code 雲端會話需要 GitHub 才能複製和開啟拉取要求。
 5. **你能閱讀程式碼嗎？** 如果審計編排程式碼很重要，你的候選名單是 OpenHands、LemonLime、Sculptor、Codex CLI 和 Zuse。
 
-然後在兩個候選產品上，用同一個儲存庫和同一段提示詞執行一個範圍明確、便於審查的任務。衡量設定時間、人工介入次數，以及審查花了多長時間。我們的[開源雲端代理指南](/zh-Hant/blog/open-source-cloud-agents)提供了第一個任務的檢查清單，[本機與雲端程式設計代理](/blog/choose-where-agents-run)介紹了什麼時候該把工作留在自己的機器上。如果想看正面對比，請參閱 [Amp vs Zuse](/blog/amp-vs-zuse)、[Cursor Cloud Agents vs Zuse](/blog/cursor-cloud-agents-vs-zuse)、[Zuse vs Devin](/blog/zuse-vs-devin) 和 [OpenHands vs Zuse](/blog/openhands-vs-zuse)。
+然後在兩個候選產品上，用同一個儲存庫和同一段提示詞執行一個範圍明確、便於審查的任務。衡量設定時間、人工介入次數，以及審查花了多長時間。我們的[開源雲端代理指南](/zh-Hant/blog/open-source-cloud-agents)提供了第一個任務的檢查清單，[本機與雲端程式設計代理](/blog/choose-where-agents-run)介紹了什麼時候該把工作留在自己的機器上。如果想看正面對比，請參閱 [Amp vs Zuse](/blog/amp-vs-zuse)、[Cursor Cloud Agents vs Zuse](/blog/cursor-cloud-agents-vs-zuse)、[Zuse vs Devin](/blog/zuse-vs-devin) 和 [OpenHands vs Zuse](/blog/openhands-vs-zuse)。 如果想了解並排執行多個代理的桌面應用程式，請參閱 [Paradev vs Zuse](/blog/paradev-vs-zuse) 和 [Parallel Code vs Zuse](/blog/parallel-code-vs-zuse)；如果想找 Codex 周邊的免費選項，請參閱[免費 Codex 替代品](/blog/free-codex-alternatives)。
 
 如果 Zuse 在你的候選名單上，[下載它](/download)，[開始一個雲端對話](https://docs.zuse.sh/how-to/cloud-start-chat)，然後用 diff 來評判它。

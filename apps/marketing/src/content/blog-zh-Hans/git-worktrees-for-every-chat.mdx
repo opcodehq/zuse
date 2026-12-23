@@ -1,7 +1,7 @@
 ---
 title: "让每个智能体对话都在自己的 git worktree 中运行：Claude Code、Codex 或 Zuse"
-seoTitle: "并行 Claude Code 与 Codex 智能体的 Git Worktree"
-description: "在相互隔离的 Git worktree 中运行并行的 Claude Code、Codex 和多智能体会话。并排对比内置参数、设置、diff 审查和清理方式。"
+seoTitle: "并行编程智能体的 Git Worktree：设置指南"
+description: "让每个并行的 Claude Code、Codex 或其他智能体拥有自己的 Git worktree 和分支。包含设置命令、应用内置选项、diff 审查和清理。"
 date: "2026-05-28"
 updated: "2026-12-21"
 category: "Guide"
@@ -29,6 +29,8 @@ faq:
   - q: "费用是多少？"
     a: "Claude Code 需要 Pro、Max、Ultra、Team、Enterprise 或 Console 账号，或 Amazon Bedrock 等第三方 API 服务商；免费的 Claude 套餐不包含它。Codex 列出的 worktree 适用于每月 $20 的 ChatGPT Plus 及以上套餐。Zuse 桌面应用在 Beta 期间免费，并且从不对模型 token 收费，但你仍然需要自己已经在付费的智能体套餐。"
 ---
+
+要并行运行编程智能体而不让它们互相覆盖，就给每个智能体对话一个自己的 Git worktree 和分支。Claude Code 和 Codex 都能为自己的会话做到这一点，而 Zuse 可以为你选择的任何智能体做到这一点。
 
 如果你只用 Claude Code，就在各自的终端里用 `claude --worktree <name>` 开始每个任务。每个会话都有自己的 worktree 和分支，对于只用一家厂商的并行工作来说这就够了。如果你只用 Codex，在 ChatGPT 桌面应用的输入框下方选择 **Worktree**，或者用 `codex --worktree` 启动 CLI。Codex 还能在你的主文件夹和 worktree 之间移动正在运行的对话，这一点 Zuse 做不到。当同一个仓库里有来自不同厂商的智能体，并且你想要隔离的工作区、在拉取请求前集中审查 diff，以及自动清理 worktree 时，选择 Zuse：每个以 **Worktree** 开始的对话都有自己的文件夹和分支，所有智能体共用一个 **Diff** 视图，归档已合并的对话会移除其 worktree，这样遗留的检出目录就不会占用你的磁盘。你还可以把对话交给另一个智能体，在同一分支上继续。worktree 让智能体在工作时彼此分开；每个分支仍然要由你自己合并。我们是 Zuse 的开发者。
 
@@ -114,7 +116,7 @@ Claude Code 和 Codex 都能审查自家智能体的工作：Claude 的桌面 di
 
 打开对话的 **Diff**。它始终显示当前对话的检出目录，所以 worktree 对话审查的是它自己的分支。**Latest turn** 只显示智能体最近一个回合改动的内容。你在 diff 行上留下的评论会进入 **Annotations** 托盘，并随你的下一条消息一起发送。确认无误后，点击 **Source control and commit** 打开 Git 面板，勾选要暂存的文件，填写 **Commit message** 并点击 **Commit**；只有已暂存的文件会被提交。Pull 只会快进，任何操作都不会强制推送。想要第二意见时，用会话标签页旁边的 **+** 请另一个智能体审查同一个分支。
 
-worktree 不会让冲突消失。两个智能体如果修改了相同的代码行，在你合并它们的分支时仍然会相遇。
+worktree 不会让冲突消失。两个智能体如果修改了相同的代码行，在你合并它们的分支时仍然会相遇。 当多个智能体差不多同时完成时，[审查多个智能体的 diff](/blog/review-diffs-from-multiple-agents) 会逐步介绍如何检查哪些文件重叠、试合并分支，以及阅读每个拉取请求。
 
 ## worktree 参数实际在磁盘上创建了什么
 
@@ -162,5 +164,7 @@ worktree 只包含工作文件，不包含第二份历史记录（[git worktree]
 ## 合并之后，记得清理
 
 在 Zuse 中，当对话的分支合并后，**Archive** 该对话：对话记录和分支会保留，工作文件会被保存为检查点，除非另一个活跃对话在使用它，否则 Zuse 会移除它创建的 worktree。Claude Code 在退出时移除干净的未命名 worktree，Codex 保留最近 15 个；其他情况请参阅[清理编程智能体的 worktree](/blog/clean-up-agent-worktrees)。
+
+对于跨越多个线程的更大目标，[Interns](/zh-Hans/product/interns) 会把工作分给你的各个编程智能体，[功能页](/features)列出了 Zuse 最近发布的内容。
 
 下一步：如果你还没有 Zuse，先[下载 Zuse](https://zuse.sh/download)，然后在 Zuse 中打开一个 Git 项目，在工作区标签上选择 **Worktree**，并开始两个对话，每个使用不同的智能体。在每个对话中打开 **Toggle environment summary**：分支那几行应该不同，而且在一个对话中做的改动应该只出现在该对话的 **Diff** 中（[用 worktree 并行运行任务](https://docs.zuse.sh/how-to/local-parallel-worktrees)）。

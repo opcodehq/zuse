@@ -1,7 +1,7 @@
 ---
 title: "2026 年最佳云端编程智能体"
-seoTitle: "2026 年最佳云端编程智能体：价格与取舍"
-description: "从价格、自带订阅、Git 托管平台支持和自托管等角度，对比 2026 年的 11 款云端编程智能体：Codex、Claude Code、Cursor、Copilot、Devin 等。"
+seoTitle: "2026 年最佳云端编程智能体：11 款对比"
+description: "Codex、Claude Code、Cursor、Copilot、Devin：从价格、使用自己的订阅、Git 托管平台支持和自托管等方面对比 11 款云端编程智能体。"
 date: "2026-11-15"
 updated: "2026-12-20"
 category: "Guide"
@@ -13,6 +13,8 @@ authorAvatar: "/app-icon.png"
 ---
 
 云端编程智能体是一种拥有自己机器的智能体。它把你的仓库克隆到一台虚拟机或容器中，安装依赖、编辑文件、运行命令，并在你合上笔记本电脑后交回一个分支或拉取请求。到了 2026 年，几乎每一款正经的编程工具都有云端智能体。Cursor [把 Background Agents 改名为 Cloud Agents](https://cursor.com/docs/cloud-agent)，GitHub 现在在[云端沙箱](https://docs.github.com/en/copilot/concepts/copilot-surfaces/copilot-on-github)中运行 Copilot 会话，Anthropic 和 OpenAI 也都在自己的基础设施上运行智能体。
+
+没有哪一款云端编程智能体适合所有人。如果你已经在为 ChatGPT 或 Claude 付费，可以从 ChatGPT 或 Claude 内置的云端智能体开始，它们从 ChatGPT Plus 和 Claude Pro 起就已包含。如果你想继续使用自己的智能体，可以对比价格、Git 托管平台支持，以及能否自托管。
 
 因此，“哪个最好”不如“哪些取舍适合我的团队”来得有用。这些产品在四个维度上的差异，比任何演示都更重要：
 
@@ -145,7 +147,7 @@ OpenHands 已经从一个单一的开源智能体发展为 [Agent Canvas](https:
 - **隔离的云端工作区。** 一个[云端对话](https://docs.zuse.sh/how-to/cloud-start-chat)在自己的计算机上、一个新分支上运行，桌面应用关闭后仍会继续，并可以通过 Zuse GitHub App 打开拉取请求。[计算机由 Zuse 运行并计费](https://docs.zuse.sh/how-to/choose-cloud-provider)：每个 Cloud 套餐都包含 Standard（4 vCPU / 16 GB）和 Large（8 vCPU / 32 GB）。计算机在安静约 10 分钟后休眠，你发送消息时唤醒。
 - **本地同样隔离。** 每个本地对话都可以拥有自己的 [Git worktree](https://docs.zuse.sh/how-to/local-parallel-worktrees)，这样并行的智能体不会互相覆盖文件（[更多关于 worktree 的内容](/zh-Hans/blog/git-worktrees-for-every-chat)）。
 - **在工作旁边审查。** 对话、终端、文件查看器、Changes diff、PR 标签页和 CI 检查都在同一个窗口中。
-- **其他入口。** 你可以[从 Slack 启动云端任务](https://docs.zuse.sh/how-to/slack-start-task)，用[公开 API](https://docs.zuse.sh/api-reference)从自己的脚本创建工作区，或用 [Zuse Serve](https://docs.zuse.sh/serve) 把一台 Mac 或 Linux 机器变成与账号关联的环境。
+- **其他入口。** 你可以[从 Slack 启动云端任务](https://docs.zuse.sh/how-to/slack-start-task)，用[公开 API](https://docs.zuse.sh/api-reference)从自己的脚本创建工作区，或用 [Zuse Serve](https://docs.zuse.sh/serve) 把一台 Mac 或 Linux 机器变成与账号关联的环境。 对于更大的目标，[Interns](/zh-Hans/product/interns) 会把工作拆分成多个线程，分给你的各个编程智能体，只在需要你做决定时才询问你。
 - **开源。** 正在发布的工作区在 [opcodehq/zuse](https://github.com/opcodehq/zuse) 中以 [AGPL-3.0](https://github.com/opcodehq/zuse/blob/main/LICENSE) 发布。
 
 费用方面，[Zuse 在 Beta 期间本地使用免费](/zh-Hans/pricing)。Cloud 首周 $1（8 vCPU 小时），之后每月 $20，含 160 vCPU 小时；或每月 $50 的 Cloud Max（400 vCPU 小时）。模型用量仍记在你自己的 Claude、ChatGPT 或其他智能体账号上。
@@ -185,6 +187,6 @@ Imbue 的 [Sculptor](https://github.com/imbue-ai/sculptor) 是一款用于并行
 4. **用哪个代码托管平台？** Codex 和 Replicas 支持 GitHub 和 GitLab。Cursor 和 Devin 覆盖的托管平台最多。Copilot、Conductor Cloud 和 Zuse 云端对话仅支持 GitHub，Claude Code 云端会话需要 GitHub 才能克隆和打开拉取请求。
 5. **你能阅读代码吗？** 如果审计编排代码很重要，你的候选名单是 OpenHands、LemonLime、Sculptor、Codex CLI 和 Zuse。
 
-然后在两个候选产品上，用同一个仓库和同一段提示词运行一个范围明确、便于审查的任务。衡量设置时间、人工介入次数，以及审查花了多长时间。我们的[开源云端智能体指南](/zh-Hans/blog/open-source-cloud-agents)提供了第一个任务的检查清单，[本地与云端编程智能体](/blog/choose-where-agents-run)介绍了什么时候该把工作留在自己的机器上。如果想看正面对比，请参阅 [Amp vs Zuse](/blog/amp-vs-zuse)、[Cursor Cloud Agents vs Zuse](/blog/cursor-cloud-agents-vs-zuse)、[Zuse vs Devin](/blog/zuse-vs-devin) 和 [OpenHands vs Zuse](/blog/openhands-vs-zuse)。
+然后在两个候选产品上，用同一个仓库和同一段提示词运行一个范围明确、便于审查的任务。衡量设置时间、人工介入次数，以及审查花了多长时间。我们的[开源云端智能体指南](/zh-Hans/blog/open-source-cloud-agents)提供了第一个任务的检查清单，[本地与云端编程智能体](/blog/choose-where-agents-run)介绍了什么时候该把工作留在自己的机器上。如果想看正面对比，请参阅 [Amp vs Zuse](/blog/amp-vs-zuse)、[Cursor Cloud Agents vs Zuse](/blog/cursor-cloud-agents-vs-zuse)、[Zuse vs Devin](/blog/zuse-vs-devin) 和 [OpenHands vs Zuse](/blog/openhands-vs-zuse)。 如果想了解并排运行多个智能体的桌面应用，请参阅 [Paradev vs Zuse](/blog/paradev-vs-zuse) 和 [Parallel Code vs Zuse](/blog/parallel-code-vs-zuse)；如果想找 Codex 周边的免费选项，请参阅[免费 Codex 替代品](/blog/free-codex-alternatives)。
 
 如果 Zuse 在你的候选名单上，[下载它](/download)，[开始一个云端对话](https://docs.zuse.sh/how-to/cloud-start-chat)，然后用 diff 来评判它。
