@@ -563,6 +563,12 @@ pub const CLAIM_PULL_REQUEST: &str = "ClaimPullRequest";
 pub const RELEASE_PULL_REQUEST: &str = "ReleasePullRequest";
 /// Change which pull request events wake an owning chat (`{chatId, url, policy}`).
 pub const SET_PULL_REQUEST_POLICY: &str = "SetPullRequestPolicy";
+/// Send one prompt to several models (`run_groups::StartRunGroup`); returns the `RunGroup`.
+pub const START_RUN_GROUP: &str = "StartRunGroup";
+/// Every run group on this engine; streams updates.
+pub const WATCH_RUN_GROUPS: &str = "WatchRunGroups";
+/// Keep one candidate or none (`run_groups::ResolveRunGroup`) and archive the rest.
+pub const RESOLVE_RUN_GROUP: &str = "ResolveRunGroup";
 /// Explicit controller admission; never a guest RPC fallback.
 pub const CLOUD_TASK_COMMAND: &str = "CloudTaskCommand";
 

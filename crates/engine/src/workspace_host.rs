@@ -1503,6 +1503,23 @@ impl WorkspaceHost {
         })?)
     }
 
+    /// Hang a chat under another one, or make it a thread of its own.
+    pub(crate) fn set_chat_parent(
+        &self,
+        chat_id: &str,
+        parent: Option<&str>,
+    ) -> Result<(), EngineError> {
+        Ok(self.mutate(|doc| -> Result<(), zuse_doc::DocError> {
+            if let Some(mut chat) = doc.chat(chat_id)?
+                && chat.parent_chat_id.as_deref() != parent
+            {
+                chat.parent_chat_id = parent.map(str::to_owned);
+                doc.upsert_chat(&chat)?;
+            }
+            Ok(())
+        })?)
+    }
+
     /// Upsert a space row copied verbatim from another profile (local→synced
     /// import).
     pub fn import_space_row(&self, space: &Space) -> Result<(), EngineError> {

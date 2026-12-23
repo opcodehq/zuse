@@ -1,0 +1,19 @@
+/* Run group comparison. Cards as the archive list's rows; the column is the transcript's. */
+.rg-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 16px 48px 24px; }
+.rg-column { max-width: 736px; margin: 0 auto; display: flex; flex-direction: column; gap: 12px; }
+.rg-head { display: flex; align-items: flex-start; gap: 12px; }
+.rg-prompt {
+  flex: 1; min-width: 0; margin: 0; padding-top: 3px; font-size: var(--text-md); line-height: 20px; overflow-wrap: anywhere;
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden;
+}
+.rg-list { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 8px; }
+.rg-row { padding: 12px; display: flex; flex-direction: column; gap: 8px; border: 1px solid var(--border); border-radius: 10px; background: var(--card); }
+.rg-line { min-width: 0; min-height: 24px; display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.rg-name { min-width: 0; font-size: var(--text-md); font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rg-muted, .rg-facts, .rg-changes { font-size: var(--text-sm); color: var(--text-muted); }
+.rg-facts { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; font-variant-numeric: tabular-nums; }
+.rg-changes { display: inline-flex; align-items: center; gap: 6px; }
+.rg-actions { margin-left: auto; display: inline-flex; gap: 4px; }
+.rg-message { max-height: 160px; overflow-y: auto; font-size: var(--text-md); }
+.rg-error { margin: 0; font-size: var(--text-sm); color: var(--danger); overflow-wrap: anywhere; }
+@media (max-width: 800px) { .rg-scroll { padding: 12px 16px 16px; } }

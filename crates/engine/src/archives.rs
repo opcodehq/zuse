@@ -159,7 +159,7 @@ fn paths(bytes: &[u8]) -> Result<Vec<PathBuf>, EngineError> {
         })
         .collect()
 }
-fn durable_json(path: &Path, value: &impl Serialize) -> Result<(), EngineError> {
+pub(crate) fn durable_json(path: &Path, value: &impl Serialize) -> Result<(), EngineError> {
     let parent = path
         .parent()
         .ok_or_else(|| error("Archive storage has no parent."))?;

@@ -398,6 +398,48 @@ export function chatConfig(r: Resolved) {
   return { model: r.modelId ?? null, reasoning: r.reasoning ?? null, sandbox: r.sandbox, plan: r.plan, ...wire };
 }
 
+/** What a new chat on this row would run with: the current pick as it stands, any other with its remembered settings. */
+export function resolveRow(harnessInfo: HarnessInfo, model: Model, accountId?: string): Resolved {
+  const current = resolve();
+  const harness = harnessInfo.id;
+  if (current.harness === harness && current.modelId === model.id) return current;
+  const memory = defaults();
+  const key = modelKey(harness, model.id);
+  const ladder = model.reasoningLevels?.length ? model.reasoningLevels : harnessInfo.reasoningLevels ?? [];
+  return {
+    ...current, harness, harnessInfo, model, modelId: model.id, modelLabel: model.label, ladder,
+    reasoning: clampReasoning(memory.reasoning[key] ?? memory.reasoning[harness], ladder),
+    options: { ...offeredOptions(model, memory.options[key] ?? {}), ...(accountId ? { [ACCOUNT_OPTION]: accountId } : {}) },
+    sandbox: effectiveSandbox(catalog.draft.sandbox ?? memory.sandbox ?? "workspace-write", harness),
+    plan: catalog.draft.plan && planAvailable(harness),
+    leftToComputer: current.leftToComputer && current.harness === harness,
+  };
+}
+
+/** The config each picked model's chat starts with; null while a picked model is not in the catalog. */
+export function pickConfig(pick: { harness: string; model: string; accountId?: string }) {
+  const device = targetDeviceId();
+  const list = harnessList(device);
+  const models = modelList(device, pick.harness);
+  const info = list.status === "ready" ? list.value.find(h => h.id === pick.harness) : undefined;
+  const model = models.status === "ready" ? models.value.find(m => m.id === pick.model) : undefined;
+  if (!info || !model) return null;
+  const row = resolveRow(info, model, pick.accountId);
+  return chatConfig({ ...row, options: { ...row.options, ...(pick.accountId ? { [ACCOUNT_OPTION]: pick.accountId } : {}) } });
+}
+
+/** Remember a setting for a model that is not the current pick. */
+export function changeModelMemory(harness: string, model: string, change: { reasoning?: string; option?: { id: string; value: string; isDefault: boolean } }) {
+  updateDefaults(d => {
+    const key = modelKey(harness, model);
+    if (change.reasoning !== undefined) d.reasoning[key] = change.reasoning;
+    if (!change.option) return;
+    const picks = (d.options[key] ??= {});
+    if (change.option.isDefault) delete picks[change.option.id];
+    else picks[change.option.id] = change.option.value;
+  });
+}
+
 /** Persist a change to the selected chat's saved config, or remember it for the next new chat. */
 export async function changeConfig(change: { accountId?: string | null; harness?: string; model?: string; reasoning?: string; option?: { id: string; value: string; isDefault: boolean }; sandbox?: Sandbox; plan?: boolean }): Promise<void> {
   const chat = selectedChat();

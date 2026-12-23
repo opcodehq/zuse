@@ -5,7 +5,7 @@ import { M } from "@/core/methods";
 import { state } from "@/core/store";
 import { Icon } from "@/ui/Icon";
 import { Button, Dialog, IconButton, Menu, toast } from "@/ui/primitives";
-import { createEffect, createMemo, createSignal, createStore, For, onCleanup, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, createStore, For, onCleanup, Show, untrack } from "solid-js";
 import { parsePatch } from "./diff";
 import { DiffView } from "./DiffView";
 import { openFileInPanel } from "./files/model";
@@ -24,6 +24,8 @@ const SCOPES: { value: Exclude<Scope, "commit">; label: string }[] = [
 interface ReviewScope {
   scope: Scope;
   commit: { sha: string; subject: string } | null;
+  /** What branch changes compare with, when something other than the branch list chose it. */
+  base?: string;
 }
 
 /** The scope each chat's Changes surface shows; History opens a commit here. */
@@ -33,6 +35,15 @@ export function reviewCommit(chatId: string, sha: string, subject: string) {
   setScopes(draft => { draft[chatId] = { scope: "commit", commit: { sha, subject } }; });
   openPanel("changes");
 }
+
+/** Show everything a chat changed since `base`, a commit. */
+export function reviewAgainst(chatId: string, base: string) {
+  setScopes(draft => { draft[chatId] = { scope: "branch", commit: null, base }; });
+  openPanel("changes");
+}
+
+/** A full commit id reads as its short form. */
+const refLabel = (ref: string | null) => (ref && /^[0-9a-f]{40,}$/.test(ref) ? ref.slice(0, 7) : ref);
 
 export function defaultBaseRef(branches: string[], current: string | null) {
   const first = branches[0];
@@ -52,7 +63,7 @@ export function Changes(props: { target: Target }) {
   const [loading, setLoading] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
   const [branches, setBranches] = createSignal<string[]>([]);
-  const [base, setBase] = createSignal<string | null>(null);
+  const [base, setBase] = createSignal<string | null>(untrack(() => scopes[chatId]?.base) ?? null);
   const [wrap, setWrap] = createSignal(false);
   const [confirmDiscard, setConfirmDiscard] = createSignal(false);
   const [discarding, setDiscarding] = createSignal(false);
@@ -114,13 +125,14 @@ export function Changes(props: { target: Target }) {
     clearTimeout(timer);
     timer = setTimeout(refresh, diff() ? 250 : 0);
   });
+  createEffect(() => scopes[chatId]?.base, next => { if (next) setBase(next); }, { defer: true });
   createEffect(scope, (s) => { void (s === "branch" && !branches().length && loadBranches()); });
   onCleanup(() => clearTimeout(timer));
 
   const label = () => {
     const count = files().length;
     if (scope() === "workingTree") return count === 1 ? "1 Uncommitted change" : `${count} Uncommitted changes`;
-    if (scope() === "branch") return `${count} Changed ${count === 1 ? "file" : "files"}${base() ? ` vs ${base()}` : ""}`;
+    if (scope() === "branch") return `${count} Changed ${count === 1 ? "file" : "files"}${base() ? ` vs ${refLabel(base())}` : ""}`;
     if (scope() === "commit") return `${count} Changed ${count === 1 ? "file" : "files"} in ${commit()?.sha.slice(0, 7) ?? "commit"}`;
     return `${count} Changed ${count === 1 ? "file" : "files"} this turn`;
   };
@@ -128,7 +140,7 @@ export function Changes(props: { target: Target }) {
     scope() === "workingTree"
       ? "No uncommitted changes"
       : scope() === "branch"
-        ? base() ? `No changes vs ${base()}` : "No branch changes"
+        ? base() ? `No changes vs ${refLabel(base())}` : "No branch changes"
         : scope() === "commit"
           ? "This commit changes no files"
           : "No changes this turn";
@@ -174,9 +186,9 @@ export function Changes(props: { target: Target }) {
         <Show when={scope() === "branch"}>
           <Menu
             trigger={(p) => (
-              <button {...p} type="button" class="ws-select" aria-label={`Compare with ${base() ?? "branch"}`}>
+              <button {...p} type="button" class="ws-select" aria-label={`Compare with ${refLabel(base()) ?? "branch"}`}>
                 <Icon name="git-branch" size={12} class="ws-muted" />
-                {base() ?? "Choose base"}
+                {refLabel(base()) ?? "Choose base"}
                 <Icon name="alt-arrow-down" size={12} class="ws-muted" />
               </button>
             )}

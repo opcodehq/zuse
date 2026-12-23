@@ -7,13 +7,14 @@ import { state } from "@/core/store";
 import { navigate, openChat, setRevealChatId, setView, view } from "@/core/view";
 import { openPanel } from "@/features/workspace/store";
 import { pref } from "@/features/settings/prefs";
+import { clearPicks, groupPicks } from "@/features/run-groups/picks";
 import { filePreviewUrl } from "@/ui/imageUrl";
 import { createEffect, createRoot } from "solid-js";
 import { deleteAttachments, loadAttachments, pruneAttachments, type StoredAttachment } from "./attachmentStore";
 import { cloudTarget, openCloud } from "./cloudCatalog";
 import { sendCloudMessage } from "./cloudDelivery";
 import { rowRevision, runSelection, sendKind, steersInto } from "./cloudSend";
-import { catalog, chatConfig, draftSpace, resolve, selectedChat, setCatalog, targetDeviceId } from "./catalog";
+import { catalog, chatConfig, draftSpace, pickConfig, resolve, selectedChat, setCatalog, targetDeviceId } from "./catalog";
 import { canonicalText, workspaceCommandFor, type WorkspaceCommand } from "./completion";
 import { addAttachment, attachmentsFor, removeAttachment, clearDraft, clearFailure, composer, draftFor, fail, restoreAttachments, setComposer, setDraft, snapshotDraft, takeAttachments, updateAttachment, type Attachment, type Draft, } from "./drafts";
 
@@ -183,7 +184,40 @@ export async function submit(options: { steer?: boolean; openModelPicker: () => 
   if (attachmentsFor(key).some((a) => a.error)) return fail(key, "Remove the attachments that failed to upload before sending.");
   if (openCloud) return sendToCloud(key, draft);
   if (runLive()) return queueMessage(key, draft, !!options.steer);
+  if (!view.selectedChatId && groupPicks()) return runGroup(key, draft);
   return run(key, draft);
+}
+
+/** Start a chat per picked model on the same message. The engine gives each a worktree from one commit. */
+async function runGroup(key: string, draft: Draft) {
+  const space = draftSpace();
+  const configs = groupPicks()!.map(pickConfig);
+  if (!space || configs.some(config => !config)) return fail(key, "A picked model isn't available. Check your models and send again.");
+  const files = takeAttachments(key);
+  clearDraft(key);
+  clearFailure();
+  setComposer(draft => { draft["sending"] = true; });
+  try {
+    const paths = files.map(f => f.path!);
+    const group = await rpc.call<{ lead: string }>(M.START_RUN_GROUP, {
+      groupId: uuid(),
+      spaceId: space.id,
+      prompt: withAttachments(canonicalText(draft), paths),
+      attachments: paths,
+      ...(pref("promptSuggestions") ? { runOptions: { zusePromptSuggestions: true } } : {}),
+      picks: configs.map(config => ({ chatId: uuid(), config })),
+    });
+    clearPicks();
+    setCatalog(draft => { Object.assign(draft["draft"]!, { harness: undefined, model: undefined, reasoning: undefined, plan: false }); });
+    openChat(group.lead);
+    setRevealChatId(group.lead);
+  } catch (error) {
+    setDraft(key, draft);
+    restoreAttachments(key, files);
+    fail(key, error instanceof RpcError && error.outcomeUnknown ? errorText(error) : `Send failed: ${errorText(error)}`);
+  } finally {
+    setComposer(draft => { draft["sending"] = false; });
+  }
 }
 
 /** In a cloud chat: starts a turn, joins the running one, or waits for the next when it carries files or new settings. */

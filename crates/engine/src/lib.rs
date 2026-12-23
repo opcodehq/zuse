@@ -128,6 +128,7 @@ pub mod pull_request_links;
 pub mod registry;
 pub mod repos;
 pub mod rpc;
+pub mod run_groups;
 pub mod run_journal;
 mod secret_broker;
 pub mod sessions;
@@ -251,6 +252,7 @@ pub struct EngineCore {
     _memory_watchdog: Option<memory_watchdog::MemoryWatchdog>,
     slack_links: slack_links::SlackLinks,
     pull_request_links: pull_request_links::PullRequestLinks,
+    pub run_groups: run_groups::RunGroups,
     pub account: account::Account,
     pub managed_access: managed_access::AccountClient,
     pub managed_host: managed_access::host::Owner,
@@ -841,6 +843,14 @@ impl EngineCore {
             sessions.clone(),
             pr_watches.clone(),
         );
+        let run_groups = run_groups::RunGroups::new(
+            profile.store_root(),
+            workspace.clone(),
+            doc_host.clone(),
+            sessions.clone(),
+            repos.clone(),
+            usage.clone(),
+        );
         let slack_links = slack_links::SlackLinks::new(
             profile.store_root(),
             interns.clone(),
@@ -868,6 +878,7 @@ impl EngineCore {
             _memory_watchdog: memory_watchdog,
             slack_links,
             pull_request_links,
+            run_groups,
             interns,
             mcp_access,
             harness_models,
@@ -921,6 +932,7 @@ impl EngineCore {
             core.set_hosted_thread(thread);
         }
         core.automations.start();
+        core.run_groups.start();
         boot.mark("links_start");
         boot.finish();
         Ok(core)
@@ -1116,6 +1128,7 @@ impl EngineCore {
         .with_auth(self.auth())
         .with_slack_links(self.slack_links.clone())
         .with_pull_request_links(self.pull_request_links.clone())
+        .with_run_groups(self.run_groups.clone())
         .with_previews(self.previews.clone())
         .with_harness_updates(self.harness_updates.clone());
         if let Some(links) = self.links() {
@@ -1124,6 +1137,7 @@ impl EngineCore {
         if let Some(updater) = self.updater() {
             rpc = rpc.with_updater(updater);
         }
+        rpc.finish_run_group_choices();
         Arc::new(rpc)
     }
 
@@ -1164,6 +1178,7 @@ impl EngineCore {
         self.account.retire();
         self.slack_links.shutdown().await;
         self.pull_request_links.shutdown().await;
+        self.run_groups.shutdown();
         self.project_creation.shutdown().await;
         let reconcile = self
             .cloud_mirror_reconcile

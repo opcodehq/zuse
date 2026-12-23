@@ -11,10 +11,12 @@ import { type JSX } from "@solidjs/web";
 import { createEffect, createMemo, createSignal, For, onSettled, Show, untrack } from "solid-js";
 import { BrandMark } from "./assets";
 import { PreviewSlider } from "./PreviewSlider";
-import { pickerLabels, pickerLabelKey, setPickerLabel, ACCOUNT_OPTION, accountList, accountLabel, type ChatAccount, catalog, changeConfig, clampReasoning, defaults, effortOption, fastModeValues, harnessList, modelList, offeredHarnesses, pinnedDefault, reasoningLabel, rememberHarness, resolve, revalidateCatalog, selectedChat, setCatalog, targetDeviceId, updateDefaults, type HarnessInfo, type Model, type ModelOption, type Resolved, } from "./catalog";
+import { pickerLabels, pickerLabelKey, setPickerLabel, ACCOUNT_OPTION, accountList, accountLabel, type ChatAccount, catalog, changeConfig, changeModelMemory, defaults, effortOption, fastModeValues, harnessList, modelList, offeredHarnesses, pinnedDefault, reasoningLabel, rememberHarness, resolve, resolveRow, revalidateCatalog, selectedChat, setCatalog, targetDeviceId, updateDefaults, type HarnessInfo, type Model, type ModelOption, type Resolved, } from "./catalog";
 import { CLOUD_DEVICE, openCloud } from "./cloudCatalog";
 import { isCreditModel } from "./cloudLaunch";
 import { focusComposer } from "./drafts";
+import { MAX_CANDIDATES } from "@/features/run-groups/model";
+import { canCompare, comparedPicks, flipPick, groupPicks, isPicked, setComparing, settlePicks } from "@/features/run-groups/picks";
 
 const mac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
 const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
@@ -106,30 +108,32 @@ export function ModelPill() {
   };
   const selectedAccountLabel = () => selectedAccount() ? accountLabel(selectedAccount()!) : r().options[ACCOUNT_OPTION] ? "Account unavailable" : undefined;
   const fast = () => !!fastOf(r())?.on;
-  const label = () => r().modelLabel ?? r().harnessInfo?.name ?? (r().noAgents ? "No agents available" : undefined);
+  // Several picks read as their number; each model's own settings show in the picker.
+  const several = () => groupPicks()?.length;
+  const label = () => several() ? `${several()} models` : r().modelLabel ?? r().harnessInfo?.name ?? (r().noAgents ? "No agents available" : undefined);
   // The label and reasoning level are hidden on a narrow card, so the tooltip carries them.
-  const summary = () => [label(), r().reasoning && r().ladder.length ? reasoningLabel(r().reasoning!) : undefined, selectedAccountLabel()].filter(Boolean).join(" · ");
+  const summary = () => several() ? label() : [label(), r().reasoning && r().ladder.length ? reasoningLabel(r().reasoning!) : undefined, selectedAccountLabel()].filter(Boolean).join(" · ");
   return (
-    <Popover open={open()} onOpenChange={next => { if (next) returnFocus = false; setOpen(next); }} placement="top-end" gutter={8}>
+    <Popover open={open()} onOpenChange={next => { if (next) returnFocus = false; else settlePicks(); setOpen(next); }} placement="top-end" gutter={8}>
       <Popover.Trigger
         class="cmp-model"
         data-tour="agent"
-        aria-label={label() ? `Model: ${label()}${selectedAccountLabel() ? `, ${selectedAccountLabel()}` : ""}${r().reasoning ? `, ${reasoningLabel(r().reasoning!)} reasoning` : ""}` : "Choose a model"}
+        aria-label={label() ? several() ? `Models: ${label()}` : `Model: ${label()}${selectedAccountLabel() ? `, ${selectedAccountLabel()}` : ""}${r().reasoning ? `, ${reasoningLabel(r().reasoning!)} reasoning` : ""}` : "Choose a model"}
         title={`${summary() ? `${summary()} · ` : ""}Switch model (${mac ? "⌥P" : "Alt+P"})`}
       >
         <Show when={r().harness} fallback={<Show when={!r().noAgents}><Spinner label="Loading agents" /></Show>}>
           <span class="cmp-account-mark">
-            <BrandMark harness={r().harness} size={12} />
-            <Show when={selectedAccount()}>{account => <span class="cmp-account-badge">{accountBadge(account())}</span>}</Show>
+            <BrandMark harness={groupPicks()?.[0]?.harness ?? r().harness} size={12} />
+            <Show when={!several() && selectedAccount()}>{account => <span class="cmp-account-badge">{accountBadge(account())}</span>}</Show>
           </span>
         </Show>
         <Show when={label()} fallback={<span class="cmp-ghost-bar skeleton" />}>
           <span class="cmp-model-label">{label()}</span>
         </Show>
-        <Show when={fast()}>
+        <Show when={!several() && fast()}>
           <Icon name="fast-tier-bold" size={12} label="Fast mode" />
         </Show>
-        <Show when={r().reasoning && r().ladder.length}>
+        <Show when={!several() && r().reasoning && r().ladder.length}>
           <span class="cmp-model-suffix">{reasoningLabel(r().reasoning!)}</span>
         </Show>
       </Popover.Trigger>
@@ -143,7 +147,7 @@ export function ModelPill() {
             // Untracked: this runs inside the focus scope's effect, which would remount on every catalog change.
             untrack(revalidateCatalog);
           }}
-          onEscapeKeyDown={() => { returnFocus = true; setOpen(false); requestAnimationFrame(focusComposer); }}
+          onEscapeKeyDown={() => { returnFocus = true; settlePicks(); setOpen(false); requestAnimationFrame(focusComposer); }}
           onCloseAutoFocus={(event) => {
             if (!returnFocus) return;
             event.preventDefault();
@@ -252,6 +256,10 @@ function PickerBody(props: { close: () => void }) {
     return entry && { harness: entry.harness, message: (entry.models as { message: string }).message };
   };
   const isSelected = (row: Row) => row.harness.id === r().harness && row.model.id === r().modelId && (row.account ? row.account.id === r().options[ACCOUNT_OPTION] || (!r().options[ACCOUNT_OPTION] && row.account.active) : !r().options[ACCOUNT_OPTION]);
+  const comparing = () => !!comparedPicks();
+  const pickOf = (row: Row) => ({ harness: row.harness.id, model: row.model.id, accountId: row.account?.id ?? (row.harness.id === r().harness ? r().options[ACCOUNT_OPTION] : undefined) });
+  const chosen = (row: Row) => (comparing() ? isPicked(pickOf(row)) : isSelected(row));
+  const full = () => (comparedPicks()?.length ?? 0) >= MAX_CANDIDATES;
   const label = () => {
     const n = rows().length;
     if (grouped()) return "MODELS";
@@ -267,6 +275,7 @@ function PickerBody(props: { close: () => void }) {
 
   const pick = (row: Row | undefined) => {
     if (!row || row.selectedOnly) return;
+    if (comparing()) return flipPick(pickOf(row));
     if (locked() && row.harness.id !== r().harness) return;
     apply({ harness: row.harness.id, model: row.model.id, accountId: row.account?.id ?? (row.harness.id === r().harness ? r().options[ACCOUNT_OPTION] ?? null : null) });
     returnFocus = true;
@@ -394,7 +403,7 @@ function PickerBody(props: { close: () => void }) {
                 </RetryNote>
               )}
             </Show>
-            <div class="cmp-models-list" id="cmp-model-list" role="listbox" aria-label="Models" aria-busy={loading() ? "true" : "false"} ref={listEl}>
+            <div class="cmp-models-list" id="cmp-model-list" role="listbox" aria-label="Models" aria-multiselectable={comparing() ? "true" : undefined} aria-busy={loading() ? "true" : "false"} ref={listEl}>
               <Show
                 when={rows().length}
                 fallback={<Show when={!failed()}><div class="cmp-models-note">{loading() ? "Checking available agents…" : "No models match your search."}</div></Show>}
@@ -422,8 +431,8 @@ function PickerBody(props: { close: () => void }) {
                           class="cmp-model-row"
                           data-index={index()}
                           data-gap={last() ? (grouped() ? "group" : "end") : undefined}
-                          aria-selected={(isSelected(row)) ? "true" : "false"}
-                          aria-disabled={(row.selectedOnly || undefined) == null ? undefined : (row.selectedOnly || undefined) ? "true" : "false"}
+                          aria-selected={(chosen(row)) ? "true" : "false"}
+                          aria-disabled={row.selectedOnly || (full() && !chosen(row)) ? "true" : undefined}
                           data-active={(keyboard() && active() === index()) ? "true" : "false"}
                           title={row.selectedOnly ? "Selected in this chat; absent from the current model list" : undefined}
                           onMouseMove={() => {
@@ -440,7 +449,7 @@ function PickerBody(props: { close: () => void }) {
                           </div>
                           <Show when={row.harness.id === "zuse" && isCreditModel(row.model.id)}><span class="cmp-model-credits">Credits</span></Show>
                           <Show when={isDefault()}><span class="cmp-model-default">Default</span></Show>
-                          <Show when={isSelected(row)}>
+                          <Show when={chosen(row)}>
                             <Icon name="check" size={14} class="cmp-model-check" />
                           </Show>
                           <Show when={index() < 9}>
@@ -453,11 +462,17 @@ function PickerBody(props: { close: () => void }) {
                 </For>
               </Show>
             </div>
-
+            <Show when={canCompare()}>
+              <button type="button" role="switch" class="cmp-setting-row cmp-compare" aria-label="Send to several models" aria-checked={comparing() ? "true" : "false"} onClick={() => setComparing(!comparing())}>
+                <span class="cmp-setting-label">Send to several models</span>
+                <Show when={comparing()}><span class="cmp-setting-value">{comparedPicks()!.length} of {MAX_CANDIDATES}</span></Show>
+                <span class="toggle" data-on={comparing() ? "true" : "false"} aria-hidden="true" />
+              </button>
+            </Show>
           </div>
         </Show>
       </Show>
-      </div><Show when={rows()[active()]}>{row => <ModelDetail row={row()} selected={isSelected(row())} />}</Show>
+      </div><Show when={rows()[active()]}>{row => <ModelDetail row={row()} selected={chosen(row())} />}</Show>
     </div>
   );
 }
@@ -621,17 +636,12 @@ function contextOf(model: Model, options: Record<string,string>) {
   return null;
 }
 function ModelDetail(props: { row: Row; selected: boolean }) {
-  const resolved = createMemo<Resolved>(() => {
-    const current = resolve();
-    if (current.harness === props.row.harness.id && current.modelId === props.row.model.id) return current;
-    const memory = defaults();
-    const key = `${props.row.harness.id}|${props.row.model.id}`;
-    const ladder = props.row.model.reasoningLevels?.length ? props.row.model.reasoningLevels : props.row.harness.reasoningLevels ?? [];
-    return {...current,harness:props.row.harness.id,harnessInfo:props.row.harness,model:props.row.model,modelId:props.row.model.id,modelLabel:props.row.model.label,ladder,reasoning:clampReasoning(memory.reasoning[key] ?? memory.reasoning[props.row.harness.id],ladder),options:memory.options[key] ?? {}};
-  });
+  const resolved = createMemo<Resolved>(() => resolveRow(props.row.harness, props.row.model, props.row.account?.id));
   const change: typeof apply = value => {
     if (!props.selected) return;
-    apply(value);
+    const current = resolve();
+    if (current.harness === props.row.harness.id && current.modelId === props.row.model.id) apply(value);
+    else changeModelMemory(props.row.harness.id, props.row.model.id, value);
   };
   const effort = createMemo(() => effortOf(resolved(), change));
   const fast = createMemo(() => fastOf(resolved(), change));

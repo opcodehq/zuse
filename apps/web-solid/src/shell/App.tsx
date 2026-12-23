@@ -9,6 +9,8 @@ import { Composer } from "@/features/composer";
 import { ConnectionGate } from "@/features/connection";
 import { ErrorScreen, Extras } from "@/features/extras";
 import { Sidebar } from "@/features/sidebar";
+import { Compare } from "@/features/run-groups/Compare";
+import { comparedGroup } from "@/features/run-groups/store";
 import { Transcript } from "@/features/transcript";
 import { BottomTerminal } from "@/features/workspace/BottomTerminal";
 import { RightPanel, TopBar } from "@/features/workspace";
@@ -248,8 +250,9 @@ function Frame() {
               <Match when={view.route.kind === "chat" && !hiddenInternChat(view.selectedChatId)}>
                 <TopBar />
                 <div class="app-chat">
-                  <Transcript showTabs={false} />
-                  <Composer />
+                  <Show when={comparedGroup()} fallback={<><Transcript showTabs={false} /><Composer /></>}>
+                    {group => <Compare group={group()} />}
+                  </Show>
                 </div>
                 <BottomTerminal />
               </Match>

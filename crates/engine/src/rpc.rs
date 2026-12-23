@@ -67,6 +67,7 @@ pub mod handoff;
 mod interns;
 mod list_watch;
 pub(crate) mod mcp_access;
+mod run_groups;
 mod simulators;
 #[cfg(unix)]
 pub mod to_cloud;
@@ -795,6 +796,7 @@ pub struct EngineRpc {
     mcp_access: Option<mcp_access::Access>,
     slack_links: Option<crate::slack_links::SlackLinks>,
     pull_request_links: Option<crate::pull_request_links::PullRequestLinks>,
+    run_groups: Option<crate::run_groups::RunGroups>,
     model_connections: Option<crate::model_connections::ModelConnections>,
     model_api_keys: Option<crate::harness_vendors::ApiKeys>,
     custom_endpoints: Option<crate::harness_endpoints::CustomEndpoints>,
@@ -884,6 +886,7 @@ impl EngineRpc {
             mcp_access: None,
             slack_links: None,
             pull_request_links: None,
+            run_groups: None,
             model_connections: None,
             model_api_keys: None,
             custom_endpoints: None,
@@ -1102,6 +1105,11 @@ impl EngineRpc {
     /// Attach the release checker (UpdateStatus stream + ApplyUpdate).
     pub fn with_updater(mut self, updater: zuse_update::Updater) -> Self {
         self.updater = Some(updater);
+        self
+    }
+
+    pub fn with_run_groups(mut self, groups: crate::run_groups::RunGroups) -> Self {
+        self.run_groups = Some(groups);
         self
     }
 
@@ -1850,6 +1858,7 @@ impl EngineRpc {
                 Ok(())
             }
             MutateParams::DeleteChat { chat_id } => {
+                self.forget_run_candidate(&chat_id)?;
                 self.voice.retire_chat(&chat_id);
                 self.workspace.delete_chat(&chat_id).map_err(failed)?;
                 self.simulators.forget_chat(&chat_id);
@@ -5752,6 +5761,9 @@ impl EngineRpc {
             methods::MUTATE => {
                 let p: MutateParams = parse_params(params)?;
                 if let MutateParams::SetChatArchived { chat_id, archived } = &p {
+                    if *archived {
+                        self.close_run_group_of(chat_id).await?;
+                    }
                     let outcome = self.archive_chat(chat_id, *archived).await?;
                     return RpcReply::value(&serde_json::json!({"ok":true,"archive":outcome}));
                 }
@@ -5762,6 +5774,7 @@ impl EngineRpc {
                     self.confirm_cloud_workspace(workspace_id).await?;
                 }
                 if let MutateParams::ForceDeleteChat { chat_id } = &p {
+                    self.forget_run_candidate(chat_id)?;
                     self.force_delete_chat(chat_id).await?;
                     return RpcReply::value(&serde_json::json!({"ok":true}));
                 }
@@ -6026,6 +6039,15 @@ impl EngineRpc {
                 })?;
                 Ok(RpcReply::Stream(watch_stream(links.subscribe())))
             }
+            methods::START_RUN_GROUP => {
+                RpcReply::value(&self.start_run_group(parse_params(params)?).await?)
+            }
+            methods::RESOLVE_RUN_GROUP => {
+                RpcReply::value(&self.resolve_run_group(parse_params(params)?).await?)
+            }
+            methods::WATCH_RUN_GROUPS => Ok(RpcReply::Stream(watch_stream(
+                self.run_groups()?.subscribe(),
+            ))),
             methods::WATCH_PR_WATCHES => {
                 let watches = self
                     .pr_watches

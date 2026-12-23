@@ -61,6 +61,7 @@ pub mod pull_request_links;
 pub mod pull_request_settings;
 pub mod recovery;
 pub mod rpc_probe;
+pub mod run_groups;
 pub mod session_commands;
 pub mod sidebar_pins;
 pub mod skew;

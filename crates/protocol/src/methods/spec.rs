@@ -1055,6 +1055,18 @@ pub const METHODS: &[Method] = &[
     m(CLAIM_PULL_REQUEST).device(),
     m(RELEASE_PULL_REQUEST).device(),
     m(SET_PULL_REQUEST_POLICY).device(),
+    m(START_RUN_GROUP)
+        .device()
+        .guest_blocked()
+        .activity()
+        .feature("run group started"),
+    m(WATCH_RUN_GROUPS).device().stream().read(),
+    m(RESOLVE_RUN_GROUP)
+        .device()
+        .guest_blocked()
+        .deadline(120)
+        .activity()
+        .feature("run group resolved"),
     m(CLOUD_TASK_COMMAND)
         .route(Cloud)
         .cloud(Native)

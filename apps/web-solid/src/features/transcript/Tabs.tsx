@@ -6,6 +6,7 @@ import { openChat } from "@/core/view";
 import { agentIcon, agentTint, chatProvider } from "@/ui/harness";
 import { Icon } from "@/ui/Icon";
 import { GlyphSpinner } from "@/ui/loaders";
+import { candidateName, comparedGroup, groupOf, openCandidate, openComparison } from "@/features/run-groups/store";
 import { DropdownMenu } from "@kobalte/core/dropdown-menu";
 import { createMemo, For, onSettled, Show } from "solid-js";
 import { addConversation, closeConversation, conversationTabs, restoreConversation } from "./actions";
@@ -49,22 +50,39 @@ function fadeEdges(el: HTMLElement) {
 function TabStrip(props: { tabs: () => NonNullable<ReturnType<typeof conversationTabs>> }) {
   let strip: HTMLDivElement | undefined;
   onSettled(() => (strip ? fadeEdges(strip) : undefined));
+  // An open run group: the comparison first, then its candidates under their models' names.
+  const group = () => groupOf(props.tabs().anchor.id);
+  const comparing = () => !!comparedGroup();
+  const candidate = (chat: Chat) => group()?.members.some(member => member.chatId === chat.id);
+  const select = (chat: Chat) => (candidate(chat) ? openCandidate(chat.id) : openChat(chat.id));
   return (
     <div class="t-tab-strip" role="tablist" aria-label="Conversations" ref={(el) => (strip = el)}>
+      <Show when={group()}>
+        {open => (
+          <div
+            class="t-tab" role="tab" tabindex={comparing() ? 0 : -1} aria-selected={comparing() ? "true" : "false"} data-active={comparing() ? "true" : undefined}
+            onClick={() => openComparison(open())}
+            onKeyDown={event => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); openComparison(open()); } }}
+          >
+            <Icon name="git-compare" size={14} />
+            <span class="t-tab-title">Compare</span>
+          </div>
+        )}
+      </Show>
       <For each={props.tabs().open}>
         {(chat, ix) => (
           <Tab
             chat={chat}
-            title={chat.title?.trim() || `Chat ${ix() + 1}`}
-            active={chat.id === props.tabs().selected.id}
+            title={candidate(chat) ? candidateName(chat.config) : chat.title?.trim() || `Chat ${ix() + 1}`}
+            active={!comparing() && chat.id === props.tabs().selected.id}
             closable={props.tabs().open.length > 1}
-            onSelect={() => openChat(chat.id)}
+            onSelect={() => select(chat)}
           />
         )}
       </For>
       <For each={props.tabs().side}>
         {(chat) => (
-          <Tab chat={chat} title={fallbackTitle(chat, "Side chat")} active={chat.id === props.tabs().selected.id} closable={false} onSelect={() => openChat(chat.id)} side />
+          <Tab chat={chat} title={candidate(chat) ? candidateName(chat.config) : fallbackTitle(chat, "Side chat")} active={chat.id === props.tabs().selected.id} closable={false} onSelect={() => select(chat)} side={!candidate(chat)} />
         )}
       </For>
       <Show when={!props.tabs().anchor.archived}>

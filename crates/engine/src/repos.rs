@@ -230,6 +230,34 @@ struct ReposInner {
     /// changes, so the full first-parent walk runs once per HEAD, not on
     /// every spaces repair pass.
     trunk_roots: std::sync::Mutex<HashMap<String, String>>,
+    /// Worktree folders being created: chats that start together must not
+    /// pick the same free name.
+    creating_worktrees: std::sync::Mutex<HashSet<PathBuf>>,
+}
+
+/// Holds a worktree folder's name until its creation ends.
+struct ReservedWorktree<'a> {
+    names: &'a std::sync::Mutex<HashSet<PathBuf>>,
+    path: PathBuf,
+}
+
+impl<'a> ReservedWorktree<'a> {
+    fn new(names: &'a std::sync::Mutex<HashSet<PathBuf>>, path: PathBuf) -> Option<Self> {
+        names
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(path.clone())
+            .then_some(Self { names, path })
+    }
+}
+
+impl Drop for ReservedWorktree<'_> {
+    fn drop(&mut self) {
+        self.names
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&self.path);
+    }
 }
 
 #[derive(Clone)]
@@ -292,6 +320,7 @@ impl Repos {
         Self {
             inner: std::sync::Arc::new(ReposInner {
                 git_workspace_gates: Default::default(),
+                creating_worktrees: Default::default(),
                 fetches: Default::default(),
                 data_dir: data_dir.to_path_buf(),
                 device_id: device_id.to_string(),
@@ -2067,6 +2096,31 @@ impl Repos {
         None
     }
 
+    /// The commit several worktrees can start from: `base` resolved the way a
+    /// new worktree resolves it, or the folder's current commit.
+    pub(crate) async fn worktree_base_commit(
+        &self,
+        repo_path: &Path,
+        base: Option<&str>,
+    ) -> Result<String, EngineError> {
+        let start = match base {
+            Some(base) => {
+                self.fresh_worktree_base(repo_path, base, &|_| {})
+                    .await?
+                    .start
+            }
+            None => "HEAD".into(),
+        };
+        self.commit_of(repo_path, &start)
+            .await
+            .ok_or_else(|| match base {
+                Some(base) => EngineError::Other(format!("Could not find a commit for {base}.")),
+                None => EngineError::Other(
+                    "This project needs a git repository with at least one commit.".into(),
+                ),
+            })
+    }
+
     async fn commit_of(&self, repo_path: &Path, reference: &str) -> Option<String> {
         self.git(
             &[
@@ -2112,6 +2166,7 @@ impl Repos {
             .into_iter()
             .collect();
         let mut name = None;
+        let mut _reserved = None;
         for attempt in 0..50u64 {
             let seed = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -2123,8 +2178,15 @@ impl Repos {
                 ADJECTIVES[(seed % ADJECTIVES.len() as u64) as usize],
                 NOUNS[((seed / 31) % NOUNS.len() as u64) as usize]
             );
-            if !base.join(&candidate).exists() && !existing.contains(&format!("zuse/{candidate}")) {
+            if existing.contains(&format!("zuse/{candidate}")) {
+                continue;
+            }
+            // Reserve before looking: a finished creation leaves its folder.
+            let reserved =
+                ReservedWorktree::new(&self.inner.creating_worktrees, base.join(&candidate));
+            if reserved.is_some() && !base.join(&candidate).exists() {
                 name = Some(candidate);
+                _reserved = reserved;
                 break;
             }
         }

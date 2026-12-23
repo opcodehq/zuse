@@ -1,5 +1,6 @@
 // What the sidebar shows, derived from the store: row status, grouping, ordering and layout.
 // Mirrors crates/ui (state.rs sidebar_chats, spaces.rs render_active_rows) and crates/protocol view.rs.
+import { groupOf } from "@/features/run-groups/store";
 import { cloudActivityEntries, type CloudActivityEntry } from "./cloud-activity";
 import { createEffect, createRoot, createSignal } from "solid-js";
 import type { Chat, Session, Space } from "@/core/protocol";
@@ -245,6 +246,15 @@ export function searchCandidates(chats: Record<string, Chat> = state.chats): Cha
   return [...roots.values()];
 }
 
+/** A run group is one row: a candidate working or waiting for an answer lights it. */
+function rollUpCandidates(chats: Chat[], status: Map<string, Indicator>, at: number) {
+  for (const chat of chats) {
+    const lead = chat.parentChatId && !isArchived(chat) ? groupOf(chat.id)?.lead : undefined;
+    const own = lead ? indicatorFor(chat, at) : "idle";
+    if (lead && (own === "working" || own === "awaitingInput")) status.set(lead, louder(status.get(lead), own));
+  }
+}
+
 export function layout(input: LayoutInput): Layout {
   const at = input.at;
   const org = organization();
@@ -263,6 +273,7 @@ export function layout(input: LayoutInput): Layout {
     const root = chat.threadId ?? chat.id;
     status.set(root, louder(status.get(root), indicatorFor(chat, at)));
   }
+  rollUpCandidates(all, status, at);
   // Snoozed and settled threads leave every sidebar route; pins and sections keep their placement.
   const roots = live.filter((chat) => !chat.threadId && chatSidebarRow(chat.id, at));
   let working = 0;
@@ -494,6 +505,7 @@ export function activityBuckets(at: number, filter: string | null = option("spac
     const root = chat.threadId ?? chat.id;
     status.set(root, louder(status.get(root), indicatorFor(chat, at)));
   }
+  rollUpCandidates(Object.values(state.chats), status, at);
   const buckets: Record<Shelf, { chat: Chat; rank: number }[]> = { pinned: [], active: [], working: [], snoozed: [], settled: [] };
   for (const chat of listed) {
     const signal = signals.get(chat.id) ?? { running: false, urgent: false };
