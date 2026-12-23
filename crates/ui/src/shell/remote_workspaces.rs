@@ -3468,6 +3468,71 @@ mod tests {
         });
     }
 
+    /// ZUSE-314: a new thread's transcript showed 20-30 s late. The Intern's
+    /// own computer lists a thread, and the account lists its computer, the
+    /// moment it is delegated; this computer's copy of the Intern is only
+    /// read every 15 s. A click before that read opened an empty chat on the
+    /// Intern's computer instead of the thread on its own.
+    #[gpui::test]
+    fn a_just_delegated_cloud_thread_opens_on_its_computer_at_the_first_click(
+        cx: &mut TestAppContext,
+    ) {
+        let (_controller, _dir, runtime, state, client, coordinator, cx) =
+            sleeping_cloud_intern(cx, Some("Started"));
+        let _entered = runtime.enter();
+        client.update(cx, |client, _| client.interns = vec![seo_intern()]);
+        state.update(cx, |state, cx| {
+            // The copy from before the thread.
+            let mut old = seo_intern();
+            old.workers.clear();
+            state.cloud_intern_snapshots.clear();
+            let link = serde_json::to_value(zuse_protocol::cloud_orchestration::InternThread {
+                intern_id: old.id.clone(),
+                coordinator_chat_id: coordinator.clone(),
+                worker_chat_id: "intern-worker-1".into(),
+                name: "Keyword research".into(),
+            })
+            .unwrap();
+            state.interns = vec![old];
+            let scope = serde_json::json!({"accountId": "owner", "organizationId": null,
+                "ownerId": "owner", "projects": []});
+            let mut row = serde_json::json!({"workspaceId": "thread-computer",
+                "initialSessionId": "s-1", "state": "ready", "desiredState": "ready"});
+            row[zuse_protocol::interns::THREAD_FIELD] = link;
+            assert!(state.apply_cloud_sidebar_catalog(
+                &scope,
+                &serde_json::json!({"accountId": "owner", "organizationId": null,
+                    "workspaces": [row]}),
+                cx,
+            ));
+        });
+        let root = cx.update(|window, _| {
+            window
+                .root::<Shell>()
+                .flatten()
+                .expect("the window's shell")
+        });
+        root.update(cx, |shell, cx| {
+            shell.open_intern_thread_beside("intern-worker-1", "Keyword research".into(), cx)
+        });
+        cx.run_until_parked();
+        root.read_with(cx, |shell, cx| {
+            let thread = shell
+                .computers
+                .client_of(&crate::computers::cloud_key("thread-computer"))
+                .expect("the thread's own computer is opened");
+            let tabs: Vec<_> = shell
+                .chat_surface
+                .read(cx)
+                .chat
+                .subagent_tabs
+                .values()
+                .map(|tab| (tab.doc_id.clone(), tab.state.entity_id()))
+                .collect();
+            assert_eq!(tabs, [("s-1".to_owned(), thread.entity_id())]);
+        });
+    }
+
     /// The saved turns' ids on screen for the chat in front of `client`.
     fn shown_ids(client: &Entity<AppState>, cx: &mut gpui::VisualTestContext) -> Vec<String> {
         client.read_with(cx, |client, _| {
