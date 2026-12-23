@@ -2084,3 +2084,64 @@ case!(
         expect(world, !world.last.busy(), "the conversation to be idle")?;
     }
 );
+
+// A computer that is there takes a command and never answers for it: no
+// receipt, no report. The conversation is not busy for ever: once the
+// computer has been quiet for the longest it may be, the server puts it to
+// sleep, the attempt ends with it, and M1, never started, runs again by
+// itself, exactly once.
+case!(
+    taken_and_never_answered_runs_again_after_the_forced_sleep,
+    old = false,
+    |world| {
+        launch_done(world).await?;
+        let m1 = send(world, 0, false).await?;
+        world.step(Step::Drain(0)).await?;
+        world.step(Step::Lease).await?;
+        let first = command(world, &m1)?;
+        expect(
+            world,
+            world.computer.journal.get(&first).is_some_and(|turn| turn.phase == Phase::Leased),
+            "the computer to have taken M1 and said nothing",
+        )?;
+        world.step(Step::Quiet).await?;
+        expect(
+            world,
+            attempt(world, &m1) == 1 && world.last.messages[&m1].state.attempt_open(),
+            "nothing to end while the computer is only quiet",
+        )?;
+        world.step(Step::Backstop(0)).await?;
+        expect(
+            world,
+            machine(world) == Machine::Pausing,
+            &format!(
+                "the server to put the quiet computer to sleep; it is {:?}",
+                machine(world)
+            ),
+        )?;
+        world.step(Step::PauseDone).await?;
+        expect(
+            world,
+            attempt(world, &m1) == 2 && !world.last.messages[&m1].notice,
+            &format!(
+                "M1 to run again by itself (attempt 2, no Retry shown); it is {:?}, attempt {}",
+                state(world, &m1),
+                attempt(world, &m1)
+            ),
+        )?;
+        woken(world).await?;
+        bring(world, &m1, Phase::Ended).await?;
+        expect(
+            world,
+            state(world, &m1) == Some(S::Finished)
+                && attempt(world, &m1) == 2
+                && world.model.known[&m1].starts.len() == 1,
+            &format!(
+                "M1 to finish as attempt 2, started once; it is {:?}, attempt {}, started {} times",
+                state(world, &m1),
+                attempt(world, &m1),
+                world.model.known[&m1].starts.len()
+            ),
+        )?;
+    }
+);

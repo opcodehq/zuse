@@ -353,6 +353,14 @@ pub(super) async fn liveness(control: &RuntimeControl, now: i64) -> String {
 }
 
 /// One step of the worker that sleeps a computer nothing else will.
+/// The longest a computer may stay awake with nothing happening, and then
+/// some: past it the server puts the computer to sleep.
+pub(super) fn quiet_limit(control: &RuntimeControl) -> i64 {
+    control.max_quiet_awake_ms()
+        + crate::runtime::lifecycle::backstop::BACKSTOP_GRACE_MS
+        + 600_000
+}
+
 pub(super) async fn backstop(control: &RuntimeControl, now: i64) -> String {
     match control.backstop_sleep_once(now).await {
         Ok(slept) => format!("slept={slept}"),
