@@ -331,10 +331,23 @@ impl Db {
             now,
         };
         let mut tx = self.pool.begin().await.unwrap();
-        control
+        let created = control
             .write_fresh_admission_batch_tx(&mut tx, &plan)
             .await
             .unwrap_or_else(|error| panic!("create the computer: {}", error.code));
+        // The first message is accepted with its computer, as creation does.
+        control
+            .accept_launch_tx(
+                &mut tx,
+                &created,
+                &ids.access(),
+                &intent,
+                messages::Origin::Launch,
+                None,
+                now,
+            )
+            .await
+            .unwrap_or_else(|error| panic!("accept the launch message: {}", error.code));
         tx.commit().await.unwrap();
         let enrollment = json!({
             "runtimeCredentialExpiresAtMs":now+CREDENTIAL_MS,
