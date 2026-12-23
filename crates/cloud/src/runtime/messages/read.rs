@@ -5,7 +5,7 @@ use state::{Attempt, Facts, state_of};
 use zuse_protocol::cloud_task_commands::{Input, MessageRecord, MessageState};
 use zuse_protocol::failure_class::FailureClass;
 use zuse_protocol::messages::{
-    MAX_READ, RECENT_FINISHED, ReadQuery, Receipt, Records, SettingsView,
+    Intent, MAX_READ, Paused, RECENT_FINISHED, ReadQuery, Receipt, Records, SettingsView,
 };
 
 /// A message with its latest attempt, whether an earlier message of its
@@ -113,6 +113,16 @@ impl RuntimeControl {
             started_at: at(attempt, "started_at"),
             finished_at: at(attempt, "finished_at").or(at(message, "cancelled_at")),
             input,
+            origin: message
+                .and_then(|message| message["origin"].as_str())
+                .map(str::to_owned),
+            // All that is stored of what was asked: whether it waits for the
+            // turn before it to end.
+            intent: if message.is_some_and(|message| message["hold_for_turn_end"] == true) {
+                Intent::Queue
+            } else {
+                Intent::Run
+            },
         }))
     }
 
@@ -296,11 +306,14 @@ impl RuntimeControl {
                 changed_at: None,
                 fixed: vec![],
             });
+        let paused: bool = sqlx::query_scalar("SELECT COALESCE((SELECT queue_paused FROM zuse_rust_task_command_sessions WHERE workspace_id=$1 AND session_id=$2),false)")
+            .bind(id).bind(session).fetch_one(&mut **tx).await?;
         Ok(Records {
             records,
             revision,
             more,
             settings,
+            paused: paused.then(Paused::default),
         })
     }
 

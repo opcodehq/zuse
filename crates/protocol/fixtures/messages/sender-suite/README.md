@@ -55,10 +55,24 @@ revision the person saw and is refused with `message-changed` when the record ch
 client that holds a lease and then edits through the act route is refused by its own lease, so delete the lease
 calls together with the old request builders.
 
+While a released desktop holds a lease on a waiting message, a new client reads the record as any waiting record,
+with `heldReason` `being-edited`. An act on it from a new client is never refused for the lease: the act is applied
+and ends the lease, and the released desktop's own finish is then refused there. Taking the lease changed the record's
+`revision`, so an `edit` or `move` that names an older one is refused with `message-changed` like any other.
+
+## The id in the act path
+
+`POST …/messages/{id}/act` takes the record's `messageId`. For a message an older app queued, whose record has a
+different `queueId`, the path may name that `queueId` instead; the server looks for the message id first. The receipt
+always carries the `messageId`.
+
 ## Files of a cancelled or refused message
 
 A cancel does not release the files the server holds for the message, and a refusal never held them: they stay for as
 long as an upload nobody sent does (7 days from the upload) and follow the next message that names them. A client
 rebuilds the draft, with its files, from its own outbox row, or for a message another device sent from the record
 (`GET …/messages?ids=<id>`: a cancelled record keeps its `input`). A draft sent after its files are gone is refused
-with `file-missing` and stays a draft.
+with `file-missing` and stays a draft; the refusal's `missing` lists the asset ids that are gone.
+
+A file that is gone is gone for good. An upload answered `launch_asset_released` is final too: the client uploads the
+file again under a new asset id and never sends the old id again.

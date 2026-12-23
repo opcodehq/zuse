@@ -38,17 +38,20 @@ pub enum Origin {
     SelfStarted,
 }
 impl Origin {
+    /// The stored word: the one a record shows
+    /// (`zuse_protocol::messages::origin`).
     pub(in crate::runtime) fn as_str(self) -> &'static str {
+        use zuse_protocol::messages::origin;
         match self {
-            Self::App => "app",
-            Self::Chat => "chat",
-            Self::Thread => "thread",
-            Self::OwnThread => "own-thread",
-            Self::Report => "report",
-            Self::PullRequest => "pull-request",
-            Self::Launch => "launch",
-            Self::Automation => "automation",
-            Self::SelfStarted => "self-started",
+            Self::App => origin::APP,
+            Self::Chat => origin::CHAT,
+            Self::Thread => origin::THREAD,
+            Self::OwnThread => origin::OWN_THREAD,
+            Self::Report => origin::REPORT,
+            Self::PullRequest => origin::PULL_REQUEST,
+            Self::Launch => origin::LAUNCH,
+            Self::Automation => origin::AUTOMATION,
+            Self::SelfStarted => origin::SELF_STARTED,
         }
     }
 }

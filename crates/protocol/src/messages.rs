@@ -166,6 +166,13 @@ pub enum Verb {
     /// Failed or interrupted: stop showing it. Its files are released.
     Dismiss,
     /// Waiting: replace what it says. Needs [`Act::revision`].
+    ///
+    /// There are no edit leases here. While a released app holds one on the
+    /// message, its record reads as any waiting record, held
+    /// [`held::BEING_EDITED`]; an act on it is never refused for the lease:
+    /// it is applied and ends the lease, and the released app's own finish
+    /// is then refused there. An edit or move still needs the `revision`
+    /// the person saw, which taking the lease changed.
     Edit { content: Box<Content> },
     /// Waiting: to this place among the waiting. Needs [`Act::revision`].
     #[serde(rename_all = "camelCase")]
@@ -175,7 +182,10 @@ pub enum Verb {
     /// Waiting: into the running turn.
     JoinTurn,
 }
-/// One act on the message named in the path.
+/// One act on the message named in the path by its `messageId`. For a
+/// message an older app queued under another id, the path may name the
+/// record's `queueId` instead: the server looks for the message id first.
+/// The receipt always carries the `messageId`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Act {
@@ -241,7 +251,10 @@ pub struct Refusal {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reference: Option<String>,
     /// For [`RefusalReason::FileMissing`]: the asset ids of the message's
-    /// files the server no longer holds. Empty when it can't say which.
+    /// files the server no longer holds. Empty when it can't say which. A
+    /// file that is gone is gone for good (an upload answered
+    /// `launch_asset_released` is final too): upload it again under a new
+    /// asset id.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub missing: Vec<String>,
 }
@@ -338,6 +351,49 @@ pub struct MessageRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub finished_at: Option<i64>,
     pub input: Input,
+    /// Who sent it: one of [`origin`], or a word this reader does not know.
+    /// Absent only for a message stored before origins were.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
+    /// What its sender asked, as stored. With a `state` that waits it tells
+    /// a message about to run that waits for its computer (`run`) from one
+    /// queued behind a turn (`queue`): a client shows no queue row for a
+    /// `run` held for a reason of its computer. `join-turn` is not stored:
+    /// such a message reads `run`.
+    #[serde(default)]
+    pub intent: Intent,
+}
+
+/// Who sent a message ([`MessageRecord::origin`]), as the server stores it.
+pub mod origin {
+    /// A person's app: desktop, web or phone.
+    pub const APP: &str = "app";
+    /// A chat app the server reads.
+    pub const CHAT: &str = "chat";
+    /// The first message of a new computer.
+    pub const LAUNCH: &str = "launch";
+    /// A worker thread's report to the Intern that asked for the work.
+    pub const REPORT: &str = "report";
+    /// An agent on another computer that is not this conversation's Intern.
+    pub const THREAD: &str = "thread";
+    /// An Intern to one of its own worker threads.
+    pub const OWN_THREAD: &str = "own-thread";
+    /// An automation a person set up.
+    pub const AUTOMATION: &str = "automation";
+    pub const PULL_REQUEST: &str = "pull-request";
+    /// A turn its computer started itself.
+    pub const SELF_STARTED: &str = "self-started";
+    pub const ALL: [&str; 9] = [
+        APP,
+        CHAT,
+        LAUNCH,
+        REPORT,
+        THREAD,
+        OWN_THREAD,
+        AUTOMATION,
+        PULL_REQUEST,
+        SELF_STARTED,
+    ];
 }
 
 /// Why an accepted message waits. None of these is ever a refusal.
@@ -410,7 +466,16 @@ pub struct Records {
     #[serde(default)]
     pub more: bool,
     pub settings: SettingsView,
+    /// The conversation's queue is paused: nothing that waits is sent until
+    /// a person sends or retries a message. Present also when no record
+    /// waits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paused: Option<Paused>,
 }
+/// A paused queue. The server stores that it is paused and nothing more: who
+/// paused it, why and when are not kept, so they are not here.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Paused {}
 
 // ---------------------------------------------------------------- settings
 
