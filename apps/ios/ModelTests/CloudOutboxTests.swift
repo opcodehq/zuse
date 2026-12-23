@@ -111,8 +111,8 @@ import ZuseCore
     let message = try attempted(PendingMessage(sessionID: "s", text: "Hi", messageID: "m1"))
     try await open(message)
     try await until("sends it") { try await self.saved().isEmpty }
-    XCTAssertEqual(Set(cloud.sent.map(\.description)).count, 1)
-    XCTAssertEqual(cloud.sent.first, message.request)
+    XCTAssertFalse(cloud.sent.isEmpty)
+    XCTAssertTrue(cloud.sent.allSatisfy { $0 == message.request })
   }
 
   func testOpeningAnotherChatDoesNotStopASend() async throws {
