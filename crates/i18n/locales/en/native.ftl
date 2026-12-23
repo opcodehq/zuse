@@ -940,3 +940,27 @@ native-background_work_open_agent = Open agent
 
 # Context: composer, caption under an attached context card's title (for example a pull request under review).
 native-context_for_message = Context for this message
+
+# Context: composer's add menu and chip, and Settings > Default models. A second model reviews each change and its findings go back to the first.
+native-review_loop = Review loop
+
+# Context: Settings > Default models, under Review loop.
+native-review_loop_default = After each change in a new chat, another model reviews it and its findings go back to the chat's agent.
+
+# Context: the agent and model that reviews.
+native-review_loop_reviewer = Reviewer
+
+# Context: Settings > Default models, under Reviewer. Automatic is a choice in the list.
+native-review_loop_reviewer_default = Automatic picks a different model from the chat's own.
+
+# Context: how many reviews one change gets at most.
+native-review_loop_rounds = Rounds
+
+# Context: Settings > Default models, under Rounds.
+native-review_loop_rounds_default = The most reviews one change gets.
+
+# Context: composer's review loop menu; ends the running review and leaves the loop on.
+native-review_loop_stop = Stop this review
+
+# Context: composer's review loop menu.
+native-review_loop_off = Turn off

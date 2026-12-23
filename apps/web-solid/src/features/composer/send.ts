@@ -6,8 +6,10 @@ import { RpcError } from "@/core/rpc";
 import { state } from "@/core/store";
 import { navigate, openChat, setRevealChatId, setView, view } from "@/core/view";
 import { openPanel } from "@/features/workspace/store";
+import { applyDraftReview } from "@/features/review-loop/store";
 import { pref } from "@/features/settings/prefs";
 import { filePreviewUrl } from "@/ui/imageUrl";
+import { toast } from "@/ui/primitives";
 import { createEffect, createRoot } from "solid-js";
 import { deleteAttachments, loadAttachments, pruneAttachments, type StoredAttachment } from "./attachmentStore";
 import { cloudTarget, openCloud } from "./cloudCatalog";
@@ -273,6 +275,7 @@ async function run(key: string, draft: Draft) {
       setCatalog(draft => { Object.assign(draft["draft"]!, { harness: undefined, model: undefined, reasoning: undefined, plan: false }); });
       openChat(chatId);
       setRevealChatId(chatId);
+      await applyDraftReview(chatId, device).catch(error => toast(`Couldn't turn on the review loop: ${errorText(error)}`, "danger"));
     }
     const prompt = withAttachments(canonicalText(draft), paths);
     await rpc.call(M.QUEUE_COMMAND, {

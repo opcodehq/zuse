@@ -1,6 +1,7 @@
 // Toolbar controls: add menu, agent access, plan chip, plugins, context usage, and the send/stop key.
 import { state } from "@/core/store";
 import { navigate } from "@/core/view";
+import { ReviewLoopItem } from "@/features/review-loop/ReviewLoop";
 import { Icon } from "@/ui/Icon";
 import { toast } from "@/ui/primitives";
 import { DropdownMenu } from "@kobalte/core/dropdown-menu";
@@ -69,6 +70,7 @@ export function AddMenu(props: { onAttach: () => void; disabled?: boolean }) {
               <DropdownMenu.ItemIndicator><Icon name="check" size={14} /></DropdownMenu.ItemIndicator>
             </span>
           </DropdownMenu.CheckboxItem>
+          <ReviewLoopItem />
         </DropdownMenu.Content>
       </DropdownMenu.Portal>
     </DropdownMenu>

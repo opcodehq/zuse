@@ -22,6 +22,8 @@ pub mod capabilities {
     /// `GetPrWatchDefaults`/`SetPrWatchDefaults`, and drafts hold auto-fix
     /// rather than turning it off.
     pub const PR_WATCH_DEFAULTS_V1: &str = "pr-watch-defaults-v1";
+    /// The review loop (`crate::review_loop`).
+    pub const REVIEW_LOOP_V1: &str = "review-loop-v1";
     pub const HARNESS_UPDATES_V1: &str = "harness-updates-v1";
     /// The host creates a projectless chat's scratch folder
     /// (`crate::projectless`) when it runs; older hosts only know `~`.
@@ -48,6 +50,7 @@ pub mod capabilities {
         HARNESS_UPDATES_V1,
         PR_WATCH_V1,
         PR_WATCH_DEFAULTS_V1,
+        REVIEW_LOOP_V1,
         CHECKOUT_ARCHIVES_V1,
         CUSTOM_ACP_AGENTS_V1,
         PROJECTLESS_SCRATCH_V1,

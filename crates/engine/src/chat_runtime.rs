@@ -263,6 +263,11 @@ impl ChatRuntime {
         self.runs.set_turn_stall_fallback(window)
     }
 
+    /// Hand `note` to the chat's next turn, whoever starts it.
+    pub(crate) fn keep_for_next_turn(&self, chat: &str, note: String) {
+        self.notes.keep(chat, note);
+    }
+
     /// Persist one held chat now. Works after [`Self::retire`].
     pub fn flush(&self, handle: &ChatDocHandle) -> Result<(), EngineError> {
         self.docs.flush_chat_checked(handle)

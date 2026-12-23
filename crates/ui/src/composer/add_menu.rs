@@ -13,9 +13,13 @@ const PLAN_ICON: &str = icons::LIST;
 pub(super) enum AddMenuItem {
     AttachImages,
     PlanMode,
+    ReviewLoop,
 }
-pub(super) const ADD_MENU_ITEMS: [AddMenuItem; 2] =
-    [AddMenuItem::AttachImages, AddMenuItem::PlanMode];
+pub(super) const ADD_MENU_ITEMS: [AddMenuItem; 3] = [
+    AddMenuItem::AttachImages,
+    AddMenuItem::PlanMode,
+    AddMenuItem::ReviewLoop,
+];
 
 impl Composer {
     /// Flip plan mode for the draft or the selected chat. A chat whose saved
@@ -73,10 +77,14 @@ impl Composer {
         if item == AddMenuItem::PlanMode && !self.plan_item_enabled(cx) {
             return;
         }
+        if item == AddMenuItem::ReviewLoop && !self.review_loop_item(cx).1 {
+            return;
+        }
         self.close_add_menu(window, cx);
         match item {
             AddMenuItem::AttachImages => self.open_file_picker(cx),
             AddMenuItem::PlanMode => self.toggle_plan_mode(cx),
+            AddMenuItem::ReviewLoop => self.toggle_review_loop(cx),
         }
     }
 
@@ -125,6 +133,7 @@ impl Composer {
         let popup_theme = theme.for_popup();
         let plan = self.plan_mode(cx);
         let plan_enabled = self.plan_item_enabled(cx);
+        let (review, review_enabled) = self.review_loop_item(cx);
         let rows = ADD_MENU_ITEMS.into_iter().enumerate().map(|(index, item)| {
             let (icon, label, checked, enabled) = match item {
                 AddMenuItem::AttachImages => (
@@ -139,6 +148,12 @@ impl Composer {
                     plan,
                     plan_enabled,
                 ),
+                AddMenuItem::ReviewLoop => (
+                    icons::GIT_COMPARE,
+                    tr(cx, msg::native::review_loop),
+                    review,
+                    review_enabled,
+                ),
             };
             popover::menu_row_nav(
                 &popup_theme,
@@ -147,17 +162,17 @@ impl Composer {
                 format!("composer-add-row-{index}"),
             )
             .id(("composer-add-item", index))
-            .role(if item == AddMenuItem::PlanMode {
+            .role(if item != AddMenuItem::AttachImages {
                 Role::MenuItemCheckBox
             } else {
                 Role::MenuItem
             })
             .aria_label(label.clone())
             .min_h(px(32.))
-            .when(!enabled, |row| {
+            .when(!enabled && item == AddMenuItem::PlanMode, |row| {
                 row.tip(tr(cx, msg::native::composer_plan_mode_unavailable))
             })
-            .when(item == AddMenuItem::PlanMode, |row| {
+            .when(item != AddMenuItem::AttachImages, |row| {
                 row.aria_toggled(if checked {
                     gpui::Toggled::True
                 } else {

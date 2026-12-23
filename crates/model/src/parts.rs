@@ -363,6 +363,13 @@ pub enum MessagePart {
         #[serde(default)]
         back: bool,
     },
+    /// One round of the review loop, on a system entry the engine updates in
+    /// place as the round proceeds. Rides its own doc field (`review`), so
+    /// older builds show nothing.
+    Review {
+        id: String,
+        review: zuse_protocol::review_loop::ReviewRound,
+    },
 }
 
 impl MessagePart {
@@ -379,7 +386,8 @@ impl MessagePart {
             | MessagePart::Input { id, .. }
             | MessagePart::Error { id, .. }
             | MessagePart::Fork { id, .. }
-            | MessagePart::Moved { id, .. } => id,
+            | MessagePart::Moved { id, .. }
+            | MessagePart::Review { id, .. } => id,
         }
     }
 
@@ -440,6 +448,7 @@ impl MessagePart {
                 ..
             } => source_chat_id.len() + source_title.len(),
             MessagePart::Moved { destination, .. } => destination.len(),
+            MessagePart::Review { review, .. } => json_byte_len(review),
         }
     }
 }

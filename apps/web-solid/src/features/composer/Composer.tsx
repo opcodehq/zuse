@@ -10,6 +10,7 @@ import { Icon } from "@/ui/Icon";
 import { createEffect, createMemo, createSignal, onSettled, Show } from "solid-js";
 import { catalog, draftSpace, resolve, selectedChat, setCatalog, spaceName } from "./catalog";
 import { canonicalText, readableDraft } from "./completion";
+import { ReviewChip } from "@/features/review-loop/ReviewLoop";
 import "./composer.css";
 import { AccessPicker, AddMenu, ContextRing, PlanChip, PluginsButton, SendKey, type SendMode } from "./Controls";
 import { composer, draftFor, focusComposer, setDraft, snapshotDraft, clearDraft } from "./drafts";
@@ -317,6 +318,7 @@ function Live() {
                 <AddMenu onAttach={() => fileInput?.click()} />
                 <Show when={!cloudTarget()} fallback={<CloudAccess />}><AccessPicker /></Show>
                 <PlanChip />
+                <ReviewChip />
                 <PluginsButton />
               </div>
               <div class="cmp-toolbar-trail">

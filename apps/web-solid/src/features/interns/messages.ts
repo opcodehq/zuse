@@ -63,6 +63,7 @@ export function attribution(entry: SessionMessageEntry, raw: string): Attributio
     const where = `${source.repository}#${source.number} · GitHub`;
     return { text: source.text, sender: null, label: source.author ? `${source.author} on ${where}` : where };
   }
+  if (source?._tag === "review" && typeof source.text === "string") return { text: source.text, sender: null, label: "Review loop" };
   const message = internMessage(raw);
   return message && { text: message.text, sender: message.sender, label: null };
 }

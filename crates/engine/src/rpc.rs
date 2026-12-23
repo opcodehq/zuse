@@ -67,6 +67,7 @@ pub mod handoff;
 mod interns;
 mod list_watch;
 pub(crate) mod mcp_access;
+mod review_loop;
 mod simulators;
 #[cfg(unix)]
 pub mod to_cloud;
@@ -820,6 +821,7 @@ pub struct EngineRpc {
     github: GitHubCli,
     source_control_refresh: crate::source_control_refresh::RefreshHub,
     pr_watches: Option<crate::pr_watch::PrWatches>,
+    review_loops: Option<crate::review_loop::ReviewLoops>,
     diff_sync: CheckoutDiffSync,
     uploads: Uploads,
     agent_accounts: AgentAccounts,
@@ -909,6 +911,7 @@ impl EngineRpc {
             github,
             source_control_refresh: Default::default(),
             pr_watches: None,
+            review_loops: None,
             diff_sync,
             uploads,
             agent_accounts,
@@ -1139,6 +1142,11 @@ impl EngineRpc {
             self.github = github.with_store(self.repos.data_dir());
         }
         self.pr_watches = Some(watches);
+        self
+    }
+
+    pub fn with_review_loops(mut self, loops: crate::review_loop::ReviewLoops) -> Self {
+        self.review_loops = Some(loops);
         self
     }
 
@@ -6019,6 +6027,18 @@ impl EngineRpc {
                         .set_defaults(defaults)
                         .map_err(|e| RpcError::Failed(e.to_string()))?,
                 )
+            }
+            methods::OBSERVE_REVIEW_LOOP
+            | methods::SET_REVIEW_LOOP
+            | methods::STOP_REVIEW_LOOP
+            | methods::WATCH_REVIEW_LOOPS
+            | methods::GET_REVIEW_LOOP_DEFAULTS
+            | methods::SET_REVIEW_LOOP_DEFAULTS => {
+                let loops = self
+                    .review_loops
+                    .as_ref()
+                    .ok_or_else(|| RpcError::Failed("The review loop is unavailable".into()))?;
+                review_loop::dispatch(loops, method, params).await
             }
             methods::WATCH_PULL_REQUEST_LINKS => {
                 let links = self.pull_request_links.as_ref().ok_or_else(|| {

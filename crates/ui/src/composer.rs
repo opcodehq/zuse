@@ -19,6 +19,7 @@ mod permission_inspector;
 mod permission_prompt;
 mod permissions;
 mod plan_review;
+mod review_loop;
 mod private_secrets;
 mod website;
 #[cfg(feature = "appshots-fixture")]
@@ -6873,6 +6874,8 @@ pub struct Composer {
     /// ([`Pickers::render_new_thread_target_selectors`]).
     pickers: Entity<Pickers>,
     /// The `+` menu: attach images and the plan-mode toggle.
+    /// The open chat's review loop, or the next new chat's.
+    review_loop: Option<Entity<crate::review_loop::ReviewLoopControl>>,
     add_menu_open: bool,
     add_menu_active: usize,
     add_menu_focus: FocusHandle,
@@ -7907,6 +7910,7 @@ impl Composer {
             state,
             input,
             pickers,
+            review_loop: None,
             add_menu_open: false,
             add_menu_active: 0,
             add_menu_focus: cx.focus_handle(),
@@ -11526,6 +11530,7 @@ impl Composer {
         // Fully-resolved model/reasoning/options — concrete values (chat config
         // or defaults), so the engine never has to guess a "default".
         let resolved = self.pickers.read(cx).resolved(cx);
+        let review_draft = is_new.then(|| self.take_review_draft(cx)).flatten();
         let existing_cwd = self
             .state
             .read(cx)
@@ -12049,6 +12054,9 @@ impl Composer {
                     .await
                     {
                         tracing::warn!(error = %err, "CreateChat mutate unavailable; doc host will materialize the chat");
+                    }
+                    if let Some(review) = review_draft {
+                        review_loop::apply_draft(&engine, &chat_id, &host_device_id, review, cx).await;
                     }
                 }
                 // A hand-started side chat is minted by its first send. Unlike
@@ -15624,6 +15632,11 @@ impl Render for Composer {
         let plan_chip = self
             .render_plan_chip(&theme, cx)
             .map(|chip| chip.opacity(beneath_voice));
+        self.sync_review_loop(cx);
+        let review_chip = self
+            .review_loop
+            .clone()
+            .map(|chip| div().flex_none().opacity(beneath_voice).child(chip));
         // Plugins: a quiet `size-7` icon key beside the access chip that opens
         // the plugins page.
         let plugins_hover_key: SharedString = format!("composer-plugins-{}", cx.entity_id()).into();
@@ -15773,6 +15786,7 @@ impl Render for Composer {
                             // level the engine pins, so there's nothing to pick.
                             .when(!intern_coordinator, |el| el.child(permission))
                             .when(!intern_coordinator, |el| el.children(plan_chip))
+                            .children(review_chip)
                             .when(
                                 reveal > 0.
                                     && !self.side_chat

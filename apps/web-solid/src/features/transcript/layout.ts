@@ -14,6 +14,7 @@ export type Item =
   | { kind: "input"; key: string; part: Part<"input">; answerTool?: ToolPart }
   | { kind: "error"; key: string; part: Part<"error"> }
   | { kind: "fork"; key: string; part: Part<"fork"> }
+  | { kind: "review"; key: string; part: Part<"review"> }
   | { kind: "workflow"; key: string; part: ToolPart };
 
 const toolName = (call: ReturnType<typeof callOf>) => (call.kind === "unknown" ? call.name : call.kind === "mcp" ? call.tool : undefined);
@@ -114,6 +115,7 @@ export function buildItems(
       case "uiBlock": items.push({ kind: "uiBlock", key, part }); return;
       case "error": items.push({ kind: "error", key, part }); return;
       case "fork": items.push({ kind: "fork", key, part }); return;
+      case "review": items.push({ kind: "review", key, part }); return;
       case "input":
         // Approvals have their own surface above the composer.
         if (!isApproval(part)) items.push({ kind: "input", key, part, answerTool: part.resolved ? answerToolBefore(parts, ix) : undefined });

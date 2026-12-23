@@ -5,6 +5,7 @@
 ### Added
 
 - Claude Fable 5.2, Sonnet 5.6 and Sonnet 5.5.
+- Review loop: after each change, a second model reviews it and its findings go back to the agent, for up to five rounds. Turn it on from the composer's + menu, or for every new chat in Settings → Default models.
 
 ### Changed
 

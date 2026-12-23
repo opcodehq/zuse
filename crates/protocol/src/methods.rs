@@ -554,6 +554,16 @@ pub const WATCH_PR_WATCHES: &str = "WatchPrWatches";
 /// Host-wide auto-fix defaults for new watches (`PrWatchDefaults`).
 pub const GET_PR_WATCH_DEFAULTS: &str = "GetPrWatchDefaults";
 pub const SET_PR_WATCH_DEFAULTS: &str = "SetPrWatchDefaults";
+/// A chat's review loop (`ReviewLoopRequest` → `ReviewLoopStatus`); a new
+/// chat takes the saved default the first time it is observed.
+pub const OBSERVE_REVIEW_LOOP: &str = "ObserveReviewLoop";
+pub const SET_REVIEW_LOOP: &str = "SetReviewLoop";
+/// End the running review without turning the loop off.
+pub const STOP_REVIEW_LOOP: &str = "StopReviewLoop";
+pub const WATCH_REVIEW_LOOPS: &str = "WatchReviewLoops";
+/// What new chats on this computer start with (`ReviewLoopSettings`).
+pub const GET_REVIEW_LOOP_DEFAULTS: &str = "GetReviewLoopDefaults";
+pub const SET_REVIEW_LOOP_DEFAULTS: &str = "SetReviewLoopDefaults";
 /// Pull requests owned by chats on this engine (`{chatId?}`); streams updates.
 pub const WATCH_PULL_REQUEST_LINKS: &str = "WatchPullRequestLinks";
 /// Make a chat the owner of a pull request (`{chatId, url}` or

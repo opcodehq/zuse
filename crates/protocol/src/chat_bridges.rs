@@ -43,6 +43,9 @@ pub enum MessageSource {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         author: Option<String>,
     },
+    /// A turn the review loop started: the change sent to the reviewer, or
+    /// the reviewer's findings sent to the writer.
+    Review { text: String },
     /// A workspace member who sent the message in a shared cloud chat.
     #[serde(rename_all = "camelCase")]
     Member {
@@ -66,9 +69,10 @@ impl MessageSource {
     /// typed, so it has none.
     pub fn text(&self) -> Option<&str> {
         match self {
-            Self::Slack { text, .. } | Self::Intern { text, .. } | Self::GitHub { text, .. } => {
-                Some(text)
-            }
+            Self::Slack { text, .. }
+            | Self::Intern { text, .. }
+            | Self::GitHub { text, .. }
+            | Self::Review { text } => Some(text),
             Self::Member { .. } => None,
         }
     }
@@ -77,7 +81,7 @@ impl MessageSource {
     pub fn label(&self) -> String {
         match self {
             Self::Intern { .. } => Self::INTERN_LABEL.into(),
-            Self::GitHub { .. } => self.sender_name(),
+            Self::GitHub { .. } | Self::Review { .. } => self.sender_name(),
             Self::Slack {
                 author, channel, ..
             } => match (author, channel) {
@@ -110,6 +114,7 @@ impl MessageSource {
                 (None, Some(channel)) => format!("#{channel} · Slack"),
                 _ => "Slack".into(),
             },
+            Self::Review { .. } => "Review loop".into(),
             Self::Member { name, .. } => name.clone(),
         }
     }
@@ -136,6 +141,7 @@ impl MessageSource {
             intern_id: match self {
                 Self::Member { membership_id, .. } => format!("member:{membership_id}"),
                 Self::GitHub { .. } => "github".into(),
+                Self::Review { .. } => "review".into(),
                 _ => "slack".into(),
             },
             chat_id: String::new(),

@@ -60,6 +60,7 @@ pub mod projectless;
 pub mod pull_request_links;
 pub mod pull_request_settings;
 pub mod recovery;
+pub mod review_loop;
 pub mod rpc_probe;
 pub mod session_commands;
 pub mod sidebar_pins;

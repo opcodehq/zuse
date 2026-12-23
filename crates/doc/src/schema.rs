@@ -91,6 +91,9 @@ struct DocPartJson {
     destination: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     back: Option<bool>,
+    /// Review loop round (`kind: "review"`, additive).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    review: Option<serde_json::Value>,
     /// Tool output summary (additive — absent on old rows and old writers;
     /// pre-strip writers stored up to 4KB of capped output here).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -269,6 +272,12 @@ fn to_doc_part(part: &MessagePart) -> Result<DocPartJson, DocError> {
             back: back.then_some(true),
             ..Default::default()
         },
+        MessagePart::Review { id, review } => DocPartJson {
+            id: id.clone(),
+            kind: "review".into(),
+            review: Some(serde_json::to_value(review)?),
+            ..Default::default()
+        },
     })
 }
 
@@ -369,6 +378,14 @@ fn from_doc_part(p: DocPartJson) -> MessagePart {
             id: p.id,
             destination: p.destination.unwrap_or_default(),
             back: p.back.unwrap_or(false),
+        },
+        // A state a newer build added shows nothing rather than a wrong row.
+        "review" => match p.review.and_then(|r| serde_json::from_value(r).ok()) {
+            Some(review) => MessagePart::Review { id: p.id, review },
+            None => MessagePart::Text {
+                id: p.id,
+                text: String::new(),
+            },
         },
         _ => MessagePart::Text {
             id: p.id,
@@ -866,6 +883,42 @@ impl SessionDoc {
         Ok(false)
     }
 
+    /// Update a review loop round in place, on the entry that carries it.
+    /// Searched from the newest entry back. Returns `false` when it is gone.
+    pub fn update_review(
+        &self,
+        message_id: &str,
+        review: &zuse_protocol::review_loop::ReviewRound,
+    ) -> Result<bool, DocError> {
+        use loro::{Container, ValueOrContainer};
+        let messages = self.doc.get_list("messages");
+        for i in (0..messages.len()).rev() {
+            let Some(ValueOrContainer::Container(Container::Map(entry))) = messages.get(i) else {
+                continue;
+            };
+            if !matches!(
+                entry.get("id"),
+                Some(ValueOrContainer::Value(LoroValue::String(s))) if s.as_str() == message_id
+            ) {
+                continue;
+            }
+            let Some(ValueOrContainer::Container(Container::List(parts))) = entry.get("parts")
+            else {
+                return Ok(false);
+            };
+            let Some(ValueOrContainer::Container(Container::Map(part))) = parts.get(0) else {
+                return Ok(false);
+            };
+            part.insert(
+                "review",
+                loro_value_from_json(&serde_json::to_value(review)?),
+            )?;
+            self.doc.commit();
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
     /// Mark the input part carrying `request_id` resolved, wherever it lives
     /// (input parts store the request id as their part id). The live-run path
     /// resolves through the entry fold; this direct write is for answers to a
@@ -1156,6 +1209,9 @@ fn push_part(parts: &LoroList, part: &MessagePart) -> Result<(), DocError> {
     }
     if let Some(message) = &doc_part.message {
         map.insert("message", message.as_str())?;
+    }
+    if let Some(review) = &doc_part.review {
+        map.insert("review", loro_value_from_json(review))?;
     }
     if let Some(spec) = &doc_part.spec {
         map.insert("spec", spec.as_str())?;
@@ -1863,6 +1919,48 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn a_review_round_is_updated_in_place() {
+        use zuse_protocol::review_loop::{ReviewRound, ReviewState, Reviewer};
+        let doc = SessionDoc::init("chat-1").unwrap();
+        let mut review = ReviewRound {
+            round: 1,
+            max_rounds: 2,
+            reviewer: Reviewer {
+                harness: zuse_protocol::HarnessId::Codex,
+                model: None,
+                reasoning: None,
+            },
+            reviewer_chat_id: "r".into(),
+            state: ReviewState::Reviewing,
+            findings: 0,
+            notes: 0,
+            detail: None,
+        };
+        let part = |review: &ReviewRound| MessagePart::Review {
+            id: "review".into(),
+            review: review.clone(),
+        };
+        doc.push_message(&SessionMessageEntry {
+            id: "row".into(),
+            role: MessageRole::System,
+            parts: vec![part(&review)],
+            created_at: 1,
+            device_id: "dev".into(),
+            status: Some(MessageStatus::Complete),
+            continuation_of: None,
+            duration_ms: None,
+        })
+        .unwrap();
+        review.state = ReviewState::Findings;
+        review.findings = 2;
+        assert!(doc.update_review("row", &review).unwrap());
+        assert!(!doc.update_review("other", &review).unwrap());
+        let entries = doc.read_entries().unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].parts, [part(&review)]);
     }
 
     #[test]

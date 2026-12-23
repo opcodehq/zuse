@@ -7,7 +7,14 @@ import { providerName } from "../harness";
 import { t } from "../i18n";
 import { ModelPicker, offeredAgents, offeredModels } from "../ModelPicker";
 import { PERMISSION_MODES } from "../prefs";
-import { Card, Group, Row, SectionTitle, Select, WarningStrip } from "../widgets";
+import { ReviewerPicker, RoundsPicker } from "@/features/review-loop/ReviewLoop";
+import type { ReviewLoopSettings } from "@/features/review-loop/model";
+import { reviewDefaults, saveReviewDefaults } from "@/features/review-loop/store";
+import { toast } from "@/ui/primitives";
+import { Card, Group, Row, SectionTitle, Select, Switch, WarningStrip } from "../widgets";
+
+const saveReview = (change: Partial<ReviewLoopSettings>) =>
+  void saveReviewDefaults(change).catch((error) => toast(`Couldn't save the default: ${error instanceof Error ? error.message : String(error)}`, "danger"));
 
 export function Defaults() {
   const harness = () => view.preferences.defaultModel?.provider ?? null;
@@ -72,6 +79,27 @@ export function Defaults() {
                 width={256}
               />
             </Row>
+            <Show when={reviewDefaults()}>
+              {(review) => (
+                <>
+                  <Row
+                    top
+                    title={t("native-review_loop", "Review loop")}
+                    description={t("native-review_loop_default", "After each change in a new chat, another model reviews it and its findings go back to the chat's agent.")}
+                  >
+                    <Switch label="Review loop" checked={review().enabled} onChange={(enabled) => saveReview({ enabled })} />
+                  </Row>
+                  <Show when={review().enabled}>
+                    <Row top title={t("native-review_loop_reviewer", "Reviewer")} description={t("native-review_loop_reviewer_default", "Automatic picks a different model from the chat's own.")}>
+                      <ReviewerPicker width={256} device={null} value={review().reviewer} onChange={(reviewer) => saveReview({ reviewer })} />
+                    </Row>
+                    <Row top title={t("native-review_loop_rounds", "Rounds")} description={t("native-review_loop_rounds_default", "The most reviews one change gets.")}>
+                      <RoundsPicker value={review().maxRounds} onChange={(maxRounds) => saveReview({ maxRounds })} />
+                    </Row>
+                  </Show>
+                </>
+              )}
+            </Show>
           </Card>
           <Show when={sandbox() === "auto" && harness() && !automaticReviewSupported(harness()!)}>
             <WarningStrip>{harnessName()} can't review actions on its own, so its new chats ask for approval instead.</WarningStrip>

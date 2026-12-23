@@ -76,6 +76,7 @@ pub mod pickers;
 mod plugin_logos;
 pub mod popover;
 mod pr_watch;
+mod review_loop;
 pub mod project_actions;
 mod project_archive;
 pub mod pull_request_card;

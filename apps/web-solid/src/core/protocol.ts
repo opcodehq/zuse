@@ -1,4 +1,5 @@
 // Wire shapes transcribed from crates/protocol and crates/model. Field names are camelCase on the wire.
+import type { ReviewRound } from "@/features/review-loop/model";
 
 export type Iso = string;
 
@@ -111,7 +112,8 @@ export type MessagePart =
     }
   | { kind: "input"; id: string; requestId: string; questions: unknown[]; resolved?: boolean }
   | { kind: "error"; id: string; message: string }
-  | { kind: "fork"; id: string; sourceChatId: string; sourceTitle: string };
+  | { kind: "fork"; id: string; sourceChatId: string; sourceTitle: string }
+  | { kind: "review"; id: string; review: ReviewRound };
 
 export interface SessionMessageEntry {
   id: string;

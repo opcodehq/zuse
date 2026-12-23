@@ -269,7 +269,7 @@ impl Notes {
         }
     }
 
-    fn keep(&self, chat: &str, note: String) {
+    pub(super) fn keep(&self, chat: &str, note: String) {
         let mut chats = lock(&self.chats);
         let notes = chats.entry(chat.to_owned()).or_default();
         notes.push(note);

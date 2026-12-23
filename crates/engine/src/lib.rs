@@ -127,6 +127,7 @@ pub mod project_creation;
 pub mod pull_request_links;
 pub mod registry;
 pub mod repos;
+pub mod review_loop;
 pub mod rpc;
 pub mod run_journal;
 mod secret_broker;
@@ -262,6 +263,7 @@ pub struct EngineCore {
     /// turn facts, park and retire) over `doc_host` and `sessions`.
     pub chat_runtime: ChatRuntime,
     pub pr_watches: pr_watch::PrWatches,
+    pub review_loops: review_loop::ReviewLoops,
     pub usage: usage::Usage,
     pub doc_host: DocHost,
     pub workspace: WorkspaceHost,
@@ -810,6 +812,17 @@ impl EngineCore {
             pr_watch::PrWatches::open(profile.store_root(), workspace.clone(), doc_host.clone())?;
         pr_watches.start();
         pr_watches.follow_sessions(sessions.watch_sessions());
+        let review_loops = review_loop::ReviewLoops::open(
+            profile.store_root(),
+            workspace.clone(),
+            doc_host.clone(),
+            sessions.clone(),
+            diff_sync.clone(),
+            repos.clone(),
+            registry.clone(),
+            chat_runtime.clone(),
+        )?;
+        review_loops.start();
         boot.mark("access_pr_watches");
         let analytics = zuse_analytics::Analytics::open(data_dir);
         for (provider, models) in zuse_providers::analytics_model_catalogs() {
@@ -858,6 +871,7 @@ impl EngineCore {
             ),
             analytics,
             pr_watches,
+            review_loops,
             usage,
             relay_access,
             direct_access,
@@ -1092,6 +1106,7 @@ impl EngineCore {
         )
         .with_analytics(self.analytics.clone())
         .with_pr_watches(self.pr_watches.clone())
+        .with_review_loops(self.review_loops.clone())
         .with_automations(self.automations.clone())
         .with_project_creation(self.project_creation.clone())
         .with_github_launcher(self.github_launcher.clone())
@@ -1146,6 +1161,7 @@ impl EngineCore {
         self.direct_access.begin_close();
         self.tailscale_access.begin_close();
         self.pr_watches.shutdown();
+        self.review_loops.shutdown();
         self.automations.shutdown().await;
         self.managed_host.begin_close();
         self.browser_access.begin_close();

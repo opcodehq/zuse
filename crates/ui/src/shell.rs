@@ -6102,6 +6102,7 @@ impl ChatSurface {
             TranscriptEvent::OpenChildChat { chat_id } => {
                 self.open_child_chat_tab(chat_id, cx);
             }
+            TranscriptEvent::OpenConversation { chat_id } => self.open_chat(chat_id.clone(), cx),
             TranscriptEvent::OpenInternThread { thread, title } => {
                 self.open_intern_thread_beside(thread, title.clone(), cx);
             }

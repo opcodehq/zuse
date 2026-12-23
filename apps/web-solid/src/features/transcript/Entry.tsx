@@ -21,6 +21,7 @@ import { Markdown } from "./Markdown";
 import { ReferenceMarkdown } from "./ReferenceMarkdown";
 import type { ReferenceCatalog } from "./references";
 import { type AgentIdentity, assistantCopyText, formatElapsed, formatTimestamp, parseAttachments, userNeedsCollapse, userRawText, } from "./model";
+import { ReviewRow } from "@/features/review-loop/ReviewLoop";
 import { AgentSwitch, Attachments, ErrorChip, ForkMarker, GeneratedImage, InputChip, UiBlockNotice } from "./parts";
 import { isOpen, toggleOpen } from "./resources";
 import { FoldHeader, type GroupContext, ToolGroup } from "./ToolGroup";
@@ -184,6 +185,9 @@ function ItemView(props: { item: Item; entry: SessionMessageEntry; ctx: EntryCon
         </Match>
         <Match when={props.item.kind === "fork" && props.item}>
           {(it) => <ForkMarker part={it().part} />}
+        </Match>
+        <Match when={props.item.kind === "review" && props.item}>
+          {(it) => <ReviewRow round={it().part.review} />}
         </Match>
       </Switch>
     </div>

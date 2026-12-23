@@ -1,6 +1,7 @@
 //! New-chat defaults use the same model menu as the composer.
 use super::{SavePolicy, widgets};
 use crate::localization::message as tr;
+use crate::review_loop::{ReviewLoopControl, Scope};
 use crate::{pickers::Pickers, state::AppState, theme::Theme};
 use gpui::{prelude::*, *};
 use zuse_i18n::messages as msg;
@@ -8,17 +9,22 @@ use zuse_protocol::presentation::PermissionMode;
 
 pub struct DefaultsPage {
     picker: Entity<Pickers>,
+    review: Entity<ReviewLoopControl>,
     permission: widgets::SelectState,
     scroll: widgets::PageScroll,
 }
 impl DefaultsPage {
     pub fn new(state: Entity<AppState>, cx: &mut Context<Self>) -> Self {
+        let review =
+            cx.new(|cx| ReviewLoopControl::new(state.clone(), Scope::Default, None, cx));
+        cx.observe(&review, |_, _, cx| cx.notify()).detach();
         let picker = cx.new(|cx| Pickers::new_for_defaults(state, cx));
         cx.observe(&picker, |_, _, cx| cx.notify()).detach();
         cx.observe_global::<super::SettingsStore>(|_: &mut Self, cx| cx.notify())
             .detach();
         Self {
             picker,
+            review,
             permission: Default::default(),
             scroll: Default::default(),
         }
@@ -27,6 +33,12 @@ impl DefaultsPage {
         if self
             .picker
             .update(cx, |picker, cx| picker.dismiss_settings_menu(true, cx))
+        {
+            return true;
+        }
+        if self
+            .review
+            .update(cx, |review, cx| review.dismiss_select(cx))
         {
             return true;
         }
@@ -102,7 +114,8 @@ impl Render for DefaultsPage {
                         &tr(cx, msg::settings::settings_page_how_new_chats_handle_tool_calls_each_chat_can_override_this_from_the_c),
                     ))
                     .child(permission),
-            );
+            )
+            .children(ReviewLoopControl::render_default_rows(&self.review, &theme, cx));
         let content = widgets::settings_page_column(window)
             .child(widgets::section_title(
                 &theme,

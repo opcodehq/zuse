@@ -79,7 +79,9 @@ impl Interns {
         let by_agent = sources.any(|source| {
             matches!(
                 source,
-                MessageSource::Intern { typed: false, .. } | MessageSource::GitHub { .. }
+                MessageSource::Intern { typed: false, .. }
+                    | MessageSource::GitHub { .. }
+                    | MessageSource::Review { .. }
             )
         });
         Some(PostTurn {

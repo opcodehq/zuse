@@ -1,4 +1,5 @@
 // A transcript reduced to what a reader needs. Every export format renders from this one shape.
+import { roundSummary } from "@/features/review-loop/model";
 import type { MessagePart, SessionMessageEntry } from "@/core/protocol";
 import { callOf, parseAttachments, toolChipContent, userRawText, type ToolCall, type ToolPart } from "@/features/transcript/model";
 import { imageMime } from "@/ui/imageUrl";
@@ -180,6 +181,9 @@ function blocksOf(entry: SessionMessageEntry, outputs: ReadonlyMap<string, strin
         break;
       case "fork":
         blocks.push({ kind: "note", text: `Forked from "${part.sourceTitle}"`, failed: false });
+        break;
+      case "review":
+        blocks.push({ kind: "note", text: `Review ${part.review.round} of ${part.review.maxRounds}: ${roundSummary(part.review)}`, failed: part.review.state === "failed" });
         break;
       case "input": {
         if (isApproval(part)) break;

@@ -1375,6 +1375,10 @@ pub enum RowKind {
         source_chat_id: SharedString,
         source_title: SharedString,
     },
+    /// One round of the review loop.
+    Review {
+        round: zuse_protocol::review_loop::ReviewRound,
+    },
     /// Where the chat moved between computers: a labeled divider,
     /// "Moved to Cloud" or "Moved back to <device>".
     Moved {
@@ -1733,7 +1737,8 @@ fn intern_full_prompt(
     match source {
         Some(
             source @ (zuse_protocol::slack::MessageSource::Intern { typed: false, .. }
-            | zuse_protocol::slack::MessageSource::GitHub { .. }),
+            | zuse_protocol::slack::MessageSource::GitHub { .. }
+            | zuse_protocol::slack::MessageSource::Review { .. }),
         ) if !raw.trim().is_empty() && Some(raw.trim()) != source.text().map(str::trim) => {
             Some(raw.to_owned().into())
         }
@@ -2485,6 +2490,23 @@ pub fn rows_for_entry(
                             compact_fold: None,
                         });
                     }
+                    MessagePart::Review {
+                        id: part_id,
+                        review,
+                    } => {
+                        rows.push(Row {
+                            id: format!("{}#{}", entry.id, part_id).into(),
+                            version: fnv1a(&serde_json::to_vec(review).unwrap_or_default()),
+                            turn_start: false,
+                            kind: RowKind::Review {
+                                round: review.clone(),
+                            },
+                            entry_id: entry_id.clone(),
+                            timestamp: None,
+                            copy_text: None,
+                            compact_fold: None,
+                        });
+                    }
                     MessagePart::Moved {
                         id: part_id,
                         destination,
@@ -2637,7 +2659,7 @@ pub fn rows_for_entry(
         && let Some(last) = rows.last_mut()
         && !matches!(
             last.kind,
-            RowKind::ForkMarker { .. } | RowKind::Moved { .. }
+            RowKind::ForkMarker { .. } | RowKind::Moved { .. } | RowKind::Review { .. }
         )
     {
         last.timestamp = Some(entry.created_at);
@@ -4724,6 +4746,10 @@ pub enum TranscriptEvent {
     },
     /// A Zuse MCP child-chat spawn chip: open that child chat in the right pane.
     OpenChildChat {
+        chat_id: String,
+    },
+    /// A review row's Open: that conversation's own tab in this thread.
+    OpenConversation {
         chat_id: String,
     },
     /// A thread's report in an Intern's chat: open that thread beside the
@@ -11491,6 +11517,24 @@ impl Transcript {
             } => self.render_image_generation(&row.id, tool, assets, *streaming, cx),
             RowKind::ErrorChip { message } => error_chip(message.clone(), &theme),
             RowKind::ForkMarker { source_title, .. } => fork_marker(source_title.clone(), &theme),
+            RowKind::Review { round } => {
+                let chat_id = round.reviewer_chat_id.clone();
+                let open = self
+                    .state
+                    .read(cx)
+                    .chats
+                    .iter()
+                    .any(|chat| chat.id == chat_id && !chat.archived)
+                    .then(|| {
+                        cx.listener(move |_, _: &gpui::ClickEvent, _, cx| {
+                            cx.stop_propagation();
+                            cx.emit(TranscriptEvent::OpenConversation {
+                                chat_id: chat_id.clone(),
+                            });
+                        })
+                    });
+                review_row(&row.id, round, &theme, open)
+            }
             RowKind::Moved { label } => labeled_rule(label.clone().into_any_element(), &theme),
             RowKind::PullRequestCard { opened } => {
                 self.render_pull_request_card(&row.id, opened, cx)
@@ -13938,6 +13982,86 @@ fn fork_marker(source_title: SharedString, theme: &Theme) -> AnyElement {
         .into_any_element()
 }
 
+/// One review round, in the question chip's frame: who reviewed, how it went,
+/// and the way to the reviewer's conversation.
+fn review_row(
+    id: &SharedString,
+    round: &zuse_protocol::review_loop::ReviewRound,
+    theme: &Theme,
+    open: Option<impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static>,
+) -> AnyElement {
+    let agent = zuse_doc::parts::AgentIdentity {
+        harness: round.reviewer.harness,
+        model: round.reviewer.model.clone(),
+    };
+    let (mark, _) = crate::pickers::harness_brand_icon(agent.brand());
+    div()
+        .py(px(4.0))
+        .w_full()
+        .child(
+            div()
+                .h(px(34.0))
+                .w_full()
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .overflow_hidden()
+                .rounded(px(10.0))
+                .border_1()
+                .border_color(crate::theme::hairline(0.08))
+                .bg(crate::theme::ink(0.045))
+                .px(px(8.0))
+                .text_size(px(12.0))
+                .child(
+                    div()
+                        .flex_none()
+                        .size(px(20.0))
+                        .rounded(px(6.0))
+                        .bg(crate::theme::ink(0.09))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(crate::icons::brand_icon(mark, 12.0, theme.text_muted)),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_color(theme.text_muted)
+                        .child(format!("Review {} of {}", round.round, round.max_rounds)),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .flex_1()
+                        .truncate()
+                        .text_color(theme.text)
+                        .child(format!("{} · {}", agent.label(), round.summary())),
+                )
+                .when_some(open, |el, open| {
+                    el.child(
+                        div()
+                            .id(SharedString::from(format!("{id}-open")))
+                            .debug_selector(|| "review-row-open".into())
+                            .role(gpui::Role::Button)
+                            .aria_label("Open the review")
+                            .tab_index(0)
+                            .flex_none()
+                            .px(px(8.0))
+                            .py(px(3.0))
+                            .rounded(px(6.0))
+                            .cursor_pointer()
+                            .text_color(theme.text)
+                            .bg(crate::theme::ink(0.06))
+                            .hover(|style| style.bg(crate::theme::ink(0.09)))
+                            .child("Open")
+                            .on_click(open),
+                    )
+                }),
+        )
+        .into_any_element()
+}
+
 /// A passive one-line chip marking a question the agent asked — the
 /// interactive controls live in the composer (chat-view.tsx `InputChip`):
 /// 34px row, `rounded-[10px] border-white/[0.08] bg-white/[0.045] px-2
@@ -15429,7 +15553,9 @@ fn entry_fingerprint(entry: &SessionMessageEntry, pending: bool) -> u64 {
         }
         if matches!(
             part,
-            MessagePart::AgentContext { .. } | MessagePart::MessageSource { .. }
+            MessagePart::AgentContext { .. }
+                | MessagePart::MessageSource { .. }
+                | MessagePart::Review { .. }
         ) {
             acc.extend_from_slice(&serde_json::to_vec(part).unwrap_or_default());
         }
