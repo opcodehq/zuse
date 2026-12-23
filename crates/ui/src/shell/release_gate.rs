@@ -39,7 +39,7 @@
 //! 16. the model picker on a sleeping computer lists models and takes one;
 //! 17. a queued message goes with Send next exactly once, no stale revision.
 //!
-//! Flows 18-21 pull a fault switch on the stack (`faults`), so they run on
+//! Flows 18-22 pull a fault switch on the stack (`faults`), so they run on
 //! the local target only and are skipped on staging:
 //! 18. the runtime is killed mid-turn: nothing is lost or delivered twice;
 //! 19. the model fails, sends nothing or sends only keepalives: tried again
@@ -919,5 +919,14 @@ fn flow_21_connection_drops_mid_turn(cx: &mut TestAppContext) {
         "21 Connection drops mid-turn",
         cx,
         faults::connection_drops_mid_turn,
+    );
+}
+
+#[gpui::test]
+fn flow_22_runtime_killed_as_chat_starts(cx: &mut TestAppContext) {
+    run(
+        "22 Runtime killed as the chat starts",
+        cx,
+        faults::runtime_killed_as_the_chat_starts,
     );
 }

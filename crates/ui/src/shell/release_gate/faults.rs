@@ -1,4 +1,4 @@
-//! Flows 18-21: what a person sees when something under the chat breaks. Each
+//! Flows 18-22: what a person sees when something under the chat breaks. Each
 //! breaks it through the target's fault switches ([`Gate::fault`]), so they run
 //! on the local stack; the other two breakages are everyday flows: a computer
 //! asleep under a waiting question (15) and a server restart (3 and 9).
@@ -134,6 +134,49 @@ pub(super) fn runtime_killed_mid_turn(gate: &mut Gate) -> Result<(), String> {
         )?;
         gate.clean("the restart of the runtime")
     })
+}
+
+/// Flow 22: the runtime dies in the moment a new chat's computer is ready.
+/// The computer comes back by itself and the chat goes on (KILL-13).
+pub(super) fn runtime_killed_as_the_chat_starts(gate: &mut Gate) -> Result<(), String> {
+    gate.needs_faults()?;
+    gate.fault("kill-starting", &["arm"])?;
+    let chat = cloud_chat::open_cloud_chat_on(gate, None)?;
+    let workspace = gate
+        .cx
+        .update(|_, cx| chat.read(cx).target.workspace.clone());
+    let checked = started_twice(gate);
+    let deleted = cloud_chat::delete_computer(gate, &workspace);
+    checked.and(deleted)
+}
+
+fn started_twice(gate: &mut Gate) -> Result<(), String> {
+    let mut asked = Instant::now() - Duration::from_secs(1);
+    let mut printed = String::new();
+    let killed = gate.wait(
+        "the runtime is killed as its chat becomes ready",
+        Duration::from_secs(120),
+        |gate| {
+            if asked.elapsed() > Duration::from_millis(500) {
+                asked = Instant::now();
+                printed = gate.fault("kill-starting", &["status"])?;
+            }
+            if printed.contains("killed") {
+                Ok(printed.clone())
+            } else {
+                Err(printed.clone())
+            }
+        },
+    )?;
+    gate.note(format!("killed: {killed}"));
+    gate.ask_word(
+        &format!("after{}", team_intern::nonce()),
+        "recovered",
+        "the computer comes back and answers the next message",
+    )?;
+    let screen = gate.screen();
+    gate.note(format!("after the kill: {}", screen.brief()));
+    Ok(())
 }
 
 /// Flow 21: the app's connection drops while a turn runs, and the turn ends

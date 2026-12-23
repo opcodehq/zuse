@@ -29,9 +29,9 @@ pub(super) fn start_cloud_chat(gate: &mut Gate) -> Result<Entity<CloudConversati
     start_cloud_chat_on(gate, None)
 }
 
-/// [`start_cloud_chat`], with `model` picked in the draft's model picker once
-/// the automatic pick has been checked.
-pub(super) fn start_cloud_chat_on(
+/// [`start_cloud_chat`] up to Send, with `model` picked in the draft's model
+/// picker once the automatic pick has been checked.
+pub(super) fn open_cloud_chat_on(
     gate: &mut Gate,
     model: Option<&str>,
 ) -> Result<Entity<CloudConversation>, String> {
@@ -185,6 +185,15 @@ pub(super) fn start_cloud_chat_on(
         "cloud chat {} on computer {}",
         target.initial_session, target.workspace
     ));
+    Ok(chat)
+}
+
+/// [`open_cloud_chat_on`], with its first reply on screen.
+pub(super) fn start_cloud_chat_on(
+    gate: &mut Gate,
+    model: Option<&str>,
+) -> Result<Entity<CloudConversation>, String> {
+    let chat = open_cloud_chat_on(gate, model)?;
     let reply = wait_for_reply(gate, &chat, "the agent replies to the first message")?;
     gate.note(format!(
         "agent replied {:?}{}",

@@ -2014,6 +2014,15 @@ async fn adopt(
     identity_only: bool,
 ) -> Result<()> {
     let Some(intent) = &bootstrap.launch_intent else {
+        if zuse_cloud_runtime::lifecycle::history_missing(core, bootstrap)? {
+            zuse_cloud_runtime::lifecycle::restore_lost_history(
+                core,
+                bootstrap,
+                checkout,
+                lost_chat_config(bootstrap, allow_test),
+            )
+            .await?;
+        }
         zuse_cloud_runtime::lifecycle::reopen_conversations(core, bootstrap)?;
         return Ok(());
     };
@@ -2063,6 +2072,10 @@ async fn adopt(
         &bootstrap.initial_session_id,
         &intent.title,
     )?;
+    // On disk before the server hears the chat is ready and drops the launch
+    // it could be made again from: a computer killed in this second would
+    // otherwise come back without its chat (KILL-13).
+    core.workspace.flush_checked()?;
     if identity_only {
         return Ok(());
     }
@@ -2184,6 +2197,38 @@ fn launch_choice(
         .extra
         .get(zuse_protocol::cloud_launch::LAUNCH_CHOICE_KEY)
         .and_then(|value| serde_json::from_value(value.clone()).ok())
+}
+
+/// What a chat restored without its saved row starts from; every message
+/// carries its own model and access level.
+fn lost_chat_config(bootstrap: &CloudRuntimeBootstrap, allow_test: bool) -> serde_json::Value {
+    let choice = launch_choice(bootstrap);
+    let agent = bootstrap
+        .extra
+        .get("agent")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("claude");
+    let harness = match &choice {
+        Some(choice) => choice.harness(),
+        None if allow_test => HarnessId::Mock,
+        None if legacy_native_execution(bootstrap) => HarnessId::Zuse,
+        None => HarnessId::try_from(
+            if agent == "claude" {
+                "claude-code"
+            } else {
+                agent
+            }
+            .to_owned(),
+        )
+        .unwrap_or(HarnessId::ClaudeCode),
+    };
+    serde_json::json!({
+        "harness": harness,
+        "model": choice.as_ref().map_or("", |c| c.model.as_str()),
+        "reasoning": choice.as_ref().and_then(|c| c.reasoning),
+        "modelOptions": choice.as_ref().map_or(serde_json::json!({}), |c| serde_json::json!(c.model_options)),
+        "sandbox": SandboxLevel::WorkspaceWrite,
+    })
 }
 
 /// The bootstrap's agent key for a chosen agent.
