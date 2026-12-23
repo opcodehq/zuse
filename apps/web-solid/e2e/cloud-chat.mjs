@@ -170,8 +170,10 @@ try {
     await press("Remove");
     await page.waitFor("chat.asked('ActOnMessage').some(c => c.act.verb === 'cancel')");
     assert.deepEqual((await acts()).at(-1), { messageId: "m1", verb: "cancel" });
-    await page.waitFor(`!${has("Then update the changelog")}`);
-    await refresh(waiting("plan-or-credits-needed"));
+    // Cancelled, the text is the person's draft again.
+    await page.waitFor("!document.querySelector('.cmp-queue') && document.querySelector('.cmp-input').value === 'Then update the changelog'");
+    await page.eval("(() => { const e = document.querySelector('.cmp-input'); e.focus(); e.select(); document.execCommand('delete'); })()");
+    await refresh(waiting("plan-or-credits-needed").replace("'m1'", "'m2'").replace("'q1'", "'q2'"));
     await page.waitFor(has("needs a paid plan or credits"));
     await shot("12-held");
   });
