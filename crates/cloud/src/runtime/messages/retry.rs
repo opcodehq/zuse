@@ -1,12 +1,13 @@
 //! A message that failed or was interrupted runs again: by itself when its
-//! computer was lost under it, or when a person asks.
+//! computer was lost under it before the turn did anything ([`due`]), or when
+//! a person asks.
 use super::*;
 use crate::runtime::assets::Holder;
 use crate::runtime::capabilities::RuntimeCapabilities;
 use zuse_protocol::failure_class::FailureClass;
 
 /// Times an interrupted message runs again without anyone asking. After that
-/// only a person retries it.
+/// only a person retries it. A person's Retry is an attempt too.
 const AUTOMATIC: i64 = 3;
 /// How an attempt reads whose computer was lost under it. Every other end is
 /// the agent's or a person's: repeating it by itself would repeat the failure,
@@ -32,6 +33,33 @@ fn cut_off(cause: Option<&str>) -> bool {
         Some(NotStarted | ModelCapacity | CliModelUnsupported | AuthFailed | UnsupportedInput)
             | None
     )
+}
+
+/// The automatic-retry rule (I4): whether the server runs `message` again by
+/// itself after this ended `attempt` of it (both as stored rows). Only when
+/// all hold:
+/// 1. the computer was lost under it ([`LOST`]): not the agent's failure, not
+///    a person's Stop;
+/// 2. it provably did nothing: its last report says it had not acted, or it
+///    says nothing about that (a runtime from before `acted`) and it never
+///    reported running. Running again what acted could do it twice;
+/// 3. it is not past its third automatic retry.
+///
+/// Otherwise it stays interrupted and shows Retry. [`retry_lost_tx`] applies
+/// this in the transaction that ends the attempt, so an interrupted message
+/// anyone reads is one that is not retried by itself.
+///
+/// [`retry_lost_tx`]: RuntimeControl::retry_lost_tx
+pub(in crate::runtime) fn due(message: &Value, attempt: &Value) -> bool {
+    let lost = matches!(attempt["state"].as_str(), Some("failed" | "outcome-unknown"))
+        && attempt["error_code"]
+            .as_str()
+            .is_some_and(|code| LOST.contains(&code));
+    let did_nothing = match attempt["acted"].as_bool() {
+        Some(acted) => !acted,
+        None => attempt["started_at"].is_null(),
+    };
+    lost && did_nothing && message["attempt"].as_i64().unwrap_or(1) <= AUTOMATIC
 }
 
 /// How a waiting message's next attempt is sent.
@@ -91,8 +119,8 @@ impl RuntimeControl {
     }
 
     /// Send again, as their next attempt, the messages whose computer was lost
-    /// under these commands, whoever sent them. Not one that ran out of
-    /// retries or that a person stopped.
+    /// under these commands before they did anything ([`due`]), whoever sent
+    /// them and whatever runtime they were on. Not one a person stopped.
     /// Returns the commands that were retried.
     pub(in crate::runtime) async fn retry_lost_tx(
         &self,
@@ -103,15 +131,16 @@ impl RuntimeControl {
     ) -> Result<Vec<String>, ApiError> {
         if commands.is_empty()
             || !self.message_parts.on(Part::Retries)
-            || !self.retries_messages(workspace)
         {
             return Ok(vec![]);
         }
         let id = required(workspace, "workspace_id")?;
-        let lost: Vec<Value> = sqlx::query_scalar("SELECT to_jsonb(q) FROM zuse_rust_task_command_queue q JOIN zuse_rust_task_command_execution e ON e.workspace_id=q.workspace_id AND e.command_id=q.claimed_command_id JOIN zuse_rust_task_command_sessions s ON s.workspace_id=q.workspace_id AND s.session_id=q.session_id WHERE q.workspace_id=$1 AND q.claimed_command_id=ANY($2) AND q.state='claimed' AND q.attempt<=$3 AND s.state='active' AND NOT s.queue_paused AND e.state IN ('failed','outcome-unknown') AND e.error_code=ANY($4) ORDER BY q.position,q.queue_id FOR UPDATE OF q")
-            .bind(id).bind(commands).bind(AUTOMATIC).bind(&LOST[..]).fetch_all(&mut **tx).await?;
+        // Each goes to the head of its queue: the last of them first, so they
+        // end up in the order they were sent.
+        let ended: Vec<(Value, Value)> = sqlx::query_as("SELECT to_jsonb(q),to_jsonb(e) FROM zuse_rust_task_command_queue q JOIN zuse_rust_task_command_execution e ON e.workspace_id=q.workspace_id AND e.command_id=q.claimed_command_id JOIN zuse_rust_task_command_sessions s ON s.workspace_id=q.workspace_id AND s.session_id=q.session_id WHERE q.workspace_id=$1 AND q.claimed_command_id=ANY($2) AND q.state='claimed' AND s.state='active' AND NOT s.queue_paused ORDER BY q.position DESC,q.queue_id DESC FOR UPDATE OF q")
+            .bind(id).bind(commands).fetch_all(&mut **tx).await?;
         let mut retried = vec![];
-        for message in &lost {
+        for (message, _) in ended.iter().filter(|(message, attempt)| due(message, attempt)) {
             let session = required(message, "session_id")?;
             if self
                 .again_tx(tx, workspace, session, message, now)
@@ -249,5 +278,45 @@ mod tests {
         assert!(LOST.iter().all(|code| {
             FailureClass::from_error_code(Some(code)) == Some(FailureClass::RuntimeLost)
         }));
+    }
+
+    /// I4, every combination: by itself only after a lost attempt that did
+    /// nothing, at most three times.
+    #[test]
+    fn a_message_runs_again_by_itself_only_when_its_lost_attempt_did_nothing() {
+        let states = ["failed", "outcome-unknown", "cancelled", "completed"];
+        let codes = [
+            Some("runtime-process-lost"),
+            Some("runtime-execution-replaced"),
+            Some("runtime_lost"),
+            Some("stalled"),
+            Some("unknown"),
+            None,
+        ];
+        let mut seen = 0;
+        for state in states {
+            for code in codes {
+                for acted in [Some(true), Some(false), None] {
+                    for started in [None, Some(7)] {
+                        for attempt in 1..=5 {
+                            seen += 1;
+                            let lost = matches!(state, "failed" | "outcome-unknown")
+                                && code.is_some_and(|code| LOST.contains(&code));
+                            let did_nothing =
+                                acted == Some(false) || (acted.is_none() && started.is_none());
+                            assert_eq!(
+                                due(
+                                    &json!({"attempt":attempt}),
+                                    &json!({"state":state,"error_code":code,"acted":acted,"started_at":started}),
+                                ),
+                                lost && did_nothing && attempt < 4,
+                                "{state} {code:?} acted={acted:?} started={started:?} attempt {attempt}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(seen, 4 * 6 * 3 * 2 * 5);
     }
 }

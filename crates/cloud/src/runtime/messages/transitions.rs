@@ -290,8 +290,14 @@ pub(in crate::runtime) struct Reported<'a> {
     pub code: Option<&'a str>,
     /// Repeats that it waits for an answer: no activity.
     pub unchanged: bool,
+    /// Whether the attempt has done anything yet; `None` from a computer
+    /// that does not say.
+    pub acted: Option<bool>,
 }
-/// Returns the stored word for the state.
+/// Returns the stored word for the state. `acted` only ever goes from "not
+/// yet" to "yes" or "unknown" (NULL, read as yes): what an attempt did is
+/// not undone by a later report, and one report that does not say leaves it
+/// unknown for good.
 pub(in crate::runtime) async fn report_tx(
     conn: &mut sqlx::PgConnection,
     workspace: &str,
@@ -309,9 +315,9 @@ pub(in crate::runtime) async fn report_tx(
         Failed => "failed",
         OutcomeUnknown => "outcome-unknown",
     };
-    sqlx::query("UPDATE zuse_rust_task_command_execution SET state=$3,runtime_revision=$4,runtime_report_digest=$5,turn_id=$6,error_code=$7,updated_at=CASE WHEN $9 THEN updated_at ELSE $8 END,started_at=CASE WHEN $3 IN ('running','waiting-input') THEN COALESCE(started_at,$8) ELSE started_at END,finished_at=CASE WHEN $10 THEN $8 END,unknown_reviewed=unknown_reviewed OR $3='outcome-unknown',notice_open=(message_id IS NOT NULL AND $3 IN ('failed','outcome-unknown')) WHERE workspace_id=$1 AND command_id=$2")
+    sqlx::query("UPDATE zuse_rust_task_command_execution SET state=$3,runtime_revision=$4,runtime_report_digest=$5,turn_id=$6,error_code=$7,updated_at=CASE WHEN $9 THEN updated_at ELSE $8 END,started_at=CASE WHEN $3 IN ('running','waiting-input') THEN COALESCE(started_at,$8) ELSE started_at END,finished_at=CASE WHEN $10 THEN $8 END,unknown_reviewed=unknown_reviewed OR $3='outcome-unknown',notice_open=(message_id IS NOT NULL AND $3 IN ('failed','outcome-unknown')),acted=CASE WHEN acted THEN true WHEN acted IS NULL AND runtime_revision>0 THEN NULL ELSE $11 END WHERE workspace_id=$1 AND command_id=$2")
         .bind(workspace).bind(report.command).bind(state).bind(report.revision).bind(report.digest).bind(report.turn).bind(report.code)
-        .bind(now).bind(report.unchanged).bind(report.state.terminal()).execute(conn).await?;
+        .bind(now).bind(report.unchanged).bind(report.state.terminal()).bind(report.acted).execute(conn).await?;
     Ok(state)
 }
 
@@ -389,9 +395,10 @@ pub(in crate::runtime) async fn dismiss_tx(
 }
 
 /// Try a failed or interrupted message again: it waits once more, under the
-/// same id, as the next attempt. The ended attempt keeps its own row (its
-/// text is sealed with its command, and it carries the running time) and lets
-/// go of the message id. False when the message has not failed.
+/// same id, as the next attempt, first in its conversation's queue: it was
+/// sent before everything that waits there (I5). The ended attempt keeps its
+/// own row (its text is sealed with its command, and it carries the running
+/// time) and lets go of the message id. False when the message has not failed.
 pub(in crate::runtime) async fn retry_tx(
     conn: &mut sqlx::PgConnection,
     workspace: &str,
@@ -405,8 +412,13 @@ pub(in crate::runtime) async fn retry_tx(
         return Ok(false);
     };
     let again = sqlx::query("UPDATE zuse_rust_task_command_queue SET state='queued',claimed_command_id=NULL,attempt=attempt+1,retry_cause=$5,wake_spent=false,revision=revision+1,held_reason=NULL,updated_at=$6 WHERE workspace_id=$1 AND session_id=$2 AND message_id=$3 AND claimed_command_id=$4")
-        .bind(workspace).bind(session).bind(message).bind(command).bind(cause.unwrap_or_else(|| "unknown".into())).bind(now).execute(conn).await?;
-    Ok(again.rows_affected() == 1)
+        .bind(workspace).bind(session).bind(message).bind(command).bind(cause.unwrap_or_else(|| "unknown".into())).bind(now).execute(&mut *conn).await?;
+    if again.rows_affected() != 1 {
+        return Ok(false);
+    }
+    sqlx::query("UPDATE zuse_rust_task_command_queue SET position=CASE WHEN message_id=$3 THEN 0 ELSE position+1 END WHERE workspace_id=$1 AND session_id=$2 AND state='queued'")
+        .bind(workspace).bind(session).bind(message).execute(conn).await?;
+    Ok(true)
 }
 
 /// A conversation moving to another computer takes its waiting messages along.

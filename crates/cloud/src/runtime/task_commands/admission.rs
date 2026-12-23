@@ -578,7 +578,8 @@ impl RuntimeControl {
                 {
                     return Err(error("cloud_task_unknown_outcome_not_found"));
                 }
-                self.done_with_files_tx(tx, id, interrupted_command_id, now)
+                // Nothing asks for its files again; the sweep deletes them.
+                self.settle_command_assets_tx(tx, id, interrupted_command_id, now)
                     .await?;
                 json!({"reviewed":true,"interruptedCommandId":interrupted_command_id})
             }
@@ -588,7 +589,9 @@ impl RuntimeControl {
                 let attempt =
                     attempt.ok_or_else(|| ApiError::not_found("cloud_task_queue_not_found"))?;
                 transitions::dismiss_tx(&mut **tx, id, &request.session_id, &attempt, now).await?;
-                self.done_with_files_tx(tx, id, &attempt, now).await?;
+                // Nothing asks for its files again; the sweep deletes them.
+                self.settle_command_assets_tx(tx, id, &attempt, now)
+                    .await?;
                 json!({"dismissed":true})
             }
             _ => self
@@ -625,23 +628,6 @@ impl RuntimeControl {
             }
         }
         Ok(acceptance)
-    }
-    /// A person let go of a failed message its computer had started: nothing
-    /// asks for its files again. The sweep deletes them.
-    async fn done_with_files_tx(
-        &self,
-        tx: &mut Transaction<'_, Postgres>,
-        id: &str,
-        command: &str,
-        now: i64,
-    ) -> Result<(), ApiError> {
-        let started: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM zuse_rust_task_command_execution WHERE workspace_id=$1 AND command_id=$2 AND state IN ('failed','outcome-unknown') AND NOT notice_open AND started_at IS NOT NULL)")
-            .bind(id).bind(command).fetch_one(&mut **tx).await?;
-        if started {
-            self.settle_command_assets_tx(tx, id, command, true, now)
-                .await?;
-        }
-        Ok(())
     }
     async fn save_task_action_tx(
         &self,
