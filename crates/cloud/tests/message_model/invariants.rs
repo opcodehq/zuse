@@ -407,6 +407,12 @@ pub(super) async fn at_rest(world: &World<'_>) -> Result<(), String> {
                         .as_ref()
                         .is_some_and(|command| !world.taken.contains(command))
                     && !world.model.plan => {}
+            // Taken while the computer was up, which then slept: without a
+            // plan nothing starts it for the answer.
+            S::Started
+                if seen.asks
+                    && !world.model.plan
+                    && lifecycle::machine(&snapshot.workspace) == Machine::Asleep => {}
             S::Started if seen.asks => {
                 let command = seen.command.clone().unwrap_or_default();
                 return Err(if world.taken.contains(&command) {

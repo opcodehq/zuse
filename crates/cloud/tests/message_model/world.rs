@@ -259,6 +259,8 @@ impl<'a> World<'a> {
     fn idle(&self) -> bool {
         !self.computer.working()
             && self.computer.outbox.is_empty()
+            // An answer the server took is on its way to the computer.
+            && self.model.answers_owed == 0
             && self
                 .last
                 .messages
@@ -1160,6 +1162,14 @@ impl<'a> World<'a> {
                                     "control_delivered command={command} kind={kind} ack={acked:?} resumed={resumed:?}"
                                 ),
                             );
+                            continue;
+                        }
+                        if self.computer.journal.contains_key(&command) {
+                            // A lease that ran out unanswered is named again
+                            // for the computer to answer, whatever became of
+                            // its turn since.
+                            self.computer.take(lease, &opened);
+                            self.say("runtime", format!("handed_again command={command}"));
                             continue;
                         }
                         self.computer.take(lease, &opened);
