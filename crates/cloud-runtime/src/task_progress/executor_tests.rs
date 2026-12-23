@@ -472,3 +472,194 @@ async fn sealed_asset_turn_uses_real_executor_and_reports_factual_completion_onc
 async fn exact_stop_during_asset_preparation_never_runs_later_or_cancels_a_new_send() {
     exercise_asset_turn(true).await;
 }
+
+/// A computer with one conversation and a server that takes a turn's start
+/// (`running`) only when the test lets it, answering it with `answer`.
+struct StartRig {
+    executor: Arc<EngineExecutor>,
+    harness: Arc<ControlledCodex>,
+    core: Arc<EngineCore>,
+    /// Every report the server was sent, in order.
+    reports: Arc<Mutex<Vec<Value>>>,
+    /// One permit lets one start report through.
+    take_start: Arc<Semaphore>,
+    server: tokio::task::JoinHandle<()>,
+    /// The computer's report loop, as it runs beside every turn.
+    reporting: tokio::task::JoinHandle<Result<()>>,
+    _dir: tempfile::TempDir,
+}
+type StartAnswer = fn(&Value) -> (axum::http::StatusCode, Value);
+fn start_taken(body: &Value) -> (axum::http::StatusCode, Value) {
+    (
+        axum::http::StatusCode::OK,
+        json!({"commandId":body["commandId"],"revision":body["revision"],"state":body["state"]}),
+    )
+}
+fn start_not_current(body: &Value) -> (axum::http::StatusCode, Value) {
+    (
+        axum::http::StatusCode::OK,
+        json!({"commandId":body["commandId"],"revision":1,"state":"cancelled","terminal":true,"superseded":true}),
+    )
+}
+async fn start_rig(answer: StartAnswer) -> StartRig {
+    let dir = tempfile::tempdir().unwrap();
+    let checkout = dir.path().join("repo");
+    std::fs::create_dir(&checkout).unwrap();
+    let profile = EngineProfile::legacy_personal(dir.path(), "owner")
+        .with_durable_command_commits()
+        .with_managed_recovery()
+        .with_preparation_pending();
+    let database = profile.store_root().join("docs.sqlite3");
+    let harness = Arc::new(ControlledCodex {
+        requests: Mutex::new(Vec::new()),
+    });
+    let registry = Arc::new(HarnessRegistry::new());
+    registry.register(harness.clone());
+    let core = Arc::new(
+        EngineCore::assemble_with_profile(profile, registry, HarnessId::Codex, None).unwrap(),
+    );
+    core.rpc_service().handle(methods::MUTATE,json!({"op":"createChat","chatId":"thread","deviceId":core.device_id,"cwd":checkout,"config":{"harness":"codex","model":"fixture","sandbox":"workspace-write"}})).await.unwrap();
+    core.rpc_service()
+        .handle(
+            methods::CREATE_THREAD_SESSION,
+            json!({"threadId":"thread","chatId":"session"}),
+        )
+        .await
+        .unwrap();
+    let boot:CloudRuntimeBootstrap=serde_json::from_value(json!({"workspaceId":"task","zuseAccountId":"owner","chatId":"thread","initialSessionId":"session","runtimeCredential":"synthetic","runtimeGeneration":1,"gatewayEpoch":1,"runtimeCredentialExpiresAt":9007199254740000i64,"gatewayUrl":"wss://fixture.invalid","gatewayProtocol":"fixture","sealedTranscriptKey":"synthetic","runtimeStorage":{"format":"zuse-rust-engine-v1","storageIncarnationId":"disk"},"providerSandboxId":"machine","agent":"codex","commandAdmissionVersion":2,"commandPolicyRevision":1,"commandDeliveryMode":"server-admitted-v2"})).unwrap();
+    let progress = Publisher::open(&database, &boot, &core).unwrap();
+    core.chat_runtime.require_canonical_commands();
+    core.chat_runtime
+        .complete_preparation(core.chat_runtime.preparation_epoch())
+        .unwrap();
+    let reports: Arc<Mutex<Vec<Value>>> = Arc::default();
+    let take_start = Arc::new(Semaphore::new(0));
+    let (seen, gate) = (reports.clone(), take_start.clone());
+    let app = Router::new().route(
+        "/v1/cloud/workspaces/task/runtime/commands/progress",
+        post(move |Json(body): Json<Value>| {
+            let (seen, gate) = (seen.clone(), gate.clone());
+            async move {
+                seen.lock().unwrap().push(body.clone());
+                if body["state"] != "running" {
+                    return (axum::http::StatusCode::OK, Json(start_taken(&body).1));
+                }
+                gate.acquire().await.unwrap().forget();
+                let (status, body) = answer(&body);
+                (status, Json(body))
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let authority = Authority::new(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+    let server = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    let (credentials, updates) = watch::channel(boot);
+    std::mem::forget(credentials);
+    let reporting = tokio::spawn({
+        let (progress, authority, updates) = (progress.clone(), authority.clone(), updates.clone());
+        async move {
+            progress
+                .run(authority, updates, CancellationToken::new())
+                .await
+        }
+    });
+    let executor = Arc::new(EngineExecutor {
+        core: core.clone(),
+        thread: "thread".into(),
+        checkout: checkout.clone(),
+        allow_test: false,
+        task_context: Some(TaskContext::new(authority, updates, &checkout).unwrap()),
+        progress: Some(progress.clone()),
+    });
+    StartRig {
+        executor,
+        harness,
+        core,
+        reports,
+        take_start,
+        server,
+        reporting,
+        _dir: dir,
+    }
+}
+impl StartRig {
+    /// The mailbox hands the executor one run.
+    fn admit(&self) -> tokio::task::JoinHandle<Result<()>> {
+        let command:CloudSessionCommand=serde_json::from_value(json!({"commandId":"run","sessionId":"session","runtimeBinding":{"version":2,"policyRevision":1,"cwdRelative":".","attempt":3},"payload":{"kind":"run","messageId":"message","request":{"prompt":"start once","harness":"codex","model":"fixture","cwd":".","sandbox":"workspace-write"}}})).unwrap();
+        let executor = self.executor.clone();
+        tokio::spawn(async move {
+            use crate::mailbox::Executor;
+            executor
+                .admit_native(&command, "hmac-sha256:fixture", crate::now_ms())
+                .await
+        })
+    }
+    fn launches(&self) -> usize {
+        self.harness.requests.lock().unwrap().len()
+    }
+    async fn until(&self, what: &str, met: impl Fn(&Self) -> bool) {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !met(self) {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("never: {what}"));
+    }
+    fn start_reports(&self) -> usize {
+        let reports = self.reports.lock().unwrap();
+        reports.iter().filter(|r| r["state"] == "running").count()
+    }
+    async fn close(self) {
+        self.reporting.abort();
+        self.server.abort();
+        self.core.shutdown().await;
+    }
+}
+
+/// The agent is not launched for a turn until the server has taken that the
+/// turn started: a start report lost with the computer means the turn never
+/// launched, so the server may run the message again. Once the server has it,
+/// the agent is launched once.
+#[tokio::test]
+async fn the_agent_is_not_launched_before_the_server_took_the_start() {
+    let rig = start_rig(start_taken).await;
+    let admitted = rig.admit();
+    // The server has not answered: nothing launches, however long it takes.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(
+        rig.launches(),
+        0,
+        "launched before the server took the start"
+    );
+    rig.until("the start is reported", |rig| rig.start_reports() >= 1)
+        .await;
+    assert!(!admitted.is_finished(), "the turn waits for the answer");
+
+    rig.take_start.add_permits(8);
+    admitted.await.unwrap().unwrap();
+    rig.until("the agent is launched", |rig| rig.launches() == 1)
+        .await;
+    rig.until("the turn ends", |rig| {
+        let reports = rig.reports.lock().unwrap();
+        reports.iter().any(|r| r["state"] == "completed")
+    })
+    .await;
+    assert_eq!(rig.launches(), 1, "launched once");
+    rig.close().await;
+}
+
+/// The server answers that this attempt is over (cancelled, or given to
+/// another): the agent is never launched for it.
+#[tokio::test]
+async fn an_attempt_the_server_says_is_over_is_not_launched() {
+    let rig = start_rig(start_not_current).await;
+    rig.take_start.add_permits(8);
+    rig.admit().await.unwrap().unwrap();
+    rig.core.chat_runtime.drain("session").await.unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(rig.launches(), 0, "launched an attempt that is over");
+    rig.close().await;
+}
