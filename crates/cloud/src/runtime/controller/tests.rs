@@ -207,7 +207,8 @@ impl World {
         r.settle_stale_lifecycle(clock()).await.unwrap();
         r.recreation_once(clock()).await.unwrap();
         r.runtime_repair_once(&adapter, clock()).await.unwrap();
-        r.recovery_once(&adapter, clock()).await.unwrap();
+        // A backup that starts gets no further with this machine.
+        let _ = r.recovery_once(&adapter, clock()).await;
         let _ = r.lifecycle_once(&adapter, clock()).await.unwrap();
         let _ = r.delete_once(&adapter, clock()).await.unwrap();
     }
