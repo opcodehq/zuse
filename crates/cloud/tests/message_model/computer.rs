@@ -299,20 +299,11 @@ impl Computer {
                 Phase::Acted if !self.old && self.journal[&command].asking.is_some() => {
                     said.push(format!("{command}: carried, still asking"));
                 }
+                Phase::Running | Phase::Acted => self.lost(&command, &mut said),
                 // A turn of its own that had not run yet died with the
                 // process too: nobody will hand it out again.
-                Phase::Running | Phase::Acted | Phase::Admitted | Phase::Starting
-                    if phase >= Phase::Running || self.journal[&command].own =>
-                {
-                    self.append(
-                        &command,
-                        E::OutcomeUnknown,
-                        Some("runtime-process-lost"),
-                        // One that meant to act may have.
-                        Some(phase == Phase::Acted || self.journal[&command].intends),
-                    );
-                    self.journal.get_mut(&command).unwrap().phase = Phase::Ended;
-                    said.push(format!("{command}: lost while it ran"));
+                Phase::Admitted | Phase::Starting if self.journal[&command].own => {
+                    self.lost(&command, &mut said)
                 }
                 Phase::Admitted | Phase::Starting if self.old => {
                     // It gave up what it had; the server ends it by the
@@ -334,6 +325,22 @@ impl Computer {
             self.outbox.clear();
         }
         said
+    }
+
+    /// The process died under a turn that had begun: all it can say is that
+    /// the outcome is unknown.
+    fn lost(&mut self, command: &str, said: &mut Vec<String>) {
+        let turn = &self.journal[command];
+        // One that meant to act may have.
+        let acted = turn.phase == Phase::Acted || turn.intends;
+        self.append(
+            command,
+            E::OutcomeUnknown,
+            Some("runtime-process-lost"),
+            Some(acted),
+        );
+        self.journal.get_mut(command).unwrap().phase = Phase::Ended;
+        said.push(format!("{command}: lost while it ran"));
     }
 
     /// The server answered the head report.

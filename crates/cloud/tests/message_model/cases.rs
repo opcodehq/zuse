@@ -1589,13 +1589,18 @@ case!(
         expect(
             world,
             state(world, &own) == Some(S::Started),
-            &format!("the turn to read as running; it is {:?}", state(world, &own)),
+            &format!(
+                "the turn to read as running; it is {:?}",
+                state(world, &own)
+            ),
         )?;
         let m1 = send(world, 0, false).await?;
         world.step(Step::Lease).await?;
         expect(
             world,
-            !world.computer.journal.values().any(|turn| !turn.own && turn.phase >= Phase::Starting && turn.phase < Phase::Ended),
+            !world.computer.journal.values().any(|turn| {
+                !turn.own && turn.phase >= Phase::Starting && turn.phase < Phase::Ended
+            }),
             "no other turn to start while the computer's own turn runs",
         )?;
         kill_and_restart(world).await?;

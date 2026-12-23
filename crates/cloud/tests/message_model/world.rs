@@ -1196,7 +1196,12 @@ impl<'a> World<'a> {
                             );
                             continue;
                         }
-                        if self.computer.journal.get(&command).is_some_and(|turn| turn.own) {
+                        if self
+                            .computer
+                            .journal
+                            .get(&command)
+                            .is_some_and(|turn| turn.own)
+                        {
                             return Err(format!(
                                 "I1: the server sent the computer {command}, a turn the computer started itself: it would run twice"
                             ));
