@@ -1,127 +1,81 @@
 //! The engine's driver of the sender suite
 //! (`crates/protocol/fixtures/messages/sender-suite/README.md`): every
-//! scenario runs against the real outbox and the fake server binary.
+//! scenario runs against the real outbox and the fake server, on one clock
+//! that never waits.
 use super::*;
 use serde_json::json;
 use std::collections::BTreeMap;
-use std::io::{BufRead, BufReader};
-use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use zuse_protocol::messages::{Content, Intent, Submit as Message, answer_of};
+use zuse_protocol::messages_fake::Fake;
 
-/// The fake server, for as long as the test runs.
-struct Fake {
-    child: Child,
-    origin: String,
-}
-impl Fake {
-    fn start() -> Self {
-        let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
-        let mut child = Command::new(cargo)
-            .args([
-                "run",
-                "--quiet",
-                "-p",
-                "zuse-protocol",
-                "--bin",
-                "fake-messages",
-            ])
-            .args(["--", "--port", "0"])
-            .stdout(Stdio::piped())
-            .spawn()
-            .expect("cargo runs the fake server");
-        let mut line = String::new();
-        BufReader::new(child.stdout.take().unwrap())
-            .read_line(&mut line)
-            .unwrap();
-        let origin = line
-            .trim()
-            .strip_prefix("listening ")
-            .unwrap_or_else(|| panic!("the fake server said {line:?}"))
-            .to_owned();
-        Self { child, origin }
-    }
-}
-impl Drop for Fake {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
-
-/// The outbox's server: the fake, over HTTP, and a switch for the network.
+/// The outbox's server: the fake, asked directly, and a switch for the
+/// network. A scripted delay is this clock's time, as every wait here is.
 struct Wire {
-    origin: String,
-    http: reqwest::Client,
+    fake: Fake,
     offline: AtomicBool,
 }
 impl Wire {
-    fn new(origin: &str) -> Arc<Self> {
+    fn new() -> Arc<Self> {
         Arc::new(Self {
-            origin: origin.to_owned(),
-            http: reqwest::Client::builder()
-                .pool_max_idle_per_host(0)
-                .build()
-                .unwrap(),
+            fake: Fake::new(),
             offline: AtomicBool::new(false),
         })
     }
-    fn messages(&self, to: &Conversation) -> String {
+    fn messages(to: &Conversation) -> String {
         format!(
-            "{}/v1/cloud/workspaces/{}/conversations/{}/messages",
-            self.origin, to.workspace_id, to.session_id
+            "/v1/cloud/workspaces/{}/conversations/{}/messages",
+            to.workspace_id, to.session_id
         )
     }
     /// One request: its status and body, `(0, [])` without a reply.
-    async fn exchange(&self, request: reqwest::RequestBuilder) -> (u16, Vec<u8>) {
+    async fn exchange(&self, method: &str, target: &str, body: &[u8]) -> (u16, Vec<u8>) {
         if self.offline.load(Ordering::SeqCst) {
             return (0, Vec::new());
         }
-        let Ok(reply) = request.send().await else {
+        let outcome = self.fake.request(method, target, body);
+        tokio::time::sleep(Duration::from_millis(outcome.delay_ms)).await;
+        let Some((status, reply)) = &outcome.reply else {
             return (0, Vec::new());
         };
-        let status = reply.status().as_u16();
-        match reply.bytes().await {
-            Ok(body) => (status, body.to_vec()),
-            Err(_) => (0, Vec::new()),
-        }
+        self.fake.written(&outcome);
+        (*status, reply.clone().into_bytes())
     }
-    async fn fake(&self, verb: reqwest::Method, path: &str, body: Value) -> Value {
-        let request = self.http.request(verb, format!("{}{path}", self.origin));
-        let reply = request.body(body.to_string()).send().await.unwrap();
-        assert!(reply.status().is_success(), "{path}: {}", reply.status());
-        reply.json().await.unwrap_or(Value::Null)
+    /// A call of the fake's own routes, which no network fault touches.
+    fn fake(&self, method: &str, path: &str, body: Value) -> Value {
+        let outcome = self.fake.request(method, path, body.to_string().as_bytes());
+        let (status, reply) = outcome.reply.expect("the fake answers its own routes");
+        assert!((200..300).contains(&status), "{path}: {status}");
+        serde_json::from_str(&reply).unwrap_or(Value::Null)
     }
-    async fn log(&self) -> Value {
-        self.fake(reqwest::Method::GET, "/__fake/log", Value::Null)
-            .await
+    fn log(&self) -> Value {
+        self.fake("GET", "/__fake/log", Value::Null)
     }
 }
 #[async_trait]
 impl Server for Wire {
     async fn submit(&self, to: &Conversation, body: &str) -> Answer {
-        let request = self.http.post(self.messages(to)).body(body.to_owned());
-        let (status, reply) = self.exchange(request).await;
-        answer_of(status, &reply)
-    }
-    async fn act(&self, to: &Conversation, message: &str, body: &str) -> Answer {
-        let url = format!("{}/{message}/act", self.messages(to));
         let (status, reply) = self
-            .exchange(self.http.post(url).body(body.to_owned()))
+            .exchange("POST", &Self::messages(to), body.as_bytes())
             .await;
         answer_of(status, &reply)
     }
+    async fn act(&self, to: &Conversation, message: &str, body: &str) -> Answer {
+        let target = format!("{}/{message}/act", Self::messages(to));
+        let (status, reply) = self.exchange("POST", &target, body.as_bytes()).await;
+        answer_of(status, &reply)
+    }
     async fn read(&self, to: &Conversation, query: &ReadQuery) -> Option<Records> {
-        let mut url = self.messages(to);
+        let mut target = Self::messages(to);
         let pairs = [
             query.since.map(|since| format!("since={since}")),
             query.ids.as_ref().map(|ids| format!("ids={ids}")),
         ];
         let pairs: Vec<String> = pairs.into_iter().flatten().collect();
         if !pairs.is_empty() {
-            url = format!("{url}?{}", pairs.join("&"));
+            target = format!("{target}?{}", pairs.join("&"));
         }
-        let (status, reply) = self.exchange(self.http.get(url)).await;
+        let (status, reply) = self.exchange("GET", &target, &[]).await;
         (status == 200).then(|| serde_json::from_slice(&reply).ok())?
     }
     async fn upload(
@@ -134,8 +88,8 @@ impl Server for Wire {
     ) -> Result<Placed, UploadFailed> {
         let bytes = std::fs::read(&file.path)
             .map_err(|_| UploadFailed::Refused(zuse_protocol::methods::outbox::FILE_UNREADABLE))?;
-        let url = format!("{}/uploads/{}", self.origin, file.name);
-        let (status, reply) = self.exchange(self.http.put(url).body(bytes)).await;
+        let target = format!("/uploads/{}", file.name);
+        let (status, reply) = self.exchange("PUT", &target, &bytes).await;
         match serde_json::from_slice(&reply) {
             Ok(asset) if status == 200 => Ok(Placed::Held(asset)),
             _ => Err(UploadFailed::NoAnswer(format!("status {status}"))),
@@ -459,7 +413,7 @@ impl Client {
             "wait-requests" => {
                 let (route, count) = (text("route").unwrap(), step["count"].as_u64().unwrap());
                 let seen = tokio::time::timeout(Duration::from_secs(10), async {
-                    while (requests(&self.wire.log().await, &route) as u64) < count {
+                    while (requests(&self.wire.log(), &route) as u64) < count {
                         tokio::time::sleep(Duration::from_millis(10)).await;
                     }
                 });
@@ -470,15 +424,11 @@ impl Client {
                 let sent = self.sent(&text("label").unwrap());
                 let advance = json!({"workspace":sent.to.workspace_id,"session":sent.to.session_id,
                     "messageId":sent.id,"state":step["state"]});
-                self.wire
-                    .fake(reqwest::Method::POST, "/__fake/advance", advance)
-                    .await;
+                self.wire.fake("POST", "/__fake/advance", advance);
             }
             "script" => {
                 let script = json!({ "rules": step["server"] });
-                self.wire
-                    .fake(reqwest::Method::POST, "/__fake/script", script)
-                    .await;
+                self.wire.fake("POST", "/__fake/script", script);
             }
             other => panic!("unknown step {other}"),
         }
@@ -487,7 +437,7 @@ impl Client {
     /// `None` when everything is as expected, else what is not (yet).
     async fn unmet(&mut self, expect: &Expect) -> Option<String> {
         self.save_drafts().await;
-        let log = self.wire.log().await;
+        let log = self.wire.log();
         let label = |id: &Value| {
             let sent = self.sent.iter().find(|sent| id == sent.id.as_str());
             sent.map(|sent| sent.label.clone()).unwrap_or_default()
@@ -582,13 +532,10 @@ fn requests(log: &Value, route: &str) -> usize {
 
 /// Run `scenario` once; `kill_after` also kills and restarts the client
 /// after that step.
-async fn run(fake: &Fake, scenario: &Scenario, kill_after: Option<usize>) {
-    let wire = Wire::new(&fake.origin);
-    wire.fake(reqwest::Method::POST, "/__fake/reset", Value::Null)
-        .await;
+async fn run(scenario: &Scenario, kill_after: Option<usize>) {
+    let wire = Wire::new();
     let script = json!({ "rules": scenario.server });
-    wire.fake(reqwest::Method::POST, "/__fake/script", script)
-        .await;
+    wire.fake("POST", "/__fake/script", script);
     let millis = |ms: &u64| Duration::from_millis(*ms);
     let mut client = Client {
         wire,
@@ -619,7 +566,7 @@ async fn run(fake: &Fake, scenario: &Scenario, kill_after: Option<usize>) {
             client.start();
         }
     }
-    let started = std::time::Instant::now();
+    let started = tokio::time::Instant::now();
     loop {
         let Some(unmet) = client.unmet(&scenario.expect).await else {
             break;
@@ -633,7 +580,7 @@ async fn run(fake: &Fake, scenario: &Scenario, kill_after: Option<usize>) {
     client.kill().await;
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn the_outbox_passes_every_sender_suite_scenario() {
     let directory = concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -654,14 +601,13 @@ async fn the_outbox_passes_every_sender_suite_scenario() {
         .collect();
     scenarios.sort_by(|a, b| a.name.cmp(&b.name));
     assert!(scenarios.len() >= 26, "{} scenarios", scenarios.len());
-    let fake = Fake::start();
     let mut runs = 0;
     for scenario in &scenarios {
-        run(&fake, scenario, None).await;
+        run(scenario, None).await;
         runs += 1;
         if scenario.kill_at_each_step {
             for step in 0..scenario.client.len() {
-                run(&fake, scenario, Some(step)).await;
+                run(scenario, Some(step)).await;
                 runs += 1;
             }
         }
