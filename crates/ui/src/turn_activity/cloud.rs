@@ -36,24 +36,13 @@ const WAITING_FOR_COMPUTER: &str = "Waiting for computer…";
 /// Whether `record` waits as a row of the queue: the server placed it there
 /// and still takes Edit, Move, Send next and Remove for it.
 pub(crate) fn queued(record: &MessageRecord) -> bool {
-    record.position.is_some()
+    record.intent == Intent::Queue && record.position.is_some()
 }
 
 /// Whether the held `reason` ends without anyone doing anything: the shared
 /// code table classes it as waiting.
 pub(crate) fn clears_by_itself(reason: &str) -> bool {
-    let _ = (lookup(reason), Class::Waiting, Intent::Queue);
-    !matches!(
-        reason,
-        held::COMPUTER_UPDATING
-            | held::AGENT_UPDATING
-            | held::COMPUTER_RECREATING
-            | held::COMPUTER_RESTARTING
-            | held::COMPUTER_NEEDS_ATTENTION
-            | held::PLAN_OR_CREDITS_NEEDED
-            | held::SENDER_ACCESS_CHANGED
-            | held::MOVING
-    )
+    lookup(reason).is_some_and(|listed| listed.class == Class::Waiting)
 }
 
 /// Whether a message held for `reason` needs a notice of its own: everything
@@ -191,7 +180,7 @@ pub(crate) fn command(
             .filter(|record| states.contains(&record.state))
             .max_by_key(|record| record.accepted_at)
     };
-    let record = newest(&[Delivered, Started]).or_else(|| newest(&[Accepted]))?;
+    let record = newest(&[Delivered, Started]).or_else(|| newest(&[Accepted, Held]))?;
     let (label, busy) = match record.state {
         Delivered => ("Starting agent turn…", true),
         Started if record.waiting_for_person => (NEEDS_INPUT, false),

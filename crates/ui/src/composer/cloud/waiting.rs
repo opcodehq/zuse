@@ -39,7 +39,7 @@ fn row(record: &MessageRecord) -> QueuedMessage {
     // An app from before edits were one act holds it while it edits.
     let editing = record.held_reason.as_deref() == Some(held::BEING_EDITED);
     QueuedMessage {
-        id: record.queue_id.clone().unwrap_or(record.message_id.clone()),
+        id: record.message_id.clone(),
         text: input.text.clone(),
         attachments,
         hold_for_turn_end: true,
@@ -83,7 +83,7 @@ impl Composer {
     /// The server's record of the waiting message the queue lists as `id`.
     pub(crate) fn cloud_queue_record(&self, id: &str) -> Option<&MessageRecord> {
         let mut waiting = self.cloud_records().iter().filter(|record| queued(record));
-        waiting.find(|record| record.queue_id.as_deref().unwrap_or(&record.message_id) == id)
+        waiting.find(|record| record.message_id == id)
     }
 
     /// Why the server holds the queue's first message, for the queue's
@@ -101,12 +101,9 @@ impl Composer {
         let rows: Vec<_> = waiting.iter().map(|record| row(record)).collect();
         let sends: HashMap<String, String> = waiting
             .iter()
-            .map(|record| (record.queue_id.clone().unwrap_or(record.message_id.clone()), record.message_id.clone()))
+            .map(|record| (record.message_id.clone(), record.message_id.clone()))
             .collect();
-        let _ = self.cloud.sending.paused();
-        let paused = waiting
-            .iter()
-            .any(|record| record.held_reason.as_deref() == Some(held::PAUSED_BY_PERSON));
+        let paused = self.cloud.sending.paused();
         let recorded: HashSet<&str> = records
             .iter()
             .map(|record| record.message_id.as_str())

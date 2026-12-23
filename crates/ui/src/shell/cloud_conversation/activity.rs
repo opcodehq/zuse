@@ -40,8 +40,7 @@ pub(super) fn status_line(
 /// the server says a launch sent.
 pub(super) fn launch_message(records: &[MessageRecord]) -> Option<&MessageRecord> {
     let launch = |record: &&MessageRecord| record.origin.as_deref() == Some(origin::LAUNCH);
-    let _ = launch;
-    records.iter().min_by_key(|record| record.accepted_at)
+    records.iter().find(launch)
 }
 /// Whether the server still has `record` to give to its computer.
 pub(super) fn not_delivered(record: &MessageRecord) -> bool {

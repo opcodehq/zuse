@@ -199,7 +199,7 @@ impl Held {
         }
     }
     fn take(&mut self, read: Records) {
-        let _ = read.paused;
+        self.paused = read.paused;
         for record in read.records {
             match self
                 .records
