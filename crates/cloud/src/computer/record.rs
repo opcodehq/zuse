@@ -652,12 +652,23 @@ impl Record {
         true
     }
     fn no_longer_awake(&mut self, presence: Presence) {
+        if self.desired.presence != presence {
+            self.observed.asked_for(presence);
+        }
         self.desired.presence = presence;
         self.observed.wished_at = None;
     }
 }
 
 impl Observed {
+    /// Something else is wanted than before. Having given up on waking a
+    /// computer is no reason not to archive it.
+    pub(super) fn asked_for(&mut self, presence: Presence) {
+        if presence == Presence::Archived && self.failure.is_some_and(|f| f.given_up) {
+            self.failure = None;
+            self.unmet_since = None;
+        }
+    }
     /// Whether the computer is wanted awake at this moment: until its idle
     /// time, and for as long as somebody still waits for it.
     pub fn wanted_awake(&self, desired: &Desired, now: Millis) -> bool {

@@ -530,6 +530,9 @@ async fn an_archived_computer_is_backed_up_when_its_retention_ends() {
         sqlx::query("UPDATE api_cloud_workspaces SET state='archived',desired_state='archived',archive_requested_at=$1-1000,archive_delete_at=$1,machine_delete_due_at=$1,revision=revision+1")
             .bind(due).execute(&w.pool).await.unwrap();
     };
+    // Even when it could not be woken before: that wish is over.
+    w.run("UPDATE zuse_rust_computers SET desired_presence='asleep',failure=jsonb_build_object('cause','provider-unavailable','count',9,'firstAt',1,'at',(extract(epoch FROM clock_timestamp())*1000)::bigint,'repaired',false,'givenUp',true)")
+        .await;
     archived(clock() + HOUR).await;
     w.turns().await;
     assert_eq!((backups().await, w.asked()), (0, (1, 0)));

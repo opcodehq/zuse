@@ -787,6 +787,25 @@ fn a_machine_whose_start_was_never_answered_is_not_removed_unasked() {
     assert_eq!(story.next().step, Some(Step::Capture));
 }
 
+/// Found by the simulation (seed 146): the computer could not be woken, and
+/// the wish to archive it afterwards was taken for met. Its files were never
+/// backed up and its machine never removed.
+#[test]
+fn a_computer_that_could_not_be_woken_can_still_be_archived() {
+    let mut story = Story::asleep_after_an_update();
+    story.saw(Sighting::Machine(Machine::Asleep));
+    story.record.begin(
+        "gave-up".into(),
+        &Step::GiveUp {
+            cause: Cause::ProviderUnavailable,
+        },
+        story.now,
+    );
+    assert_eq!(story.next().because, Because::Met);
+    assert!(story.record.intend(&Intent::WantArchived, story.now));
+    assert_eq!(story.next().step, Some(Step::Capture));
+}
+
 // ------------------------------------------------------------ classifier
 
 #[test]
@@ -906,6 +925,8 @@ struct World {
     launcher_proven: bool,
     /// The provider lost the machine, and with it work in no archive.
     lost: bool,
+    /// The supervisor serves another identity, until it is repaired.
+    fenced: bool,
 }
 impl World {
     fn fault(&self, version: Sha256) -> Option<Fault> {
@@ -943,6 +964,7 @@ impl World {
                 assert_eq!(self.machine, Machine::Absent, "a second machine");
                 self.machine = Machine::Running;
                 self.runtime = Runtime::NotStarted;
+                self.fenced = false;
                 (self.installed, self.previous) = (OLD, None);
                 self.launcher_proven = false;
             }
@@ -973,6 +995,10 @@ impl World {
             _ if !guest_up => return Err(Cause::ProviderUnavailable),
             Step::Start { .. } | Step::Repair => {
                 let cold = self.runtime != Runtime::Parked;
+                self.fenced &= !matches!(step, Step::Repair);
+                if self.fenced {
+                    return Err(Cause::GuestFenced);
+                }
                 self.starts += 1;
                 if cold && self.fault(self.installed) == Some(Fault::RefusedLater) {
                     self.runtime = Runtime::NotStarted;
@@ -1105,6 +1131,7 @@ fn simulate(seed: u64, trail: &mut Vec<String>) -> Vec<StepKind> {
         faults: [(OLD, None), faults[0], faults[1]],
         launcher_proven: false,
         lost: false,
+        fenced: false,
     };
     let mut record = Record {
         generation: 1,
@@ -1159,6 +1186,7 @@ fn simulate(seed: u64, trail: &mut Vec<String>) -> Vec<StepKind> {
                     _ => world.runtime = Runtime::Unreachable,
                 }
             }
+            world.fenced |= world.machine == Machine::Asleep && dice.one_in(60);
             if dice.one_in(1_500) && world.machine != Machine::Absent {
                 world.lost |= world.storage == Storage::Enrolled;
                 world.power_off(Machine::Absent);
@@ -1219,7 +1247,10 @@ fn simulate(seed: u64, trail: &mut Vec<String>) -> Vec<StepKind> {
             let archiving = record.desired.presence == Presence::Archived
                 && world.machine != Machine::Absent
                 && !world.lost;
-            if decision.because == Because::Met && last_wish.is_some() && !archiving {
+            // It may still believe what was so before the trouble ended.
+            let looked = world.machine != Machine::Running
+                || matches!(&record.observed.runtime, Some(seen) if seen.at >= calm);
+            if decision.because == Because::Met && last_wish.is_some() && !archiving && looked {
                 break;
             }
             // Something else may wake us sooner than planned.

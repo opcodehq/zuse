@@ -173,8 +173,9 @@ fn failure_seen(reading: &Reading) -> bool {
 }
 
 /// Joins what the rows say now with what this module remembers.
-pub(super) fn remembered(reading: &mut Reading, before: &Observed, now: Millis) {
+pub(super) fn remembered(reading: &mut Reading, wanted: Presence, before: &Observed, now: Millis) {
     let asked_at = reading.asked_at;
+    let presence = reading.record.desired.presence;
     let o = &mut reading.record.observed;
     o.unmet_since = before.unmet_since;
     o.failure = before.failure;
@@ -185,6 +186,9 @@ pub(super) fn remembered(reading: &mut Reading, before: &Observed, now: Millis) 
         // Somebody asked again after we stopped trying.
         o.failure = None;
         o.unmet_since = None;
+    }
+    if presence != wanted {
+        o.asked_for(presence);
     }
     if let Some(step) = &mut o.in_progress
         && reading.effect_accepted
@@ -208,7 +212,12 @@ impl Controller {
     }
     fn turn(&self, claimed: Claimed, rows: &legacy::Rows, revision: i64, now: Millis) -> Turn {
         let mut reading = rows.read(self.idle_ms, now);
-        remembered(&mut reading, &claimed.observed, now);
+        remembered(
+            &mut reading,
+            claimed.desired.presence,
+            &claimed.observed,
+            now,
+        );
         let (decision, hand) = decide(&mut reading, claimed.epoch, now);
         Turn {
             claimed,
@@ -239,7 +248,12 @@ impl Controller {
         };
         let marked = controlled(&rows.workspace);
         let mut reading = rows.read(self.idle_ms, now);
-        remembered(&mut reading, &turn.claimed.observed, now);
+        remembered(
+            &mut reading,
+            turn.claimed.desired.presence,
+            &turn.claimed.observed,
+            now,
+        );
         let (_, hand) = decide(&mut reading, turn.claimed.epoch, now);
         Ok(marked && hand == turn.hand)
     }
