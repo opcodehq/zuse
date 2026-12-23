@@ -822,6 +822,12 @@ fn a_machine_that_is_gone_is_not_put_to_sleep_again_and_again() {
         runtime: Runtime::NotStarted,
         version: Some(NEW),
     });
+    let reason = AsleepReason::User;
+    assert!(
+        story
+            .record
+            .intend(&Intent::WantAsleep { reason }, story.now)
+    );
     assert_eq!(story.next().step, Some(Step::Sleep { memory: false }));
     let id = story.ids.to_string();
     story.saw(Sighting::StepFailed {
@@ -833,6 +839,31 @@ fn a_machine_that_is_gone_is_not_put_to_sleep_again_and_again() {
     assert_eq!(story.next().because, Because::Met);
 }
 
+/// Found by the simulation (seed 9033): an update failed, the supervisor put
+/// the working version back, and the news arrived when the runtime could not
+/// reach us. The controller replaced the working version by the one before it.
+#[test]
+fn a_failed_swap_says_nothing_about_the_version_that_was_put_back() {
+    let mut story = Story::asleep_after_an_update();
+    let swap = Step::Swap {
+        to: NEWER,
+        order: standing_order(NEW.to_string()),
+    };
+    story.record.begin("swap".into(), &swap, story.now);
+    story.now += 1;
+    story.saw(Sighting::Runtime {
+        runtime: Runtime::Unreachable,
+        version: Some(NEW),
+    });
+    story.saw(Sighting::StepFailed {
+        id: "swap".into(),
+        cause: Cause::BinaryCannotStart,
+    });
+    assert_eq!(story.record.observed.failure, None);
+    assert_eq!(story.record.observed.in_progress, None);
+    assert!(!matches!(story.next().step, Some(Step::Restore { .. })));
+}
+
 /// Found by the simulation (seed 933): deleted while its machine was being
 /// created. The older look said that there was none, and the new machine was
 /// left running.
@@ -841,6 +872,7 @@ fn a_delete_during_a_create_removes_the_machine_that_comes_out_of_it() {
     let mut story = Story::asleep_after_an_update();
     story.record.observed.storage = Storage::Captured;
     story.saw(Sighting::Machine(Machine::Absent));
+    story.now += 1;
     let reason = AwakeReason::Message;
     assert!(
         story
@@ -999,6 +1031,8 @@ struct World {
     launcher_proven: bool,
     /// The provider lost the machine, and with it work in no archive.
     lost: bool,
+    /// How many machines there were: a call names the one it is for.
+    machines: u32,
     /// The supervisor serves another identity, until it is repaired.
     fenced: bool,
 }
@@ -1037,6 +1071,7 @@ impl World {
             Step::Create { .. } => {
                 assert_eq!(self.machine, Machine::Absent, "a second machine");
                 self.machine = Machine::Running;
+                self.machines += 1;
                 self.runtime = Runtime::NotStarted;
                 self.fenced = false;
                 (self.installed, self.previous) = (OLD, None);
@@ -1182,13 +1217,16 @@ impl World {
 /// Carries out the calls whose time has come.
 fn land(
     world: &mut World,
-    landing: &mut Vec<(Millis, Step)>,
+    landing: &mut Vec<(Millis, u32, Step)>,
     now: Millis,
     dice: &mut Dice,
     trouble: bool,
     deleted: bool,
 ) {
-    for (_, step) in landing.extract_if(.., |(at, _)| *at <= now) {
+    for (_, machine, step) in landing.extract_if(.., |(at, ..)| *at <= now) {
+        if machine != world.machines {
+            continue;
+        }
         let _ = world.act(&step, dice, trouble, deleted);
     }
 }
@@ -1220,6 +1258,7 @@ fn simulate(seed: u64, trail: &mut Vec<String>) -> Vec<StepKind> {
         launcher_proven: false,
         lost: false,
         fenced: false,
+        machines: 0,
     };
     let mut record = Record {
         generation: 1,
@@ -1236,7 +1275,7 @@ fn simulate(seed: u64, trail: &mut Vec<String>) -> Vec<StepKind> {
     let mut last_wish = None;
     let mut taken = vec![];
     // Calls that the provider carries out later, and answers on their way.
-    let mut landing: Vec<(Millis, Step)> = vec![];
+    let mut landing: Vec<(Millis, u32, Step)> = vec![];
     let mut answers: Vec<(Millis, Sighting)> = vec![];
     for turn in 0..5_000u32 {
         assert!(turn < 4_999, "seed {seed}: never settles: {record:?}");
@@ -1334,7 +1373,7 @@ fn simulate(seed: u64, trail: &mut Vec<String>) -> Vec<StepKind> {
                 && world.machine != Machine::Absent
                 && !world.lost;
             // It may still believe what was so before the trouble ended.
-            let looked = world.machine != Machine::Running
+            let looked = record.desired.presence != Presence::Awake
                 || matches!(&record.observed.runtime, Some(seen) if seen.at >= calm);
             if decision.because == Because::Met && last_wish.is_some() && !archiving && looked {
                 break;
@@ -1429,6 +1468,7 @@ fn simulate(seed: u64, trail: &mut Vec<String>) -> Vec<StepKind> {
             1 if provider => {
                 landing.push((
                     begun + dice.roll(deadlines::EFFECT_SETTLE as u64 - 1_000) as Millis,
+                    world.machines,
                     next,
                 ));
                 continue;
