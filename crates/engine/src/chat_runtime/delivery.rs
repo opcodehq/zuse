@@ -94,6 +94,12 @@ pub fn key(parts: &[&str]) -> String {
 }
 
 impl ChatRuntime {
+    /// Tell the chat's agent about something at the start of its next turn,
+    /// without a message in the transcript.
+    pub(crate) fn note_for_next_turn(&self, chat: &str, note: String) {
+        self.notes.keep(chat, note);
+    }
+
     /// Put an outside message into a local chat. Whether it starts a turn
     /// follows [`Wake`]. A run is a queued command, so a paused queue
     /// thaws when it starts, as a typed message does; a message kept as

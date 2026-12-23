@@ -690,6 +690,14 @@ pub const METHODS: &[Method] = &[
         .device()
         .filesystem()
         .feature("checkout discarded"),
+    // Not `filesystem()`: a restore takes that lease exclusively to start.
+    m(GET_CODE_RESTORE).device().read(),
+    m(PREVIEW_CODE_RESTORE).device().read().deadline(180),
+    m(RESTORE_CODE)
+        .device()
+        .activity()
+        .deadline(180)
+        .feature("code restored"),
     m(GET_CHECKOUT_FILE_DIFF_TEXT).device().read(),
     // Agent accounts are per-device CLI logins.
     m(LIST_PICKER_LABELS).device().read(),

@@ -18,6 +18,7 @@ import { Rail, RAIL_MIN_WIDTH, railTicks } from "./Rail";
 import { ActivityGroup } from "./Activity";
 import { activityEvents, slotEvents } from "./events";
 import { chatReferences, ownerIntern, WaitingBar } from "./ReferenceMarkdown";
+import { RestoreDialog } from "./restore";
 import { ConversationTabs } from "./Tabs";
 import { Annotations } from "./Annotations";
 import { AT_BOTTOM_PX, nextPinned } from "./pin";
@@ -62,6 +63,7 @@ export function Transcript(props: { showTabs?: boolean }) {
       <Show when={state.transcript?.chatId} keyed>
         {(chatId) => <ChatTranscript chatId={chatId} />}
       </Show>
+      <RestoreDialog />
     </div>
   );
 }

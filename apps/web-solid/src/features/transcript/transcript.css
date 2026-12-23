@@ -159,6 +159,17 @@
 .t-fork-label { flex: none; font-size: var(--text-xs); color: color-mix(in srgb, var(--text-muted) 70%, transparent); }
 .t-fork-title { text-align: center; font-size: var(--text-sm); font-weight: 500; color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
+.t-fork-rule > .t-link-button { flex: none; height: auto; background: none; color: var(--text-muted); }
+.t-fork-rule > .t-link-button:hover { color: var(--text); }
+
+/* Restoring code: the reply's menu and the confirmation's file list */
+.t-restore-menu { max-width: 280px; }
+.t-restore-menu .menu-label { padding-bottom: 6px; line-height: 16px; }
+.t-restore-files { margin: 0 -8px; }
+.t-restore-file { display: flex; align-items: center; gap: 12px; height: 24px; padding: 0 8px; color: var(--text); font: var(--text-xs) var(--font-mono); }
+.t-restore-change { flex: none; color: var(--text-muted); font-family: var(--font-sans); }
+.t-restore-note { margin: 8px 0 0; font-size: var(--text-sm); color: var(--text-muted); }
+
 .t-image { margin: 0; }
 .t-image-button { padding: 0; border: 0; background: none; display: block; max-width: min(560px, 100%); }
 .t-image-button img { display: block; max-width: 100%; max-height: 220px; border-radius: 8px; border: 1px solid var(--border); }

@@ -217,6 +217,7 @@ impl Shell {
             || self.chat_rename.is_some()
             || self.rename_space_dialog.is_some()
             || self.chat(cx).discard_working_tree.is_some()
+            || self.chat_surface.read(cx).code_restore_open()
             || self.chat_menu.get().is_some()
             || self.pull_request_pane.menu.get().is_some()
             || self.space_menu.get().is_some()

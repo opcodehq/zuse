@@ -448,6 +448,8 @@ struct Inner {
     /// dispatch or accepted steer) — the diff sync snapshots the checkout tree
     /// for the Changes pane's "Latest turn" scope. Absent in bare tests.
     turn_listener: OnceLock<TurnListener>,
+    /// Called as a turn ends, before the chat reads as idle.
+    turn_end_listener: OnceLock<TurnEndListener>,
     provider_context: OnceLock<ProviderContext>,
     /// Commands this host tells its agents to run (see
     /// [`SessionsEngine::set_runtime_commands`]).
@@ -495,6 +497,10 @@ pub type RequestStamp = Arc<dyn Fn(&str, HarnessId, &mut RunRequest) + Send + Sy
 
 pub type TurnListener =
     Arc<dyn Fn(String, String) -> futures::future::BoxFuture<'static, ()> + Send + Sync>;
+
+/// `(chat, cwd, reply)`: the reply's entry id names the turn that ended.
+pub type TurnEndListener =
+    Arc<dyn Fn(String, String, String) -> futures::future::BoxFuture<'static, ()> + Send + Sync>;
 
 /// Host context applied only to provider delivery, after the original user
 /// message is persisted. It must not mutate transcript or retry identities.
@@ -696,6 +702,7 @@ impl SessionsEngine {
                 questions_end: std::sync::atomic::AtomicBool::new(false),
                 scratch_root: OnceLock::new(),
                 turn_listener: OnceLock::new(),
+                turn_end_listener: OnceLock::new(),
                 provider_context: OnceLock::new(),
                 runtime_commands: OnceLock::new(),
                 execution_admission: OnceLock::new(),
@@ -838,6 +845,10 @@ impl SessionsEngine {
     /// Wire the turn-start listener (called once at engine assembly).
     pub fn set_turn_listener(&self, listener: TurnListener) {
         let _ = self.inner.turn_listener.set(listener);
+    }
+
+    pub fn set_turn_end_listener(&self, listener: TurnEndListener) {
+        let _ = self.inner.turn_end_listener.set(listener);
     }
 
     pub fn set_execution_admission(
@@ -4348,6 +4359,12 @@ impl Inner {
         }
     }
 
+    async fn note_turn_end(&self, chat_id: &str, cwd: &str, reply: &str) {
+        if let Some(listener) = self.turn_end_listener.get() {
+            listener(chat_id.to_owned(), cwd.to_owned(), reply.to_owned()).await;
+        }
+    }
+
     fn chat_move_path(&self, chat_id: &str) -> Option<std::path::PathBuf> {
         use sha2::Digest as _;
         let root = self.scratch_root.get()?.parent()?.join("handoff-moves");
@@ -5961,6 +5978,9 @@ async fn drive_run(
                             tracing::warn!(chat = %chat_id, error = %err, "quiesce segment finish failed");
                         }
                         inner.note_message(&chat_id, &folded_text(&folded));
+                        if !inner.has_pending_steers(&chat_id, &run_id) {
+                            inner.note_turn_end(&chat_id, &run_cwd, &entry_id).await;
+                        }
                     }
                     folded.clear();
                     open_tools.clear();
@@ -7186,6 +7206,11 @@ async fn drive_run(
             // way (see `continues_with_sent_message`); rows the user queued
             // themselves still notify.
             let pending_steer = inner.has_pending_steers(&chat_id, &run_id);
+            // With a steer pending the agent is already editing again: the
+            // files are no longer this reply's.
+            if !nothing_streamed && !pending_steer {
+                inner.note_turn_end(&chat_id, &run_cwd, &entry_id).await;
+            }
             let completed_turn = (*status == DoneStatus::Completed
                 && !interrupted
                 && turn_was_active

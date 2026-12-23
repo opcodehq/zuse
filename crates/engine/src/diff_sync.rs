@@ -63,6 +63,7 @@ use crate::repos::{CheckoutIdentity, Repos};
 use crate::workspace_host::WorkspaceHost;
 
 pub(crate) mod git_status;
+mod restore;
 mod saved_turn;
 pub(crate) use saved_turn::capture_saved_turn_diff;
 mod turn_snapshot;
@@ -214,6 +215,9 @@ struct DiffSyncInner {
     /// chat_id → turn-start tree (see [`TurnSnapshot`]).
     turn_trees: Mutex<HashMap<String, TurnSnapshot>>,
     turn_gates: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// chat_id → tree at the start of the turn now running, for its saved end
+    /// (see [`restore`]). Unlike `turn_trees`, a steer does not replace it.
+    turn_starts: Mutex<HashMap<String, TurnSnapshot>>,
     /// Monotonic per-chat turn capture generation so a superseded background
     /// `persist_latest` never overwrites a newer turn's saved record.
     turn_gens: Mutex<HashMap<String, u64>>,
@@ -363,6 +367,7 @@ impl CheckoutDiffSync {
         let (diffs_tx, _) = watch::channel(Vec::new());
         turn_snapshot::sweep_saved(repos.data_dir());
         turn_snapshot::sweep_stale_stores(repos.data_dir());
+        turn_snapshot::history::sweep(repos.data_dir());
         let sync = Self {
             inner: Arc::new(DiffSyncInner {
                 repos,
@@ -382,6 +387,7 @@ impl CheckoutDiffSync {
                 diff_summaries_tx: watch::channel(Vec::new()).0,
                 statuses_tx: watch::channel(Vec::new()).0,
                 turn_trees: Mutex::new(HashMap::new()),
+                turn_starts: Mutex::new(HashMap::new()),
                 turn_gates: Mutex::new(HashMap::new()),
                 turn_gens: Mutex::new(HashMap::new()),
                 persist_gates: Mutex::new(HashMap::new()),
@@ -538,6 +544,13 @@ impl CheckoutDiffSync {
         };
         match captured {
             Ok((root, tree)) => {
+                lock(&inner.turn_starts)
+                    .entry(chat_id.to_owned())
+                    .or_insert_with(|| TurnSnapshot {
+                        root: root.clone(),
+                        tree: tree.clone(),
+                        at,
+                    });
                 // If the working tree is identical to the already-persisted
                 // snapshot for this chat, reuse its pack directly with zero
                 // disk I/O or repacking.
@@ -792,6 +805,7 @@ async fn reconcile(inner: &Arc<DiffSyncInner>, chats: Vec<Chat>, fresh: bool) {
             .map(|chat| chat.id.as_str())
             .collect();
         lock(&inner.turn_trees).retain(|chat_id, _| live.contains(chat_id.as_str()));
+        lock(&inner.turn_starts).retain(|chat_id, _| live.contains(chat_id.as_str()));
     }
 
     // Close entries whose checkout has had no chats for a full grace period;

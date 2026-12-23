@@ -152,6 +152,7 @@ fn render_one(entry: &SessionMessageEntry, options: RenderOptions) -> RenderedMe
             // orchestrator reads the copied history as ordinary turns.
             MessagePart::Fork { .. }
             | MessagePart::Moved { .. }
+            | MessagePart::CodeRestored { .. }
             | MessagePart::AgentContext { .. }
             | MessagePart::MessageSource { .. } => {}
         }

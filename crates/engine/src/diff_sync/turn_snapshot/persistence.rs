@@ -110,11 +110,16 @@ impl TreeSnapshot {
         self.store.persistent.store(false, Ordering::Release);
     }
     pub(in crate::diff_sync) fn skipped_path(&self, path: &str) -> bool {
-        let p = path.as_bytes();
+        self.skips(path.as_bytes())
+    }
+    /// Whether the snapshot left `path` out. Git spells a directory it left
+    /// out whole with a trailing slash.
+    pub(in crate::diff_sync) fn skips(&self, path: &[u8]) -> bool {
         self.skipped.iter().any(|skip| {
-            p == skip
-                || p.strip_prefix(skip.as_slice())
-                    .is_some_and(|tail| tail.starts_with(b"/"))
+            path == skip
+                || path
+                    .strip_prefix(skip.as_slice())
+                    .is_some_and(|tail| skip.ends_with(b"/") || tail.starts_with(b"/"))
         })
     }
     pub(in crate::diff_sync) async fn persist_latest(

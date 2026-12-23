@@ -76,6 +76,7 @@ mod chat_peek;
 mod chat_pull_requests;
 mod chat_shortcuts;
 mod chat_surface;
+mod code_restore;
 mod command_palette;
 mod computer_rows;
 mod devices_page;
@@ -2510,6 +2511,8 @@ pub(super) struct ChatArea {
     /// RPC task is retained separately so rerenders do not cancel it.
     discard_working_tree: Option<DiscardWorkingTreeFlow>,
     discard_working_tree_task: Option<Task<()>>,
+    /// Restoring the code to a reply, from the question to the result.
+    code_restore: Option<code_restore::CodeRestoreFlow>,
     /// Per chat, the files opened in editor tabs, most recent first.
     recent_files: std::collections::HashMap<String, std::collections::VecDeque<String>>,
     pending_workspace_command: Option<crate::composer::WorkspaceCommand>,
@@ -3290,6 +3293,7 @@ impl ChatArea {
             right_tab_scroll: gpui::ScrollHandle::new(),
             discard_working_tree: None,
             discard_working_tree_task: None,
+            code_restore: None,
             recent_files: std::collections::HashMap::new(),
             pending_workspace_command: None,
             pending_panel_choice: None,
@@ -4614,6 +4618,7 @@ impl ChatSurface {
         self.chat.pending_file_closes.clear();
         self.chat.right_plus = Default::default();
         self.chat.discard_working_tree = None;
+        self.chat.code_restore = None;
         for file in self
             .chat
             .files
@@ -6134,9 +6139,10 @@ impl ChatSurface {
                     .find(|chat| &chat.id == chat_id)
                     .cloned();
                 if let Some(source) = source {
-                    self.fork_chat(source, *target, cx);
+                    self.fork_chat(source, *target, None, cx);
                 }
             }
+            TranscriptEvent::RestoreCode(request) => self.open_code_restore(request.clone(), cx),
             TranscriptEvent::FindClosed => self.focus_transcript_composer(&transcript, cx),
             TranscriptEvent::SendUiBlockReply { row_id, text } => {
                 let sent = self.send_transcript_reply(&transcript, text.clone(), cx);
@@ -13977,6 +13983,11 @@ impl Shell {
             cx.notify();
             return true;
         }
+        if self.chat_surface.read(cx).code_restore_open() {
+            self.with_chat(cx, |chat, cx| chat.close_code_restore(cx));
+            cx.notify();
+            return true;
+        }
         if self.chat(cx).discard_working_tree.is_some() {
             self.chat_surface
                 .update(cx, |chat, _| chat.chat.discard_working_tree = None);
@@ -14678,6 +14689,7 @@ impl Shell {
             ));
         }
 
+        overlays.extend(self.render_code_restore_dialog(viewport, cx));
         overlays.extend(self.render_missing_folder_dialog(viewport, window, cx));
         if let Some(update) = self.render_update_prompt(viewport, cx) {
             overlays.push(update);

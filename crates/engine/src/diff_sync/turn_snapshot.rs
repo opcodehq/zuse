@@ -31,6 +31,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
+pub(super) mod history;
 mod persistence;
 pub(super) use persistence::{forget as forget_saved, load as load_saved, sweep_saved};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -93,6 +94,31 @@ impl TreeSnapshot {
 
     pub(in crate::diff_sync) fn has_skipped(&self) -> bool {
         !self.skipped.is_empty()
+    }
+
+    pub(in crate::diff_sync) fn skipped(&self) -> &[Vec<u8>] {
+        &self.skipped
+    }
+
+    /// Run git on `root` with a throwaway index that holds this tree.
+    pub(in crate::diff_sync) async fn checkout_index(
+        &self,
+        root: &Path,
+        index: &Path,
+        args: &[&str],
+        paths: Vec<u8>,
+    ) -> Result<(), EngineError> {
+        for (args, stdin) in [(&["read-tree", self.tree()][..], None), (args, Some(paths))] {
+            let output = snapshot_git(root, &self.store, index, args, stdin).await?;
+            if !output.status.success() {
+                return Err(EngineError::Other(format!(
+                    "git {}: {}",
+                    args[0],
+                    String::from_utf8_lossy(&output.stderr).trim()
+                )));
+            }
+        }
+        Ok(())
     }
 }
 
@@ -269,7 +295,8 @@ fn remove_other_runs(parent: &Path, current: &OsStr) {
         return;
     };
     for entry in entries.flatten() {
-        if entry.file_name() == current || entry.file_name() == OsStr::new("saved") {
+        let name = entry.file_name();
+        if name == current || name == OsStr::new("saved") || name == OsStr::new("history") {
             continue;
         }
         let path = entry.path();
@@ -296,10 +323,21 @@ pub(super) async fn snapshot_tree_onto(
     root: &Path,
     base: Option<&TreeSnapshot>,
 ) -> Result<TreeSnapshot, EngineError> {
+    snapshot_tree_with(repos, root, base, &[]).await
+}
+
+/// [`snapshot_tree_onto`] that also holds `forced`, paths git may ignore by
+/// now, as they are on disk.
+pub(super) async fn snapshot_tree_with(
+    repos: &Repos,
+    root: &Path,
+    base: Option<&TreeSnapshot>,
+    forced: &[Vec<u8>],
+) -> Result<TreeSnapshot, EngineError> {
     // The git children are `kill_on_drop`: timing out takes them down too.
     // Boxed because the future embeds several 64 KiB git read buffers, which
     // callers would otherwise carry inline in their own frames.
-    let snapshot = Box::pin(write_snapshot(repos, root, base));
+    let snapshot = Box::pin(write_snapshot(repos, root, base, forced));
     match tokio::time::timeout(SNAPSHOT_TIMEOUT, snapshot).await {
         Ok(result) => result,
         Err(_) => Err(EngineError::Other(format!(
@@ -368,6 +406,7 @@ async fn write_snapshot(
     repos: &Repos,
     root: &Path,
     base: Option<&TreeSnapshot>,
+    forced: &[Vec<u8>],
 ) -> Result<TreeSnapshot, EngineError> {
     // A custom profile inside a project must never snapshot its own databases
     // or packs recursively, even if the user has not ignored that directory.
@@ -382,6 +421,7 @@ async fn write_snapshot(
             ));
         }
     } else if base.is_none()
+        && forced.is_empty()
         && let Some(clean) = try_clean_head_tree_snapshot(repos, root).await
     {
         return Ok(clean);
@@ -447,6 +487,29 @@ async fn write_snapshot(
             "git add: {}",
             String::from_utf8_lossy(&added.stderr).trim()
         )));
+    }
+    let forced: Vec<u8> = forced
+        .iter()
+        .filter(|path| {
+            std::fs::symlink_metadata(root.join(path_argument(path))).is_ok_and(|m| !m.is_dir())
+        })
+        .flat_map(|path| path.iter().copied().chain([0]))
+        .collect();
+    if !forced.is_empty() {
+        let args = [
+            "--literal-pathspecs",
+            "add",
+            "-f",
+            "--pathspec-from-file=-",
+            "--pathspec-file-nul",
+        ];
+        let added = snapshot_git(root, &store, &index, &args, Some(forced)).await?;
+        if !added.status.success() {
+            return Err(EngineError::Other(format!(
+                "git add: {}",
+                String::from_utf8_lossy(&added.stderr).trim()
+            )));
+        }
     }
     let written = snapshot_git(root, &store, &index, &["write-tree"], None)
         .await

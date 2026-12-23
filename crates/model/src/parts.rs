@@ -363,6 +363,18 @@ pub enum MessagePart {
         #[serde(default)]
         back: bool,
     },
+    /// The person put the files back to how they were after the reply
+    /// `message_id`, written at `message_at` (or, when `undone`, took that
+    /// back). A row of its own; restoring to this entry undoes it. Old
+    /// builds read it as an empty text part.
+    #[serde(rename_all = "camelCase")]
+    CodeRestored {
+        id: String,
+        message_id: String,
+        message_at: i64,
+        #[serde(default)]
+        undone: bool,
+    },
 }
 
 impl MessagePart {
@@ -379,7 +391,8 @@ impl MessagePart {
             | MessagePart::Input { id, .. }
             | MessagePart::Error { id, .. }
             | MessagePart::Fork { id, .. }
-            | MessagePart::Moved { id, .. } => id,
+            | MessagePart::Moved { id, .. }
+            | MessagePart::CodeRestored { id, .. } => id,
         }
     }
 
@@ -440,6 +453,7 @@ impl MessagePart {
                 ..
             } => source_chat_id.len() + source_title.len(),
             MessagePart::Moved { destination, .. } => destination.len(),
+            MessagePart::CodeRestored { message_id, .. } => message_id.len(),
         }
     }
 }

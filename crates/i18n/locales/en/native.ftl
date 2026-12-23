@@ -940,3 +940,27 @@ native-background_work_open_agent = Open agent
 
 # Context: composer, caption under an attached context card's title (for example a pull request under review).
 native-context_for_message = Context for this message
+
+# Context: a reply's footer button, and the menu it opens.
+native-code_restore = Restore code
+
+# Context: menu item under a reply; puts the project's files back to how they were after that reply.
+native-code_restore_here = Restore code to here
+
+# Context: menu item under a reply; also continues in a new conversation that ends at that reply.
+native-code_restore_fork = Restore code and fork from here
+
+# Context: transcript divider after restoring files. $at is the reply's date and time.
+native-code_restore_done = Code restored to the message from { $at }
+
+# Context: transcript divider after undoing a restore of files.
+native-code_restore_undone = Code restore undone
+
+# Context: button on the transcript divider of a restore.
+native-code_restore_undo = Undo
+
+# Context: button on the transcript divider of an undone restore; restores the files again.
+native-code_restore_again = Restore again
+
+# Context: shown when the chat's computer runs a version without this feature.
+native-code_restore_old_device = This chat's device is running an older Zuse. Update it to restore code.

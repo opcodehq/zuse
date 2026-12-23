@@ -705,6 +705,12 @@ impl EngineCore {
                 turn_diff.note_turn_start(&chat_id, &cwd).await;
             })
         }));
+        // Turn ends save the tree under the reply, for restoring the code to it.
+        let turn_ends = diff_sync.clone();
+        sessions.set_turn_end_listener(Arc::new(move |chat_id, cwd, reply| {
+            let turn_ends = turn_ends.clone();
+            Box::pin(async move { turn_ends.note_turn_end(chat_id, cwd, reply).await })
+        }));
         let spaces_sync = SpacesSync::start(repos.clone(), workspace.clone(), &device_id);
         boot.mark("diff_spaces_sync");
         let managed_access =
@@ -1117,7 +1123,8 @@ impl EngineCore {
         .with_slack_links(self.slack_links.clone())
         .with_pull_request_links(self.pull_request_links.clone())
         .with_previews(self.previews.clone())
-        .with_harness_updates(self.harness_updates.clone());
+        .with_harness_updates(self.harness_updates.clone())
+        .with_chat_runtime(self.chat_runtime.clone());
         if let Some(links) = self.links() {
             rpc = rpc.with_links(links);
         }

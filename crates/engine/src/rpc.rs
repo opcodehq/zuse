@@ -56,6 +56,7 @@ mod attention_tests;
 mod automations;
 #[cfg(unix)]
 mod cloud_move;
+mod code_restore;
 mod code_reviews;
 mod creation_sources;
 mod desktop_import;
@@ -831,6 +832,7 @@ pub struct EngineRpc {
     harness_updates: Option<crate::harness_updates::HarnessUpdateCoordinator>,
     engine_info: EngineInfo,
     desktop_import_profile: Option<std::path::PathBuf>,
+    chat_runtime: Option<crate::ChatRuntime>,
 }
 
 impl EngineRpc {
@@ -920,7 +922,13 @@ impl EngineRpc {
             harness_updates: None,
             engine_info,
             desktop_import_profile: None,
+            chat_runtime: None,
         }
+    }
+
+    pub(crate) fn with_chat_runtime(mut self, runtime: crate::ChatRuntime) -> Self {
+        self.chat_runtime = Some(runtime);
+        self
     }
 
     pub fn with_automations(mut self, service: crate::automations::Automations) -> Self {
@@ -1854,6 +1862,7 @@ impl EngineRpc {
                 self.workspace.delete_chat(&chat_id).map_err(failed)?;
                 self.simulators.forget_chat(&chat_id);
                 self.doc_host.purge_chat(&chat_id);
+                self.diff_sync.forget_chat(&chat_id);
                 Ok(())
             }
             MutateParams::RenameDevice { device_id, name } => self
@@ -3598,6 +3607,12 @@ impl EngineRpc {
         ) {
             return self.code_review(method, params).await;
         }
+        if matches!(
+            method,
+            methods::GET_CODE_RESTORE | methods::PREVIEW_CODE_RESTORE | methods::RESTORE_CODE
+        ) {
+            return self.code_restore(method, params).await;
+        }
         let _filesystem_admission = if spec.admission == methods::Admission::Filesystem {
             let lease = match params["chatId"].as_str() {
                 Some(id) => self.sessions.chat_admission(id).await,
@@ -5094,6 +5109,10 @@ impl EngineRpc {
                     /// side chat's parent so the copy lists as a sibling.
                     #[serde(default)]
                     parent_chat_id: Option<String>,
+                    /// The last reply the copy keeps; the latest completed
+                    /// one when absent.
+                    #[serde(default)]
+                    through_message_id: Option<String>,
                     /// Where the copy lands; a side chat when absent.
                     #[serde(default)]
                     placement: ForkPlacement,
@@ -5183,7 +5202,14 @@ impl EngineRpc {
                     .iter()
                     .rposition(|entry| {
                         entry.role == zuse_doc::MessageRole::Assistant
-                            && entry.status == Some(zuse_doc::MessageStatus::Complete)
+                            && match &p.through_message_id {
+                                // A stopped reply is a fine place to end.
+                                Some(id) => {
+                                    *id == entry.id
+                                        && entry.status != Some(zuse_doc::MessageStatus::Streaming)
+                                }
+                                None => entry.status == Some(zuse_doc::MessageStatus::Complete),
+                            }
                     })
                     .ok_or_else(|| {
                         RpcError::Failed("Wait for a completed response before forking".into())
@@ -5224,6 +5250,13 @@ impl EngineRpc {
                 for entry in entries[..=boundary]
                     .iter()
                     .filter(|entry| !existing.iter().any(|e| e.id == entry.id))
+                    // The saved files a restore can undo stay with the source.
+                    .filter(|entry| {
+                        !entry
+                            .parts
+                            .iter()
+                            .any(|part| matches!(part, zuse_doc::MessagePart::CodeRestored { .. }))
+                    })
                 {
                     let mut entry = entry.clone();
                     // Historical approvals belong to the source runtime; they

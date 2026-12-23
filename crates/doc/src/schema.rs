@@ -91,6 +91,14 @@ struct DocPartJson {
     destination: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     back: Option<bool>,
+    /// Code restore (`kind: "codeRestored"`, additive): the reply the files
+    /// went back to, when it was written, and whether this took it back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    message_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    message_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    undone: Option<bool>,
     /// Tool output summary (additive — absent on old rows and old writers;
     /// pre-strip writers stored up to 4KB of capped output here).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -269,6 +277,19 @@ fn to_doc_part(part: &MessagePart) -> Result<DocPartJson, DocError> {
             back: back.then_some(true),
             ..Default::default()
         },
+        MessagePart::CodeRestored {
+            id,
+            message_id,
+            message_at,
+            undone,
+        } => DocPartJson {
+            id: id.clone(),
+            kind: "codeRestored".into(),
+            message_id: Some(message_id.clone()),
+            message_at: Some(*message_at),
+            undone: undone.then_some(true),
+            ..Default::default()
+        },
     })
 }
 
@@ -369,6 +390,12 @@ fn from_doc_part(p: DocPartJson) -> MessagePart {
             id: p.id,
             destination: p.destination.unwrap_or_default(),
             back: p.back.unwrap_or(false),
+        },
+        "codeRestored" => MessagePart::CodeRestored {
+            id: p.id,
+            message_id: p.message_id.unwrap_or_default(),
+            message_at: p.message_at.unwrap_or_default(),
+            undone: p.undone.unwrap_or(false),
         },
         _ => MessagePart::Text {
             id: p.id,

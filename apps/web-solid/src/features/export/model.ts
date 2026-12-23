@@ -181,6 +181,9 @@ function blocksOf(entry: SessionMessageEntry, outputs: ReadonlyMap<string, strin
       case "fork":
         blocks.push({ kind: "note", text: `Forked from "${part.sourceTitle}"`, failed: false });
         break;
+      case "codeRestored":
+        blocks.push({ kind: "note", text: part.undone ? "Code restore undone" : "Code restored to an earlier message", failed: false });
+        break;
       case "input": {
         if (isApproval(part)) break;
         const asked = questionsOf(part).filter((q) => q.question);
