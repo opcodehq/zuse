@@ -76,6 +76,8 @@ pub(super) struct Seen {
     pub position: i64,
     /// The server gave its current attempt to a computer.
     pub leased: bool,
+    /// Its current attempt waits for a person's answer.
+    pub asks: bool,
     pub row: Value,
 }
 
@@ -140,6 +142,9 @@ impl Snapshot {
                 ran: attempt.as_ref().is_some_and(|a| !a["started_at"].is_null()),
                 position: row["position"].as_i64().unwrap_or(0),
                 leased: leased == Some(true),
+                asks: attempt
+                    .as_ref()
+                    .is_some_and(|a| a["state"] == "waiting-input"),
                 row,
             };
             if messages.insert(id.clone(), seen).is_some() {
@@ -225,6 +230,8 @@ pub(super) struct Model {
     pub answers_owed: u32,
     /// A person edited or moved a waiting message in this run.
     pub rearranged: bool,
+    /// The computer's runtime is from before `acted`.
+    pub old: bool,
 }
 
 /// The plan's origin table: whose message may start a sleeping computer. An
@@ -256,11 +263,17 @@ fn legal(from: S, to: S) -> bool {
 
 impl Model {
     /// Whether `attempt` of `id` acted. The plan's I4 means what the turn
-    /// did; its retry rule reads what the server was told. While they differ
-    /// (`Gap::ActedUnreported`) the model follows the rule.
+    /// did; its retry rule reads what the server was told. A runtime that
+    /// knows `acted` says that it acts before it does, so there the two are
+    /// one. A runtime from before `acted` cannot: for it the plan's rule
+    /// stands as written (a turn that never reported running runs again), and
+    /// the model follows the rule.
+    fn as_told(&self) -> bool {
+        self.old || gaps::open(Gap::ActedUnreported)
+    }
     pub(super) fn acted(&self, id: &str, attempt: i64) -> bool {
         self.known.get(id).is_some_and(|known| {
-            if gaps::open(Gap::ActedUnreported) {
+            if self.as_told() {
                 known.told.contains(&attempt)
             } else {
                 known.acted.contains(&attempt)
@@ -270,7 +283,7 @@ impl Model {
     /// The last attempt of `id` that acted, by the same reading.
     pub(super) fn last_acted(&self, id: &str) -> Option<i64> {
         let known = self.known.get(id)?;
-        if gaps::open(Gap::ActedUnreported) {
+        if self.as_told() {
             known.told.iter().max().copied()
         } else {
             known.acted.iter().max().copied()
@@ -605,6 +618,10 @@ impl Model {
                 .into_iter()
                 .filter(|id| used(after, id) > used(before, id))
                 .collect();
+            if counted.is_empty() && self.answers_owed > 0 {
+                events.push(format!("wake_started wakes={} for an answer", after.wakes));
+                return Ok(events);
+            }
             if counted.is_empty() {
                 return Err(
                     "I6: the server started the computer and counted the wake for no unstarted message"

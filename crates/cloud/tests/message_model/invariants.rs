@@ -387,6 +387,28 @@ pub(super) async fn at_rest(world: &World<'_>) -> Result<(), String> {
                     ));
                 }
             }
+            // A turn that asked a person and was never answered waits for
+            // them. An answer the server took reaches it, or it ends.
+            S::Started
+                if seen.asks
+                    && seen
+                        .command
+                        .as_ref()
+                        .is_some_and(|command| !world.taken.contains(command))
+                    && !world.model.plan => {}
+            S::Started if seen.asks => {
+                let command = seen.command.clone().unwrap_or_default();
+                return Err(if world.taken.contains(&command) {
+                    format!(
+                        "answer: the server took the answer to the question of {id} and its turn still waits at rest"
+                    )
+                } else {
+                    format!(
+                        "answer: the question of {id} still waits at rest and its answer was refused with a plan present: {:?}",
+                        world.refused.get(&command)
+                    )
+                });
+            }
             S::Delivered | S::Started => {
                 return Err(format!(
                     "liveness: {id} is {:?} at rest: the conversation reads busy and nothing runs",

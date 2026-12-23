@@ -78,11 +78,17 @@ pub(super) async fn renew(db: &db::Db, now: i64) {
 /// running. `op` is the pause's id.
 pub(super) async fn sleep(db: &db::Db, op: &str, now: i64) {
     let ids = &db.ids;
-    let generation: i64 = db.workspace().await["request_config"]["runtimeGeneration"]
+    let row = db.workspace().await;
+    let generation: i64 = row["request_config"]["runtimeGeneration"]
         .as_i64()
         .unwrap_or(1);
+    // The disk it has now: a restored computer has another.
+    let disk = row["request_config"]["rustRuntimeStorage"]["storageIncarnationId"]
+        .as_str()
+        .unwrap_or(&ids.disk)
+        .to_owned();
     sqlx::query("INSERT INTO zuse_rust_lifecycle_operations(operation_id,workspace_id,command_id,generation,source_machine_id,storage_incarnation_id,action,phase,created_at,updated_at) VALUES($1,$2,$1,$5,$6,$3,'pause','paused',$4,$4)")
-        .bind(op).bind(&ids.workspace).bind(&ids.disk).bind(now).bind(generation).bind(&ids.machine).execute(&db.pool).await.unwrap();
+        .bind(op).bind(&ids.workspace).bind(&disk).bind(now).bind(generation).bind(&ids.machine).execute(&db.pool).await.unwrap();
     sqlx::query("UPDATE api_cloud_workspaces SET state='paused',desired_state='paused',runtime_state='offline',status_code='paused',request_config=request_config||$2,revision=revision+1 WHERE workspace_id=$1")
         .bind(&ids.workspace).bind(json!({"rustLifecycleOperation":{"id":op,"action":"pause","phase":"paused"}}))
         .execute(&db.pool).await.unwrap();

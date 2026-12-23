@@ -45,7 +45,9 @@ pub(super) enum Gap {
     SealedWake,
     /// I4: an attempt that acted never runs again by itself. The retry rule
     /// reads the last report the server took; a turn that acted and whose
-    /// computer was lost before that report arrived runs again.
+    /// computer was lost before that report arrived would run again. Closed
+    /// by the runtime saying that it acts before it does (the model's
+    /// computer does); a runtime from before `acted` keeps the plan's rule.
     ActedUnreported,
 }
 
@@ -54,7 +56,6 @@ pub(super) const OPEN: &[Gap] = &[
     Gap::FileExpiry,
     Gap::RetryOrder,
     Gap::SealedWake,
-    Gap::ActedUnreported,
 ];
 
 /// Named cases that fail today because of an open gap: the case, the finding

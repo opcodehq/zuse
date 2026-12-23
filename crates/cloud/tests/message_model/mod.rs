@@ -52,10 +52,19 @@ fn old_runtime(seed: u64) -> bool {
     seed % 5 == 4
 }
 
+/// One seed of every shard's fifty starts from a history of 200 finished
+/// messages (I9: every record stays reachable).
+fn long_history(seed: u64) -> bool {
+    (seed / SHARDS) % 50 == 37
+}
+
 /// One seed, start to rest. The error is the full report.
 async fn run(db: &db::Db, seed: u64) -> Result<usize, String> {
     let mut world = World::new(db, seed, old_runtime(seed)).await;
     let outcome = async {
+        if long_history(seed) {
+            world.history(200).await?;
+        }
         for _ in 0..STEPS {
             let step = world.choose();
             world.step(step).await?;

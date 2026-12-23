@@ -69,6 +69,8 @@ pub(super) enum Step {
     Ack(String),
     Begin(String),
     Run(String),
+    /// The turn says that it is about to act (a runtime that knows `acted`).
+    Intend(String),
     Act(String),
     End {
         command: String,
@@ -114,6 +116,11 @@ pub(super) enum Step {
     Answer(String),
     /// The sleeping computer is archived and restored: a new disk.
     Replace,
+    /// The computer starts a turn of its own (a project automation), says
+    /// that it runs, ends it.
+    OwnStart,
+    OwnBeat,
+    OwnEnd,
     /// An agent sends a message into the conversation: a worker thread's
     /// report to its Intern, or an agent of another conversation.
     Agent {
@@ -146,8 +153,19 @@ pub(super) struct World<'a> {
     fault: db::Armed,
     /// Faults armed so far.
     faults: u32,
-    /// Messages agents sent so far.
+    /// Messages agents sent so far, and how many they may send.
     agents: u32,
+    agent_budget: u32,
+    /// Questions turns asked so far, by command.
+    asked: std::collections::BTreeSet<String>,
+    /// Commands whose answer the server took.
+    pub taken: std::collections::BTreeSet<String>,
+    /// Commands whose answer the server refused, and how.
+    pub refused: BTreeMap<String, Vec<String>>,
+    /// Times the computer was archived and restored.
+    replaces: u32,
+    /// Turns the computer started itself.
+    owns: u32,
     /// Acts pressed so far: each has its own identity.
     pressed: u32,
     /// The clock passed the age at which today's server deletes a file.
@@ -174,6 +192,7 @@ impl<'a> World<'a> {
         db.computer(&servers[0], old_runtime).await;
         let mut model = Model {
             plan: true,
+            old: old_runtime,
             ..Model::default()
         };
         let launch = db.ids.launch_message();
@@ -210,6 +229,12 @@ impl<'a> World<'a> {
             fault,
             faults: 0,
             agents: 0,
+            agent_budget: 2,
+            asked: Default::default(),
+            taken: Default::default(),
+            refused: BTreeMap::new(),
+            replaces: 0,
+            owns: 0,
             pressed: 0,
             expired: false,
             disk: None,
@@ -223,6 +248,64 @@ impl<'a> World<'a> {
     }
     fn machine(&self) -> Machine {
         lifecycle::machine(&self.last.workspace)
+    }
+
+    /// Nothing keeps the computer awake: no turn works, on it or by the
+    /// server's books, and it has said all it had to say. A turn that waits
+    /// for a person's answer does not keep it awake.
+    fn idle(&self) -> bool {
+        !self.computer.working()
+            && self.computer.outbox.is_empty()
+            && self
+                .last
+                .messages
+                .values()
+                .all(|seen| !seen.state.attempt_open() || seen.asks)
+    }
+
+    /// Questions a person may answer now: asked, not taken yet, tried at
+    /// most once.
+    fn open_questions(&self) -> Vec<String> {
+        self.asked
+            .iter()
+            .filter(|command| {
+                !self.taken.contains(*command)
+                    && self.refused.get(*command).map_or(0, Vec::len) < 2
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// `count` messages run to their end before anything else happens: a
+    /// long history (I9). A worker thread's reports, so no client is needed.
+    pub(super) async fn history(&mut self, count: u32) -> Result<(), String> {
+        self.say("scheduler", format!("history: {count} finished messages first"));
+        for n in 0..=count {
+            // The launch first, then one message at a time.
+            if n > 0 {
+                self.agent_budget = self.agents + 1;
+                self.step(Step::Agent { report: true }).await?;
+            }
+            self.step(Step::Drain(0)).await?;
+            self.step(Step::Lease).await?;
+            let Some(command) = self.computer.in_phase(Phase::Leased).first().cloned() else {
+                return Err(format!("history: message {n} was not given to the computer"));
+            };
+            self.step(Step::Admit(command.clone())).await?;
+            self.step(Step::Ack(command.clone())).await?;
+            self.step(Step::Begin(command.clone())).await?;
+            self.step(Step::Report { heard: true }).await?;
+            self.step(Step::Run(command.clone())).await?;
+            self.step(Step::Report { heard: true }).await?;
+            self.step(Step::End {
+                command,
+                failed: false,
+            })
+            .await?;
+            self.step(Step::Report { heard: true }).await?;
+        }
+        self.agent_budget = self.agents + 2;
+        Ok(())
     }
 
     /// Every step some actor could take now, with how often to pick it.
@@ -406,7 +489,15 @@ impl<'a> World<'a> {
                 }
             }
             for command in self.computer.in_phase(Phase::Running) {
-                steps.push((5, Step::Act(command.clone())));
+                let turn = &self.computer.journal[&command];
+                if self.computer.old {
+                    steps.push((5, Step::Act(command.clone())));
+                } else if !turn.intends {
+                    steps.push((5, Step::Intend(command.clone())));
+                } else if !self.computer.outbox.iter().any(|r| r.command == command) {
+                    // It acts only once the server took that it does.
+                    steps.push((6, Step::Act(command.clone())));
+                }
                 steps.push((
                     2,
                     Step::End {
@@ -423,6 +514,13 @@ impl<'a> World<'a> {
                 ));
             }
             for command in self.computer.in_phase(Phase::Acted) {
+                if self.computer.journal[&command].asking.is_some() {
+                    // It waits for its answer.
+                    continue;
+                }
+                if self.asked.len() < 2 && !self.asked.contains(&command) {
+                    steps.push((2, Step::Ask(command.clone())));
+                }
                 steps.push((
                     6,
                     Step::End {
@@ -443,12 +541,14 @@ impl<'a> World<'a> {
                 steps.push((1, Step::Report { heard: false }));
             }
             steps.push((2, Step::Kill));
-            if !self.last.busy()
-                && !self.computer.busy()
-                && self.computer.outbox.is_empty()
-                && self.sleeps < 3
-            {
+            if self.idle() && self.sleeps < 3 {
                 steps.push((2, Step::Sleep));
+            }
+            if self.computer.own {
+                steps.push((2, Step::OwnBeat));
+                steps.push((4, Step::OwnEnd));
+            } else if !self.computer.busy() && self.owns < 2 {
+                steps.push((1, Step::OwnStart));
             }
         }
         if !self.computer.alive && machine == Machine::Up {
@@ -465,7 +565,13 @@ impl<'a> World<'a> {
         steps.push((3, Step::Tick(31_000)));
         steps.push((2, Step::Tick(301_000)));
         steps.push((1, Step::Tick(1_260_000)));
-        if self.agents < 2 {
+        for command in self.open_questions() {
+            steps.push((3, Step::Answer(command)));
+        }
+        if machine == Machine::Asleep && self.replaces < 1 {
+            steps.push((1, Step::Replace));
+        }
+        if self.agents < self.agent_budget {
             steps.push((1, Step::Agent { report: true }));
             steps.push((1, Step::Agent { report: false }));
         }
@@ -1129,7 +1235,34 @@ impl<'a> World<'a> {
                     format!("started message={message} attempt={attempt} command={command}"),
                 );
             }
+            Step::Intend(command) => {
+                self.computer.intend(&command);
+                self.say("runtime", format!("acting_announced command={command}"));
+            }
+            Step::OwnStart => {
+                self.owns += 1;
+                self.computer.own = true;
+                let said = server::activity(&self.servers[1], &ids, now).await;
+                self.say("runtime", format!("own_turn_started activity={said}"));
+            }
+            Step::OwnBeat => {
+                let said = server::activity(&self.servers[1], &ids, now).await;
+                self.say("runtime", format!("own_turn_runs activity={said}"));
+            }
+            Step::OwnEnd => {
+                self.computer.own = false;
+                self.say("runtime", "own_turn_finished".into());
+            }
             Step::Act(command) => {
+                let turn = &self.computer.journal[&command];
+                if !self.computer.old
+                    && (!turn.intends
+                        || self.computer.outbox.iter().any(|r| r.command == command))
+                {
+                    return Err(format!(
+                        "harness: {command} acts before the server took that it does"
+                    ));
+                }
                 self.computer.advance(&command, Phase::Acted, None);
                 let (message, attempt) = self.model.attempt_of[&command].clone();
                 self.model
@@ -1389,6 +1522,7 @@ impl<'a> World<'a> {
                 self.say("clock", "+7 days: unsent uploads are past their age".into());
             }
             Step::Ask(command) => {
+                self.asked.insert(command.clone());
                 let request = self.computer.ask(&command);
                 let (message, attempt) = self.model.attempt_of[&command].clone();
                 self.model
@@ -1407,8 +1541,16 @@ impl<'a> World<'a> {
                 let said =
                     server::answer(&self.servers[0], &ids, &key, &format!("ask:{command}"), now)
                         .await;
-                if said.is_ok() {
-                    self.model.answers_owed += 1;
+                match &said {
+                    Ok(_) => {
+                        self.model.answers_owed += 1;
+                        self.taken.insert(command.clone());
+                    }
+                    Err(code) => self
+                        .refused
+                        .entry(command.clone())
+                        .or_default()
+                        .push(code.clone()),
                 }
                 self.say(
                     "api-0",
@@ -1423,6 +1565,7 @@ impl<'a> World<'a> {
                 self.answers.insert(key, said);
             }
             Step::Replace => {
+                self.replaces += 1;
                 let disk = format!("{}:restored", self.db.ids.disk);
                 let generation = lifecycle::replace(self.db, &disk, self.computer.old, now).await;
                 self.disk = Some(disk.clone());
@@ -1488,6 +1631,12 @@ impl<'a> World<'a> {
             while !self.replies.is_empty() {
                 self.step(Step::Hear(0)).await?;
             }
+            for command in self.open_questions() {
+                self.step(Step::Answer(command)).await?;
+            }
+            if self.computer.own {
+                self.step(Step::OwnEnd).await?;
+            }
             self.step(Step::Drain(0)).await?;
             match self.machine() {
                 Machine::Pausing => self.step(Step::PauseDone).await?,
@@ -1525,9 +1674,25 @@ impl<'a> World<'a> {
                     }
                 }
                 for command in self.computer.in_phase(Phase::Running) {
-                    self.step(Step::Act(command)).await?;
+                    if !self.computer.old && !self.computer.journal[&command].intends {
+                        self.step(Step::Intend(command)).await?;
+                    }
+                }
+                for _ in 0..self.computer.outbox.len() {
+                    self.step(Step::Report { heard: true }).await?;
+                }
+                for command in self.computer.in_phase(Phase::Running) {
+                    if self.computer.old
+                        || (self.computer.journal[&command].intends
+                            && !self.computer.outbox.iter().any(|r| r.command == command))
+                    {
+                        self.step(Step::Act(command)).await?;
+                    }
                 }
                 for command in self.computer.in_phase(Phase::Acted) {
+                    if self.computer.journal[&command].asking.is_some() {
+                        continue;
+                    }
                     self.step(Step::End {
                         command,
                         failed: false,
@@ -1585,10 +1750,19 @@ impl<'a> World<'a> {
             .computer
             .journal
             .values()
-            .map(|turn| format!("{}:{:?}:{}", turn.command, turn.phase, turn.acked))
+            .map(|turn| {
+                format!(
+                    "{}:{:?}:{}:{:?}:{}",
+                    turn.command, turn.phase, turn.acked, turn.asking, turn.intends
+                )
+            })
             .collect();
         format!(
-            "{messages:?}|{rows:?}|{turns:?}|{}|{:?}|{}|{:?}|{}",
+            "{messages:?}|{rows:?}|{turns:?}|{}|{}|{:?}|{}|{}|{:?}|{}|{:?}|{}",
+            self.taken.len(),
+            self.computer.own,
+            self.refused,
+            self.model.answers_owed,
             self.computer.outbox.len(),
             self.machine(),
             self.computer.alive,

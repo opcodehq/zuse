@@ -43,6 +43,9 @@ pub(super) struct Turn {
     pub revision: i64,
     /// The question its turn waits on, by the request's id.
     pub asking: Option<String>,
+    /// It wrote down that it is about to act and reports so. It acts only
+    /// once the server took that report: what it did is never unknown there.
+    pub intends: bool,
 }
 
 #[derive(Clone)]
@@ -65,6 +68,9 @@ pub(super) struct Computer {
     /// Every command that is not a turn (an answer, a Stop), once per time
     /// it was handed to this computer.
     pub controls: Vec<String>,
+    /// A turn the computer started itself (a project automation) runs. The
+    /// server gave it no command for it.
+    pub own: bool,
 }
 
 impl Computer {
@@ -76,6 +82,7 @@ impl Computer {
             journal: BTreeMap::new(),
             outbox: VecDeque::new(),
             controls: vec![],
+            own: false,
         }
     }
 
@@ -114,6 +121,7 @@ impl Computer {
                 acked: false,
                 revision: 0,
                 asking: None,
+                intends: false,
             },
         );
     }
@@ -131,9 +139,29 @@ impl Computer {
 
     /// Whether a turn occupies the conversation on the computer.
     pub(super) fn busy(&self) -> bool {
-        self.journal
-            .values()
-            .any(|turn| matches!(turn.phase, Phase::Starting | Phase::Running | Phase::Acted))
+        self.own
+            || self
+                .journal
+                .values()
+                .any(|turn| matches!(turn.phase, Phase::Starting | Phase::Running | Phase::Acted))
+    }
+
+    /// Whether anything keeps the computer from going to sleep: a turn that
+    /// works, or a command it has and has not begun. A turn that waits for a
+    /// person's answer does not.
+    pub(super) fn working(&self) -> bool {
+        self.own
+            || self
+                .journal
+                .values()
+                .any(|turn| turn.phase < Phase::Ended && turn.asking.is_none())
+    }
+
+    /// Before its first tool call or output a turn says that it acts. A
+    /// runtime from before `acted` says nothing.
+    pub(super) fn intend(&mut self, command: &str) {
+        self.append(command, E::Running, None, Some(true));
+        self.journal.get_mut(command).unwrap().intends = true;
     }
 
     fn append(&mut self, command: &str, state: E, code: Option<&'static str>, acted: Option<bool>) {
@@ -157,8 +185,7 @@ impl Computer {
             // A runtime that knows `acted` says so on every report.
             Phase::Starting => self.append(command, E::Starting, None, Some(false)),
             Phase::Running => self.append(command, E::Running, None, Some(false)),
-            // A report of its own only where the server can read `acted`.
-            Phase::Acted if !self.old => self.append(command, E::Running, None, Some(true)),
+            // It said so before (`intend`), where the server can read it.
             Phase::Acted => {}
             Phase::Ended => {
                 let state = if code.is_some() {
@@ -166,7 +193,7 @@ impl Computer {
                 } else {
                     E::Completed
                 };
-                let acted = from >= Phase::Acted;
+                let acted = from >= Phase::Acted || self.journal[command].intends;
                 self.append(command, state, code, Some(acted));
             }
             Phase::Leased => unreachable!("a turn is never leased twice in its journal"),
@@ -205,10 +232,13 @@ impl Computer {
         self.generation = generation;
         self.journal.clear();
         self.outbox.clear();
+        self.own = false;
     }
 
     pub(super) fn kill(&mut self) {
         self.alive = false;
+        // A turn of its own dies with the process: nobody asked for it.
+        self.own = false;
     }
 
     /// The process starts again on the same disk, as generation `generation`.
@@ -236,7 +266,8 @@ impl Computer {
                         &command,
                         E::OutcomeUnknown,
                         Some("runtime-process-lost"),
-                        Some(phase == Phase::Acted),
+                        // One that meant to act may have.
+                        Some(phase == Phase::Acted || self.journal[&command].intends),
                     );
                     self.journal.get_mut(&command).unwrap().phase = Phase::Ended;
                     said.push(format!("{command}: lost while running"));

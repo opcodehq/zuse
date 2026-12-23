@@ -547,6 +547,17 @@ pub(super) async fn report(
         .map_err(|error| error.code.to_owned())
 }
 
+/// The computer says that a turn it started itself is running.
+pub(super) async fn activity(control: &RuntimeControl, ids: &db::Ids, now: i64) -> String {
+    match control
+        .runtime_activity(&ids.workspace, &ids.credential, now)
+        .await
+    {
+        Ok(()) => "taken".into(),
+        Err(error) => format!("error={}", error.code),
+    }
+}
+
 /// The stored content and settings of a message, opened the way the server
 /// opens it to send it.
 pub(super) fn stored_input(

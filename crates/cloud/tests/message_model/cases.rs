@@ -152,7 +152,14 @@ async fn bring(world: &mut World<'_>, id: &str, phase: Phase) -> Result<String, 
             }
             Phase::Starting => world.step(Step::Begin(command.clone())).await?,
             Phase::Running => world.step(Step::Run(command.clone())).await?,
-            Phase::Acted => world.step(Step::Act(command.clone())).await?,
+            Phase::Acted => {
+                if !world.computer.old {
+                    // It says that it acts, and acts once the server knows.
+                    world.step(Step::Intend(command.clone())).await?;
+                    reports(world).await?;
+                }
+                world.step(Step::Act(command.clone())).await?
+            }
             _ => {
                 world
                     .step(Step::End {
