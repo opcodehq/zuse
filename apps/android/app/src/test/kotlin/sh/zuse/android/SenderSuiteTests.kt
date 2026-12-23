@@ -139,6 +139,8 @@ class SenderSuiteTests(private val name: String, private val killAfter: Int) {
     private lateinit var network: Network
     private lateinit var model: WorkspaceViewModel
     private val sent = LinkedHashMap<String, Sent>()
+    /** Labels whose draft was sent as another message: seen as a draft then, and not one any more. */
+    private val resent = HashSet<String>()
     /** The chat on screen, which a restart opens again. */
     private var open: Pair<String, String>? = null
     private var upload: Upload? = null
@@ -293,19 +295,59 @@ class SenderSuiteTests(private val name: String, private val killAfter: Int) {
         assertEquals("", model.draft)
     }
 
+    /** The draft a message became is changed and sent: a new message with the files the draft has, none uploaded again. */
+    private fun sendDraft(step: JsonElement) {
+        val of = sent.getValue(step.text("of")!!)
+        show(of.workspace, of.session)
+        if (step.text("label")!! !in sent) {
+            until("has ${step.text("of")} back as a draft, text and files") {
+                row(of) == null && of.text in model.draft && model.attachments.containsAll(of.files) && !model.sending
+            }
+            neverBoth()
+            resent += step.text("of")!!
+            model.updateDraft(step.text("text")!!)
+            model.send()
+        }
+        var id: String? = null
+        until("saves ${step.text("label")} before anything is sent") {
+            id =
+                saved(of).outbox.firstOrNull { it.text == step.text("text") && it.body.isNotEmpty() }?.messageId
+                    ?: log().array("requests").firstOrNull { it.text("route") == "submit" && "\"text\":\"${step.text("text")}\"" in it.text("body").orEmpty() }?.text("messageId")
+            id != null
+        }
+        sent[step.text("label")!!] = Sent(id!!, of.workspace, of.session, step.text("text")!!, of.files)
+    }
+
     private fun act(step: JsonElement) {
         val message = sent.getValue(step.text("label")!!)
         when (step.text("verb")) {
             "cancel" -> {
                 show(message.workspace, message.session)
-                if (row(message) != null) {
-                    // Still on its way: the outbox's own cancel, to have it back.
-                    model.rewriteSending(message.id)
-                    until("saves the cancel") { row(message)?.cancelling != false }
-                } else {
-                    // The server's by now: taken back from the queue, as a person does.
-                    model.rewrite(MessageQueue.Row(message.id, message.id, message.text, 0, false, 0))
-                    until("saves the cancel") { row(message) != null || log().array("requests").any { it.text("route") == "act" && it.text("messageId") == message.id } }
+                // Remove, or Edit: the same cancel at the server, and only Edit wants the message back.
+                val discard = step.flag("discard")
+                var onItsWay = false
+                var asRecord = false
+                until("saves the cancel") {
+                    val now = row(message)
+                    when {
+                        now?.cancelling == true -> true
+                        log().array("requests").any { it.text("route") == "act" && it.text("messageId") == message.id } -> true
+                        // Still on its way: the outbox's own cancel.
+                        now != null && !onItsWay -> {
+                            onItsWay = true
+                            if (discard) model.removeSending(message.id) else model.rewriteSending(message.id)
+                            false
+                        }
+                        // The server's by now, maybe since the tap above, which then did nothing: the
+                        // person sees it turn into a waiting message and acts on that.
+                        now == null && !asRecord -> {
+                            asRecord = true
+                            val shown = model.queue.rows.firstOrNull { it.messageId == message.id } ?: MessageQueue.Row(message.id, message.id, message.text, 0, false, 0)
+                            if (discard) model.actOnQueue(QueueAction.Remove, shown) else model.rewrite(shown)
+                            false
+                        }
+                        else -> false
+                    }
                 }
             }
             "edit" -> {
@@ -327,6 +369,7 @@ class SenderSuiteTests(private val name: String, private val killAfter: Int) {
         when (kind) {
             "send" -> send(step)
             "act" -> act(step)
+            "send-draft" -> sendDraft(step)
             "kill" -> kill()
             "restart" -> launch()
             "offline" -> network.offline = true
@@ -358,6 +401,7 @@ class SenderSuiteTests(private val name: String, private val killAfter: Int) {
         for ((label, wanted) in (expect.field("states") as? JsonObject).orEmpty())
             if (state(sent.getValue(label).id) != wanted.jsonPrimitive.content) wrong += "$label is ${state(sent.getValue(label).id)} at the server, not $wanted"
         for ((label, wanted) in expect.field("client").jsonObject) {
+            if (label in resent) continue
             val message = sent.getValue(label)
             val held = saved(message)
             val row = held.outbox.firstOrNull { it.messageId == message.id }
@@ -372,6 +416,8 @@ class SenderSuiteTests(private val name: String, private val killAfter: Int) {
                     "record" -> row == null && !drafted && stands && (!shows(message) || (shown && !composed && model.sendingMessages.none { it.messageId == message.id }))
                     // Back in its chat's composer, text and files; nothing on its way, nothing at the server.
                     "draft" -> (row == null || row.refusal != null) && drafted && !stands && (!shows(message) || composed)
+                    // Removed: nowhere at all.
+                    "discarded" -> row == null && !drafted && !stands && (!shows(message) || (!composed && model.sendingMessages.none { it.messageId == message.id } && model.queue.rows.none { it.messageId == message.id }))
                     "sending" -> row != null && row.refusal == null && !drafted && (!shows(message) || model.sendingMessages.any { it.messageId == message.id } || shown)
                     else -> false
                 }
