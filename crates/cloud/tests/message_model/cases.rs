@@ -632,33 +632,41 @@ case!(bug_new_intern_left_asleep, old = false, |world| {
 case!(bug_killed_runtime_leaves_chat_busy, old = false, |world| {
     launch_done(world).await?;
     let m1 = send(world, 0, false).await?;
-    bring(world, &m1, Phase::Acted).await?;
+    bring(world, &m1, Phase::Running).await?;
     let m2 = send(world, 1, false).await?;
     world.step(Step::Kill).await?;
-    world.step(Step::Tick(db::CREDENTIAL_MS + 181_000)).await?;
+    world
+        .step(Step::Tick(db::CREDENTIAL_MS + 181_000))
+        .await?;
     world.step(Step::Backstop(0)).await?;
     if machine(world) == Machine::Pausing {
         world.step(Step::PauseDone).await?;
     }
     expect(
         world,
-        matches!(state(world, &m1), Some(S::Interrupted | S::Failed)),
+        !world.last.messages[&m1].state.attempt_open(),
         &format!(
-            "the turn of the dead runtime to end; M1 is {:?}",
+            "the turn of the dead runtime to end, so that the conversation does not read busy; M1 is {:?}",
             state(world, &m1)
         ),
     )?;
-    expect(
-        world,
-        !world.last.messages[&m1].state.attempt_open(),
-        "the conversation not to read busy",
-    )?;
+    // It had not acted: it runs again by itself, on a computer started for it.
     for _ in 0..3 {
         world.step(Step::Drain(0)).await?;
         if machine(world) == Machine::Waking {
             world.step(Step::WakeDone { ok: true }).await?;
         }
     }
+    bring(world, &m1, Phase::Ended).await?;
+    expect(
+        world,
+        state(world, &m1) == Some(S::Finished) && attempt(world, &m1) == 2,
+        &format!(
+            "M1 to finish as attempt 2; it is {:?}, attempt {}",
+            state(world, &m1),
+            attempt(world, &m1)
+        ),
+    )?;
     bring(world, &m2, Phase::Ended).await?;
     expect(
         world,

@@ -200,6 +200,8 @@ pub(super) struct Did {
     pub dismiss: Option<String>,
     /// A cancel of this id was answered with a receipt.
     pub cancel: Option<String>,
+    /// A move of this message was taken, or may have been.
+    pub moved: Option<String>,
 }
 
 #[derive(Default)]
@@ -431,6 +433,47 @@ impl Model {
                 ));
             } else if was.notice && !now.notice {
                 events.push(format!("dismissed message={id} attempt={}", now.attempt));
+            }
+        }
+        // I5: the order of the waiting messages changes only by a person's
+        // move of one of them, and a new message goes to the end.
+        let waiting = |snapshot: &Snapshot| -> Vec<(String, i64)> {
+            snapshot
+                .messages
+                .iter()
+                .filter(|(_, seen)| seen.state == S::Waiting)
+                .map(|(id, seen)| (id.clone(), seen.position))
+                .collect()
+        };
+        let (was, now) = (waiting(before), waiting(after));
+        let place = |list: &[(String, i64)], id: &String| {
+            list.iter()
+                .find(|(other, _)| other == id)
+                .map(|(_, at)| *at)
+        };
+        for (a, at_a) in &now {
+            for (b, at_b) in &now {
+                if a >= b {
+                    continue;
+                }
+                if let (Some(was_a), Some(was_b)) = (place(&was, a), place(&was, b)) {
+                    let moved = did.moved.as_ref().is_some_and(|id| id == a || id == b);
+                    if (was_a < was_b) != (at_a < at_b) && !moved {
+                        return Err(format!(
+                            "I5: {a} and {b} both wait and changed places with no move of either"
+                        ));
+                    }
+                }
+            }
+        }
+        for (id, seen) in &after.messages {
+            if before.messages.contains_key(id) || seen.state != S::Waiting {
+                continue;
+            }
+            if let Some((ahead, _)) = was.iter().find(|(_, at)| *at >= seen.position) {
+                return Err(format!(
+                    "I5: {id} was accepted ahead of {ahead}, which already waited"
+                ));
             }
         }
         // I8: a conversation's settings change only inside an accept.

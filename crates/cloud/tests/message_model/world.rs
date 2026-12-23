@@ -577,48 +577,32 @@ impl<'a> World<'a> {
                 }
             }
             Verb::Move { to_index } => {
-                // The waiting messages, in the model's order and the stored one.
-                let waiting: Vec<String> = self
-                    .model
-                    .order
-                    .iter()
-                    .filter(|id| {
-                        after
-                            .messages
-                            .get(*id)
-                            .is_some_and(|seen| seen.state == S::Waiting)
-                    })
-                    .cloned()
-                    .collect();
-                let mut stored = waiting.clone();
-                stored.sort_by_key(|id| after.messages[id].position);
-                if stored == waiting {
-                    // It no longer applied, or it moved to where it was.
+                // Whether the order changed is checked with every step
+                // (`Model::observe`); here, that a move put it where asked.
+                let order = |snapshot: &Snapshot| {
+                    let mut waiting: Vec<(i64, String)> = snapshot
+                        .messages
+                        .iter()
+                        .filter(|(id, seen)| {
+                            seen.state == S::Waiting
+                                && self.last.messages.get(*id).map(|was| was.state)
+                                    == Some(S::Waiting)
+                                && after.messages.get(*id).map(|now| now.state) == Some(S::Waiting)
+                        })
+                        .map(|(id, seen)| (seen.position, id.clone()))
+                        .collect();
+                    waiting.sort();
+                    waiting.into_iter().map(|(_, id)| id).collect::<Vec<_>>()
+                };
+                let (was, now) = (order(&self.last), order(after));
+                if was == now {
                     return Ok(());
                 }
-                if refused {
+                let place = now.iter().position(|id| id == message);
+                if place != Some((*to_index).min(now.len().saturating_sub(1))) {
                     return Err(format!(
-                        "acts: a refused move of {message} reordered the waiting messages to {stored:?}"
+                        "acts: {message} was moved to place {to_index} among {was:?}; the stored order is {now:?}"
                     ));
-                }
-                if seen.state != S::Waiting || !waited {
-                    return Err(format!(
-                        "acts: a move of {message}, which was not waiting, reordered the waiting messages to {stored:?}"
-                    ));
-                }
-                let mut moved = waiting.clone();
-                moved.retain(|id| id != message);
-                moved.insert((*to_index).min(moved.len()), message.to_owned());
-                if stored != moved {
-                    return Err(format!(
-                        "acts: {message} was moved to place {to_index} among {waiting:?}; the stored order is {stored:?}"
-                    ));
-                }
-                let mut next = moved.into_iter();
-                for slot in self.model.order.iter_mut() {
-                    if waiting.contains(slot) {
-                        *slot = next.next().unwrap();
-                    }
                 }
             }
             _ => {}
@@ -788,8 +772,14 @@ impl<'a> World<'a> {
                                 receipt.state == zuse_protocol::messages::MessageState::Cancelled;
                         }
                     }
+                    (Packet::Act { message, act, .. }, Reply::None(_))
+                        if matches!(act.verb, Verb::Move { .. }) =>
+                    {
+                        did.moved = Some(message.clone());
+                    }
                     (Packet::Act { message, act, .. }, Reply::Receipt(receipt)) => {
                         match &act.verb {
+                            Verb::Move { .. } => did.moved = Some(message.clone()),
                             Verb::Retry => did.retry = Some(message.clone()),
                             Verb::Dismiss => did.dismiss = Some(message.clone()),
                             Verb::Cancel => {

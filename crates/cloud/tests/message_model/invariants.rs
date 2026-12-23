@@ -109,14 +109,18 @@ pub(super) fn may_start(world: &World<'_>, command: &str) -> Result<(), String> 
             "I4: {message} starts attempt {attempt}: more than 3 automatic retries"
         ));
     }
-    // I5: nothing accepted before it still waits for its first turn.
-    for earlier in &world.model.order {
-        if earlier == message {
-            break;
-        }
-        let Some(seen) = world.last.messages.get(earlier) else {
+    // I5: nothing that is ahead of it in the line still waits for its first
+    // turn. The line is the accept order, changed only by a person's move
+    // (both checked with every step).
+    let place = world
+        .last
+        .messages
+        .get(message)
+        .map_or(i64::MAX, |seen| seen.position);
+    for (earlier, seen) in &world.last.messages {
+        if earlier == message || seen.position >= place {
             continue;
-        };
+        }
         let waits = matches!(seen.state, S::Waiting | S::Sealed | S::Delivered);
         let asked = world.model.known[earlier].retries_asked > 0;
         // Until cancel leaves a tombstone, a resend can bring a cancelled id
@@ -124,7 +128,7 @@ pub(super) fn may_start(world: &World<'_>, command: &str) -> Result<(), String> 
         let revived = world.model.known[earlier].cancelled && gaps::open(Gap::CancelReceipt);
         if waits && !asked && !revived {
             return Err(format!(
-                "I5: {message} starts while {earlier}, accepted before it, is {:?} (attempt {})",
+                "I5: {message} starts while {earlier}, ahead of it in the line, is {:?} (attempt {})",
                 seen.state, seen.attempt
             ));
         }
