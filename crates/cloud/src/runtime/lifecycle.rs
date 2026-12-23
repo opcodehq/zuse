@@ -189,7 +189,7 @@ async fn settle_setup_for_archive(
     let id = required(row, "workspace_id")?;
     sqlx::query("UPDATE zuse_rust_jobs SET state='failed',last_error_code='cloud_allocation_superseded_by_archive',lease_token=NULL,lease_expires_at=NULL,updated_at=$3 WHERE kind=$2 AND resource_id=$1 AND state IN ('pending','running')")
         .bind(id).bind(super::allocation::JOB_KIND).bind(now).execute(&mut **tx).await?;
-    backstop::settle_lost_turns_tx(tx, row, now).await?;
+    backstop::settle_lost_turns_tx(tx, row, crate::runtime::messages::transitions::Lost::ProcessGone, now).await?;
     Ok(())
 }
 /// Archive is for chats; an Intern's computer goes with its Intern instead.

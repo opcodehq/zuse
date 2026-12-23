@@ -430,6 +430,10 @@ pub(in crate::runtime) enum Lost<'a> {
     Replaced { generation: i64, disk: &'a str },
     /// The computer's process is gone.
     ProcessGone,
+    /// The computer was put to sleep by force with a runtime that could be
+    /// asked to stop first. A turn that waits for a person's answer sleeps
+    /// with it.
+    ForcedAsleep,
     /// A live turn stopped showing any progress.
     Stalled { command: &'a str },
 }
@@ -447,7 +451,7 @@ pub(in crate::runtime) async fn lost_tx(
     const RETURNING: &str = "RETURNING command_id,session_id";
     let (event, code) = match cause {
         Lost::Replaced { .. } => (Event::Interrupted, "runtime-execution-replaced"),
-        Lost::ProcessGone => (Event::Interrupted, "runtime-process-lost"),
+        Lost::ProcessGone | Lost::ForcedAsleep => (Event::Interrupted, "runtime-process-lost"),
         Lost::Stalled { .. } => (Event::Failed, FailureClass::Stalled.as_str()),
     };
     let lost: Vec<(String, String)> = match cause {
@@ -455,8 +459,14 @@ pub(in crate::runtime) async fn lost_tx(
             sqlx::query_as(&format!("{INTERRUPTED} runtime_generation IS NOT NULL AND (runtime_generation<>$4 OR storage_incarnation_id<>$5) AND state IN {OPEN} {RETURNING}"))
                 .bind(workspace).bind(now).bind("runtime-execution-replaced").bind(generation).bind(disk).fetch_all(&mut *conn).await?
         }
+        // A message the computer took and had not begun is over with it too:
+        // nothing else takes it back from a computer that sleeps.
         Lost::ProcessGone => {
-            sqlx::query_as(&format!("{INTERRUPTED} state IN ('starting','running','waiting-input') {RETURNING}"))
+            sqlx::query_as(&format!("{INTERRUPTED} (state IN ('starting','running','waiting-input') OR (state='queued' AND delivered_at IS NOT NULL)) {RETURNING}"))
+                .bind(workspace).bind(now).bind("runtime-process-lost").fetch_all(&mut *conn).await?
+        }
+        Lost::ForcedAsleep => {
+            sqlx::query_as(&format!("{INTERRUPTED} (state IN ('starting','running') OR (state='queued' AND delivered_at IS NOT NULL)) {RETURNING}"))
                 .bind(workspace).bind(now).bind("runtime-process-lost").fetch_all(&mut *conn).await?
         }
         Lost::Stalled { command } => {
