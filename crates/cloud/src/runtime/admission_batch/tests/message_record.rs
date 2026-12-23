@@ -11,13 +11,16 @@ use zuse_protocol::messages::SettingsView;
 async fn idle() -> Fixture {
     let f = fixture(&[]).await;
     execute(&f.control, &launch(), &[E::Starting, E::Completed], f.now).await;
-    // Waking a computer checks the plan first.
+    paid(&f).await;
+    f
+}
+/// Waking a computer checks the plan first.
+async fn paid(f: &Fixture) {
     let owner = access().owner_id;
     sqlx::query("INSERT INTO api_entitlements(entitlement_id,account_id,kind,provider,status,paid_through,created_at,updated_at) VALUES('messages-plan',$1,'cloud-workspace','polar','active',$2,$3,$3)")
         .bind(&owner).bind(f.now + 86_400_000).bind(f.now).execute(&f.pool).await.unwrap();
     sqlx::query("INSERT INTO api_cloud_billing_periods(period_id,account_id,status,period_start,period_end,base_price_micros,included_provider_cost_micros,markup_basis_points,price_catalog_version,overage_cap_micros,created_at,updated_at) VALUES('messages-period',$1,'manual',$2,$3,0,5000000,0,'fixture',0,$2,$2)")
         .bind(&owner).bind(f.now - 1000).bind(f.now + 86_400_000).execute(&f.pool).await.unwrap();
-    f
 }
 fn launch() -> String {
     format!("launch:{WS}")
@@ -1584,25 +1587,120 @@ async fn an_interrupted_message_with_files_runs_again_with_them() {
     f.close().await;
 }
 
-/// A chat app sends an interrupted request again itself, also the one its
-/// computer was created for.
+/// A request from a chat app, as its worker sends one.
+fn from_chat(command: &str) -> crate::runtime::messages::NewMessage {
+    crate::runtime::messages::NewMessage {
+        session: SESSION.into(),
+        command: command.into(),
+        id: format!("{command}-message"),
+        input: w::Input::text("Also update the docs".into()),
+        origin: Origin::Chat,
+    }
+}
+
+/// MSG-18: a chat app's request is the server's to run again, like anyone's:
+/// the one its computer was created for, and a follow-up in its chat. Each
+/// lost turn runs once more, and what the chat app polls reads it as on its
+/// way, so it neither sends it again nor reports a failure.
 #[tokio::test]
 #[ignore = "requires explicit isolated localhost PostgreSQL"]
-async fn a_launch_from_a_chat_app_is_the_chat_apps_to_retry() {
-    for (origin, attempts) in [(json!({"origin":"chat"}), 1), (json!({}), 2)] {
-        let f =
-            super::asset_release::fixture_as(&[], &access(), json!({ "launchIntent": origin }), "")
-                .await;
-        restarted(&f, 1, true).await;
-        execute(&f.control, &launch(), &[E::Starting, E::Running], f.now).await;
-        let lost = Some("runtime-process-lost");
-        progress(&f, &launch(), 3, E::OutcomeUnknown, lost, f.now + 1)
+async fn a_chat_apps_lost_turn_runs_once_more_and_only_the_server_runs_it() {
+    let lost = Some("runtime-process-lost");
+    let origin = json!({"launchIntent":{"origin":"chat"}});
+    let f = super::asset_release::fixture_as(&[], &access(), origin, "").await;
+    paid(&f).await;
+    restarted(&f, 1, true).await;
+    let ran = "SELECT count(*) FROM zuse_rust_task_command_execution WHERE workspace_id=$1 AND state='completed'";
+    let polled = |command: String| {
+        let control = f.control.clone();
+        async move {
+            let status = control
+                .task_command_status(WS, &access(), &command)
+                .await
+                .unwrap();
+            assert!(!crate::intern_chat::task_failed(&status), "{status}");
+        }
+    };
+
+    // The request its computer was created for.
+    let first = format!("turn:{WS}");
+    execute(&f.control, &launch(), &[E::Starting, E::Running], f.now).await;
+    progress(&f, &launch(), 3, E::OutcomeUnknown, lost, f.now + 1)
+        .await
+        .unwrap();
+    let again = record(&f, &first).await;
+    assert_eq!((again.state, again.attempt), (w::MessageState::Accepted, 2));
+    polled(launch()).await;
+    drain(&f, f.now + 2).await;
+    polled(launch()).await;
+    let states = [E::Starting, E::Running, E::Completed];
+    execute(&f.control, &format!("{first}:2"), &states, f.now + 3).await;
+    let done = record(&f, &first).await;
+    assert_eq!((done.state, done.attempt), (w::MessageState::Finished, 2));
+    polled(launch()).await;
+    drain(&f, f.now + 4).await;
+    assert!(lease(&f, f.now + 4).await.is_empty(), "once more, not twice");
+    assert_eq!(count(&f, ran).await, 1);
+
+    // A follow-up in its chat. Sent again by a worker pass that repeats, it
+    // is one message.
+    let message = "cloud-chat-1-message";
+    for _ in 0..2 {
+        f.control
+            .accept_message(WS, &access(), from_chat("cloud-chat-1"), f.now + 5)
             .await
             .unwrap();
-        let first = record(&f, &format!("turn:{WS}")).await;
-        assert_eq!(first.attempt, attempts, "{origin}");
-        f.close().await;
     }
+    drain(&f, f.now + 6).await;
+    let claimed = || async {
+        stored(&f, message).await["claimed_command_id"]
+            .as_str()
+            .expect("sealed for the computer")
+            .to_owned()
+    };
+    let command = claimed().await;
+    execute(&f.control, &command, &[E::Starting, E::Running], f.now + 7).await;
+    progress(&f, &command, 3, E::OutcomeUnknown, lost, f.now + 8)
+        .await
+        .unwrap();
+    let again = record(&f, message).await;
+    assert_eq!((again.state, again.attempt), (w::MessageState::Accepted, 2));
+    polled("cloud-chat-1".into()).await;
+    drain(&f, f.now + 9).await;
+    let second = claimed().await;
+    assert_ne!(second, command);
+    execute(&f.control, &second, &states, f.now + 10).await;
+    let done = record(&f, message).await;
+    assert_eq!((done.state, done.attempt), (w::MessageState::Finished, 2));
+    polled("cloud-chat-1".into()).await;
+    drain(&f, f.now + 11).await;
+    assert!(lease(&f, f.now + 11).await.is_empty(), "once more, not twice");
+    assert_eq!(count(&f, ran).await, 2);
+    f.close().await;
+}
+
+/// A computer from before the server took messages answers a chat app as it
+/// answers an app: a refusal that says so, with nothing kept and nothing put
+/// in its mailbox.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_computer_from_before_server_messages_refuses_a_chat_app_like_anyone() {
+    let f = idle().await;
+    sqlx::query("UPDATE api_cloud_workspaces SET request_config=request_config-'commandDeliveryMode' WHERE workspace_id=$1")
+        .bind(WS).execute(&f.pool).await.unwrap();
+    let kept = "SELECT (SELECT count(*) FROM zuse_rust_task_command_queue WHERE workspace_id=$1)+(SELECT count(*) FROM zuse_rust_mailbox_commands WHERE workspace_id=$1)";
+    let before = count(&f, kept).await;
+    let app = send(&f, queue("old", "Hello"), f.now).await.unwrap_err();
+    let chat = f
+        .control
+        .accept_message(WS, &access(), from_chat("cloud-chat-old"), f.now)
+        .await
+        .unwrap_err();
+    assert_eq!(app.code, "server_command_admission_update_required");
+    assert_eq!((chat.code, chat.status), (app.code, app.status));
+    assert!(chat.status.is_client_error());
+    assert_eq!(count(&f, kept).await, before);
+    f.close().await;
 }
 
 /// MSG-17: a computer put to sleep because its runtime is gone wakes for what

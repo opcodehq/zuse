@@ -19,27 +19,8 @@ impl RuntimeControl {
         &self,
         id: &str,
         access: &Access,
-        command: CommandEnvelope,
-        now: i64,
-    ) -> Result<Value, ApiError> {
-        self.enqueue_command(id, access, command, now, false).await
-    }
-    pub(crate) async fn command_enqueue_slack(
-        &self,
-        id: &str,
-        access: &Access,
-        command: CommandEnvelope,
-        now: i64,
-    ) -> Result<Value, ApiError> {
-        self.enqueue_command(id, access, command, now, true).await
-    }
-    async fn enqueue_command(
-        &self,
-        id: &str,
-        access: &Access,
         mut command: CommandEnvelope,
         now: i64,
-        slack: bool,
     ) -> Result<Value, ApiError> {
         if !matches!(
             command.kind.as_str(),
@@ -80,13 +61,9 @@ impl RuntimeControl {
             return Err(ApiError::conflict("cloud_command_fence_stale"));
         }
         // Derive identity from fresh authorization; ingress markers are server owned.
-        let member = access.command_principal();
-        command.actor = if slack {
-            Some(CommandActor::Slack { member })
-        } else {
-            member.map(CommandActor::Member)
-        }
-        .map(|actor| actor.to_value());
+        command.actor = access
+            .command_principal()
+            .map(|member| CommandActor::Member(member).to_value());
         mailbox(&mut tx, id).await?;
         if let Some(existing) = sqlx::query("SELECT command_id,fingerprint,state,workspace_sequence,revision,accepted_at FROM zuse_rust_mailbox_commands WHERE workspace_id=$1 AND command_id=$2")
             .bind(id).bind(&command.command_id).fetch_optional(&mut *tx).await? {
