@@ -725,18 +725,6 @@ pub(super) enum Story {
     Delete,
 }
 impl Story {
-    pub const ALL: [Self; 10] = [
-        Self::SleepAndWake,
-        Self::MessageDuringSleep,
-        Self::Update,
-        Self::FailedUpdate,
-        Self::UnconfirmedStart,
-        Self::NeverStarts,
-        Self::Repair,
-        Self::Rebuild,
-        Self::Archive,
-        Self::Delete,
-    ];
     pub fn file(self) -> &'static str {
         match self {
             Self::SleepAndWake => "sleep-and-wake",
@@ -1082,40 +1070,53 @@ fn outline(recording: &Value) -> Vec<String> {
     lines
 }
 
-/// Records every story as the older code tells it, and compares it with the
-/// recording that is replayed. `ZUSE_RECORD_COMPUTERS=<dir>` writes them anew.
-#[tokio::test]
-#[ignore = "requires isolated localhost PostgreSQL"]
-async fn the_recordings_are_what_the_older_code_does() {
-    let kept = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/computer/replay");
-    let write = std::env::var("ZUSE_RECORD_COMPUTERS").ok();
-    let mut wrong = vec![];
-    for story in Story::ALL {
-        let lab = Lab::new(Who::Legacy, false).await;
-        story.tell(&lab).await;
-        let mut calls = lab.hw.calls();
-        if story == Story::NeverStarts {
-            calls.dedup();
-        }
-        assert_eq!(calls, story.calls(), "{story:?}");
-        let recording = lab.recording();
-        lab.close().await;
-        let file = format!("{}.json", story.file());
-        if let Some(dir) = &write {
-            let text = serde_json::to_string_pretty(&recording).unwrap() + "\n";
-            std::fs::write(std::path::Path::new(dir).join(file), text).unwrap();
-            continue;
-        }
-        let text = std::fs::read_to_string(kept.join(&file)).unwrap();
-        let old = outline(&serde_json::from_str(&text).unwrap());
-        let new = outline(&recording);
-        if let Some(at) = (0..old.len().max(new.len())).find(|at| old.get(*at) != new.get(*at)) {
-            wrong.push(format!(
-                "{file} step {at}: {:?} is now {:?}",
-                old.get(at),
-                new.get(at)
-            ));
-        }
+/// Records one story as the older code tells it, and compares it with the
+/// recording that is replayed. `ZUSE_RECORD_COMPUTERS=<dir>` writes it anew.
+async fn recorded(story: Story) {
+    let lab = Lab::new(Who::Legacy, false).await;
+    story.tell(&lab).await;
+    let mut calls = lab.hw.calls();
+    if story == Story::NeverStarts {
+        calls.dedup();
     }
-    assert!(wrong.is_empty(), "record them again: {wrong:#?}");
+    assert_eq!(calls, story.calls());
+    let recording = lab.recording();
+    lab.close().await;
+    let file = format!("{}.json", story.file());
+    if let Ok(dir) = std::env::var("ZUSE_RECORD_COMPUTERS") {
+        let text = serde_json::to_string_pretty(&recording).unwrap() + "\n";
+        std::fs::write(std::path::Path::new(&dir).join(file), text).unwrap();
+        return;
+    }
+    let kept = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/computer/replay");
+    let text = std::fs::read_to_string(kept.join(&file)).unwrap();
+    let old = outline(&serde_json::from_str(&text).unwrap());
+    let new = outline(&recording);
+    let differs = (0..old.len().max(new.len())).find(|at| old.get(*at) != new.get(*at));
+    if let Some(at) = differs {
+        let (old, new) = (old.get(at), new.get(at));
+        panic!("record {file} again: step {at}: {old:?} is now {new:?}");
+    }
+}
+macro_rules! recorded {
+    ($($name:ident: $story:ident,)*) => {$(
+        #[tokio::test]
+        #[ignore = "requires isolated localhost PostgreSQL"]
+        async fn $name() {
+            recorded(Story::$story).await;
+        }
+    )*};
+}
+// One test each: together they take longer than a test may.
+recorded! {
+    the_recorded_sleep_and_wake_is_what_the_older_code_does: SleepAndWake,
+    the_recorded_message_during_a_sleep_is_what_the_older_code_does: MessageDuringSleep,
+    the_recorded_update_is_what_the_older_code_does: Update,
+    the_recorded_failed_update_is_what_the_older_code_does: FailedUpdate,
+    the_recorded_unconfirmed_start_is_what_the_older_code_does: UnconfirmedStart,
+    the_recorded_start_that_never_succeeds_is_what_the_older_code_does: NeverStarts,
+    the_recorded_repair_is_what_the_older_code_does: Repair,
+    the_recorded_rebuild_is_what_the_older_code_does: Rebuild,
+    the_recorded_archive_is_what_the_older_code_does: Archive,
+    the_recorded_delete_is_what_the_older_code_does: Delete,
 }
