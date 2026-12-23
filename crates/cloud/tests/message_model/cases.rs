@@ -1484,3 +1484,70 @@ case!(
         )?;
     }
 );
+
+// ------------------------------------------------------------------ steering
+
+// ZUSE-316. A person sends a message into a running turn (`join-turn`) with
+// other settings than the turn runs with. It joins that turn: it is never
+// put in the line or held because its settings differ. The settings it
+// carries are the conversation's from then on: the next turn runs with them.
+case!(
+    steer_with_other_settings_joins_the_running_turn,
+    old = false,
+    |world| {
+        launch_done(world).await?;
+        let m1 = send(world, 0, false).await?;
+        bring(world, &m1, Phase::Running).await?;
+        // The steer: plan mode on, where the running turn has it off.
+        world
+            .step(Step::Compose {
+                client: 1,
+                file: false,
+                plan: true,
+                queue: false,
+            })
+            .await?;
+        let steer = world.clients[1].outbox.last().unwrap().id.clone();
+        let row = world.clients[1].row(&steer);
+        row.intent = Intent::JoinTurn;
+        row.frozen.as_mut().unwrap().intent = Intent::JoinTurn;
+        world.step(Step::Send { client: 1 }).await?;
+        let reply = deliver(world).await?;
+        let stands = world.last.messages.get(&steer);
+        expect(
+            world,
+            receipt(&reply).is_some()
+                && stands.is_some_and(|seen| seen.state != S::Waiting && seen.held.is_none()),
+            &format!(
+                "the steer to join the running turn, not to wait in the line; the answer was {}, the record is {:?} held for {:?}",
+                said(&reply),
+                stands.map(|seen| seen.state),
+                stands.and_then(|seen| seen.held.clone())
+            ),
+        )?;
+        bring(world, &m1, Phase::Ended).await?;
+        // The next message names no settings: it runs on the conversation's.
+        world
+            .step(Step::Compose {
+                client: 0,
+                file: false,
+                plan: true,
+                queue: true,
+            })
+            .await?;
+        let next = world.clients[0].outbox.last().unwrap().id.clone();
+        world.clients[0].row(&next).frozen.as_mut().unwrap().settings = None;
+        world.step(Step::Send { client: 0 }).await?;
+        deliver(world).await?;
+        let command = bring(world, &next, Phase::Running).await?;
+        expect(
+            world,
+            world.computer.journal[&command].plan == json!(true),
+            &format!(
+                "the next turn to run with the settings the steer carried (plan mode on); it runs with plan mode {}",
+                world.computer.journal[&command].plan
+            ),
+        )?;
+        bring(world, &next, Phase::Ended).await?;
+    }
+);
