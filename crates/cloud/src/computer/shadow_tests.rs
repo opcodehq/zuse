@@ -275,7 +275,6 @@ fn a_failed_update_is_restored_for_the_same_reasons_only() {
     agrees(&rows, sent + MINUTE, Doing::Nothing);
 }
 
-/// Whatever the rows say, reading them neither panics nor invents work.
 /// Giving up on a wake is no reason not to archive; giving up on the archive
 /// is final until somebody asks again.
 #[test]
@@ -318,6 +317,7 @@ fn an_archive_given_up_on_is_not_tried_for_ever() {
     assert_eq!(hand(Presence::Archived, &last_try).1, Presence::Archived);
 }
 
+/// Whatever the rows say, reading them neither panics nor invents work.
 #[test]
 fn any_row_can_be_read() {
     for state in [
