@@ -1867,18 +1867,14 @@ impl CloudConversation {
     pub(super) fn gate_history_settled(&self) -> bool {
         self.history.fresh_received && self.history_read.is_none() && !self.read_again
     }
-    /// The model in this chat's settings, which seed its composer, and the
-    /// model in the server's record of the conversation as the last history
-    /// read listed it (`registeredConversations`).
-    pub(super) fn gate_models(&self) -> (Option<String>, Option<String>) {
-        let settings = self.config["model"].as_str().map(str::to_owned);
-        let server = self
-            .registered
+    /// The model in the server's record of the conversation as the last
+    /// history read listed it (`registeredConversations`).
+    pub(super) fn gate_server_model(&self) -> Option<String> {
+        self.registered
             .iter()
             .find(|chat| chat.id == self.target.initial_session)
             .and_then(|chat| chat.config.as_ref())
-            .and_then(|config| config.model.clone());
-        (settings, server)
+            .and_then(|config| config.model.clone())
     }
 }
 

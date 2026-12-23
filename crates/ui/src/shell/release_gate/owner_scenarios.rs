@@ -390,8 +390,17 @@ fn saved_model(
 ) -> Result<(), String> {
     let (settings, server, error) = gate.cx.update(|_, cx| {
         let view = view.read(cx);
-        let (settings, server) = view.gate_models();
-        (settings, server, view.gate_error())
+        let (target, server, error) = (
+            view.target.clone(),
+            view.gate_server_model(),
+            view.gate_error(),
+        );
+        // What the picker and the next message use. A pick still waiting to
+        // be saved doesn't count: this is about what the record says.
+        let settings = crate::cloud_settings::CloudSettings::of(&target, cx);
+        let saved = settings.unsaved().is_none();
+        let settings = settings.current().filter(|_| saved);
+        (settings.and_then(|config| config.model), server, error)
     });
     gate.expect(
         &format!("the server's record of the conversation holds the picked model {when}"),
@@ -404,7 +413,7 @@ fn saved_model(
         &format!("the chat's settings, read from that record, hold the picked model {when}"),
         is_model(&settings, picked),
         format!(
-            "store: the chat's settings (its config, which seeds the composer); they hold model {settings:?}; picked {picked:?}; the server's record holds {server:?}; history error {error:?}"
+            "store: the chat's settings (cloud_settings.rs, which the picker shows), once no pick is unsaved; they hold model {settings:?}; picked {picked:?}; the server's record holds {server:?}; history error {error:?}"
         ),
     )?;
     gate.chip_shows(picked, when)
