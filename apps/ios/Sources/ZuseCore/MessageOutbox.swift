@@ -146,17 +146,30 @@ extension ArchiveStore {
     var record = try load(sessionID)
     guard !record.pending.isEmpty else { return false }
     try index(sessionID, has: true)
-    let rows = record.pending.compactMap { message in
-      try? OutboxRow(
+    let rows = record.pending.compactMap { message -> OutboxRow? in
+      // Its own model options over the chat's: reasoning is a setting of its own now, the
+      // others are model options still.
+      var settings = settings
+      if case .object(var fields)? = settings, var options = message.modelOptions {
+        if let reasoning = options.removeValue(forKey: "reasoning") {
+          fields["reasoning"] = .string(reasoning)
+        }
+        var kept: [String: JSONValue] = [:]
+        if case .object(let chat)? = fields["modelOptions"] { kept = chat }
+        fields["modelOptions"] = .object(kept.merging(options.mapValues(JSONValue.string)) { $1 })
+        settings = .object(fields)
+      }
+      return try? OutboxRow(
         workspaceID: workspaceID, sessionID: sessionID,
         text: message.input?["text"].string ?? message.text,
         attachments: message.input?["attachments"].array ?? [], settings: settings,
         followUp: message.followUp == true, messageID: message.messageID)
     }
     record.outbox = (record.outbox ?? []) + rows
-    record.pending = []
+    // One that could not be made into a request stays where it was, never dropped.
+    record.pending.removeAll { message in rows.contains { $0.messageID == message.messageID } }
     try save(record, sessionID: sessionID)
-    return true
+    return !rows.isEmpty
   }
   /// On the account's own store: the workspaces that have had messages to send, each with the
   /// organization it is in. Written before a workspace's first row, so a launch finds them all.
