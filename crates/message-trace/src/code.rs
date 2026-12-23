@@ -209,6 +209,12 @@ pub const CODES: &[Code] = &[
         false,
         "The files of this message are no longer stored. Send it again with its files.",
     ),
+    code(
+        "cloud_computer_recreate_required",
+        Person,
+        false,
+        "This computer is too old to bring back. Create a new computer to continue.",
+    ),
     // What the app itself can say.
     code(
         "upload-failed",
