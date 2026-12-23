@@ -247,6 +247,27 @@ where
     }
 }
 
+/// A boundary the runtime is owed, asked for as the runtime asks: again each
+/// time it is declined. `ExecutionAdmission::try_close_idle` declines while
+/// any admitted operation is in flight, and the chat worker's routine queue
+/// drain is one for a moment after a turn starts or ends. The runtime asks
+/// again when the admission goes idle (`updates::retry`).
+async fn granted(
+    what: &str,
+    mut ask: impl FnMut() -> Option<zuse_engine::chat_runtime::ParkedExecution>,
+) -> zuse_engine::chat_runtime::ParkedExecution {
+    let mut parked = None;
+    wait_for(
+        || {
+            parked = ask();
+            parked.is_some()
+        },
+        what,
+    )
+    .await;
+    parked.unwrap()
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_admitted_run_drains_once_and_records_its_outcome_across_a_retried_admission() {
     let dir = tempfile::tempdir().unwrap();
@@ -395,9 +416,10 @@ async fn a_held_queue_stays_held_across_an_engine_restart() {
         wait_for(|| !runtime.turn_in_flight(CHAT), "the turn to end").await;
         tokio::time::sleep(Duration::from_millis(150)).await;
         assert_eq!(rig.prompts(), vec!["long task".to_owned()]);
-        let swap = runtime
-            .try_park_idle()
-            .expect("held queued messages survive swaps");
+        let swap = granted("held queued messages survive swaps", || {
+            runtime.try_park_idle()
+        })
+        .await;
         runtime.resume(swap).unwrap();
         rig.core.shutdown().await;
     }
@@ -666,22 +688,14 @@ async fn update_boundary_excludes_live_turn_and_replays_message_arriving_during_
         runtime.try_park_for_cli(&[HarnessId::Mock]).is_none(),
         "a working turn holds its own agent's CLI adoption"
     );
-    // The boundary also declines while any admitted operation is in flight
-    // (`ExecutionAdmission::try_close_idle`), and one still is for a moment
-    // after the prompt is out. The runtime asks again when the admission
-    // goes idle (`updates::retry`), and so does this: what is asserted is
-    // that the working turn itself never holds another agent's adoption.
-    let mut other = None;
-    wait_for(
-        || {
-            other = runtime.try_park_for_cli(&[HarnessId::Codex]);
-            other.is_some()
-        },
-        "another agent's working turn holds no CLI adoption",
-    )
+    // What is asserted is that the working turn itself never holds another
+    // agent's adoption: it is still working when the boundary is granted.
+    let other = granted("another agent's working turn holds no CLI adoption", || {
+        runtime.try_park_for_cli(&[HarnessId::Codex])
+    })
     .await;
     assert!(runtime.any_working(), "the turn is still working");
-    runtime.resume(other.unwrap()).unwrap();
+    runtime.resume(other).unwrap();
     rig.finish.send(()).unwrap();
     wait_for(|| !runtime.turn_in_flight(CHAT), "idle boundary").await;
     assert!(!runtime.any_working());
@@ -693,7 +707,7 @@ async fn update_boundary_excludes_live_turn_and_replays_message_arriving_during_
         "first durable outcome",
     )
     .await;
-    let parked = runtime.try_park_idle().expect("idle swap");
+    let parked = granted("idle swap", || runtime.try_park_idle()).await;
     let arriving = mailbox("during-swap", run("during-message", "during"), None);
     assert!(runtime.admit(CHAT, arriving.clone(), None).await.is_err());
     assert!(
@@ -776,11 +790,10 @@ async fn pending_doc_run_excludes_update_swap() {
         .doc()
         .set_command_status("pending", SessionCommandStatus::Cancelled, None)
         .unwrap();
-    let swap = rig
-        .core
-        .chat_runtime
-        .try_park_idle()
-        .expect("cancelled commands are not runnable");
+    let swap = granted("cancelled commands are not runnable", || {
+        rig.core.chat_runtime.try_park_idle()
+    })
+    .await;
     rig.core.chat_runtime.resume(swap).unwrap();
     rig.core.shutdown().await;
 }
@@ -821,9 +834,10 @@ async fn review_gated_local_queue_does_not_exclude_update_swap() {
         .unwrap();
     rig.finish.send(()).unwrap();
     wait_for(|| !runtime.any_active(), "first turn ended").await;
-    let swap = runtime
-        .try_park_idle()
-        .expect("review-held followers survive the swap");
+    let swap = granted("review-held followers survive the swap", || {
+        runtime.try_park_idle()
+    })
+    .await;
     runtime.resume(swap).unwrap();
     assert_eq!(rig.prompts().len(), 1);
     rig.core.shutdown().await;
@@ -1025,21 +1039,14 @@ enum Ending {
     Shutdown,
 }
 
-/// The update's boundary, retried as the runtime retries it: a queue drain
-/// that is just finishing declines it for a moment.
+/// The update's boundary, asked for as the runtime asks.
 async fn parked_for_update(
     runtime: &zuse_engine::chat_runtime::ChatRuntime,
 ) -> zuse_engine::chat_runtime::ParkedExecution {
-    let mut swap = None;
-    wait_for(
-        || {
-            swap = runtime.try_park_for_update();
-            swap.is_some()
-        },
-        "the update to carry the waiting question",
-    )
-    .await;
-    swap.unwrap()
+    granted("the update to carry the waiting question", || {
+        runtime.try_park_for_update()
+    })
+    .await
 }
 
 fn a_question_outlives_its_process(ending: Ending) {
