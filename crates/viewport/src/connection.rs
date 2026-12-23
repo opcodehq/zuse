@@ -15,7 +15,12 @@ impl WorkspaceView {
             return false;
         }
         if self.cloud.cached {
-            let _ = self.requests.unbounded_send(json!({"ui":"resumeCloud"}));
+            if self.cloud_read_only() {
+                self.error = Some(crate::cloud::commands::READ_ONLY.into());
+                cx.notify();
+            } else {
+                let _ = self.requests.unbounded_send(json!({"ui":"resumeCloud"}));
+            }
             return false;
         }
         if self.cached_only {

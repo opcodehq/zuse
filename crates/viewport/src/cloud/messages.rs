@@ -498,7 +498,7 @@ impl WorkspaceView {
     /// Send what the composer holds to the open cloud conversation.
     pub(crate) fn submit_cloud_message(&mut self, cx: &mut Context<Self>) {
         if !self.cloud_server_commands() {
-            self.error = Some("You can read this conversation, but not send to it.".into());
+            self.error = Some(super::commands::READ_ONLY.into());
             cx.notify();
             return;
         }

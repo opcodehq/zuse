@@ -2296,6 +2296,11 @@ impl WorkspaceView {
             return;
         }
         if self.cloud.cached {
+            if self.cloud_read_only() {
+                self.error = Some(crate::cloud::commands::READ_ONLY.into());
+                cx.notify();
+                return;
+            }
             if !self.input.read(cx).value(cx).trim().is_empty() || !self.attachments.is_empty() {
                 let _ = self
                     .requests

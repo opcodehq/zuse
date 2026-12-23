@@ -350,7 +350,7 @@ impl WorkspaceView {
                             })))
                         },
                     )
-                    .when(retry, |view| {
+                    .when(retry && !self.cloud_read_only(), |view| {
                         view.child(
                             control(
                                 "retry-cloud-connection",

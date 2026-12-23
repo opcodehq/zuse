@@ -176,7 +176,9 @@ impl WorkspaceView {
         self.right_open = true;
         self.right_tab = tab.into();
         if self.cloud.cached {
-            let _ = self.requests.unbounded_send(json!({"ui":"resumeCloud"}));
+            if !self.cloud_read_only() {
+                let _ = self.requests.unbounded_send(json!({"ui":"resumeCloud"}));
+            }
             cx.notify();
             return;
         }
