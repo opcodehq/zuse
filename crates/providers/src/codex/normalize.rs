@@ -463,15 +463,24 @@ pub(crate) fn map_item(phase: Phase, item: &Value) -> Vec<AgentEvent> {
                     },
                 }]
             }
-            Phase::Completed => vec![AgentEvent::ToolResult {
-                id,
-                is_error: status == "failed",
-                output: item
+            Phase::Completed => {
+                let images = item
                     .get("result")
-                    .and_then(crate::tool_output::text)
-                    .or_else(|| item.get("error").and_then(crate::tool_output::text)),
-                diff: None,
-            }],
+                    .filter(|_| status != "failed")
+                    .map(|result| crate::tool_output::images(&id, result))
+                    .unwrap_or_default();
+                let mut events = vec![AgentEvent::ToolResult {
+                    id,
+                    is_error: status == "failed",
+                    output: item
+                        .get("result")
+                        .and_then(crate::tool_output::text)
+                        .or_else(|| item.get("error").and_then(crate::tool_output::text)),
+                    diff: None,
+                }];
+                events.extend(images);
+                events
+            }
         },
         "webSearch" | "web_search" => tool_lifecycle(
             phase,

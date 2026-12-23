@@ -27,7 +27,13 @@ use gpui::{
     Subscription, Task, Window, div, prelude::*, px,
 };
 use std::time::Duration;
-use std::{cell::RefCell, rc::Rc, sync::Arc, time::Instant};
+use std::{
+    cell::RefCell,
+    collections::{HashMap, HashSet},
+    rc::Rc,
+    sync::Arc,
+    time::Instant,
+};
 pub(crate) use summary::status_card_fill;
 use zuse_protocol::change_request_assessment::{CiState, Facts, check_failed, check_status};
 use zuse_protocol::{ChangeRequestDetail, ChangeRequestListItem};
@@ -457,9 +463,13 @@ struct CodeRow {
     spans: Vec<zuse_syntax::HighlightSpan>,
 }
 
+type Ranks = HashMap<String, zuse_protocol::review_order::ReviewRank>;
+
 /// Patch rows, each file's path and first row, and each file's status.
+/// Without ranks the files follow their folders.
 fn code_rows(
     patch: &str,
+    ranks: Option<&Ranks>,
 ) -> (
     Vec<CodeRow>,
     Vec<(String, usize)>,
@@ -479,6 +489,9 @@ fn code_rows(
         };
         key(&a.path).cmp(&key(&b.path))
     });
+    if let Some(ranks) = ranks {
+        crate::changes::sort_by_rank(&mut parsed, ranks, |file| &file.path);
+    }
     for file in parsed {
         let highlights = zuse_syntax::language_for_path(&file.path)
             .and_then(|language| crate::changes::excerpt_highlights(&file, language));
@@ -535,6 +548,9 @@ fn code_rows(
 
 struct ParsedDiff {
     patch: String,
+    /// The engine's review order; empty when it gave none.
+    ranks: Ranks,
+    by_path: bool,
     rows: Vec<CodeRow>,
     files: Vec<(String, usize)>,
     pairs: Vec<Vec<crate::changes::LinePair>>,
@@ -549,8 +565,12 @@ struct ParsedDiff {
 
 impl ParsedDiff {
     fn new(patch: String) -> Arc<Self> {
+        Self::arranged(patch, Ranks::new(), true)
+    }
+
+    fn arranged(patch: String, ranks: Ranks, by_path: bool) -> Arc<Self> {
         use crate::changes::LineKind;
-        let (rows, files, statuses) = code_rows(&patch);
+        let (rows, files, statuses) = code_rows(&patch, (!by_path).then_some(&ranks));
         let stats = files
             .iter()
             .enumerate()
@@ -575,6 +595,8 @@ impl ParsedDiff {
             pairs: code::split_files(&rows, &files),
             gutter: code::code_gutter(&rows),
             patch,
+            ranks,
+            by_path,
             rows,
             files,
             stats,
@@ -2499,27 +2521,53 @@ impl PullRequestDetailPage {
         route.apply(&mut params);
         let engine = route.engine;
         let selected_commit = self.selected_commit.clone();
+        // The review order describes the whole pull request, so one commit's
+        // diff stays in path order.
+        let order_params = selected_commit.is_none().then(|| params.clone());
         if let Some(oid) = &selected_commit {
             params["commitOid"] = oid.clone().into();
         }
         let detail = self.detail.as_ref().unwrap();
         let revisions = (detail.base_ref_oid.clone(), detail.head_ref_oid.clone());
+        let by_path = crate::settings::diff_by_path(cx);
         self.diff_task = Some(cx.spawn(async move |this, cx| {
-            let result = read_request(
+            let diff = read_request(
                 &engine,
                 methods::GET_CHANGE_REQUEST_DIFF,
                 params,
                 cx.background_executor().clone(),
-            )
-            .await
-            .map_err(|error| format!("Couldn’t load the diff. {}", failure_reason(&error)))
-            .and_then(|value| {
-                serde_json::from_value::<String>(value)
-                    .map_err(|_| "The device returned an invalid diff.".to_owned())
-            });
+            );
+            let executor = cx.background_executor().clone();
+            let order = async {
+                let reply = read_request(
+                    &engine,
+                    methods::GET_CHANGE_REQUEST_REVIEW_ORDER,
+                    order_params?,
+                    executor,
+                );
+                // The diff still opens in path order without it.
+                serde_json::from_value::<Vec<zuse_protocol::review_order::RankedFile>>(
+                    reply.await.ok()?,
+                )
+                .ok()
+            };
+            let (result, order) = futures::join!(diff, order);
+            let ranks: Ranks = order
+                .unwrap_or_default()
+                .into_iter()
+                .map(|file| (file.path, file.rank))
+                .collect();
+            let result = result
+                .map_err(|error| format!("Couldn’t load the diff. {}", failure_reason(&error)))
+                .and_then(|value| {
+                    serde_json::from_value::<String>(value)
+                        .map_err(|_| "The device returned an invalid diff.".to_owned())
+                });
             let result = cx
                 .background_executor()
-                .spawn(async move { result.map(ParsedDiff::new) })
+                .spawn(
+                    async move { result.map(|patch| ParsedDiff::arranged(patch, ranks, by_path)) },
+                )
                 .await;
             let _ = this.update(cx, |page, cx| {
                 // Cancellation is the first line of defense; the response
@@ -2568,6 +2616,60 @@ impl PullRequestDetailPage {
         static EMPTY: std::sync::LazyLock<Arc<ParsedDiff>> =
             std::sync::LazyLock::new(|| ParsedDiff::new(String::new()));
         self.diff.as_deref().unwrap_or(&EMPTY)
+    }
+
+    /// Re-sort the shown diff after the order setting changed, keeping the
+    /// files that were open.
+    fn follow_diff_order(&mut self, cx: &mut Context<Self>) {
+        let by_path = crate::settings::diff_by_path(cx);
+        let Some(diff) = self
+            .diff
+            .as_ref()
+            .filter(|diff| diff.by_path != by_path && !diff.ranks.is_empty())
+            .cloned()
+        else {
+            return;
+        };
+        if self.diff_task.is_some() {
+            return;
+        }
+        self.diff_task = Some(cx.spawn(async move |this, cx| {
+            let before = diff.clone();
+            let arranged = cx
+                .background_executor()
+                .spawn(async move {
+                    ParsedDiff::arranged(diff.patch.clone(), diff.ranks.clone(), by_path)
+                })
+                .await;
+            let _ = this.update(cx, |page, cx| {
+                page.diff_task = None;
+                if !page
+                    .diff
+                    .as_ref()
+                    .is_some_and(|diff| Arc::ptr_eq(diff, &before))
+                {
+                    return;
+                }
+                let folded: HashSet<&str> = page
+                    .review
+                    .collapsed
+                    .iter()
+                    .filter_map(|file| before.files.get(*file))
+                    .map(|(path, _)| path.as_str())
+                    .collect();
+                page.review.collapsed = arranged
+                    .files
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, (path, _))| folded.contains(path.as_str()))
+                    .map(|(file, _)| file)
+                    .collect();
+                page.diff = Some(arranged);
+                page.review.jumped = None;
+                page.rebuild_stream(cx);
+                cx.notify();
+            });
+        }));
     }
 
     fn install_diff(&mut self, diff: Arc<ParsedDiff>, cx: &mut Context<Self>) {
@@ -3830,6 +3932,7 @@ fn action(id: &'static str, label: &'static str, theme: &Theme) -> gpui::Statefu
             | "pr-copy-path"
             | "pr-files"
             | "pr-fold-all"
+            | "pr-file-order"
             | "pr-split"
             | "pr-review-add"
             | "pr-comment-add"
@@ -3840,6 +3943,7 @@ fn action(id: &'static str, label: &'static str, theme: &Theme) -> gpui::Statefu
     let glyph = match id {
         "pr-split" => Some(crate::icons::SPLIT_COLUMNS),
         "pr-fold-all" => Some(crate::icons::FOLD_VERTICAL),
+        "pr-file-order" => Some(crate::icons::SORT_VERTICAL),
         "pr-more" => Some(crate::icons::MORE_HORIZONTAL),
         "pr-edit-details" => Some(crate::icons::PEN),
         "pr-copy-patch" | "pr-copy-path" => Some(crate::icons::COPY),
@@ -3980,6 +4084,7 @@ impl crate::popover::ScrollRailHost for PullRequestDetailPage {
 impl Render for PullRequestDetailPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.ensure_watch(cx);
+        self.follow_diff_order(cx);
         self.begin_diagram_frame(window, cx);
         if let Some(focus) = self.return_focus.take() {
             window.focus(&focus, cx);
@@ -4444,6 +4549,10 @@ mod tests {
                     assert_eq!(params["headRefOid"], "c".repeat(40));
                     assert_eq!(params["baseRefOid"], "d".repeat(40));
                     zuse_rpc::RpcReply::value(&"new patch")
+                }
+                // The order is optional: the diff opens without it.
+                methods::GET_CHANGE_REQUEST_REVIEW_ORDER => {
+                    zuse_rpc::RpcReply::value(&serde_json::json!([]))
                 }
                 _ => panic!("unexpected RPC"),
             }

@@ -6095,6 +6095,22 @@ impl EngineRpc {
                 };
                 RpcReply::value(&value)
             }
+            methods::GET_CHANGE_REQUEST_REVIEW_ORDER => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct P {
+                    url: String,
+                    head_ref_oid: String,
+                    base_ref_oid: String,
+                }
+                let p: P = parse_params(params)?;
+                let files = self
+                    .github
+                    .review_order(&p.url, &p.head_ref_oid, &p.base_ref_oid)
+                    .await
+                    .map_err(change_request_rpc_error)?;
+                RpcReply::value(&files)
+            }
             // One-shot scoped capture for the Changes pane: `branch` diffs the
             // working tree against merge-base(baseRef, HEAD); `turn` diffs the
             // turn-start tree snapshot against the current tree; anything else
@@ -6187,8 +6203,8 @@ impl EngineRpc {
                         checkout_id: identity.id,
                         device_id: self.doc_host.device_id().to_string(),
                         cwd: identity.root.to_string_lossy().to_string(),
+                        files: crate::review_order::ranked(snapshot.files, &snapshot.patch),
                         patch: snapshot.patch,
-                        files: snapshot.files,
                         additions: snapshot.additions,
                         deletions: snapshot.deletions,
                         truncated: snapshot.truncated,
@@ -7633,6 +7649,22 @@ impl EngineRpc {
                 .map_err(|e| RpcError::Failed(e.to_string()))?
                 .ok_or_else(|| RpcError::Failed("This step is no longer in the chat.".into()))?;
                 RpcReply::value(&part)
+            }
+            methods::GET_TURN_EVIDENCE => {
+                let p: zuse_protocol::turn_evidence::TurnEvidenceParams = parse_params(params)?;
+                let cwd = self
+                    .workspace
+                    .chat(&p.chat_id)
+                    .map_err(|e| RpcError::Failed(e.to_string()))?
+                    .and_then(|chat| chat.cwd);
+                let host = self.doc_host.clone();
+                let evidence = tokio::task::spawn_blocking(move || {
+                    crate::turn_evidence::for_entries(&host, &p, cwd.as_deref())
+                })
+                .await
+                .map_err(|e| RpcError::Failed(e.to_string()))?
+                .map_err(|e| RpcError::Failed(e.to_string()))?;
+                RpcReply::value(&evidence)
             }
             methods::FETCH_TOOL_BLOB => {
                 let p: FetchToolBlobParams = parse_params(params)?;

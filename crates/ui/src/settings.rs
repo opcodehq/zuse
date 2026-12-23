@@ -542,6 +542,19 @@ pub(crate) fn split_diffs(cx: &App) -> bool {
         .is_some_and(|store| store.current.diff_split)
 }
 
+pub(crate) fn diff_by_path(cx: &App) -> bool {
+    cx.try_global::<SettingsStore>()
+        .is_some_and(|store| store.current.diff_by_path)
+}
+
+/// Every open diff re-sorts when it next paints or syncs.
+pub(crate) fn toggle_diff_order(cx: &mut App) {
+    update(SavePolicy::Immediate, cx, |settings| {
+        settings.diff_by_path = !settings.diff_by_path;
+    });
+    cx.refresh_windows();
+}
+
 pub(crate) fn diff_colors(cx: &App) -> DiffColors {
     cx.try_global::<SettingsStore>()
         .map_or_else(DiffColors::default, |store| store.current.diff_colors)
@@ -1439,6 +1452,8 @@ pub struct UiSettings {
     pub theme_selection: zuse_theme::ThemeSelection,
     /// Changes pane: side-by-side diffs instead of the unified stack.
     pub diff_split: bool,
+    /// Changed files in path order instead of most important first.
+    pub diff_by_path: bool,
     pub diff_colors: DiffColors,
     /// Changes pane: wrap long source lines instead of scrolling horizontally.
     pub diff_wrap: bool,
@@ -1620,6 +1635,7 @@ impl Default for UiSettings {
             code_font_size: crate::typography::CODE_FONT_SIZE_DEFAULT,
             theme_selection: zuse_theme::ThemeSelection::default(),
             diff_split: false,
+            diff_by_path: false,
             diff_colors: DiffColors::default(),
             diff_wrap: false,
             code_fences_fit_content: false,
@@ -2560,6 +2576,7 @@ impl UiSettings {
             code_font_size,
             theme_selection,
             diff_split,
+            diff_by_path,
             diff_colors,
             diff_wrap,
             code_fences_fit_content,

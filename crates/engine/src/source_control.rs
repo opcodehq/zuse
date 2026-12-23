@@ -849,6 +849,38 @@ impl GitHubCli {
         .await
     }
 
+    /// The order to read a pull request's files in. Its patch and its review
+    /// threads come from the reads the page already made.
+    pub(crate) async fn review_order(
+        &self,
+        url: &str,
+        head: &str,
+        base: &str,
+    ) -> Result<Vec<zuse_protocol::review_order::RankedFile>, ChangeRequestError> {
+        let (patch, detail) = tokio::join!(
+            self.detail_request(url, true, false, Some(head), Some(base)),
+            self.detail_request(url, false, false, None, None),
+        );
+        // Without its threads the order still holds; only the files with
+        // open feedback are not lifted to the top.
+        let threads = detail
+            .ok()
+            .and_then(|value| {
+                serde_json::from_value::<zuse_protocol::ChangeRequestDetail>(value).ok()
+            })
+            .and_then(|detail| detail.review_threads)
+            .unwrap_or_default();
+        let open = threads
+            .into_iter()
+            .filter(|thread| !thread.is_resolved)
+            .map(|thread| thread.path)
+            .collect();
+        Ok(crate::review_order::rank_patch(
+            patch?.as_str().unwrap_or_default(),
+            &open,
+        ))
+    }
+
     /// Explicit user action only: merge, toggle auto-merge, or change the
     /// pull request's status. GitHub's own reason for refusing (a disallowed
     /// merge method, a blocked merge) comes back as `Ok(Some(reason))`; never

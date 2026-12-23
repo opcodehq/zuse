@@ -154,7 +154,7 @@ function FilePill(props: { name: string; path: string }) {
   );
 }
 
-function ImageThumb(props: { path: string; name: string; device: string | null }) {
+export function ImageThumb(props: { path: string; name: string; device: string | null }) {
   const [open, setOpen] = createSignal(false);
   let button!: HTMLButtonElement;
   createEffect(() => [props.device, props.path], () => { void (void loadImage(props.device, props.path)); });

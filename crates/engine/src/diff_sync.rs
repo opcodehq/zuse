@@ -1199,7 +1199,7 @@ async fn sync_entry(inner: &Arc<DiffSyncInner>, entry: &Arc<CheckoutEntry>) -> b
         device_id: inner.device_id.clone(),
         cwd: entry.identity.root.to_string_lossy().to_string(),
         patch: snapshot.patch.clone(),
-        files: snapshot.files.clone(),
+        files: crate::review_order::ranked(snapshot.files.clone(), &snapshot.patch),
         additions: snapshot.additions,
         deletions: snapshot.deletions,
         truncated: snapshot.truncated,
@@ -1542,6 +1542,7 @@ fn parse_name_status(value: &[u8]) -> Vec<DiffFileSummary> {
             additions: 0,
             deletions: 0,
             binary: false,
+            review: None,
         });
     }
     out
@@ -1992,6 +1993,7 @@ async fn capture_scoped_diff_with_status(
             additions,
             deletions: 0,
             binary,
+            review: None,
         });
     }
 

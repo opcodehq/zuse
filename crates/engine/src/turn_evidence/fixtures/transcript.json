@@ -1,0 +1,546 @@
+{
+ "entries": [
+  {
+   "id": "u1",
+   "role": "user",
+   "createdAt": 1000,
+   "deviceId": "d",
+   "status": "complete",
+   "parts": [
+    {
+     "kind": "text",
+     "id": "t0",
+     "text": "Fix the rounding"
+    }
+   ]
+  },
+  {
+   "id": "fixed",
+   "role": "assistant",
+   "createdAt": 2000,
+   "deviceId": "d",
+   "status": "complete",
+   "parts": [
+    {
+     "kind": "tool",
+     "id": "a1",
+     "call": {
+      "kind": "exec",
+      "command": "rg -n total src"
+     },
+     "isError": false,
+     "resolved": true,
+     "output": "src/cart.mjs:3: total"
+    },
+    {
+     "kind": "tool",
+     "id": "a2",
+     "call": {
+      "kind": "exec",
+      "command": "node --test cart.test.mjs 2>&1 | tail -40"
+     },
+     "isError": false,
+     "resolved": true,
+     "output": "✖ rounds the total",
+     "outputRef": "chat/a2"
+    },
+    {
+     "kind": "tool",
+     "id": "a3",
+     "call": {
+      "kind": "editFile",
+      "path": "src/cart.mjs"
+     },
+     "isError": false,
+     "resolved": true,
+     "diffStats": [
+      {
+       "path": "src/cart.mjs",
+       "additions": 4,
+       "deletions": 1
+      }
+     ]
+    },
+    {
+     "kind": "tool",
+     "id": "a4",
+     "call": {
+      "kind": "exec",
+      "command": "node --test"
+     },
+     "isError": false,
+     "resolved": true,
+     "output": "✔ adds an item",
+     "outputRef": "chat/a4"
+    },
+    {
+     "kind": "tool",
+     "id": "a5",
+     "call": {
+      "kind": "exec",
+      "command": "npm run build"
+     },
+     "isError": true,
+     "resolved": true,
+     "output": "Exit code 2",
+     "outputRef": "chat/a5"
+    },
+    {
+     "kind": "tool",
+     "id": "a6",
+     "call": {
+      "kind": "mcp",
+      "server": "zuse",
+      "tool": "browser_screenshot"
+     },
+     "isError": false,
+     "resolved": true,
+     "output": "Captured"
+    },
+    {
+     "kind": "image",
+     "id": "a6:image",
+     "path": "/uploads/1-generated.png",
+     "name": "generated.png",
+     "mimeType": "image/png"
+    },
+    {
+     "kind": "text",
+     "id": "t0",
+     "text": "All green."
+    }
+   ],
+   "durationMs": 60000
+  },
+  {
+   "id": "u2",
+   "role": "user",
+   "createdAt": 100000,
+   "deviceId": "d",
+   "status": "complete",
+   "parts": [
+    {
+     "kind": "text",
+     "id": "t0",
+     "text": "Try the piped run"
+    }
+   ]
+  },
+  {
+   "id": "piped",
+   "role": "assistant",
+   "createdAt": 101000,
+   "deviceId": "d",
+   "status": "complete",
+   "parts": [
+    {
+     "kind": "tool",
+     "id": "b1",
+     "call": {
+      "kind": "editFile",
+      "path": "src/cart.mjs"
+     },
+     "isError": false,
+     "resolved": true,
+     "diffStats": [
+      {
+       "path": "src/cart.mjs",
+       "additions": 4,
+       "deletions": 1
+      }
+     ]
+    },
+    {
+     "kind": "tool",
+     "id": "b2",
+     "call": {
+      "kind": "exec",
+      "command": "node --test | cat"
+     },
+     "isError": false,
+     "resolved": true,
+     "output": "✖ rounds the total",
+     "outputRef": "chat/b2"
+    },
+    {
+     "kind": "tool",
+     "id": "b3",
+     "call": {
+      "kind": "editFile",
+      "path": "src/cart.mjs"
+     },
+     "isError": false,
+     "resolved": true,
+     "diffStats": [
+      {
+       "path": "src/cart.mjs",
+       "additions": 4,
+       "deletions": 1
+      }
+     ]
+    },
+    {
+     "kind": "text",
+     "id": "t0",
+     "text": "Tests pass."
+    }
+   ],
+   "durationMs": 60000
+  },
+  {
+   "id": "u3",
+   "role": "user",
+   "createdAt": 200000,
+   "deviceId": "d",
+   "status": "complete",
+   "parts": [
+    {
+     "kind": "text",
+     "id": "t0",
+     "text": "Change the copy"
+    }
+   ]
+  },
+  {
+   "id": "nothing",
+   "role": "assistant",
+   "createdAt": 201000,
+   "deviceId": "d",
+   "status": "complete",
+   "parts": [
+    {
+     "kind": "tool",
+     "id": "c1",
+     "call": {
+      "kind": "editFile",
+      "path": "src/copy.mjs"
+     },
+     "isError": false,
+     "resolved": true,
+     "diffStats": [
+      {
+       "path": "src/copy.mjs",
+       "additions": 4,
+       "deletions": 1
+      }
+     ]
+    },
+    {
+     "kind": "text",
+     "id": "t0",
+     "text": "Done, all tests pass."
+    }
+   ],
+   "durationMs": 60000
+  },
+  {
+   "id": "u4",
+   "role": "user",
+   "createdAt": 300000,
+   "deviceId": "d",
+   "status": "complete",
+   "parts": [
+    {
+     "kind": "text",
+     "id": "t0",
+     "text": "Now two things"
+    }
+   ]
+  },
+  {
+   "id": "half",
+   "role": "assistant",
+   "createdAt": 301000,
+   "deviceId": "d",
+   "status": "complete",
+   "parts": [
+    {
+     "kind": "tool",
+     "id": "d1",
+     "call": {
+      "kind": "editFile",
+      "path": "src/a.mjs"
+     },
+     "isError": false,
+     "resolved": true,
+     "diffStats": [
+      {
+       "path": "src/a.mjs",
+       "additions": 4,
+       "deletions": 1
+      }
+     ]
+    },
+    {
+     "kind": "text",
+     "id": "t0",
+     "text": "Working"
+    }
+   ],
+   "durationMs": 5000
+  },
+  {
+   "id": "u5",
+   "role": "user",
+   "createdAt": 305990,
+   "deviceId": "d",
+   "status": "complete",
+   "parts": [
+    {
+     "kind": "text",
+     "id": "t0",
+     "text": "and this"
+    }
+   ]
+  },
+  {
+   "id": "steered",
+   "role": "assistant",
+   "createdAt": 306100,
+   "deviceId": "d",
+   "status": "complete",
+   "parts": [
+    {
+     "kind": "tool",
+     "id": "d2",
+     "call": {
+      "kind": "exec",
+      "command": "node --test"
+     },
+     "isError": false,
+     "resolved": true,
+     "output": "ok",
+     "outputRef": "chat/d2"
+    },
+    {
+     "kind": "text",
+     "id": "t0",
+     "text": "Done"
+    }
+   ],
+   "durationMs": 60000
+  },
+  {
+   "id": "u6",
+   "role": "user",
+   "createdAt": 400000,
+   "deviceId": "d",
+   "status": "complete",
+   "parts": [
+    {
+     "kind": "text",
+     "id": "t0",
+     "text": "Question"
+    }
+   ]
+  },
+  {
+   "id": "answer",
+   "role": "assistant",
+   "createdAt": 401000,
+   "deviceId": "d",
+   "status": "complete",
+   "parts": [
+    {
+     "kind": "tool",
+     "id": "e1",
+     "call": {
+      "kind": "readFile",
+      "path": "README.md"
+     },
+     "isError": false,
+     "resolved": true
+    },
+    {
+     "kind": "text",
+     "id": "t0",
+     "text": "It does."
+    }
+   ],
+   "durationMs": 60000
+  },
+  {
+   "id": "u7",
+   "role": "user",
+   "createdAt": 500000,
+   "deviceId": "d",
+   "status": "complete",
+   "parts": [
+    {
+     "kind": "text",
+     "id": "t0",
+     "text": "Delegate"
+    }
+   ]
+  },
+  {
+   "id": "delegated",
+   "role": "assistant",
+   "createdAt": 501000,
+   "deviceId": "d",
+   "status": "complete",
+   "parts": [
+    {
+     "kind": "tool",
+     "id": "f1",
+     "call": {
+      "kind": "editFile",
+      "path": "src/a.mjs"
+     },
+     "isError": false,
+     "resolved": true,
+     "diffStats": [
+      {
+       "path": "src/a.mjs",
+       "additions": 4,
+       "deletions": 1
+      }
+     ]
+    },
+    {
+     "kind": "tool",
+     "id": "f2",
+     "call": {
+      "kind": "unknown",
+      "name": "Agent: run the tests"
+     },
+     "isError": false,
+     "resolved": true,
+     "output": "done",
+     "subagentRef": "sub1",
+     "subagentStatus": "done"
+    }
+   ],
+   "durationMs": 60000
+  },
+  {
+   "id": "u8",
+   "role": "user",
+   "createdAt": 600000,
+   "deviceId": "d",
+   "status": "complete",
+   "parts": [
+    {
+     "kind": "text",
+     "id": "t0",
+     "text": "Delegate again"
+    }
+   ]
+  },
+  {
+   "id": "unread",
+   "role": "assistant",
+   "createdAt": 601000,
+   "deviceId": "d",
+   "status": "complete",
+   "parts": [
+    {
+     "kind": "tool",
+     "id": "g1",
+     "call": {
+      "kind": "editFile",
+      "path": "src/a.mjs"
+     },
+     "isError": false,
+     "resolved": true,
+     "diffStats": [
+      {
+       "path": "src/a.mjs",
+       "additions": 4,
+       "deletions": 1
+      }
+     ]
+    },
+    {
+     "kind": "tool",
+     "id": "g2",
+     "call": {
+      "kind": "unknown",
+      "name": "Agent: look"
+     },
+     "isError": false,
+     "resolved": true,
+     "output": "done",
+     "subagentRef": "gone",
+     "subagentStatus": "done"
+    }
+   ],
+   "durationMs": 60000
+  },
+  {
+   "id": "u9",
+   "role": "user",
+   "createdAt": 700000,
+   "deviceId": "d",
+   "status": "complete",
+   "parts": [
+    {
+     "kind": "text",
+     "id": "t0",
+     "text": "Go"
+    }
+   ]
+  },
+  {
+   "id": "live",
+   "role": "assistant",
+   "createdAt": 701000,
+   "deviceId": "d",
+   "status": "streaming",
+   "parts": [
+    {
+     "kind": "tool",
+     "id": "h1",
+     "call": {
+      "kind": "editFile",
+      "path": "src/a.mjs"
+     },
+     "isError": false,
+     "resolved": true,
+     "diffStats": [
+      {
+       "path": "src/a.mjs",
+       "additions": 4,
+       "deletions": 1
+      }
+     ]
+    }
+   ],
+   "durationMs": 60000
+  }
+ ],
+ "blobs": {
+  "chat/a2": "✔ adds an item (37.059199ms)\n✖ rounds the total (1.087999ms)\n﹣ applies a coupon (0.163253ms) # SKIP\nℹ tests 3\nℹ suites 0\nℹ pass 1\nℹ fail 1\nℹ cancelled 0\nℹ skipped 1\nℹ todo 0\nℹ duration_ms 282.375693\n\n✖ failing tests:\n\ntest at cart.test.mjs:3:1\n✖ rounds the total (1.087999ms)\n  AssertionError [ERR_ASSERTION]: 0.30000000000000004 == 0.3\n      at TestContext.<anonymous> (file:///work/shop/cart.test.mjs:3:39)\n      at Test.runInAsyncScope (node:async_hooks:227:14)\n      at Test.run (node:internal/test_runner/test:1402:25)\n      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)\n      at Test.postRun (node:internal/test_runner/test:1542:19)\n      at Test.run (node:internal/test_runner/test:1467:12)\n      at async startSubtestAfterBootstrap (node:internal/test_runner/harness:387:3) {\n    generatedMessage: true,\n    code: 'ERR_ASSERTION',\n    actual: 0.30000000000000004,\n    expected: 0.3,\n    operator: '==',\n    diff: 'simple'\n  }\n",
+  "chat/a4": "✔ adds an item (0.6ms)\n✔ rounds the total (0.1ms)\n﹣ applies a coupon (0.2ms) # SKIP\nℹ tests 3\nℹ suites 0\nℹ pass 2\nℹ fail 0\nℹ cancelled 0\nℹ skipped 1\nℹ todo 0\nℹ duration_ms 81.2\n",
+  "chat/a5": "Exit code 2\nsrc/cart.mjs: unexpected token",
+  "chat/b2": "✔ adds an item (37.059199ms)\n✖ rounds the total (1.087999ms)\n﹣ applies a coupon (0.163253ms) # SKIP\nℹ tests 3\nℹ suites 0\nℹ pass 1\nℹ fail 1\nℹ cancelled 0\nℹ skipped 1\nℹ todo 0\nℹ duration_ms 282.375693\n\n✖ failing tests:\n\ntest at cart.test.mjs:3:1\n✖ rounds the total (1.087999ms)\n  AssertionError [ERR_ASSERTION]: 0.30000000000000004 == 0.3\n      at TestContext.<anonymous> (file:///work/shop/cart.test.mjs:3:39)\n      at Test.runInAsyncScope (node:async_hooks:227:14)\n      at Test.run (node:internal/test_runner/test:1402:25)\n      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)\n      at Test.postRun (node:internal/test_runner/test:1542:19)\n      at Test.run (node:internal/test_runner/test:1467:12)\n      at async startSubtestAfterBootstrap (node:internal/test_runner/harness:387:3) {\n    generatedMessage: true,\n    code: 'ERR_ASSERTION',\n    actual: 0.30000000000000004,\n    expected: 0.3,\n    operator: '==',\n    diff: 'simple'\n  }\n",
+  "chat/d2": "✔ adds an item (0.6ms)\n✔ rounds the total (0.1ms)\n﹣ applies a coupon (0.2ms) # SKIP\nℹ tests 3\nℹ suites 0\nℹ pass 2\nℹ fail 0\nℹ cancelled 0\nℹ skipped 1\nℹ todo 0\nℹ duration_ms 81.2\n",
+  "chat/s2": "test result: ok. 41 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 0.31s\n"
+ },
+ "subagents": {
+  "sub1": [
+   {
+    "id": "s1",
+    "role": "assistant",
+    "createdAt": 502000,
+    "deviceId": "d",
+    "status": "complete",
+    "parts": [
+     {
+      "kind": "tool",
+      "id": "s2",
+      "call": {
+       "kind": "exec",
+       "command": "cargo test"
+      },
+      "isError": false,
+      "resolved": true,
+      "output": "ok",
+      "outputRef": "chat/s2"
+     }
+    ],
+    "durationMs": 60000
+   }
+  ]
+ }
+}

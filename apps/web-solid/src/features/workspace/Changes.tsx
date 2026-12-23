@@ -9,6 +9,7 @@ import { createEffect, createMemo, createSignal, createStore, For, onCleanup, Sh
 import { parsePatch } from "./diff";
 import { DiffView } from "./DiffView";
 import { openFileInPanel } from "./files/model";
+import { arrange, foldedFiles, OrderMenu } from "./order";
 import { Banner, DiffStat, Empty, Loading } from "./parts";
 import { diffStatFor, errorText, openPanel, readErrorText, type Target } from "./store";
 import type { CheckoutDiff } from "./types";
@@ -58,7 +59,8 @@ export function Changes(props: { target: Target }) {
   const [discarding, setDiscarding] = createSignal(false);
   let request = 0;
 
-  const files = createMemo(() => parsePatch(diff()?.patch ?? ""));
+  const ranks = createMemo(() => new Map(diff()?.files?.flatMap((file) => (file.review ? [[file.path, file.review] as const] : []))));
+  const files = createMemo(() => arrange(parsePatch(diff()?.patch ?? ""), (file) => file.path, ranks()));
   const connected = () => state.connection.kind === "connected";
   const checksum = () => diffStatFor(props.target.chatId)?.checksum ?? null;
 
@@ -216,7 +218,7 @@ export function Changes(props: { target: Target }) {
         <Show when={!quietNotice() && diff()} fallback={<Show when={!error()}><Loading label="Preparing diff…" /></Show>}>
           <Show when={files().length} fallback={<Empty icon="check-circle" title={clean()} />}>
             <ChangedFiles files={files()} />
-            <DiffView files={files()} wrap={wrap()} label={label()} onOpenFile={(path) => openFileInPanel(path)} />
+            <DiffView files={files()} wrap={wrap()} label={label()} folded={foldedFiles(ranks())} tools={<OrderMenu ranks={ranks()} />} onOpenFile={(path) => openFileInPanel(path)} />
           </Show>
         </Show>
       </Show>

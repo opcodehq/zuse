@@ -1466,6 +1466,26 @@ impl PullRequestDetailPage {
                         format!("{viewed} / {file_count} viewed")
                     }),
             )
+            .when(
+                self.diff.as_ref().is_some_and(|diff| diff.ranks.len() > 1),
+                |el| {
+                    let by_path = crate::settings::diff_by_path(cx);
+                    el.child(
+                        action(
+                            "pr-file-order",
+                            if by_path {
+                                "Sort by importance"
+                            } else {
+                                "Sort by path"
+                            },
+                            theme,
+                        )
+                        .on_click(cx.listener(|_, _, _, cx| {
+                            crate::settings::toggle_diff_order(cx);
+                        })),
+                    )
+                },
+            )
             .child(
                 action(
                     "pr-fold-all",

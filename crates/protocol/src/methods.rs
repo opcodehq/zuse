@@ -261,6 +261,9 @@ pub const UPDATE_CHANGE_REQUEST: &str = "UpdateChangeRequest";
 /// A merge tied to the commit the user inspected. Older hosts reject this method.
 pub const UPDATE_CHANGE_REQUEST_AT_HEAD: &str = "UpdateChangeRequestAtHead";
 pub const GET_CHANGE_REQUEST_DIFF: &str = "GetChangeRequestDiff";
+/// The order to read a pull request's files in: `{url, headRefOid,
+/// baseRefOid}` → `RankedFile[]`, most important first.
+pub const GET_CHANGE_REQUEST_REVIEW_ORDER: &str = "GetChangeRequestReviewOrder";
 pub const GET_CHECKOUT_DIFF: &str = "GetCheckoutDiff";
 /// Permanently restore one chat-owned checkout to its current HEAD and
 /// remove only its untracked, non-ignored paths.
@@ -295,6 +298,9 @@ pub const FETCH_TOOL_BLOB: &str = "FetchToolBlob";
 /// One part of a message in full, for a viewer whose `WatchDocMessages` asked for finished tool
 /// calls in short (`summarizeSteps`).
 pub const READ_MESSAGE_PART: &str = "ReadMessagePart";
+/// What backs up finished turns (`turn_evidence`): `{chatId, entryIds}` →
+/// `TurnEvidence[]`, leaving out turns with nothing to show.
+pub const GET_TURN_EVIDENCE: &str = "GetTurnEvidence";
 // Updates (ControlRpc, relay-forwardable — a device reports/applies its own
 // binary's update). Stream: current UpdateStatus, then every change.
 pub const UPDATE_STATUS: &str = "UpdateStatus";

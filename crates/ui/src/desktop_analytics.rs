@@ -109,7 +109,7 @@ fn changes(before: &UiSettings, after: &UiSettings) -> Vec<Event> {
         browser_zoom,
         open_web_links_in_zuse
     );
-    changed!(Diff, diff_split, diff_wrap);
+    changed!(Diff, diff_split, diff_wrap, diff_by_path);
     changed!(
         Transcript,
         code_fences_fit_content,

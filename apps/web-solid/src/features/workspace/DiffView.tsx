@@ -4,6 +4,7 @@ import { Icon } from "@/ui/Icon";
 import { providerMarkdownHtml } from "@/ui/markdown";
 import { IconButton } from "@/ui/primitives";
 import { createVirtualizer } from "@/ui/virtualizer";
+import { type JSX } from "@solidjs/web";
 import { createEffect, createMemo, createSignal, For, Show, untrack } from "solid-js";
 import { diffRows, lineSegments, splitSegments, type DiffRow, type FileDiff, type Seg } from "./diff";
 import { DiffStat, FileIcon, statusTone } from "./parts";
@@ -20,8 +21,12 @@ function splitIndent(text: string): [string, string] {
 const FILE_ROW = 34;
 const LINE_ROW = 20;
 
-export function DiffView(props: { files: FileDiff[]; threads?: DiffThread[] | null; focus?: DiffFocus | null; wrap?: boolean; onOpenFile?: (path: string) => void; label: string }) {
-  const [collapsed, setCollapsed] = createSignal<ReadonlySet<string>>(new Set());
+export function DiffView(props: { files: FileDiff[]; threads?: DiffThread[] | null; focus?: DiffFocus | null; wrap?: boolean; onOpenFile?: (path: string) => void; label: string; /** Files that start folded until the reader opens them. */ folded?: ReadonlySet<string>; tools?: JSX.Element }) {
+  // What the reader opened or closed; every other file follows `folded`.
+  const [chosen, setChosen] = createSignal<ReadonlyMap<string, boolean>>(new Map());
+  const collapsed = createMemo<ReadonlySet<string>>(
+    () => new Set(props.files.map((f) => f.path).filter((path) => chosen().get(path) ?? props.folded?.has(path) ?? false)),
+  );
   const rows = createMemo(() => diffRows(props.files, collapsed()));
   const threadsAt = createMemo(() => threadIndex(props.threads));
   let scroller!: HTMLDivElement;
@@ -40,12 +45,7 @@ export function DiffView(props: { files: FileDiff[]; threads?: DiffThread[] | nu
   });
 
   const toggle = (path: string) =>
-    setCollapsed((prev) => {
-      const next = new Set(prev);
-      if (next.has(path)) next.delete(path);
-      else next.add(path);
-      return next;
-    });
+    setChosen((prev) => new Map(prev).set(path, !collapsed().has(path)));
 
   // Jump to a focused line, expanding its file first.
   createEffect(
@@ -67,14 +67,15 @@ export function DiffView(props: { files: FileDiff[]; threads?: DiffThread[] | nu
   return (
     <div class="ws-diff">
       <div class="ws-diff-tools">
-        <span class="ws-muted ws-grow">{props.label}</span>
+        <span class="ws-muted ws-grow ws-truncate">{props.label}</span>
+        {props.tools}
         <IconButton
           icon="fold-vertical"
           active={allCollapsed()}
           label={allCollapsed() ? "Expand all files" : "Collapse all files"}
           size="sm"
           iconSize={14}
-          onClick={() => setCollapsed(allCollapsed() ? new Set<string>() : new Set(props.files.map((f) => f.path)))}
+          onClick={() => setChosen(new Map(props.files.map((f) => [f.path, !allCollapsed()])))}
         />
       </div>
       <div class="ws-diff-scroll" ref={scroller} data-wrap={props.wrap ? "true" : undefined} tabindex={0} aria-label={props.label}>

@@ -2923,3 +2923,61 @@ chat-worktree_offline = Couldn't reach the remote · using local { $branch }
 
 # Native and browser history pagination; translations remain draft.
 chat-cloud_history_load_earlier = Load earlier messages
+
+# The line under a finished turn: what backs up the agent's reply.
+# Variables: count
+chat-evidence_tests_passed =
+    { $count ->
+       [one] { $count } test passed
+       *[other] { $count } tests passed
+    }
+# Tests passed, but the test runner did not say how many.
+chat-evidence_all_passed = Tests passed
+# Variables: failed, total
+chat-evidence_tests_failed =
+    { $total ->
+       [one] { $failed } of { $total } test failed
+       *[other] { $failed } of { $total } tests failed
+    }
+# Tests failed, but the test runner did not say how many.
+chat-evidence_some_failed = Tests failed
+chat-evidence_tests_unfinished = Tests did not finish
+chat-evidence_nothing_ran = No tests or commands ran
+chat-evidence_no_tests_ran = No tests ran
+# Follows "Ran 3 commands".
+chat-evidence_no_tests = no tests
+# Variables: count
+chat-evidence_ran_commands =
+    { $count ->
+       [one] Ran { $count } command
+       *[other] Ran { $count } commands
+    }
+# Follows "42 tests passed" when the turn's only other command failed.
+chat-evidence_command_failed = command failed
+# Variables: failed, total
+chat-evidence_commands_failed = { $failed } of { $total } commands failed
+# Follows "42 tests passed".
+chat-evidence_edited_after = files changed after the tests ran
+# How one command ended, at the end of its row.
+# Variables: count
+chat-evidence_passed = { $count } passed
+# Variables: count
+chat-evidence_skipped = { $count } skipped
+# Variables: code
+chat-evidence_exit_code = Exit code { $code }
+chat-evidence_run_failed = Failed
+chat-evidence_run_passed = Passed
+chat-evidence_done = Done
+chat-evidence_still_running = Still running
+chat-evidence_unfinished = Did not finish
+# Variables: count
+chat-evidence_ran_times = ran { $count } times
+# Commands such as ls that the list above leaves out.
+# Variables: count
+chat-evidence_lookups =
+    { $count ->
+       [one] { $count } command only read files
+       *[other] { $count } commands only read files
+    }
+# The name of a screenshot a tool took.
+chat-evidence_screenshot = Screenshot

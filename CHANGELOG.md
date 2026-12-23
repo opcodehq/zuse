@@ -5,6 +5,8 @@
 ### Added
 
 - Claude Fable 5.2, Sonnet 5.6 and Sonnet 5.5.
+- A finished turn shows what it ran under the reply: tests with their counts, commands and how they ended, and any screenshots. If files changed and nothing ran, it says so.
+- Changed files are listed most important first, with lockfiles and generated files last and folded. You can switch back to path order in the Changes panel or in a pull request's files.
 
 ### Changed
 

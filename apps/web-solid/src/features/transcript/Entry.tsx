@@ -10,7 +10,7 @@ import { Summary } from "@/features/interns/Summary";
 import { openChat, view } from "@/core/view";
 import { Icon } from "@/ui/Icon";
 import { DropdownMenu } from "@kobalte/core/dropdown-menu";
-import { createMemo, createSignal, For, lazy, Match, onCleanup, Show, Switch } from "solid-js";
+import { createEffect, createMemo, createSignal, For, lazy, Match, onCleanup, Show, Switch } from "solid-js";
 import { inCloudComputer } from "@/features/interns/cloud";
 import { forkChat, forkMenu } from "./actions";
 import { copyText } from "./clipboard";
@@ -23,6 +23,8 @@ import type { ReferenceCatalog } from "./references";
 import { type AgentIdentity, assistantCopyText, formatElapsed, formatTimestamp, parseAttachments, userNeedsCollapse, userRawText, } from "./model";
 import { AgentSwitch, Attachments, ErrorChip, ForkMarker, GeneratedImage, InputChip, UiBlockNotice } from "./parts";
 import { isOpen, toggleOpen } from "./resources";
+import { requestEvidence, turnEvidence } from "./evidence";
+import { Evidence } from "./Evidence";
 import { FoldHeader, type GroupContext, ToolGroup } from "./ToolGroup";
 
 // Agent visuals are rare; their renderer loads with the first one.
@@ -109,7 +111,14 @@ function AssistantEntry(props: { entry: SessionMessageEntry; ctx: EntryContext }
   const filled = createMemo(() => props.entry.parts.map((p) => (p.kind === "text" || p.kind === "reasoning" ? /\S/.test(p.text) : true)), { equals: sameList });
   const intern = () => view.route.kind === "interns";
   const compact = () => intern() || foldsTurn(props.entry) || view.preferences.transcriptCompactMode === true;
-  const items = createMemo(() => buildItems(props.entry.id, props.entry.parts, filled(), streaming(), compact(), intern()));
+  const built = createMemo(() => buildItems(props.entry.id, props.entry.parts, filled(), streaming(), compact(), intern()));
+  createEffect(() => !streaming() && !intern() && state.connection.kind === "connected" && props.entry.id, (id) => { if (id) requestEvidence(props.ctx.chatId, id); });
+  const evidence = () => (streaming() || intern() ? null : turnEvidence(props.ctx.chatId, props.entry.id));
+  // A screenshot sits with the turn's evidence once that is known, not in the reply as well.
+  const items = createMemo(() => {
+    const captures = new Set(evidence()?.images?.filter((image) => image.capture).map((image) => image.id));
+    return captures.size ? built().filter((item) => item.kind !== "image" || !captures.has(item.part.id)) : built();
+  });
   const settledCopy = () => (streaming() ? "" : assistantCopyText(props.entry));
   // In an Intern's own conversation its replies carry its name, and a lone emoji is its reaction.
   const speaker = () => coordinatorOf(props.ctx.chatId);
@@ -121,6 +130,7 @@ function AssistantEntry(props: { entry: SessionMessageEntry; ctx: EntryContext }
         <Show when={speaks() && speaker()}>{z => <div class="zp-speaker"><Avatar avatar={avatarOf(z())} image={z().config.avatarImage} size={16} /><strong>{z().config.name}</strong></div>}</Show>
         <ItemList items={items()} entry={props.entry} ctx={props.ctx} />
         <Show when={speaker() && settledCopy()}>{text => <ReactionBadge chatId={props.ctx.chatId} entryId={props.entry.id} text={text()} onReply />}</Show>
+        <Show when={evidence()}>{(found) => <Evidence evidence={found()} device={props.ctx.device()} ctx={{ harness: () => props.ctx.harness(), model: () => props.ctx.model?.() }} />}</Show>
         <Show when={!streaming()}>
           <MetaStrip entry={props.entry} copy={settledCopy()} align="start" fork={!!settledCopy()} chatId={props.ctx.chatId} react={speaker() ? props.ctx.chatId : undefined} />
         </Show>

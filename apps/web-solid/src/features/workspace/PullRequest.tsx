@@ -20,12 +20,13 @@ import { createAvatar } from "@/core/avatar";
 import { parsePatch } from "./diff";
 import { addPrompt, checksSummary, checksTone, checkTone, cleanBody, fixAllPrompt, fixPrompt, groupFeedback, sortChecks, statusLine, type CheckTone, type FeedbackItem } from "./feedback";
 import { type DiffFocus } from "./placement";
+import { OrderMenu, type Ranks } from "./order";
 import { PatchDiff } from "./PatchDiff";
 import { PullRequestReview } from "../reviews/PullRequestReview";
 import { Banner, DiffStat, Empty, PrStateIcon } from "./parts";
 import { errorText, linkedPrMetadataFor, linkedPullRequests, linkRoute, liveSubscribe, readErrorText, setWorkspace, workspace, type Target } from "./store";
 import type { PullRequestEventAction, PullRequestPolicy } from "./types";
-import type { ChangeRequestCheck, ChangeRequestComment, ChangeRequestDetail, ChangeRequestListItem, ChangeRequestPage, ChangeRequestUpdate, SourceControlFrame } from "./types";
+import type { ChangeRequestCheck, ChangeRequestComment, ChangeRequestDetail, ChangeRequestListItem, ChangeRequestPage, ChangeRequestUpdate, ReviewRank, SourceControlFrame } from "./types";
 import { copyText, plural, timeAgo } from "./util";
 
 type Filter = "authored" | "all" | "reviewing";
@@ -353,6 +354,8 @@ function PullRequestDetail(props: { target: Target; url: string; own: boolean; o
   const [diffFocus, setDiffFocus] = createSignal<DiffFocus | null>(null);
   const [updating, setUpdating] = createSignal<string | null>(null);
   const [patch, setPatch] = createSignal<string | null>(null);
+  /** Null until the engine answers, so files never jump into place after they are drawn. */
+  const [ranks, setRanks] = createSignal<Ranks | null>(null);
   const [patchError, setPatchError] = createSignal<string | null>(null);
   // eslint-disable-next-line solid/reactivity
   const [comment, setComment] = createSignal(drafts.get(props.url) ?? "");
@@ -392,7 +395,7 @@ function PullRequestDetail(props: { target: Target; url: string; own: boolean; o
       M.WATCH_CHANGE_REQUEST,
       host({ url: props.url }),
       (frame) => {
-        if (frame.reset) (() => (setDetail(null), setPatch(null)))();
+        if (frame.reset) (() => (setDetail(null), setPatch(null), setRanks(null)))();
         if (frame.error) setError(frame.error);
         const snapshot = frame.snapshot as unknown as ChangeRequestDetail | null | undefined;
         if (frame.refreshing || !snapshot || typeof snapshot !== "object" || !("url" in snapshot)) return;
@@ -425,8 +428,17 @@ function PullRequestDetail(props: { target: Target; url: string; own: boolean; o
       (e) => setPatchError(readErrorText(e, "Couldn't read the diff.")),
     );
   };
-  createEffect(() => [(tab)(), (() => detail()?.headRefOid)()] as const, ([t, head]) => { void (t === "files" && head && patch() === null && loadPatch()); });
-  createEffect(() => detail()?.headRefOid, () => { void (setPatch(null)); }, { defer: true });
+  // Only the order depends on this, so an engine without it leaves the patch in path order.
+  const loadOrder = () => {
+    const d = detail();
+    if (!d) return;
+    rpc.call<(ReviewRank & { path: string })[]>(M.GET_CHANGE_REQUEST_REVIEW_ORDER, host({ url: d.url, headRefOid: d.headRefOid, baseRefOid: d.baseRefOid })).then(
+      (files) => { if (detail()?.headRefOid === d.headRefOid) setRanks(new Map(files.map((file) => [file.path, file]))); },
+      () => { if (detail()?.headRefOid === d.headRefOid) setRanks(new Map()); },
+    );
+  };
+  createEffect(() => [(tab)(), (() => detail()?.headRefOid)()] as const, ([t, head]) => { void (t === "files" && head && patch() === null && (loadPatch(), loadOrder())); });
+  createEffect(() => detail()?.headRefOid, () => { void (setPatch(null), setRanks(null)); }, { defer: true });
 
   const update = (change: ChangeRequestUpdate, label: string) => {
     const d = detail();
@@ -587,6 +599,10 @@ function PullRequestDetail(props: { target: Target; url: string; own: boolean; o
                   { value: "files", label: `Files ${d().files.length}` },
                 ]}
               />
+              <Show when={tab() === "files"}>
+                <div class="ws-grow" />
+                <OrderMenu ranks={ranks() ?? undefined} />
+              </Show>
             </div>
             <Switch>
               <Match when={tab() === "overview"}>
@@ -693,8 +709,8 @@ function PullRequestDetail(props: { target: Target; url: string; own: boolean; o
                 <Show when={patchError()}>
                   <Banner tone="danger" actions={<Button size="sm" variant="ghost" onClick={loadPatch}>Retry</Button>}>{patchError()}</Banner>
                 </Show>
-                <Show when={patch() !== null} fallback={<Show when={!patchError()}><div class="ws-empty"><Spinner label="Loading diff" /></div></Show>}>
-                  <PatchView patch={patch() ?? ""} label={`${plural(d().files.length, "changed file")}`} threads={d().reviewThreads} focus={diffFocus()} />
+                <Show when={patch() !== null && ranks() !== null} fallback={<Show when={!patchError()}><div class="ws-empty"><Spinner label="Loading diff" /></div></Show>}>
+                  <PatchView patch={patch() ?? ""} label={`${plural(d().files.length, "changed file")}`} threads={d().reviewThreads} focus={diffFocus()} ranks={ranks() ?? undefined} />
                 </Show>
               </Match>
             </Switch>
@@ -705,11 +721,11 @@ function PullRequestDetail(props: { target: Target; url: string; own: boolean; o
   );
 }
 
-function PatchView(props: { patch: string; label: string; threads?: ChangeRequestDetail["reviewThreads"]; focus?: DiffFocus | null }) {
+function PatchView(props: { patch: string; label: string; threads?: ChangeRequestDetail["reviewThreads"]; focus?: DiffFocus | null; ranks?: Ranks }) {
   const empty = createMemo(() => parsePatch(props.patch).length === 0);
   return (
     <Show when={!empty()} fallback={<Empty icon="document" title="No file changes" />}>
-      <PatchDiff patch={props.patch} label={props.label} threads={props.threads} focus={props.focus} />
+      <PatchDiff patch={props.patch} label={props.label} threads={props.threads} focus={props.focus} ranks={props.ranks} />
     </Show>
   );
 }

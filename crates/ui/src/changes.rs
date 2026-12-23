@@ -1627,6 +1627,15 @@ impl FileFold {
     }
 }
 
+/// Most important first. Anything unranked keeps its order after the rest.
+pub(crate) fn sort_by_rank<T>(
+    files: &mut [T],
+    ranks: &HashMap<String, zuse_protocol::review_order::ReviewRank>,
+    path: impl Fn(&T) -> &str,
+) {
+    files.sort_by_key(|file| ranks.get(path(file)).map_or(u32::MAX, |rank| rank.position));
+}
+
 /// New review files start folded; preserve the reader's choices on refresh.
 fn sync_sidebar_folds(folds: &mut HashMap<String, FileFold>, files: &[FileDiff]) {
     let paths: std::collections::HashSet<&str> =
@@ -1739,6 +1748,7 @@ pub struct Changes {
     mode_preference: DiffMode,
     /// Wrap long source lines instead of exposing the horizontal code plane.
     wrap_lines: bool,
+    by_path: bool,
     /// Comparison ref for [`DiffScope::Branch`] — preset to the repo's
     /// default branch once the branch list lands.
     base_ref: Option<String>,
@@ -1826,6 +1836,7 @@ impl Changes {
             mode,
             mode_preference: mode,
             wrap_lines: settings.diff_wrap,
+            by_path: settings.diff_by_path,
             diffs: Vec::new(),
             started: false,
             error: None,
@@ -2173,10 +2184,11 @@ impl Changes {
 
     fn parse_key(&self, diff: &CheckoutDiff) -> String {
         format!(
-            "{}:{}:{}",
+            "{}:{}:{}:{}",
             diff.checkout_id,
             diff.checksum,
-            self.scope_key()
+            self.scope_key(),
+            if self.by_path { "path" } else { "importance" }
         )
     }
 
@@ -2517,6 +2529,15 @@ impl Changes {
             return;
         };
         let key = self.parse_key(diff);
+        // No ranks from an older engine leaves the patch's own order.
+        let ranks: HashMap<String, zuse_protocol::review_order::ReviewRank> = if self.by_path {
+            HashMap::new()
+        } else {
+            diff.files
+                .iter()
+                .filter_map(|file| Some((file.path.clone(), file.review?)))
+                .collect()
+        };
         if self.parsed.as_ref().is_some_and(|p| p.key == key) {
             self.sync_comment_rows(cx);
             return;
@@ -2530,11 +2551,18 @@ impl Changes {
         let checkout = diff.checkout_id.clone();
         let file_path = self.file_path.clone();
         self.parse_task = Some(cx.spawn(async move |this, cx| {
-            let (files, fingerprints) = cx
+            let (files, fingerprints, last) = cx
                 .background_executor()
                 .spawn(async move {
                     use std::hash::{Hash, Hasher};
-                    let files = filter_file_diff(parse_patch(&patch), file_path.as_deref());
+                    let mut files = filter_file_diff(parse_patch(&patch), file_path.as_deref());
+                    sort_by_rank(&mut files, &ranks, |file| &file.path);
+                    // Generated and vendored files start folded.
+                    let last: Vec<String> = files
+                        .iter()
+                        .filter(|file| ranks.get(&file.path).is_some_and(|rank| rank.collapsed))
+                        .map(|file| file.path.clone())
+                        .collect();
                     let fingerprints = files
                         .iter()
                         .map(|file| {
@@ -2544,7 +2572,7 @@ impl Changes {
                             hash.finish()
                         })
                         .collect::<Vec<_>>();
-                    (files, fingerprints)
+                    (files, fingerprints, last)
                 })
                 .await;
             this.update(cx, |changes, cx| {
@@ -2571,7 +2599,16 @@ impl Changes {
                 if changes.sidebar_review {
                     sync_sidebar_folds(&mut changes.folds, &files);
                 } else {
-                    changes.folds.clear();
+                    changes.folds = last
+                        .into_iter()
+                        .map(|path| {
+                            let fold = FileFold {
+                                collapsed: true,
+                                ..Default::default()
+                            };
+                            (path, fold)
+                        })
+                        .collect();
                 }
                 changes.highlights.clear();
                 changes.review_fingerprints = fingerprints;
@@ -4168,6 +4205,28 @@ impl Changes {
             .into_any_element()
     }
 
+    /// Hidden when the engine ranked nothing, since only path order is left.
+    fn order_toggle(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let files = &self.active_diff_ref(cx)?.files;
+        if files.len() < 2 || files.iter().all(|file| file.review.is_none()) {
+            return None;
+        }
+        Some(
+            Self::header_toggle(
+                "changes-order",
+                crate::icons::SORT_VERTICAL,
+                "Most important first",
+                !self.by_path,
+                theme,
+            )
+            .on_click(cx.listener(|_, _, _, cx| {
+                cx.stop_propagation();
+                crate::settings::toggle_diff_order(cx);
+            }))
+            .into_any_element(),
+        )
+    }
+
     fn wrap_toggle(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         Self::header_toggle(
             "changes-wrap",
@@ -4230,6 +4289,7 @@ impl Changes {
                         .child(self.split_toggle(&theme, cx))
                         .child(Self::group_divider(&theme))
                         .child(self.wrap_toggle(&theme, cx))
+                        .children(self.order_toggle(&theme, cx))
                         .child(
                             Self::header_button(
                                 "changes-fold-all",
@@ -4455,6 +4515,7 @@ impl Changes {
                 .child(self.split_toggle(&theme, cx))
                 .child(Self::group_divider(&theme))
                 .child(self.wrap_toggle(&theme, cx))
+                .children(self.order_toggle(&theme, cx))
                 .child(copy)
                 .child(
                     Self::header_button(
@@ -5668,6 +5729,11 @@ impl Render for Changes {
             self.mode_preference = mode;
             self.set_mode(mode, cx);
         }
+        let by_path = crate::settings::diff_by_path(cx);
+        if self.by_path != by_path {
+            self.by_path = by_path;
+            self.sync(cx);
+        }
         let theme = Theme::of(cx).clone();
         let active = self.active_diff_ref(cx);
         let scope = self.scope;
@@ -5864,6 +5930,7 @@ impl Changes {
                 additions: file.additions,
                 deletions: file.deletions,
                 binary: false,
+                review: None,
             })
             .collect::<Vec<_>>();
         self.diffs = vec![CheckoutDiff {

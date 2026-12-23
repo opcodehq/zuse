@@ -685,6 +685,7 @@ pub const METHODS: &[Method] = &[
         .may_refuse()
         .feature("pull request updated"),
     m(GET_CHANGE_REQUEST_DIFF).device(),
+    m(GET_CHANGE_REQUEST_REVIEW_ORDER).device(),
     m(GET_CHECKOUT_DIFF).device().read(),
     m(DISCARD_WORKING_TREE)
         .device()
@@ -719,6 +720,7 @@ pub const METHODS: &[Method] = &[
     m(PUBLISH_UI_BLOCK),
     m(FETCH_TOOL_BLOB).device().read(),
     m(READ_MESSAGE_PART).device().read(),
+    m(GET_TURN_EVIDENCE).device().read(),
     // Updates report and apply on the device whose binary they concern.
     m(UPDATE_STATUS).device().stream(),
     m(APPLY_UPDATE)

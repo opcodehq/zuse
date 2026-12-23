@@ -62,6 +62,7 @@ use zuse_syntax::LanguageId as Lang;
 
 mod annotation;
 mod entrance;
+mod evidence;
 mod find;
 mod image_generation;
 mod inline_images;
@@ -411,6 +412,8 @@ pub struct ToolItem {
     /// Image files the call read, wrote or printed (as reported; relative
     /// paths resolve against the chat cwd). Expanding the chip previews them.
     pub images: Arc<[SharedString]>,
+    /// How the command ended, on a row of a finished turn's evidence.
+    ended: Option<Arc<zuse_protocol::turn_evidence::EvidenceRun>>,
 }
 
 /// Recognize a Zuse MCP `create_chat` or `create_chats` call across providers.
@@ -935,6 +938,7 @@ fn thought_item(part_id: &str, tree: &BlockTree, live: bool) -> ToolItem {
         subagent_tail: None,
         kind: ToolItemKind::Thought,
         images: Arc::new([]),
+        ended: None,
     }
 }
 
@@ -2071,6 +2075,7 @@ pub fn rows_for_entry(
                                 subagent_tail: None,
                                 kind: ToolItemKind::Call,
                                 images: Arc::from([]),
+                                ended: None,
                             });
                         }
                         group_last_part_ix = part_ix;
@@ -2109,6 +2114,7 @@ pub fn rows_for_entry(
                     } else {
                         crate::tool_images::image_paths(call, output.as_deref())
                     },
+                    ended: None,
                 };
                 if image_generation::is_generation_call(call) {
                     if !compact {
@@ -3035,6 +3041,8 @@ pub enum ToolGroupSummary {
         messages: usize,
         failed: usize,
     },
+    /// What a finished turn ran and how that ended.
+    Evidence(evidence::EvidenceLine),
 }
 
 impl ToolGroupSummary {
@@ -3047,6 +3055,7 @@ impl ToolGroupSummary {
         let status_separator = || msg::chat::tool_group_status_separator(l10n);
         match self {
             Self::Empty => String::new(),
+            Self::Evidence(line) => line.text(l10n),
             Self::Notes(count) => msg::chat::tool_group_notes(l10n, *count),
             Self::Thinking => msg::chat::tool_group_thinking(l10n),
             Self::Agents { running, total, .. } if *running > 0 => {
@@ -4694,6 +4703,7 @@ pub struct Transcript {
     /// recently (click "Show full output" after a diff → see the output).
     blob_fetch_order: HashMap<SharedString, u64>,
     blob_fetch_counter: u64,
+    turn_evidence: evidence::EvidenceStore,
     _observe: Subscription,
     _text_changes: Subscription,
 }
@@ -5292,6 +5302,7 @@ impl Transcript {
             blob_details: HashMap::new(),
             blob_fetch_order: HashMap::new(),
             blob_fetch_counter: 0,
+            turn_evidence: Default::default(),
             _observe: observe,
             _text_changes: text_changes,
         };
@@ -10909,6 +10920,7 @@ impl Transcript {
         })
         .flatten();
         let beside = intern_reply || own_bubble || teammate_bubble;
+        let evidence = self.render_evidence(&row, &theme, cx);
         let mut strip = self.message_controls(&row, coordinator, beside, &theme, cx);
         // Reserve the same width on every paragraph of a joined reply,
         // even though only its final paragraph owns the buttons.
@@ -11475,7 +11487,13 @@ impl Transcript {
                 path,
                 name,
                 mime_type,
-            } => self.render_generated_image(&row.id, owner, path, name, mime_type, cx),
+            } => {
+                if self.is_evidence_image(&row.entry_id, path) {
+                    gpui::Empty.into_any_element()
+                } else {
+                    self.render_generated_image(&row.id, owner, path, name, mime_type, cx)
+                }
+            }
             RowKind::Visual { owner, path, title } => {
                 self.render_visual(&row.id, owner, path, title, cx)
             }
@@ -11607,6 +11625,7 @@ impl Transcript {
                     .children(history_loader)
                     .children(opening_label)
                     .child(inner)
+                    .children(evidence)
                     .children(strip)
                     .children(trailer),
             );
@@ -11917,6 +11936,7 @@ fn resolve_child_chat_tools<'a>(
                             subagent_tail: None,
                             kind: ToolItemKind::Call,
                             images: Arc::from([]),
+                            ended: None,
                         });
                     }
                     continue;
@@ -12163,6 +12183,10 @@ impl Transcript {
             } else {
                 Vec::new()
             };
+        let verdict = match summary_ref {
+            ToolGroupSummary::Evidence(line) => line.mark(),
+            _ => None,
+        };
         let summary = SharedString::from(summary_ref.text(&crate::localization::localizer(cx)));
         // A group of one command on the owner's computer says what ran where:
         // "Ran cargo build · Alex's MacBook Pro", led by that computer's icon.
@@ -12538,6 +12562,18 @@ impl Transcript {
                         .size(px(13.0))
                         .flex_none()
                         .text_color(theme.text_muted),
+                )
+            })
+            .when_some(verdict, |header, (icon, failed)| {
+                header.child(
+                    crate::icons::icon(icon)
+                        .size(px(14.0))
+                        .flex_none()
+                        .text_color(if failed {
+                            theme.danger
+                        } else {
+                            theme.text_muted
+                        }),
                 )
             })
             .child(
@@ -14342,6 +14378,9 @@ fn chip_header_row(
         .filter(|(path, opener)| opener.opens(path))
         .map(|(path, opener)| (path.to_owned(), opener.clone()));
     let failed = tool.is_error;
+    let ended = tool.ended.as_deref().map(|run| {
+        SharedString::from(evidence::run_note(run, &crate::localization::localizer(cx)))
+    });
     // Text resolves its color during layout, so group-hover text needs stable
     // child IDs under the keyed, expandable header to retain hover state.
     let hover_text = trail.is_some();
@@ -14486,7 +14525,7 @@ fn chip_header_row(
                     }
                 }),
         )
-        .when(failed, |row| {
+        .when(failed && ended.is_none(), |row| {
             row.child(
                 div()
                     .flex_none()
@@ -14507,6 +14546,19 @@ fn chip_header_row(
         })
         .when_some(stats, |row, (added, removed)| {
             row.child(diff_stats_label(added, removed, theme).text_size(px(TOOL_TEXT_SIZE - 1.0)))
+        })
+        .when_some(ended, |row, note| {
+            row.child(
+                div()
+                    .flex_none()
+                    .text_size(px(TOOL_TEXT_SIZE - 1.0))
+                    .text_color(if failed {
+                        theme.danger
+                    } else {
+                        theme.text_muted
+                    })
+                    .child(note),
+            )
         })
         .when_some(trail, |row, trail| {
             // The disclosure chevron surfaces on hover (or stays while open).

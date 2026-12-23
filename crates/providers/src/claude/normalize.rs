@@ -318,6 +318,9 @@ pub(crate) struct Normalizer {
     /// recorded from their own assistant frames. Each progress refresh
     /// re-emits the input so the chip keeps its source.
     workflow_inputs: std::collections::HashMap<String, Value>,
+    /// Calls to MCP tools: the only ones whose result pictures are shown. The
+    /// CLI's own file reads return pictures the user already has.
+    mcp_calls: std::collections::HashSet<String>,
     /// Workflow task ids (`task_started.task_id`) → launching tool_use id.
     workflow_tasks: std::collections::HashMap<String, String>,
     /// Started workflow runs by launching tool_use id.
@@ -346,6 +349,7 @@ impl Normalizer {
             agent_spawn_tools: std::collections::HashSet::new(),
             seeded_prompts: std::collections::HashMap::new(),
             workflow_inputs: std::collections::HashMap::new(),
+            mcp_calls: std::collections::HashSet::new(),
             workflow_tasks: std::collections::HashMap::new(),
             workflow_runs: std::collections::HashMap::new(),
             file_diffs: std::collections::HashMap::new(),
@@ -793,6 +797,9 @@ impl Normalizer {
                     {
                         self.file_diffs.insert(b.id.clone(), diff);
                     }
+                    if b.kind == "tool_use" && b.name.starts_with("mcp__") {
+                        self.mcp_calls.insert(b.id.clone());
+                    }
                 }
                 if let Some(parent) = &f.parent_tool_use_id {
                     let parent = self.agent_tool_spawns.get(parent).unwrap_or(parent);
@@ -1014,6 +1021,9 @@ impl Normalizer {
                         output: crate::tool_output::text(&b.content),
                         diff: diffs.remove(&b.tool_use_id),
                     });
+                    if self.mcp_calls.remove(&b.tool_use_id) && !is_error {
+                        out.extend(crate::tool_output::images(&b.tool_use_id, &b.content));
+                    }
                     // A rejected workflow launch never starts a task, so no
                     // notification will settle it: settle it here.
                     if is_error

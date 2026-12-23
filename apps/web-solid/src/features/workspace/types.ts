@@ -62,7 +62,17 @@ export type GitOperation =
   | { action: "switchBranch"; name: string }
   | { action: "createPullRequest"; title: string; body: string; base: string; baseRepository: string | null; draft: boolean };
 
+/** Where a file belongs when reviewing the most important first; the engine ranks. */
+export interface ReviewRank {
+  position: number;
+  group: string;
+  /** Starts folded: generated, vendored and lock files. */
+  collapsed: boolean;
+  openFeedback?: boolean;
+}
+
 export interface DiffFileSummary {
+  review?: ReviewRank | null;
   path: string;
   oldPath?: string | null;
   status: string;

@@ -112,7 +112,7 @@ type Detail =
   | { kind: "todo"; items: TodoItem[] }
   | { kind: "text"; part: ReasoningPart | TextPart };
 
-function ToolRow(props: {
+export function ToolRow(props: {
   groupId: string;
   item: ToolItem;
   index: number;
@@ -120,6 +120,8 @@ function ToolRow(props: {
   rail: boolean;
   live: boolean;
   ctx: GroupContext;
+  /** How the call ended, in place of a bare "Error". */
+  note?: string;
 }) {
   const key = () => `${props.groupId}#d${props.item.key}`;
   const call = () => (props.item.kind === "call" ? (props.item.part as ToolPart) : null);
@@ -214,10 +216,10 @@ function ToolRow(props: {
         >
           <Show
             when={expandable()}
-            fallback={<div class="chip-head"><ChipHeader item={props.item} text={text} live={props.live} flat={flatThought()} open={false} trail={false} /></div>}
+            fallback={<div class="chip-head"><ChipHeader item={props.item} text={text} live={props.live} flat={flatThought()} open={false} trail={false} note={props.note} /></div>}
           >
             <button type="button" class="chip-head" aria-expanded={(open()) ? "true" : "false"} aria-controls={panelId()} onClick={() => toggleOpen(key(), props.item.kind === "thought" && streaming())}>
-              <ChipHeader item={props.item} text={text} live={props.live} flat={flatThought()} open={open()} trail />
+              <ChipHeader item={props.item} text={text} live={props.live} flat={flatThought()} open={open()} trail note={props.note} />
             </button>
           </Show>
         </Show>
@@ -246,7 +248,7 @@ function ToolRow(props: {
   );
 }
 
-function ChipHeader(props: { item: ToolItem; text: () => string; live: boolean; flat: boolean; open: boolean; trail: boolean }) {
+function ChipHeader(props: { item: ToolItem; text: () => string; live: boolean; flat: boolean; open: boolean; trail: boolean; note?: string }) {
   const part = () => (props.item.kind === "call" ? (props.item.part as ToolPart) : null);
   const label = createMemo(() => chipLabel(props.item, props.text));
   const path = () => {
@@ -267,7 +269,7 @@ function ChipHeader(props: { item: ToolItem; text: () => string; live: boolean; 
     <>
       <Show when={props.flat}><Icon name="tool-thinking" size={14} class="chip-flat-icon" /></Show>
       <span class={["chip-label", { shimmer: pending() }]} >{label()[0]}</span>
-      <Show when={part()?.isError}><span class="chip-error">Error</span></Show>
+      <Show when={part()?.isError && !props.note}><span class="chip-error">Error</span></Show>
       <Switch fallback={<Show when={label()[1]}><span class={["chip-detail", { italic: props.item.kind === "thought" }]} >{label()[1]}</span></Show>}>
         <Match when={path()}>
           {(p) => (
@@ -289,6 +291,7 @@ function ChipHeader(props: { item: ToolItem; text: () => string; live: boolean; 
           </span>
         )}
       </Show>
+      <Show when={props.note}><span class={part()?.isError ? "chip-error" : "chip-note"}>{props.note}</span></Show>
       <Show when={props.trail}>
         <span class="chip-trail" data-open={props.open ? "true" : undefined} aria-hidden="true">
           <Icon name={props.open ? "alt-arrow-down" : "alt-arrow-right"} size={12} />

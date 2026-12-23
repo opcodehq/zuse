@@ -120,8 +120,8 @@ impl Archives {
                 .cwd
                 .clone()
                 .unwrap_or_else(|| record.checkout.to_string_lossy().into_owned()),
+            files: crate::review_order::ranked(snapshot.files, &snapshot.patch),
             patch: snapshot.patch,
-            files: snapshot.files,
             additions: snapshot.additions,
             deletions: snapshot.deletions,
             truncated: snapshot.truncated,

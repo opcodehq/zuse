@@ -1071,6 +1071,10 @@ pub struct DiffFileSummary {
     pub deletions: u32,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub binary: bool,
+    /// Where to read this file in the change. Absent from older engines and
+    /// from summaries sent before the patch is read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review: Option<crate::review_order::ReviewRank>,
 }
 
 /// Git porcelain states, independent of patch size and line counts.
@@ -2039,6 +2043,7 @@ mod mutation_contract_tests {
                 additions: 3,
                 deletions: 1,
                 binary: false,
+                review: None,
             })
             .collect();
         let prefs = SidebarPreferences::default();
