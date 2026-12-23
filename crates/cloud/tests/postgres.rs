@@ -3858,6 +3858,10 @@ for line in sys.stdin:
             .unwrap();
         // The restarted runtime still holds the message it had taken and
         // not started: it runs it, as the same attempt, and it ends once.
+        // The other ending, a turn lost after it started, can't be built here:
+        // the stand-in agent's turn reports no start. It is held at the
+        // server by `message_record.rs`
+        // `a_runtime_that_restarts_after_its_start_was_taken_does_not_run_the_turn`.
         api.wait_attempts(
             "mailbox-receipt-gap",
             json!([{"command":"mailbox-receipt-gap:1","state":"completed","error":null,"started":false}]),

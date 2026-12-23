@@ -27,8 +27,6 @@ Status counts come from each file's Invariants table:
 | Updates that block work or never apply | [updates.md](updates.md) | 26 | 11 | 14 | 1 (UPD-15) |
 | Base and runtime rollouts breaking new computers | [base-runtime-rollouts.md](base-runtime-rollouts.md) | 16 | 6 | 7 | 3 (ROLL-2, 3, 14) |
 | Slack delivery | [slack-delivery.md](slack-delivery.md) | 28 rows (SLACK-19 used three times) | 18 | 9 | 1 (SLACK-17); SLACK-25 Intern files; SLACK-26 anyone in the Slack workspace may message a team Intern |
-| Slack delivery | [slack-delivery.md](slack-delivery.md) | 20 | 16 | 1 | 3 (SLACK-8, 17, 18) |
-| Slack delivery | [slack-delivery.md](slack-delivery.md) | 19 | 14 | 2 | 3 (SLACK-8, 17, 18) |
 | Agent work killing the runtime | [runtime-killed-by-agent-work.md](runtime-killed-by-agent-work.md) | 13 | 10 | 1 | 2 (KILL-11, 12), and KILL-7 unit half |
 | Things merged to the wrong base | [wrong-merge-base.md](wrong-merge-base.md) | 7 | 0 | 3 | 4 (BASE-2 manual by design, 4, 5, 6) |
 | Startup speed regressions (investigation ongoing) | [startup-speed.md](startup-speed.md) | 9 | 5 | 0 | 4 (START-4, 5, 6, 9) |
@@ -43,26 +41,10 @@ Status counts come from each file's Invariants table:
 | Prod database connections: a restart crash-loops, or held connections stall the pool | [database-connections.md](database-connections.md) | 6 | 1 | 3 | 2 (DB-1, 2) |
 | Brief outages told people to set up or reconnect again, or refused a model pick | [transient-failures-as-setup-errors.md](transient-failures-as-setup-errors.md) | 4 | 0 | 4 | 0 |
 | Teams locked out of their own workspace by a static allow-list | [team-access.md](team-access.md) | 1 | 0 | 1 | 0 |
-| Messages lost, blocked or sent twice on the way to a cloud computer | [message-delivery.md](message-delivery.md) | 18 | 0 | 18 | 0 |
+| Messages lost, blocked or sent twice on the way to a cloud computer | [message-delivery.md](message-delivery.md) | 22 | 0 | 22 | 0 |
 | Failures that take hours to find: no shared id, no code on screen, logs lost on deploy | [untraceable-failures.md](untraceable-failures.md) | 10 | 0 | 8 | 2 (TRACE-8, 9) |
 | Visible reconnects | [reconnect.md](reconnect.md) | see file | | | |
-| **Total (excluding reconnect)** | | **164** | **89** | **38** | **37** |
-| **Total (excluding reconnect)** | | **165** | **89** | **38** | **38** |
-| **Total (excluding reconnect)** | | **163** | **87** | **39** | **37** |
-| **Total (excluding reconnect)** | | **164** | **87** | **39** | **38** |
-| **Total (excluding reconnect)** | | **165** | **89** | **39** | **37** |
-| **Total (excluding reconnect)** | | **166** | **89** | **39** | **38** |
-| **Total (excluding reconnect)** | | **164** | **87** | **40** | **37** |
-| **Total (excluding reconnect)** | | **168** | **89** | **40** | **39** |
-| **Total (excluding reconnect)** | | **169** | **89** | **40** | **40** |
-| **Total (excluding reconnect)** | | **173** | **87** | **49** | **37** |
-| **Total (excluding reconnect)** | | **174** | **87** | **50** | **37** |
-| **Total (excluding reconnect)** | | **175** | **87** | **51** | **37** |
-| **Total (excluding reconnect)** | | **177** | **87** | **53** | **37** |
-| **Total (excluding reconnect)** | | **212** | **87** | **88** | **37** |
-| **Total (excluding reconnect)** | | **195** | **87** | **73** | **35** |
-| **Total (excluding reconnect)** | | **194** | **87** | **70** | **37** |
-| **Total (excluding reconnect)** | | **204** | **87** | **78** | **39** |
+| **Total (excluding reconnect)** | | **293** | **92** | **158** | **43** |
 
 Open work that will flip rows from Missing to Tested when it merges:
 

@@ -1012,17 +1012,10 @@ post). The next attempt is told it was cut off and to check first; nothing enfor
 | A coordinator replaced on the computer is accepted on demand | Still registered by its computer, which is awake when it makes one. The first coordinator is known from the launch, on demand rather than inserted at creation. | Same result for the person, without a row for an Intern nobody writes to. |
 | Access is not changeable for an Intern | For its own conversations. A thread it started shows its access as changeable, and the computer still applies the Intern's policy. | As today; the picker's half belongs to phase 5. |
 
-### 11.3 Turning a part off
+### 11.3 No part can be turned off
 
-`ZUSE_CLOUD_MESSAGES_OFF` on the server, a comma-separated list read at start. An unknown name stops
-the start. Nothing stored changes its meaning. Off means what the server did before this change, with
-one exception: the review of an unknown outcome is gone for good.
-
-| Name | Off means |
-| --- | --- |
-| `records` | History carries no `messages`; apps use `commandAdmissions`. |
-| `queued-wakes` | Only a `Queue` message, or a request that asks for it, wakes the computer. A wake that failed is not asked for again, and a forced sleep owes none. |
-| `holds` | A message is kept when its computer can't wake, or a new Intern's conversation is not registered yet. While a computer updates, is recreated or restarts, only one sent to run at once is. While it needs repair, all are refused with the old codes. |
-| `redelivery` | A restart interrupts messages no agent got. Computers learn it at their next start. |
-| `retries` | An interrupted message is not retried, by itself or by a person; sending it again is a new message. Files leave the server once the agent has them. |
-| `settings` | No settings endpoint or history field, computers get no changes, and a message's access mode is the whole computer's again. |
+`ZUSE_CLOUD_MESSAGES_OFF` and the parts it named are gone. There is one path, and a released app
+reaches it through one adapter (`crates/cloud/src/runtime/messages/legacy.rs`). Going back means
+deploying the previous server, which reads and writes the same rows. Where sections 1 to 11.2
+describe a switch, a settings endpoint or an automatic retry of a turn that had started, the rules in
+[message-delivery.md](../reliability/message-delivery.md) are the ones that hold.
