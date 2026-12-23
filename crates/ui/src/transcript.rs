@@ -2666,9 +2666,7 @@ pub fn rows_for_entry(
         && let Some(last) = rows.last_mut()
         && !matches!(
             last.kind,
-            RowKind::ForkMarker { .. }
-                | RowKind::Moved { .. }
-                | RowKind::CodeRestored { .. }
+            RowKind::ForkMarker { .. } | RowKind::Moved { .. } | RowKind::CodeRestored { .. }
         )
     {
         last.timestamp = Some(entry.created_at);
