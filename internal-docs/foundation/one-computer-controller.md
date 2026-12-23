@@ -568,21 +568,27 @@ rows ─▶ step(desired, observed, now) ─▶ plan ─▶ start / continue / r
 - **One actor per computer.** Taking a computer over writes `rustComputerController` into its `request_config` in the same transaction as the mode. Every older worker and automatic decider skips a computer that has it. Tests run the older workers against a controlled computer and expect no change, and a source test lists every file that starts an operation, so a new one fails CI until somebody has looked at it.
 - **The marker is what counts, not the record.** If the record says `controller` and the marker is missing, the older code runs the computer and the controller does nothing until the next look at the rollout has put the two in line. A step of a rebuild and the start of a backup look at the marker again under the workspace lock.
 - **Outside the fence on purpose:** the sweep that sleeps computers of an account without credit and the one that ends silent turns. They state a wish or a fact about a turn; the controller then acts on it.
-- **Going back is one row.** The rows stay as the older code wrote them, so it goes on where the controller stopped. An older server does not know the marker and simply runs the computer, which makes a server rollback safe.
+- **Going back is one row.** The rows stay as the older code wrote them, so it goes on where the controller stopped. An older server does not know the marker and simply runs the computer, so a server rollback works once no newer worker is left (5.2).
 - **Children keep their own phases.** Rebuild, repair, archive, delete and create run their existing steps and deadlines. Only the controller moves them on.
 - **Kept as is:** the server's launch repair (`rt/launch_repair.rs`) restores for the same codes as `BinaryCannotStart`, and only for those.
 
 ### 5.2 Who runs which computer
 
-`zuse_rust_computer_rollout` holds a mode per computer, per account or team, or for all; the narrowest wins and no row means `legacy`. The worker applies it every few seconds.
+`zuse_rust_computer_rollout` holds a mode per computer, per account or team, or for all; the narrowest wins and no row means `legacy`. One row in `zuse_rust_computer_switch` stands over it:
 
-| `ZUSE_COMPUTER_CONTROLLER` | Effect |
+| `computer-switch --set` | Effect |
 |---|---|
-| unset or `on` | The table decides |
+| `off`, also when never set or unreadable | Every computer is run by the older code, and nothing here reads a workspace |
 | `shadow` | Nobody is taken over; `controller` rows are compared |
-| `off` | Every computer goes back to the older code |
+| `on` | The table (`computer-mode`) decides |
 
-An unreadable value stops the server at start instead of guessing. The table changes without a deploy (`computer-mode`); the environment value needs a restart.
+- **Why in the database:** an environment value is per process. While a deploy replaces processes, two of them could disagree and move computers to and fro.
+- **It counts at the next claim.** Every claim reads the switch in the same statement, so no worker takes a computer after it was thrown.
+- **Going back always works.** The command gives the computers back itself, without a worker, and fails with their names while one is left. Each computer has its own transaction; a bad row, a busy row or a missing workspace holds up no other. Going back asks nothing of the computer's own rows.
+
+**Before going back to a server without the controller** (before migration 0115): run `computer-switch --set off` with the newer server's image and wait for `"held":[]`. An older worker does not know the marker, so an older and a newer worker must never run together while the switch is `on`. The deploy stops the old worker container before it starts the new one, but that is not a guard for a worker started by hand.
+
+**The schema after such a rollback:** the older server runs on it; it reads neither the new tables nor the migration ledger. The older tree's `database.py` refuses: `apply` ends with `zuse_schema_unknown_migration`, `check` with `zuse_schema_manifest_mismatch`, and both write nothing. Use the newer tree's `database.py` there. No deploy step runs it by itself.
 
 **A computer is taken over only if its runtime and supervisor announce `rust-computer-controller-v1`.** Until then a `controller` row has the effect of `shadow`, and the report counts it as `waitingForNewBase`. A restore takes the enrollment away; until the new machine's runtime has enrolled, nothing is known about it and whoever runs the computer goes on. No production computer announces it today: a new base and a runtime that ship with this change come first.
 
@@ -608,7 +614,7 @@ An unreadable value stops the server at start instead of guessing. The table cha
 - **Server:** after each legacy transition, and when a legacy sweep acts, the module builds the record from the legacy rows, computes its decision and compares it with what the legacy code did. A difference is one log line and a counter: `because`, the legacy action, and the computer id. It runs after the legacy transaction commits, in its own short transaction. It performs no provider or guest call and writes only its own tables.
 - **Expected differences**, listed up front so they are not noise: message during a pause, sleep during a swap, a refusal treated as a provider failure, probation deaths.
 - **Exit:** hours, not the 48 first planned (5.3). Every difference outside the list above is explained.
-- **Rollback:** `ZUSE_COMPUTER_CONTROLLER=off`. A shadow error is logged. It cannot fail the legacy write, which has already committed.
+- **Rollback:** `computer-switch --set off`. A shadow error is logged. It cannot fail the legacy write, which has already committed.
 
 ### Phase 3. Wake and sleep (about 900 added, 2,300 deleted in the follow-up PR)
 

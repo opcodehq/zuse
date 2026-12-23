@@ -9,6 +9,7 @@ import socket
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
 SCRIPT = Path(__file__).resolve().parents[1] / "database.py"
 spec = importlib.util.spec_from_file_location("cloud_database", SCRIPT)
@@ -453,6 +454,22 @@ SELECT kind||':'||resource_id||':'||payload::text FROM zuse_rust_account_event_o
                 database.execute(self.url, database.render("staging", root))
         result = database.execute(self.url, "SELECT json_build_object('present',EXISTS(SELECT 1 FROM pg_namespace WHERE nspname='zuse_staging'));")[-1]
         self.assertFalse(result["present"])
+
+    def test_an_older_tree_refuses_a_newer_ledger_and_changes_nothing(self):
+        # A rollback runs the older server on the newer schema. The server never
+        # reads the ledger; only this tool does, and it says no without writing.
+        database.execute(self.url, database.render("staging"))
+        ledger = "SET search_path TO zuse_staging; SELECT json_build_object('rows',(SELECT json_agg(json_build_object('name',name,'sha256',sha256) ORDER BY name) FROM zuse_cloud_schema_migrations));"
+        before = database.execute(self.url, ledger)[-1]["rows"]
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(database, "FILES", database.FILES[:-1]):
+            root = Path(directory)
+            for name in database.FILES:
+                shutil.copyfile(database.MIGRATIONS / name, root / name)
+            with self.assertRaisesRegex(ValueError, "zuse_schema_unknown_migration"):
+                database.execute(self.url, database.render("staging", root))
+            self.assertFalse(database.manifest_matches("staging", before, root))
+        self.assertEqual(database.execute(self.url, ledger)[-1]["rows"], before)
+        self.assertTrue(database.manifest_matches("staging", before))
 
     def test_existing_unmanaged_schema_is_not_adopted(self):
         database.execute(self.url, "CREATE SCHEMA zuse_staging; CREATE TABLE zuse_staging.existing(body text); INSERT INTO zuse_staging.existing VALUES('preserve');")
