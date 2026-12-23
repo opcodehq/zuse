@@ -534,21 +534,26 @@ fn a_removed_queued_message_never_returns_to_the_draft(cx: &mut gpui::TestAppCon
     let id = message.submit.message_id.clone();
     let route = chat.composer.read_with(cx, |c, cx| c.route(cx).unwrap());
     let executor = cx.executor();
-    let removed = cx.background_spawn({
-        let id = id.clone();
-        async move {
-            let params = json!({"chatId":"session","id":id});
-            route
-                .queue_verb(&executor, methods::REMOVE_QUEUED_MESSAGE, params)
-                .await
-        }
-    });
+    let removed = std::rc::Rc::new(std::cell::RefCell::new(None));
+    cx.foreground_executor()
+        .spawn({
+            let (id, removed) = (id.clone(), removed.clone());
+            async move {
+                let params = json!({"chatId":"session","id":id});
+                let reply = route
+                    .queue_verb(&executor, methods::REMOVE_QUEUED_MESSAGE, params)
+                    .await;
+                *removed.borrow_mut() = Some(reply);
+            }
+        })
+        .detach();
     let act = chat.asked(methods::ACT_ON_MESSAGE, cx);
     assert_eq!(act["params"]["messageId"], id.as_str());
     assert_eq!(act["params"]["act"], json!({"verb":"cancel"}));
     assert_eq!(act["params"]["discard"], true);
     chat.answer(&act, json!({"outbox":true}), cx);
-    assert_eq!(cx.executor().block_test(removed).unwrap()["removed"], true);
+    let reply = removed.borrow_mut().take().expect("answered").unwrap();
+    assert_eq!(reply["removed"], true);
     // The server confirmed the cancel: the engine's row is simply gone.
     chat.rows.clear();
     chat.say(cx);
