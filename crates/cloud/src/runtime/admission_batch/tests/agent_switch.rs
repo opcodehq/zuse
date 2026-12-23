@@ -29,15 +29,11 @@ pub(super) async fn exercise(
     let intent = json!({"runtimeMode":"approval-required","model":"fixture","reasoning":null,"modelOptions":{},"firstMessage":"","title":"Agent switch fixture","attachments":[]});
     actual["initialTaskCommand"] = serde_json::to_value(
         control
-            .prepare_initial_task_command(&row, access, &intent, &release, now)
+            .prepare_initial_task_command(&row, access, &intent, &release)
             .unwrap(),
     )
     .unwrap();
-    sqlx::query_scalar::<_, Value>(WRITE_V2.as_str())
-        .bind(actual)
-        .fetch_one(pool)
-        .await
-        .unwrap();
+    new_computer(control, pool, access, actual, &intent).await;
     for agent in ["claude", "grok"] {
         sqlx::query("INSERT INTO cloud_agent_connections(connection_id,owner_id,idempotency_key,request_digest,agent,method,state,credential_ciphertext,created_at,updated_at) VALUES($1,$2,$1,'fixture',$3,'api-key','connected','synthetic-not-opened',$4,$4)")
             .bind(format!("switch-{agent}")).bind(&access.owner_id).bind(agent).bind(now).execute(pool).await.unwrap();

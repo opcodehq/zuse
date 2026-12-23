@@ -301,11 +301,12 @@ function turnWorking(chatId: string) {
     && entry?.role === "assistant" && entry.status === "streaming" && !pendingInput();
 }
 
-export function WorkingTrailer(props: { chatId: string }) {
+/** `sending`: a message is on its way to the agent, which counts as work whatever its computer is doing. */
+export function WorkingTrailer(props: { chatId: string; sending?: boolean }) {
   const intern = () => view.route.kind === "interns";
   const session = () => state.sessions[props.chatId];
   const current = createMemo(() => intern() ? internActivity(state.transcript?.messages.at(-1)) : "thinking");
-  const working = () => turnWorking(props.chatId);
+  const working = () => props.sending === true || turnWorking(props.chatId);
   const waiting = () => (working() ? 0 : Number(session()?.runningSubagents ?? 0));
   const phase = () => working() ? current() : "wait";
   const activity = () => activityLabel(phase(), waiting());

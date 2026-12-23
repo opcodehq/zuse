@@ -52,14 +52,6 @@ impl TaskContext {
             advertised_reported: Default::default(),
         })
     }
-    /// `rpc`, with the picks made through it also sent to the server.
-    pub(super) fn sends_picks_on(
-        &self,
-        rpc: Arc<dyn zuse_rpc::RpcService>,
-        core: Arc<zuse_engine::EngineCore>,
-    ) -> Arc<dyn zuse_rpc::RpcService> {
-        SettingsRpc::new(rpc, core, self.authority.clone(), self.updates.clone())
-    }
     pub(super) fn effective_boot(&self) -> CloudRuntimeBootstrap {
         let mut boot = self.updates.borrow().clone();
         if let Some(update) = self.catalog_update.lock().unwrap().as_ref()

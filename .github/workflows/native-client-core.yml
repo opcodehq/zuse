@@ -5,22 +5,26 @@ on:
     branches: [main]
     paths:
       - apps/ios/**
+      - apps/android/**
       - crates/engine/src/workspace_files/**
       - crates/engine/src/workspace_files.rs
       - crates/engine/src/rpc.rs
       - crates/engine/tests/workspace_files.rs
       - crates/engine/tests/device_routing.rs
       - crates/protocol/src/**
+      - crates/protocol/fixtures/messages/**
       - .github/workflows/native-client-core.yml
   pull_request:
     paths:
       - apps/ios/**
+      - apps/android/**
       - crates/engine/src/workspace_files/**
       - crates/engine/src/workspace_files.rs
       - crates/engine/src/rpc.rs
       - crates/engine/tests/workspace_files.rs
       - crates/engine/tests/device_routing.rs
       - crates/protocol/src/**
+      - crates/protocol/fixtures/messages/**
       - .github/workflows/native-client-core.yml
   workflow_dispatch:
 
@@ -57,6 +61,23 @@ jobs:
           swiftc -frontend -parse -target arm64-apple-macosx15.0 apps/ios/App/*.swift
           swiftc -frontend -parse -target arm64-apple-ios18.0 apps/ios/App/*.swift
 
+  android:
+    # The cloud API of the staging profile is this machine, where the tests answer for it.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Android core and view model tests
+        working-directory: apps/android
+        run: >-
+          ./gradlew --console=plain -PdeploymentProfile=staging
+          :core:test :app:testDebugUnitTest -x buildPairingNative
+
   apple-integration:
     # Full SDK and RPC integration validation is opt-in through Run workflow.
     if: github.event_name == 'workflow_dispatch'
@@ -83,6 +104,11 @@ jobs:
           xcodebuild -project apps/ios/Zuse.xcodeproj -scheme ZuseMac
           -destination 'platform=macOS' -derivedDataPath apps/ios/DerivedData
           CODE_SIGNING_ALLOWED=NO build
+      - name: Test the Mac client's model
+        run: >-
+          xcodebuild -project apps/ios/Zuse.xcodeproj -scheme ZuseMac
+          -destination 'platform=macOS' -derivedDataPath apps/ios/DerivedData
+          -only-testing:ZuseMacModelTests CODE_SIGNING_ALLOWED=NO test
       - name: Build the iPhone and iPad client
         run: >-
           xcodebuild -project apps/ios/Zuse.xcodeproj -scheme Zuse

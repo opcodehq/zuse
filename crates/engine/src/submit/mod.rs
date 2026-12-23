@@ -846,6 +846,7 @@ impl Worker {
                     reason: RefusalReason::FileMissing,
                     code: code.to_owned(),
                     reference: None,
+                    missing: vec![],
                 };
                 self.settle(&id, RowState::Refused { refusal });
             }

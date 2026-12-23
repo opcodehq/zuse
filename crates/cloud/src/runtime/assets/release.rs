@@ -1,31 +1,48 @@
-//! Server-held attachments live in object storage only until the computer has
-//! them. Lifecycle of one asset:
+//! Server-held attachments live in object storage only while a message that
+//! names them may still run (I7). Lifecycle of one asset:
 //!
-//!   uploading -> ready -> (bound by commands / queued messages)
-//!     -> delivered: the turn of a binding command can't run again (it
-//!        completed, was stopped, or its failure was dismissed), and no other
-//!        command or queued message still needs it. With automatic and asked
-//!        retries turned off, as soon as the turn is reported running
+//!   uploading -> ready -> (held by commands / queued messages)
+//!     -> delivered: a command that held it is over ([`OVER`]), and no other
+//!        command or queued message still needs it ([`live_hold`])
 //!     -> releasing -> released (objects deleted; the row keeps metadata only)
 //!
-//!   uploading | ready -> expired after `UNDELIVERED_ASSET_TTL_MS` -> releasing
+//!   uploading | ready -> expired after `UNDELIVERED_ASSET_TTL_MS`, unless a
+//!     message that is not over names it ([`live_hold`]) -> releasing
+//!
+//! What an attempt means for its files is decided here and nowhere else:
+//!
+//! | the attempt                                             | its files |
+//! |---------------------------------------------------------|-----------|
+//! | not ended                                               | kept      |
+//! | failed or interrupted, shows Retry (`notice_open`)       | kept      |
+//! | finished                                                | let go    |
+//! | started, then stopped, or dismissed after it failed     | let go    |
+//! | ended before it started, and nobody can retry it        | until expiry: its text is a draft again, and may be sent with them |
+//!
+//! A message that runs again holds them as a queued message, then as its next
+//! attempt, so no retry finds them gone. Callers say only that an attempt
+//! changed ([`RuntimeControl::settle_command_assets_tx`]).
 //!
 //! The decision is made inside the SQL transaction that records the fact; the
 //! object deletes run after commit, never under a lock. `releasing` is durable,
 //! so a failed delete is retried by the sweep.
 use super::*;
 
-/// An attachment that no computer received is deleted this long after upload.
+/// An attachment that no message which is not over names (nobody sent it, or
+/// its message was cancelled or ended before it started) is deleted this long
+/// after upload.
 pub const UNDELIVERED_ASSET_TTL_MS: i64 = 7 * 86_400_000;
 /// Unconfirmed chunk receipts (left by servers that staged chunk bytes in
 /// PostgreSQL; none do now) older than this are abandoned uploads.
 pub const STALE_CHUNK_CIPHERTEXT_MS: i64 = 86_400_000;
 const SWEEP_BATCH: i64 = 16;
 /// A command that may still fetch its files: admitted but not yet running.
-const FETCHES: &str = "e.state IN ('queued','starting')";
 /// Or one whose message can run again: a retry fetches them once more, maybe
 /// on another disk.
 const FETCHES_OR_RETRIES: &str = "(e.state IN ('queued','starting') OR (e.message_id IS NOT NULL AND (e.state IN ('running','waiting-input') OR (e.state IN ('failed','outcome-unknown') AND e.notice_open))))";
+/// The attempt `e` is over and its computer had its files: nothing fetches
+/// them for it again.
+const OVER: &str = "(e.state='completed' OR (e.started_at IS NOT NULL AND (e.state='cancelled' OR (e.state IN ('failed','outcome-unknown') AND NOT e.notice_open))))";
 
 #[derive(Clone, Copy)]
 pub(in crate::runtime) enum Holder<'a> {
@@ -39,12 +56,7 @@ pub(in crate::runtime) enum Holder<'a> {
 impl RuntimeControl {
     /// The hold `h` keeps its file.
     fn live_hold(&self) -> String {
-        use crate::runtime::messages::Part;
-        let command = if self.message_parts.on(Part::Retries) {
-            FETCHES_OR_RETRIES
-        } else {
-            FETCHES
-        };
+        let command = FETCHES_OR_RETRIES;
         format!(
             "h.delivered_at IS NULL AND ((h.kind='queue' AND EXISTS(SELECT 1 FROM zuse_rust_task_command_queue q WHERE q.workspace_id=h.workspace_id AND q.session_id=h.session_id AND q.queue_id=h.holder AND q.state IN ('queued','carried'))) OR (h.kind='command' AND EXISTS(SELECT 1 FROM zuse_rust_task_command_execution e WHERE e.workspace_id=h.workspace_id AND e.command_id=h.holder AND {command})))"
         )
@@ -117,25 +129,34 @@ impl RuntimeControl {
         Ok(())
     }
 
-    /// Called with a command's accepted execution report. `delivered` means
-    /// nothing will fetch its files again. Returns assets to delete after commit.
+    /// A command's attempt changed: it ended, or someone dismissed it. Its
+    /// files are let go when it is [`OVER`]. Returns assets to delete after
+    /// commit.
     pub(in crate::runtime) async fn settle_command_assets_tx(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         workspace: &str,
         command: &str,
-        delivered: bool,
         now: i64,
     ) -> Result<Vec<String>, ApiError> {
         if !self.asset_release_ready(&mut **tx).await? {
             return Ok(vec![]);
         }
-        let assets: Vec<String> = if delivered {
-            sqlx::query_scalar("UPDATE zuse_rust_launch_asset_holds SET delivered_at=COALESCE(delivered_at,$3) WHERE workspace_id=$1 AND kind='command' AND holder=$2 RETURNING asset_id").bind(workspace).bind(command).bind(now).fetch_all(&mut **tx).await?
-        } else {
-            sqlx::query_scalar("SELECT asset_id FROM zuse_rust_launch_asset_holds WHERE workspace_id=$1 AND kind='command' AND holder=$2").bind(workspace).bind(command).fetch_all(&mut **tx).await?
-        };
-        self.release_delivered_tx(tx, workspace, &assets, now).await
+        sqlx::query(&format!("UPDATE zuse_rust_launch_asset_holds h SET delivered_at=COALESCE(h.delivered_at,$3) FROM zuse_rust_task_command_execution e WHERE h.workspace_id=$1 AND h.kind='command' AND h.holder=$2 AND e.workspace_id=h.workspace_id AND e.command_id=h.holder AND {OVER}"))
+            .bind(workspace).bind(command).bind(now).execute(&mut **tx).await?;
+        // One that is not over may still have been the last to hold a file
+        // another command delivered.
+        let assets: Vec<String> = sqlx::query_scalar("SELECT asset_id FROM zuse_rust_launch_asset_holds WHERE workspace_id=$1 AND kind='command' AND holder=$2").bind(workspace).bind(command).fetch_all(&mut **tx).await?;
+        let released = self
+            .release_delivered_tx(tx, workspace, &assets, now)
+            .await?;
+        if !released.is_empty() {
+            use crate::runtime::messages::trace::{Detail, Event, Of, note_with_tx};
+            let files = Detail::new().number("files", released.len() as i64);
+            let (of, event) = (Of::Command(command), Event::FilesReleased);
+            note_with_tx(&mut **tx, workspace, of, event, None, None, files, now).await;
+        }
+        Ok(released)
     }
 
     /// Mark delivered assets that no live command or queued message needs.
@@ -217,16 +238,20 @@ impl RuntimeControl {
         // Never-created launch workspaces belong to the staging sweep, which
         // serializes with creation under the account lock.
         let mut tx = self.pool.begin().await?;
-        let due: Vec<(String, String)> = sqlx::query_as("SELECT a.workspace_id,a.asset_id FROM zuse_rust_launch_assets a WHERE a.state IN ('uploading','ready') AND a.created_at<=$1 AND EXISTS(SELECT 1 FROM api_cloud_workspaces w WHERE w.workspace_id=a.workspace_id) ORDER BY a.created_at LIMIT $2 FOR UPDATE OF a SKIP LOCKED").bind(now - UNDELIVERED_ASSET_TTL_MS).bind(SWEEP_BATCH).fetch_all(&mut *tx).await?;
+        // The seven days are for files no message waits for: one a waiting,
+        // sealed, running or Retry-showing message names stays until that
+        // message is over (I7).
+        let live = self.live_hold();
+        let due: Vec<(String, String)> = sqlx::query_as(&format!("SELECT a.workspace_id,a.asset_id FROM zuse_rust_launch_assets a WHERE a.state IN ('uploading','ready') AND a.created_at<=$1 AND EXISTS(SELECT 1 FROM api_cloud_workspaces w WHERE w.workspace_id=a.workspace_id) AND NOT EXISTS(SELECT 1 FROM zuse_rust_launch_asset_holds h WHERE h.workspace_id=a.workspace_id AND h.asset_id=a.asset_id AND {live}) ORDER BY a.created_at LIMIT $2 FOR UPDATE OF a SKIP LOCKED")).bind(now - UNDELIVERED_ASSET_TTL_MS).bind(SWEEP_BATCH).fetch_all(&mut *tx).await?;
         if !due.is_empty() {
             let (workspaces, ids): (Vec<String>, Vec<String>) = due.into_iter().unzip();
             sqlx::query("UPDATE zuse_rust_launch_assets a SET state='releasing',release_reason='expired',updated_at=$3 FROM unnest($1::text[],$2::text[]) d(workspace_id,asset_id) WHERE a.workspace_id=d.workspace_id AND a.asset_id=d.asset_id AND a.state IN ('uploading','ready')").bind(&workspaces).bind(&ids).bind(now).execute(&mut *tx).await?;
             worked = true;
         }
         tx.commit().await?;
+        self.wrote("release")?;
         // A delivered asset may have waited on another command that has since
         // ended without fetching it, or on a queued message since removed.
-        let live = self.live_hold();
         let candidates: Vec<(String, String)> = sqlx::query_as(&format!("SELECT a.workspace_id,a.asset_id FROM zuse_rust_launch_assets a WHERE a.state='ready' AND EXISTS(SELECT 1 FROM zuse_rust_launch_asset_holds h WHERE h.workspace_id=a.workspace_id AND h.asset_id=a.asset_id AND h.delivered_at IS NOT NULL) AND NOT EXISTS(SELECT 1 FROM zuse_rust_launch_asset_holds h WHERE h.workspace_id=a.workspace_id AND h.asset_id=a.asset_id AND {live}) ORDER BY a.created_at LIMIT $1")).bind(SWEEP_BATCH).fetch_all(&self.pool).await?;
         for (workspace, asset) in candidates {
             let mut tx = self.pool.begin().await?;

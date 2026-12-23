@@ -230,13 +230,12 @@ impl RuntimeControl {
         let source_id = required(source_snapshot, "workspace_id")?;
         // Only an Intern may wake a computer it messages, and only its own
         // worker thread: a follow-up must reach a thread that went to sleep.
-        if request.wake != wire::WakePolicy::PreserveSleep
-            && self.intern_thread_of(source_id, target_id).await?.is_none()
-        {
-            return Err(ApiError::forbidden(
-                "cloud_orchestration_explicit_resume_unsupported",
-            ));
-        }
+        // Any other agent's message waits for the computer's next wake.
+        let origin = if self.intern_thread_of(source_id, target_id).await?.is_some() {
+            super::messages::Origin::OwnThread
+        } else {
+            super::messages::Origin::Thread
+        };
         let sends = matches!(
             &request.action,
             wire::Action::Queue { .. }
@@ -343,14 +342,7 @@ impl RuntimeControl {
         }
 
         let result = self
-            .task_command_submit_tx(
-                &mut tx,
-                &target,
-                authorized,
-                &request,
-                super::messages::Origin::Thread,
-                now,
-            )
+            .task_command_submit_tx(&mut tx, &target, authorized, &request, origin, now)
             .await?;
         tx.commit().await?;
         self.notify_task_drain();

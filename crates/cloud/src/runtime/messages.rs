@@ -12,26 +12,38 @@
 //! [`state::state_of`] derives the state from those facts; it is never stored.
 //! Only [`transitions`] writes the two tables' `state` columns, which
 //! [`writers_lint`] checks: liveness, the backstop, Stop, handoff and the
-//! mailbox call it with what they learned.
+//! mailbox call it with what they learned. Every message enters through
+//! [`accept`], which [`accept_lint`] checks.
 pub(in crate::runtime) use super::task_commands::{authorized_actor, context, error};
 use super::*;
 use zuse_protocol::cloud_task_commands as wire;
 
 mod accept;
+#[cfg(test)]
+mod accept_lint;
+mod act;
 pub(in crate::runtime) mod held;
-mod parts;
+mod legacy;
 mod promote;
 mod read;
+mod reference;
+pub mod refusal;
 mod retry;
+mod self_started;
 mod settings;
 mod state;
+pub(in crate::runtime) mod trace;
 pub(in crate::runtime) mod transitions;
+pub(in crate::runtime) mod wake;
 #[cfg(test)]
 mod writers_lint;
 
-pub(in crate::runtime) use accept::{Accepted, input_of, is_message, named};
+pub(in crate::runtime) use accept::{Accepted, is_message, named};
 pub use accept::{NewMessage, Origin};
-pub(in crate::runtime) use parts::{Part, Parts};
+pub(in crate::runtime) use legacy::input_of;
+pub use reference::reference;
+pub(in crate::runtime) use refusal::ID_TAKEN;
+pub use self_started::SelfStarted;
 pub const MIGRATION: &str = concat!(
     include_str!("../../migrations/0116_message_record.sql"),
     include_str!("../../migrations/0117_conversation_settings.sql"),

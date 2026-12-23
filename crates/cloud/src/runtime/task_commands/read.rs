@@ -1,7 +1,6 @@
 //! Compute-independent queue and admission projections. These are distinct from
 //! guest checkpoints: no runtime generation, stream epoch or cursor is invented.
 use super::*;
-use zuse_protocol::failure_class::FailureClass;
 impl RuntimeControl {
     pub(in crate::runtime) async fn task_read_workspace_tx(
         &self,
@@ -117,58 +116,12 @@ impl RuntimeControl {
         }
         // Do not return encrypted private command bodies, edit tokens or the
         // original acceptance object (which can contain another editor's lease).
-        let result:Value=sqlx::query_scalar("SELECT jsonb_build_object('commandId',a.command_id,'executionCommandId',e.command_id,'sessionId',a.session_id,'durablyAdmitted',true,'createdAt',a.created_at,'deliveryState',m.state,'deliveryCategory',m.category,'executionState',e.state,'errorCode',e.error_code,'updatedAt',e.updated_at) FROM zuse_rust_task_command_actions a LEFT JOIN zuse_rust_task_command_queue q ON q.workspace_id=a.workspace_id AND q.session_id=a.session_id AND q.queue_id=a.acceptance->>'id' LEFT JOIN zuse_rust_mailbox_commands m ON m.workspace_id=a.workspace_id AND m.command_id=coalesce(q.claimed_command_id,a.command_id) LEFT JOIN zuse_rust_task_command_execution e ON e.workspace_id=a.workspace_id AND e.command_id=coalesce(q.claimed_command_id,a.command_id) WHERE a.workspace_id=$1 AND a.command_id=$2 UNION ALL SELECT jsonb_build_object('commandId',e.command_id,'executionCommandId',e.command_id,'sessionId',e.session_id,'durablyAdmitted',true,'createdAt',e.created_at,'deliveryState',m.state,'deliveryCategory',m.category,'executionState',e.state,'errorCode',e.error_code,'updatedAt',e.updated_at) FROM zuse_rust_task_command_execution e LEFT JOIN zuse_rust_mailbox_commands m USING(workspace_id,command_id) WHERE e.workspace_id=$1 AND e.command_id=$2 AND NOT EXISTS(SELECT 1 FROM zuse_rust_task_command_actions a WHERE a.workspace_id=e.workspace_id AND a.command_id=e.command_id)")
-            .bind(id).bind(command).fetch_optional(&mut *tx).await?.ok_or_else(||ApiError::not_found("cloud_task_command_not_found"))?;
+        // A message's command reads as the attempt its message is on: one that
+        // runs again is not the failure its first attempt was. A launch's
+        // message is found by its own id.
+        let result:Value=sqlx::query_scalar("SELECT jsonb_build_object('commandId',a.command_id,'executionCommandId',e.command_id,'sessionId',a.session_id,'durablyAdmitted',true,'createdAt',a.created_at,'deliveryState',m.state,'deliveryCategory',m.category,'executionState',e.state,'errorCode',e.error_code,'updatedAt',e.updated_at) FROM zuse_rust_task_command_actions a LEFT JOIN zuse_rust_task_command_queue q ON q.workspace_id=a.workspace_id AND q.session_id=a.session_id AND q.queue_id=CASE WHEN a.command_id=$3 THEN $4 ELSE a.acceptance->>'id' END LEFT JOIN zuse_rust_mailbox_commands m ON m.workspace_id=a.workspace_id AND m.command_id=CASE WHEN q.attempt>1 THEN q.claimed_command_id ELSE coalesce(q.claimed_command_id,a.command_id) END LEFT JOIN zuse_rust_task_command_execution e ON e.workspace_id=a.workspace_id AND e.command_id=CASE WHEN q.attempt>1 THEN q.claimed_command_id ELSE coalesce(q.claimed_command_id,a.command_id) END WHERE a.workspace_id=$1 AND a.command_id=$2 UNION ALL SELECT jsonb_build_object('commandId',e.command_id,'executionCommandId',e.command_id,'sessionId',e.session_id,'durablyAdmitted',true,'createdAt',e.created_at,'deliveryState',m.state,'deliveryCategory',m.category,'executionState',e.state,'errorCode',e.error_code,'updatedAt',e.updated_at) FROM zuse_rust_task_command_execution e LEFT JOIN zuse_rust_mailbox_commands m USING(workspace_id,command_id) WHERE e.workspace_id=$1 AND e.command_id=$2 AND NOT EXISTS(SELECT 1 FROM zuse_rust_task_command_actions a WHERE a.workspace_id=e.workspace_id AND a.command_id=e.command_id)")
+            .bind(id).bind(command).bind(crate::runtime::launch_command_id(id)).bind(crate::runtime::launch_turn_id(id)).fetch_optional(&mut *tx).await?.ok_or_else(||ApiError::not_found("cloud_task_command_not_found"))?;
         tx.commit().await?;
-        Ok(result)
-    }
-    pub(in crate::runtime) async fn task_command_admissions_tx(
-        &self,
-        tx: &mut Transaction<'_, Postgres>,
-        row: &Value,
-        session: &str,
-    ) -> Result<Vec<Value>, ApiError> {
-        if !command_mode(row) {
-            return Ok(vec![]);
-        }
-        let id = required(row, "workspace_id")?;
-        let owner = required(row, "account_id")?;
-        let rows:Vec<Value>=sqlx::query_scalar("SELECT to_jsonb(e) FROM ((SELECT * FROM zuse_rust_task_command_execution WHERE workspace_id=$1 AND session_id=$2 AND message_id IS NOT NULL ORDER BY created_at DESC,command_id DESC LIMIT 64) UNION (SELECT * FROM zuse_rust_task_command_execution WHERE workspace_id=$1 AND session_id=$2 AND state='outcome-unknown' AND (notice_open OR NOT unknown_reviewed) ORDER BY created_at,command_id LIMIT 128))e ORDER BY created_at,command_id")
-            .bind(id).bind(session).fetch_all(&mut **tx).await?;
-        let mut result = Vec::with_capacity(rows.len());
-        for item in rows {
-            let cid = required(&item, "command_id")?;
-            let text = self
-                .master
-                .open_api(
-                    &context(owner, id, session, "presentation", cid),
-                    required(&item, "presentation_ciphertext")?,
-                )
-                .map_err(ApiError::unavailable_because(
-                    "cloud_task_admission_unavailable",
-                ))?;
-            let mut value: Value = serde_json::from_slice(&text).map_err(
-                ApiError::unavailable_because("cloud_task_admission_unavailable"),
-            )?;
-            value["commandId"] = json!(cid);
-            value["messageId"] = item["message_id"].clone();
-            value["createdAt"] = item["created_at"].clone();
-            value["executionState"] = item["state"].clone();
-            value["sessionId"] = json!(session);
-            // Released apps offer Retry for an interrupted message only while
-            // it reads as not reviewed.
-            value["unknownReviewed"] =
-                json!(item["unknown_reviewed"] == true && item["notice_open"] != true);
-            value["errorCode"] = item["error_code"].clone();
-            // Why a failed or unknown turn ended, from the fixed vocabulary
-            // only: apps explain it without the provider's text, which never
-            // leaves the computer.
-            if matches!(item["state"].as_str(), Some("failed" | "outcome-unknown")) {
-                value["failureClass"] =
-                    json!(FailureClass::from_error_code(item["error_code"].as_str()));
-            }
-            result.push(value);
-        }
         Ok(result)
     }
 }

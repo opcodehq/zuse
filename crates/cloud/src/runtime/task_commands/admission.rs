@@ -214,7 +214,8 @@ impl RuntimeControl {
         ) {
             self.require_workspace_plan(&access.owner_id, now).await?;
         }
-        if request.wake == wire::WakePolicy::ExplicitResume {
+        // A sender that may wake a computer also brings an archived one back.
+        if messages::wake::may_wake(origin) && messages::wake::needs_computer(&request.action) {
             self.restore_archived_computer_for_task(id, access, &request.command_id, now)
                 .await?;
         }
@@ -235,10 +236,8 @@ impl RuntimeControl {
             .task_command_submit_tx(&mut tx, &row, authorized, &request, origin, now)
             .await?;
         tx.commit().await?;
+        self.wrote("accept")?;
         self.notify_task_drain();
-        if request.wake == wire::WakePolicy::ExplicitResume {
-            super::super::lifecycle::wakeup::send();
-        }
         Ok(result)
     }
     /// A message to an unarchived chat whose computer was deleted after its
@@ -357,38 +356,49 @@ impl RuntimeControl {
             ),
             &serialized,
         );
-        if let Some(existing)=sqlx::query("SELECT actor_id,request_digest,acceptance FROM zuse_rust_task_command_actions WHERE workspace_id=$1 AND command_id=$2").bind(id).bind(&request.command_id).fetch_optional(&mut **tx).await? {
-            let conflict = || error("cloud_task_command_idempotency_conflict");
-            if existing.get::<String, _>("actor_id") != access.actor.account_id {
-                return Err(conflict());
+        let message = messages::is_message(&request.action);
+        let existing = sqlx::query("SELECT actor_id,request_digest,acceptance FROM zuse_rust_task_command_actions WHERE workspace_id=$1 AND command_id=$2").bind(id).bind(&request.command_id).fetch_optional(&mut **tx).await?;
+        let same = existing.as_ref().is_some_and(|existing| {
+            existing.get::<String, _>("actor_id") == access.actor.account_id
+                && existing.get::<String, _>("request_digest") == digest
+        });
+        // A control sent again must be the same control from the same person.
+        if existing.is_some() && !message && !same {
+            return Err(error("cloud_task_command_idempotency_conflict"));
+        }
+        // A message is known by its id alone. Sent again under another
+        // command or in other bytes, it is the same message: where it is now
+        // is the answer, and nothing is written.
+        if message
+            && !same
+            && let Some(landed) = self.accepted_before_tx(tx, row, request).await?
+        {
+            let mut acceptance = landed.acceptance;
+            acceptance["commandId"] = json!(request.command_id);
+            acceptance["durablyAdmitted"] = json!(true);
+            if let Some(message) = messages::named(&request.action)
+                && let Some(receipt) = self
+                    .message_receipt_tx(tx, id, &request.session_id, message)
+                    .await?
+            {
+                acceptance["message"] = json!(receipt);
             }
-            if existing.get::<String, _>("request_digest") != digest {
-                // The same message in another shape: the app asks a server of
-                // another version differently, and the server changed while it
-                // was sending. What landed is the answer. Nothing is written.
-                let landed = match self.accepted_before_tx(tx, row, access, request).await {
-                    Ok(landed) => landed.ok_or_else(conflict)?,
-                    Err(refused) if refused.code == "cloud_task_queue_identity_conflict" => {
-                        return Err(conflict());
-                    }
-                    Err(refused) => return Err(refused),
-                };
-                let mut acceptance = landed.acceptance;
-                acceptance["commandId"] = json!(request.command_id);
-                acceptance["durablyAdmitted"] = json!(true);
-                if let Some(message) = messages::named(&request.action)
-                    && let Some(receipt) = self
-                        .message_receipt_tx(tx, id, &request.session_id, message)
-                        .await?
-                {
-                    acceptance["message"] = json!(receipt);
-                }
-                return Ok(acceptance);
-            }
+            return Ok(acceptance);
+        }
+        if let Some(existing) = existing {
             let mut acceptance: Value = existing.get("acceptance");
             if let Some(fields) = acceptance.as_object_mut() {
                 fields.remove("senderMembershipId");
                 fields.remove("viewerWake");
+            }
+            // The first answer, with where the message is now.
+            if message
+                && let Some(named) = messages::named(&request.action)
+                && let Some(receipt) = self
+                    .message_receipt_tx(tx, id, &request.session_id, named)
+                    .await?
+            {
+                acceptance["message"] = json!(receipt);
             }
             return Ok(acceptance);
         }
@@ -468,6 +478,18 @@ impl RuntimeControl {
             }
             _ => {}
         }
+        if thaws_queue(&request.action) {
+            // Stop pauses the queue so it cannot run on by itself. A new
+            // message from the user is the deliberate action that resumes it,
+            // as in a chat on this device; no app offers another way to
+            // resume, so without this a queue stays held after any Stop.
+            // Before the message is accepted: the wake rule starts a sleeping
+            // computer only for a queue that is not paused.
+            let changed=sqlx::query("UPDATE zuse_rust_task_command_sessions SET queue_paused=false WHERE workspace_id=$1 AND session_id=$2 AND queue_paused").bind(id).bind(&request.session_id).execute(&mut **tx).await?;
+            if changed.rows_affected() > 0 {
+                sqlx::query("INSERT INTO zuse_rust_account_event_outbox(owner_id,kind,resource_id,workspace_id,payload,created_at) VALUES($1,'task-command-queue',$2,$3,'{\"commandAdmissionVersion\":2,\"paused\":false}'::jsonb,$4)").bind(owner).bind(&request.session_id).bind(id).bind(now).execute(&mut **tx).await?;
+            }
+        }
         let accepted = match &request.action {
             action if messages::is_message(action) => {
                 self.accept_tx(tx, row, access, request, origin, now)
@@ -477,10 +499,7 @@ impl RuntimeControl {
                 self.send_waiting_tx(tx, row, access, request, origin, now)
                     .await?
             }
-            wire::Action::Retry { .. } => {
-                self.retry_message_tx(tx, row, access, request, origin, now)
-                    .await?
-            }
+            wire::Action::Retry { .. } => self.retry_message_tx(tx, row, request, now).await?,
             _ => messages::Accepted {
                 acceptance: self
                     .control_tx(tx, row, access, request, origin, now)
@@ -497,17 +516,10 @@ impl RuntimeControl {
                 .message_receipt_tx(tx, id, &request.session_id, key)
                 .await?
         {
-            acceptance["message"] = json!(message);
-        }
-        if thaws_queue(&request.action) {
-            // Stop pauses the queue so it cannot run on by itself. A new
-            // message from the user is the deliberate action that resumes it,
-            // as in a chat on this device; no app offers another way to
-            // resume, so without this a queue stays held after any Stop.
-            let changed=sqlx::query("UPDATE zuse_rust_task_command_sessions SET queue_paused=false WHERE workspace_id=$1 AND session_id=$2 AND queue_paused").bind(id).bind(&request.session_id).execute(&mut **tx).await?;
-            if changed.rows_affected() > 0 {
-                sqlx::query("INSERT INTO zuse_rust_account_event_outbox(owner_id,kind,resource_id,workspace_id,payload,created_at) VALUES($1,'task-command-queue',$2,$3,'{\"commandAdmissionVersion\":2,\"paused\":false}'::jsonb,$4)").bind(owner).bind(&request.session_id).bind(id).bind(now).execute(&mut **tx).await?;
+            if messages::is_message(&request.action) {
+                messages::trace::waits_tx(&mut **tx, id, &request.session_id, &message, now).await;
             }
+            acceptance["message"] = json!(message);
         }
         self.enqueue_task_drain_tx(tx, row, &request.session_id, now)
             .await?;
@@ -563,24 +575,11 @@ impl RuntimeControl {
                 )
                 .await?
             }
-            // Released apps review a lost message before they send past it.
             wire::Action::ReviewUnknown {
                 interrupted_command_id,
             } => {
-                if !transitions::dismiss_tx(
-                    &mut **tx,
-                    id,
-                    &request.session_id,
-                    interrupted_command_id,
-                    now,
-                )
-                .await?
-                {
-                    return Err(error("cloud_task_unknown_outcome_not_found"));
-                }
-                self.done_with_files_tx(tx, id, interrupted_command_id, now)
-                    .await?;
-                json!({"reviewed":true,"interruptedCommandId":interrupted_command_id})
+                self.review_unknown_tx(tx, id, &request.session_id, interrupted_command_id, now)
+                    .await?
             }
             wire::Action::Dismiss { message_id } => {
                 let attempt: Option<String> = sqlx::query_scalar("SELECT command_id FROM zuse_rust_task_command_execution e WHERE workspace_id=$1 AND session_id=$2 AND (message_id=$3 OR command_id=(SELECT claimed_command_id FROM zuse_rust_task_command_queue WHERE workspace_id=$1 AND session_id=$2 AND message_id=$3 AND state='claimed')) ORDER BY created_at DESC LIMIT 1")
@@ -588,7 +587,8 @@ impl RuntimeControl {
                 let attempt =
                     attempt.ok_or_else(|| ApiError::not_found("cloud_task_queue_not_found"))?;
                 transitions::dismiss_tx(&mut **tx, id, &request.session_id, &attempt, now).await?;
-                self.done_with_files_tx(tx, id, &attempt, now).await?;
+                // Nothing asks for its files again; the sweep deletes them.
+                self.settle_command_assets_tx(tx, id, &attempt, now).await?;
                 json!({"dismissed":true})
             }
             _ => self
@@ -596,54 +596,36 @@ impl RuntimeControl {
                 .await?
                 .ok_or_else(|| error("cloud_task_queue_delivery_update_required"))?,
         };
-        // An answer may wake its computer in this same transaction; when that
-        // can't be done nothing is admitted.
-        if request.wake == wire::WakePolicy::ExplicitResume {
-            acceptance["wake"] = self
-                .task_command_wake_tx(tx, row, &access.actor.account_id, &request.command_id, now)
-                .await?;
-        } else if matches!(request.action, wire::Action::ReviewUnknown { .. })
-            && sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM zuse_rust_task_command_execution WHERE workspace_id=$1 AND session_id=$2 AND state='queued') OR EXISTS(SELECT 1 FROM zuse_rust_task_command_queue WHERE workspace_id=$1 AND session_id=$2 AND state='queued')")
-                .bind(id).bind(&request.session_id).fetch_one(&mut **tx).await?
-        {
-            // The computer that lost the message may be asleep with others
-            // still waiting on it: they wake it, as when they were sent. The
-            // review itself stands either way (a savepoint).
-            let mut attempt = sqlx::Acquire::begin(&mut **tx).await?;
-            match self
-                .task_command_wake_tx(&mut attempt, row, &access.actor.account_id, &request.command_id, now)
-                .await
-            {
-                Ok(wake) => {
-                    attempt.commit().await?;
-                    acceptance["wake"] = wake;
-                }
-                Err(error) => {
-                    attempt.rollback().await?;
-                    tracing::info!(workspace = %id, code = error.code, "Waiting messages stay for the next wake")
-                }
+        // An answer resumes the turn that asked it, so its computer wakes for
+        // it in this same transaction; when that can't be done nothing is
+        // admitted. Everything else here may have changed what waits (an
+        // edit, a move, a removal, a queue that runs again): the wake rule
+        // looks again.
+        let wake = if matches!(
+            &request.action,
+            wire::Action::Submit {
+                payload: SessionCommandPayload::RespondInput { .. },
+                ..
             }
+        ) {
+            self.wake_for_answer_tx(
+                tx,
+                row,
+                &access.actor.account_id,
+                &request.command_id,
+                origin,
+                now,
+            )
+            .await?
+        } else {
+            self.evaluate_tx(tx, row, now).await?.reply()
+        };
+        if let Some(wake) = wake {
+            acceptance["wake"] = wake;
         }
         Ok(acceptance)
     }
-    /// A person let go of a failed message its computer had started: nothing
-    /// asks for its files again. The sweep deletes them.
-    async fn done_with_files_tx(
-        &self,
-        tx: &mut Transaction<'_, Postgres>,
-        id: &str,
-        command: &str,
-        now: i64,
-    ) -> Result<(), ApiError> {
-        let started: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM zuse_rust_task_command_execution WHERE workspace_id=$1 AND command_id=$2 AND state IN ('failed','outcome-unknown') AND NOT notice_open AND started_at IS NOT NULL)")
-            .bind(id).bind(command).fetch_one(&mut **tx).await?;
-        if started {
-            self.settle_command_assets_tx(tx, id, command, true, now)
-                .await?;
-        }
-        Ok(())
-    }
-    async fn save_task_action_tx(
+    pub(super) async fn save_task_action_tx(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         id: &str,
@@ -888,7 +870,7 @@ impl RuntimeControl {
             if request.sandbox != sandbox || request.auto_approve != auto {
                 // Access belongs to the conversation, so a different, valid
                 // mode runs as sent.
-                let mode = requested_runtime_mode(request.sandbox, request.auto_approve)
+                requested_runtime_mode(request.sandbox, request.auto_approve)
                     .ok_or_else(|| error("cloud_task_permission_policy_invalid"))?;
                 // An unchanged mode is admitted as before, so plain messages
                 // keep working on computers that predate per-message access.
@@ -896,14 +878,6 @@ impl RuntimeControl {
                     return Err(self
                         .demand_runtime_update(tx, row, wire::MESSAGE_ACCESS_MODE_CAPABILITY, now)
                         .await);
-                }
-                // Without conversation settings it is the whole computer's
-                // from this message on.
-                if !self.message_parts.on(messages::Part::Settings) {
-                    let mut updated = policy.clone();
-                    updated.runtime_mode = mode;
-                    self.save_task_policy_tx(tx, row, &updated, revision, revision, now)
-                        .await?;
                 }
             }
             let billing = zuse_protocol::cloud_launch::Billing::of(
@@ -1248,7 +1222,11 @@ impl RuntimeControl {
             ciphertext: String::new(),
             dependencies: vec![],
             actor,
-            author: None,
+            // A computer an automation started says so on its first message.
+            author: row["request_config"]["automationAuthor"]
+                .as_str()
+                .filter(|_| command == super::super::launch_command_id(id))
+                .map(|name| json!({"name":name})),
         };
         let (iv, ciphertext) =
             key.encrypt(&envelope, bytes)

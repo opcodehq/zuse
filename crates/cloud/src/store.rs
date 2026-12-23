@@ -822,8 +822,6 @@ impl Workspace {
             out["taskCommandCanEdit"] = json!(false);
             out["queueRunSelectionVersion"] =
                 json!(zuse_protocol::cloud_task_commands::QUEUE_RUN_SELECTION_VERSION);
-            out["messageRecordVersion"] =
-                json!(zuse_protocol::cloud_task_commands::MESSAGE_RECORD_VERSION);
             out[zuse_protocol::cloud_assets::MESSAGE_LIMIT_FIELD] =
                 json!(zuse_protocol::cloud_assets::MAX_ASSETS);
         }

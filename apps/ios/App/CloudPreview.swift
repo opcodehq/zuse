@@ -5,7 +5,11 @@
   /// `--cloud-preview`: a signed-in account whose cloud API answers from fixtures shaped like
   /// the Rust routes, for screenshots and manual checks without a real account.
   enum CloudPreview {
-    static var enabled: Bool { ProcessInfo.processInfo.arguments.contains("--cloud-preview") }
+    static var enabled: Bool {
+      answers != nil || ProcessInfo.processInfo.arguments.contains("--cloud-preview")
+    }
+    /// A test's own answers, before the fixtures.
+    nonisolated(unsafe) static var answers: (@Sendable (URLRequest) -> (Int, String)?)?
     static let baseURL = URL(string: "https://cloud-preview.zuse.invalid")!
     /// An unsigned token that only carries the claims the app reads.
     static var credentials: Data {
@@ -37,6 +41,7 @@
     static let projects =
       #"[{"projectId":"proj_web","repositoryIdentity":"github.com/acme/web","repositoryUrl":"https://github.com/acme/web","displayName":"web","defaultBranch":"main","visibility":"private","state":"ready","activeBuilds":{},"latestBuilds":{},"createdAt":0,"updatedAt":0},{"projectId":"proj_api","repositoryIdentity":"github.com/acme/api","repositoryUrl":"https://github.com/acme/api","displayName":"api","defaultBranch":"develop","visibility":"private","state":"ready","activeBuilds":{},"latestBuilds":{},"createdAt":0,"updatedAt":0},{"projectId":"proj_fork","repositoryIdentity":"github.com/acme-labs/web","repositoryUrl":"https://github.com/acme-labs/web","displayName":"web","defaultBranch":"main","visibility":"private","state":"ready","activeBuilds":{},"latestBuilds":{},"createdAt":0,"updatedAt":0}]"#
     static func response(_ request: URLRequest) -> (Int, String) {
+      if let answer = answers?(request) { return answer }
       let path = request.url?.path ?? ""
       switch (request.httpMethod ?? "GET", path) {
       case ("GET", "/v1/cloud/context"):

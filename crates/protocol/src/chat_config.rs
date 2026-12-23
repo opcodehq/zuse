@@ -82,26 +82,6 @@ impl ChatConfigPatch {
     pub fn complete(&self) -> Option<ChatConfig> {
         self.model.as_ref().map(|model| self.apply_to(model))
     }
-    /// The same change for a conversation whose settings the server keeps.
-    pub fn settings_pick(
-        &self,
-        payer: Option<crate::cloud_launch::Payer>,
-    ) -> crate::messages::SettingsPick {
-        crate::messages::SettingsPick {
-            model: self.model.as_ref().and_then(|chosen| {
-                Some(crate::messages::ModelPick {
-                    harness: chosen.harness,
-                    model: chosen.model.clone()?,
-                    reasoning: chosen.reasoning,
-                    model_options: chosen.model_options.clone(),
-                    payer,
-                })
-            }),
-            access: self.sandbox,
-            plan: self.plan,
-        }
-    }
-
     pub fn is_empty(&self) -> bool {
         self.model.is_none() && self.sandbox.is_none() && self.plan.is_none()
     }

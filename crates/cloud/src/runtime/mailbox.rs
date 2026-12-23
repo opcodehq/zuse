@@ -19,27 +19,8 @@ impl RuntimeControl {
         &self,
         id: &str,
         access: &Access,
-        command: CommandEnvelope,
-        now: i64,
-    ) -> Result<Value, ApiError> {
-        self.enqueue_command(id, access, command, now, false).await
-    }
-    pub(crate) async fn command_enqueue_slack(
-        &self,
-        id: &str,
-        access: &Access,
-        command: CommandEnvelope,
-        now: i64,
-    ) -> Result<Value, ApiError> {
-        self.enqueue_command(id, access, command, now, true).await
-    }
-    async fn enqueue_command(
-        &self,
-        id: &str,
-        access: &Access,
         mut command: CommandEnvelope,
         now: i64,
-        slack: bool,
     ) -> Result<Value, ApiError> {
         if !matches!(
             command.kind.as_str(),
@@ -80,13 +61,9 @@ impl RuntimeControl {
             return Err(ApiError::conflict("cloud_command_fence_stale"));
         }
         // Derive identity from fresh authorization; ingress markers are server owned.
-        let member = access.command_principal();
-        command.actor = if slack {
-            Some(CommandActor::Slack { member })
-        } else {
-            member.map(CommandActor::Member)
-        }
-        .map(|actor| actor.to_value());
+        command.actor = access
+            .command_principal()
+            .map(|member| CommandActor::Member(member).to_value());
         mailbox(&mut tx, id).await?;
         if let Some(existing) = sqlx::query("SELECT command_id,fingerprint,state,workspace_sequence,revision,accepted_at FROM zuse_rust_mailbox_commands WHERE workspace_id=$1 AND command_id=$2")
             .bind(id).bind(&command.command_id).fetch_optional(&mut *tx).await? {
@@ -633,10 +610,8 @@ impl RuntimeControl {
         }
         let (count, revision):(i64,i64)=sqlx::query_as(&format!("SELECT (SELECT COUNT(*) FROM zuse_rust_mailbox_commands WHERE workspace_id=$1 AND state NOT IN {TERMINAL}),revision FROM zuse_rust_mailboxes WHERE workspace_id=$1"))
             .bind(id).fetch_one(&mut *tx).await?;
-        let settings = self
-            .settings_since_tx(&mut tx, &row, request.settings_after)
-            .await?;
         tx.commit().await?;
+        self.wrote("lease")?;
         if !leases.is_empty() || completed_swap {
             let _ = self.mailbox_changes.send(Arc::from(id));
         }
@@ -647,7 +622,8 @@ impl RuntimeControl {
             mailbox_revision: revision,
             fence_required,
             expired,
-            settings,
+            // Settings travel with each message; nothing is pushed.
+            settings: vec![],
         })
     }
     #[tracing::instrument(name="cloud_runtime_request", skip_all, fields(workspace=%id, operation="command_ack"))]
@@ -675,6 +651,7 @@ impl RuntimeControl {
         }
         if terminal(current["state"].as_str().unwrap_or("")) {
             tx.commit().await?;
+            self.wrote("ack")?;
             return Ok(current);
         }
         let lease=sqlx::query("SELECT lease_token,runtime_generation,provider_sandbox_id,storage_incarnation_id FROM zuse_rust_mailbox_commands WHERE workspace_id=$1 AND command_id=$2")
@@ -712,6 +689,7 @@ impl RuntimeControl {
         }
         let result = status_row(&mut tx, id, &ack.command_id).await?;
         tx.commit().await?;
+        self.wrote("ack")?;
         if super::task_commands::command_mode(&row) {
             self.notify_task_drain();
         } else {
