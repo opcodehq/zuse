@@ -483,6 +483,43 @@ impl Model {
                 ));
             }
         }
+        // I5, where the order is decided: a waiting message is sent to the
+        // computer only when nothing ahead of it in the line still waits. A
+        // message that runs again by itself is ahead of every first
+        // attempt, in accept order among its like, unless a person moved
+        // the other one; first attempts go by their place in the line.
+        for (id, seen) in &after.messages {
+            let Some(left) = before.messages.get(id) else {
+                continue;
+            };
+            if left.state != S::Waiting || !seen.state.attempt_open() {
+                continue;
+            }
+            let accepted = |id: &String| self.order.iter().position(|other| other == id);
+            for (other, waits) in &before.messages {
+                if other == id
+                    || waits.state != S::Waiting
+                    || after.messages[other].state != S::Waiting
+                {
+                    continue;
+                }
+                let known = &self.known[other];
+                let asked = known.retries_asked > 0;
+                let revived = known.cancelled && gaps::open(Gap::CancelReceipt);
+                let ahead = match (waits.attempt > 1, left.attempt > 1) {
+                    (true, true) => accepted(other) < accepted(id),
+                    (true, false) => !self.known[id].moved,
+                    (false, true) => false,
+                    (false, false) => waits.position < left.position,
+                };
+                if ahead && !asked && !revived {
+                    return Err(format!(
+                        "I5: {id} (attempt {}, place {}) is sent to the computer while {other} (attempt {}, place {}), ahead of it in the line, still waits",
+                        left.attempt, left.position, waits.attempt, waits.position
+                    ));
+                }
+            }
+        }
         // I8: a conversation's settings change only inside an accept.
         if before.settings != after.settings
             && !before.settings.is_null()
