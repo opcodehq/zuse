@@ -7,7 +7,7 @@ import { auditQuery, type AuditEntry, type AuditFilter, type AuditPage } from ".
 import { call, currentWorkspaceName } from "./state";
 
 const initial = () => ({
-  entries: [] as AuditEntry[], next: null as number | null, groups: [] as { id: string; label: string }[], retentionDays: 365,
+  entries: [] as AuditEntry[], next: null as string | null, groups: [] as { id: string; label: string }[], retentionDays: 365,
   loaded: false, loading: false, exporting: false, error: null as string | null,
   filter: { actor: "", action: "", days: 30 } as AuditFilter,
 });
@@ -52,9 +52,9 @@ export async function exportAudit(): Promise<boolean> {
   const query = auditQuery(audit.filter), name = currentWorkspaceName();
   setAudit(draft => { Object.assign(draft, { exporting: true, error: null }); });
   const parts: string[] = [];
-  let before: number | null = null;
+  let before: string | null = null;
   do {
-    const result: Awaited<ReturnType<typeof call<{ csv: string; nextCursor: number | null }>>> = await call(M.CLOUD_WORKSPACE_AUDIT_EXPORT, before === null ? query : { ...query, before }, who);
+    const result: Awaited<ReturnType<typeof call<{ csv: string; nextCursor: string | null }>>> = await call(M.CLOUD_WORKSPACE_AUDIT_EXPORT, before === null ? query : { ...query, before }, who);
     if (!result) return false;
     if ("error" in result) { setAudit(draft => { Object.assign(draft, { exporting: false, error: result.error }); }); return false; }
     parts.push(result.value.csv);

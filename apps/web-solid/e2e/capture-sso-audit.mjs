@@ -196,7 +196,11 @@ try {
 
   const choose = async (label, choice) => {
     await alice.page.press(`[aria-label^="${label}:"]`);
-    await alice.press(choice);
+    // Menu items answer to the keyboard, not to a bare click event.
+    const item = `[...document.querySelectorAll('[role=menuitem]')].find(row => row.textContent.trim() === ${JSON.stringify(choice)})`;
+    await alice.page.waitFor(`!!${item}`);
+    await alice.page.eval(`(() => { const row = ${item}; row.focus(); row.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); })()`);
+    await alice.page.waitFor(`document.querySelector('[aria-label^="${label}:"]').textContent.includes(${JSON.stringify(choice)})`);
     await alice.page.waitFor(`!document.querySelector('.pc-card[aria-busy="true"]')`);
     await sleep(300);
   };

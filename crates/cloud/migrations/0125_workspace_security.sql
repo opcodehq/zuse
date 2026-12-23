@@ -20,6 +20,7 @@ ALTER TABLE zuse_workspace_audit_events
  ADD COLUMN IF NOT EXISTS detail jsonb NOT NULL DEFAULT '{}'::jsonb,
  ADD COLUMN IF NOT EXISTS source_id text;
 CREATE UNIQUE INDEX IF NOT EXISTS zuse_workspace_audit_source ON zuse_workspace_audit_events(organization_id,source_id) WHERE source_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS zuse_workspace_audit_time ON zuse_workspace_audit_events(organization_id,created_at DESC,event_id DESC);
 CREATE INDEX IF NOT EXISTS zuse_workspace_audit_age ON zuse_workspace_audit_events(created_at);
 -- Append-only: a row never changes, and goes only when it is a year old.
 CREATE OR REPLACE FUNCTION zuse_workspace_audit_append_only() RETURNS trigger LANGUAGE plpgsql AS $audit$

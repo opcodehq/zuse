@@ -33,7 +33,7 @@ const DAY_MS: i64 = 86_400_000;
 
 struct Log {
     entries: Vec<Value>,
-    next: Option<i64>,
+    next: Option<String>,
     groups: Vec<(String, String)>,
     actor: String,
     action: String,
@@ -342,7 +342,7 @@ impl TeamCard {
                 }
                 log.entries
                     .extend(data["events"].as_array().cloned().unwrap_or_default());
-                log.next = data["nextCursor"].as_i64();
+                log.next = data["nextCursor"].as_str().map(str::to_owned);
                 log.loaded = true;
                 log.groups = data["groups"]
                     .as_array()
@@ -361,8 +361,8 @@ impl TeamCard {
                     .log
                     .csv
                     .push_str(data["csv"].as_str().unwrap_or(""));
-                match data["nextCursor"].as_i64() {
-                    Some(before) => self.export_page(Some(before), cx),
+                match data["nextCursor"].as_str() {
+                    Some(before) => self.export_page(Some(before.to_owned()), cx),
                     None => self.save_export(cx),
                 }
             }
@@ -844,7 +844,7 @@ impl TeamCard {
         let mut query = self.log_query();
         query["limit"] = json!(50);
         if more {
-            let Some(before) = self.security.log.next else {
+            let Some(before) = self.security.log.next.clone() else {
                 return;
             };
             query["before"] = json!(before);
@@ -852,7 +852,7 @@ impl TeamCard {
         self.ask(Ask::Audit(more), methods::CLOUD_WORKSPACE_AUDIT, query, cx);
     }
 
-    fn export_page(&mut self, before: Option<i64>, cx: &mut Context<Self>) {
+    fn export_page(&mut self, before: Option<String>, cx: &mut Context<Self>) {
         let mut query = self.log_query();
         if let Some(before) = before {
             query["before"] = json!(before);

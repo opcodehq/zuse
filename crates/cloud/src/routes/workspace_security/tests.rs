@@ -900,7 +900,11 @@ async fn the_audit_log_filters_pages_exports_and_cannot_be_rewritten() {
         400
     );
     let first = list("limit=3").await;
-    let second = list(&format!("limit=3&before={}", first["nextCursor"])).await;
+    let second = list(&format!(
+        "limit=3&before={}",
+        first["nextCursor"].as_str().unwrap()
+    ))
+    .await;
     assert_eq!(
         (
             first["events"].as_array().unwrap().len(),
@@ -935,7 +939,7 @@ async fn the_audit_log_filters_pages_exports_and_cannot_be_rewritten() {
             "GET",
             &format!(
                 "/v1/workspace/audit/export?limit=1000&before={}",
-                one["nextCursor"]
+                one["nextCursor"].as_str().unwrap()
             ),
             Value::Null,
         )

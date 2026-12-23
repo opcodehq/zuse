@@ -38,7 +38,7 @@ export interface AuditEntry {
   id: number; summary: string; action: string; createdAt: number;
   actorId: string; actorName?: string | null; actorEmail?: string | null; ip?: string | null; client?: string | null;
 }
-export interface AuditPage { events: AuditEntry[]; nextCursor: number | null; groups?: { id: string; label: string }[]; retentionDays?: number }
+export interface AuditPage { events: AuditEntry[]; nextCursor: string | null; groups?: { id: string; label: string }[]; retentionDays?: number }
 export interface AuditFilter { actor: string; action: string; days: number }
 
 export const RANGES = [{ days: 7, label: "Last 7 days" }, { days: 30, label: "Last 30 days" }, { days: 90, label: "Last 90 days" }, { days: 0, label: "Any time" }];

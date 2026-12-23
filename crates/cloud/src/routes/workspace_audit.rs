@@ -11,8 +11,9 @@ const EXPORT_PAGE: i64 = 1000;
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Filter {
-    /// Only entries older than this id: the cursor of the page before.
-    pub before: Option<i64>,
+    /// Only entries after this one in the list: the cursor of the page
+    /// before, `<time>.<id>`.
+    pub before: Option<String>,
     pub limit: Option<i64>,
     /// Account id of the person.
     pub actor: Option<String>,
@@ -42,6 +43,12 @@ fn prefixes(action: &str) -> Result<Vec<&'static str>, ApiError> {
     Ok(all)
 }
 
+fn cursor(text: &str) -> Result<(i64, i64), ApiError> {
+    text.split_once('.')
+        .and_then(|(at, id)| Some((at.parse().ok()?, id.parse().ok()?)))
+        .ok_or_else(|| ApiError::bad_request("workspace_audit_filter_invalid"))
+}
+
 /// Entries of `organization` that match, newest first, and the cursor of the
 /// next page when there is one.
 async fn entries(
@@ -49,15 +56,16 @@ async fn entries(
     organization: &str,
     filter: &Filter,
     limit: i64,
-) -> Result<(Vec<Value>, Option<i64>), ApiError> {
+) -> Result<(Vec<Value>, Option<String>), ApiError> {
     let groups = prefixes(filter.action.as_deref().unwrap_or(""))?;
+    let before = filter.before.as_deref().map(cursor).transpose()?;
     let mut conn = state.store.pool.acquire().await?;
     let schema = audit::schema(&mut conn).await?;
     if schema == Schema::Missing {
         return Ok((vec![], None));
     }
     let mut query = QueryBuilder::<Postgres>::new(
-        "SELECT event_id,jsonb_build_object('id',event_id,'actorId',actor_id,'membershipId',actor_membership_id,'action',action,'targetId',target_id,'reason',reason,'createdAt',created_at",
+        "SELECT event_id,created_at,jsonb_build_object('id',event_id,'actorId',actor_id,'membershipId',actor_membership_id,'action',action,'targetId',target_id,'reason',reason,'createdAt',created_at",
     );
     query.push(if schema == Schema::Current {
         ",'actorLabel',actor_label,'ip',ip,'client',client,'detail',detail)"
@@ -67,8 +75,9 @@ async fn entries(
     query
         .push(" AS entry FROM zuse_workspace_audit_events WHERE organization_id=")
         .push_bind(organization);
-    if let Some(before) = filter.before {
-        query.push(" AND event_id<").push_bind(before);
+    if let Some((at, id)) = before {
+        query.push(" AND (created_at,event_id)<(").push_bind(at);
+        query.push(",").push_bind(id).push(")");
     }
     if let Some(actor) = filter.actor.as_deref().filter(|id| !id.is_empty()) {
         query.push(" AND actor_id=").push_bind(actor);
@@ -88,16 +97,21 @@ async fn entries(
         }
         query.push(")");
     }
-    // One more than asked says whether another page exists.
+    // By time and not by id: sign-ins are copied up to a minute after they
+    // happened. One more than asked says whether another page exists.
     query
-        .push(" ORDER BY event_id DESC LIMIT ")
+        .push(" ORDER BY created_at DESC,event_id DESC LIMIT ")
         .push_bind(limit + 1);
     let mut rows = query.build().fetch_all(&mut *conn).await?;
     drop(conn);
     let more = rows.len() as i64 > limit;
     rows.truncate(limit as usize);
     let next = match rows.last() {
-        Some(row) if more => Some(row.try_get("event_id")?),
+        Some(row) if more => Some(format!(
+            "{}.{}",
+            row.try_get::<i64, _>("created_at")?,
+            row.try_get::<i64, _>("event_id")?
+        )),
         _ => None,
     };
     let mut entries = rows

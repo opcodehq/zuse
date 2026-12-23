@@ -497,7 +497,7 @@ class Handler(BaseHTTPRequestHandler):
             return send(201, {"link": "https://setup.example.test/portal/" + uuid4().hex})
         if parts == ["events"] and method == "GET":
             after = query.get("after")
-            start = datetime.fromisoformat(query["range_start"]) if "range_start" in query else None
+            start = datetime.fromisoformat(query["range_start"].replace("Z", "+00:00")) if "range_start" in query else None
             return listed([row for row in server.events
                            if (not after or row["id"] > after)
                            and (not start or datetime.fromisoformat(row["created_at"]) >= start)][:100])
