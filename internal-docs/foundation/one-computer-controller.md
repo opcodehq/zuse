@@ -246,6 +246,10 @@ Rules the simulation added, each with the run that found it:
 - **An open wish does not run out.** `awake_until` is about a computer nobody uses. `wished_at` marks a wish that was never met; it stays open until the computer serves, bounded by the limits below and by 4 hours for a rebuild. Before this rule a capture longer than an hour ended the wish, the computer counted as idle, and the message that asked was dropped (seed 8, a controller fault).
 - **A start whose answer was lost may have done work** (`maybe_working`). Such a machine is slept and our records are asked before it is removed or replaced. Before this rule it could be removed with work that was in no archive.
 - **A new wish clears an old give-up, for an archive too.** A computer that could not be woken and was then archived was never backed up or removed (seed 146). An archive that was given up on stays so until somebody asks again.
+- **A machine call that is overdue is judged only by a look taken after its deadline**, and giving up needs a look from the last minute. Before this rule an answer that came late, or a worker that had been away, ended in giving up beside a new machine that kept running (seed 1523).
+- **A machine the provider calls missing is looked for**, whatever is wanted. Before this rule its sleep was asked for every five minutes for ever (seed 1909).
+- **A delete sees a create through.** Before this rule a chat deleted while its machine was being created left that machine running (seed 933).
+- **A repair whose request got lost does not count as the one repair.** The limit on the whole way to serving still bounds it (seed 1346).
 - **An archived computer keeps its sleeping machine until `keep_until`**, the present one day. The first version of this design had left that out.
 
 Rules, in order:
