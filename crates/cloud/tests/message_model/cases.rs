@@ -1578,6 +1578,9 @@ case!(
                 stands.and_then(|seen| seen.held.clone())
             ),
         )?;
+        // What it carried is the conversation's now, not its own: it joined
+        // a turn that keeps the settings it runs with.
+        world.model.known.get_mut(&steer).unwrap().plan = None;
         world.step(Step::Lease).await?;
         let joined = command(world, &steer)?;
         world.step(Step::Ack(joined)).await?;

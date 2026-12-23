@@ -392,7 +392,11 @@ impl<'a> World<'a> {
                 }
             }
             for (id, seen) in &self.last.messages {
-                if matches!(seen.state, S::Failed | S::Interrupted) && seen.notice {
+                // A turn the computer started itself offers no Retry.
+                if matches!(seen.state, S::Failed | S::Interrupted)
+                    && seen.notice
+                    && seen.origin.as_deref() != Some("self-started")
+                {
                     steps.push((
                         3,
                         Step::Retry {

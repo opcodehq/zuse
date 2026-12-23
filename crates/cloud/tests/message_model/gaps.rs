@@ -73,11 +73,6 @@ pub(super) const OPEN: &[Gap] = &[Gap::LeaseWedge, Gap::BusyAsleep];
 /// fails the test.
 pub(super) const PENDING: &[(&str, &str, &str)] = &[
     (
-        "steer_with_other_settings_joins_the_running_turn",
-        "ZUSE-316 (a steer with other settings joins the running turn; contract-3)",
-        "to join the running turn",
-    ),
-    (
         "command_reported_before_it_is_handed_out_again_does_not_stop_the_lease",
         "finding 14 (every lease is refused after a restarted computer reports a kept command first)",
         "the lease to be answered",
