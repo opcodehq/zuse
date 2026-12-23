@@ -130,6 +130,12 @@ export function stackRows(stack: PullRequestStack, flows: PullRequestFlows, url:
   return [...rows, ...merged.map((entry): StackRow => ({ number: entry.number, title: entry.title, url: entry.url, state: "MERGED", isDraft: false, branch: "", status: queueStatus(entry) }))];
 }
 
+/** What a restack finished no longer needs one, before the stack is read again. */
+export function afterRestack(stack: PullRequestStack, restack: Restack): PullRequestStack {
+  const done = new Set(restack.items.filter((item) => item.step === "done").map((item) => item.url));
+  return { ...stack, entries: stack.entries.map((entry) => (done.has(entry.url) ? { ...entry, needsRestack: undefined } : entry)) };
+}
+
 /** The one sentence under the stack: why it needs attention, or how far a merge has come. */
 export function stackNote(stack: PullRequestStack, flows: PullRequestFlows, url: string): { text: string; tone: "danger" | "warning" | "muted"; chatId?: string } | null {
   const restack = restackFor(flows, url, stack);

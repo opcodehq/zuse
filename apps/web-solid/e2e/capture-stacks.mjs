@@ -106,11 +106,12 @@ try {
   await press('[aria-label="Refresh pull request"]');
   await stackSays("#42 needs a restack: #41 below it changed.");
   await shot("needs-restack");
-  world.latency = 500;
+  github.slowPushes(true);
   await pressText("Restack", '[aria-label="Stack"]');
   await stackSays("Rebasing");
   await shot("restack-running");
-  world.latency = 0;
+  assert.ok(await page.eval(`document.querySelector('[aria-label="Stack"]').innerText.includes("Rebasing")`), "the restack was still running in the shot");
+  github.slowPushes(false);
   await page.waitFor(`!/Rebasing|Waiting|Needs restack/.test(document.querySelector('[aria-label="Stack"]').innerText) && !document.querySelector('[aria-label="Stack"]').innerText.includes('needs a restack')`, 60_000);
   for (const [above, below] of [[42, 41], [43, 42]]) github.git(github.work, "--git-dir", join(root, "github/remote.git"), "merge-base", "--is-ancestor", github.head(world.prs.get(below)), github.head(world.prs.get(above)));
   assert.equal(github.git(github.checkout("discount-codes"), "rev-parse", "HEAD"), github.head(world.prs.get(43)), "the chat's checkout follows its branch");
@@ -142,6 +143,7 @@ try {
   // Add to the merge queue from the merge menu.
   await openPanel("chat-38", 38);
   world.prs.get(38).checkMs = 1;
+  await stackSays("Show rounded prices in the cart");
   await press(".ws-pr-merge button");
   await says("Merge when ready: squash and merge");
   await shot("merge-when-ready");

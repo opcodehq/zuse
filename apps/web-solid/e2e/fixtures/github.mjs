@@ -3,22 +3,22 @@
 // Nothing here reaches the network.
 import { execFileSync } from "node:child_process";
 import { createServer } from "node:http";
-import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 export const REPOSITORY = "acme/storefront";
 const LOGIN = "alex";
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 export async function startGithub(root) {
   const bare = join(root, "remote.git");
   const work = join(root, "storefront");
   const gitconfig = join(root, "gitconfig");
   const ssh = join(root, "ssh");
+  const slow = join(root, "slow-pushes");
   mkdirSync(root, { recursive: true });
   writeFileSync(gitconfig, `[user]\n\tname = Alex\n\temail = alex@example.invalid\n[init]\n\tdefaultBranch = main\n[core]\n\tsshCommand = ${ssh}\n`);
   // The remote keeps its GitHub address, which the engine reads; "ssh" serves the bare repository.
-  writeFileSync(ssh, `#!/bin/sh\ncase "$*" in\n  *git-upload-pack*) exec git-upload-pack "${bare}" ;;\n  *git-receive-pack*) exec git-receive-pack "${bare}" ;;\nesac\nexit 1\n`);
+  writeFileSync(ssh, `#!/bin/sh\ncase "$*" in\n  *git-upload-pack*) exec git-upload-pack "${bare}" ;;\n  *git-receive-pack*) [ -e "${slow}" ] && sleep 3; exec git-receive-pack "${bare}" ;;\nesac\nexit 1\n`);
   chmodSync(ssh, 0o700);
   const env = { ...process.env, GIT_CONFIG_GLOBAL: gitconfig, GIT_CONFIG_SYSTEM: "/dev/null", GIT_SSH_COMMAND: ssh };
   const git = (cwd, ...args) => execFileSync("git", args, { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
@@ -26,7 +26,7 @@ export async function startGithub(root) {
   git(root, "init", "--quiet", "--bare", bare);
   git(root, "clone", "--quiet", `git@github.com:${REPOSITORY}.git`, work);
 
-  const world = { prs: new Map(), stacks: [], githubQueue: false, inQueue: new Map(), latency: 0, writes: [], next: 44 };
+  const world = { prs: new Map(), stacks: [], githubQueue: false, inQueue: new Map(), writes: [], next: 44 };
   /** When each commit was first seen, so its checks take time to finish. */
   const seen = new Map();
   let branches = new Map();
@@ -196,7 +196,6 @@ export async function startGithub(root) {
     for await (const chunk of request) text += chunk;
     try {
       refresh();
-      if (world.latency) await sleep(world.latency);
       const path = request.url.replace(/^\//, "");
       let status = 200, body;
       if (path === "gh") { const { args, stdin } = JSON.parse(text); const [ok, out, error] = gh(args, stdin); body = JSON.stringify({ ok, out, error }); }
@@ -230,6 +229,7 @@ process.exitCode = reply.ok ? 0 : 1;
 
   return {
     world, work, add, git, url, checkout,
+    slowPushes: (on) => (on ? writeFileSync(slow, "") : rmSync(slow, { force: true })),
     head: (pr) => { refresh(); return head(pr); },
     /** For the engine: this GitHub instead of the real one, and no way out for anything else. */
     env: { PATH: `${bin}:${process.env.PATH}`, GH_TOKEN: "fixture", GITHUB_TOKEN: "fixture", ZUSE_GITHUB_API_URL: base, GIT_CONFIG_GLOBAL: gitconfig, GIT_CONFIG_SYSTEM: "/dev/null", GIT_SSH_COMMAND: ssh, HTTPS_PROXY: "http://127.0.0.1:9", https_proxy: "http://127.0.0.1:9", NO_PROXY: "127.0.0.1,localhost", no_proxy: "127.0.0.1,localhost" },

@@ -10,7 +10,7 @@ import { TerminalSpinner } from "@/ui/loaders";
 import { Button, Dialog, IconButton, Menu, TextField, toast, type MenuItem } from "@/ui/primitives";
 import { type Accessor, createEffect, createMemo, createSignal, For, Show, untrack } from "solid-js";
 import { PrStateIcon } from "./parts";
-import { finished, queued, queueStatus, repositoryQueue, serviceName, stackActions, stackKey, stackNote, stackRows, type MergeQueueEntry, type MergeService, type PullRequestFlows, type PullRequestStack, type RowStatus } from "./pull-request-flows";
+import { afterRestack, finished, queued, queueStatus, repositoryQueue, restackFor, serviceName, stackActions, stackKey, stackNote, stackRows, type MergeQueueEntry, type MergeService, type PullRequestFlows, type PullRequestStack, type RowStatus } from "./pull-request-flows";
 import { errorText, liveSubscribe, openPanel, openPullRequest, type Target } from "./store";
 
 export type MergeMethod = "squash" | "merge" | "rebase";
@@ -41,11 +41,16 @@ const STACK_REFRESH_MS = 2 * 60_000;
 /** One pull request's stack, read again when `version` or the work on it changes, or the window comes back. */
 export function createStack(target: () => Target, url: () => string, version: () => unknown, flows: Accessor<PullRequestFlows | null>): Accessor<PullRequestStack | null> {
   const [stack, setStack] = createSignal<PullRequestStack | null>(null);
-  let seq = 0;
+  let seq = 0, settled: string | undefined;
   // By value: a frame that changes nothing here must not drop the read under way.
   const due = createMemo(() => { const value = flows(), at = version(); return value && at ? JSON.stringify([at, stackKey(value, url(), stack()), url()]) : null; });
   createEffect(() => [due(), url()] as const, ([ready, link]) => {
     if (!ready) return;
+    const shown = untrack(stack), ended = untrack(() => restackFor(flows()!, link, shown));
+    if (ended?.state === "done" && ended.id !== settled) {
+      settled = ended.id;
+      if (shown) setStack(afterRestack(shown, ended));
+    }
     const read = () => {
       const id = ++seq;
       // The section is an addition to the pull request: without it the rest still reads.

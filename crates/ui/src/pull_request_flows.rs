@@ -227,6 +227,8 @@ pub(crate) struct PullRequestFlowControl {
     stack: Option<PullRequestStack>,
     /// The state the stack was last read for.
     stack_key: String,
+    /// The last finished restack already shown in `stack`.
+    settled: Option<String>,
     title: Entity<crate::composer::ComposerInput>,
     starting: bool,
     merge_open: bool,
@@ -268,6 +270,7 @@ impl PullRequestFlowControl {
             flows: None,
             stack: None,
             stack_key: String::new(),
+            settled: None,
             title,
             starting: false,
             merge_open: false,
@@ -333,6 +336,16 @@ impl PullRequestFlowControl {
         let key = format!("{shown}\n{work:?}{restack:?}");
         if key == self.stack_key {
             return;
+        }
+        let ended = flows
+            .stack_restack(self.stack.as_ref(), &self.url)
+            .filter(|r| r.state == RestackState::Done && self.settled.as_ref() != Some(&r.id))
+            .cloned();
+        if let Some(restack) = ended {
+            if let Some(stack) = &mut self.stack {
+                stack.restacked(&restack);
+            }
+            self.settled = Some(restack.id);
         }
         self.stack_key = key;
         let Some(engine) = self.engine.clone() else {

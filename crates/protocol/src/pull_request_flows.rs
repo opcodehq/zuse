@@ -93,6 +93,20 @@ impl PullRequestStack {
     pub fn needs_restack(&self) -> bool {
         self.entries.iter().any(|pr| pr.needs_restack.is_some())
     }
+
+    /// What a restack finished no longer needs one, before the stack is read
+    /// again.
+    pub fn restacked(&mut self, restack: &Restack) {
+        for pr in &mut self.entries {
+            if restack
+                .items
+                .iter()
+                .any(|item| item.url == pr.url && item.step == RestackStep::Done)
+            {
+                pr.needs_restack = None;
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]

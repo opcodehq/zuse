@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { queueStatus, repositoryQueue, stackActions, stackKey, stackNote, stackRows, type MergeQueueEntry, type PullRequestFlows, type PullRequestStack, type Restack } from "./pull-request-flows";
+import { afterRestack, queueStatus, repositoryQueue, stackActions, stackKey, stackNote, stackRows, type MergeQueueEntry, type PullRequestFlows, type PullRequestStack, type Restack } from "./pull-request-flows";
 
 const url = (number: number) => `https://github.com/acme/app/pull/${number}`;
 const stack = (behind: number[] = [], numbers = [3, 2, 1]): PullRequestStack => ({
@@ -35,6 +35,11 @@ test("a conflict names the chat resolving it", () => {
   const stopped = flows([], [restack("conflict", ["done", "conflict", "skipped"], { message: "Handed over.", chatId: "c" })]);
   assert.deepEqual(stackRows(stack([2, 3]), stopped, url(1)).map((row) => row.status?.label), ["Needs restack", "Conflict", undefined]);
   assert.deepEqual(stackNote(stack([2, 3]), stopped, url(1)), { text: "Handed over.", tone: "danger", chatId: "c" });
+});
+
+test("a finished restack clears what it did before the stack is read again", () => {
+  const after = afterRestack(stack([2, 3]), restack("done", ["done", "done"]));
+  assert.deepEqual(after.entries.map((entry) => !!entry.needsRestack), [true, false, false]);
 });
 
 test("a pull request below shows a restack that starts above it", () => {
