@@ -603,6 +603,69 @@ pub(crate) async fn bounded_body(response: reqwest::Response) -> Result<Vec<u8>,
 mod tests {
     use super::*;
     use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+
+    #[tokio::test]
+    async fn a_session_counts_as_sso_only_for_the_workspace_it_came_through() {
+        let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = asked.clone();
+        let app = axum::Router::new().route(
+            "/user_management/users/ada/sessions",
+            axum::routing::get(
+                move |axum::extract::Query(q): axum::extract::Query<HashMap<String, String>>| {
+                    counted.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    async move {
+                        // Two pages; the session of interest is on the second.
+                        axum::Json(if q.contains_key("after") {
+                            serde_json::json!({"data":[
+                                {"id":"s-sso","user_id":"ada","auth_method":"sso","organization_id":"team"},
+                                {"id":"s-pass","user_id":"ada","auth_method":"password","organization_id":"team"}],
+                                "list_metadata":{"after":null}})
+                        } else {
+                            serde_json::json!({"data":[{"id":"s-other","user_id":"ada","auth_method":"oauth"}],
+                                "list_metadata":{"after":"s-other"}})
+                        })
+                    }
+                },
+            ),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}/", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let identity = WorkosIdentity {
+            directory_origin: origin.parse().unwrap(),
+            http: reqwest::Client::new(),
+            issuer: "https://api.workos.com".into(),
+            client_id: "client_fixture".into(),
+            jwks_url: origin.parse().unwrap(),
+            api_key: Some("fixture".into()),
+            keys: std::sync::RwLock::new(None),
+            refresh: Mutex::new(None),
+            refused: Default::default(),
+            sign_ins: Default::default(),
+        };
+        let token = |sid: &str| {
+            let claims = serde_json::json!({"sub":"ada","sid":sid}).to_string();
+            format!("e30.{}.sig", URL_SAFE_NO_PAD.encode(claims))
+        };
+        let of = |sid: &str| {
+            let token = token(sid);
+            let identity = &identity;
+            async move { identity.sign_in("ada", &token).await.unwrap() }
+        };
+        let through = |organization: Option<&str>| {
+            Some(SignIn {
+                sso_organization: organization.map(str::to_owned),
+            })
+        };
+        assert_eq!(of("s-sso").await, through(Some("team")));
+        assert_eq!(asked.load(std::sync::atomic::Ordering::Relaxed), 2);
+        assert_eq!(of("s-sso").await, through(Some("team")), "remembered");
+        assert_eq!(asked.load(std::sync::atomic::Ordering::Relaxed), 2);
+        assert_eq!(of("s-pass").await, through(None));
+        assert_eq!(of("unknown").await, None);
+        assert_eq!(identity.sign_in("ada", "e30.e30.sig").await.unwrap(), None);
+        server.abort();
+    }
     use rsa::{pkcs1::EncodeRsaPrivateKey, traits::PublicKeyParts};
 
     #[tokio::test]
@@ -638,6 +701,7 @@ mod tests {
             keys: std::sync::RwLock::new(None),
             refresh: Mutex::new(None),
             refused: Default::default(),
+            sign_ins: Default::default(),
         };
         let now = chrono::Utc::now().timestamp();
         let valid = serde_json::json!({"sub":"user_existing","iss":"https://api.workos.com/user_management/client_fixture",

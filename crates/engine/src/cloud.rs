@@ -214,6 +214,8 @@ fn conflict_message(code: &str) -> Option<&'static str> {
 }
 /// Generic text for a refusal that is about access to this workspace.
 const NO_WORKSPACE_ACCESS: &str = "You do not have access to this workspace.";
+const SSO_REQUIRED: &str =
+    "This workspace requires single sign-on. Open Settings → Workspace to sign in with it.";
 /// What a known refusal (403) means for the user. `None` for codes the app
 /// can't explain; their code is shown so the reason is never lost.
 fn forbidden_message(code: &str) -> Option<&'static str> {
@@ -221,6 +223,7 @@ fn forbidden_message(code: &str) -> Option<&'static str> {
         "workspace_access_denied"
         | "cloud_workspace_access_denied"
         | "organization_access_denied" => NO_WORKSPACE_ACCESS,
+        "workspace_sso_required" => SSO_REQUIRED,
         "organization_workspaces_disabled" => {
             "Cloud computers aren't enabled for this organization."
         }
@@ -583,6 +586,8 @@ impl CloudApi {
             http: reqwest::Client::builder()
                 .redirect(reqwest::redirect::Policy::none())
                 .timeout(Duration::from_secs(20))
+                // Shown in a workspace's audit log.
+                .user_agent(concat!("Zuse/", env!("CARGO_PKG_VERSION")))
                 .build()?,
             history,
             etag_cache: std::sync::Mutex::new(HashMap::new()),
@@ -988,6 +993,30 @@ impl CloudApi {
                     }
                     Some("organization_workspaces_disabled" | "organizations_not_configured") => {
                         zuse_protocol::workspace_account::WORKSPACES_UNAVAILABLE
+                    }
+                    Some("workspace_sso_required") => SSO_REQUIRED,
+                    Some("workspace_domain_invalid") => {
+                        "Enter a domain name, for example example.com."
+                    }
+                    Some("workspace_domain_public") => {
+                        "Anyone can have an address on this domain. Use one your company owns."
+                    }
+                    Some("workspace_domain_taken") => {
+                        "Another workspace already uses this domain."
+                    }
+                    Some("workspace_domain_refused") => "This domain can't be used.",
+                    Some("workspace_domain_not_found") => {
+                        "This domain is no longer in the workspace."
+                    }
+                    Some("workspace_domain_required") => "Verify a domain first.",
+                    Some("workspace_sso_connection_required") => {
+                        "Set up your identity provider first."
+                    }
+                    Some("workspace_security_changed") => {
+                        "Someone else changed these settings. Check them and try again."
+                    }
+                    Some("workspace_security_unavailable") => {
+                        "Single sign-on is not available on this service yet."
                     }
                     Some("workspace_agreement_expired") => {
                         "This workspace agreement has expired. Contact the workspace owner."
@@ -1902,6 +1931,14 @@ impl CloudApi {
             | zuse_protocol::methods::CLOUD_MODEL_PREFERENCES_UPDATE
             | zuse_protocol::methods::CLOUD_WORKSPACE_NAME_UPDATE
             | zuse_protocol::methods::CLOUD_WORKSPACE_DEFAULTS_UPDATE
+            | zuse_protocol::methods::CLOUD_WORKSPACE_SECURITY
+            | zuse_protocol::methods::CLOUD_WORKSPACE_SECURITY_UPDATE
+            | zuse_protocol::methods::CLOUD_WORKSPACE_DOMAIN_ADD
+            | zuse_protocol::methods::CLOUD_WORKSPACE_DOMAIN_VERIFY
+            | zuse_protocol::methods::CLOUD_WORKSPACE_DOMAIN_REMOVE
+            | zuse_protocol::methods::CLOUD_WORKSPACE_SSO_SETUP
+            | zuse_protocol::methods::CLOUD_WORKSPACE_AUDIT
+            | zuse_protocol::methods::CLOUD_WORKSPACE_AUDIT_EXPORT
             | zuse_protocol::methods::CLOUD_WORKSPACE_DELETION
             | zuse_protocol::methods::CLOUD_WORKSPACE_DELETION_REQUEST
             | zuse_protocol::methods::CLOUD_WORKSPACE_AUTOMATIONS
@@ -1990,6 +2027,46 @@ impl CloudApi {
                         path.extend(["defaults".into()]);
                         body = Some(params);
                         verb = reqwest::Method::PUT;
+                    }
+                    zuse_protocol::methods::CLOUD_WORKSPACE_SECURITY => {
+                        path.push("security".into());
+                    }
+                    zuse_protocol::methods::CLOUD_WORKSPACE_SECURITY_UPDATE => {
+                        path.push("security".into());
+                        body = Some(params);
+                        verb = reqwest::Method::PUT;
+                    }
+                    zuse_protocol::methods::CLOUD_WORKSPACE_DOMAIN_ADD => {
+                        path.extend(["security".into(), "domains".into()]);
+                        body = Some(params);
+                    }
+                    zuse_protocol::methods::CLOUD_WORKSPACE_DOMAIN_VERIFY => {
+                        path.extend(["security".into(), "domains".into(), "verify".into()]);
+                        body = Some(params);
+                    }
+                    zuse_protocol::methods::CLOUD_WORKSPACE_DOMAIN_REMOVE => {
+                        path.extend(["security".into(), "domains".into(), "remove".into()]);
+                        body = Some(params);
+                    }
+                    zuse_protocol::methods::CLOUD_WORKSPACE_SSO_SETUP => {
+                        path.extend(["security".into(), "portal".into()]);
+                        body = Some(json!({}));
+                    }
+                    zuse_protocol::methods::CLOUD_WORKSPACE_AUDIT
+                    | zuse_protocol::methods::CLOUD_WORKSPACE_AUDIT_EXPORT => {
+                        path.push("audit".into());
+                        if method == zuse_protocol::methods::CLOUD_WORKSPACE_AUDIT_EXPORT {
+                            path.push("export".into());
+                        }
+                        for key in ["before", "limit", "actor", "action", "from", "to"] {
+                            match &params[key] {
+                                Value::String(text) => query.push((key.into(), text.clone())),
+                                Value::Number(number) => {
+                                    query.push((key.into(), number.to_string()));
+                                }
+                                _ => {}
+                            }
+                        }
                     }
                     zuse_protocol::methods::CLOUD_WORKSPACE_DELETION => {
                         path.extend(["deletion".into()]);

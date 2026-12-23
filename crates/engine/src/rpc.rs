@@ -4304,7 +4304,9 @@ impl EngineRpc {
                 // Browser sign-in only: the loopback callback lives on this
                 // machine, so a client elsewhere must sign in from here.
                 let progress = if params["browser"] == true {
-                    account.sign_in_in_browser().await
+                    account
+                        .sign_in_in_browser(params["organizationId"].as_str())
+                        .await
                 } else {
                     Err(crate::account::AccountError::BrowserRequired)
                 }

@@ -354,7 +354,11 @@ impl RpcService for Controller {
                 }).boxed())
             },
             methods::CLOUD_ACCOUNT_SIGN_IN => {
-                if before.0.is_some() { return Err(RpcError::BadParams("Sign out before signing in with another account.".into())); }
+                // Signed in, a session can still go through its workspace's
+                // identity provider; the account must stay the same person.
+                let organization = params["organizationId"].as_str();
+                let again = organization.is_some() || params["code"].is_string();
+                if before.0.is_some() && !again { return Err(RpcError::BadParams("Sign out before signing in with another account.".into())); }
                 if let (Some(code), Some(state)) = (params["code"].as_str(), params["state"].as_str()) {
                     self.account.hosted_callback(code, state).await.map_err(|e| RpcError::Failed(e.to_string()))?;
                     return RpcReply::value(&json!({"ok":true}));
@@ -365,7 +369,7 @@ impl RpcService for Controller {
                     if last.is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(15)) { return Err(RpcError::Failed("A sign-in was just started. Use its verification link before starting another.".into())); }
                     *last = Some(std::time::Instant::now());
                 }
-                RpcReply::value(&self.account.hosted_sign_in().map_err(|e| RpcError::Failed(e.to_string()))?)?
+                RpcReply::value(&self.account.hosted_sign_in(organization).map_err(|e| RpcError::Failed(e.to_string()))?)?
             }
             methods::CLOUD_ACCOUNT_SIGN_OUT => { self.account.sign_out().map_err(|e| RpcError::Failed(e.to_string()))?; self.closed.cancel(); RpcReply::value(&json!({"ok":true}))? }
             methods::SELECT_ORG => return self.select_organization(&params).await,

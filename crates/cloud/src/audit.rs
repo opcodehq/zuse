@@ -91,6 +91,124 @@ pub(crate) struct Event {
     detail: Value,
 }
 
+/// What an entry says, in the past tense and without its subject: "Invited
+/// ada@example.com". Every client and the export show this text.
+pub(crate) fn summary(action: &str, detail: &Value) -> String {
+    let text = |key: &str| detail[key].as_str().filter(|text| !text.is_empty());
+    let name = |or: &str| text("name").unwrap_or(or).to_owned();
+    let role = |key: &str| text(key).unwrap_or("member").to_owned();
+    let dollars = |key: &str, per: f64| {
+        format!("${:.2}", detail[key].as_f64().unwrap_or(0.0) / per)
+    };
+    let method = match text("method").unwrap_or("") {
+        "sso" => "single sign-on",
+        "oauth" => "a connected account",
+        "password" => "a password",
+        "magic_auth" => "an email code",
+        "passkey" => "a passkey",
+        "mfa" => "a second factor",
+        _ => "another method",
+    };
+    match action {
+        "signin.succeeded" => format!("Signed in with {method}"),
+        "signin.failed" => format!("Failed to sign in with {method}"),
+        "signin.refused" => "Was refused: signed in without single sign-on".into(),
+        "workspace.invitation.create" => format!("Invited {}", name("someone")),
+        "workspace.invitation.resend" => format!("Sent the invitation to {} again", name("someone")),
+        "workspace.invitation.revoke" => format!("Cancelled the invitation to {}", name("someone")),
+        "workspace.member.join" if text("via") == Some("sso") => {
+            format!("Joined as {} by single sign-on", role("role"))
+        }
+        "workspace.member.join" => format!("Joined as {}", role("role")),
+        "workspace.member.leave" => "Left the workspace".into(),
+        "workspace.member.remove" => format!("Removed {}", name("a member")),
+        "workspace.member.role" => format!(
+            "Changed {} from {} to {}",
+            name("a member"),
+            role("from"),
+            role("role")
+        ),
+        "sso.domain.add" => format!("Added the domain {}", name("")),
+        "sso.domain.verified" => format!("Verified the domain {}", name("")),
+        "sso.domain.failed" => format!("Couldn't verify the domain {}", name("")),
+        "sso.domain.remove" => format!("Removed the domain {}", name("")),
+        "sso.setup.open" => "Opened identity provider setup".into(),
+        "sso.connection.active" => format!("Turned on the connection {}", name("")),
+        "sso.connection.inactive" => format!("Turned off the connection {}", name("")),
+        "sso.connection.deleted" => format!("Deleted the connection {}", name("")),
+        "sso.require.on" => "Required single sign-on".into(),
+        "sso.require.off" if detail["lastDomainRemoved"] == true => {
+            "Stopped requiring single sign-on: no verified domain is left".into()
+        }
+        "sso.require.off" => "Stopped requiring single sign-on".into(),
+        "sso.join.update" if detail["autoJoin"] == true => {
+            format!("Let people join by single sign-on as {}", role("role"))
+        }
+        "sso.join.update" => "Stopped people joining by single sign-on".into(),
+        "sso.owner_access" => "Opened the settings as owner without single sign-on".into(),
+        "computer.create" => "Created a cloud computer".into(),
+        "computer.delete" => "Deleted a cloud computer".into(),
+        "computer.replace" => "Replaced a cloud computer".into(),
+        "computer.pause" => "Paused a member's cloud computer".into(),
+        "computer.archive" => "Archived a member's cloud computer".into(),
+        "secret.create" => format!("Added the secret {}", name("")),
+        "secret.update" => format!("Changed the secret {}", name("")),
+        "secret.delete" => "Deleted a secret".into(),
+        "connection.agent.save" => format!("Connected {}", text("provider").unwrap_or("an agent")),
+        "connection.agent.remove" => "Disconnected an agent".into(),
+        "connection.provider.create" => "Added a computer provider".into(),
+        "connection.provider.rotate" => "Replaced a computer provider's key".into(),
+        "connection.provider.remove" => "Removed a computer provider".into(),
+        "connection.plugin.connect" => format!("Connected the plugin {}", name("")),
+        "connection.plugin.add" => format!("Added the plugin server {}", name("")),
+        "connection.plugin.remove" => "Removed a plugin server".into(),
+        "connection.plugin.disconnect" => "Disconnected a plugin".into(),
+        "connection.plugin.rename" => format!("Renamed a plugin to {}", name("")),
+        "connection.plugin.enable" => "Turned on a plugin".into(),
+        "connection.plugin.disable" => "Turned off a plugin".into(),
+        "connection.plugin.share" => format!("Shared the plugin {}", name("")),
+        "connection.plugin.unshare" => "Stopped sharing a plugin".into(),
+        "connection.github.remove" => "Removed a GitHub installation".into(),
+        "connection.github.disconnect" => "Disconnected GitHub".into(),
+        "connection.slack.connect" => "Connected Slack".into(),
+        "connection.slack.disconnect" => "Disconnected Slack".into(),
+        "connection.discord.connect" => "Connected Discord".into(),
+        "connection.discord.disconnect" => "Disconnected Discord".into(),
+        "billing.cap.update" => format!("Set the overage limit to {}", dollars("capMicros", 1e6)),
+        "billing.member_limits.update" => "Changed member limits".into(),
+        "billing.portal.open" => "Opened the billing portal".into(),
+        "billing.checkout.start" => "Started a plan checkout".into(),
+        "billing.credits.start" => {
+            format!("Started buying {} of credit", dollars("amountCents", 100.0))
+        }
+        "workspace.rename" => format!("Renamed the workspace to {}", name("")),
+        "workspace.defaults.update" if text("newChatSharing") == Some("private") => {
+            "Made new chats private".into()
+        }
+        "workspace.defaults.update" => "Shared new chats with the workspace".into(),
+        "workspace.chat.sharing" => "Changed who can open a chat".into(),
+        "workspace.deletion.request" => "Asked to delete the workspace".into(),
+        "settings.models.update" => "Changed the model policy".into(),
+        "settings.machine.update" => "Changed the shared machine setup".into(),
+        "settings.environment.update" => "Changed a repository's environment".into(),
+        "settings.project.connect" => format!("Connected the repository {}", name("")),
+        "settings.project.remove" => format!("Removed the repository {}", name("")),
+        "settings.automation.save" => format!("Saved the automation {}", name("")),
+        "settings.github_joining.update" if detail["enabled"] == true => {
+            "Let GitHub organization members join".into()
+        }
+        "settings.github_joining.update" => "Stopped GitHub organization members joining".into(),
+        "settings.audit.export" => "Exported the audit log".into(),
+        // An entry from a newer server, or one nobody wrote a sentence for.
+        other => match text("name") {
+            Some(name) => format!("{other} {name}"),
+            None => other.to_owned(),
+        },
+    }
+    .trim_end()
+    .to_owned()
+}
+
 /// The first parts of `action` an admin can filter by, with the prefixes
 /// each one covers. Clients show them in this order.
 pub(crate) const GROUPS: &[(&str, &[&str])] = &[
@@ -112,6 +230,20 @@ pub(crate) const GROUPS: &[(&str, &[&str])] = &[
         ],
     ),
 ];
+
+/// What a filter group is called.
+pub(crate) fn group_label(group: &str) -> &'static str {
+    match group {
+        "signin" => "Sign-ins",
+        "members" => "Members",
+        "sso" => "Single sign-on",
+        "computers" => "Computers",
+        "secrets" => "Secrets",
+        "connections" => "Connections",
+        "billing" => "Billing",
+        _ => "Settings",
+    }
+}
 
 impl Event {
     pub fn new(action: impl Into<String>) -> Self {

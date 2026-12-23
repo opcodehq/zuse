@@ -488,6 +488,20 @@ pub const CLOUD_WORKSPACE_AGREEMENT: &str = "CloudWorkspaceAgreement";
 /// Owner/admin workspace defaults, e.g. `{newChatSharing, expectedRevision}`.
 /// The current values arrive with `CloudWorkspaceTeam` as `defaults`.
 pub const CLOUD_WORKSPACE_DEFAULTS_UPDATE: &str = "CloudWorkspaceDefaultsUpdate";
+/// Single sign-on of a workspace, for owners and admins: its domains, the
+/// connection to the identity provider and what is required.
+pub const CLOUD_WORKSPACE_SECURITY: &str = "CloudWorkspaceSecurity";
+/// `{required, autoJoin, defaultRole, expectedRevision}`.
+pub const CLOUD_WORKSPACE_SECURITY_UPDATE: &str = "CloudWorkspaceSecurityUpdate";
+pub const CLOUD_WORKSPACE_DOMAIN_ADD: &str = "CloudWorkspaceDomainAdd";
+pub const CLOUD_WORKSPACE_DOMAIN_VERIFY: &str = "CloudWorkspaceDomainVerify";
+pub const CLOUD_WORKSPACE_DOMAIN_REMOVE: &str = "CloudWorkspaceDomainRemove";
+/// A link, good for a few minutes, to set up the identity provider.
+pub const CLOUD_WORKSPACE_SSO_SETUP: &str = "CloudWorkspaceSsoSetup";
+/// Audit log entries: `{before, limit, actor, action, from, to}`, all optional.
+pub const CLOUD_WORKSPACE_AUDIT: &str = "CloudWorkspaceAudit";
+/// The same entries as CSV, a page at a time: `{csv, nextCursor}`.
+pub const CLOUD_WORKSPACE_AUDIT_EXPORT: &str = "CloudWorkspaceAuditExport";
 /// Who else in the workspace can open a cloud chat; only its creator changes it.
 pub const CLOUD_CHAT_SHARING: &str = "CloudChatSharing";
 pub const CLOUD_CHAT_SHARING_UPDATE: &str = "CloudChatSharingUpdate";

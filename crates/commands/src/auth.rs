@@ -62,7 +62,7 @@ pub async fn login(config: EngineConfig, no_browser: bool) -> anyhow::Result<()>
     }
     let mut changes = account.watch();
     let progress = account
-        .sign_in_in_browser()
+        .sign_in_in_browser(None)
         .await
         .map_err(|error| anyhow::anyhow!(error.to_string()))?;
     if no_browser || !zuse_engine::auth::open_browser(&progress.url) {

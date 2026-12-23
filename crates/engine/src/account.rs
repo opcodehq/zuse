@@ -81,6 +81,18 @@ pub enum AccountError {
     RedirectRejected,
     #[error("Sign in from Zuse on the computer that runs this engine.")]
     BrowserRequired,
+    #[error("You signed in as someone else. Use your own account, or sign out first.")]
+    OtherAccount,
+}
+
+/// The authorize parameter that picks how to sign in: every method the
+/// service offers, or one workspace's identity provider.
+fn sign_in_through(organization: Option<&str>) -> Result<(&'static str, &str), AccountError> {
+    match organization {
+        None => Ok(("provider", "authkit")),
+        Some(id) if !id.is_empty() && id.len() <= 256 => Ok(("organization_id", id)),
+        Some(_) => Err(AccountError::InvalidEndpoint),
+    }
 }
 
 /// Deliberately has no Debug implementation.
@@ -901,10 +913,15 @@ impl Account {
 
     /// Start an isolated hosted login. The redirect is fixed to the configured
     /// API origin; the PKCE verifier never leaves this account's server memory.
-    pub fn hosted_sign_in(&self) -> Result<LoginProgress, AccountError> {
+    /// `organization` signs in through that workspace's identity provider.
+    pub fn hosted_sign_in(
+        &self,
+        organization: Option<&str>,
+    ) -> Result<LoginProgress, AccountError> {
         if self.0.store.is_some() {
             return Err(AccountError::InvalidEndpoint);
         }
+        let through = sign_in_through(organization)?;
         let attempt = self.begin_login()?;
         let generation = attempt.generation;
         let expected_state = uuid::Uuid::new_v4().simple().to_string();
@@ -925,7 +942,7 @@ impl Account {
                 ("response_type", "code"),
                 ("client_id", self.0.client_id.as_str()),
                 ("redirect_uri", redirect_uri.as_str()),
-                ("provider", "authkit"),
+                through,
                 ("state", expected_state.as_str()),
                 ("code_challenge", challenge.as_str()),
                 ("code_challenge_method", "S256"),
@@ -962,7 +979,7 @@ impl Account {
             }
             pending.take().ok_or(AccountError::Cancelled)?
         };
-        let result = self.redeem(code, &verifier, generation).await;
+        let result = self.redeem(code, &verifier, generation, true).await;
         if let Err(error) = &result {
             let mut state = lock(&self.0.state);
             if state.generation == generation {
@@ -977,7 +994,13 @@ impl Account {
     /// Sign in through this machine's browser: AuthKit redirects to a loopback
     /// callback and the code is redeemed with PKCE, so there is no code to
     /// confirm. Only for clients on the engine's own machine.
-    pub async fn sign_in_in_browser(&self) -> Result<LoginProgress, AccountError> {
+    /// `organization` signs in through that workspace's identity provider,
+    /// which also works while signed in: the same person gets a new session.
+    pub async fn sign_in_in_browser(
+        &self,
+        organization: Option<&str>,
+    ) -> Result<LoginProgress, AccountError> {
+        let through = sign_in_through(organization)?;
         let attempt = self.begin_login()?;
         let generation = attempt.generation;
         let cancel = attempt.cancel.clone();
@@ -1011,7 +1034,7 @@ impl Account {
                 ("response_type", "code"),
                 ("client_id", self.0.client_id.as_str()),
                 ("redirect_uri", redirect_uri.as_str()),
-                ("provider", "authkit"),
+                through,
                 ("state", expected_state.as_str()),
                 ("code_challenge", challenge.as_str()),
                 ("code_challenge_method", "S256"),
@@ -1038,6 +1061,7 @@ impl Account {
             port,
             state: expected_state,
             verifier,
+            same_person: organization.is_some(),
         };
         let account = self.clone();
         self.complete_login(generation, async move {
@@ -1235,7 +1259,7 @@ impl Account {
                 CallbackRequest::Denied => Err(AccountError::Denied),
                 CallbackRequest::Code(code) => tokio::select! {
                     _ = cancel.cancelled() => Err(AccountError::Cancelled),
-                    result = self.redeem(&code, &callback.verifier, generation) => result,
+                    result = self.redeem(&code, &callback.verifier, generation, callback.same_person) => result,
                 },
             };
             let (status, html) = match &outcome {
@@ -1266,6 +1290,7 @@ impl Account {
         code: &str,
         verifier: &str,
         generation: u64,
+        same_person: bool,
     ) -> Result<(), AccountError> {
         let response = self
             .0
@@ -1290,6 +1315,15 @@ impl Account {
         }
         let tokens: TokenResponse =
             serde_json::from_value(body).map_err(|_| AccountError::InvalidResponse)?;
+        // Signing in again because a workspace asked for single sign-on
+        // never switches the account under open work.
+        let current = lock(&self.0.state)
+            .saved
+            .as_ref()
+            .map(|saved| saved.user.id.clone());
+        if same_person && current.is_some_and(|id| id != tokens.user.id) {
+            return Err(AccountError::OtherAccount);
+        }
         self.install(tokens, generation, None)
     }
 
@@ -1517,6 +1551,8 @@ struct BrowserCallback {
     port: u16,
     state: String,
     verifier: String,
+    /// The callback only replaces the session of whoever is signed in.
+    same_person: bool,
 }
 
 enum CallbackRequest {
@@ -1663,7 +1699,7 @@ mod tests {
     async fn hosted_login_is_bound_to_session_state_pkce_and_expiry() {
         let first = Account::ephemeral("https://code.zuse.sh", "public-client").unwrap();
         let second = Account::ephemeral("https://code.zuse.sh", "public-client").unwrap();
-        let progress = first.hosted_sign_in().unwrap();
+        let progress = first.hosted_sign_in(None).unwrap();
         let url = reqwest::Url::parse(&progress.url).unwrap();
         let query: std::collections::HashMap<_, _> = url.query_pairs().into_owned().collect();
         assert_eq!(query["redirect_uri"], "https://code.zuse.sh/app/");

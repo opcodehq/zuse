@@ -104,6 +104,10 @@ async fn entries(
         .into_iter()
         .map(|row| row.try_get("entry"))
         .collect::<Result<Vec<Value>, _>>()?;
+    for entry in &mut entries {
+        let action = entry["action"].as_str().unwrap_or("");
+        entry["summary"] = json!(audit::summary(action, &entry["detail"]));
+    }
     name_actors(state, &mut entries).await;
     Ok((entries, next))
 }
@@ -145,6 +149,7 @@ pub(super) async fn list(
     Ok(Json(json!({
         "events": events,
         "nextCursor": next,
+        "groups": GROUPS.iter().map(|(id, _)| json!({"id": id, "label": audit::group_label(id)})).collect::<Vec<_>>(),
         "retentionDays": audit::RETENTION.as_secs() / 86_400,
     })))
 }
@@ -162,7 +167,7 @@ async fn export(
     let (events, next) = entries(&state, organization, &filter, limit).await?;
     let mut csv = String::new();
     if filter.before.is_none() {
-        csv.push_str("time,person,email,person_id,action,target,target_id,ip,client,detail\r\n");
+        csv.push_str("time,person,email,person_id,action,summary,target,target_id,ip,client,detail\r\n");
         audit::record(&state, &access, Event::new("settings.audit.export")).await;
     }
     for entry in &events {
@@ -192,6 +197,7 @@ fn line(entry: &Value) -> String {
         text(&entry["actorEmail"]),
         text(&entry["actorId"]),
         text(&entry["action"]),
+        text(&entry["summary"]),
         text(&name),
         text(&entry["targetId"]),
         text(&entry["ip"]),
