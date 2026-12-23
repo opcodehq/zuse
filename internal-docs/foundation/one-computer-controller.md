@@ -584,7 +584,7 @@ rows ─▶ step(desired, observed, now) ─▶ plan ─▶ start / continue / r
 
 An unreadable value stops the server at start instead of guessing. The table changes without a deploy (`computer-mode`); the environment value needs a restart.
 
-**A computer is taken over only if its runtime and supervisor announce `rust-computer-controller-v1`.** Until then a `controller` row has the effect of `shadow`, and the report counts it as `waitingForNewBase`. No production computer announces it today: a new base and a runtime that ship with this change come first.
+**A computer is taken over only if its runtime and supervisor announce `rust-computer-controller-v1`.** Until then a `controller` row has the effect of `shadow`, and the report counts it as `waitingForNewBase`. A restore takes the enrollment away; until the new machine's runtime has enrolled, nothing is known about it and whoever runs the computer goes on. No production computer announces it today: a new base and a runtime that ship with this change come first.
 
 ### 5.3 What replaces the long shadow period
 
@@ -592,7 +592,8 @@ An unreadable value stops the server at start instead of guessing. The table cha
 - The simulation runs every kind of step, with lost, late and doubled answers, bad releases, dead machines and clock jumps, over thousands of seeds, and fails if a kind of step hardly occurs.
 - Sequences of rows as the older code writes them are replayed through the controller: sleep and wake, a message during a sleep, an update, a failed update and its restore, a start confirmed late, a start that never succeeds, repair, rebuild, archive and delete. They are recorded from the older workers running against a fake machine (`crates/cloud/src/computer/replay/`), not in production. A database test records them again and fails when the older code no longer does the same. The machine sleeps by a full stop in them; memory sleep is not covered.
 - The same ten operations run under the controller against the same fake machine, with the older workers trying to act after every turn. The calls to the machine must be the same as the older code's, in the same order.
-- **Known gaps the replays show.** The report counts these as `different` although the controller, in the older code's place, does the same: a repair a person asked for, a rebuild while there is no machine, an update between its swap and its confirmation, an archive after it was admitted, and a start the older code has given up on. Read them as noise until `legacy::compare` knows them. One is a real difference: a computer taken over just after the older code gave up on its start gets one more round of tries.
+- **What `different` means.** Only something the older code has not begun: its sweep comes round a little later and does the same. The report shows such a difference with a short `longestMs`. Work the older code is in the middle of is not reported when the controller, in its place, would see it through: a repair a person asked for, a rebuild without a machine, a swap that is made and not yet confirmed, an admitted archive. A replay test holds this for every recorded sequence.
+- **A takeover starts from what the older code tried.** A start it gave up on (`rustResumeFailure`) stays given up until somebody asks again.
 
 **Order:** shadow for all and read the report; new base and runtime; one own computer in `controller`; one team; all. Go back at the first unexplained difference.
 
