@@ -11870,12 +11870,17 @@ impl Composer {
                         &upload_ids,
                         progress,
                     );
-                    attachment_paths = cloud::send_upload::painting(&this, cx, upload)
-                        .await
-                        .map_err(|_| "This chat closed before its files uploaded.".to_owned())?
-                        .inspect_err(|error| {
-                            tracing::warn!(%error, "attachment upload failed");
-                        })?;
+                    let uploaded = if engine.cloud_target().is_some() {
+                        cloud::send_upload::painting(&this, cx, upload)
+                            .await
+                            .map_err(|_| "This chat closed before its files uploaded.".to_owned())?
+                    } else {
+                        // Goes on even if this window closes meanwhile.
+                        upload.await
+                    };
+                    attachment_paths = uploaded.inspect_err(|error| {
+                        tracing::warn!(%error, "attachment upload failed");
+                    })?;
                     // Seed the transcript cache from local bytes so the sent
                     // bubble's thumbnails never round-trip (seedTranscript-
                     // Attachment in the original send path).
