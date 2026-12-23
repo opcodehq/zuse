@@ -244,6 +244,8 @@ impl State {
             started_at: None,
             finished_at: None,
             input: Content::default().into_input(None),
+            origin: Some(crate::messages::origin::APP.to_owned()),
+            intent: Default::default(),
         }
     }
 
@@ -463,6 +465,7 @@ impl State {
                 revision,
                 more,
                 settings,
+                paused: None,
             }),
         )
     }

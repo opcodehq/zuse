@@ -18,6 +18,10 @@ pub const MALFORMED: &str = "cloud_task_command_invalid";
 pub(super) const GOAL: &str = "cloud_task_queue_goal_execution_unavailable";
 /// The id is another message's queue id, from an app that named them apart.
 pub(in crate::runtime) const ID_TAKEN: &str = "cloud_task_queue_identity_invalid";
+/// An archived computer from before the server accepted messages: nothing
+/// can send it one, so it is not brought back. Its app says "This computer
+/// is too old to bring back. Create a new computer to continue."
+pub(in crate::runtime) const RECREATE: &str = "cloud_computer_recreate_required";
 
 const REFUSALS: &[(&str, RefusalReason)] = {
     use RefusalReason::*;
@@ -51,6 +55,7 @@ const REFUSALS: &[(&str, RefusalReason)] = {
             "server_command_admission_update_required",
             ConversationUnavailable,
         ),
+        (RECREATE, ConversationUnavailable),
         (cloud_handoff::IN_PROGRESS, ConversationUnavailable),
         (cloud_handoff::CHAT_MOVED, ConversationUnavailable),
         ("cloud_task_model_not_installed", ModelNotOffered),

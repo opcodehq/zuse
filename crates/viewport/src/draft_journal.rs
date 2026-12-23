@@ -1,4 +1,5 @@
 //! Persist only local copies; engine delivery and queue leases are never replayed.
+//! A cloud message on its way is one of the recovery rows until the server answers.
 use super::*;
 use zuse_protocol::browser_drafts::DraftJournal;
 
@@ -38,7 +39,12 @@ impl WorkspaceView {
     fn journal(&self, cx: &App) -> DraftJournal {
         let mut drafts = self.drafts.clone();
         let mut recovery = DraftJournal::default();
-        for draft in self.uncertain_drafts.iter().chain(self.send_draft.values()) {
+        for draft in self
+            .uncertain_drafts
+            .iter()
+            .chain(self.send_draft.values())
+            .chain(self.cloud_sending_drafts())
+        {
             recovery.keep_recovery(draft.clone());
         }
         let current = if let Some((mut previous, edit)) = self.queue_edit_journal(cx) {

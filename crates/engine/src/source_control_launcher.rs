@@ -70,13 +70,13 @@ struct ManagedGithubRunner {
 #[async_trait]
 impl ProcessRunner for ManagedGithubRunner {
     async fn run(&self, mut request: ProcessRequest) -> Result<ProcessOutput, ProcessRunError> {
-        if request.program == "gh" {
-            if let Some(path) = self.launcher.executable()? {
-                request.program = path
-                    .to_str()
-                    .ok_or(ProcessRunError::Authentication)?
-                    .to_owned();
-            }
+        if request.program == "gh"
+            && let Some(path) = self.launcher.executable()?
+        {
+            request.program = path
+                .to_str()
+                .ok_or(ProcessRunError::Authentication)?
+                .to_owned();
         }
         SystemProcessRunner.run(request).await
     }

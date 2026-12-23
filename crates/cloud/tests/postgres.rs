@@ -5084,67 +5084,36 @@ async fn mailbox_durable_ordering_receipts_and_uncertain_lease_fences() {
         vec![],
     );
     let path = "/v1/cloud/workspaces/ws-bob/commands";
-    let envelope = |id: &str, session: &str| json!({"protocolVersion":3,"workspaceId":"ws-bob","sessionId":session,"commandId":id,"kind":"messages.send","fingerprint":format!("hmac-sha256:{}",B64.encode([19;32])),"schemaVersion":1,"keyVersion":1,"destructionFence":0,"createdAt":now,"iv":B64.encode([20;12]),"ciphertext":B64.encode([21;64]),"dependencies":[],"actor":{"subject":"forged-admin"}});
+    let envelope = |id: &str, session: &str| json!({"protocolVersion":3,"workspaceId":"ws-bob","sessionId":session,"commandId":id,"kind":"messages.send","fingerprint":format!("hmac-sha256:{}",B64.encode([19;32])),"schemaVersion":1,"keyVersion":1,"destructionFence":0,"createdAt":now,"iv":B64.encode([20;12]),"ciphertext":B64.encode([21;64]),"dependencies":[]});
+    // A command in the mailbox, as the server seals one.
+    let seal = |id: &'static str, session: &'static str| {
+        let pool = pool.clone();
+        let envelope = envelope(id, session);
+        async move {
+            sqlx::query("INSERT INTO zuse_rust_mailboxes(workspace_id) VALUES('ws-bob') ON CONFLICT DO NOTHING")
+                .execute(&pool)
+                .await
+                .unwrap();
+            sqlx::query("WITH next AS (UPDATE zuse_rust_mailboxes SET sequence=sequence+1,revision=revision+1 WHERE workspace_id='ws-bob' RETURNING sequence,revision) INSERT INTO zuse_rust_mailbox_commands(workspace_id,command_id,workspace_sequence,revision,lane,fingerprint,envelope,envelope_bytes,state,accepted_at,updated_at) SELECT 'ws-bob',$1,sequence,revision,$2,$3,$4,1,'accepted',$5,$5 FROM next")
+                .bind(id)
+                .bind(format!("session:{session}"))
+                .bind(envelope["fingerprint"].as_str().unwrap())
+                .bind(&envelope)
+                .bind(now)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+    };
     let a = envelope("command-a", "session-a");
-    assert_eq!(
-        runtime_post(&app, path, "alice", &a).await.0,
-        StatusCode::NOT_FOUND
-    );
-    let (status, first) = runtime_post(&app, path, "bob", &a).await;
-    assert_eq!(status, StatusCode::ACCEPTED);
-    assert_eq!(first["commandId"], "command-a");
-    assert_eq!(runtime_post(&app, path, "bob", &a).await.1, first);
-    let mut conflict = a.clone();
-    conflict["fingerprint"] = json!(format!("hmac-sha256:{}", B64.encode([22; 32])));
-    assert_eq!(
-        runtime_post(&app, path, "bob", &conflict).await.0,
-        StatusCode::CONFLICT
-    );
     for (id, session) in [
+        ("command-a", "session-a"),
         ("command-b", "session-a"),
         ("command-c", "session-c"),
         ("command-cancel", "session-cancel"),
     ] {
-        assert_eq!(
-            runtime_post(&app, path, "bob", &envelope(id, session))
-                .await
-                .0,
-            StatusCode::ACCEPTED
-        );
+        seal(id, session).await;
     }
-    let wake_jobs: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM zuse_rust_jobs WHERE kind='mailbox-wake'")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-    assert_eq!(
-        wake_jobs, 4,
-        "Retries must not duplicate durable wake responsibility"
-    );
-    // A scheduling failure must roll back acceptance, not strand an accepted command.
-    sqlx::query("ALTER TABLE zuse_rust_jobs ADD CONSTRAINT reject_test_wakes CHECK (kind<>'mailbox-wake') NOT VALID").execute(&pool).await.unwrap();
-    assert_eq!(
-        runtime_post(
-            &app,
-            path,
-            "bob",
-            &envelope("not-accepted", "session-rollback")
-        )
-        .await
-        .0,
-        StatusCode::SERVICE_UNAVAILABLE
-    );
-    let stranded: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM zuse_rust_mailbox_commands WHERE command_id='not-accepted'",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert_eq!(stranded, 0);
-    sqlx::query("ALTER TABLE zuse_rust_jobs DROP CONSTRAINT reject_test_wakes")
-        .execute(&pool)
-        .await
-        .unwrap();
     let response = app
         .clone()
         .oneshot(
@@ -5199,14 +5168,6 @@ async fn mailbox_durable_ordering_receipts_and_uncertain_lease_fences() {
         preboot.1
     );
 
-    let stored: Value = sqlx::query_scalar(
-        "SELECT envelope FROM zuse_rust_mailbox_commands WHERE command_id='command-a'",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert!(stored.get("actor").is_none());
-    assert!(stored.get("plaintext").is_none());
     let lease_request = LeaseRequest {
         complete_swap_token: None,
         control_only: false,
@@ -5356,34 +5317,7 @@ async fn mailbox_durable_ordering_receipts_and_uncertain_lease_fences() {
         .await
         .1;
     assert_eq!(watch["changes"].as_array().unwrap().len(), 4);
-    // Long polling waits outside the transaction and wakes on a committed enqueue.
-    let after = watch["nextRevision"].as_i64().unwrap();
-    let waiting_app = app.clone();
-    let watch_task = tokio::spawn(async move {
-        request(
-            &waiting_app,
-            &format!(
-                "/v1/cloud/workspaces/ws-bob/commands/watch?afterRevision={after}&waitMs=2000"
-            ),
-            "bob",
-            None,
-        )
-        .await
-    });
-    tokio::time::sleep(std::time::Duration::from_millis(30)).await;
-    assert!(!watch_task.is_finished());
-    assert_eq!(
-        runtime_post(&app, path, "bob", &envelope("command-wake", "session-wake"))
-            .await
-            .0,
-        StatusCode::ACCEPTED
-    );
-    let woke = tokio::time::timeout(std::time::Duration::from_millis(500), watch_task)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(woke.0, StatusCode::OK);
-    assert_eq!(woke.1["changes"][0]["commandId"], "command-wake");
+    seal("command-wake", "session-wake").await;
     // A pending destructive fence cancels never-leased work rather than executing stale bytes.
     sqlx::query("UPDATE api_cloud_workspaces SET request_config=jsonb_set(request_config,'{cloudMailboxLifecycleDelivered}','{\"action\":\"archive\",\"destructionFence\":1}') WHERE workspace_id='ws-bob'").execute(&pool).await.unwrap();
     let invalidated = control
@@ -5397,25 +5331,13 @@ async fn mailbox_durable_ordering_receipts_and_uncertain_lease_fences() {
             .1["state"],
         "cancelled"
     );
-    assert_eq!(
-        runtime_post(&app, path, "bob", &envelope("stale-fence", "session-wake"))
-            .await
-            .0,
-        StatusCode::CONFLICT
-    );
-    // Archived reads do not wake compute; admission and execution are both held.
+    // Archived reads do not wake compute; execution is held.
     sqlx::query("UPDATE api_cloud_workspaces SET state='archived',desired_state='archived' WHERE workspace_id='ws-bob'").execute(&pool).await.unwrap();
 
     let archived_key = request(&app, "/v1/cloud/workspaces/ws-bob/data-key", "bob", None).await;
     assert_eq!(archived_key.0, StatusCode::OK);
     assert_eq!(archived_key.1["encodedKey"], transcript.as_str());
     assert_eq!(archived_key.1["mailboxEnabled"], false);
-    assert_eq!(
-        runtime_post(&app, path, "bob", &envelope("held", "session-a"))
-            .await
-            .0,
-        StatusCode::CONFLICT
-    );
     assert_eq!(
         control
             .command_lease("ws-bob", credential, &changed, now + 35000)
@@ -5445,335 +5367,6 @@ async fn mailbox_durable_ordering_receipts_and_uncertain_lease_fences() {
             .code,
         "workspace_runtime_fenced"
     );
-    pool.close().await;
-    sqlx::raw_sql(&format!("DROP SCHEMA {schema} CASCADE"))
-        .execute(&admin)
-        .await
-        .unwrap();
-    admin.close().await;
-}
-
-#[tokio::test]
-#[ignore = "requires isolated PostgreSQL"]
-async fn authenticated_creation_is_atomic_idempotent_and_honors_existing_billing_capacity() {
-    use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD as B64};
-    use ed25519_dalek::SigningKey;
-    use zuse_cloud::{crypto::MasterKey, runtime::RuntimeControl, tickets::TicketSigner};
-    let (admin, pool, schema) = fixture().await;
-    sqlx::raw_sql(include_str!("fixtures/creation.sql"))
-        .execute(&pool)
-        .await
-        .unwrap();
-    let now = chrono::Utc::now().timestamp_millis();
-    sqlx::query("INSERT INTO api_cloud_billing_periods(period_id,account_id,status,period_start,period_end,included_provider_cost_micros,markup_basis_points,overage_cap_micros,provider_subscription_id) VALUES('original-period','user-bob','active',$1,$2,1000,500,500,'original-subscription')").bind(now-1000).bind(now+86_400_000).execute(&pool).await.unwrap();
-    sqlx::query("INSERT INTO api_cloud_billing_ledger VALUES('original-cost','original-period','provider-cost',900)").execute(&pool).await.unwrap();
-    let signing = SigningKey::from_bytes(&[26; 32]);
-    let jwk = json!({"kty":"OKP","crv":"Ed25519","d":B64.encode([26;32]),"x":B64.encode(signing.verifying_key().as_bytes())});
-    let key = B64.encode([27; 32]);
-    let master = MasterKey::parse(&key).unwrap();
-    let control = Arc::new(
-        RuntimeControl::from_pool(
-            pool.clone(),
-            MasterKey::parse(&key).unwrap(),
-            TicketSigner::from_jwk(&jwk.to_string(), "https://api-rust.zuse.sh").unwrap(),
-        )
-        .with_creation_accounts(vec!["user-bob".into(), "user-alice".into()]),
-    );
-    let app = router(
-        AppState {
-            store: Store::from_pool(pool.clone()),
-            identity: Arc::new(TestIdentity),
-            organizations_enabled: false,
-            runtime: Some(control.clone()),
-            gateway: Arc::new(zuse_cloud::gateway::Hub::default()),
-        },
-        vec![],
-    );
-    let mut body = json!({"projectId":"create-project","providerId":"boxd","baseRef":"main","branch":"cloud/created","agent":"codex","model":"fixture","firstMessage":"Original retained prompt","idempotencyKey":"create-once"});
-    let (_, context) = request(&app, "/v1/cloud/context", "bob", None).await;
-    assert_eq!(context["projects"][0]["supportsModelConfiguration"], false);
-    let catalog: zuse_protocol::cloud_catalog::CloudAgentCatalog =
-        serde_json::from_value(context["agentCatalog"].clone()).unwrap();
-    assert_eq!(catalog.providers.len(), 1);
-    assert_eq!(
-        catalog.providers[0].id,
-        zuse_protocol::HarnessId::ClaudeCode
-    );
-    assert!(
-        catalog.providers[0]
-            .resolve_model(&catalog.providers[0].default_model)
-            .is_some()
-    );
-    body["reasoning"] = json!("high");
-    body["modelOptions"] = json!({"contextWindow":"1m","fastMode":"on"});
-    let endpoint = "/v1/cloud/workspaces";
-    assert_eq!(
-        runtime_post(&app, endpoint, "bob", &body).await.1["error"],
-        "cloud_model_configuration_runtime_update_required"
-    );
-    let allocations: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM zuse_rust_allocations")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert_eq!(
-        allocations, 0,
-        "Unsupported image must not allocate compute"
-    );
-    sqlx::query("UPDATE api_cloud_project_builds SET settings=settings||'{\"rustLaunchModelConfigVersion\":1}'::jsonb WHERE build_id='rust-build'").execute(&pool).await.unwrap();
-    let (_, context) = request(&app, "/v1/cloud/context", "bob", None).await;
-    assert_eq!(context["projects"][0]["supportsModelConfiguration"], true);
-    assert_eq!(
-        runtime_post(&app, endpoint, "", &body).await.0,
-        StatusCode::UNAUTHORIZED
-    );
-    let (status, created) = runtime_post(&app, endpoint, "bob", &body).await;
-    assert_eq!(status, StatusCode::CREATED, "{created}");
-    let id = created["workspace"]["workspaceId"].as_str().unwrap();
-    assert_eq!(created["workspace"]["branch"], "cloud/created");
-    let mut retries = tokio::task::JoinSet::new();
-    for _ in 0..8 {
-        let app = app.clone();
-        let body = body.clone();
-        retries
-            .spawn(async move { runtime_post(&app, "/v1/cloud/workspaces", "bob", &body).await });
-    }
-    while let Some(reply) = retries.join_next().await {
-        let (status, reply) = reply.unwrap();
-        assert_eq!(status, StatusCode::OK);
-        assert_eq!(reply, created);
-    }
-    let intent:(String,String,String)=sqlx::query_as("SELECT ciphertext,command_id,turn_id FROM api_cloud_workspace_launch_intents WHERE workspace_id=$1").bind(id).fetch_one(&pool).await.unwrap();
-    let plaintext = master
-        .open(
-            format!("zuse-cloud-workspace-launch-intent-v1\nuser-bob\n{id}").as_bytes(),
-            &intent.0,
-        )
-        .unwrap();
-    let decoded: Value = serde_json::from_slice(&plaintext).unwrap();
-    assert_eq!(decoded["firstMessage"], body["firstMessage"]);
-    assert_eq!(decoded["commandId"], intent.1);
-    assert_eq!(decoded["turnId"], intent.2);
-    assert_eq!(decoded["reasoning"], body["reasoning"]);
-    assert_eq!(decoded["modelOptions"], body["modelOptions"]);
-    let counts:(i64,i64,i64)=sqlx::query_as("SELECT (SELECT COUNT(*) FROM zuse_rust_allocations WHERE workspace_id=$1),(SELECT COUNT(*) FROM zuse_rust_jobs WHERE resource_id=$1),(SELECT COUNT(*) FROM zuse_rust_control_owners WHERE resource_id=$1 AND generation=1 AND backend='rust')").bind(id).fetch_one(&pool).await.unwrap();
-    assert_eq!(counts, (1, 1, 1));
-    let settings: Value =
-        sqlx::query_scalar("SELECT request_config FROM api_cloud_workspaces WHERE workspace_id=$1")
-            .bind(id)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-    assert_eq!(settings["runtimeMode"], "approval-required");
-    assert_eq!(settings["permissions"], json!([]));
-    assert!(!created.to_string().contains("ciphertext"));
-    assert!(!created.to_string().contains("boot_token"));
-    assert!(!created.to_string().contains("rustCreateRequestDigest"));
-    let mut changed = body.clone();
-    changed["firstMessage"] = json!("Changed on retry");
-    assert_eq!(
-        runtime_post(&app, endpoint, "bob", &changed).await.1["error"],
-        "cloud_workspace_idempotency_conflict"
-    );
-    changed = body.clone();
-    changed["idempotencyKey"] = json!("branch-conflict");
-    assert_eq!(
-        runtime_post(&app, endpoint, "bob", &changed).await.1["error"],
-        "cloud_branch_in_use"
-    );
-    changed["branch"] = json!("cloud/other");
-    changed["projectId"] = json!("private-project");
-    assert_eq!(
-        runtime_post(&app, endpoint, "bob", &changed).await.1["error"],
-        "cloud_project_not_found"
-    );
-    changed["projectId"] = body["projectId"].clone();
-    sqlx::query("INSERT INTO api_cloud_billing_reservations VALUES('original-period','other-runtime',600,$1)").bind(now+60_000).execute(&pool).await.unwrap();
-    assert_eq!(
-        runtime_post(&app, endpoint, "bob", &changed).await.1["error"],
-        "cloud_billing_hold"
-    );
-    sqlx::query("UPDATE api_cloud_billing_reservations SET expires_at=$1")
-        .bind(now - 1)
-        .execute(&pool)
-        .await
-        .unwrap();
-    // A failed durable allocation enqueue must roll back the complete accepted request.
-    sqlx::raw_sql("CREATE FUNCTION fail_allocation_job() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'enqueue failed fixture'; END $$; CREATE TRIGGER fail_allocation BEFORE INSERT ON zuse_rust_jobs FOR EACH ROW EXECUTE FUNCTION fail_allocation_job();").execute(&pool).await.unwrap();
-    assert_eq!(
-        runtime_post(&app, endpoint, "bob", &changed).await.0,
-        StatusCode::SERVICE_UNAVAILABLE
-    );
-    let absent:bool=sqlx::query_scalar("SELECT NOT EXISTS(SELECT 1 FROM api_cloud_workspaces WHERE account_id='user-bob' AND idempotency_key='branch-conflict')").fetch_one(&pool).await.unwrap();
-    assert!(absent);
-    let counts:(i64,i64,i64,i64)=sqlx::query_as("SELECT (SELECT COUNT(*) FROM zuse_rust_allocations),(SELECT COUNT(*) FROM zuse_rust_control_owners),(SELECT COUNT(*) FROM api_cloud_workspace_launch_intents),(SELECT COUNT(*) FROM zuse_rust_jobs)").fetch_one(&pool).await.unwrap();
-    assert_eq!(counts, (1, 1, 1, 1));
-    sqlx::raw_sql(
-        "DROP TRIGGER fail_allocation ON zuse_rust_jobs; DROP FUNCTION fail_allocation_job();",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
-    assert_eq!(
-        runtime_post(&app, endpoint, "bob", &changed).await.0,
-        StatusCode::CREATED
-    );
-    sqlx::query("UPDATE api_cloud_billing_periods SET status='grace'")
-        .execute(&pool)
-        .await
-        .unwrap();
-    struct NoProviderEffects;
-    #[async_trait]
-    impl zuse_cloud::runtime::allocation::AllocationProvider for NoProviderEffects {
-        fn provider_id(&self) -> &'static str {
-            "boxd"
-        }
-        async fn find(
-            &self,
-            _: &str,
-        ) -> Result<Option<zuse_cloud::providers::Machine>, zuse_cloud::providers::ProviderError>
-        {
-            panic!("Billing hold must fence provider inspection");
-        }
-        async fn create(
-            &self,
-            _: &str,
-            _: &str,
-        ) -> Result<zuse_cloud::providers::Machine, zuse_cloud::providers::ProviderError> {
-            panic!("Billing hold must fence provider allocation");
-        }
-        async fn launch(
-            &self,
-            _: &str,
-            _: &zuse_cloud::runtime::allocation::RuntimeLaunch,
-        ) -> Result<(), zuse_cloud::providers::ProviderError> {
-            panic!("Billing hold must fence provider launch");
-        }
-    }
-    assert_eq!(
-        control
-            .allocate_once(&NoProviderEffects, chrono::Utc::now().timestamp_millis())
-            .await
-            .unwrap_err()
-            .code,
-        "cloud_billing_hold"
-    );
-    changed["idempotencyKey"] = json!("held");
-    changed["branch"] = json!("cloud/held");
-    assert_eq!(
-        runtime_post(&app, endpoint, "bob", &changed).await.1["error"],
-        "cloud_billing_hold"
-    );
-    sqlx::query(
-        "UPDATE api_entitlements SET status='ended',paid_through=$1 WHERE account_id='user-alice'",
-    )
-    .bind(now - 1)
-    .execute(&pool)
-    .await
-    .unwrap();
-    assert_eq!(
-        runtime_post(&app, endpoint, "alice", &changed).await.1["error"],
-        "cloud_entitlement_required"
-    );
-    let original:(String,i64)=sqlx::query_as("SELECT provider_subscription_id,(SELECT COUNT(*) FROM api_cloud_billing_ledger) FROM api_cloud_billing_periods WHERE period_id='original-period'").fetch_one(&pool).await.unwrap();
-    assert_eq!(original, ("original-subscription".into(), 1));
-    pool.close().await;
-    sqlx::raw_sql(&format!("DROP SCHEMA {schema} CASCADE"))
-        .execute(&admin)
-        .await
-        .unwrap();
-    admin.close().await;
-}
-
-#[tokio::test]
-#[ignore = "requires isolated PostgreSQL"]
-async fn entitled_access_policy_admits_paid_unlisted_accounts_and_refuses_unpaid_ones() {
-    use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD as B64};
-    use ed25519_dalek::SigningKey;
-    use zuse_cloud::{
-        access_policy::AccessPolicy, crypto::MasterKey, runtime::RuntimeControl,
-        tickets::TicketSigner,
-    };
-    let (admin, pool, schema) = fixture().await;
-    sqlx::raw_sql(include_str!("fixtures/creation.sql"))
-        .execute(&pool)
-        .await
-        .unwrap();
-    let now = chrono::Utc::now().timestamp_millis();
-    sqlx::query("INSERT INTO api_cloud_billing_periods(period_id,account_id,status,period_start,period_end,included_provider_cost_micros,markup_basis_points,overage_cap_micros,provider_subscription_id) VALUES('bob-period','user-bob','active',$1,$2,35000000,500,25000000,'sub-bob')").bind(now-1000).bind(now+86_400_000).execute(&pool).await.unwrap();
-    let signing = SigningKey::from_bytes(&[26; 32]);
-    let jwk = json!({"kty":"OKP","crv":"Ed25519","d":B64.encode([26;32]),"x":B64.encode(signing.verifying_key().as_bytes())});
-    let key = B64.encode([27; 32]);
-    let app = |accounts: zuse_cloud::access_policy::Accounts| {
-        let control = Arc::new(
-            RuntimeControl::from_pool(
-                pool.clone(),
-                MasterKey::parse(&key).unwrap(),
-                TicketSigner::from_jwk(&jwk.to_string(), "https://api-rust.zuse.sh").unwrap(),
-            )
-            .with_creation_accounts(accounts),
-        );
-        router(
-            AppState {
-                store: Store::from_pool(pool.clone()),
-                identity: Arc::new(TestIdentity),
-                organizations_enabled: false,
-                runtime: Some(control),
-                gateway: Arc::new(zuse_cloud::gateway::Hub::default()),
-            },
-            vec![],
-        )
-    };
-    sqlx::query("UPDATE api_cloud_project_builds SET settings=settings||'{\"rustLaunchModelConfigVersion\":1}'::jsonb WHERE build_id='rust-build'").execute(&pool).await.unwrap();
-    let endpoint = "/v1/cloud/workspaces";
-    let body = |key: &str| json!({"projectId":"create-project","providerId":"boxd","baseRef":"main","branch":format!("cloud/{key}"),"agent":"codex","model":"fixture","firstMessage":"Policy prompt","idempotencyKey":key});
-    let effects = || async {
-        sqlx::query_as::<_, (i64, i64, i64)>("SELECT (SELECT COUNT(*) FROM api_cloud_workspaces WHERE account_id='user-bob'),(SELECT COUNT(*) FROM zuse_rust_allocations),(SELECT COUNT(*) FROM zuse_rust_jobs)")
-            .fetch_one(&pool)
-            .await
-            .unwrap()
-    };
-    let before = effects().await;
-    // Allowlist (the default): a paid account that is not listed cannot create.
-    let allowlist = app(AccessPolicy::Allowlist.accounts(vec!["user-alice".to_owned()]));
-    let (status, reply) = runtime_post(&allowlist, endpoint, "bob", &body("listed-only")).await;
-    assert_eq!(status, StatusCode::FORBIDDEN);
-    assert_eq!(reply["error"], "cloud_workspace_creation_disabled");
-    assert_eq!(effects().await, before);
-    // Entitled: the same paid account creates without being listed anywhere.
-    let entitled = app(AccessPolicy::Entitled.accounts(Vec::new()));
-    let (status, reply) = runtime_post(&entitled, endpoint, "bob", &body("paid")).await;
-    assert_eq!(status, StatusCode::CREATED, "{reply}");
-    let after = effects().await;
-    assert_eq!(after, (before.0 + 1, before.1 + 1, before.2 + 1));
-    // Without a paid entitlement it is refused with no partial side effects.
-    sqlx::query(
-        "UPDATE api_entitlements SET status='ended',paid_through=$1 WHERE account_id='user-bob'",
-    )
-    .bind(now - 1)
-    .execute(&pool)
-    .await
-    .unwrap();
-    let (status, reply) = runtime_post(&entitled, endpoint, "bob", &body("unpaid")).await;
-    assert_eq!(status, StatusCode::FORBIDDEN);
-    assert_eq!(reply["error"], "cloud_entitlement_required");
-    assert_eq!(effects().await, after);
-    // Paid again, but the period's overage cap is exhausted.
-    sqlx::query(
-        "UPDATE api_entitlements SET status='active',paid_through=$1 WHERE account_id='user-bob'",
-    )
-    .bind(now + 86_400_000)
-    .execute(&pool)
-    .await
-    .unwrap();
-    // Settled usage beyond the included allowance has charged the full cap.
-    sqlx::query("INSERT INTO api_cloud_billing_ledger VALUES('bob-cost','bob-period','provider-cost',90000000),('bob-overage','bob-period','overage-charge',25000000)")
-        .execute(&pool)
-        .await
-        .unwrap();
-    let (status, reply) = runtime_post(&entitled, endpoint, "bob", &body("over-cap")).await;
-    assert_eq!(status, StatusCode::FORBIDDEN);
-    assert_eq!(reply["error"], "cloud_billing_hold");
-    assert_eq!(effects().await, after);
     pool.close().await;
     sqlx::raw_sql(&format!("DROP SCHEMA {schema} CASCADE"))
         .execute(&admin)

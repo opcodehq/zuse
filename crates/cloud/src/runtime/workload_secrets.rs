@@ -110,32 +110,6 @@ fn context(owner: &str, project: &str, id: &str, revision: i64) -> String {
     format!("workload-secret:{owner}:{project}:{id}:{revision}")
 }
 impl RuntimeControl {
-    pub(super) async fn validate_workload_bindings_tx(
-        &self,
-        tx: &mut Transaction<'_, Postgres>,
-        owner: &str,
-        project: &str,
-        bindings: &[String],
-    ) -> Result<(), ApiError> {
-        if bindings.len() > 64 {
-            return Err(ApiError::bad_request("invalid_workload_secret_binding"));
-        }
-        let enabled: bool = crate::db::schema::present_in(
-            &mut **tx,
-            "SELECT to_regclass('zuse_rust_workload_secrets') IS NOT NULL",
-        )
-        .await?;
-        if !enabled {
-            return Err(ApiError::unavailable(
-                "cloud_workload_secret_vault_unavailable",
-            ));
-        }
-        let rows:Vec<(String,i64,String)>=sqlx::query_as("SELECT secret_id,revision,ciphertext FROM zuse_rust_workload_secrets WHERE owner_id=$1 AND project_id=$2 AND secret_id=ANY($3) AND revoked_at IS NULL FOR SHARE").bind(owner).bind(project).bind(bindings).fetch_all(&mut **tx).await?;
-        if rows.len() != bindings.len() {
-            return Err(ApiError::conflict("workload_secret_missing_or_revoked"));
-        }
-        self.validate_workload_binding_rows(owner,project,bindings,&rows.into_iter().map(|(id,revision,ciphertext)|json!({"secret_id":id,"revision":revision,"ciphertext":ciphertext})).collect::<Vec<_>>())
-    }
     pub(super) fn validate_workload_binding_rows(
         &self,
         owner: &str,

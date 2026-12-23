@@ -160,7 +160,8 @@ pub(super) async fn exercise(
             "{case} must steer"
         );
     }
-    // A genuinely different model, reasoning, option or agent stays queued.
+    // A different model, reasoning, option or agent joins it too: the turn
+    // keeps what it runs with.
     for (case, selection) in [
         ("model", unchanged(&|s| s.model = "claude-sonnet-5".into())),
         (
@@ -183,12 +184,19 @@ pub(super) async fn exercise(
     ] {
         assert_eq!(
             steer(false, Some(selection)).await,
-            Err("cloud_task_steer_selection_changed"),
-            "{case} change must not steer"
+            Ok(()),
+            "{case} change must steer"
+        );
+        assert_eq!(
+            control
+                .active_task_run_selection_for_test(id, access, sid)
+                .await
+                .unwrap(),
+            Some(launch.clone()),
+            "{case}"
         );
     }
-    // Row Steer deliberately uses the live model/effort/options, but cannot
-    // move a prompt between different agent harnesses.
+    // Row Steer is the same, another agent included.
     for selection in [
         unchanged(&|s| s.model = "claude-sonnet-5".into()),
         unchanged(&|s| s.reasoning = Some(ReasoningLevel::Low)),
@@ -214,7 +222,7 @@ pub(super) async fn exercise(
             }))
         )
         .await,
-        Err("cloud_task_steer_harness_changed")
+        Ok(())
     );
     // Simulate catalog drift after admission. The launch's own sealed
     // catalog must still resolve aliases and omitted High/option defaults.
@@ -243,7 +251,7 @@ pub(super) async fn exercise(
     );
 
     // A message-bearing steer may become the next live execution. Legacy
-    // presentation metadata may be unreadable; that is not a settings change.
+    // presentation metadata may be unreadable; a steer needs none of it.
     sqlx::query(
         "UPDATE zuse_rust_task_command_execution SET state='completed' WHERE workspace_id=$1",
     )
@@ -265,10 +273,7 @@ pub(super) async fn exercise(
             .unwrap(),
         None
     );
-    assert_eq!(
-        steer(false, Some(unchanged(&|_| {}))).await,
-        Err("cloud_task_active_selection_unavailable")
-    );
+    assert_eq!(steer(false, Some(unchanged(&|_| {}))).await, Ok(()));
     assert_eq!(
         steer(false, None).await,
         Ok(()),
@@ -276,10 +281,7 @@ pub(super) async fn exercise(
     );
     sqlx::query("UPDATE zuse_rust_task_command_execution SET state='running',turn_id='steer-turn',presentation_ciphertext='unreadable legacy presentation' WHERE workspace_id=$1 AND command_id='steer-launch-steer-1'")
         .bind(id).execute(pool).await.unwrap();
-    assert_eq!(
-        steer(false, Some(unchanged(&|_| {}))).await,
-        Err("cloud_task_active_selection_unavailable")
-    );
+    assert_eq!(steer(false, Some(unchanged(&|_| {}))).await, Ok(()));
     assert_eq!(
         steer(false, None).await,
         Ok(()),

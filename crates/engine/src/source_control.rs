@@ -13,6 +13,9 @@ mod creation_sources;
 mod launcher;
 #[path = "source_control_review_threads.rs"]
 mod review_threads;
+#[path = "source_control_stack_merge.rs"]
+mod stack_merge;
+pub(crate) use create::NewPullRequest;
 pub use launcher::GitHubCommandLauncher;
 
 use std::io;
@@ -375,6 +378,18 @@ impl CheckoutChangeRequestLookup for ChangeRequestResolver {
     }
 }
 
+/// When the active `gh` account was read, and its login.
+type AccountRead = (Instant, Option<String>);
+
+/// A watched pull request's last good read: its detail, when it was last
+/// updated and closed, and whether its ETag validators match it.
+type WatchedDetail = (
+    serde_json::Value,
+    Option<DateTime<Utc>>,
+    Option<DateTime<Utc>>,
+    bool,
+);
+
 /// GitHub provider backed by the host's existing `gh` installation and auth.
 #[derive(Clone)]
 pub struct GitHubCli {
@@ -394,7 +409,7 @@ pub struct GitHubCli {
     /// (tests, and engines without a data directory).
     store: Option<crate::change_request_store::ChangeRequestStore>,
     /// The active `gh` account and when it was read, keying the store.
-    account: Arc<tokio::sync::Mutex<Option<(Instant, Option<String>)>>>,
+    account: Arc<tokio::sync::Mutex<Option<AccountRead>>>,
     account_scope: Arc<tokio::sync::Mutex<String>>,
     refresh: crate::source_control_refresh::RefreshHub,
     read_slots: Arc<tokio::sync::Semaphore>,
@@ -433,12 +448,12 @@ impl GitHubCli {
                     .map(|p| PathBuf::from(p).join("GitHub CLI"))
             })
             .or_else(|| Some(crate::repos::home_dir().join(".config/gh")));
-        if let Some(config) = config {
-            if let Ok(file) = tokio::fs::File::open(config.join("hosts.yml")).await {
-                let mut bytes = Vec::new();
-                let _ = file.take(1024 * 1024).read_to_end(&mut bytes).await;
-                hash.update(bytes);
-            }
+        if let Some(config) = config
+            && let Ok(file) = tokio::fs::File::open(config.join("hosts.yml")).await
+        {
+            let mut bytes = Vec::new();
+            let _ = file.take(1024 * 1024).read_to_end(&mut bytes).await;
+            hash.update(bytes);
         }
         crate::repos::hex(&hash.finalize())
     }
@@ -508,16 +523,8 @@ impl GitHubCli {
         let url = validated_pull_request_url(url)?;
         let scope = self.credential_scope().await;
         let github = self.clone();
-        let last_good: Arc<
-            tokio::sync::Mutex<
-                Option<(
-                    serde_json::Value,
-                    Option<chrono::DateTime<chrono::Utc>>,
-                    Option<chrono::DateTime<chrono::Utc>>,
-                    bool,
-                )>,
-            >,
-        > = Arc::new(tokio::sync::Mutex::new(None));
+        let last_good: Arc<tokio::sync::Mutex<Option<WatchedDetail>>> =
+            Arc::new(tokio::sync::Mutex::new(None));
         Ok(self.refresh.watch(format!("pr:{url}:{scope}"), move || {
             let github = github.clone();
             let url = url.clone();
@@ -938,6 +945,14 @@ impl GitHubCli {
                 ..github_request()
             })
             .await;
+        let stacked = match (&update, &output) {
+            (Update::Merge { method } | Update::EnableAutoMerge { method }, Ok(output))
+                if !output.success && stack_merge::needs_stack_merge(&output.stderr) =>
+            {
+                Some(self.merge_stacked(&url, *method, head).await)
+            }
+            _ => None,
+        };
         // Like a comment: the write may have landed even when the receipt is
         // lost, so every cached read of this pull request is stale now.
         let mut cache = self.pr_cache.lock().await;
@@ -945,6 +960,9 @@ impl GitHubCli {
         cache.in_flight.retain(|entry, _| !entry.contains(&url));
         drop(cache);
         self.invalidate_watches();
+        if let Some(stacked) = stacked {
+            return stacked;
+        }
         let output = output.map_err(classify_run_error)?;
         if output.success {
             return Ok(None);
@@ -1306,22 +1324,22 @@ impl GitHubCli {
                 }
                 let checks = metadata.checks();
                 let base = metadata.base_ref_oid.clone();
-                if metadata.head_ref_oid.as_deref() == Some(detail.head_ref_oid.as_str()) {
-                    if let Some(commits) = detail.commits.as_mut() {
-                        for commit in commits {
-                            if let Some(stats) = metadata
-                                .commits
-                                .as_ref()
-                                .and_then(|value| value["nodes"].as_array())
-                                .and_then(|nodes| {
-                                    nodes.iter().map(|node| &node["commit"]).find(|stats| {
-                                        stats["oid"].as_str() == Some(commit.oid.as_str())
-                                    })
+                if metadata.head_ref_oid.as_deref() == Some(detail.head_ref_oid.as_str())
+                    && let Some(commits) = detail.commits.as_mut()
+                {
+                    for commit in commits {
+                        if let Some(stats) = metadata
+                            .commits
+                            .as_ref()
+                            .and_then(|value| value["nodes"].as_array())
+                            .and_then(|nodes| {
+                                nodes.iter().map(|node| &node["commit"]).find(|stats| {
+                                    stats["oid"].as_str() == Some(commit.oid.as_str())
                                 })
-                            {
-                                commit.additions = stats["additions"].as_u64();
-                                commit.deletions = stats["deletions"].as_u64();
-                            }
+                            })
+                        {
+                            commit.additions = stats["additions"].as_u64();
+                            commit.deletions = stats["deletions"].as_u64();
                         }
                     }
                 }
@@ -3126,13 +3144,13 @@ mod tests {
     use super::*;
 
     #[derive(Default)]
-    struct FakeProcessRunner {
+    pub(super) struct FakeProcessRunner {
         requests: Mutex<Vec<ProcessRequest>>,
         responses: Mutex<VecDeque<Result<ProcessOutput, ProcessRunError>>>,
     }
 
     impl FakeProcessRunner {
-        fn with_responses(
+        pub(super) fn with_responses(
             responses: impl IntoIterator<Item = Result<ProcessOutput, ProcessRunError>>,
         ) -> Arc<Self> {
             Arc::new(Self {
@@ -3141,7 +3159,7 @@ mod tests {
             })
         }
 
-        fn requests(&self) -> Vec<ProcessRequest> {
+        pub(super) fn requests(&self) -> Vec<ProcessRequest> {
             self.requests.lock().unwrap().clone()
         }
     }
@@ -3160,7 +3178,9 @@ mod tests {
         }
     }
 
-    fn command_success(stdout: impl Into<Vec<u8>>) -> Result<ProcessOutput, ProcessRunError> {
+    pub(super) fn command_success(
+        stdout: impl Into<Vec<u8>>,
+    ) -> Result<ProcessOutput, ProcessRunError> {
         Ok(ProcessOutput {
             success: true,
             stdout: stdout.into(),

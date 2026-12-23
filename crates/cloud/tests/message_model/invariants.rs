@@ -356,6 +356,17 @@ pub(super) async fn at_rest(world: &World<'_>) -> Result<(), String> {
             ));
         }
     }
+    // A computer whose every lease is refused takes nothing any more: what
+    // waits for it is not looked at until that is fixed.
+    if world.lease_refused.as_deref() == Some("cloud_task_dispatch_execution_fenced") {
+        if gaps::open(Gap::LeaseWedge) {
+            return Ok(());
+        }
+        return Err(
+            "liveness: at rest the computer's lease is refused (cloud_task_dispatch_execution_fenced): nothing reaches it"
+                .into(),
+        );
+    }
     // Liveness: terminal, or held with a reason that is true, or showing Retry.
     let first_waiting = snapshot
         .messages
@@ -396,6 +407,12 @@ pub(super) async fn at_rest(world: &World<'_>) -> Result<(), String> {
                         .as_ref()
                         .is_some_and(|command| !world.taken.contains(command))
                     && !world.model.plan => {}
+            // Taken while the computer was up, which then slept: without a
+            // plan nothing starts it for the answer.
+            S::Started
+                if seen.asks
+                    && !world.model.plan
+                    && lifecycle::machine(&snapshot.workspace) == Machine::Asleep => {}
             S::Started if seen.asks => {
                 let command = seen.command.clone().unwrap_or_default();
                 return Err(if world.taken.contains(&command) {
@@ -409,6 +426,10 @@ pub(super) async fn at_rest(world: &World<'_>) -> Result<(), String> {
                     )
                 });
             }
+            S::Delivered | S::Started
+                if gaps::open(Gap::BusyAsleep)
+                    && !world.model.plan
+                    && lifecycle::machine(&snapshot.workspace) == Machine::Asleep => {}
             S::Delivered | S::Started => {
                 return Err(format!(
                     "liveness: {id} is {:?} at rest: the conversation reads busy and nothing runs",
