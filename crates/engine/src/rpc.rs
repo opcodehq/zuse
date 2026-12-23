@@ -106,10 +106,11 @@ use crate::repos::{Repos, session_home_dir};
 use crate::sessions::SessionsEngine;
 use crate::code_hosts::CodeHost;
 use crate::source_control::{ChangeRequestError, GitHubCli};
-use zuse_protocol::code_hosts::CodeHostKind;
 use crate::terminals::Terminals;
 use crate::uploads::Uploads;
 use crate::workspace_host::WorkspaceHost;
+use std::sync::Arc;
+use zuse_protocol::code_hosts::CodeHostKind;
 
 const FILE_SEARCH_RPC_TIMEOUT: Duration = Duration::from_secs(6);
 const FILE_SEARCH_FEATURED_PATHS: usize = 32;

@@ -14,10 +14,18 @@ pub enum CodeHostKind {
     Bitbucket,
     /// Gitea and Forgejo, which share one API.
     Gitea,
+    /// Azure DevOps Services and Server.
+    Azure,
 }
 
 impl CodeHostKind {
-    pub const ALL: [Self; 4] = [Self::Github, Self::Gitlab, Self::Bitbucket, Self::Gitea];
+    pub const ALL: [Self; 5] = [
+        Self::Github,
+        Self::Gitlab,
+        Self::Bitbucket,
+        Self::Gitea,
+        Self::Azure,
+    ];
 
     /// The `provider` value of change request summaries and list items.
     pub fn id(self) -> &'static str {
@@ -26,6 +34,7 @@ impl CodeHostKind {
             Self::Gitlab => "gitlab",
             Self::Bitbucket => "bitbucket",
             Self::Gitea => "gitea",
+            Self::Azure => "azure",
         }
     }
 
@@ -39,6 +48,7 @@ impl CodeHostKind {
             Self::Gitlab => "GitLab",
             Self::Bitbucket => "Bitbucket",
             Self::Gitea => "Gitea",
+            Self::Azure => "Azure DevOps",
         }
     }
 
@@ -55,6 +65,9 @@ impl CodeHostKind {
             "pull" if url.host_str() == Some("github.com") => Some(Self::Github),
             "merge_requests" if parts.len() >= 5 && parts[parts.len() - 3] == "-" => {
                 Some(Self::Gitlab)
+            }
+            "pullrequest" if parts.len() >= 4 && parts[parts.len() - 4] == "_git" => {
+                Some(Self::Azure)
             }
             "pull-requests" => Some(Self::Bitbucket),
             "pulls" => Some(Self::Gitea),
@@ -75,15 +88,16 @@ impl CodeHostKind {
             }
             .into(),
             abbreviation: if gitlab { "MR" } else { "PR" }.into(),
-            prefix: if gitlab { "!" } else { "#" }.into(),
-            merge_methods: match self {
-                Self::Github | Self::Gitea => vec![Squash, Merge, Rebase],
-                // GitLab projects choose between merge commits and
-                // fast-forward themselves; Bitbucket has no rebase merge.
-                Self::Gitlab | Self::Bitbucket => vec![Squash, Merge],
-            },
-            // Gitea doesn't report whether a merge is scheduled.
-            auto_merge: matches!(self, Self::Github | Self::Gitlab),
+            // On Azure DevOps `#12` is a work item.
+            prefix: match self {
+                Self::Gitlab | Self::Azure => "!",
+                _ => "#",
+            }
+            .into(),
+            // What the host has. A request's own `host` narrows this to what
+            // its repository allows, where the host says so.
+            merge_methods: vec![Squash, Merge, Rebase],
+            auto_merge: self != Self::Bitbucket,
             reopen: self != Self::Bitbucket,
             chat_links: self == Self::Github,
         }
@@ -186,6 +200,11 @@ mod tests {
                 "https://codeberg.org/a/b/pulls/4",
                 Some(CodeHostKind::Gitea),
             ),
+            (
+                "https://dev.azure.com/acme/Shop/_git/web/pullrequest/4",
+                Some(CodeHostKind::Azure),
+            ),
+            ("https://example.com/a/b/pullrequest/1", None),
             ("https://example.com/a/b/pull/1", None),
             ("https://git.acme.dev/a/b/-/issues/4", None),
             ("https://github.com", None),

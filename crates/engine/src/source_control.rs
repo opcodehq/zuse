@@ -1856,6 +1856,7 @@ impl GitHubCli {
                 next_cursor,
                 total_count: response.data.search.issue_count,
                 fetched_at: Some(Utc::now()),
+                host: None,
             },
             canonical,
         ))

@@ -46,7 +46,25 @@ fn state(pr: &Value) -> ChangeRequestState {
 }
 
 fn is_draft(pr: &Value) -> bool {
-    pr["draft"] == true || pr["pull_request"]["draft"] == true
+    pr["draft"]
+        .as_bool()
+        .or(pr["pull_request"]["draft"].as_bool())
+        // Servers from before the field go by the title alone.
+        .unwrap_or_else(|| {
+            let title = pr["title"].as_str().unwrap_or_default();
+            undrafted(title, &DRAFT) != title.trim()
+        })
+}
+
+/// What a repository's settings allow.
+fn allowed(repository: &Value) -> CodeHostInfo {
+    allowing(CodeHostKind::Gitea, |method| {
+        repository[match method {
+            ChangeRequestMergeMethod::Squash => "allow_squash_merge",
+            ChangeRequestMergeMethod::Merge => "allow_merge_commits",
+            ChangeRequestMergeMethod::Rebase => "allow_rebase",
+        }] != false
+    })
 }
 
 fn title(pr: &Value) -> String {
@@ -72,7 +90,9 @@ fn head_branch(pr: &Value) -> String {
     }
 }
 
-fn check(status: &Value) -> ChangeRequestCheck {
+/// `request` is the pull request's address: a server's own jobs are linked
+/// without one.
+fn check(request: &str, status: &Value) -> ChangeRequestCheck {
     let state = status["status"]
         .as_str()
         .or(status["state"].as_str())
@@ -94,7 +114,13 @@ fn check(status: &Value) -> ChangeRequestCheck {
         } else {
             string(&status["updated_at"])
         },
-        details_url: string(&status["target_url"]),
+        details_url: status["target_url"]
+            .as_str()
+            .filter(|link| !link.is_empty())
+            .and_then(|link| reqwest::Url::parse(request).ok()?.join(link).ok())
+            .filter(|link| matches!(link.scheme(), "http" | "https"))
+            .map(String::from)
+            .unwrap_or_default(),
         ..Default::default()
     }
 }
@@ -181,6 +207,69 @@ impl Gitea {
         Ok((reviews, comments))
     }
 
+    /// Whether a merge is waiting for the checks. Only the history says so.
+    async fn scheduled(&self, target: &Target) -> Answer<bool> {
+        let path = format!(
+            "{}/issues/{}/timeline",
+            repo(&target.repository),
+            target.number
+        );
+        let events = optional(self.pages(&path, 10).await)?.unwrap_or_default();
+        let last = events.iter().rev().find_map(|event| {
+            event["type"].as_str().filter(|kind| {
+                matches!(
+                    *kind,
+                    "pull_scheduled_merge" | "pull_cancel_scheduled_merge"
+                )
+            })
+        });
+        Ok(last == Some("pull_scheduled_merge"))
+    }
+
+    async fn merge(
+        &self,
+        target: &Target,
+        method: ChangeRequestMergeMethod,
+        head: Option<&str>,
+        when_checks_pass: bool,
+    ) -> Answer<()> {
+        let settings = self.http.get(&repo(&target.repository)).await?;
+        let delete = settings["default_delete_branch_after_merge"] == true;
+        let mut body = json!({
+            "Do": match method {
+                ChangeRequestMergeMethod::Squash => "squash",
+                ChangeRequestMergeMethod::Merge => "merge",
+                ChangeRequestMergeMethod::Rebase => "rebase",
+            },
+            "delete_branch_after_merge": delete,
+        });
+        if let Some(head) = head {
+            body["head_commit_id"] = head.into();
+        }
+        if when_checks_pass {
+            body["merge_when_checks_succeed"] = true.into();
+        }
+        let path = format!("{}/merge", request(target));
+        let failure = match self.http.send(Method::POST, &path, Some(&body)).await {
+            Ok(_) => return Ok(()),
+            Err(failure) => failure,
+        };
+        // The branch is deleted after merging, so refusing that still merged.
+        if delete
+            && let Ok(pr) = self.http.get(&request(target)).await
+            && pr["merged"] == true
+        {
+            return Ok(());
+        }
+        match failure {
+            Failure::Refused(409, _) => Err(refused(HEAD_MOVED)),
+            Failure::Refused(405, reason) if reason.is_empty() => Err(refused(
+                "This pull request can't be merged yet, or the repository doesn't allow this method.",
+            )),
+            failure => Err(failure),
+        }
+    }
+
     fn item(&self, pr: &Value) -> ChangeRequestListItem {
         let requested = pr["requested_reviewers"].as_array().map(|people| {
             people
@@ -211,14 +300,28 @@ impl Gitea {
 }
 
 fn mergeability(pr: &Value) -> ChangeRequestMergeability {
-    // `false` also covers drafts and blocked branches, which aren't conflicts.
-    match pr["mergeable"].as_bool() {
-        Some(true) => ChangeRequestMergeability::Mergeable,
-        Some(false) if state(pr) == ChangeRequestState::Open && !is_draft(pr) => {
-            ChangeRequestMergeability::Conflicting
-        }
-        _ => ChangeRequestMergeability::Unknown,
+    // `false` also covers drafts, blocked branches and a check that hasn't
+    // finished, so it doesn't mean there are conflicts.
+    if pr["mergeable"] == true {
+        ChangeRequestMergeability::Mergeable
+    } else {
+        ChangeRequestMergeability::Unknown
     }
+}
+
+/// Oldest first. Servers disagree on the order, and commits name their parents.
+fn oldest_first(mut commits: Vec<Value>) -> Vec<Value> {
+    if let [first, second, ..] = commits.as_slice() {
+        let newest_first = first["parents"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|parent| parent["sha"] == second["sha"]);
+        if newest_first {
+            commits.reverse();
+        }
+    }
+    commits
 }
 
 #[async_trait]
@@ -245,14 +348,26 @@ impl HostApi for Gitea {
             repo(&target.repository),
             encode(&head)
         );
-        let (files, commits) = (format!("{path}/files"), format!("{path}/commits"));
-        let ((comments, (reviews, inline), status), (files, commits)) = futures::try_join!(
+        let files = format!("{path}/files");
+        let commits = format!("{path}/commits?files=false&verification=false");
+        let open = state(&pr) == ChangeRequestState::Open;
+        let settings = repo(&target.repository);
+        let ((comments, (reviews, inline), status), (files, commits, scheduled), settings) = futures::try_join!(
             try_join3(self.http.get(&comments), self.reviews(target), async {
                 optional(self.http.get(&status).await)
             }),
-            futures::future::try_join(async { optional(self.pages(&files, 6).await) }, async {
-                optional(self.pages(&commits, 4).await)
-            },),
+            try_join3(
+                async { optional(self.pages(&files, 6).await) },
+                async { optional(self.pages(&commits, 4).await) },
+                async {
+                    if open {
+                        self.scheduled(target).await
+                    } else {
+                        Ok(false)
+                    }
+                },
+            ),
+            async { optional(self.http.get(&settings).await) },
         )?;
         let mut decisions: Vec<(String, &str)> = Vec::new();
         let reviews: Vec<_> = reviews
@@ -301,7 +416,7 @@ impl HostApi for Gitea {
                 .as_array()
                 .into_iter()
                 .flatten()
-                .map(check)
+                .map(|status| check(&string(&pr["html_url"]), status))
                 .collect()
         });
         let item = self.item(&pr);
@@ -315,6 +430,9 @@ impl HostApi for Gitea {
             })
             .collect();
         Ok(ChangeRequestDetail {
+            host: Some(allowed(&settings.unwrap_or_default())),
+            // The method isn't in the history.
+            auto_merge_request: scheduled.then(Default::default),
             title: item.title,
             body: string(&pr["body"]),
             author: item.author,
@@ -359,10 +477,8 @@ impl HostApi for Gitea {
             files,
             status_check_rollup: checks.unwrap_or_default(),
             commits: commits.map(|commits| {
-                commits
+                oldest_first(commits)
                     .iter()
-                    // The newest comes first.
-                    .rev()
                     .map(|commit| ChangeRequestCommit {
                         oid: string(&commit["sha"]),
                         message_headline: commit["commit"]["message"]
@@ -436,29 +552,12 @@ impl HostApi for Gitea {
             }
         };
         match update {
-            Update::Merge { method } => {
-                let mut body = json!({
-                    "Do": match method {
-                        ChangeRequestMergeMethod::Squash => "squash",
-                        ChangeRequestMergeMethod::Merge => "merge",
-                        ChangeRequestMergeMethod::Rebase => "rebase",
-                    },
-                });
-                if let Some(head) = head {
-                    body["head_commit_id"] = head.into();
-                }
+            Update::Merge { method } => self.merge(target, method, head, false).await,
+            Update::EnableAutoMerge { method } => self.merge(target, method, head, true).await,
+            Update::DisableAutoMerge => {
                 let path = format!("{}/merge", request(target));
-                match self.http.send(Method::POST, &path, Some(&body)).await {
-                    Ok(_) => Ok(()),
-                    Err(Failure::Refused(409, _)) => Err(refused(HEAD_MOVED)),
-                    Err(Failure::Refused(405, reason)) if reason.is_empty() => Err(refused(
-                        "This pull request can't be merged yet, or the repository doesn't allow this method.",
-                    )),
-                    Err(failure) => Err(failure),
-                }
-            }
-            Update::EnableAutoMerge { .. } | Update::DisableAutoMerge => {
-                Err(refused("Auto-merge isn't available for Gitea in Zuse."))
+                self.http.send(Method::DELETE, &path, None).await?;
+                Ok(())
             }
             Update::Close => self.patch(target, json!({ "state": "closed" })).await,
             Update::Reopen => self.patch(target, json!({ "state": "open" })).await,
@@ -533,7 +632,7 @@ impl HostApi for Gitea {
         Ok(Listed {
             items,
             total: reply.count("x-total-count").filter(|_| !filtered),
-            more: found.len() == 50,
+            more: reply.more(found.len(), 50),
         })
     }
 

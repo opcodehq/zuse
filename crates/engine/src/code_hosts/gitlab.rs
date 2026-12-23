@@ -18,6 +18,19 @@ pub(super) struct Gitlab {
     pub(super) viewer: String,
 }
 
+/// GitLab 15.7 to 17.10 answer 500 for a larger page of a merge request's files.
+const DIFF_PAGE: usize = 30;
+
+/// What REST leaves out of a listed merge request.
+const LIST_QUERY: &str = "query($path: ID!, $iids: [String!]) { project(fullPath: $path) { \
+    mergeRequests(iids: $iids, first: 100) { nodes { iid approved approvedBy(first: 1) { nodes { username } } \
+    reviewers(first: 20) { nodes { mergeRequestInteraction { reviewState } } } \
+    headPipeline { status } diffStatsSummary { additions deletions } } } } }";
+
+/// Line counts of files whose changes GitLab holds back as too large.
+const FILES_QUERY: &str = "query($path: ID!, $iid: String!) { project(fullPath: $path) { \
+    mergeRequest(iid: $iid) { diffStats { path additions deletions } } } }";
+
 type Answer<T> = std::result::Result<T, Failure>;
 
 fn project(repository: &str) -> String {
@@ -41,6 +54,7 @@ fn actor(user: &Value) -> ChangeRequestActor {
 
 fn state(mr: &Value) -> ChangeRequestState {
     match mr["state"].as_str() {
+        _ if mr["merged_at"].is_string() => ChangeRequestState::Merged,
         Some("merged") => ChangeRequestState::Merged,
         Some("closed") => ChangeRequestState::Closed,
         // `locked` is a merge in progress.
@@ -48,14 +62,37 @@ fn state(mr: &Value) -> ChangeRequestState {
     }
 }
 
-fn mergeability(mr: &Value) -> ChangeRequestMergeability {
-    let status = mr["detailed_merge_status"].as_str().unwrap_or_default();
-    if mr["has_conflicts"] == true || status == "conflict" {
-        ChangeRequestMergeability::Conflicting
-    } else if matches!(status, "" | "unchecked" | "checking" | "preparing") {
-        ChangeRequestMergeability::Unknown
+fn is_draft(mr: &Value) -> bool {
+    // The second is what servers before 14 call it.
+    mr["draft"].as_bool().or(mr["work_in_progress"].as_bool()) == Some(true)
+}
+
+/// A title without its draft marker, which Zuse shows as a state.
+fn title(mr: &Value) -> String {
+    let title = mr["title"].as_str().unwrap_or_default();
+    if is_draft(mr) {
+        undrafted(title, &DRAFT).into()
     } else {
-        ChangeRequestMergeability::Mergeable
+        title.into()
+    }
+}
+
+fn mergeability(mr: &Value) -> ChangeRequestMergeability {
+    if mr["has_conflicts"] == true {
+        return ChangeRequestMergeability::Conflicting;
+    }
+    match mr["detailed_merge_status"].as_str() {
+        Some("conflict") => return ChangeRequestMergeability::Conflicting,
+        Some("unchecked" | "checking" | "preparing") => return ChangeRequestMergeability::Unknown,
+        _ => {}
+    }
+    match mr["merge_status"].as_str() {
+        Some(
+            "unchecked" | "checking" | "cannot_be_merged_recheck" | "cannot_be_merged_rechecking",
+        ) => ChangeRequestMergeability::Unknown,
+        // Without conflicts this is a rule of the project, such as an approval.
+        Some(_) => ChangeRequestMergeability::Mergeable,
+        None => ChangeRequestMergeability::Unknown,
     }
 }
 
@@ -81,20 +118,29 @@ fn check(name: &str, status: &str, url: &Value) -> ChangeRequestCheck {
 
 /// The pipeline's jobs. A state its jobs don't explain (a failed child
 /// pipeline, an invalid configuration) shows as the pipeline itself.
-fn checks(pipeline: &Value, jobs: &[Value]) -> Vec<ChangeRequestCheck> {
+fn checks(pipeline: &Value, jobs: &[Value], bridges: &[Value]) -> Vec<ChangeRequestCheck> {
     let mut checks: Vec<_> = jobs
         .iter()
+        .chain(bridges)
         .map(|job| {
-            let status = job["status"].as_str().unwrap_or_default();
-            let mut check = check(
-                job["name"].as_str().unwrap_or("Job"),
-                status,
-                &job["web_url"],
-            );
-            if status == "failed" && job["allow_failure"] == true {
+            // A job that starts another pipeline is as good as that pipeline.
+            let child = &job["downstream_pipeline"];
+            let status = child["status"]
+                .as_str()
+                .or(job["status"].as_str())
+                .unwrap_or_default();
+            let link = if child["web_url"].is_string() {
+                &child["web_url"]
+            } else {
+                &job["web_url"]
+            };
+            let mut check = check(job["name"].as_str().unwrap_or("Job"), status, link);
+            if matches!(status, "failed" | "canceled" | "canceling") && job["allow_failure"] == true
+            {
                 check.conclusion = "NEUTRAL".into();
             }
-            check.database_id = job["id"].as_u64();
+            // Only a job has a log.
+            check.database_id = job["id"].as_u64().filter(|_| !child.is_object());
             check.started_at = string(&job["started_at"]);
             check.completed_at = string(&job["finished_at"]);
             check
@@ -169,7 +215,12 @@ fn conversation(
             .as_array()
             .into_iter()
             .flatten()
-            .filter(|note| note["system"] != true)
+            .filter(|note| {
+                note["system"] != true
+                    && note["body"]
+                        .as_str()
+                        .is_some_and(|body| !body.trim().is_empty())
+            })
             .collect();
         let Some(first) = notes.first() else { continue };
         let mapped: Vec<_> = notes
@@ -226,6 +277,22 @@ fn conversation(
     (comments, threads)
 }
 
+fn listed_decision(more: &Value) -> ChangeRequestReviewDecision {
+    let some = |list: &Value| list.as_array().is_some_and(|found| !found.is_empty());
+    let changes = more["reviewers"]["nodes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|user| user["mergeRequestInteraction"]["reviewState"] == "REQUESTED_CHANGES");
+    if changes {
+        ChangeRequestReviewDecision::ChangesRequested
+    } else if some(&more["approvedBy"]["nodes"]) && more["approved"] == true {
+        ChangeRequestReviewDecision::Approved
+    } else {
+        Default::default()
+    }
+}
+
 /// Why GitLab won't merge yet. Its own answer is only "Method Not Allowed".
 fn merge_blocker(mr: &Value) -> String {
     match mr["detailed_merge_status"].as_str().unwrap_or_default() {
@@ -245,6 +312,27 @@ fn merge_blocker(mr: &Value) -> String {
     .into()
 }
 
+/// A file whose changes GitLab left out for their size.
+fn withheld(file: &Value) -> bool {
+    file["diff"].as_str().is_none_or(str::is_empty)
+        && (file["too_large"] == true || file["collapsed"] == true)
+}
+
+/// What a project's settings allow. GitLab merges in the one way the project
+/// chose, and squashing is a separate choice.
+fn allowed(project: &Value) -> CodeHostInfo {
+    let rebases = matches!(
+        project["merge_method"].as_str(),
+        Some("ff" | "rebase_merge")
+    );
+    let squash = project["squash_option"].as_str().unwrap_or_default();
+    allowing(CodeHostKind::Gitlab, |method| match method {
+        ChangeRequestMergeMethod::Squash => squash != "never",
+        ChangeRequestMergeMethod::Merge => !rebases && squash != "always",
+        ChangeRequestMergeMethod::Rebase => rebases && squash != "always",
+    })
+}
+
 impl Gitlab {
     async fn pages(&self, path: &str, pages: usize) -> Answer<Vec<Value>> {
         self.http.list(path, "per_page", 100, pages).await
@@ -260,10 +348,83 @@ impl Gitlab {
             .as_u64()
             .or(mr["project_id"].as_u64())
             .unwrap_or_default();
-        let jobs = self
-            .pages(&format!("/projects/{project}/pipelines/{id}/jobs"), 3)
-            .await;
-        Ok(Some(checks(pipeline, &optional(jobs)?.unwrap_or_default())))
+        let path = format!("/projects/{project}/pipelines/{id}");
+        let (jobs, bridges) = (format!("{path}/jobs"), format!("{path}/bridges"));
+        let (jobs, bridges) =
+            futures::try_join!(async { optional(self.pages(&jobs, 3).await) }, async {
+                optional(self.pages(&bridges, 1).await)
+            },)?;
+        Ok(Some(checks(
+            pipeline,
+            &jobs.unwrap_or_default(),
+            &bridges.unwrap_or_default(),
+        )))
+    }
+
+    async fn graphql(&self, query: &str, variables: Value) -> Answer<Option<Value>> {
+        let url = format!("{}/api/graphql", self.site.web());
+        self.http.graphql(&url, query, variables).await
+    }
+
+    /// A merge request's files, by whichever way this server has.
+    async fn files(&self, target: &Target) -> Answer<Vec<Value>> {
+        let path = request(target);
+        match self
+            .http
+            .list(&format!("{path}/diffs"), "per_page", DIFF_PAGE, 20)
+            .await
+        {
+            // Before 15.7 there was only one answer with everything in it.
+            Err(Failure::Refused(404, _)) => {
+                let mut mr = self
+                    .http
+                    .get(&format!("{path}/changes?access_raw_diffs=true"))
+                    .await?;
+                match mr["changes"].take() {
+                    Value::Array(files) => Ok(files),
+                    _ => Err(ChangeRequestError::Decode.into()),
+                }
+            }
+            files => files,
+        }
+    }
+
+    /// Files with their line counts. GitLab leaves out the changes of large
+    /// files, and its other API still counts them.
+    async fn counted(&self, target: &Target, files: &[Value]) -> Answer<Vec<ChangeRequestFile>> {
+        let stats = if files.iter().any(withheld) {
+            let variables = json!({
+                "path": target.repository, "iid": target.number.to_string(),
+            });
+            self.graphql(FILES_QUERY, variables).await?
+        } else {
+            None
+        };
+        let stats = stats.unwrap_or_default();
+        let stats = &stats["project"]["mergeRequest"]["diffStats"];
+        Ok(files
+            .iter()
+            .map(|file| {
+                let path = string(&file["new_path"]);
+                let known = stats
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .find(|stat| withheld(file) && stat["path"] == path.as_str());
+                let (additions, deletions) = match known {
+                    Some(stat) => (
+                        stat["additions"].as_u64().unwrap_or_default(),
+                        stat["deletions"].as_u64().unwrap_or_default(),
+                    ),
+                    None => count_lines(file["diff"].as_str().unwrap_or_default()),
+                };
+                ChangeRequestFile {
+                    path,
+                    additions,
+                    deletions,
+                }
+            })
+            .collect())
     }
 
     /// `owner/name` of the project the branch is in.
@@ -283,7 +444,7 @@ impl Gitlab {
         let mr = self.http.get(&request(target)).await?;
         Ok((
             undrafted(mr["title"].as_str().unwrap_or_default(), &DRAFT).to_owned(),
-            mr["draft"] == true,
+            is_draft(&mr),
         ))
     }
 
@@ -294,6 +455,35 @@ impl Gitlab {
         Ok(())
     }
 
+    /// The head to merge once the branch is on top of its target, moving it
+    /// there if it isn't.
+    async fn rebased(&self, target: &Target, head: Option<String>) -> Answer<String> {
+        let mr = self.http.get(&request(target)).await?;
+        let now = string(&mr["sha"]);
+        if head.is_some_and(|head| head != now) {
+            return Err(refused(HEAD_MOVED));
+        }
+        if mr["detailed_merge_status"] != "need_rebase" {
+            return Ok(now);
+        }
+        let path = format!("{}/rebase", request(target));
+        self.http.send(Method::PUT, &path, None).await?;
+        let path = format!("{}?include_rebase_in_progress=true", request(target));
+        for _ in 0..20 {
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            let mr = self.http.get(&path).await?;
+            if let Some(error) = mr["merge_error"].as_str().filter(|e| !e.is_empty()) {
+                return Err(refused(error));
+            }
+            if mr["rebase_in_progress"] != true && mr["sha"] != now.as_str() {
+                return Ok(string(&mr["sha"]));
+            }
+        }
+        Err(refused(
+            "GitLab is still rebasing this branch. Merge again when it has finished.",
+        ))
+    }
+
     async fn merge(
         &self,
         target: &Target,
@@ -301,16 +491,21 @@ impl Gitlab {
         head: Option<&str>,
         auto: bool,
     ) -> Answer<()> {
+        let settings = self
+            .http
+            .get(&format!("{}?license=false", project(&target.repository)))
+            .await;
+        let settings = optional(settings)?.unwrap_or_default();
+        let mut head = head.map(str::to_owned);
         if method == ChangeRequestMergeMethod::Rebase {
-            return Err(refused(
-                "GitLab decides between merging and rebasing in the project's settings.",
-            ));
+            head = Some(self.rebased(target, head).await?);
         }
         let mut body = json!({ "squash": method == ChangeRequestMergeMethod::Squash });
         if let Some(head) = head {
             body["sha"] = head.into();
         }
-        if auto {
+        // A merge train is only joined by asking for an automatic merge.
+        if auto || settings["merge_trains_enabled"] == true {
             // The first is the current name, the second what older servers use.
             body["auto_merge"] = true.into();
             body["merge_when_pipeline_succeeds"] = true.into();
@@ -340,28 +535,36 @@ impl HostApi for Gitlab {
 
     async fn detail(&self, target: &Target) -> Answer<ChangeRequestDetail> {
         let path = request(target);
-        let mr = self.http.get(&path).await?;
-        let (approvals, discussions, diffs, commits, checks, source) = {
-            let (approvals, discussions, diffs) = (
-                format!("{path}/approvals"),
-                format!("{path}/discussions"),
-                format!("{path}/diffs"),
-            );
-            let commits = format!("{path}/commits");
-            let ((approvals, discussions, diffs), (commits, checks, source)) = futures::try_join!(
-                try_join3(
-                    async { optional(self.http.get(&approvals).await) },
-                    self.pages(&discussions, 5),
-                    async { optional(self.pages(&diffs, 5).await) },
-                ),
-                try_join3(
-                    async { optional(self.pages(&commits, 3).await) },
-                    self.checks(&mr),
-                    self.source_repository(target, &mr),
-                ),
-            )?;
-            (approvals, discussions, diffs, commits, checks, source)
-        };
+        let mut mr = self.http.get(&path).await?;
+        let (approvals, discussions) = (format!("{path}/approvals"), format!("{path}/discussions"));
+        let commits = format!("{path}/commits?with_stats=true");
+        let settings = format!("{}?license=false", project(&target.repository));
+        let ((approvals, discussions, files), (commits, checks, source), settings) = futures::try_join!(
+            try_join3(
+                async { optional(self.http.get(&approvals).await) },
+                self.pages(&discussions, 10),
+                async {
+                    let files = optional(self.files(target).await)?.unwrap_or_default();
+                    self.counted(target, &files).await
+                },
+            ),
+            try_join3(
+                async { optional(self.pages(&commits, 3).await) },
+                self.checks(&mr),
+                self.source_repository(target, &mr),
+            ),
+            async { optional(self.http.get(&settings).await) },
+        )?;
+        // Reading a merge request starts GitLab's check for conflicts, which
+        // is usually done by the time the rest has arrived.
+        if state(&mr) == ChangeRequestState::Open
+            && mergeability(&mr) == ChangeRequestMergeability::Unknown
+        {
+            let again = self.http.get(&path).await?;
+            if again["sha"] == mr["sha"] {
+                mr = again;
+            }
+        }
         let head = string(&mr["sha"]);
         let url = super::address::link(CodeHostKind::Gitlab, &self.site, target);
         let (comments, threads) = conversation(&discussions, &url, &head);
@@ -387,25 +590,9 @@ impl HostApi for Gitlab {
         } else {
             ""
         };
-        let files: Vec<_> = diffs
-            .unwrap_or_default()
-            .iter()
-            .map(|file| {
-                let (additions, deletions) = count_lines(file["diff"].as_str().unwrap_or_default());
-                ChangeRequestFile {
-                    path: string(&file["new_path"]),
-                    additions,
-                    deletions,
-                }
-            })
-            .collect();
-        let draft = mr["draft"] == true;
         Ok(ChangeRequestDetail {
-            title: if draft {
-                undrafted(mr["title"].as_str().unwrap_or_default(), &DRAFT).into()
-            } else {
-                string(&mr["title"])
-            },
+            host: Some(allowed(&settings.unwrap_or_default())),
+            title: title(&mr),
             body: string(&mr["description"]),
             author: actor(&mr["author"]),
             base_ref_name: string(&mr["target_branch"]),
@@ -431,7 +618,7 @@ impl HostApi for Gitlab {
                 ChangeRequestState::Open => "OPEN",
             }
             .into(),
-            is_draft: draft,
+            is_draft: is_draft(&mr),
             review_decision: decision.into(),
             mergeable: match mergeability(&mr) {
                 ChangeRequestMergeability::Mergeable => "MERGEABLE",
@@ -455,26 +642,32 @@ impl HostApi for Gitlab {
                         oid: string(&commit["id"]),
                         message_headline: string(&commit["title"]),
                         authored_date: string(&commit["authored_date"]),
-                        committed_date: string(&commit["committed_date"]),
+                        committed_date: commit["committed_date"]
+                            .as_str()
+                            .or(commit["created_at"].as_str())
+                            .unwrap_or_default()
+                            .into(),
                         authors: vec![ChangeRequestCommitAuthor {
                             login: None,
                             name: commit["author_name"].as_str().map(str::to_owned),
                         }],
-                        additions: None,
-                        deletions: None,
+                        additions: commit["stats"]["additions"].as_u64(),
+                        deletions: commit["stats"]["deletions"].as_u64(),
                     })
                     .collect()
             }),
-            auto_merge_request: (mr["merge_when_pipeline_succeeds"] == true).then(|| {
-                ChangeRequestAutoMerge {
-                    merge_method: if mr["squash"] == true {
+            auto_merge_request: (mr["merge_when_pipeline_succeeds"] == true
+                || mr["auto_merge_enabled"] == true)
+                .then(|| ChangeRequestAutoMerge {
+                    merge_method: if mr["squash_on_merge"].as_bool().or(mr["squash"].as_bool())
+                        == Some(true)
+                    {
                         "SQUASH"
                     } else {
                         "MERGE"
                     }
                     .into(),
-                }
-            }),
+                }),
             ..Default::default()
         })
     }
@@ -490,9 +683,18 @@ impl HostApi for Gitlab {
                 compared["diffs"].as_array().map_or(&[][..], Vec::as_slice),
             ));
         }
-        Ok(unified(
-            &self.pages(&format!("{}/diffs", request(target)), 5).await?,
-        ))
+        let files = self.files(target).await?;
+        if files.iter().any(withheld) {
+            // The whole diff as one text, from GitLab 17.9.
+            let raw = self
+                .http
+                .text(&format!("{}/raw_diffs", request(target)))
+                .await;
+            if let Some(raw) = optional(raw)?.filter(|raw| !raw.trim().is_empty()) {
+                return Ok(raw);
+            }
+        }
+        Ok(unified(&files))
     }
 
     async fn commit_diff(&self, repository: &str, oid: &str) -> Answer<String> {
@@ -608,17 +810,38 @@ impl HostApi for Gitlab {
             .await?;
         let found = reply.json()?;
         let found = found.as_array().ok_or(ChangeRequestError::Decode)?;
+        let iids: Vec<String> = found.iter().map(|mr| mr["iid"].to_string()).collect();
+        // The list itself is already right without these.
+        let more = if iids.is_empty() {
+            None
+        } else {
+            let variables = json!({ "path": repository, "iids": iids });
+            self.graphql(LIST_QUERY, variables).await.ok().flatten()
+        }
+        .unwrap_or_default();
+        let more = &more["project"]["mergeRequests"]["nodes"];
         let items = found
             .iter()
             .map(|mr| {
-                let draft = mr["draft"] == true;
-                let title = mr["title"].as_str().unwrap_or_default();
+                let more = more
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .find(|node| node["iid"] == mr["iid"].to_string().as_str())
+                    .unwrap_or(&Value::Null);
                 ChangeRequestListItem {
                     provider: String::new(),
                     author: actor(&mr["author"]),
                     repository: String::new(),
                     head_ref_oid: string(&mr["sha"]),
-                    ci: Default::default(),
+                    ci: more["headPipeline"]["status"]
+                        .as_str()
+                        .map(|status| {
+                            let status =
+                                check("Pipeline", &status.to_ascii_lowercase(), &Value::Null);
+                            ChangeRequestCi::from_checks(&[status])
+                        })
+                        .unwrap_or_default(),
                     viewer_did_author: None,
                     viewer_review_requested: Some(
                         mr["reviewers"]
@@ -628,18 +851,17 @@ impl HostApi for Gitlab {
                             .any(|user| user["username"] == self.viewer.as_str()),
                     ),
                     number: mr["iid"].as_u64().unwrap_or_default(),
-                    title: if draft {
-                        undrafted(title, &DRAFT)
-                    } else {
-                        title
-                    }
-                    .into(),
+                    title: title(mr),
                     url: String::new(),
                     state: state(mr),
-                    is_draft: draft,
-                    review_decision: Default::default(),
-                    additions: 0,
-                    deletions: 0,
+                    is_draft: is_draft(mr),
+                    review_decision: listed_decision(more),
+                    additions: more["diffStatsSummary"]["additions"]
+                        .as_u64()
+                        .unwrap_or_default(),
+                    deletions: more["diffStatsSummary"]["deletions"]
+                        .as_u64()
+                        .unwrap_or_default(),
                     mergeability: mergeability(mr),
                     created_at: time(&mr["created_at"]),
                     updated_at: time(&mr["updated_at"]),
@@ -649,7 +871,7 @@ impl HostApi for Gitlab {
         Ok(Listed {
             items,
             total: reply.count("x-total"),
-            more: found.len() == 50,
+            more: reply.more(found.len(), 50),
         })
     }
 
@@ -676,8 +898,6 @@ impl HostApi for Gitlab {
                     .flatten()
                     .filter(|mr| mr["source_project_id"].as_u64() == id)
                     .map(|mr| {
-                        let draft = mr["draft"] == true;
-                        let title = mr["title"].as_str().unwrap_or_default();
                         let number = mr["iid"].as_u64().unwrap_or_default();
                         Found {
                             target: Target {
@@ -687,17 +907,12 @@ impl HostApi for Gitlab {
                             summary: ChangeRequestSummary {
                                 provider: String::new(),
                                 number,
-                                title: if draft {
-                                    undrafted(title, &DRAFT)
-                                } else {
-                                    title
-                                }
-                                .into(),
+                                title: title(mr),
                                 url: String::new(),
                                 state: state(mr),
                                 base_ref: string(&mr["target_branch"]),
                                 head_ref: string(&mr["source_branch"]),
-                                is_draft: draft,
+                                is_draft: is_draft(mr),
                                 review_decision: Default::default(),
                             },
                         }

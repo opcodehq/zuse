@@ -5,8 +5,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 use zuse_protocol::change_request_assessment::{check_failed, check_status, valid_head_oid};
-use zuse_protocol::code_hosts::CodeHostSource;
-use zuse_protocol::{ChangeRequestCheck, ChangeRequestState};
+use zuse_protocol::{ChangeRequestCheck, ChangeRequestMergeMethod, ChangeRequestState};
 
 use super::address::{self, Target};
 use super::connections::Connection;
@@ -93,7 +92,11 @@ pub(super) struct Shared {
     pub(super) refresh: RefreshHub,
     reads: Mutex<HashMap<String, Slot>>,
     pauses: Mutex<HashMap<String, Pause>>,
+    /// Diffs of two fixed commits, which never change.
+    pub(super) kept: Kept,
 }
+
+pub(super) type Kept = Arc<Mutex<HashMap<String, Arc<str>>>>;
 
 impl Shared {
     /// Reads already running finish into their old slot, which nobody reads.
@@ -173,8 +176,13 @@ impl Hosted {
         let site = connection.site.clone();
         let viewer = connection.account.clone().unwrap_or_default();
         let api: Arc<dyn HostApi> = match connection.kind {
-            CodeHostKind::Bitbucket => Arc::new(bitbucket::Bitbucket { http }),
+            CodeHostKind::Bitbucket => Arc::new(bitbucket::Bitbucket { http, viewer }),
             CodeHostKind::Gitea => Arc::new(gitea::Gitea { http, viewer }),
+            CodeHostKind::Azure => Arc::new(azure::Azure {
+                http,
+                site,
+                kept: hosts.inner.shared.kept.clone(),
+            }),
             // GitHub never has a saved connection.
             CodeHostKind::Gitlab | CodeHostKind::Github => {
                 Arc::new(gitlab::Gitlab { http, site, viewer })
@@ -214,7 +222,8 @@ impl Hosted {
         let mut detail = self.api.detail(target).await?;
         detail.url = url.to_owned();
         detail.number = target.number;
-        detail.host = Some(self.connection.kind.info());
+        // A host that knows what the repository allows has narrowed this.
+        detail.host.get_or_insert_with(|| self.connection.info());
         if let Some(viewer) = self.connection.account.as_deref().filter(|v| !v.is_empty()) {
             let mine = |login: &str| login.eq_ignore_ascii_case(viewer);
             detail.viewer_did_author = Some(mine(&detail.author.login));
@@ -566,15 +575,14 @@ impl CodeHost for Hosted {
         let info = self.connection.kind.info();
         let name = &info.name;
         match error {
-            ChangeRequestError::Authentication if self.connection.source == CodeHostSource::Cli => {
-                format!(
-                    "{name} refused glab's sign-in. Run glab auth login --hostname {} again.",
-                    self.connection.site.host()
-                )
-            }
-            ChangeRequestError::Authentication => format!(
-                "{name} refused this sign-in. Check the token's access, or connect again in Settings → Pull requests."
-            ),
+            ChangeRequestError::Authentication => match self.connection.tool() {
+                Some((tool, sign_in)) => {
+                    format!("{name} refused {tool}'s sign-in. Run {sign_in} again.")
+                }
+                None => format!(
+                    "{name} refused this sign-in. Check the token's access, or connect again in Settings → Pull requests."
+                ),
+            },
             ChangeRequestError::NotConnected => {
                 format!("{name} isn't connected. Connect it in Settings → Pull requests.")
             }
@@ -610,12 +618,16 @@ pub(super) async fn verified(
     let name = connection.kind.name();
     let host = Hosted::new(hosts, connection.clone());
     match host.api.viewer().await {
-        Ok(account) => Ok(Connection {
-            account: (!account.is_empty()).then_some(account),
-            ..connection
-        }),
+        Ok(account) => {
+            let mut connection = connection;
+            connection.account = (!account.is_empty()).then_some(account);
+            Ok(connection)
+        }
         Err(
-            Failure::Error(ChangeRequestError::Authentication) | Failure::Refused(401 | 403, _),
+            Failure::Error(ChangeRequestError::Authentication)
+            | Failure::Refused(401 | 403, _)
+            // A redirect to a sign-in page.
+            | Failure::Elsewhere(_),
         ) => Err(format!(
             "{name} didn't accept this token. Check that it's complete, hasn't expired and has the access listed here."
         )),
@@ -667,6 +679,21 @@ pub(super) fn not_pushed(name: &str) -> Failure {
     refused(format!(
         "The branch on {name} isn't at your latest commit. Push it, then try again."
     ))
+}
+
+/// The merge methods a repository allows, as its own setting names them. All of
+/// them when it doesn't say.
+pub(super) fn allowing(
+    kind: CodeHostKind,
+    allowed: impl Fn(ChangeRequestMergeMethod) -> bool,
+) -> CodeHostInfo {
+    let mut info = kind.info();
+    let all = info.merge_methods.clone();
+    info.merge_methods.retain(|method| allowed(*method));
+    if info.merge_methods.is_empty() {
+        info.merge_methods = all;
+    }
+    info
 }
 
 pub(super) const HEAD_MOVED: &str =

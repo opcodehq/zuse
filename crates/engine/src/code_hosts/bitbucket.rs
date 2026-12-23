@@ -12,6 +12,8 @@ use super::*;
 
 pub(super) struct Bitbucket {
     pub(super) http: Http,
+    /// Empty for a token that belongs to no person.
+    pub(super) viewer: String,
 }
 
 type Answer<T> = std::result::Result<T, Failure>;
@@ -57,7 +59,9 @@ fn check(status: &Value) -> ChangeRequestCheck {
         Some("SUCCESSFUL") => ("COMPLETED", "SUCCESS"),
         Some("FAILED") => ("COMPLETED", "FAILURE"),
         Some("STOPPED") => ("COMPLETED", "CANCELLED"),
-        _ => ("IN_PROGRESS", ""),
+        Some("INPROGRESS") => ("IN_PROGRESS", ""),
+        // A state added later must not hold a request back for ever.
+        _ => ("COMPLETED", "NEUTRAL"),
     };
     ChangeRequestCheck {
         name: status["name"]
@@ -111,7 +115,9 @@ fn conversation(comments: &[Value]) -> (Vec<ChangeRequestComment>, Vec<ChangeReq
             created_at: string(&comment["created_on"]),
             ..Default::default()
         };
-        let gone = comment["deleted"] == true || comment["pending"] == true;
+        let gone = comment["deleted"] == true
+            || comment["pending"] == true
+            || mapped.body.trim().is_empty();
         if let Some((_, thread)) = threads.iter_mut().find(|(id, _)| *id == root) {
             if !gone {
                 thread.comments.push(mapped);
@@ -162,6 +168,23 @@ fn conversation(comments: &[Value]) -> (Vec<ChangeRequestComment>, Vec<ChangeReq
     (plain, threads)
 }
 
+fn decision(pr: &Value) -> ChangeRequestReviewDecision {
+    let said = |state: &str| {
+        pr["participants"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|participant| participant["state"] == state)
+    };
+    if said("changes_requested") {
+        ChangeRequestReviewDecision::ChangesRequested
+    } else if said("approved") {
+        ChangeRequestReviewDecision::Approved
+    } else {
+        Default::default()
+    }
+}
+
 /// A name in Bitbucket's filter language.
 fn quoted(text: &str) -> String {
     format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
@@ -187,6 +210,10 @@ impl Bitbucket {
             }
         }
         Ok(items)
+    }
+
+    fn requested(&self, reviewers: &[Value]) -> bool {
+        !self.viewer.is_empty() && reviewers.iter().any(|user| login(user) == self.viewer)
     }
 
     /// Pull requests carry twelve characters of each commit.
@@ -235,15 +262,16 @@ impl HostApi for Bitbucket {
         let path = request(target);
         let pr = self.http.get(&path).await?;
         let open = state(&pr) == ChangeRequestState::Open;
+        let conflicts = format!("{path}/conflicts");
         let (comments, statuses, commits) = (
             format!("{path}/comments"),
             format!("{path}/statuses"),
             format!("{path}/commits"),
         );
         let diffstat = format!("{path}/diffstat");
-        let ((comments, statuses, commits), (files, head, base)) = futures::try_join!(
+        let ((comments, statuses, commits), (files, head, base), conflicts) = futures::try_join!(
             try_join3(
-                self.values(&comments, 6),
+                self.values(&comments, 10),
                 async { optional(self.values(&statuses, 2).await) },
                 async { optional(self.values(&commits, 3).await) },
             ),
@@ -252,9 +280,19 @@ impl HostApi for Bitbucket {
                 self.full_hash(&pr["source"], &target.repository),
                 self.full_hash(&pr["destination"], &target.repository),
             ),
+            async {
+                if open {
+                    optional(self.http.get(&conflicts).await)
+                } else {
+                    Ok(None)
+                }
+            },
         )?;
         let (comments, threads) = conversation(&comments);
         let participants = || pr["participants"].as_array().into_iter().flatten();
+        let requested = pr["reviewers"]
+            .as_array()
+            .map(|people| self.requested(people));
         let reviews: Vec<_> = participants()
             .filter_map(|participant| {
                 let state = match participant["state"].as_str() {
@@ -271,20 +309,18 @@ impl HostApi for Bitbucket {
                 })
             })
             .collect();
-        let decision = if reviews.iter().any(|r| r.state == "CHANGES_REQUESTED") {
-            "CHANGES_REQUESTED"
-        } else if !reviews.is_empty() {
-            "APPROVED"
-        } else {
-            ""
-        };
-        let conflicts = files.as_ref().map(|files| {
+        let decision = decision(&pr);
+        let listed = conflicts.as_ref().and_then(|found| {
+            let found = found["values"].as_array().or(found.as_array())?;
+            Some(!found.is_empty())
+        });
+        let conflicts = listed.or(files.as_ref().map(|files| {
             files.iter().any(|file| {
                 file["status"]
                     .as_str()
                     .is_some_and(|status| status.contains("conflict"))
             })
-        });
+        }));
         let files: Vec<_> = files
             .unwrap_or_default()
             .iter()
@@ -323,7 +359,13 @@ impl HostApi for Bitbucket {
             }
             .into(),
             is_draft: pr["draft"] == true,
-            review_decision: decision.into(),
+            viewer_review_requested: requested,
+            review_decision: match decision {
+                ChangeRequestReviewDecision::ChangesRequested => "CHANGES_REQUESTED",
+                ChangeRequestReviewDecision::Approved => "APPROVED",
+                _ => "",
+            }
+            .into(),
             mergeable: match conflicts {
                 Some(true) => "CONFLICTING",
                 Some(false) if open => "MERGEABLE",
@@ -414,9 +456,7 @@ impl HostApi for Bitbucket {
                 let strategy = match method {
                     ChangeRequestMergeMethod::Squash => "squash",
                     ChangeRequestMergeMethod::Merge => "merge_commit",
-                    ChangeRequestMergeMethod::Rebase => {
-                        return Err(refused("Bitbucket can't rebase when merging here."));
-                    }
+                    ChangeRequestMergeMethod::Rebase => "rebase_fast_forward",
                 };
                 // The merge call takes no commit to match, so the head is
                 // compared just before it.
@@ -467,18 +507,30 @@ impl HostApi for Bitbucket {
                     .map(|user| json!({ "uuid": user["uuid"] }))
                     .collect();
                 let workspace = target.repository.split('/').next().unwrap_or_default();
+                // Members can't be searched by name, only listed.
+                let members = self
+                    .values(&format!("/workspaces/{workspace}/members"), 20)
+                    .await?;
                 for reviewer in reviewers {
-                    let filter = encode(&format!("user.nickname={}", quoted(&reviewer)));
-                    let found = self
-                        .http
-                        .get(&format!("/workspaces/{workspace}/members?q={filter}"))
-                        .await?;
-                    let id = &found["values"][0]["user"]["uuid"];
-                    if !id.is_string() {
+                    let named = |user: &Value| {
+                        ["nickname", "display_name", "account_id"]
+                            .iter()
+                            .any(|key| {
+                                user[*key]
+                                    .as_str()
+                                    .is_some_and(|name| name.eq_ignore_ascii_case(&reviewer))
+                            })
+                    };
+                    let id = members
+                        .iter()
+                        .map(|member| &member["user"])
+                        .find(|user| named(user))
+                        .map(|user| user["uuid"].clone());
+                    let Some(id) = id else {
                         return Err(refused(format!(
                             "{reviewer} isn't a member of this Bitbucket workspace."
                         )));
-                    }
+                    };
                     let id = json!({ "uuid": id });
                     if !ids.contains(&id) {
                         ids.push(id);
@@ -525,7 +577,9 @@ impl HostApi for Bitbucket {
         let found = self
             .http
             .get(&format!(
-                "{}/pullrequests?{query}&sort=-updated_on&pagelen=50&page={page}",
+                // The list leaves these out unless asked.
+                "{}/pullrequests?{query}&sort=-updated_on&pagelen=50&page={page}\
+                 &fields=%2Bvalues.reviewers,%2Bvalues.participants",
                 repo(repository)
             ))
             .await?;
@@ -540,13 +594,19 @@ impl HostApi for Bitbucket {
                 head_ref_oid: String::new(),
                 ci: Default::default(),
                 viewer_did_author: None,
-                viewer_review_requested: (filter == ChangeRequestFilter::Reviewing).then_some(true),
+                viewer_review_requested: if filter == ChangeRequestFilter::Reviewing {
+                    Some(true)
+                } else {
+                    pr["reviewers"]
+                        .as_array()
+                        .map(|people| self.requested(people))
+                },
                 number: pr["id"].as_u64().unwrap_or_default(),
                 title: string(&pr["title"]),
                 url: String::new(),
                 state: state(pr),
                 is_draft: pr["draft"] == true,
-                review_decision: Default::default(),
+                review_decision: decision(pr),
                 additions: 0,
                 deletions: 0,
                 mergeability: ChangeRequestMergeability::Unknown,
@@ -570,7 +630,7 @@ impl HostApi for Bitbucket {
             let requests = self
                 .http
                 .get(&format!(
-                    "{}/pullrequests?state=OPEN&state=MERGED&state=DECLINED&q={filter}&sort=-updated_on&pagelen=20",
+                    "{}/pullrequests?state=OPEN&state=MERGED&state=DECLINED&state=SUPERSEDED&q={filter}&sort=-updated_on&pagelen=20",
                     repo(into)
                 ))
                 .await;
@@ -657,32 +717,46 @@ impl HostApi for Bitbucket {
     }
 
     async fn log(&self, target: &Target, check: &ChangeRequestCheck) -> Answer<Option<String>> {
-        // Only Bitbucket Pipelines keeps its logs here, at
-        // `…/pipelines/results/12` or `…#!/results/12`.
-        let build = check
-            .details_url
-            .contains("/pipelines/")
-            .then(|| check.details_url.rsplit_once("/results/"))
-            .flatten()
-            .and_then(|(_, rest)| rest.split(['/', '?', '#']).next())
-            .and_then(|number| number.parse::<u64>().ok());
-        let Some(build) = build else {
+        // Only this repository's own pipelines have a log here, and a check's
+        // link is whatever its author wrote.
+        let Some(build) = build_number(&target.repository, &check.details_url) else {
             return Ok(None);
         };
         let steps = format!("{}/pipelines/{build}/steps", repo(&target.repository));
-        let steps_found = self.values(&steps, 2).await?;
-        let failed = steps_found.iter().find(|step| {
+        let found = self.values(&steps, 2).await?;
+        let failed = found.iter().filter(|step| {
             matches!(
                 step["state"]["result"]["name"].as_str(),
                 Some("FAILED" | "ERROR")
             )
         });
-        let Some(id) = failed.and_then(|step| step["uuid"].as_str()) else {
-            return Ok(None);
-        };
-        self.http
-            .log(&format!("{steps}/{}/log", encode(id)))
-            .await
-            .map(Some)
+        let mut logs = String::new();
+        for step in failed.take(3) {
+            let Some(id) = step["uuid"].as_str() else {
+                continue;
+            };
+            let log = self.http.log(&format!("{steps}/{}/log", encode(id))).await;
+            if let Some(log) = optional(log)? {
+                let name = step["name"].as_str().unwrap_or("Step");
+                logs.push_str(&format!("{name}\n{}\n", log.trim_end()));
+            }
+        }
+        Ok((!logs.is_empty()).then_some(logs))
     }
+}
+
+/// The number in `…/pipelines/results/12`, or in the older
+/// `…/addon/pipelines/home#!/results/12`.
+fn build_number(repository: &str, link: &str) -> Option<u64> {
+    let path = link.strip_prefix("https://bitbucket.org/")?;
+    let (start, rest) = path.split_at_checked(repository.len())?;
+    if !start.eq_ignore_ascii_case(repository) {
+        return None;
+    }
+    rest.strip_prefix("/pipelines/results/")
+        .or_else(|| rest.strip_prefix("/addon/pipelines/home#!/results/"))?
+        .split(['/', '?', '#'])
+        .next()?
+        .parse()
+        .ok()
 }

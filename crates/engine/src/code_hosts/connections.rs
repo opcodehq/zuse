@@ -1,6 +1,7 @@
 //! Sign-ins for this computer. One set per device, whichever account or
 //! workspace is open: a token entered in Settings, kept in a private file like
-//! the GitHub App session, or the login `glab` already has.
+//! the GitHub App session, or the login a host's own tool already has: `glab`
+//! for GitLab, `fj` for Gitea and Forgejo, `az` for Azure DevOps.
 use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -20,6 +21,8 @@ use crate::source_control::GitHubCommandLauncher;
 
 const FILE: &str = "code-hosts.json";
 const BITBUCKET_API: &str = "https://api.bitbucket.org/2.0";
+/// Azure DevOps, as `az` names it when asked for a token.
+const AZURE_RESOURCE: &str = "499b84ac-1321-427f-aa17-267ca6975798";
 const CLI_TIMEOUT: Duration = Duration::from_secs(10);
 /// A login found, and one that isn't there, are asked for again after this.
 const CLI_FOUND: Duration = Duration::from_secs(5 * 60);
@@ -46,6 +49,7 @@ struct Saved {
     address: String,
     #[serde(default)]
     username: String,
+    #[serde(with = "secret")]
     token: Zeroizing<String>,
     #[serde(default)]
     account: Option<String>,
@@ -68,6 +72,7 @@ impl Connection {
             (CodeHostKind::Gitea, "") => {
                 return Err("Enter the server's address, such as codeberg.org.".into());
             }
+            (CodeHostKind::Azure, address) => Some(Site::parse_azure(address)?),
             (_, address) => Some(Site::parse(address)?),
         }
         .ok_or("Enter the server's address.")?;
@@ -83,7 +88,7 @@ impl Connection {
             return Err("This isn't a complete access token. Copy it again.".into());
         }
         Ok(Self {
-            id: format!("{}:{}", kind.id(), site.address()),
+            id: id(kind, &site),
             kind,
             site,
             username: if kind == CodeHostKind::Bitbucket {
@@ -100,6 +105,10 @@ impl Connection {
     pub(super) fn auth(&self) -> Auth {
         match self.kind {
             CodeHostKind::Gitea => Auth::Token(self.token.clone()),
+            // A personal access token has no user; `az` gives another kind.
+            CodeHostKind::Azure if self.source == CodeHostSource::Token => {
+                Auth::Basic(String::new(), self.token.clone())
+            }
             CodeHostKind::Bitbucket if !self.username.is_empty() => {
                 Auth::Basic(self.username.clone(), self.token.clone())
             }
@@ -119,6 +128,20 @@ impl Connection {
         self.site.repository(self.kind, remote)
     }
 
+    /// The tool behind a sign-in that isn't kept here, and how to renew it.
+    pub(super) fn tool(&self) -> Option<(&'static str, String)> {
+        let host = self.site.authority();
+        if self.source == CodeHostSource::Token {
+            return None;
+        }
+        match self.kind {
+            CodeHostKind::Gitlab => Some(("glab", format!("glab auth login --hostname {host}"))),
+            CodeHostKind::Gitea => Some(("fj", format!("fj --host {host} auth add-token"))),
+            CodeHostKind::Azure => Some(("az", "az login".into())),
+            CodeHostKind::Github | CodeHostKind::Bitbucket => None,
+        }
+    }
+
     fn row(&self, error: Option<String>) -> CodeHostConnection {
         CodeHostConnection {
             id: self.id.clone(),
@@ -132,7 +155,74 @@ impl Connection {
     }
 }
 
+mod secret {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+    use zeroize::Zeroizing;
+
+    pub(super) fn serialize<S: Serializer>(
+        value: &Zeroizing<String>,
+        out: S,
+    ) -> Result<S::Ok, S::Error> {
+        value.as_str().serialize(out)
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        from: D,
+    ) -> Result<Zeroizing<String>, D::Error> {
+        String::deserialize(from).map(Zeroizing::new)
+    }
+}
+
+/// By connection id.
 type CliLogins = HashMap<String, (Instant, Option<Connection>)>;
+
+/// The hosts' own command-line tools.
+pub(super) struct Tools {
+    pub(super) glab: String,
+    pub(super) az: String,
+    pub(super) fj: String,
+    /// Where `fj` keeps its logins; the first that exists counts.
+    pub(super) fj_keys: Vec<PathBuf>,
+}
+
+impl Default for Tools {
+    fn default() -> Self {
+        let home = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_default();
+        let fj_keys = if cfg!(target_os = "macos") {
+            ["forgejo-cli", "Cyborus"]
+                .map(|name| {
+                    home.join("Library/Application Support")
+                        .join(format!("{name}.forgejo-cli/keys.json"))
+                })
+                .to_vec()
+        } else if cfg!(windows) {
+            let data = std::env::var_os("APPDATA")
+                .map(PathBuf::from)
+                .unwrap_or_default();
+            ["forgejo-cli", "Cyborus"]
+                .map(|name| data.join(name).join("forgejo-cli/data/keys.json"))
+                .to_vec()
+        } else {
+            let data = std::env::var_os("XDG_DATA_HOME")
+                .map(PathBuf::from)
+                .filter(|path| path.is_absolute())
+                .unwrap_or_else(|| home.join(".local/share"));
+            vec![data.join("forgejo-cli/keys.json")]
+        };
+        Self {
+            glab: "glab".into(),
+            az: "az".into(),
+            fj: "fj".into(),
+            fj_keys,
+        }
+    }
+}
+
+fn id(kind: CodeHostKind, site: &Site) -> String {
+    format!("{}:{}", kind.id(), site.address())
+}
 
 pub(super) struct Connections {
     path: PathBuf,
@@ -141,7 +231,7 @@ pub(super) struct Connections {
     /// One write at a time.
     writes: Mutex<()>,
     cli: tokio::sync::Mutex<CliLogins>,
-    glab: String,
+    tools: Tools,
 }
 
 impl Connections {
@@ -156,15 +246,15 @@ impl Connections {
             launcher: OnceLock::new(),
             writes: Mutex::new(()),
             cli: Default::default(),
-            glab: "glab".into(),
+            tools: Tools::default(),
         }
     }
 
     #[cfg(test)]
-    pub(super) fn for_tests(data_dir: &Path, bitbucket_api: &str, glab: &str) -> Self {
+    pub(super) fn for_tests(data_dir: &Path, bitbucket_api: &str, tools: Tools) -> Self {
         Self {
             bitbucket_api: bitbucket_api.into(),
-            glab: glab.into(),
+            tools,
             ..Self::new(data_dir)
         }
     }
@@ -178,6 +268,7 @@ impl Connections {
         match connection.kind {
             CodeHostKind::Bitbucket => self.bitbucket_api.trim_end_matches('/').to_owned(),
             CodeHostKind::Gitea => format!("{web}/api/v1"),
+            CodeHostKind::Azure => web.to_owned(),
             CodeHostKind::Gitlab | CodeHostKind::Github => format!("{web}/api/v4"),
         }
     }
@@ -259,11 +350,10 @@ impl Connections {
             .max_by_key(|c| c.site.web().len());
         match saved {
             Some(connection) => Some(connection),
-            None if kind == CodeHostKind::Gitlab => self
-                .cli_login(web.host())
+            None => self
+                .cli_login(kind, web)
                 .await
                 .filter(|c| c.site.contains(url)),
-            None => None,
         }
     }
 
@@ -271,16 +361,25 @@ impl Connections {
         if let Some(found) = self.saved_for(remote) {
             return Some(found);
         }
-        // `glab` also knows self-hosted servers by address; another host's
-        // site is never one of them.
-        if recognize(remote).is_some_and(|(kind, _)| kind != CodeHostKind::Gitlab)
-            || !remote.host.contains('.')
-        {
-            return None;
+        for (kind, site) in tool_sites(remote) {
+            if let Some(connection) = self.cli_login(kind, &site).await
+                && let Some(repository) = connection.repository(remote)
+            {
+                return Some((connection, repository));
+            }
         }
-        let connection = self.cli_login(&remote.host).await?;
-        let repository = connection.repository(remote)?;
-        Some((connection, repository))
+        None
+    }
+
+    /// The saved sign-in a board identity (`host/path`) belongs to.
+    pub(super) fn for_board(&self, identity: &str) -> Option<(Connection, String)> {
+        self.saved()
+            .into_iter()
+            .filter_map(|c| {
+                let repository = c.site.board_repository(c.kind, identity)?;
+                Some((c, repository))
+            })
+            .max_by_key(|(c, _)| c.site.web().len())
     }
 
     fn saved_for(&self, remote: &Remote) -> Option<(Connection, String)> {
@@ -296,8 +395,10 @@ impl Connections {
             return Some(connection);
         }
         let logins = self.cli.try_lock().ok()?;
-        let connection = logins.get(&remote.host)?.1.clone()?;
-        connection.repository(remote).map(|_| connection)
+        tool_sites(remote)
+            .into_iter()
+            .filter_map(|(kind, site)| logins.get(&id(kind, &site))?.1.clone())
+            .find(|connection| connection.repository(remote).is_some())
     }
 
     /// Every sign-in with its account, checked with the host so a revoked
@@ -305,22 +406,25 @@ impl Connections {
     pub(super) async fn list(&self, hosts: &CodeHosts) -> Vec<CodeHostConnection> {
         let saved = self.saved();
         let taken: HashSet<String> = saved.iter().map(|c| c.id.clone()).collect();
-        let known: Vec<String> = {
+        let mut known: Vec<(CodeHostKind, Site)> = {
             let mut logins = self.cli.lock().await;
-            let hosts = logins
-                .iter()
-                .filter(|(_, (_, login))| login.is_some())
-                .map(|(host, _)| host.clone())
-                .chain(["gitlab.com".into()])
-                .collect::<HashSet<_>>();
             // Opening Settings is how a person checks a login they just made.
-            logins.clear();
-            hosts.into_iter().collect()
+            logins
+                .drain()
+                .filter_map(|(_, (_, login))| login.map(|login| (login.kind, login.site)))
+                .collect()
         };
+        known.extend(Site::public(CodeHostKind::Gitlab).map(|site| (CodeHostKind::Gitlab, site)));
+        known.extend(
+            self.fj_logins()
+                .into_keys()
+                .filter_map(|host| Some((CodeHostKind::Gitea, Site::parse(&host).ok()?))),
+        );
+        let mut taken = taken;
         let mut connections = saved;
-        for host in known {
-            if let Some(login) = self.cli_login(&host).await
-                && !taken.contains(&login.id)
+        for (kind, site) in known {
+            if taken.insert(id(kind, &site))
+                && let Some(login) = self.cli_login(kind, &site).await
             {
                 connections.push(login);
             }
@@ -346,13 +450,14 @@ impl Connections {
         rows
     }
 
-    /// The login `glab` holds for one server, if any.
-    async fn cli_login(&self, host: &str) -> Option<Connection> {
+    /// The login a host's own tool holds for one server, if any.
+    async fn cli_login(&self, kind: CodeHostKind, site: &Site) -> Option<Connection> {
         if self.launcher.get().is_some_and(|l| l.is_required()) {
             return None;
         }
+        let id = id(kind, site);
         let mut logins = self.cli.lock().await;
-        if let Some((at, login)) = logins.get(host) {
+        if let Some((at, login)) = logins.get(&id) {
             let ttl = if login.is_some() {
                 CLI_FOUND
             } else {
@@ -362,13 +467,77 @@ impl Connections {
                 return login.clone();
             }
         }
-        let login = self.read_cli_login(host).await;
-        logins.insert(host.to_owned(), (Instant::now(), login.clone()));
+        let found = match kind {
+            CodeHostKind::Gitlab => self.glab_login(&site.authority()).await,
+            CodeHostKind::Gitea => self.fj_login(site).await,
+            CodeHostKind::Azure => self.az_login(site).await,
+            CodeHostKind::Github | CodeHostKind::Bitbucket => None,
+        };
+        let login = found.map(|(token, account)| Connection {
+            id: id.clone(),
+            kind,
+            site: site.clone(),
+            username: String::new(),
+            token,
+            account,
+            source: CodeHostSource::Cli,
+        });
+        logins.insert(id, (Instant::now(), login.clone()));
         login
     }
 
-    async fn read_cli_login(&self, host: &str) -> Option<Connection> {
-        let site = Site::parse(host).ok()?;
+    /// The access token `az` gives for Azure DevOps. Only its own cloud takes
+    /// one; a company's server has its own sign-in.
+    async fn az_login(&self, site: &Site) -> Option<Login> {
+        if site.host() != "dev.azure.com" {
+            return None;
+        }
+        let args = [
+            "account",
+            "get-access-token",
+            "--resource",
+            AZURE_RESOURCE,
+            "--query",
+            "accessToken",
+            "--output",
+            "tsv",
+        ];
+        let token = self.run(&self.tools.az, &args).await?;
+        let args = ["account", "show", "--query", "user.name", "--output", "tsv"];
+        let account = self.run(&self.tools.az, &args).await;
+        (!token.is_empty()).then(|| (token, account.map(|name| name.to_string())))
+    }
+
+    /// What `fj` saved, by host. A login says whether it has to be renewed.
+    fn fj_logins(&self) -> HashMap<String, (Zeroizing<String>, bool)> {
+        let bytes = self
+            .tools
+            .fj_keys
+            .iter()
+            .find_map(|path| std::fs::read(path).ok())
+            .map(Zeroizing::new)
+            .unwrap_or_default();
+        let keys: FjKeys = serde_json::from_slice(&bytes).unwrap_or_default();
+        keys.hosts
+            .into_iter()
+            .map(|(host, key)| (host.to_ascii_lowercase(), (key.token, key.kind == "OAuth")))
+            .collect()
+    }
+
+    async fn fj_login(&self, site: &Site) -> Option<Login> {
+        let host = site.authority();
+        let (token, expires) = self.fj_logins().remove(&host)?;
+        if !expires {
+            return Some((token, None));
+        }
+        // Any request makes fj renew an expired login. It looks at the
+        // current folder's repository even when told the server.
+        self.run(&self.tools.fj, &["--host", site.web(), "whoami"])
+            .await?;
+        Some((self.fj_logins().remove(&host)?.0, None))
+    }
+
+    async fn glab_login(&self, host: &str) -> Option<Login> {
         self.glab(&["config", "get", "token", "--host", host])
             .await
             .filter(|token| !token.is_empty())?;
@@ -404,19 +573,15 @@ impl Connections {
                 .map(|user| user.to_string())
                 .filter(|user| !user.is_empty());
         }
-        Some(Connection {
-            id: format!("gitlab:{}", site.address()),
-            kind: CodeHostKind::Gitlab,
-            site,
-            username: String::new(),
-            token,
-            account,
-            source: CodeHostSource::Cli,
-        })
+        Some((token, account))
     }
 
     async fn glab(&self, args: &[&str]) -> Option<Zeroizing<String>> {
-        let mut command = tokio::process::Command::new(&self.glab);
+        self.run(&self.tools.glab, args).await
+    }
+
+    async fn run(&self, program: &str, args: &[&str]) -> Option<Zeroizing<String>> {
+        let mut command = tokio::process::Command::new(program);
         zuse_providers::compose_login_shell_path(&mut command);
         #[cfg(windows)]
         {
@@ -431,6 +596,9 @@ impl Connections {
             "CI_JOB_TOKEN",
         ] {
             command.env(name, "");
+        }
+        if let Some(home) = std::env::var_os("HOME") {
+            command.current_dir(home);
         }
         command
             .env("GLAB_ENABLE_CI_AUTOLOGIN", "false")
@@ -450,6 +618,39 @@ impl Connections {
         std::str::from_utf8(&stdout)
             .ok()
             .map(|text| Zeroizing::new(text.trim().to_owned()))
+    }
+}
+
+/// A token, and the account when the tool names it.
+type Login = (Zeroizing<String>, Option<String>);
+
+#[derive(Default, Deserialize)]
+struct FjKeys {
+    #[serde(default)]
+    hosts: HashMap<String, FjKey>,
+}
+
+#[derive(Deserialize)]
+struct FjKey {
+    #[serde(rename = "type", default)]
+    kind: String,
+    #[serde(with = "secret")]
+    token: Zeroizing<String>,
+}
+
+/// Where a tool may be signed in for this remote. A server whose address says
+/// nothing about its software is looked for in the tools that keep a list.
+fn tool_sites(remote: &Remote) -> Vec<(CodeHostKind, Site)> {
+    match recognize(remote) {
+        Some(found) => vec![found],
+        None if remote.host.contains('.') => remote
+            .site()
+            .into_iter()
+            .flat_map(|site| {
+                [CodeHostKind::Gitlab, CodeHostKind::Gitea].map(|kind| (kind, site.clone()))
+            })
+            .collect(),
+        None => Vec::new(),
     }
 }
 

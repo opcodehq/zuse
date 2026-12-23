@@ -6,9 +6,10 @@
 //! caching, polling and wording they share.
 //!
 //! A host is recognized from a remote or link by its address: the public sites,
-//! servers added in Settings, and servers `glab` is signed in to. A credential
-//! is only ever sent to the address it belongs to.
+//! servers added in Settings, and servers a host's own command-line tool is
+//! signed in to. A credential is only ever sent to the address it belongs to.
 mod address;
+mod azure;
 mod bitbucket;
 mod connections;
 mod gitea;
@@ -217,6 +218,9 @@ impl CodeHosts {
         // GitHub's `owner/name` has two parts; an address comes before them.
         if repository.split('/').count() < 3 {
             return None;
+        }
+        if let Some((connection, repository)) = self.inner.connections.for_board(repository) {
+            return Some(Ok((Hosted::new(self, connection), repository)));
         }
         // Loopback and private servers are the only ones reached over HTTP.
         for scheme in ["https", "http"] {

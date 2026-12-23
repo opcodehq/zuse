@@ -9,7 +9,7 @@ use zeroize::Zeroizing;
 use crate::source_control::ChangeRequestError;
 
 const TIMEOUT: Duration = Duration::from_secs(20);
-const LIMIT: usize = 4 * 1024 * 1024;
+const LIMIT: usize = 8 * 1024 * 1024;
 /// A host that limits requests without saying for how long.
 const DEFAULT_PAUSE: Duration = Duration::from_secs(60);
 const MAX_PAUSE: Duration = Duration::from_secs(60 * 60);
@@ -97,7 +97,8 @@ impl From<Failure> for ChangeRequestError {
 }
 
 impl Http {
-    /// `path` starts with a slash and is already encoded.
+    /// `path` starts with a slash and is already encoded. A whole address is
+    /// for the parts of a host's API that are elsewhere, never one it sent.
     pub(super) async fn send(
         &self,
         method: Method,
@@ -112,7 +113,12 @@ impl Http {
         {
             return Err(ChangeRequestError::RateLimited.into());
         }
-        let request = self.client.request(method, format!("{}{path}", self.api));
+        let url = if path.starts_with('/') {
+            format!("{}{path}", self.api)
+        } else {
+            path.to_owned()
+        };
+        let request = self.client.request(method, url);
         let mut request = match &self.auth {
             Auth::Bearer(token) => request.bearer_auth(token.as_str()),
             Auth::Token(token) => {
@@ -155,7 +161,8 @@ impl Http {
                 Some(Instant::now() + pause(&headers));
             return Err(ChangeRequestError::RateLimited.into());
         }
-        if status == 401 {
+        // Azure DevOps answers 203 with its sign-in page.
+        if matches!(status, 203 | 401) {
             return Err(ChangeRequestError::Authentication.into());
         }
         if status >= 500 {
@@ -180,9 +187,31 @@ impl Http {
         self.send(Method::GET, path, None).await?.json()
     }
 
+    pub(super) async fn bytes(&self, path: &str) -> Result<Vec<u8>, Failure> {
+        Ok(self.send(Method::GET, path, None).await?.body)
+    }
+
     pub(super) async fn text(&self, path: &str) -> Result<String, Failure> {
-        let reply = self.send(Method::GET, path, None).await?;
-        Ok(String::from_utf8_lossy(&reply.body).into_owned())
+        Ok(String::from_utf8_lossy(&self.bytes(path).await?).into_owned())
+    }
+
+    /// GitLab's GraphQL API, for what its REST API leaves out. `None` when the
+    /// server doesn't know a field: servers are often years behind.
+    pub(super) async fn graphql(
+        &self,
+        url: &str,
+        query: &str,
+        variables: Value,
+    ) -> Result<Option<Value>, Failure> {
+        let body = serde_json::json!({ "query": query, "variables": variables });
+        match self.send(Method::POST, url, Some(&body)).await {
+            Ok(reply) => {
+                let mut answer = reply.json()?;
+                Ok(Some(answer["data"].take()).filter(Value::is_object))
+            }
+            Err(Failure::Refused(..)) => Ok(None),
+            Err(failure) => Err(failure),
+        }
     }
 
     /// A job log, which hosts often keep with a storage service. That address
@@ -208,13 +237,17 @@ impl Http {
         let join = if path.contains('?') { '&' } else { '?' };
         let mut items = Vec::new();
         for page in 1..=pages {
-            let value = self
-                .get(&format!("{path}{join}{size_name}={size}&page={page}"))
+            let reply = self
+                .send(
+                    Method::GET,
+                    &format!("{path}{join}{size_name}={size}&page={page}"),
+                    None,
+                )
                 .await?;
-            let Value::Array(page) = value else {
+            let Value::Array(page) = reply.json()? else {
                 return Err(ChangeRequestError::Decode.into());
             };
-            let last = page.len() < size;
+            let last = !reply.more(page.len(), size);
             items.extend(page);
             if last {
                 break;
@@ -278,6 +311,16 @@ impl Reply {
         serde_json::from_slice(&self.body).map_err(|_| ChangeRequestError::Decode.into())
     }
 
+    /// Whether another page follows. A server may send fewer than asked for on
+    /// every page, so its own word counts before the number of items.
+    pub(super) fn more(&self, items: usize, size: usize) -> bool {
+        let next = |links: &str| links.contains("rel=\"next\"") || links.contains("rel=next");
+        match self.headers.get("link").map(|links| links.to_str()) {
+            Some(Ok(links)) => items > 0 && next(links),
+            _ => items >= size,
+        }
+    }
+
     pub(super) fn count(&self, header: &str) -> Option<u64> {
         self.headers.get(header)?.to_str().ok()?.trim().parse().ok()
     }
@@ -290,8 +333,14 @@ fn pause(headers: &reqwest::header::HeaderMap) -> Duration {
             .and_then(|value| value.to_str().ok())
             .and_then(|value| value.trim().parse::<u64>().ok())
     };
+    let date = |name: &str| {
+        let at = headers.get(name)?.to_str().ok()?;
+        let at = chrono::DateTime::parse_from_rfc2822(at.trim()).ok()?;
+        u64::try_from((at.to_utc() - chrono::Utc::now()).num_seconds()).ok()
+    };
     let now = chrono::Utc::now().timestamp().max(0) as u64;
     number("retry-after")
+        .or_else(|| date("retry-after"))
         .or_else(|| number("ratelimit-reset").map(|at| at.saturating_sub(now)))
         .or_else(|| number("x-ratelimit-reset").map(|at| at.saturating_sub(now)))
         .map_or(DEFAULT_PAUSE, Duration::from_secs)
