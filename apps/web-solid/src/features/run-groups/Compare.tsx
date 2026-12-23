@@ -84,7 +84,7 @@ function Candidate(props: { member: RunGroupMember; base: string; busy: boolean;
       </div>
       <Show when={props.member.status === "failed" && props.member.error}>{error => <p class="rg-error">{error()}</p>}</Show>
       <Show when={!running() && props.member.message}>
-        {message => <div class="rg-message" tabindex={0}><Markdown text={message()} live={false} chatId={props.member.chatId} /></div>}
+        {message => <div class="t-root rg-message" tabindex={0}><Markdown text={message()} live={false} chatId={props.member.chatId} /></div>}
       </Show>
       <div class="rg-line">
         <Show when={props.member.changes}>

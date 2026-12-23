@@ -31,7 +31,7 @@ git("config", "user.name", "Dev");
 git("add", ".");
 git("commit", "-qm", "Add login");
 
-// The agent: answers the title request, then works per model. Every run waits for `go`; haiku runs out of its limit.
+// The agent: answers the title request, then works per model. Every run waits for `go`; fable runs out of its limit.
 const agent = join(work, "claude-fixture");
 writeFileSync(agent, `#!/usr/bin/env node
 const fs = require("node:fs"), path = require("node:path"), crypto = require("node:crypto");
@@ -41,7 +41,13 @@ const emit = event => fs.writeSync(1, JSON.stringify(event) + "\\n");
 const at = args.indexOf("--model");
 const model = at >= 0 ? args[at + 1] : "";
 const session = crypto.randomUUID();
-const text = value => emit({ type: "assistant", message: { role: "assistant", content: [{ type: "text", text: value }] } });
+const stream = event => emit({ type: "stream_event", event });
+const text = value => {
+  stream({ type: "content_block_start", index: 0, content_block: { type: "text", text: "" } });
+  stream({ type: "content_block_delta", index: 0, delta: { type: "text_delta", text: value } });
+  stream({ type: "content_block_stop", index: 0 });
+  emit({ type: "assistant", message: { role: "assistant", content: [{ type: "text", text: value }] } });
+};
 const LIMIT = "src/limit.ts";
 const WORK = {
   opus: {
@@ -81,7 +87,14 @@ function turn(prompt) {
     emit({ type: "result", subtype: "success", session_id: session, is_error: false, result });
     process.exit(0);
   }
+  if (prompt.includes("Count each email")) {
+    text("I'll count each email on its own.");
+    for (;;) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1000); // A follow-up runs until it is stopped.
+  }
   text("I'll look at how login works first.");
+  const id = crypto.randomUUID();
+  emit({ type: "assistant", message: { role: "assistant", content: [{ type: "tool_use", id, name: "Read", input: { file_path: path.resolve("src/login.ts") } }] } });
+  emit({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content: fs.readFileSync("src/login.ts", "utf8") }] } });
   wait();
   const plan = WORK[Object.keys(WORK).find(name => model.includes(name))];
   if (!plan) {
@@ -120,14 +133,18 @@ try {
 
   await page.eval(`document.querySelector('.cmp-root [contenteditable], .cmp-root textarea').focus()`);
   await page.type("Limit how often someone can try to log in. Five attempts a minute per email, then a clear message.");
+  await clickText("button", "No project");
+  await page.waitFor(`[...document.querySelectorAll(".cmp-menu-row")].some(e => e.textContent.includes("acme-web"))`);
+  await clickText(".cmp-menu-row", "acme-web");
   await page.press(".cmp-model");
-  await page.waitFor(`document.querySelector(".cmp-compare")`);
+  await page.waitFor(`document.querySelector(".cmp-compare:enabled") && [...document.querySelectorAll(".cmp-model-row")].some(e => e.textContent.includes("Opus 5.6"))`, 60000);
+  await new Promise(r => setTimeout(r, 400)); // The picker has settled in place.
   await page.press(".cmp-compare");
   await page.waitFor(`document.querySelector(".cmp-compare[aria-checked=true]")`);
   await page.eval(`(async () => {
     const rows = () => [...document.querySelectorAll(".cmp-model-row")];
     const picked = () => rows().filter(r => r.getAttribute("aria-selected") === "true");
-    for (const name of ["Opus", "Sonnet", "Haiku"]) {
+    for (const name of ["Opus 5.6", "Sonnet 5.6"]) {
       if (picked().some(r => r.textContent.includes(name))) continue;
       rows().find(r => r.textContent.includes(name)).click();
       await new Promise(r => setTimeout(r, 150));
@@ -152,28 +169,40 @@ try {
   await page.eval(`location.reload()`);
   await page.waitFor(`document.querySelectorAll(".rg-row").length === 3`, 30000);
 
-  await clickText(".rg-row:first-child button", "View changes");
+  await clickText(".rg-row:nth-child(2) button", "View changes");
   await page.waitFor(`document.querySelector(".ws-surface-col .ws-diffstat")`, 30000);
   await shot("06-candidate-changes");
-  // A follow-up keeps going in that candidate's own chat.
+  // A follow-up to one candidate runs in that candidate's own chat before anything is chosen.
+  await clickText(".t-tab", "Sonnet 5.6");
+  await page.waitFor(`document.querySelector('.cmp-root [contenteditable], .cmp-root textarea')`);
+  await page.eval(`document.querySelector('.cmp-root [contenteditable], .cmp-root textarea').focus()`);
+  await page.type("Count each email on its own instead of everyone together.");
+  await page.key("Enter");
+  await page.waitFor(`document.body.innerText.includes("I'll count each email on its own.")`, 30000);
+  await shot("07-follow-up-to-one");
   await clickText(".t-tab", "Compare");
-  await page.waitFor(`document.querySelectorAll(".rg-row").length === 3`);
-  await clickText(".rg-row:first-child button", "Keep this one");
-  await page.waitFor(`!document.querySelector(".rg-row") && document.querySelector(".toast")`, 60000);
-  await shot("07-kept-one");
+  await page.waitFor(`[...document.querySelectorAll(".rg-facts")].some(e => e.textContent.includes("Working"))`);
+  await page.eval(`[...document.querySelectorAll(".rg-row")].find(e => e.textContent.includes("Opus 5.6")).querySelector(".rg-actions button:last-child").click()`);
+  await page.waitFor(`[...document.querySelectorAll("[role=dialog],[role=alertdialog]")].some(e => e.textContent.includes("Keep this one?"))`);
+  await shot("08-confirm-keeping-one");
+  await clickText("[role=dialog] button, [role=alertdialog] button", "Keep this one");
+  await page.waitFor(`!document.querySelector(".rg-row") && document.querySelector(".t-column")`, 60000);
+  await shot("09-kept-thread");
   const chats = await engine.rpc("WatchChats");
-  console.log("chats", JSON.stringify((Array.isArray(chats) ? chats : chats.reset).map(c => [c.config?.model, c.archived, c.parentChatId ?? null, c.branch])));
+  console.log("chats", JSON.stringify((Array.isArray(chats) ? chats : chats.reset).map(c => [c.config?.model, c.title, c.archived, c.parentChatId ?? null, c.branch])));
 
-  await page.eval(`(() => { const e = [...document.querySelectorAll("button,[role=button],a")].find(e => /archived/i.test(e.getAttribute("aria-label") ?? "") || /^archived chats$/i.test(e.textContent.trim())); if (!e) throw new Error("no archive entry"); e.click(); })()`).catch(error => console.log(String(error)));
-  await page.waitFor(`document.querySelectorAll(".pj-archive-row").length === 2`, 15000);
-  await shot("08-others-in-archive");
-  await page.eval(`document.querySelectorAll(".pj-restore")[1].click()`);
+  await clickText("button", "Settings");
+  await page.waitFor(`[...document.querySelectorAll("button")].some(e => e.textContent.trim() === "Archived chats")`);
+  await clickText("button", "Archived chats");
+  await page.waitFor(`document.querySelectorAll(".pj-archive-row").length === 2`, 30000);
+  await shot("10-others-in-archive");
+  await page.eval(`[...document.querySelectorAll(".pj-restore")].find(e => e.getAttribute("aria-label").includes("Sonnet") || true).click()`);
   await page.waitFor(`document.querySelector(".t-column") && !document.querySelector(".pj-archive")`, 30000);
-  await shot("09-restored-candidate");
+  await shot("11-restored-candidate");
   if (page.errors.length) console.log("page errors", page.errors);
 } catch (error) {
   await page?.screenshot(join(work, "..", "best-of-n-failure.png")).catch(() => {});
-  console.log(engine?.log().slice(-3000));
+  console.log(engine?.log().slice(-5000));
   throw error;
 } finally {
   await page?.close();

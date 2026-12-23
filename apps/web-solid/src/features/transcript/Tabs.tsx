@@ -54,6 +54,9 @@ function TabStrip(props: { tabs: () => NonNullable<ReturnType<typeof conversatio
   const group = () => groupOf(props.tabs().anchor.id);
   const comparing = () => !!comparedGroup();
   const candidate = (chat: Chat) => group()?.members.some(member => member.chatId === chat.id);
+  // Candidates keep the order of the comparison; side chats follow.
+  const order = (chat: Chat) => { const at = group()?.members.findIndex(member => member.chatId === chat.id) ?? -1; return at < 0 ? Infinity : at; };
+  const side = () => (group() ? [...props.tabs().side].sort((a, b) => (order(a) === order(b) ? 0 : order(a) - order(b))) : props.tabs().side);
   const select = (chat: Chat) => (candidate(chat) ? openCandidate(chat.id) : openChat(chat.id));
   return (
     <div class="t-tab-strip" role="tablist" aria-label="Conversations" ref={(el) => (strip = el)}>
@@ -80,7 +83,7 @@ function TabStrip(props: { tabs: () => NonNullable<ReturnType<typeof conversatio
           />
         )}
       </For>
-      <For each={props.tabs().side}>
+      <For each={side()}>
         {(chat) => (
           <Tab chat={chat} title={candidate(chat) ? candidateName(chat.config) : fallbackTitle(chat, "Side chat")} active={chat.id === props.tabs().selected.id} closable={false} onSelect={() => select(chat)} side={!candidate(chat)} />
         )}

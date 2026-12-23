@@ -31,6 +31,8 @@ use crate::{DocHost, EngineError, Repos, SessionsEngine, WorkspaceHost};
 /// How often a candidate whose session says nothing is looked at again: its
 /// worktree is being created, or creating it failed.
 const POLL: Duration = Duration::from_secs(1);
+/// Longer than a usage scan is shared (`Usage::attributed`).
+const USAGE_SETTLES: Duration = Duration::from_secs(6);
 /// Chosen groups kept on disk.
 const RESOLVED_LIMIT: usize = 100;
 const MESSAGE_LIMIT: usize = 4_000;
@@ -526,11 +528,16 @@ impl Inner {
             member.changes = changes.or(member.changes);
         });
         lock(&self.read).insert(chat_id.clone(), mark);
-        // Reading usage scans the agents' logs; the result does not wait.
+        // Reading usage scans the agents' logs; the result does not wait. The
+        // scan is shared for a few seconds, so one made for a candidate that
+        // finished just before this one misses it: read again after that.
         let (inner, chat_id) = (self.clone(), chat_id.clone());
         tokio::spawn(async move {
-            if let Some(cost) = inner.cost(&chat_id).await {
-                inner.change_member(&chat_id, |member| member.cost_usd = Some(cost));
+            for delay in [Duration::ZERO, USAGE_SETTLES] {
+                tokio::time::sleep(delay).await;
+                if let Some(cost) = inner.cost(&chat_id).await {
+                    inner.change_member(&chat_id, |member| member.cost_usd = Some(cost));
+                }
             }
         });
         false
@@ -650,9 +657,19 @@ fn outcome(
         match run.map(|run| run.status) {
             Some(SessionCommandStatus::Pending) | None => {}
             Some(SessionCommandStatus::Applied) => {
-                if session.is_some_and(|s| s.status == SessionStatus::Errored) {
-                    outcome.status = RunGroupStatus::Failed;
-                }
+                // A turn can end without the agent saying anything.
+                let sent = turn_start(entries);
+                let since = |at: chrono::DateTime<Utc>| at.timestamp_millis() >= sent;
+                outcome.status = match session {
+                    Some(s) if s.status == SessionStatus::Errored => RunGroupStatus::Failed,
+                    Some(s) if s.last_completed_turn_at.is_some_and(since) => {
+                        RunGroupStatus::Finished
+                    }
+                    Some(s) if s.status == SessionStatus::Idle && since(s.updated_at) => {
+                        RunGroupStatus::Stopped
+                    }
+                    _ => RunGroupStatus::Running,
+                };
             }
             Some(SessionCommandStatus::Rejected | SessionCommandStatus::Expired) => {
                 outcome.status = RunGroupStatus::Failed;
@@ -681,6 +698,16 @@ fn outcome(
         }
     };
     outcome
+}
+
+/// When the latest prompt was sent, in milliseconds.
+fn turn_start(entries: &[SessionMessageEntry]) -> i64 {
+    let prompt = |entry: &&SessionMessageEntry| entry.role == MessageRole::User;
+    entries
+        .iter()
+        .rev()
+        .find(prompt)
+        .map_or(0, |entry| entry.created_at)
 }
 
 async fn follow(
@@ -801,5 +828,35 @@ mod tests {
             (waiting.status, waiting.message),
             (RunGroupStatus::Running, None)
         );
+    }
+
+    #[test]
+    fn a_turn_that_ends_without_a_word_is_not_left_working() {
+        let mut prompt = entry(MessageRole::User, MessageStatus::Complete, vec![text("Go")]);
+        prompt.created_at = 2_000;
+        let run: SessionCommandEntry = serde_json::from_value(serde_json::json!({
+            "id": "run", "issuedBy": "device", "issuedAt": 2_000, "status": "applied",
+            "payload": {
+                "kind": "run",
+                "messageId": "entry",
+                "request": { "prompt": "Go", "cwd": "/tmp", "sandbox": "workspace-write" },
+            },
+        }))
+        .unwrap();
+        let status = |status: &str, updated: i64, completed: Option<i64>| {
+            let at = |ms| chrono::DateTime::from_timestamp_millis(ms).unwrap();
+            let session: Session = serde_json::from_value(serde_json::json!({
+                "chatId": "chat", "deviceId": "device", "status": status, "startedAt": null,
+                "updatedAt": at(updated), "lastCompletedTurnAt": completed.map(at),
+            }))
+            .unwrap();
+            let (entries, commands) = (std::slice::from_ref(&prompt), std::slice::from_ref(&run));
+            outcome(entries, commands, Some(&session)).status
+        };
+        assert_eq!(status("idle", 3_000, Some(3_000)), RunGroupStatus::Finished);
+        assert_eq!(status("idle", 3_000, Some(1_000)), RunGroupStatus::Stopped);
+        assert_eq!(status("errored", 3_000, None), RunGroupStatus::Failed);
+        // The session still describes the turn before this prompt.
+        assert_eq!(status("idle", 1_500, Some(1_000)), RunGroupStatus::Running);
     }
 }

@@ -463,7 +463,7 @@ function PickerBody(props: { close: () => void }) {
               </Show>
             </div>
             <Show when={canCompare()}>
-              <button type="button" role="switch" class="cmp-setting-row cmp-compare" aria-label="Send to several models" aria-checked={comparing() ? "true" : "false"} onClick={() => setComparing(!comparing())}>
+              <button type="button" role="switch" class="cmp-setting-row cmp-compare" aria-label="Send to several models" aria-checked={comparing() ? "true" : "false"} disabled={!comparing() && !r().modelId} onClick={() => setComparing(!comparing())}>
                 <span class="cmp-setting-label">Send to several models</span>
                 <Show when={comparing()}><span class="cmp-setting-value">{comparedPicks()!.length} of {MAX_CANDIDATES}</span></Show>
                 <span class="toggle" data-on={comparing() ? "true" : "false"} aria-hidden="true" />
