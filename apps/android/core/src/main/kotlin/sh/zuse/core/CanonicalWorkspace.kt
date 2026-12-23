@@ -335,8 +335,7 @@ class CanonicalWorkspace(private val rpc: RpcClient) {
             )
         }
 
-    suspend fun send(item: PendingMessage, choices: CloudChatChoices? = null): JsonElement =
-        queue(item.sessionId, runCommand(item, choices))
+    suspend fun send(item: PendingMessage): JsonElement = queue(item.sessionId, runCommand(item))
 
     /** Sends one session command to the chat's computer. */
     suspend fun queue(chatId: String, command: JsonElement): JsonElement =
@@ -362,15 +361,8 @@ class CanonicalWorkspace(private val rpc: RpcClient) {
         rpc.call(action.method, obj("chatId" to chatId.json(), "id" to row.id.json()))
             .flag(if (action == QueueAction.Remove) "removed" else "sent")
 
-    /**
-     * The run a message starts, from the chat's resolved agent and folder. A cloud chat's message
-     * carries the model and permissions picked for it ([choices]).
-     */
-    suspend fun runCommand(
-        item: PendingMessage,
-        choices: CloudChatChoices? = null,
-        addedTo: String? = null,
-    ): JsonObject {
+    /** The run a message starts, from the chat's resolved agent and folder. */
+    suspend fun runCommand(item: PendingMessage): JsonObject {
         val paths = item.files()
         val prompt =
             if (paths.isEmpty()) item.text
@@ -379,12 +371,11 @@ class CanonicalWorkspace(private val rpc: RpcClient) {
                     MessageQueue.ATTACHMENT_NOTE +
                     paths.joinToString("\n") { "- $it" })
         // Checks before QueueCommand fail as IllegalArgumentException: the message was never sent.
-        // A session added to a cloud chat isn't listed until its first message; its chat's row stands in.
         val chat =
-            requireNotNull(row(item.sessionId, addedTo)) {
+            requireNotNull(row(item.sessionId, null)) {
                 "This chat is no longer on the host."
             }
-        val config = choices?.applied(chat.field("config"), item.sessionId) ?: chat.field("config")
+        val config = chat.field("config")
         val harness = requireNotNull(config.text("harness")) { "Choose an agent for this chat." }
         val sandbox = AccessLevel.sandbox(config.text("sandbox") ?: AccessLevel.ASK)
         val request =

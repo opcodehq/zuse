@@ -48,7 +48,7 @@ class InternStore(private val workspace: WorkspaceViewModel) {
         private set
 
     var interns by mutableStateOf<List<Intern>>(emptyList())
-        private set
+        internal set
 
     var members by mutableStateOf<Set<String>>(emptySet())
         private set

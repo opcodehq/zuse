@@ -234,7 +234,44 @@ class Vault(context: Context) {
         writeUnsafe("history:$identity", WireJson.encodeToString(messages))
     }
 
+    /** Where cloud messages on their way are kept: each chat's rows beside its draft. */
+    val outbox =
+        object : OutboxStore {
+            override suspend fun conversations(): Set<String> = storage { outboxUnsafe() }
+
+            override suspend fun remember(conversation: String) = storage {
+                val known = outboxUnsafe()
+                if (conversation !in known) writeUnsafe(OUTBOX, WireJson.encodeToString(known + conversation))
+            }
+
+            override suspend fun read(conversation: String) = readMetadata(conversation)
+
+            override suspend fun update(conversation: String, change: (SessionMetadata) -> SessionMetadata) =
+                updateMetadata(conversation, change)
+        }
+
+    /** [owner]'s cloud chats in which the released app left messages waiting, with what it saved for each. */
+    suspend fun releasedPending(owner: String): Map<String, SessionMetadata> = storage {
+        indexUnsafe()
+            .toList()
+            .filter { it.startsWith("archive:$owner") }
+            .associate { it.removePrefix("archive:") to metadataUnsafe(it.removePrefix("archive:")) }
+            .filterValues { it.pending.isNotEmpty() }
+    }
+
+    /** Moves them into the outbox, in one write: see [carried]. */
+    suspend fun carryPending(conversation: String, organizationId: String?, settings: kotlinx.serialization.json.JsonElement?) = storage {
+        val carried = metadataUnsafe(conversation).carried(conversation, organizationId, settings) ?: return@storage
+        val known = outboxUnsafe()
+        if (conversation !in known) writeUnsafe(OUTBOX, WireJson.encodeToString(known + conversation))
+        writeUnsafe("archive:$conversation", WireJson.encodeToString(carried))
+    }
+
+    private fun outboxUnsafe(): Set<String> =
+        readUnsafe(OUTBOX)?.let { WireJson.decodeFromString<Set<String>>(it) }.orEmpty()
+
     private companion object {
         const val INDEX = "vault-index"
+        const val OUTBOX = "outbox-conversations"
     }
 }

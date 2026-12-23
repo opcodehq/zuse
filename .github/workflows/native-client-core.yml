@@ -75,21 +75,50 @@ jobs:
           swiftc -frontend -parse -target arm64-apple-ios18.0 apps/ios/App/*.swift
 
   android:
-    # The cloud API of the staging profile is this machine, where the tests answer for it.
+    # The cloud API of the staging profile is this machine: the tests answer for it, the sender
+    # suite with the contract's own fake-messages.
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 25
+    env:
+      ZUSE_CONTRACT: ${{ github.workspace }}/.context/contract/crates/protocol/fixtures/messages
+      ZUSE_TRACE: ${{ github.workspace }}/.context/trace
+      ZUSE_FAKE_MESSAGES: ${{ github.workspace }}/.context/contract/target/debug/fake-messages
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '21'
+      # Written from branches too: without it every run of a branch downloads every dependency
+      # again, and Maven Central answers 429 at times (seen as a failed :app:testDebugUnitTest).
       - uses: gradle/actions/setup-gradle@v4
-      - name: Android core and view model tests
+        with:
+          cache-read-only: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: The published message contract and the shared code table
+        run: |
+          git fetch --no-tags --depth 1 origin refs/tags/simple-contract-2:refs/tags/simple-contract-2 main:refs/remotes/origin/main
+          mkdir -p .context/contract .context/trace
+          git archive simple-contract-2 | tar x -C .context/contract
+          for file in codes references; do git show origin/main:crates/message-trace/fixtures/$file.json > .context/trace/$file.json; done
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: .context/contract
+          shared-key: fake-messages
+      - name: Build fake-messages from the contract tag
+        working-directory: .context/contract
+        run: cargo build --locked -p zuse-protocol --bin fake-messages
+      # The test runtime (200 MB) is otherwise downloaded from Maven Central on every run, which
+      # answers 429 at times.
+      - uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: robolectric-android-all-15-12650502-i7
+      - name: Android core, view model and sender suite tests, and the app itself
         working-directory: apps/android
         run: >-
           ./gradlew --console=plain -PdeploymentProfile=staging
-          :core:test :app:testDebugUnitTest -x buildPairingNative
+          :core:test :app:testDebugUnitTest :app:assembleDebug -x buildPairingNative
 
   apple-changes:
     # The Mac job is long: it runs only for changes it can say something about.

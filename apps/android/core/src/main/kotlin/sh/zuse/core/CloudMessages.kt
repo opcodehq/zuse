@@ -1,21 +1,14 @@
 package sh.zuse.core
 
-import java.net.ConnectException
-import java.net.NoRouteToHostException
-import java.net.UnknownHostException
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.serialization.json.*
 
 /**
- * The message contract (crates/protocol/src/messages.rs), held to the same fixtures by
- * CloudMessageTests (crates/protocol/fixtures/messages). Every set of strings here can grow: an
- * unknown held reason reads as waiting, an unknown state as sent.
+ * The message contract (crates/protocol/src/messages.rs): every wire shape of the three message
+ * routes is in this object. Every set of strings here can grow: an unknown held reason reads as
+ * waiting, an unknown state as sent, an unknown refusal as a refusal.
  */
 object CloudMessages {
-    const val RECORD_VERSION = 1L
-    const val SETTINGS_VERSION = 1L
-
     enum class Intent(val raw: String) {
         Run("run"),
         Queue("queue"),
@@ -24,32 +17,47 @@ object CloudMessages {
 
     /** What a person can do with a message that exists. */
     sealed interface Verb {
+        data object Cancel : Verb
+
         data object Retry : Verb
 
         data object Dismiss : Verb
-
-        data object Remove : Verb
 
         data object SendNow : Verb
 
         data object JoinTurn : Verb
 
-        data class Edit(val input: JsonObject) : Verb
+        data class Edit(val content: JsonObject) : Verb
 
         data class Move(val index: Int) : Verb
     }
 
-    /** What a message carries. Without [settings] it runs on the chat's own. */
-    fun input(text: String, files: List<String> = emptyList(), settings: JsonElement? = null): JsonObject =
+    /** Where a conversation's messages are sent to and read from. */
+    fun path(workspaceId: String, sessionId: String): String =
+        "/v1/cloud/workspaces/${CloudClient.encodeSegment(workspaceId)}/conversations/${CloudClient.encodeSegment(sessionId)}/messages"
+
+    fun actPath(workspaceId: String, sessionId: String, messageId: String): String =
+        "${path(workspaceId, sessionId)}/${CloudClient.encodeSegment(messageId)}/act"
+
+    fun readPath(workspaceId: String, sessionId: String, since: Long? = null, ids: List<String> = emptyList()): String {
+        val query =
+            listOfNotNull(
+                since?.let { "since=$it" },
+                ids.takeIf { it.isNotEmpty() }?.joinToString(",", "ids=") { CloudClient.encodeSegment(it) },
+            )
+        return path(workspaceId, sessionId) + if (query.isEmpty()) "" else "?" + query.joinToString("&")
+    }
+
+    /** What a message carries. */
+    fun content(text: String, files: List<String> = emptyList(), assets: List<JsonElement> = emptyList()): JsonObject =
         obj(
-            "text" to text.json(),
-            "attachments" to JsonArray(emptyList()),
+            "text" to (if (text.isBlank() && (files.isNotEmpty() || assets.isNotEmpty())) "Please review the attached files." else text).json(),
+            "attachments" to JsonArray(assets),
+            "computerFiles" to files.takeIf { it.isNotEmpty() }?.let { JsonArray(it.map(String::json)) },
             "fileRefs" to JsonArray(emptyList()),
             "skillRefs" to JsonArray(emptyList()),
             "annotations" to JsonArray(emptyList()),
             "asGoal" to false.json(),
-            "computerFiles" to files.takeIf { it.isNotEmpty() }?.let { all -> JsonArray(all.map { it.json() }) },
-            "runSelection" to settings?.let(::selection),
         )
 
     /** A chat's config as a message names it: the server refuses what isn't a setting. */
@@ -66,65 +74,91 @@ object CloudMessages {
         )
     }
 
-    /** The one request a message is sent as. */
-    fun request(sessionId: String, messageId: String, input: JsonObject, intent: Intent): JsonObject =
+    /**
+     * The bytes a message is sent as, built once when it is sent and never again. Without
+     * [settings] it runs on the chat's own.
+     */
+    fun submit(messageId: String, content: JsonObject, settings: JsonElement?, intent: Intent): String =
         obj(
-            "commandId" to messageId.json(),
-            "sessionId" to sessionId.json(),
-            "wake" to "explicit-resume".json(),
-            "action" to
-                obj(
-                    "type" to "queue".json(),
-                    "queueId" to messageId.json(),
-                    "messageId" to messageId.json(),
-                    "input" to input,
-                    "holdForTurnEnd" to (intent == Intent.Queue).json(),
-                    "joinTurn" to if (intent == Intent.JoinTurn) true.json() else null,
-                ),
-        )
+            "messageId" to messageId.json(),
+            "content" to content,
+            "settings" to settings?.let(::selection),
+            "intent" to intent.raw.json(),
+        ).toString()
+
+    /** The bytes an act is sent as. Only an edit and a move name the [revision] they saw. */
+    fun act(verb: Verb, revision: Long? = null): String {
+        val name =
+            when (verb) {
+                Verb.Cancel -> "cancel"
+                Verb.Retry -> "retry"
+                Verb.Dismiss -> "dismiss"
+                Verb.SendNow -> "send-now"
+                Verb.JoinTurn -> "join-turn"
+                is Verb.Edit -> "edit"
+                is Verb.Move -> "move"
+            }
+        return obj(
+            "verb" to name.json(),
+            "content" to (verb as? Verb.Edit)?.content,
+            "toIndex" to (verb as? Verb.Move)?.index?.json(),
+            "revision" to revision?.takeIf { verb is Verb.Edit || verb is Verb.Move }?.json(),
+        ).toString()
+    }
 
     /**
-     * The one request an act is sent as. [commandId] is minted once per tap and kept while the
-     * request is sent again.
+     * The short name of a message in logs and support: the first 40 bits of the SHA-256 of its id,
+     * as 8 characters of Crockford base32.
      */
-    fun act(verb: Verb, on: MessageRecord, commandId: String): JsonObject {
-        val message = obj("messageId" to on.messageId.json())
-        val row = obj("queueId" to (on.queueId ?: on.messageId).json(), "revision" to on.revision.json())
-        val (type, fields) =
-            when (verb) {
-                Verb.Retry -> "retry" to message
-                Verb.Dismiss -> "dismiss" to message
-                Verb.Remove -> "delete" to row
-                is Verb.Edit -> "edit" to row.setting("input", verb.input)
-                is Verb.Move -> "move" to row.setting("toIndex", verb.index.json())
-                Verb.SendNow -> "send-now" to row
-                Verb.JoinTurn -> "steer-now" to row.setting("explicit", true.json())
-            }
-        val wakes = verb == Verb.Retry || verb == Verb.SendNow
-        return obj(
-            "commandId" to commandId.json(),
-            "sessionId" to on.sessionId.json(),
-            "wake" to (if (wakes) "explicit-resume" else "preserve-sleep").json(),
-            "action" to fields.setting("type", type.json()),
+    fun reference(messageId: String): String {
+        val hash = java.security.MessageDigest.getInstance("SHA-256").digest(messageId.toByteArray())
+        val bits = hash.take(5).fold(0L) { all, byte -> (all shl 8) or (byte.toLong() and 0xff) }
+        return (7 downTo 0).map { "0123456789ABCDEFGHJKMNPQRSTVWXYZ"[((bits shr (it * 5)) and 31).toInt()] }.joinToString("")
+    }
+
+    /** The server has the message; [state] says where it is. */
+    data class Receipt(val messageId: String, val state: MessageRecord.State, val heldReason: String?, val attempt: Long, val revision: Long)
+
+    /** The server will never take this request. */
+    data class Refusal(val reason: String, val code: String) {
+        val words: String
+            get() =
+                when (reason) {
+                    "invalid" -> "This message can’t be sent"
+                    "not-allowed" -> "You can’t send to this chat"
+                    "conversation-unavailable" -> "This chat isn’t available"
+                    "model-not-offered" -> "This model isn’t offered here"
+                    "agent-not-connected" -> "Connect this agent first"
+                    "file-missing" -> "An attached file is missing"
+                    "plan-or-credits-needed" -> "Needs a paid plan or credits"
+                    "message-changed" -> "This message changed"
+                    else -> "The cloud refused this message"
+                }
+    }
+
+    private fun parsed(body: String): JsonElement? = runCatching { WireJson.parseToJsonElement(body) }.getOrNull()
+
+    /** A receipt is a 200 that names a message, its state, attempt and revision. Nothing else is one. */
+    fun receipt(status: Int, body: String): Receipt? {
+        val value = parsed(body)?.takeIf { status == 200 } ?: return null
+        return Receipt(
+            value.text("messageId") ?: return null,
+            MessageRecord.State.of(value.text("state") ?: return null),
+            value.text("heldReason"),
+            value.long("attempt") ?: return null,
+            value.long("revision") ?: return null,
         )
     }
 
-    /** What changed between two configs of a chat, naming only that. */
-    fun pick(before: JsonElement, after: JsonElement): JsonObject {
-        val keys = listOf("harness", "model", "reasoning", "modelOptions")
-        val chosen = if (keys.any { before.field(it) != after.field(it) }) selection(after) else null
-        // Who pays stays as it is for as long as the model does.
-        val sameModel = listOf("harness", "model").all { before.field(it) == after.field(it) }
-        val model =
-            chosen?.let { all -> JsonObject(all.filterKeys { it in keys || (it == "payer" && sameModel) }) }
-        return obj(
-            "model" to model,
-            "access" to
-                after.text("sandbox")?.takeIf { before.field("sandbox") != after.field("sandbox") }?.json(),
-            "plan" to after.flag("plan").takeIf { it != before.flag("plan") }?.json(),
-        )
+    /** A refusal is a 4xx that says `reason` and `code`. Nothing else is one. */
+    fun refusal(status: Int, body: String): Refusal? {
+        val value = parsed(body)?.takeIf { status in 400..499 } ?: return null
+        return Refusal(value.text("reason") ?: return null, value.text("code") ?: return null)
     }
 }
+
+/** One reply to a request of the message routes; none at all is `null` wherever this is used. */
+data class CloudAnswer(val status: Int, val body: String)
 
 /** One message, from the moment the server accepted it. The server is its only writer. */
 data class MessageRecord(
@@ -141,8 +175,12 @@ data class MessageRecord(
     val queueId: String?,
     val acceptedAt: Long,
     val text: String,
-    val files: Int,
+    /** Its files as the composer holds them: what a draft made of it again is sent with. */
+    val attachments: List<JsonElement>,
 ) {
+    val files: Int
+        get() = attachments.size
+
     enum class State(val raw: String) {
         Accepted("accepted"),
         Held("held"),
@@ -152,7 +190,11 @@ data class MessageRecord(
         Failed("failed"),
         Cancelled("cancelled"),
         Interrupted("interrupted"),
-        Other(""),
+        Other("");
+
+        companion object {
+            fun of(raw: String?): State = entries.firstOrNull { it.raw == raw } ?: Other
+        }
     }
 
     /** What an accepted message waits for. None of it is ever a refusal. */
@@ -200,6 +242,10 @@ data class MessageRecord(
                 else -> null
             }
 
+    /** Why it waits or ended, with its code and the reference every log names it by. */
+    val detail: String
+        get() = MessageCodes.text(outcomeCode ?: heldReason, messageId)
+
     /** Why it ended, in the words of crates/protocol/src/failure_class.rs. */
     val endText: String
         get() =
@@ -222,7 +268,7 @@ data class MessageRecord(
             return MessageRecord(
                 messageId = value.text("messageId") ?: return null,
                 sessionId = value.text("sessionId").orEmpty(),
-                state = State.entries.firstOrNull { it.raw == value.text("state") } ?: State.Other,
+                state = State.of(value.text("state")),
                 heldReason = value.text("heldReason"),
                 outcomeCode = value.text("outcomeCode"),
                 noticeOpen = value.flag("noticeOpen"),
@@ -232,7 +278,9 @@ data class MessageRecord(
                 queueId = value.text("queueId"),
                 acceptedAt = value.long("acceptedAt") ?: 0,
                 text = MessageQueue.written(input.text("text").orEmpty()),
-                files = input.array("attachments").size + input.array("computerFiles").size,
+                attachments =
+                    input.array("computerFiles").mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.map { obj("path" to it.json(), "name" to it.substringAfterLast('/').json()) } +
+                        input.array("attachments").map { obj("asset" to it, "name" to it.text("originalName").orEmpty().json()) },
             )
         }
     }
@@ -257,52 +305,51 @@ data class CloudSettings(
     }
 }
 
-/**
- * What one read of a cloud chat says of its messages and settings. Each part is there only when the
- * server names it in this very read: either can be turned off at any time.
- */
-data class CloudConversation(
-    /** Null when the server keeps no message records. */
-    val records: List<MessageRecord>?,
+/** One read of a conversation's records: all that changed since the revision asked from. */
+data class CloudRecords(
+    val records: List<MessageRecord>,
+    val revision: Long?,
+    /** There is more: read again from [revision]. */
+    val more: Boolean,
     val settings: CloudSettings?,
-    val settingsKept: Boolean,
 ) {
-    /** This read, with settings no older than those already known. */
-    fun after(earlier: CloudConversation?): CloudConversation = earlier?.settings?.let(::with) ?: this
-
-    fun with(view: CloudSettings): CloudConversation =
-        if (settingsKept && view.revision > (settings?.revision ?: -1)) copy(settings = view) else this
-
-    fun has(messageId: String): Boolean = records?.any { it.messageId == messageId } == true
-
-    /** This read with a message the server has just accepted, until the next read has it. */
-    fun accepted(message: PendingMessage): CloudConversation {
-        if (records == null || records.any { it.messageId == message.messageId }) return this
-        val added =
-            MessageRecord(
-                message.messageId,
-                message.sessionId,
-                if (message.followUp) MessageRecord.State.Held else MessageRecord.State.Accepted,
-                if (message.followUp) "turn-running" else null,
-                outcomeCode = null,
-                noticeOpen = false,
-                canRetry = false,
-                revision = 0,
-                position = null,
-                queueId = message.messageId,
-                acceptedAt = System.currentTimeMillis(),
-                text = message.text,
-                files = message.attachments.size,
+    companion object {
+        fun parse(page: JsonElement): CloudRecords =
+            CloudRecords(
+                page.array("records").mapNotNull(MessageRecord::parse),
+                page.long("revision"),
+                page.flag("more"),
+                CloudSettings.parse(page.field("settings")),
             )
-        return copy(records = records + added)
     }
+}
+
+/** What the server says of a cloud chat's messages and settings, over every read of its records. */
+data class CloudConversation(
+    val records: List<MessageRecord> = emptyList(),
+    val settings: CloudSettings? = null,
+    /** Where the next read carries on from. */
+    val revision: Long? = null,
+) {
+    /** This, brought up to date by a later read. A finished message nobody has to deal with goes. */
+    fun merged(page: CloudRecords): CloudConversation {
+        val changed = page.records.associateBy { it.messageId }
+        val known = records.mapTo(HashSet()) { it.messageId }
+        val all = records.map { changed[it.messageId] ?: it } + page.records.filter { it.messageId !in known }
+        return CloudConversation(
+            all.filter { it.noticeOpen || it.state !in listOf(MessageRecord.State.Finished, MessageRecord.State.Cancelled) },
+            page.settings?.takeIf { it.revision >= (settings?.revision ?: -1) } ?: settings,
+            page.revision ?: revision,
+        )
+    }
+
+    fun has(messageId: String): Boolean = records.any { it.messageId == messageId }
 
     /** The messages waiting for the turn before them, or for a person. */
     val queue: MessageQueue
         get() {
             val waiting =
                 records
-                    .orEmpty()
                     .filter { it.state == MessageRecord.State.Held && it.wait != MessageRecord.Wait.Computer }
                     .sortedWith(compareBy({ it.position ?: Long.MAX_VALUE }, { it.acceptedAt }))
             return MessageQueue(
@@ -314,7 +361,8 @@ data class CloudConversation(
                         it.files,
                         it.heldReason == "being-edited",
                         it.revision,
-                        it.waitText,
+                        it.waitText?.let { _ -> it.detail },
+                        it.attachments,
                     )
                 },
                 waiting.any { it.heldReason == "paused-by-person" },
@@ -323,102 +371,48 @@ data class CloudConversation(
 
     /** The newest message that ended without anybody having dealt with it. */
     val notice: MessageRecord?
-        get() = records?.filter { it.noticeOpen }?.maxByOrNull { it.acceptedAt }
-
-    companion object {
-        fun parse(page: JsonElement): CloudConversation {
-            val settingsKept =
-                (page.long("conversationSettingsVersion") ?: 0) >= CloudMessages.SETTINGS_VERSION
-            return CloudConversation(
-                if ((page.long("messageRecordVersion") ?: 0) >= CloudMessages.RECORD_VERSION)
-                    page.array("messages").mapNotNull(MessageRecord::parse)
-                else null,
-                if (settingsKept) CloudSettings.parse(page.field("conversationSettings")) else null,
-                settingsKept,
-            )
-        }
-    }
+        get() = records.filter { it.noticeOpen }.maxByOrNull { it.acceptedAt }
 }
 
-/** How a request to the cloud ended when it wasn't answered with a success. */
-sealed class CloudSendFailure(message: String) : ClientException(message) {
-    /** Final: nothing was admitted. */
-    class Refused(reason: String) : CloudSendFailure(reason)
-
-    /** It may or may not have been admitted; the same request is safe. */
-    class NoAnswer : CloudSendFailure("Couldn’t reach the cloud. Try again.")
-
-    /** This device has no connection, so the request never left it. */
-    class Offline : CloudSendFailure("You’re offline.")
-
-    companion object {
-        fun of(error: Throwable): CloudSendFailure =
-            when (error) {
-                is CloudSendFailure -> error
-                is HttpRequestFailure -> {
-                    val final = error.status in 400..499 && error.status !in listOf(401, 408, 429)
-                    // A new computer's chat may not be registered yet.
-                    val later = error.serverCode == "cloud_task_session_not_registered"
-                    if (final && !later) Refused(error.message ?: "The message was not sent.") else NoAnswer()
-                }
-                is UnknownHostException, is NoRouteToHostException, is ConnectException -> Offline()
-                else -> NoAnswer()
-            }
-    }
-}
-
-/**
- * This message for a cloud that keeps message records. [settings] is what the chat shows; null runs
- * it on the chat's own.
- */
-fun PendingMessage.cloudRequest(settings: JsonElement?): JsonObject {
-    val files = files()
-    return CloudMessages.request(
-        sessionId,
-        messageId,
-        CloudMessages.input(
-            if (text.isBlank() && files.isNotEmpty()) "Please review the attached files." else text,
-            files,
-            settings,
-        ),
-        if (followUp) CloudMessages.Intent.Queue else CloudMessages.Intent.Run,
-    )
-}
-
-/**
- * Sends one request until the cloud answers it, for as long as a message gets (the numbers of
- * crates/protocol/src/message_budget.rs). Throws a [CloudSendFailure]. [arrived] says that the cloud
- * turned out to have it already, which is an answer too.
- */
-suspend fun CloudClient.deliver(
+/** Reads what changed of a conversation's records since [since]; all that matters of it without. */
+suspend fun CloudClient.records(
     workspaceId: String,
-    body: JsonObject,
-    attempts: Int = 12,
-    wait: suspend (Long) -> Unit = { delay(it) },
-    arrived: () -> Boolean = { false },
-) {
-    var attempt = 1
+    sessionId: String,
+    since: Long? = null,
+    ids: List<String> = emptyList(),
+): CloudRecords {
+    val reply = answer("GET", CloudMessages.readPath(workspaceId, sessionId, since, ids))
+    if (reply?.status != 200) throw ClientException("Couldn’t reach the cloud. Try again.")
+    return CloudRecords.parse(WireJson.parseToJsonElement(reply.body))
+}
+
+/**
+ * Acts on a message the server has, asking again for about 20 seconds while nothing answers.
+ * Throws what the server refused it with.
+ */
+suspend fun CloudClient.act(
+    workspaceId: String,
+    sessionId: String,
+    messageId: String,
+    verb: CloudMessages.Verb,
+    revision: Long? = null,
+): CloudMessages.Receipt {
+    val path = CloudMessages.actPath(workspaceId, sessionId, messageId)
+    val body = CloudMessages.act(verb, revision)
+    val started = System.nanoTime()
+    var pause = 500L
     while (true) {
-        try {
-            return submitTaskCommand(workspaceId, body)
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (error: Exception) {
-            val failure = CloudSendFailure.of(error)
-            if (failure !is CloudSendFailure.NoAnswer || attempt >= attempts) throw failure
-            wait(minOf(500L shl minOf(attempt - 1, 4), 5_000L))
-            if (arrived()) return
-            attempt++
+        val reply = answer("POST", path, body)
+        if (reply != null) {
+            CloudMessages.receipt(reply.status, reply.body)?.let { return it }
+            CloudMessages.refusal(reply.status, reply.body)?.let { throw MessageRefused(it) }
         }
+        if ((System.nanoTime() - started) / 1_000_000 > 20_000)
+            throw ClientException("Couldn’t reach the cloud. Try again.")
+        delay(pause)
+        pause = minOf(pause * 2, 5_000)
     }
 }
 
-/** Changes what a chat runs with, for everyone in it. It never wakes the computer. */
-suspend fun CloudClient.pickSettings(workspaceId: String, sessionId: String, pick: JsonObject): CloudSettings? =
-    CloudSettings.parse(
-        request(
-            "/v1/cloud/workspaces/${CloudClient.encodeSegment(workspaceId)}/conversations/${CloudClient.encodeSegment(sessionId)}/settings",
-            "POST",
-            pick,
-        )
-    )
+/** The server refused an act; final. */
+class MessageRefused(val refusal: CloudMessages.Refusal) : ClientException(refusal.words)

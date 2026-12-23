@@ -167,11 +167,6 @@ data class PendingMessage(
     val followUp: Boolean = false,
     /** The reasoning level and other model settings picked in the chat for this message. */
     val modelOptions: Map<String, String>? = null,
-    /**
-     * What was asked of a cloud that keeps message records, fixed by the first attempt: every attempt
-     * is the same request, whatever the chat's settings or the server are by then.
-     */
-    val request: JsonObject? = null,
 ) {
     /** Where its files are on the chat's computer. */
     fun files(): List<String> =
@@ -208,6 +203,8 @@ data class SessionMetadata(
     val formRevision: Long = 0,
     val draft: String = "",
     val pending: List<PendingMessage> = emptyList(),
+    /** A cloud chat's messages on their way to the server: see [MessageOutbox]. */
+    val outbox: List<OutboxRow> = emptyList(),
     val attachments: List<JsonElement> = emptyList(),
     val responses: Map<String, String> = emptyMap(),
     val uiDrafts: Map<String, Map<String, JsonElement>> = emptyMap(),
