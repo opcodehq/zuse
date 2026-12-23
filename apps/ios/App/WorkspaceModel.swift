@@ -908,17 +908,14 @@ private struct CloudLaunch {
       connectionState = "Connected"
     }
   #endif
-  var cloud: CloudClient {
+  // The workspace picked on this device: a token's org_id claim is not a choice to work there.
+  var cloud: CloudClient { cloud(in: selectedWorkspace.organizationID) }
+  private func cloud(in organizationID: String?) -> CloudClient {
     #if DEBUG
-      if CloudPreview.enabled {
-        return CloudPreview.client(organizationID: selectedWorkspace.organizationID)
-      }
+      if CloudPreview.enabled { return CloudPreview.client(organizationID: organizationID) }
     #endif
     let generation = account.generation
-    // The workspace picked on this device: a token's org_id claim is not a choice to work there.
-    return CloudClient(
-      baseURL: account.apiURL, organizationID: selectedWorkspace.organizationID
-    ) {
+    return CloudClient(baseURL: account.apiURL, organizationID: organizationID) {
       [account] in
       try await account.token(expectedGeneration: generation)
     }
@@ -1784,7 +1781,10 @@ private struct CloudLaunch {
         loadCloudHistory(session.id, generation: generation)
         if case .cloud(let workspaceID) = source {
           let outbox = messageOutbox(workspaceID, archive: archive)
-          Task { await outbox.start() }
+          Task {
+            await outbox.start()
+            await outboxChanged(.changed(sessionID: session.id), in: workspaceID)
+          }
         }
         followQueue(session.id, generation: generation)
         subscribe(session.id)
@@ -2272,10 +2272,11 @@ private struct CloudLaunch {
   /// The sender of one cloud workspace's messages, made once and kept until sign-out.
   private func messageOutbox(_ workspaceID: String, archive: ArchiveStore) -> MessageOutbox {
     if let existing = outboxes[workspaceID] { return existing }
-    let client = cloud
+    // Its messages stay in the workspace they were written in, under whoever is signed in now.
+    let organizationID = selectedWorkspace.organizationID
     let outbox = MessageOutbox(
       workspaceID: workspaceID, store: archive,
-      transport: { await client.raw($0, $1, body: $2) },
+      transport: { [weak self] in await self?.cloud(in: organizationID).raw($0, $1, body: $2) },
       notify: { [weak self] event in await self?.outboxChanged(event, in: workspaceID) })
     outboxes[workspaceID] = outbox
     return outbox
