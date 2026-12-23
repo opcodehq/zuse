@@ -781,14 +781,10 @@ pub(crate) async fn reconcile(state: &AppState) -> Result<usize, ApiError> {
                     .bind(now)
                     .execute(pool)
                     .await?;
-                audit(
-                    state,
-                    &access,
-                    "workspace.deletion.closed",
-                    &org,
-                    "Durable financial and physical cleanup completed",
-                )
-                .await?;
+                let event = Event::new("workspace.deletion.closed")
+                    .target(&org)
+                    .reason("Durable financial and physical cleanup completed");
+                audit::record(state, &access, event).await;
                 return Ok(true);
             }
             Ok(false)

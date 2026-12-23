@@ -33,7 +33,7 @@ use std::{
 pub const REQUIRED: &str = "workspace_sso_required";
 
 /// The workspace's row; the default when nothing was saved.
-#[derive(Clone, Debug, PartialEq, Eq, sqlx::FromRow)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Policy {
     pub required: bool,
     pub auto_join: bool,
@@ -77,13 +77,23 @@ pub(crate) async fn policy(pool: &sqlx::PgPool, organization: &str) -> Result<Po
     if !installed(pool).await? {
         return Ok(Policy::default());
     }
-    Ok(sqlx::query_as(
+    let row: Option<(bool, bool, String, Vec<String>, i64)> = sqlx::query_as(
         "SELECT required,auto_join,default_role,domains,revision FROM zuse_workspace_sso WHERE organization_id=$1",
     )
     .bind(organization)
     .fetch_optional(pool)
-    .await?
-    .unwrap_or_default())
+    .await?;
+    Ok(row
+        .map(
+            |(required, auto_join, default_role, domains, revision)| Policy {
+                required,
+                auto_join,
+                default_role,
+                domains,
+                revision,
+            },
+        )
+        .unwrap_or_default())
 }
 
 /// Keep the copy of the verified domains current. Without any left, nobody
