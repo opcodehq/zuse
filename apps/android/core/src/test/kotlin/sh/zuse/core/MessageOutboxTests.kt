@@ -361,7 +361,7 @@ class MessageOutboxTests {
             again.start("account")
             until("is refused at=$at") { rows().none { it.refusal == null } }
             again.stop()
-            assertEquals("Text of m1", draft(), "at=$at arrived=$arrived")
+            assertEquals("Text of m1", draft(), "at=$at arrived=$arrived asked=${server.asked} script=${server.script}")
             assertTrue(server.records.isEmpty())
 
             server.asked.clear(); server.script.clear()
