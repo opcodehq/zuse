@@ -135,7 +135,10 @@ impl Automations {
                     })
                     .filter_map(|a| a.next_run_at)
                     .min();
-                let pending = state.runs.iter().any(|r| !r.view.status.terminal());
+                let pending = state
+                    .runs
+                    .iter()
+                    .any(|r| !r.view.status.terminal() || r.threads_open);
                 let delay = earliest
                     .map(|at| (at - now).max(1000) as u64)
                     .unwrap_or(86_400_000)
@@ -507,6 +510,7 @@ impl Automations {
                 tracing::warn!(%error, "automation schedules will retry");
             }
         }
+        self.follow_threads().await?;
         for r in self
             .inner
             .store
@@ -1052,6 +1056,7 @@ fn admit(state: &mut State, event: AutomationDispatch, scheduled: bool) -> Resul
         cloud_attempts: 0,
         cloud_retry_at: 0,
         stop_reason: None,
+        threads_open: false,
         notification_sent: false,
         notification_delivered: vec![],
         notification_attempts: 0,

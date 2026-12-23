@@ -26,6 +26,13 @@ pub(super) struct Look {
     found: tokio::sync::oneshot::Receiver<Found>,
     task: tokio::task::AbortHandle,
 }
+/// The coordinator turn an Intern's run is, and when it took place.
+pub(super) struct InternTurn {
+    pub chat: String,
+    pub from: i64,
+    pub to: i64,
+    ended: bool,
+}
 impl Drop for Look {
     fn drop(&mut self) {
         self.task.abort();
@@ -468,12 +475,76 @@ impl Automations {
         Ok(())
     }
 
-    /// Stop the turn an Intern spends this run's money in.
+    /// The coordinator turn that carries this run's event, once it began.
+    pub(super) fn intern_turn(&self, run: &StoredRun) -> Option<InternTurn> {
+        let id = run.config.intern_id.as_deref()?;
+        let (chat, message) = self
+            .interns()
+            .ok()?
+            .event_progress(id, &event_id(run))
+            .ok()??
+            .turn?;
+        let after = if chat == run.view.chat_id {
+            run.journal_seq
+        } else {
+            0
+        };
+        let entries = self
+            .inner
+            .docs
+            .open_local(&chat)
+            .ok()?
+            .doc()
+            .read_entries()
+            .ok()?;
+        let index = entries.iter().position(|e| e.id == message)?;
+        let next = entries[index + 1..]
+            .iter()
+            .find(|e| e.role == zuse_doc::MessageRole::User);
+        // Without a receipt for the message, the end of the turn before it
+        // looks like its own while it is still the latest one at work.
+        let working = next.is_none() && self.inner.sessions.turn_in_flight(&chat);
+        let ended = !working
+            && self
+                .inner
+                .sessions
+                .completion_after(&chat, after, &message)
+                .ok()?
+                .is_some();
+        // A later message starts other work only once this turn is over.
+        let next = next.filter(|_| ended);
+        Some(InternTurn {
+            chat,
+            from: entries[index].created_at,
+            to: next.map_or(i64::MAX, |e| e.created_at - 1),
+            ended,
+        })
+    }
+
+    /// The threads on this computer an Intern's run can hand work to.
+    pub(super) fn intern_threads(&self, run: &StoredRun) -> Vec<String> {
+        let id = run.config.intern_id.as_deref();
+        let intern = id
+            .filter(|_| run.config.action == AutomationAction::Intern)
+            .and_then(|id| self.intern(id).ok());
+        intern
+            .into_iter()
+            .flat_map(|intern| intern.workers)
+            .filter(|worker| worker.device_id == self.inner.docs.device_id())
+            .map(|worker| worker.chat_id)
+            .collect()
+    }
+
+    /// Stop the turn this run spends its money in, never other work of the
+    /// Intern. Threads it handed work to finish their turns.
     pub(super) async fn stop_intern_turn(&self, run: &StoredRun) -> Result<()> {
-        if self.inner.sessions.turn_in_flight(&run.view.chat_id) {
+        if let Some(turn) = self.intern_turn(run)
+            && !turn.ended
+            && self.inner.sessions.turn_in_flight(&turn.chat)
+        {
             self.inner
                 .sessions
-                .stop_turn(&run.view.chat_id)
+                .stop_turn(&turn.chat)
                 .await
                 .map_err(|e| e.to_string())?;
         }

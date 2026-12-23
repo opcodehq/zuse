@@ -1141,10 +1141,10 @@ impl CloudApi {
                         "You've used your monthly machine minutes in this workspace. Your cloud computers stay paused until an owner, admin or billing member raises your limit, or the plan renews.",
                     ),
                     Some(zuse_protocol::budget::WORKSPACE_REACHED) => Some(
-                        "The workspace reached its monthly budget. Ask an owner or admin to raise it.",
+                        "The workspace reached its monthly budget. An owner or admin can raise it in Settings.",
                     ),
                     Some(zuse_protocol::budget::MEMBER_REACHED) => Some(
-                        "You reached your monthly budget in this workspace. Ask an owner or admin to raise it.",
+                        "You reached your monthly budget in this workspace. An owner or admin can raise it in Settings.",
                     ),
                     Some(
                         "github_repository_access_denied"

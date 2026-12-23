@@ -63,6 +63,9 @@ pub struct StoredRun {
     /// Why Zuse, not the user, is stopping this run.
     #[serde(default)]
     pub stop_reason: Option<String>,
+    /// The run ended, and threads an Intern handed work to in it still spend.
+    #[serde(default)]
+    pub threads_open: bool,
     #[serde(default)]
     pub notification_sent: bool,
     #[serde(default)]

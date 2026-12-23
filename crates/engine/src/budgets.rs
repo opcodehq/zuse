@@ -14,11 +14,11 @@ use crate::{DocHost, EngineError, SessionsEngine, WorkspaceHost, usage::Usage};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 use tokio::sync::watch;
-use zuse_protocol::{budget::*, methods};
+use zuse_protocol::{SessionStatus, budget::*, methods};
 
 #[cfg(test)]
 mod tests;
@@ -32,6 +32,9 @@ const CHECK_UNSET: Duration = Duration::from_secs(10 * 60);
 /// Lets the agent's own usage log land before a finished turn is counted.
 const SETTLE: Duration = Duration::from_millis(400);
 const DISMISSED_KEPT: usize = 64;
+/// How long a measurement stands while turns run. Reading usage walks every
+/// agent's logs, so one admission or one scheduler pass reads it once.
+const METER_AGE: Duration = Duration::from_secs(2);
 
 /// Estimated cost of one model request in a chat of this computer.
 #[derive(Debug, Clone)]
@@ -44,6 +47,38 @@ pub(crate) struct Spent {
 type Meter = Arc<
     dyn Fn() -> futures::future::BoxFuture<'static, Result<Vec<Spent>, EngineError>> + Send + Sync,
 >;
+/// Asks the cloud about a shared workspace's budgets.
+type Exchange = Arc<
+    dyn Fn(
+            &'static str,
+            serde_json::Value,
+        ) -> futures::future::BoxFuture<'static, Result<serde_json::Value, EngineError>>
+        + Send
+        + Sync,
+>;
+
+/// What decides whether a measurement still stands: spend grows only while a
+/// turn or its background work runs.
+#[derive(Debug, Clone, PartialEq)]
+struct Work {
+    running: bool,
+    ended: Vec<(String, chrono::DateTime<chrono::Utc>)>,
+}
+struct Measured {
+    at: Instant,
+    work: Work,
+    rows: Arc<Vec<Spent>>,
+}
+impl Measured {
+    fn stands(&self, work: &Work, age: Duration) -> bool {
+        self.work.ended == work.ended
+            && if work.running {
+                self.at.elapsed() < age
+            } else {
+                !self.work.running
+            }
+    }
+}
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -84,16 +119,17 @@ struct Shared {
 struct Inner {
     path: PathBuf,
     saved: Mutex<Saved>,
-    /// One measurement at a time; the newest includes every earlier turn.
+    /// One measurement at a time; those who waited share it.
     measuring: tokio::sync::Mutex<()>,
-    measured: AtomicU64,
+    measured: Mutex<Option<Measured>>,
     status: watch::Sender<BudgetStatus>,
+    publishing: Mutex<()>,
     meter: Mutex<Meter>,
     workspace: WorkspaceHost,
     docs: DocHost,
     sessions: SessionsEngine,
     shared: bool,
-    identity: Mutex<Option<CloudIdentity>>,
+    exchange: Mutex<Option<Exchange>>,
     /// A cloud computer: the cloud counts and limits its work itself.
     hosted: AtomicBool,
     synced: Mutex<Option<Instant>>,
@@ -159,14 +195,15 @@ impl Budgets {
                 path,
                 saved: Mutex::new(saved),
                 measuring: Default::default(),
-                measured: AtomicU64::new(0),
+                measured: Mutex::new(None),
                 status: watch::channel(BudgetStatus::empty(chrono::Utc::now())).0,
+                publishing: Mutex::new(()),
                 meter: Mutex::new(meter),
                 workspace,
                 docs,
                 sessions: sessions.clone(),
                 shared,
-                identity: Mutex::new(None),
+                exchange: Mutex::new(None),
                 hosted: AtomicBool::new(false),
                 synced: Mutex::new(None),
                 wake: Default::default(),
@@ -196,22 +233,29 @@ impl Budgets {
         let wake = self.inner.wake.clone();
         let mut sessions = self.inner.sessions.watch_sessions();
         let task = tokio::spawn(async move {
-            let mut ended = false;
+            let mut changed = false;
+            let mut before = None;
             loop {
                 let Some(budgets) = weak.upgrade().map(|inner| Self { inner }) else {
                     return;
                 };
-                if ended {
+                if changed {
                     tokio::time::sleep(SETTLE).await;
                 }
+                // The log of a turn that just ended has landed by now.
+                let work = budgets.work();
+                if before.as_ref() != Some(&work) && !work.running {
+                    budgets.forget();
+                }
+                before = Some(work);
                 if let Err(error) = budgets.check().await {
                     tracing::warn!(%error, "budget check will retry");
                 }
                 let wait = budgets.next_check();
                 drop(budgets);
-                ended = tokio::select! {
-                    changed = sessions.changed() => {
-                        if changed.is_err() { return }
+                changed = tokio::select! {
+                    ended = sessions.changed() => {
+                        if ended.is_err() { return }
                         true
                     }
                     _ = wake.notified() => false,
@@ -234,7 +278,17 @@ impl Budgets {
     }
 
     pub fn set_cloud_identity(&self, identity: CloudIdentity) {
-        *lock(&self.inner.identity) = Some(identity);
+        self.set_exchange(Arc::new(move |method, params| {
+            let identity = identity.clone();
+            Box::pin(async move {
+                crate::cloud::handle(&identity, method, params)
+                    .await
+                    .map_err(failed)
+            })
+        }));
+    }
+    fn set_exchange(&self, exchange: Exchange) {
+        *lock(&self.inner.exchange) = Some(exchange);
         *lock(&self.inner.synced) = None;
         self.inner.wake.notify_one();
     }
@@ -305,6 +359,10 @@ impl Budgets {
                 "Enter the limit as a dollar amount.".into(),
             ));
         }
+        let known = self.known_interns().map_err(failed)?;
+        if update.per_day_micros.is_some() && !known.contains(&update.intern_id) {
+            return Err(EngineError::Other("Intern not found.".into()));
+        }
         self.save(|saved| {
             match update.per_day_micros {
                 Some(micros) => saved.interns.insert(update.intern_id.clone(), micros),
@@ -329,8 +387,8 @@ impl Budgets {
         Ok(self.status())
     }
 
-    /// Why a new turn in `chat` has to wait, measured now: a turn that just
-    /// ended counts before the next one is let in.
+    /// Why a new turn in `chat` has to wait. A turn that ended counts before
+    /// the next one is let in.
     pub async fn refusal(&self, chat: &str) -> Option<String> {
         if !self.limits_turns() {
             return None;
@@ -365,10 +423,53 @@ impl Budgets {
         }
     }
 
-    /// Every chat's estimated costs on this computer, measured now.
-    pub(crate) async fn costs(&self) -> Result<Vec<Spent>, EngineError> {
+    /// Every chat's estimated costs on this computer. While turns run they
+    /// may be `age` old.
+    pub(crate) async fn costs(&self, age: Duration) -> Result<Arc<Vec<Spent>>, EngineError> {
+        let stands = |work: &Work| {
+            lock(&self.inner.measured)
+                .as_ref()
+                .filter(|last| last.stands(work, age))
+                .map(|last| last.rows.clone())
+        };
+        if let Some(rows) = stands(&self.work()) {
+            return Ok(rows);
+        }
+        let _one = self.inner.measuring.lock().await;
+        let work = self.work();
+        if let Some(rows) = stands(&work) {
+            return Ok(rows);
+        }
+        let at = Instant::now();
         let meter = lock(&self.inner.meter).clone();
-        meter().await
+        let rows = Arc::new(meter().await?);
+        *lock(&self.inner.measured) = Some(Measured {
+            at,
+            work,
+            rows: rows.clone(),
+        });
+        Ok(rows)
+    }
+    fn work(&self) -> Work {
+        let sessions = self.inner.sessions.watch_sessions();
+        let sessions = sessions.borrow();
+        Work {
+            running: sessions.iter().any(|session| {
+                matches!(
+                    session.status,
+                    SessionStatus::Working | SessionStatus::AwaitingInput
+                ) || session.running_subagents > 0
+                    || !session.background_tasks.is_empty()
+            }),
+            ended: sessions
+                .iter()
+                .filter_map(|s| Some((s.chat_id.clone(), s.last_completed_turn_at?)))
+                .collect(),
+        }
+    }
+    /// Measure again next time.
+    pub(crate) fn forget(&self) {
+        *lock(&self.inner.measured) = None;
     }
 
     fn hosted(&self) -> bool {
@@ -408,9 +509,8 @@ impl Budgets {
 
     /// Measure, exchange with the cloud, and let waiting messages go.
     async fn check(&self) -> Result<(), EngineError> {
-        if self.limits_turns() {
-            self.measure().await?;
-        }
+        self.drop_orphans();
+        self.measure().await?;
         // Without a connection the last budgets read stay in force.
         if self.shared()
             && self.sync_due()
@@ -427,15 +527,7 @@ impl Budgets {
             self.publish();
             return Ok(());
         }
-        let asked = self.inner.measured.load(Ordering::Acquire);
-        let _one = self.inner.measuring.lock().await;
-        // A measurement that began after this one was asked for covers it.
-        if self.inner.measured.load(Ordering::Acquire) > asked {
-            return Ok(());
-        }
-        self.inner.measured.fetch_add(1, Ordering::AcqRel);
-        let meter = lock(&self.inner.meter).clone();
-        let rows = meter().await?;
+        let rows = self.costs(METER_AGE).await?;
         let now = crate::now_ms();
         let (name, start, _) = month(chrono::Utc::now());
         let today = day_start(now);
@@ -511,21 +603,26 @@ impl Budgets {
 
     async fn cloud(
         &self,
-        method: &str,
+        method: &'static str,
         params: serde_json::Value,
     ) -> Result<BudgetStatus, EngineError> {
-        let identity = lock(&self.inner.identity)
+        let exchange = lock(&self.inner.exchange)
             .clone()
             .ok_or_else(|| EngineError::Other("Sign in to read workspace budgets.".into()))?;
-        let reply = crate::cloud::handle(&identity, method, params)
-            .await
-            .map_err(failed)?;
+        let reply = exchange(method, params).await?;
         serde_json::from_value(reply["data"].clone()).map_err(failed)
     }
 
     /// `reported`: what the cloud now counts from this computer, when told.
     fn keep_shared(&self, status: BudgetStatus, reported: Option<i64>) -> Result<(), EngineError> {
         self.save(|saved| {
+            // An exchange that a change overtook brings back older budgets.
+            if saved.shared.as_ref().is_some_and(|shared| {
+                shared.status.membership_id == status.membership_id
+                    && shared.status.revision > status.revision
+            }) {
+                return Ok(());
+            }
             let before = saved
                 .shared
                 .as_ref()
@@ -544,6 +641,8 @@ impl Budgets {
     }
     /// `days`: today's spend per chat, when it was just measured.
     fn publish_with(&self, days: Option<&BTreeMap<String, i64>>) {
+        // One at a time, or an older read could be the last one sent.
+        let _publishing = lock(&self.inner.publishing);
         let now = chrono::Utc::now();
         let saved = lock(&self.inner.saved).clone();
         let mut status = saved.status(self.inner.shared, now);
@@ -580,6 +679,30 @@ impl Budgets {
             *current = status;
             changed
         });
+    }
+
+    fn known_interns(&self) -> anyhow::Result<HashSet<String>> {
+        let Some(store) = self.inner.workspace.intern_store() else {
+            return Ok(HashSet::new());
+        };
+        Ok(store.list()?.into_iter().map(|intern| intern.id).collect())
+    }
+    /// The limit of a deleted Intern goes with it.
+    fn drop_orphans(&self) {
+        if lock(&self.inner.saved).interns.is_empty()
+            || self.inner.workspace.intern_store().is_none()
+        {
+            return;
+        }
+        let dropped = self.known_interns().map_err(failed).and_then(|known| {
+            self.save(|saved| {
+                saved.interns.retain(|id, _| known.contains(id));
+                Ok(())
+            })
+        });
+        if let Err(error) = dropped {
+            tracing::warn!(%error, "limits of deleted Interns are kept for now");
+        }
     }
 
     fn intern_chats(&self, id: &str) -> HashSet<String> {
@@ -727,7 +850,7 @@ impl Saved {
 
 /// Why work stopped and who can start it again.
 fn reached_message(row: &BudgetRow, can_edit: bool) -> String {
-    let limit = dollars(row.limit_micros.unwrap_or_default());
+    let limit = amount(row.limit_micros.unwrap_or_default());
     match (row.scope, can_edit) {
         (BudgetScope::Intern, _) => format!(
             "This Intern reached its spend limit of {limit} a day. Raise it on the Intern's page, or wait until tomorrow."

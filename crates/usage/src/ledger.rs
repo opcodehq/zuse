@@ -79,6 +79,10 @@ impl Ledger {
                 if record.cost_usd.is_none() {
                     record.cost_usd = previous.cost_usd;
                 }
+                // A finished log is read again on every scan.
+                if *previous == record {
+                    continue;
+                }
             }
             let json = serde_json::to_string(&record)
                 .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;

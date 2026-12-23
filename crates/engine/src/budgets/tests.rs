@@ -3,7 +3,9 @@ use super::*;
 use crate::{EngineCore, HarnessRegistry};
 use futures::StreamExt;
 use futures::stream::BoxStream;
+use std::sync::atomic::AtomicU64;
 use zuse_protocol::automation::*;
+use zuse_protocol::interns::{InternAction, InternWorker};
 use zuse_protocol::{
     AgentEvent, ChatConfig, DoneStatus, HarnessId, Model, ReasoningLevel, RunRequest, SandboxLevel,
 };
@@ -11,6 +13,8 @@ use zuse_providers::{Harness, HarnessError, RunControls};
 
 const CHAT: &str = "chat-budget";
 const DOLLAR: i64 = 1_000_000;
+const INTERN: &str = "release";
+const WORKER: &str = "worker";
 
 struct Held {
     finish: tokio::sync::broadcast::Sender<()>,
@@ -138,6 +142,41 @@ impl Fixture {
             at: crate::now_ms(),
             micros: Some(micros),
         });
+        // As when a turn that spent it has ended.
+        self.core.budgets.forget();
+    }
+    fn measured(&self) -> u64 {
+        self.measured.load(Ordering::SeqCst)
+    }
+    /// An Intern whose first turn is over, and one thread it works through.
+    async fn intern(&self) -> (String, &'static str) {
+        let mut config = crate::interns::tests::config();
+        config.home_device_id = self.core.device_id.clone();
+        config.worker_device_id = self.core.device_id.clone();
+        config.repositories[0].device_id = self.core.device_id.clone();
+        self.act("create", InternAction::Create { config });
+        let coordinator = self.core.interns.get(INTERN).unwrap().coordinator_chat_id;
+        self.chat(WORKER);
+        self.act(
+            "adopt",
+            InternAction::AdoptWorker {
+                worker: InternWorker {
+                    chat_id: WORKER.into(),
+                    device_id: self.core.device_id.clone(),
+                    space_id: "repo".into(),
+                    objective: "Help".into(),
+                    followups: 0,
+                    queue_position: None,
+                },
+            },
+        );
+        (coordinator, WORKER)
+    }
+    fn act(&self, id: &str, action: InternAction) {
+        self.core
+            .interns
+            .command(crate::interns::tests::command(INTERN, id, action))
+            .unwrap();
     }
     async fn budget(&self, dollars: i64, at_limit: AtLimit) -> BudgetStatus {
         self.core
@@ -200,6 +239,13 @@ impl Fixture {
         let _ = self.held.finish.send(());
     }
     async fn automation(&self, limit: AutomationSpendLimit) -> Automation {
+        self.automation_for(None, limit).await
+    }
+    async fn automation_for(
+        &self,
+        intern: Option<&str>,
+        limit: AutomationSpendLimit,
+    ) -> Automation {
         let project = self._dir.path().join("project");
         std::fs::create_dir_all(&project).unwrap();
         self.core
@@ -218,14 +264,18 @@ impl Fixture {
                 id: None,
                 expected_revision: None,
                 config: AutomationConfig {
-                    project_id: "p".into(),
+                    project_id: intern.map_or("p".into(), |id| format!("zapper:{id}")),
                     name: "Nightly".into(),
                     description: String::new(),
                     enabled: true,
                     triggers: vec![AutomationTrigger::Manual {}],
-                    action: AutomationAction::NewSession,
+                    action: if intern.is_some() {
+                        AutomationAction::Intern
+                    } else {
+                        AutomationAction::NewSession
+                    },
                     session_id: None,
-                    intern_id: None,
+                    intern_id: intern.map(str::to_owned),
                     worktree: false,
                     reuse_session: false,
                     prompt: "Check the project".into(),
@@ -318,7 +368,7 @@ async fn a_used_up_budget_holds_new_turns_until_it_is_raised() {
     let id = queued.doc().read_queue().unwrap()[0].id.clone();
     let refused = f.core.doc_host.send_queued_now(CHAT, &id).await;
     let refused = refused.unwrap_err().to_string();
-    assert!(refused.contains("$10.00"), "{refused}");
+    assert!(refused.contains("$10."), "{refused}");
     assert_eq!(f.queued(CHAT), ["second"], "a refused send keeps its place");
 
     f.budget(20, AtLimit::Pause).await;
@@ -339,6 +389,17 @@ async fn a_budget_that_only_notifies_never_holds_work() {
     f.send(CHAT, "go");
     f.until("the turn to start", |f| f.prompts() == ["go"])
         .await;
+    let lifted = f
+        .core
+        .budgets
+        .update(BudgetsUpdate {
+            expected_revision: status.revision,
+            workspace: None,
+            members: vec![],
+        })
+        .await
+        .unwrap();
+    assert!(!lifted.any() && lifted.notice.is_none(), "{lifted:?}");
     f.core.shutdown().await;
 }
 
@@ -476,15 +537,16 @@ async fn a_run_that_reaches_its_limit_stops_and_turns_its_automation_off() {
         .await;
     let run = f.run(&automation);
     assert_eq!(run.status, AutomationRunStatus::Cancelled);
-    assert_eq!(
-        run.error.as_deref(),
-        Some("Reached the spend limit of $2.00 a run.")
-    );
+    assert_eq!(run.error.as_deref(), Some("Reached its limit of $2 a run."));
     assert_eq!(run.spent_micros, Some(3 * DOLLAR));
     assert!(!f.core.sessions.turn_in_flight(&run.chat_id));
     let off = f.core.automations.get(&automation.id).unwrap();
     assert!(!off.config.enabled && off.next_run_at.is_none());
-    assert!(off.paused_reason.unwrap().contains("$2.00 a run"));
+    let why = off.paused_reason.unwrap();
+    assert!(
+        why.starts_with("Spent $3.00 and reached its limit of $2 a run."),
+        "{why}"
+    );
     f.core.shutdown().await;
 }
 
@@ -536,14 +598,14 @@ async fn a_days_runs_share_the_daily_limit() {
     .await;
     assert_eq!(f.prompts().len(), 2);
     let off = f.core.automations.get(&automation.id).unwrap();
-    assert!(!off.config.enabled && off.paused_reason.unwrap().contains("$4.00 a day"));
+    assert!(!off.config.enabled && off.paused_reason.unwrap().contains("$4 a day"));
     f.core.shutdown().await;
 }
 
-/// A run never spends what the workspace has no more of, and that alone
-/// doesn't turn the automation off: it runs again once the budget allows it.
+/// A budget above a run lets it finish, as it does any other turn. The next
+/// run waits for the budget, and that alone doesn't turn the automation off.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_run_stops_where_the_workspace_budget_ends() {
+async fn a_run_finishes_when_only_the_workspace_budget_is_used_up() {
     let f = Fixture::new().await;
     f.budget(10, AtLimit::Pause).await;
     let automation = f
@@ -558,24 +620,263 @@ async fn a_run_stops_where_the_workspace_budget_ends() {
     })
     .await;
     f.spend(&f.run(&automation).chat_id, 10 * DOLLAR);
-    f.until("the run to stop", |f| f.run(&automation).status.terminal())
+    f.until("the run to be counted", |f| {
+        f.run(&automation).spent_micros == Some(10 * DOLLAR)
+    })
+    .await;
+    assert!(f.core.budgets.refusal(CHAT).await.is_some());
+    assert_eq!(f.run(&automation).status, AutomationRunStatus::Running);
+    f.finish();
+    f.until("the run to end", |f| f.run(&automation).status.terminal())
         .await;
-    assert!(f.run(&automation).error.unwrap().contains("monthly budget"));
+    assert_eq!(f.run(&automation).status, AutomationRunStatus::Completed);
     f.trigger(&automation, "2").await;
     f.until("the next run to be skipped", |f| {
         f.run(&automation).status == AutomationRunStatus::Skipped
     })
     .await;
-    assert!(
-        f.core
-            .automations
-            .get(&automation.id)
-            .unwrap()
-            .config
-            .enabled
-    );
+    let kept = f.core.automations.get(&automation.id).unwrap();
+    assert!(kept.config.enabled);
     f.budget(30, AtLimit::Pause).await;
     f.trigger(&automation, "3").await;
     f.until("work to resume", |f| f.prompts().len() == 2).await;
+    f.core.shutdown().await;
+}
+
+/// Reading usage walks every agent's logs: one send reads them at most once,
+/// and nothing reads them again while no turn could have spent anything.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn usage_is_read_once_a_send_and_not_while_nothing_runs() {
+    let f = Fixture::new().await;
+    f.budget(10, AtLimit::Pause).await;
+    f.core.budgets.refusal(CHAT).await;
+    let before = f.measured();
+    f.send(CHAT, "first");
+    f.until("the turn", |f| f.prompts() == ["first"]).await;
+    assert!(f.measured() - before <= 1, "one send, one reading");
+    f.spend(CHAT, 11 * DOLLAR);
+    f.finish();
+    f.until("the turn to end", |f| !f.core.sessions.turn_in_flight(CHAT))
+        .await;
+    f.send(CHAT, "second");
+    f.until("the message to wait", |f| f.queued(CHAT) == ["second"])
+        .await;
+    // The log of the turn that just ended is read a moment later.
+    tokio::time::sleep(SETTLE * 4).await;
+    let paused = f.measured();
+    for _ in 0..20 {
+        f.core.budgets.check().await.unwrap();
+        f.core.budgets.costs(Duration::ZERO).await.unwrap();
+        assert!(f.core.budgets.refusal(CHAT).await.is_some());
+    }
+    assert_eq!(f.measured(), paused, "nothing ran, nothing is read");
+    f.core.shutdown().await;
+}
+
+/// An Intern's run is the turn that carries its event and the work handed
+/// over in it: what the Intern was doing before neither counts nor stops.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_interns_run_counts_and_stops_only_its_own_turn() {
+    let f = Fixture::new().await;
+    let (coordinator, worker) = f.intern().await;
+    f.send(&coordinator, "owner work");
+    f.until("the owner's turn", |f| f.prompts().len() == 1)
+        .await;
+    let limit = AutomationSpendLimit {
+        per_run_micros: Some(3 * DOLLAR),
+        per_day_micros: None,
+    };
+    let automation = f.automation_for(Some(INTERN), limit).await;
+    f.trigger(&automation, "1").await;
+    f.until("the run to be handed over", |f| {
+        f.run(&automation).status == AutomationRunStatus::Running
+    })
+    .await;
+    f.spend(&coordinator, 9 * DOLLAR);
+    tokio::time::sleep(Duration::from_millis(2_500)).await;
+    assert_eq!(f.run(&automation).status, AutomationRunStatus::Running);
+    assert_eq!(f.run(&automation).spent_micros, None);
+    assert!(f.core.sessions.turn_in_flight(&coordinator));
+
+    f.finish();
+    f.until("the Intern to start on it", |f| f.prompts().len() == 2)
+        .await;
+    f.send(worker, "part of it");
+    f.until("the thread", |f| f.prompts().len() == 3).await;
+    f.spend(&coordinator, DOLLAR);
+    f.until("the turn to be counted", |f| {
+        f.run(&automation).spent_micros == Some(DOLLAR)
+    })
+    .await;
+    f.spend(worker, 2 * DOLLAR);
+    f.until("the run to stop", |f| f.run(&automation).status.terminal())
+        .await;
+    let run = f.run(&automation);
+    assert_eq!(run.error.as_deref(), Some("Reached its limit of $3 a run."));
+    assert_eq!(run.spent_micros, Some(3 * DOLLAR));
+    f.until("the Intern's turn to stop", |f| {
+        !f.core.sessions.turn_in_flight(&coordinator)
+    })
+    .await;
+    assert!(f.core.sessions.turn_in_flight(worker), "threads finish");
+    // What the thread goes on to spend still counts.
+    f.spend(worker, DOLLAR);
+    f.until("the thread to be counted", |f| {
+        f.run(&automation).spent_micros == Some(4 * DOLLAR)
+    })
+    .await;
+    f.core.shutdown().await;
+}
+
+/// A run whose Intern is gone fails, and the runs after it go on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_missing_intern_fails_its_run_and_holds_up_nothing() {
+    let f = Fixture::new().await;
+    f.intern().await;
+    let none = AutomationSpendLimit {
+        per_run_micros: None,
+        per_day_micros: None,
+    };
+    let next = f.automation(none).await;
+    let mut intern = f.core.interns.get(INTERN).unwrap().config;
+    intern
+        .repositories
+        .push(zuse_protocol::interns::InternRepository {
+            device_id: f.core.device_id.clone(),
+            space_id: "p".into(),
+        });
+    f.act("project", InternAction::Configure { config: intern });
+    let mut config = next.config.clone();
+    config.action = AutomationAction::Intern;
+    config.intern_id = Some(INTERN.into());
+    let orphan = f
+        .core
+        .automations
+        .save(AutomationSave {
+            id: None,
+            expected_revision: None,
+            config,
+        })
+        .await
+        .unwrap();
+    f.act("delete", InternAction::Delete);
+    f.trigger(&orphan, "1").await;
+    f.trigger(&next, "1").await;
+    f.until("the orphan to fail", |f| {
+        f.run(&orphan).status == AutomationRunStatus::Failed
+    })
+    .await;
+    f.until("the next run", |f| f.prompts().len() == 1).await;
+    f.core.shutdown().await;
+}
+
+/// An Intern's day holds its own chat and its threads, nobody else's, and
+/// lets them go once raised. Its limit goes when the Intern does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_interns_day_holds_its_chats_until_it_is_raised() {
+    let f = Fixture::new().await;
+    let (coordinator, worker) = f.intern().await;
+    let set = |id: &str, dollars: i64| InternBudgetUpdate {
+        intern_id: id.into(),
+        per_day_micros: Some(dollars * DOLLAR),
+    };
+    assert!(f.core.budgets.set_intern(set("nobody", 5)).await.is_err());
+    f.spend(worker, 3 * DOLLAR);
+    f.spend(&coordinator, 3 * DOLLAR);
+    f.spend(CHAT, 50 * DOLLAR);
+    let status = f.core.budgets.set_intern(set(INTERN, 5)).await.unwrap();
+    assert_eq!(status.interns[0].spent_micros, 6 * DOLLAR);
+    assert!(status.interns[0].paused() && status.notice.is_none());
+    f.send(&coordinator, "plan");
+    f.send(worker, "build");
+    f.send(CHAT, "mine");
+    f.until("both to wait", |f| {
+        f.queued(&coordinator) == ["plan"] && f.queued(worker) == ["build"]
+    })
+    .await;
+    f.until("other work", |f| f.prompts() == ["mine"]).await;
+    f.core.budgets.set_intern(set(INTERN, 8)).await.unwrap();
+    f.until("both to go out", |f| f.prompts().len() == 3).await;
+    f.act("delete", InternAction::Delete);
+    f.core.budgets.check().await.unwrap();
+    assert!(f.core.budgets.status().interns.is_empty());
+    assert!(!f.core.budgets.limits_turns());
+    f.core.shutdown().await;
+}
+
+/// A shared workspace's first budget starts the count here; from then on this
+/// computer reports what it spent and enforces what the cloud answers.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_shared_budget_is_reported_to_and_enforced_from_the_cloud() {
+    let dir = tempfile::tempdir().unwrap();
+    let f = Fixture::new().await;
+    let shared = Budgets::open(
+        dir.path(),
+        true,
+        Usage::new(vec![]),
+        f.core.workspace.clone(),
+        f.core.doc_host.clone(),
+        f.core.sessions.clone(),
+    )
+    .unwrap();
+    let rows = f.costs.clone();
+    shared.set_meter(Arc::new(move || {
+        let rows = lock(&rows).clone();
+        Box::pin(async move { Ok(rows) })
+    }));
+    let limit: Arc<Mutex<Option<i64>>> = Default::default();
+    let reports: Arc<Mutex<Vec<i64>>> = Default::default();
+    let (set, seen) = (limit.clone(), reports.clone());
+    shared.set_exchange(Arc::new(move |method, params| {
+        let budget = lock(&set).map(|limit_micros| Budget {
+            limit_micros,
+            at_limit: AtLimit::Pause,
+        });
+        let mut status = BudgetStatus::empty(chrono::Utc::now());
+        status.local = false;
+        status.membership_id = Some("om_me".into());
+        // Teammates spent four dollars.
+        let mut spent = 4 * DOLLAR;
+        if method == methods::CLOUD_BUDGETS_LOCAL_SPEND {
+            let here = params["spentMicros"].as_i64().unwrap();
+            lock(&seen).push(here);
+            spent += here;
+        }
+        status.workspace = BudgetRow::new(BudgetScope::Workspace, None, spent, budget);
+        Box::pin(async move { Ok(serde_json::json!({ "data": status })) })
+    }));
+    f.spend(CHAT, 7 * DOLLAR);
+    shared.check().await.unwrap();
+    assert!(!shared.status().any() && lock(&reports).is_empty());
+    assert!(shared.refusal(CHAT).await.is_none());
+
+    *lock(&limit) = Some(10 * DOLLAR);
+    shared.sync().await.unwrap();
+    assert_eq!(shared.status().workspace.spent_micros, 11 * DOLLAR);
+    assert!(shared.refusal(CHAT).await.is_some());
+    shared.sync().await.unwrap();
+    assert_eq!(*lock(&reports), [7 * DOLLAR]);
+    assert_eq!(shared.status().workspace.spent_micros, 11 * DOLLAR);
+
+    // A read that a change overtook doesn't bring the old budget back.
+    let old = lock(&shared.inner.saved).shared.clone().unwrap().status;
+    let mut raised = old.clone();
+    raised.revision += 1;
+    raised.workspace.limit_micros = Some(20 * DOLLAR);
+    shared.keep_shared(raised.clone(), None).unwrap();
+    shared.keep_shared(old, None).unwrap();
+    shared.publish();
+    assert_eq!(shared.status().workspace.limit_micros, Some(20 * DOLLAR));
+    raised.revision += 1;
+    raised.workspace.limit_micros = Some(10 * DOLLAR);
+    shared.keep_shared(raised, None).unwrap();
+
+    // Offline, the last budget read still holds.
+    shared.set_exchange(Arc::new(|_, _| {
+        Box::pin(async { Err(EngineError::Other("offline".into())) })
+    }));
+    assert!(shared.sync().await.is_err());
+    shared.forget();
+    assert!(shared.refusal(CHAT).await.is_some());
     f.core.shutdown().await;
 }

@@ -315,6 +315,11 @@ pub fn dollars(micros: i64) -> String {
     }
     format!("${grouped}.{:02}", cents % 100)
 }
+/// A chosen amount, without cents nobody typed: `$200`, `$2.50`.
+pub fn amount(micros: i64) -> String {
+    let text = dollars(micros);
+    text.strip_suffix(".00").map(str::to_owned).unwrap_or(text)
+}
 /// A typed dollar amount. Blank is no budget; anything else that isn't a
 /// plain amount in range is `Err`.
 pub fn parse_dollars(text: &str) -> Result<Option<i64>, ()> {
