@@ -15,9 +15,7 @@
 //! when it runs out, before the turn could start without its file.
 use super::*;
 use crate::uploads::digest;
-pub(super) use crate::uploads::{
-    Failure, PAINT_INTERVAL, Progress,
-};
+pub(super) use crate::uploads::{Failure, PAINT_INTERVAL, Progress};
 use zuse_protocol::cloud_assets::{committed_name, mime_for_name};
 
 /// The create request's `pendingAttachments`: what each file's commit will
