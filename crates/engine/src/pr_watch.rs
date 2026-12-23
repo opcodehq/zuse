@@ -174,11 +174,6 @@ fn from_reviewer(detail: &ChangeRequestDetail, comment: &ChangeRequestComment) -
             .is_none_or(|viewer| !comment.author.login.eq_ignore_ascii_case(viewer))
 }
 
-/// A comment or review Zuse Review posted, by the marker it carries.
-pub(crate) fn from_zuse_review(body: &str) -> bool {
-    body.contains("<!-- zuse-review:") || zuse_protocol::code_review::finding_marker(body).is_some()
-}
-
 fn feedback_key(detail: &ChangeRequestDetail, comment: &ChangeRequestComment) -> String {
     use sha2::{Digest, Sha256};
     let id = if comment.id.is_empty() {
@@ -244,23 +239,25 @@ impl Feedback {
 
 /// Top-level comments and reviews come with the summary read; inline comments
 /// need `threads`, which callers fetch only when a review is unhandled.
-/// `own_review` leaves out Zuse Review's comments: automatic review hands
-/// those findings over itself.
+/// Comments `own` recognizes come from reviews this engine ran. Those reach the
+/// chat only through automatic review's hand-over, so they count as settled.
 fn pending_feedback(
     detail: &ChangeRequestDetail,
     threads: Option<&[ChangeRequestReviewThread]>,
     record: &Record,
-    own_review: bool,
+    own: impl Fn(&str) -> bool,
 ) -> Feedback {
     let mut items: Vec<(String, serde_json::Value, i64)> = Vec::new();
     let mut containers = Vec::new();
+    let mut settled = Vec::new();
     let mut push =
         |kind: &str, comment: &ChangeRequestComment, thread: Option<&ChangeRequestReviewThread>| {
-            if own_review && from_zuse_review(&comment.body) {
-                return;
-            }
             let key = feedback_key(detail, comment);
             if record.handled(&key) || items.iter().any(|(old, ..)| *old == key) {
+                return;
+            }
+            if own(&comment.body) {
+                settled.push(key);
                 return;
             }
             let mut payload = serde_json::json!({
@@ -313,6 +310,7 @@ fn pending_feedback(
             push("inline", comment, Some(thread));
         }
     }
+    containers.append(&mut settled);
     Feedback { items, containers }
 }
 
@@ -679,7 +677,10 @@ impl PrWatches {
                     let can_skip_unchanged = !record.status.auto_fix
                         && !record.auto_fix_pending
                         && record.status.error.is_none()
-                        && !service.inner.reviews.pending(&record.status.url);
+                        && !service
+                            .inner
+                            .reviews
+                            .pending(&watch_id(&record.status), &record.status.url);
                     if can_skip_unchanged
                         && let Some(fp) = &observed_fp
                         && fingerprints.get(&fp_key) == Some(fp)
@@ -724,12 +725,7 @@ impl PrWatches {
                         }
                         Err(error) => {
                             schedule.1 = schedule.1.saturating_add(1);
-                            let _ = service.change(&record, |r| {
-                                if r.status.error.is_none() || r.poll_error {
-                                    r.status.error = Some(error.to_string());
-                                    r.poll_error = true;
-                                }
-                            });
+                            service.poll_failed(&record, &error);
                             backoff(schedule.1)
                         }
                     };
@@ -1076,7 +1072,48 @@ impl PrWatches {
         Ok(())
     }
 
+    /// Say on the watch that its last read failed, until one succeeds. Not on
+    /// a linked one: its checks arrive by webhook whether or not this works.
+    fn poll_failed(&self, record: &Record, error: &EngineError) {
+        if self.linked(&record.status) {
+            tracing::debug!(%error, "linked pull request not read for review");
+            return;
+        }
+        let _ = self.change(record, |r| {
+            if r.status.error.is_none() || r.poll_error {
+                r.status.error = Some(error.to_string());
+                r.poll_error = true;
+            }
+        });
+    }
+
+    /// A linked watch is only read for automatic review: nothing seen here
+    /// turns it off or marks it broken.
+    async fn poll_linked(&self, record: &Record) -> Result<CiState, EngineError> {
+        if self.validate_chat(record).is_err() {
+            return Ok(record.status.ci);
+        }
+        let detail = self.inner.github.snapshot(&record.status.url).await?;
+        if detail.url != record.status.url {
+            return Ok(CiState::Unknown);
+        }
+        // Left from before it was linked.
+        let current = self.change(record, |r| {
+            if r.poll_error {
+                r.status.error = None;
+                r.poll_error = false;
+            }
+        })?;
+        if let Some(current) = current {
+            self.follow_review(&current, &detail).await;
+        }
+        Ok(detail.ci.state)
+    }
+
     async fn poll_one(&self, record: &Record) -> Result<CiState, EngineError> {
+        if self.linked(&record.status) {
+            return self.poll_linked(record).await;
+        }
         if let Err(error) = self.validate_chat(record) {
             self.change(record, |r| {
                 r.status.enabled = false;
@@ -1095,10 +1132,6 @@ impl PrWatches {
             })?;
             return Ok(CiState::Unknown);
         }
-        if self.linked(&record.status) {
-            self.review_step(record, &detail).await?;
-            return Ok(detail.ci.state);
-        }
         let Some(mut current) = self.change(record, |r| {
             if r.poll_error {
                 r.status.error = None;
@@ -1115,16 +1148,15 @@ impl PrWatches {
             };
             current = granted;
         }
-        if let Err(error) = self.review_step(&current, &detail).await {
-            // Auto-fix below doesn't depend on it; the next poll tries again.
-            tracing::debug!(%error, "automatic review step failed");
-        }
-        let own_review = self.inner.reviews.owns_findings(&current.status.url);
+        self.follow_review(&current, &detail).await;
+        let own = |body: &str| {
+            self.reviewed_here(body, |url| url.eq_ignore_ascii_case(&current.status.url))
+        };
         let ci = failure_key(&detail).filter(|key| !current.handled(key));
         let conflict = conflict_key(&detail).filter(|key| !current.handled(key));
         let mut feedback = Feedback::default();
         if current.may_follow_up() {
-            feedback = pending_feedback(&detail, None, &current, own_review);
+            feedback = pending_feedback(&detail, None, &current, own);
             if feedback.actionable() || !feedback.containers.is_empty() {
                 // Inline comments are a separate read, made only once a
                 // reviewer posted a review not yet followed up on.
@@ -1134,7 +1166,7 @@ impl PrWatches {
                     .review_threads(&record.status.url)
                     .await
                     .ok();
-                feedback = pending_feedback(&detail, threads.as_deref(), &current, own_review);
+                feedback = pending_feedback(&detail, threads.as_deref(), &current, own);
                 if threads.is_none() {
                     feedback.containers.clear();
                 }
@@ -1145,8 +1177,8 @@ impl PrWatches {
             {
                 feedback = Feedback::default();
             } else if !feedback.actionable() && !feedback.containers.is_empty() {
-                // Every inline comment of these reviews is resolved, outdated
-                // or the author's own: nothing to address.
+                // Every inline comment of these reviews is resolved, outdated,
+                // the author's own or from a review run here: nothing to address.
                 let settled = std::mem::take(&mut feedback.containers);
                 current = self
                     .change(&current, |r| r.remember(settled))?
@@ -1744,8 +1776,9 @@ mod tests {
         pub(super) detail: Mutex<ChangeRequestDetail>,
         logs_read: std::sync::atomic::AtomicUsize,
         snapshots: std::sync::atomic::AtomicUsize,
-        fail_reads: std::sync::atomic::AtomicBool,
-        checkout: bool,
+        pub(super) fail_reads: std::sync::atomic::AtomicBool,
+        pub(super) checkout: std::sync::atomic::AtomicBool,
+        pub(super) fail_threads: std::sync::atomic::AtomicBool,
         pub(super) threads: Mutex<Vec<ChangeRequestReviewThread>>,
         pub(super) thread_reads: std::sync::atomic::AtomicUsize,
     }
@@ -1760,7 +1793,7 @@ mod tests {
             Ok(self.detail.lock().unwrap().clone())
         }
         async fn checkout_matches(&self, _: &Path, _: &str, _: &str, _: &str) -> bool {
-            self.checkout
+            self.checkout.load(std::sync::atomic::Ordering::SeqCst)
         }
         async fn failure_logs(&self, _: &ChangeRequestDetail) -> Result<String, EngineError> {
             self.logs_read
@@ -1773,6 +1806,9 @@ mod tests {
         ) -> Result<Vec<ChangeRequestReviewThread>, EngineError> {
             self.thread_reads
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if self.fail_threads.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err(other("fixture threads offline"));
+            }
             Ok(self.threads.lock().unwrap().clone())
         }
     }
@@ -1840,7 +1876,8 @@ mod tests {
             logs_read: Default::default(),
             snapshots: Default::default(),
             fail_reads: Default::default(),
-            checkout,
+            checkout: checkout.into(),
+            fail_threads: Default::default(),
             threads: Default::default(),
             thread_reads: Default::default(),
         });
@@ -1854,7 +1891,7 @@ mod tests {
             url: failing().url,
         }
     }
-    fn enable(watches: &PrWatches) -> Result<PrWatchStatus, EngineError> {
+    pub(super) fn enable(watches: &PrWatches) -> Result<PrWatchStatus, EngineError> {
         watches.set(SetPrWatchRequest {
             watch: request(),
             enabled: true,

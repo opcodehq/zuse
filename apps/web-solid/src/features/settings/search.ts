@@ -190,7 +190,7 @@ export const SETTING_SEARCH_ENTRIES: readonly SettingSearchEntry[] = [
     section: "pull-requests",
     group: "Zuse Review",
     title: "Review new pull requests",
-    description: "Review pull requests your chats open, and again when they push.",
+    description: "Review pull requests your chats open, and again after each push.",
     keywords: ["review", "code review", "automatic", "pr", "github"],
   },
   {

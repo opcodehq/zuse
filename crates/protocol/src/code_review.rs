@@ -76,6 +76,10 @@ pub struct ReviewRun {
     /// was handed over; then Medium-or-worse counts as posted, the reviewer's rule.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub posted_findings: Option<Vec<String>>,
+    /// The key in the posted review's marker ([`review_marker_tag`]), which tells this run's
+    /// review on GitHub from one another computer posted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_key: Option<String>,
     /// Started by the engine for a new pull request or a push, not by a person.
     #[serde(default)]
     pub automatic: bool,
@@ -204,6 +208,13 @@ pub fn review_marker_tag(key: &str) -> String {
     format!("<!-- zuse-review:{key} -->")
 }
 
+/// The key in a review body's [`review_marker_tag`].
+pub fn review_marker(body: &str) -> Option<&str> {
+    let key = body.split_once("<!-- zuse-review:")?.1;
+    let key = key.split_once("-->")?.0.trim();
+    (!key.is_empty()).then_some(key)
+}
+
 /// The marker each posted inline comment carries: `<!-- zuse-finding:<id> -->`.
 /// [`finding_marker`] reads it back.
 pub fn finding_marker_tag(id: &str) -> String {
@@ -256,5 +267,10 @@ mod tests {
             assert_eq!(finding_marker(&body), Some(id));
         }
         assert_eq!(review_marker_tag("k"), "<!-- zuse-review:k -->");
+        assert_eq!(
+            review_marker(&format!("Summary.\n\n{}", review_marker_tag("k"))),
+            Some("k")
+        );
+        assert_eq!(review_marker("Summary."), None);
     }
 }

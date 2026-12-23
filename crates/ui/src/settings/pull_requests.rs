@@ -87,6 +87,10 @@ pub struct PullRequestsPage {
     reviewer_message: Option<String>,
     review_save: Option<Task<()>>,
     repository_selects: std::collections::HashMap<(String, Flag), widgets::SelectState>,
+    /// Repositories picked here. They stay listed while the page is open,
+    /// even back on the defaults.
+    added_repositories: Vec<String>,
+    add_repository_select: widgets::SelectState,
     load: Option<Task<()>>,
     model_load: Option<Task<()>>,
 }
@@ -147,6 +151,8 @@ impl PullRequestsPage {
             reviewer_message: None,
             review_save: None,
             repository_selects: Default::default(),
+            added_repositories: Vec::new(),
+            add_repository_select: Default::default(),
             load: None,
             model_load: None,
         };
@@ -175,6 +181,7 @@ impl PullRequestsPage {
             |p: &mut Self| &mut p.auto_fix_select,
             |p: &mut Self| &mut p.account_select,
             |p: &mut Self| &mut p.model_select,
+            |p: &mut Self| &mut p.add_repository_select,
         ] {
             if reach(self).is_open() {
                 widgets::close_select(self, reach, cx);
@@ -274,6 +281,23 @@ impl PullRequestsPage {
         }));
     }
 
+    fn add_repository(&mut self, repository: String) {
+        if !self.added_repositories.contains(&repository) {
+            self.added_repositories.push(repository);
+        }
+    }
+
+    /// Repositories with a row of their own, and the ones that can get one.
+    fn repositories(&self, view: &ReviewSettingsView) -> (Vec<String>, Vec<String>) {
+        let own = view.settings.repositories.iter().map(|r| &r.repository);
+        let mut listed: Vec<String> = own.chain(&self.added_repositories).cloned().collect();
+        listed.sort_by_key(|r| r.to_ascii_lowercase());
+        listed.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+        let mut others = view.known_repositories.clone();
+        others.retain(|r| !listed.iter().any(|l| l.eq_ignore_ascii_case(r)));
+        (listed, others)
+    }
+
     fn choose_for_repository(
         &mut self,
         repository: &str,
@@ -281,6 +305,7 @@ impl PullRequestsPage {
         choice: Option<bool>,
         cx: &mut Context<Self>,
     ) {
+        self.add_repository(repository.to_owned());
         let Some(view) = &self.review else { return };
         let mut entry = repository_entry(&view.settings, repository)
             .cloned()
@@ -922,7 +947,7 @@ impl Render for PullRequestsPage {
                     copy(
                         &theme,
                         "Review new pull requests",
-                        "Starts a review when one of your chats opens a pull request, and again when it pushes",
+                        "Starts a review when one of your chats opens a pull request, and again after each push",
                     ),
                     switch(
                         "pr-auto-review",
@@ -969,20 +994,21 @@ impl Render for PullRequestsPage {
                 ))
         });
 
-        let known = view
+        let (listed, others) = view
             .as_ref()
-            .map(|v| v.known_repositories.clone())
+            .map(|v| self.repositories(v))
             .unwrap_or_default();
-        for repository in &known {
+        for repository in &listed {
             for flag in [Flag::AutoReview, Flag::FixFindings] {
                 self.repository_selects
                     .entry((repository.clone(), flag))
                     .or_default();
             }
         }
-        let repositories = view.as_ref().filter(|_| !known.is_empty()).map(|view| {
+        let any = !listed.is_empty() || !others.is_empty();
+        let repositories = view.as_ref().filter(|_| any).map(|view| {
             let mut card = widgets::section_card(&theme).mt_0();
-            for (ix, repository) in known.iter().enumerate() {
+            for (ix, repository) in listed.iter().enumerate() {
                 let entry = repository_entry(&view.settings, repository);
                 let mut choose = |flag: Flag, label: &str, options: [&'static str; 3]| {
                     let current = entry.and_then(|r| match flag {
@@ -1014,12 +1040,12 @@ impl Render for PullRequestsPage {
                 let review = choose(
                     Flag::AutoReview,
                     "Review pull requests in",
-                    ["Default review", "Always review", "Never review"],
+                    ["Reviews: default", "Reviews: always", "Reviews: never"],
                 );
                 let fix = choose(
                     Flag::FixFindings,
                     "Fix review findings in",
-                    ["Default fixes", "Always fix", "Never fix"],
+                    ["Fixes: default", "Fixes: always", "Fixes: never"],
                 );
                 card = card.child(row(
                     ix == 0,
@@ -1035,10 +1061,38 @@ impl Render for PullRequestsPage {
                     false,
                 ));
             }
+            if !others.is_empty() {
+                let add = widgets::select(
+                    "pr-repository-add",
+                    "Add a repository",
+                    &theme,
+                    |p: &mut Self| &mut p.add_repository_select,
+                )
+                .options(
+                    std::iter::once("Choose a repository".to_owned())
+                        .chain(others.iter().cloned())
+                        .map(widgets::SelectOption::new),
+                    0,
+                )
+                .width(304.)
+                .on_select(move |page, ix, _, cx| {
+                    if let Some(repository) = ix.checked_sub(1).and_then(|ix| others.get(ix)) {
+                        page.add_repository(repository.clone());
+                        cx.notify();
+                    }
+                })
+                .render(&self.add_repository_select, cx);
+                card = card.child(row(
+                    listed.is_empty(),
+                    copy(&theme, "Add a repository", ""),
+                    add.into_any_element(),
+                    false,
+                ));
+            }
             widgets::group(
                 &theme,
                 "Repositories",
-                "Use something else for a repository",
+                "Override the settings above for one repository",
             )
             .child(card)
         });

@@ -1300,3 +1300,60 @@ native-background_work_open_agent = 에이전트 열기
 
 # Context: composer, caption under an attached context card's title (for example a pull request under review).
 native-context_for_message = 이 메시지의 컨텍스트
+
+# Context: settings, Pull requests page, line under the title.
+native-pull_requests_description = 채팅이 풀 리퀘스트를 연 뒤 Zuse가 하는 일입니다.
+
+# Context: settings, Pull requests, Zuse Review group.
+native-zuse_review_description = 이 컴퓨터에서 내 요금제로 리뷰하고 Zuse GitHub 앱으로 게시합니다.
+
+# Context: settings, Pull requests, switch.
+native-review_new_pull_requests = 새 풀 리퀘스트 리뷰
+
+# Context: settings, Pull requests, under the switch above.
+native-review_new_pull_requests_description = 채팅이 풀 리퀘스트를 열 때와 푸시할 때마다 리뷰를 시작합니다.
+
+# Context: settings, Pull requests, which account and agent runs reviews.
+native-review_with = 리뷰에 사용
+
+# Context: settings, Pull requests, under the account choice.
+native-review_with_description = 이 요금제로 실행되며 한도에 포함됩니다.
+
+# Context: settings, Pull requests, model that runs reviews.
+native-review_model = 모델
+
+# Context: settings, Pull requests, switch.
+native-fix_what_the_review_finds = 리뷰에서 찾은 문제 수정
+
+# Context: settings, Pull requests, under the switch above.
+native-fix_what_the_review_finds_description = 풀 리퀘스트를 연 채팅으로 발견한 문제를 최대 3번 보냅니다.
+
+# Context: settings, Pull requests, group of per-repository choices.
+native-review_repositories = 저장소
+
+# Context: settings, Pull requests, under the Repositories group title.
+native-review_repositories_description = 위 설정을 저장소별로 다르게 지정합니다.
+
+# Context: settings, Pull requests, a repository's choice: reviews follow the setting above.
+native-reviews_default = 리뷰: 기본값
+
+# Context: settings, Pull requests, a repository's choice.
+native-reviews_always = 리뷰: 항상
+
+# Context: settings, Pull requests, a repository's choice.
+native-reviews_never = 리뷰: 안 함
+
+# Context: settings, Pull requests, a repository's choice: fixes follow the setting above.
+native-fixes_default = 수정: 기본값
+
+# Context: settings, Pull requests, a repository's choice.
+native-fixes_always = 수정: 항상
+
+# Context: settings, Pull requests, a repository's choice.
+native-fixes_never = 수정: 안 함
+
+# Context: settings, Pull requests, last row of the Repositories group.
+native-add_a_repository = 저장소 추가
+
+# Context: settings, Pull requests, select placeholder.
+native-choose_a_repository = 저장소 선택

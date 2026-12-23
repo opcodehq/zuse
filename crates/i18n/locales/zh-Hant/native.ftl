@@ -1300,3 +1300,60 @@ native-background_work_open_agent = 開啟代理程式
 
 # Context: composer, caption under an attached context card's title (for example a pull request under review).
 native-context_for_message = 此訊息的上下文
+
+# Context: settings, Pull requests page, line under the title.
+native-pull_requests_description = 聊天開啟拉取請求後 Zuse 會做什麼。
+
+# Context: settings, Pull requests, Zuse Review group.
+native-zuse_review_description = 在此電腦上使用你自己的方案審查，並以 Zuse GitHub 應用程式的身分發布。
+
+# Context: settings, Pull requests, switch.
+native-review_new_pull_requests = 審查新的拉取請求
+
+# Context: settings, Pull requests, under the switch above.
+native-review_new_pull_requests_description = 當你的聊天開啟拉取請求時開始審查，之後每次推送都會再次審查。
+
+# Context: settings, Pull requests, which account and agent runs reviews.
+native-review_with = 審查使用
+
+# Context: settings, Pull requests, under the account choice.
+native-review_with_description = 使用此方案執行，並計入其限額。
+
+# Context: settings, Pull requests, model that runs reviews.
+native-review_model = 模型
+
+# Context: settings, Pull requests, switch.
+native-fix_what_the_review_finds = 修復審查發現的問題
+
+# Context: settings, Pull requests, under the switch above.
+native-fix_what_the_review_finds_description = 將發現的問題傳回開啟該拉取請求的聊天，最多 3 次。
+
+# Context: settings, Pull requests, group of per-repository choices.
+native-review_repositories = 儲存庫
+
+# Context: settings, Pull requests, under the Repositories group title.
+native-review_repositories_description = 為單一儲存庫覆寫上面的設定。
+
+# Context: settings, Pull requests, a repository's choice: reviews follow the setting above.
+native-reviews_default = 審查：預設
+
+# Context: settings, Pull requests, a repository's choice.
+native-reviews_always = 審查：一律
+
+# Context: settings, Pull requests, a repository's choice.
+native-reviews_never = 審查：永不
+
+# Context: settings, Pull requests, a repository's choice: fixes follow the setting above.
+native-fixes_default = 修復：預設
+
+# Context: settings, Pull requests, a repository's choice.
+native-fixes_always = 修復：一律
+
+# Context: settings, Pull requests, a repository's choice.
+native-fixes_never = 修復：永不
+
+# Context: settings, Pull requests, last row of the Repositories group.
+native-add_a_repository = 新增儲存庫
+
+# Context: settings, Pull requests, select placeholder.
+native-choose_a_repository = 選擇儲存庫

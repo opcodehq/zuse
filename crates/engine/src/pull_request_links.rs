@@ -705,10 +705,12 @@ impl PullRequestLinks {
             {
                 event.action = EventAction::Context;
             }
-            // Automatic review hands its own findings to the chat.
+            // A review this computer ran: whether its findings reach the
+            // chat is up to "Fix what the review finds", never this feed.
             if event.kind.is_feedback()
-                && crate::pr_watch::from_zuse_review(&event.body)
-                && self.inner.pr_watches.hands_over_findings(&event.repository)
+                && self.inner.pr_watches.reviewed_here(&event.body, |url| {
+                    same_pull_request(url, &event.repository, event.number)
+                })
             {
                 event.action = EventAction::Ignore;
             }

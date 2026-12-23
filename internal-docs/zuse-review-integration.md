@@ -50,13 +50,24 @@ until turned on in Settings → Pull requests.
   push, or Review, starts one.
 
 With **Fix what the review finds** on, a finished review's open findings (posted, thread not
-resolved) go to the chat as the same kind of follow-up failing checks get, with the same rules
-(normal push only, untrusted data quoted). The chat must be idle, writable, and its checkout on
-the reviewed commit. Each review is handed over once. The next push is reviewed again; after
+resolved) go to the chat that opened the pull request, as the same kind of follow-up failing
+checks get, with the same rules (normal push only, untrusted data quoted). Only that chat, and
+only while its auto-fix switch is on for the pull request; reviewing someone else's pull request
+never starts a turn. The chat must also be idle, writable, and its checkout on the reviewed
+commit. These are checked before the report or GitHub is read. Each review is handed over once. The next push is reviewed again; after
 three rounds with findings still open it stops for a person. A clear review, or one started by
 hand, starts the count again. If the chat finishes without pushing, that is shown and nothing
-more happens until a push. While this is on, the watch's review-feedback follow-up and cloud
-event delivery leave Zuse Review's own comments alone, so a chat never gets them twice.
+more happens until a push.
+
+Comments posted by a review this computer ran never reach a chat as ordinary feedback, through
+the watch or cloud events, whether this is on or off. So off means off, and the round limit
+holds. They are recognized by the run's record (`reviewKey`, `postedFindings`); a review run on
+another computer is feedback like any reviewer's.
+
+Something that can't proceed (`Waiting` or `Skipped`, or a failed read) is looked at again after
+a minute, doubling to five. A push, a finished turn or review, or a changed setting ends that
+wait. On a pull request linked in the cloud, a failed read never shows as an error on the watch
+or turns it off, since its checks arrive by webhook.
 
 State is in the `pr_reviews` table of `pr-watches.sqlite`, saved before anything starts, so a
 restart never repeats a review or a hand-over.
@@ -67,7 +78,8 @@ model, and per repository `autoReview` / `fixReviewFindings` that are on, off, o
 follow the default.
 
 **In the pane** the status line gets a suffix: "started automatically", "fixing, round 1 of 3",
-"the chat pushed no fix", "stopped after 3 rounds of fixes", "fixed in 1 round". Why something
+"the chat pushed no fix", "stopped after 3 rounds of fixes". A clear review after fixes reads
+"All findings fixed in 1 round". Once newer commits arrive only that is said. Why something
 waits or was skipped shows in the note under the button.
 
 Device RPC: GetAutoReview (`{url}` → `AutoReviewStatus`), GetReviewSettings, SetReviewSettings

@@ -1300,3 +1300,60 @@ native-background_work_open_agent = Ouvrir l’agent
 
 # Context: composer, caption under an attached context card's title (for example a pull request under review).
 native-context_for_message = Contexte pour ce message
+
+# Context: settings, Pull requests page, line under the title.
+native-pull_requests_description = Ce que fait Zuse dès qu’un chat ouvre une pull request.
+
+# Context: settings, Pull requests, Zuse Review group.
+native-zuse_review_description = Relit sur cet ordinateur avec votre propre abonnement et publie en tant qu’app GitHub Zuse.
+
+# Context: settings, Pull requests, switch.
+native-review_new_pull_requests = Relire les nouvelles pull requests
+
+# Context: settings, Pull requests, under the switch above.
+native-review_new_pull_requests_description = Lance une relecture quand l’un de vos chats ouvre une pull request, puis après chaque push.
+
+# Context: settings, Pull requests, which account and agent runs reviews.
+native-review_with = Relire avec
+
+# Context: settings, Pull requests, under the account choice.
+native-review_with_description = Utilise cet abonnement et compte dans ses limites.
+
+# Context: settings, Pull requests, model that runs reviews.
+native-review_model = Modèle
+
+# Context: settings, Pull requests, switch.
+native-fix_what_the_review_finds = Corriger ce que trouve la relecture
+
+# Context: settings, Pull requests, under the switch above.
+native-fix_what_the_review_finds_description = Renvoie les problèmes au chat qui a ouvert la pull request, jusqu’à 3 fois.
+
+# Context: settings, Pull requests, group of per-repository choices.
+native-review_repositories = Dépôts
+
+# Context: settings, Pull requests, under the Repositories group title.
+native-review_repositories_description = Remplace les réglages ci-dessus pour un dépôt.
+
+# Context: settings, Pull requests, a repository's choice: reviews follow the setting above.
+native-reviews_default = Relectures : défaut
+
+# Context: settings, Pull requests, a repository's choice.
+native-reviews_always = Relectures : toujours
+
+# Context: settings, Pull requests, a repository's choice.
+native-reviews_never = Relectures : jamais
+
+# Context: settings, Pull requests, a repository's choice: fixes follow the setting above.
+native-fixes_default = Corrections : défaut
+
+# Context: settings, Pull requests, a repository's choice.
+native-fixes_always = Corrections : toujours
+
+# Context: settings, Pull requests, a repository's choice.
+native-fixes_never = Corrections : jamais
+
+# Context: settings, Pull requests, last row of the Repositories group.
+native-add_a_repository = Ajouter un dépôt
+
+# Context: settings, Pull requests, select placeholder.
+native-choose_a_repository = Choisir un dépôt

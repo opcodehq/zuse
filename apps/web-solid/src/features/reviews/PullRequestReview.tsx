@@ -8,7 +8,7 @@ import { Icon } from "@/ui/Icon";
 import { GlyphSpinner } from "@/ui/loaders";
 import { IconButton, Menu, type MenuItem } from "@/ui/primitives";
 import { createEffect, createMemo, createSignal, For, Show, untrack } from "solid-js";
-import { active, autoLine, backendName, findingLocation, openLine, resolvedFindings, samePr, severityLabel, statusLine, type AutoReview, type Backend, type Choice, type Detail, type Finding, type Request, type ReviewThread, type Run } from "./model";
+import { active, autoLine, backendName, findingLocation, openLine, outdated, resolvedFindings, samePr, severityLabel, statusLine, type AutoReview, type Backend, type Choice, type Detail, type Finding, type Request, type ReviewThread, type Run } from "./model";
 
 import "./reviews.css";
 
@@ -91,6 +91,8 @@ export function PullRequestReview(props: {
   let polling = false;
   let lastSeen = "";
   let lastRefresh = 0;
+  /** Pane reads asked for because a run read a newer commit than the pane shows, per run. */
+  let caughtUp = { run: "", reads: 0 };
   async function refresh() {
     if (polling || !connected() || !device()) return;
     polling = true;
@@ -109,7 +111,12 @@ export function PullRequestReview(props: {
       // Refresh the pane once a run lands on GitHub so the posted comments show up in Feedback.
       const head = rows[0];
       const seen = head ? `${head.id}:${head.stage}` : "";
-      if (lastSeen && seen !== lastSeen && head?.stage === "complete" && head.reviewUrl) props.onPosted?.();
+      const landed = lastSeen && seen !== lastSeen && head?.stage === "complete" && head.reviewUrl;
+      if (head && caughtUp.run !== head.id) caughtUp = { run: head.id, reads: 0 };
+      // A review can finish on a commit the pane hasn't read yet, and a read just after a push can still be the old one.
+      const behind = head?.stage === "complete" && outdated(head, props.head) && caughtUp.reads < 3;
+      if (behind) caughtUp.reads++;
+      if (landed || behind) props.onPosted?.();
       lastSeen = seen;
     } catch {
       // An older device has no review methods; setup already explains that, so stay quiet here.
@@ -167,7 +174,7 @@ export function PullRequestReview(props: {
   );
   const rows = () => detail()?.findings ?? [];
   const resolved = createMemo(() => resolvedFindings(props.threads));
-  const stale = () => !!props.head && !!latest()?.head && latest()!.head !== props.head;
+  const stale = () => outdated(latest(), props.head);
 
   // A retry after an unconfirmed start reuses its ID, so it can't start a second review.
   let unconfirmed: Request | null = null;
@@ -222,7 +229,8 @@ export function PullRequestReview(props: {
   const error = () => notice() || (latest() && !active(latest()!.stage) ? latest()!.error : null);
   /** Why the button is off on this device; a plain note, not an error. */
   const note = () => (setup() && !setup()!.installed ? setup()!.message : null) ?? (running() ? null : auto()?.reason);
-  const line = (text: string) => [text, autoLine(auto(), latest())].filter(Boolean).join(" · ");
+  const status = () => statusLine(latest(), props.head, auto());
+  const line = (text: string) => [text, autoLine(auto(), latest(), props.head)].filter(Boolean).join(" · ");
 
   return (
     <section class="ws-pr-section pr-review" aria-label="Zuse Review">
@@ -241,14 +249,14 @@ export function PullRequestReview(props: {
           when={!running() && rows().length}
           fallback={
             <p class="pr-review-status" role="status">
-              {line(statusLine(latest(), props.head))}
+              {line(status())}
             </p>
           }
         >
           <div class="pr-review-result" role="status">
-            <p class="pr-review-headline">{detail()?.headline || statusLine(latest(), props.head)}</p>
+            <p class="pr-review-headline">{detail()?.headline || status()}</p>
             <p class="pr-review-status">
-              {line(openLine(rows(), resolved()) ?? statusLine(latest(), props.head))}
+              {line(openLine(rows(), resolved()) ?? status())}
               {stale() ? " · new commits since this review" : ""}
             </p>
           </div>

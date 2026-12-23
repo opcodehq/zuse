@@ -940,3 +940,60 @@ native-background_work_open_agent = Open agent
 
 # Context: composer, caption under an attached context card's title (for example a pull request under review).
 native-context_for_message = Context for this message
+
+# Context: settings, Pull requests page, line under the title.
+native-pull_requests_description = What Zuse does once a chat opens a pull request.
+
+# Context: settings, Pull requests, Zuse Review group.
+native-zuse_review_description = Reviews on this computer with your own plan, and posts as the Zuse GitHub app.
+
+# Context: settings, Pull requests, switch.
+native-review_new_pull_requests = Review new pull requests
+
+# Context: settings, Pull requests, under the switch above.
+native-review_new_pull_requests_description = Starts a review when one of your chats opens a pull request, and again after each push.
+
+# Context: settings, Pull requests, which account and agent runs reviews.
+native-review_with = Review with
+
+# Context: settings, Pull requests, under the account choice.
+native-review_with_description = Runs on this plan and counts toward its limits.
+
+# Context: settings, Pull requests, model that runs reviews.
+native-review_model = Model
+
+# Context: settings, Pull requests, switch.
+native-fix_what_the_review_finds = Fix what the review finds
+
+# Context: settings, Pull requests, under the switch above.
+native-fix_what_the_review_finds_description = Sends findings back to the chat that opened the pull request, up to 3 times.
+
+# Context: settings, Pull requests, group of per-repository choices.
+native-review_repositories = Repositories
+
+# Context: settings, Pull requests, under the Repositories group title.
+native-review_repositories_description = Override the settings above for one repository.
+
+# Context: settings, Pull requests, a repository's choice: reviews follow the setting above.
+native-reviews_default = Reviews: default
+
+# Context: settings, Pull requests, a repository's choice.
+native-reviews_always = Reviews: always
+
+# Context: settings, Pull requests, a repository's choice.
+native-reviews_never = Reviews: never
+
+# Context: settings, Pull requests, a repository's choice: fixes follow the setting above.
+native-fixes_default = Fixes: default
+
+# Context: settings, Pull requests, a repository's choice.
+native-fixes_always = Fixes: always
+
+# Context: settings, Pull requests, a repository's choice.
+native-fixes_never = Fixes: never
+
+# Context: settings, Pull requests, last row of the Repositories group.
+native-add_a_repository = Add a repository
+
+# Context: settings, Pull requests, select placeholder.
+native-choose_a_repository = Choose a repository

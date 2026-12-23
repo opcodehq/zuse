@@ -1300,3 +1300,60 @@ native-background_work_open_agent = エージェントを開く
 
 # Context: composer, caption under an attached context card's title (for example a pull request under review).
 native-context_for_message = このメッセージのコンテキスト
+
+# Context: settings, Pull requests page, line under the title.
+native-pull_requests_description = チャットがプルリクエストを開いた後に Zuse が行うこと。
+
+# Context: settings, Pull requests, Zuse Review group.
+native-zuse_review_description = このコンピューターでご自身のプランを使ってレビューし、Zuse GitHub アプリとして投稿します。
+
+# Context: settings, Pull requests, switch.
+native-review_new_pull_requests = 新しいプルリクエストをレビュー
+
+# Context: settings, Pull requests, under the switch above.
+native-review_new_pull_requests_description = チャットがプルリクエストを開いたときと、プッシュのたびにレビューを開始します。
+
+# Context: settings, Pull requests, which account and agent runs reviews.
+native-review_with = レビューに使用
+
+# Context: settings, Pull requests, under the account choice.
+native-review_with_description = このプランで実行され、その上限に含まれます。
+
+# Context: settings, Pull requests, model that runs reviews.
+native-review_model = モデル
+
+# Context: settings, Pull requests, switch.
+native-fix_what_the_review_finds = レビューの指摘を修正
+
+# Context: settings, Pull requests, under the switch above.
+native-fix_what_the_review_finds_description = プルリクエストを開いたチャットに指摘を最大 3 回送り返します。
+
+# Context: settings, Pull requests, group of per-repository choices.
+native-review_repositories = リポジトリ
+
+# Context: settings, Pull requests, under the Repositories group title.
+native-review_repositories_description = 上の設定をリポジトリごとに上書きします。
+
+# Context: settings, Pull requests, a repository's choice: reviews follow the setting above.
+native-reviews_default = レビュー: 既定
+
+# Context: settings, Pull requests, a repository's choice.
+native-reviews_always = レビュー: 常に
+
+# Context: settings, Pull requests, a repository's choice.
+native-reviews_never = レビュー: しない
+
+# Context: settings, Pull requests, a repository's choice: fixes follow the setting above.
+native-fixes_default = 修正: 既定
+
+# Context: settings, Pull requests, a repository's choice.
+native-fixes_always = 修正: 常に
+
+# Context: settings, Pull requests, a repository's choice.
+native-fixes_never = 修正: しない
+
+# Context: settings, Pull requests, last row of the Repositories group.
+native-add_a_repository = リポジトリを追加
+
+# Context: settings, Pull requests, select placeholder.
+native-choose_a_repository = リポジトリを選択

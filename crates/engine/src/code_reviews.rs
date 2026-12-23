@@ -360,6 +360,7 @@ impl CodeReviews {
             activity: vec![],
             review_url: None,
             posted_findings: None,
+            review_key: None,
             automatic,
         };
         {
@@ -568,10 +569,12 @@ impl CodeReviews {
             // can have a thread and the issue count, the same number the check reports.
             let recorded = ready.as_ref().map(|ready| {
                 let ids = ready.posted_findings().map(str::to_owned).collect();
+                let key = ready.key.clone();
                 self.update(&run.id, |r| {
                     if r.stage.active() {
                         r.stage = ReviewStage::Posting;
                         r.posted_findings = Some(ids);
+                        r.review_key = Some(key);
                         apply_progress(r, Progress::Step("Posting as the Zuse GitHub app".into()));
                     }
                 })
@@ -841,6 +844,7 @@ mod tests {
             activity: vec![],
             review_url: None,
             posted_findings: None,
+            review_key: None,
             automatic: false,
         };
         for line in [
@@ -1292,6 +1296,7 @@ json.dump({'schema_version':1,'mode':'live','summary':'Checked','status':'comple
             activity: vec![],
             review_url: None,
             posted_findings: None,
+            review_key: None,
             automatic: false,
         };
         private_dir(&service.dir(&id).unwrap()).unwrap();

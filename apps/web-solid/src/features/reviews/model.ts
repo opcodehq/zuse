@@ -46,8 +46,13 @@ export const samePr = (a: string, b: string) => a.replace(/\/$/, "").toLowerCase
 
 const issues = (n: number) => `${n} issue${n === 1 ? "" : "s"} found`;
 
+const rounds = (n: number) => `${n} round${n === 1 ? "" : "s"}`;
+
+/** Whether the pull request has moved on from the commit `run` read. */
+export const outdated = (run: Run | undefined, head?: string) => !!head && !!run?.head && run.head !== head;
+
 /** One line under the section title: what happened last, in plain words. */
-export function statusLine(run: Run | undefined, head?: string): string {
+export function statusLine(run: Run | undefined, head?: string, auto?: AutoReview | null): string {
   if (!run) return "Not reviewed yet";
   switch (run.stage) {
     case "queued":
@@ -67,17 +72,18 @@ export function statusLine(run: Run | undefined, head?: string): string {
     case "incomplete":
       return "The last review didn't finish";
     case "complete":
-      if (head && run.head && run.head !== head) return "New commits since the last review";
+      if (outdated(run, head)) return "New commits since the last review";
+      if (auto?.phase === "resolved" && !run.findings) return `All findings fixed in ${rounds(auto.round)}`;
       const found = run.unresolved ? `${run.findings} inline · ${run.unresolved} unverified` : run.findings ? issues(run.findings) : "No inline findings";
       return run.reviewUrl ? `${found} · posted to GitHub` : found;
   }
 }
 
-const rounds = (n: number) => `${n} round${n === 1 ? "" : "s"}`;
-
 /** What automatic review adds to the status line, after a dot; null when it has nothing to add. */
-export function autoLine(auto: AutoReview | null, run: Run | undefined): string | null {
+export function autoLine(auto: AutoReview | null, run: Run | undefined, head?: string): string | null {
   if (run && active(run.stage)) return run.automatic ? "started automatically" : null;
+  // How the last findings ended says nothing about newer commits.
+  if (auto?.phase !== "fixing" && outdated(run, head)) return null;
   switch (auto?.phase) {
     case "fixing":
       return `fixing, round ${auto.round} of ${auto.maxRounds}`;
@@ -86,7 +92,8 @@ export function autoLine(auto: AutoReview | null, run: Run | undefined): string 
     case "stopped":
       return `stopped after ${rounds(auto.round)} of fixes`;
     case "resolved":
-      return `fixed in ${rounds(auto.round)}`;
+      // With nothing found, the status line itself says so.
+      return run?.findings ? `fixed in ${rounds(auto.round)}` : null;
     default:
       return null;
   }

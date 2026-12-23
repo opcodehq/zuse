@@ -80,6 +80,8 @@ pub struct PullRequestReview {
     /// A start whose reply was lost; retrying reuses its ID so it can't run twice.
     unconfirmed: Option<StartReview>,
     last_seen: Option<(String, ReviewStage)>,
+    /// Pane reads asked for because a run read a newer commit than the pane shows, per run.
+    caught_up: (String, u8),
     poll: Option<Task<()>>,
     action: Option<Task<()>>,
 }
@@ -108,7 +110,11 @@ fn issues(n: usize) -> String {
 }
 
 /// One line under the section title: what happened last, in plain words.
-pub(crate) fn status_line(run: Option<&ReviewRun>, head: Option<&str>) -> String {
+pub(crate) fn status_line(
+    run: Option<&ReviewRun>,
+    head: Option<&str>,
+    auto: &AutoReviewStatus,
+) -> String {
     let Some(run) = run else {
         return "Not reviewed yet".into();
     };
@@ -122,8 +128,11 @@ pub(crate) fn status_line(run: Option<&ReviewRun>, head: Option<&str>) -> String
         ReviewStage::Failed => "Review failed".into(),
         ReviewStage::Incomplete => "The last review didn't finish".into(),
         ReviewStage::Complete => {
-            if head.is_some() && run.head.is_some() && run.head.as_deref() != head {
+            if outdated(run, head) {
                 return "New commits since the last review".into();
+            }
+            if auto.phase == AutoReviewPhase::Resolved && run.findings == 0 {
+                return format!("All findings fixed in {}", rounds(auto.round));
             }
             let found = if run.unresolved > 0 {
                 format!("{} inline · {} unverified", run.findings, run.unresolved)
@@ -141,27 +150,40 @@ pub(crate) fn status_line(run: Option<&ReviewRun>, head: Option<&str>) -> String
     }
 }
 
+/// Whether the pull request has moved on from the commit `run` read.
+fn outdated(run: &ReviewRun, head: Option<&str>) -> bool {
+    head.is_some() && run.head.is_some() && run.head.as_deref() != head
+}
+
+fn rounds(n: usize) -> String {
+    format!("{n} round{}", if n == 1 { "" } else { "s" })
+}
+
 /// What automatic review adds to the status line, after a dot; `None` when it
 /// has nothing to add.
-pub(crate) fn auto_line(auto: &AutoReviewStatus, run: Option<&ReviewRun>) -> Option<String> {
+pub(crate) fn auto_line(
+    auto: &AutoReviewStatus,
+    run: Option<&ReviewRun>,
+    head: Option<&str>,
+) -> Option<String> {
     if let Some(run) = run.filter(|r| r.stage.active()) {
         return run.automatic.then(|| "started automatically".into());
     }
-    let rounds = || {
-        format!(
-            "{} round{}",
-            auto.round,
-            if auto.round == 1 { "" } else { "s" }
-        )
-    };
+    // How the last findings ended says nothing about newer commits.
+    if auto.phase != AutoReviewPhase::Fixing && run.is_some_and(|run| outdated(run, head)) {
+        return None;
+    }
     match auto.phase {
         AutoReviewPhase::Fixing => Some(format!(
             "fixing, round {} of {}",
             auto.round, auto.max_rounds
         )),
         AutoReviewPhase::NotFixed => Some("the chat pushed no fix".into()),
-        AutoReviewPhase::Stopped => Some(format!("stopped after {} of fixes", rounds())),
-        AutoReviewPhase::Resolved => Some(format!("fixed in {}", rounds())),
+        AutoReviewPhase::Stopped => Some(format!("stopped after {} of fixes", rounds(auto.round))),
+        // With nothing found, the status line itself says so.
+        AutoReviewPhase::Resolved => run
+            .is_some_and(|run| run.findings > 0)
+            .then(|| format!("fixed in {}", rounds(auto.round))),
         AutoReviewPhase::Idle | AutoReviewPhase::Waiting | AutoReviewPhase::Skipped => None,
     }
 }
@@ -194,6 +216,7 @@ impl PullRequestReview {
             notice: None,
             unconfirmed: None,
             last_seen: None,
+            caught_up: Default::default(),
             poll: None,
             action: None,
         };
@@ -358,12 +381,25 @@ impl PullRequestReview {
             .filter(|r| same_pr(&r.request.url, &self.url))
             .collect();
         let seen = self.latest().map(|r| (r.id.clone(), r.stage));
-        if self.last_seen.is_some()
+        let finished = self
+            .latest()
+            .filter(|r| r.stage == ReviewStage::Complete)
+            .cloned();
+        let landed = self.last_seen.is_some()
             && seen != self.last_seen
-            && self
-                .latest()
-                .is_some_and(|r| r.stage == ReviewStage::Complete && r.review_url.is_some())
-        {
+            && finished.as_ref().is_some_and(|r| r.review_url.is_some());
+        // A review can finish on a commit the pane hasn't read yet, and a read
+        // just after a push can still be the old one.
+        let behind = finished
+            .filter(|run| outdated(run, self.head.as_deref()))
+            .is_some_and(|run| {
+                if self.caught_up.0 != run.id {
+                    self.caught_up = (run.id, 0);
+                }
+                self.caught_up.1 += 1;
+                self.caught_up.1 <= 3
+            });
+        if landed || behind {
             cx.emit(ReviewPosted);
         }
         self.last_seen = seen;
@@ -527,7 +563,7 @@ impl Render for PullRequestReview {
             .reason
             .clone()
             .filter(|_| !running && error.is_none());
-        let suffix = auto_line(&self.auto, latest.as_ref())
+        let suffix = auto_line(&self.auto, latest.as_ref(), self.head.as_deref())
             .map(|text| format!(" · {text}"))
             .unwrap_or_default();
 
@@ -656,7 +692,7 @@ impl Render for PullRequestReview {
                 .is_some_and(|r| r.head.is_some() && r.head != self.head);
         let result = (!running && !self.findings.is_empty()).then(|| {
             let progress = open_line(&self.findings, &self.resolved)
-                .unwrap_or_else(|| status_line(latest.as_ref(), self.head.as_deref()));
+                .unwrap_or_else(|| status_line(latest.as_ref(), self.head.as_deref(), &self.auto));
             let title = self.headline.clone();
             let mut rows = div()
                 .id("pr-review-findings")
@@ -738,7 +774,7 @@ impl Render for PullRequestReview {
                                 .text_size(crate::typography::text_sm())
                                 .text_color(theme.text)
                                 .child(if title.is_empty() {
-                                    status_line(latest.as_ref(), self.head.as_deref())
+                                    status_line(latest.as_ref(), self.head.as_deref(), &self.auto)
                                 } else {
                                     title
                                 }),
@@ -948,7 +984,7 @@ impl Render for PullRequestReview {
                         })
                         .child(div().flex_1().min_w_0().truncate().child(format!(
                             "{}{suffix}",
-                            status_line(latest.as_ref(), self.head.as_deref())
+                            status_line(latest.as_ref(), self.head.as_deref(), &self.auto)
                         )))
                         .when(running, |row| {
                             row.child(

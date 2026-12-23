@@ -202,10 +202,13 @@ function agent() {
     else if (prompt.includes("Zuse Review found")) {
       await run("cat src/payments/retry.ts", "export async function charge(order: Order) { … }", 500);
       while (!existsSync(process.env.FIXTURE_FIX)) await wait(200);
-      await commit(loop("  const key = order.id;\n", "      if (attempt === 3) throw error;\n"), "Reuse one key for every attempt");
-      reply = "Both findings were right. Every attempt now uses the order as its key, so a payment can't be taken twice, and the last error reaches the caller.";
+      const round = Number(/round (\d)/.exec(prompt)[1]);
+      const last = ["      if (attempt === 3) throw error;\n", "      lastError = error;\n", "      if (attempt >= 3) return fail(error);\n"][round - 1];
+      await commit(loop("  const key = order.id;\n", last), ["Reuse one key for every attempt", "Keep the last error", "Return the last error"][round - 1]);
+      reply = !prompt.includes("charged twice") ? "I changed how the last error reaches the caller." : "Both findings were right. Every attempt now uses the order as its key, so a payment can't be taken twice, and the last error reaches the caller.";
     } else if (prompt.includes("Log each failed")) {
       await commit(loop("", "      log.warn(\"Payment failed\", { attempt });\n"), "Log each failed attempt");
+      while (!existsSync(process.env.FIXTURE_DONE)) await wait(200);
       reply = "Each failed attempt is now logged, and the pull request has the new commit.";
     } else if (prompt.includes("Retry payments")) {
       await commit(loop("", ""), "Retry failed payments");
@@ -230,8 +233,9 @@ async function gh() {
   process.exitCode = response.ok ? 0 : 1;
 }
 const fixFile = join(scratch, "fix-now");
+const doneFile = join(scratch, "done-now");
 // Written into each script: the reviewer runs without the engine's environment.
-const fixture = { FIXTURE_ORIGIN: origin, FIXTURE_PLAN: q({ ...golden, repository: "acme/storefront", number: 482 }), FIXTURE_FIX: fixFile };
+const fixture = { FIXTURE_ORIGIN: origin, FIXTURE_PLAN: q({ ...golden, repository: "acme/storefront", number: 482 }), FIXTURE_FIX: fixFile, FIXTURE_DONE: doneFile };
 const script = (path, body) => { writeFileSync(path, `#!${process.execPath}\nObject.assign(process.env, ${q(fixture)});\n(${body})();\n`); chmodSync(path, 0o700); return path; };
 const reviewerPath = script(join(scratch, "zuse-review"), reviewer);
 const start = (assets, reviewerExecutable) => startEngine({
@@ -304,6 +308,13 @@ async function openPullRequest() {
   await page.waitFor(`!!document.querySelector(".pr-review")`, 30000);
   await page.eval(`document.querySelector(".pr-review").scrollIntoView({ block: "end" }); true`);
 }
+/** The pane has read the pull request again since the push: its commit and what was posted. */
+const caughtUp = () => page.waitFor(`!/new commits since/i.test(${review}) && [...document.querySelectorAll(".ws-pr-section")].some((e) => e.textContent.startsWith("Feedback"))`, 120000);
+/** The pull request isn't open yet, for the next engine. */
+function startOver(release) {
+  Object.assign(world, { head: null, commits: [], reviews: [], threads: [], owned: [], release });
+  git(storefront, "reset", "-q", "--hard", base);
+}
 async function close() { await page?.close(); page = null; await engine?.close(); engine = null; }
 const double = { id: "double-charge", severity: "high", start: 2, end: 6, title: "A payment that times out can be charged twice", why: "The provider may have accepted the first attempt. Each retry is a new charge." };
 const lost = { id: "lost-error", severity: "medium", start: 5, end: 6, title: "The last error is lost", why: "After three failed attempts the function returns normally." };
@@ -315,11 +326,15 @@ try {
   await toggle("Review new pull requests");
   await page.waitFor(`document.querySelector('[aria-label="Review with"]')?.textContent.includes("sam@example.test")`);
   await shot("settings-review-new-pull-requests");
+  await page.press('[aria-label="Add a repository"]');
+  await pressText("[role=option]", "acme/handbook");
+  await page.waitFor(`!!document.querySelector('[aria-label="Review pull requests in acme/handbook"]')`);
+  await sleep(300);
   await page.press('[aria-label="Review pull requests in acme/handbook"]');
-  await page.waitFor(`[...document.querySelectorAll("[role=option]")].some((e) => e.textContent.includes("Never review"))`);
+  await page.waitFor(`[...document.querySelectorAll("[role=option]")].some((e) => e.textContent.includes("Reviews: never"))`);
   await shot("settings-choose-for-one-repository");
-  await pressText("[role=option]", "Never review");
-  await page.waitFor(`document.querySelector('[aria-label="Review pull requests in acme/handbook"]').textContent.includes("Never review")`);
+  await pressText("[role=option]", "Reviews: never");
+  await page.waitFor(`document.querySelector('[aria-label="Review pull requests in acme/handbook"]').textContent.includes("Reviews: never")`);
   await pressText("button", "Back to app");
 
   // The chat opens a pull request: a review starts by itself.
@@ -345,9 +360,12 @@ try {
   await pressText("button", "Back to app");
   world.finds = [[double, lost], []];
   await send("Log each failed attempt too");
+  await says("Reviews when the chat finishes working.", 120000);
+  await shot("waiting-for-the-chat");
+  writeFileSync(doneFile, "");
   await says("fixing, round 1 of 3", 120000);
   await page.waitFor(`document.querySelectorAll(".cmp-input").length && document.body.textContent.includes("Zuse Review found 2 findings")`);
-  await page.waitFor(`!(${review}).includes("new commits since")`, 120000); // The pane catches up with the push.
+  await caughtUp();
   await shot("findings-being-fixed");
   await otherTheme("findings-being-fixed-other-theme");
   world.release = false;
@@ -355,7 +373,8 @@ try {
   await says("started automatically", 120000);
   await shot("the-fix-is-reviewed-again");
   world.release = true;
-  await says("fixed in 1 round", 60000);
+  await says("All findings fixed in 1 round", 60000);
+  await caughtUp();
   await shot("fixed");
   const runs = await engine.rpc("ListCodeReviews");
   assert.equal(runs.length, 3, "one review per commit");
@@ -364,10 +383,27 @@ try {
   assert.deepEqual(page.errors, []);
   await close();
 
+  // Findings that stay open: three rounds, then it stops for a person.
+  startOver(true);
+  world.finds = [[lost], [lost], [lost], [lost]];
+  await open(reviewerPath);
+  await engine.rpc("SetReviewSettings", { autoReview: true, fixReviewFindings: true });
+  await chooseProject("storefront");
+  await send("Retry payments that time out");
+  await openPullRequest();
+  await says("stopped after 3 rounds of fixes", 300000);
+  await caughtUp();
+  await shot("stopped-after-three-rounds");
+  assert.equal((await engine.rpc("ListCodeReviews")).length, 4);
+  assert.deepEqual(page.errors, []);
+  await close();
+
   // No reviewer on this computer: it says so where the setting and the result are.
-  Object.assign(world, { head: null, commits: [], reviews: [], threads: [], owned: [], release: false });
-  git(storefront, "reset", "-q", "--hard", base);
+  startOver(false);
   await open(join(scratch, "missing-reviewer"));
+  await settings();
+  await shot("settings-reviewer-not-installed-and-off");
+  await pressText("button", "Back to app");
   await engine.rpc("SetReviewSettings", { autoReview: true });
   await chooseProject("storefront");
   await send("Retry payments that time out");

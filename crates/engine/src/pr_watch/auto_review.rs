@@ -16,7 +16,7 @@ use zuse_protocol::{
     AgentAuthKind, HarnessId,
     code_review::{
         AutoReviewPhase as Phase, AutoReviewStatus, ReviewBackend, ReviewFinding, ReviewStage,
-        StartReview,
+        StartReview, finding_marker, review_marker,
     },
     pull_request_settings::{ReviewSettings, ReviewSettingsChange, ReviewSettingsView},
 };
@@ -31,6 +31,10 @@ const BUDGET_WINDOW_MS: i64 = 60 * 60 * 1000;
 /// How long a check that the reviewer can run is trusted.
 const READY_TTL: Duration = Duration::from_secs(60);
 const MAX_STATES: usize = 500;
+/// How long something blocked waits before it is looked at again, doubling up
+/// to [`MAX_HOLD`]. A push, a finished turn or a changed setting ends it early.
+const HOLD: Duration = Duration::from_secs(60);
+const MAX_HOLD: Duration = Duration::from_secs(5 * 60);
 
 /// Findings already with the chat, and the commit it started from.
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
@@ -44,7 +48,8 @@ struct PrState {
     url: String,
     /// The chat whose watch acts for this pull request.
     chat_id: String,
-    opened: bool,
+    /// The chat that opened it, the only one findings are handed to.
+    opened_by: Option<String>,
     /// Record the next observed head as already dealt with, so turning the
     /// setting on doesn't review every pull request that was already open.
     baseline: bool,
@@ -68,6 +73,17 @@ impl PrState {
         self.phase = phase;
         self.reason = reason.map(str::to_owned);
     }
+
+    fn blocked(&self) -> bool {
+        matches!(self.phase, Phase::Waiting | Phase::Skipped)
+    }
+}
+
+/// A watch whose review or hand-over can't proceed, and what was true then.
+struct Hold {
+    seen: String,
+    until: Instant,
+    tries: u32,
 }
 
 struct ReviewStore {
@@ -170,6 +186,8 @@ pub(super) struct AutoReviews {
     /// The head the cheap change check last saw per pull request; it can be
     /// ahead of the shared snapshot right after a push.
     heads: Mutex<HashMap<String, String>>,
+    /// Blocked watches, by watch ID.
+    holds: Mutex<HashMap<String, Hold>>,
     #[cfg(test)]
     publisher: std::sync::OnceLock<Publisher>,
 }
@@ -182,6 +200,7 @@ impl AutoReviews {
             identity: Default::default(),
             ready: Default::default(),
             heads: Default::default(),
+            holds: Default::default(),
             #[cfg(test)]
             publisher: Default::default(),
         })
@@ -206,6 +225,22 @@ impl AutoReviews {
 
     fn heads(&self) -> MutexGuard<'_, HashMap<String, String>> {
         self.heads.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn holds(&self) -> MutexGuard<'_, HashMap<String, Hold>> {
+        self.holds.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Whether as many automatic reviews are active as may be.
+    fn full(&self) -> bool {
+        self.reviewer.get().is_some_and(|r| {
+            r.reviews
+                .list()
+                .iter()
+                .filter(|r| r.automatic && r.stage.active())
+                .count()
+                >= MAX_ACTIVE
+        })
     }
 
     pub(super) fn saw_head(&self, url: &str, head: &str) {
@@ -236,19 +271,18 @@ impl AutoReviews {
         review || fix
     }
 
-    /// Whether review comments Zuse posted belong to this module rather than
-    /// the watch's review feedback follow-ups, so a chat never gets them twice.
-    pub(super) fn owns_findings(&self, url: &str) -> bool {
-        self.wanted(url).1
-    }
-
-    /// Whether something here is unfinished, so an unchanged pull request
-    /// still needs looking at.
-    pub(super) fn pending(&self, url: &str) -> bool {
-        self.active(url)
-            && self.store().state(url).is_none_or(|s| {
-                s.fix.is_some() || matches!(s.phase, Phase::Waiting | Phase::Skipped)
-            })
+    /// Whether something here is unfinished and due, so an unchanged pull
+    /// request still needs looking at.
+    pub(super) fn pending(&self, watch: &str, url: &str) -> bool {
+        if !self.active(url) {
+            return false;
+        }
+        if let Some(hold) = self.holds().get(watch) {
+            return Instant::now() >= hold.until;
+        }
+        self.store()
+            .state(url)
+            .is_none_or(|s| s.fix.is_some() || s.blocked())
     }
 
     /// Changes whenever local progress (a finished review or turn, a changed
@@ -260,7 +294,9 @@ impl AutoReviews {
                 .runs(url)
                 .first()
                 .map(|r| (r.id.clone(), r.stage.active()));
-            format!("{review}{fix}{turn_in_flight}{run:?}")
+            let revision = self.store().revision;
+            let full = self.full();
+            format!("{review}{fix}{turn_in_flight}{full}{revision}{run:?}")
         })
     }
 
@@ -340,6 +376,12 @@ fn same_url(a: &str, b: &str) -> bool {
     a.eq_ignore_ascii_case(b)
 }
 
+/// The chat's own auto-fix switch, on now or as soon as the pull request is
+/// first read.
+fn hands_over(record: &Record) -> bool {
+    record.status.enabled && (record.status.auto_fix || record.auto_fix_pending)
+}
+
 fn finding_label(findings: usize) -> String {
     match findings {
         1 => "1 finding".into(),
@@ -405,10 +447,27 @@ impl PrWatches {
             .unwrap_or_else(|e| e.into_inner()) = Some(identity);
     }
 
-    /// Whether findings on this repository are handed to the chat by automatic
-    /// review, so other deliveries leave Zuse's own review comments alone.
-    pub(crate) fn hands_over_findings(&self, repository: &str) -> bool {
-        self.inner.reviews.store().settings.fixes(repository)
+    /// Whether `body` was posted by a review this engine ran on the pull
+    /// request `on` accepts. Such findings reach the chat only through
+    /// [`Self::fix_findings`], so its switch and its rounds always hold. A
+    /// review from another computer is ordinary feedback.
+    pub(crate) fn reviewed_here(&self, body: &str, on: impl Fn(&str) -> bool) -> bool {
+        let (key, finding) = (review_marker(body), finding_marker(body));
+        if key.is_none() && finding.is_none() {
+            return false;
+        }
+        let Some(reviewer) = self.inner.reviews.reviewer.get() else {
+            return false;
+        };
+        reviewer.reviews.list().iter().any(|run| {
+            on(&run.request.url)
+                && ((key.is_some() && run.review_key.as_deref() == key)
+                    || finding.is_some_and(|id| {
+                        run.posted_findings
+                            .as_ref()
+                            .is_some_and(|ids| ids.iter().any(|posted| posted == id))
+                    }))
+        })
     }
 
     pub(crate) fn review_settings(&self) -> ReviewSettingsView {
@@ -528,27 +587,65 @@ impl PrWatches {
     /// A chat opened this pull request: review it as it is now, once.
     pub(super) fn review_opened(&self, chat_id: &str, url: &str) {
         let mut store = self.inner.reviews.store();
-        if !repository(url).is_some_and(|r| store.settings.reviews(&r)) {
-            return;
-        }
-        let mut state = store.state(url).cloned().unwrap_or_default();
+        let mut state = store.state(url).cloned().unwrap_or(PrState {
+            url: url.to_owned(),
+            baseline: true,
+            ..Default::default()
+        });
         // `gh pr create` on a pull request that already exists reports it again.
-        if state.opened {
+        if state.opened_by.is_some() {
             return;
         }
-        state.url = url.to_owned();
         state.chat_id = chat_id.to_owned();
-        state.opened = true;
-        state.baseline = false;
-        state.settled_head = None;
+        state.opened_by = Some(chat_id.to_owned());
+        // With reviews off only who opened it is kept, for a later hand-over.
+        if repository(url).is_some_and(|r| store.settings.reviews(&r)) {
+            state.baseline = false;
+            state.settled_head = None;
+        }
         store.revision += 1;
         if let Err(error) = store.put(state) {
             tracing::warn!(%error, "automatic review state could not be saved");
         }
     }
 
+    /// [`Self::review_step`], held back while it can't proceed. Never fails the
+    /// poll: what it couldn't do is tried again once the hold ends.
+    pub(super) async fn follow_review(&self, record: &Record, detail: &ChangeRequestDetail) {
+        let reviews = &self.inner.reviews;
+        let (watch, url) = (watch_id(&record.status), &record.status.url);
+        let chat = &record.status.chat_id;
+        let seen = format!(
+            "{}{:?}{}{}{}{:?}",
+            detail.head_ref_oid,
+            reviews.heads().get(url),
+            detail.is_draft,
+            record.status.auto_fix,
+            self.require_writable(chat).is_ok(),
+            reviews.progress(url, self.inner.host.chat_turn_in_flight(chat)),
+        );
+        let tries = match reviews.holds().get(&watch) {
+            Some(hold) if hold.seen == seen && Instant::now() < hold.until => return,
+            Some(hold) if hold.seen == seen => hold.tries + 1,
+            _ => 0,
+        };
+        let result = self.review_step(record, detail).await;
+        if let Err(error) = &result {
+            tracing::debug!(%error, "automatic review step failed");
+        }
+        let blocked = result.is_err() || reviews.store().state(url).is_some_and(PrState::blocked);
+        let mut holds = reviews.holds();
+        if blocked {
+            let wait = HOLD.saturating_mul(1 << tries.min(4)).min(MAX_HOLD);
+            let until = Instant::now() + wait;
+            holds.insert(watch, Hold { seen, until, tries });
+        } else {
+            holds.remove(&watch);
+        }
+    }
+
     /// Start or continue automatic review for one observed pull request.
-    pub(super) async fn review_step(
+    async fn review_step(
         &self,
         record: &Record,
         detail: &ChangeRequestDetail,
@@ -580,10 +677,14 @@ impl PrWatches {
             ..Default::default()
         });
         if state.chat_id != record.status.chat_id {
-            // Another chat's watch acts for this pull request while it lasts.
-            if self.store().records.iter().any(|r| {
-                r.status.enabled && r.status.chat_id == state.chat_id && r.status.url == *url
-            }) {
+            // Another chat's watch acts for this pull request while it lasts,
+            // unless this is the chat that opened it.
+            let opener = state.opened_by.as_ref() == Some(&record.status.chat_id);
+            if !opener
+                && self.store().records.iter().any(|r| {
+                    r.status.enabled && r.status.chat_id == state.chat_id && r.status.url == *url
+                })
+            {
                 return Ok(());
             }
             state.chat_id = record.status.chat_id.clone();
@@ -622,7 +723,7 @@ impl PrWatches {
         }
         let runs = reviews.runs(url);
         if runs.first().is_some_and(|r| r.stage.active()) {
-            if matches!(state.phase, Phase::Waiting | Phase::Skipped) {
+            if state.blocked() {
                 state.say(Phase::Idle, None);
             }
             return reviews.store().put_at(revision, state);
@@ -632,6 +733,15 @@ impl PrWatches {
         let reviewed = latest
             .as_ref()
             .is_some_and(|r| r.head.as_deref() == Some(&head));
+        // How the last findings ended says nothing about newer commits.
+        if !reviewed
+            && matches!(
+                state.phase,
+                Phase::Resolved | Phase::Stopped | Phase::NotFixed
+            )
+        {
+            state.say(Phase::Idle, None);
+        }
         if state.baseline || reviewed {
             state.baseline = false;
             state.settled_head = Some(head.clone());
@@ -651,7 +761,7 @@ impl PrWatches {
                 .fix_findings(record, state, detail, &run, working, revision)
                 .await;
         }
-        if matches!(state.phase, Phase::Waiting | Phase::Skipped) {
+        if state.blocked() {
             state.say(Phase::Idle, None);
         }
         reviews.store().put_at(revision, state)
@@ -711,13 +821,7 @@ impl PrWatches {
             );
             return Ok(());
         }
-        let busy = reviewer
-            .reviews
-            .list()
-            .iter()
-            .filter(|r| r.automatic && r.stage.active())
-            .count();
-        if busy >= MAX_ACTIVE {
+        if reviews.full() {
             state.say(Phase::Waiting, Some("Waiting for other reviews to finish."));
             return Ok(());
         }
@@ -756,7 +860,64 @@ impl PrWatches {
         Ok(())
     }
 
-    /// Hand a finished review's open findings to the chat, once per review.
+    /// Why findings can't go to the chat now, from what this computer knows:
+    /// nothing here reads GitHub.
+    async fn hand_over_blocked(
+        &self,
+        record: &Record,
+        state: &PrState,
+        detail: &ChangeRequestDetail,
+        working: bool,
+    ) -> Result<Option<(Phase, &'static str)>, EngineError> {
+        if state.opened_by.as_ref() != Some(&record.status.chat_id) {
+            return Ok(Some((
+                Phase::Skipped,
+                "Findings go only to the chat that opened the pull request.",
+            )));
+        }
+        if !hands_over(record) {
+            return Ok(Some((
+                Phase::Skipped,
+                "Auto-fix is off for this pull request, so the findings stay here.",
+            )));
+        }
+        if detail.is_draft {
+            return Ok(Some((
+                Phase::Waiting,
+                "Fixes start when the pull request is marked ready.",
+            )));
+        }
+        if working || !self.inner.host.ci_repair_idle(&state.chat_id)? {
+            return Ok(Some((Phase::Waiting, "Fixes start when the chat is idle.")));
+        }
+        if self.require_writable(&state.chat_id).is_err() {
+            return Ok(Some((
+                Phase::Skipped,
+                "The chat is in plan mode, so it can't fix what the review found.",
+            )));
+        }
+        let matches = match &detail.head_repository {
+            Some(repository) => {
+                self.inner
+                    .github
+                    .checkout_matches(
+                        &record.cwd,
+                        &record.status.branch,
+                        &detail.head_ref_oid,
+                        &repository.name_with_owner,
+                    )
+                    .await
+            }
+            None => false,
+        };
+        Ok((!matches).then_some((
+            Phase::Skipped,
+            "Not sent to the chat: its checkout has uncommitted changes or isn't on the latest commit.",
+        )))
+    }
+
+    /// Hand a finished review's open findings to the chat that opened the pull
+    /// request, once per review.
     async fn fix_findings(
         &self,
         record: &Record,
@@ -770,6 +931,20 @@ impl PrWatches {
         let Some(reviewer) = reviews.reviewer.get() else {
             return Ok(());
         };
+        if state.clear || !run.automatic {
+            state.round = 0;
+        }
+        // Before the report and the threads are read: this can hold for days.
+        // At the last round nothing is sent, so nothing can block it.
+        if run.findings > 0
+            && state.round < MAX_FIX_ROUNDS
+            && let Some((phase, reason)) = self
+                .hand_over_blocked(record, &state, detail, working)
+                .await?
+        {
+            state.say(phase, Some(reason));
+            return reviews.store().put_at(revision, state);
+        }
         let mut open: Vec<ReviewFinding> = reviewer
             .reviews
             .get(&run.id)
@@ -790,9 +965,6 @@ impl PrWatches {
                 .collect();
             open.retain(|f| !resolved.contains(&f.id));
         }
-        if state.clear || !run.automatic {
-            state.round = 0;
-        }
         if open.is_empty() {
             state.handled_run = Some(run.id.clone());
             state.clear = true;
@@ -807,46 +979,6 @@ impl PrWatches {
         if state.round >= MAX_FIX_ROUNDS {
             state.handled_run = Some(run.id.clone());
             state.say(Phase::Stopped, None);
-            return reviews.store().put_at(revision, state);
-        }
-        // Everything below is retried until it holds; the review isn't handled yet.
-        if detail.is_draft {
-            state.say(
-                Phase::Waiting,
-                Some("Fixes start when the pull request is marked ready."),
-            );
-            return reviews.store().put_at(revision, state);
-        }
-        if working || !self.inner.host.ci_repair_idle(&state.chat_id)? {
-            state.say(Phase::Waiting, Some("Fixes start when the chat is idle."));
-            return reviews.store().put_at(revision, state);
-        }
-        if self.require_writable(&state.chat_id).is_err() {
-            state.say(
-                Phase::Skipped,
-                Some("The chat is in plan mode, so it can't fix what the review found."),
-            );
-            return reviews.store().put_at(revision, state);
-        }
-        let matches = match &detail.head_repository {
-            Some(repository) => {
-                self.inner
-                    .github
-                    .checkout_matches(
-                        &record.cwd,
-                        &record.status.branch,
-                        &detail.head_ref_oid,
-                        &repository.name_with_owner,
-                    )
-                    .await
-            }
-            None => false,
-        };
-        if !matches {
-            state.say(
-                Phase::Skipped,
-                Some("The findings weren't sent to the chat: its checkout has uncommitted changes or isn't on the pull request's latest commit."),
-            );
             return reviews.store().put_at(revision, state);
         }
         // Only act on what is still true at the reviewed head.
@@ -882,6 +1014,14 @@ impl PrWatches {
                     }
                     watches.validate_chat(&expected)?;
                     watches.require_writable(&expected.status.chat_id)?;
+                    let allowed = watches.store().records.iter().any(|r| {
+                        watch_id(&r.status) == watch_id(&expected.status)
+                            && r.generation == expected.generation
+                            && hands_over(r)
+                    });
+                    if !allowed {
+                        return Err(other("Follow-up permission changed"));
+                    }
                     watches.inner.reviews.store().put_at(revision, reserved)
                 },
             )
@@ -905,10 +1045,10 @@ impl PrWatches {
 
 #[cfg(all(test, unix))]
 mod tests {
-    use super::super::tests::{FixtureCi, failing, poll, request, service};
+    use super::super::tests::{FixtureCi, enable, poll, request, service};
     use super::*;
     use std::sync::atomic::Ordering;
-    use zuse_protocol::code_review::{ReviewRun, finding_marker_tag};
+    use zuse_protocol::code_review::{ReviewRun, finding_marker_tag, review_marker_tag};
     use zuse_protocol::pull_request_settings::RepositoryReviewSettings;
 
     /// Reviews `head` and finds `findings`, both read from `control.json`,
@@ -1049,6 +1189,12 @@ json.dump(control['plan'],open(args[args.index('--publish-plan')+1],'w'))
             })
             .await;
         }
+        /// End every hold, as if its time had passed.
+        fn release(&self) {
+            for hold in self.watches.inner.reviews.holds().values_mut() {
+                hold.until = Instant::now();
+            }
+        }
         async fn close(self) {
             self.watches.inner.host.shutdown_workers().await;
             self.watches.inner.workspace.shutdown();
@@ -1170,7 +1316,9 @@ json.dump(control['plan'],open(args[args.index('--publish-plan')+1],'w'))
         rig.step().await;
         assert_eq!(rig.status().phase, Phase::Skipped);
         assert!(rig.status().reason.unwrap().contains("isn't installed"));
-        assert!(rig.watches.inner.reviews.pending(&request().url));
+        rig.release();
+        let watch = watch_id(&rig.watches.store().records[0].status);
+        assert!(rig.watches.inner.reviews.pending(&watch, &request().url));
         rig.close().await;
 
         let rig = Rig::new(false, true);
@@ -1298,22 +1446,202 @@ json.dump(control['plan'],open(args[args.index('--publish-plan')+1],'w'))
         rig.close().await;
     }
 
-    #[tokio::test]
-    async fn auto_fix_leaves_zuse_review_comments_to_the_findings_hand_over() {
-        let mut detail = failing();
-        detail.reviews = vec![
-            serde_json::from_value(serde_json::json!({
-                "id": "r", "state": "COMMENTED", "author": {"login": "zuse"},
-                "body": format!("Found 1. {}", zuse_protocol::code_review::review_marker_tag("k")),
-            }))
+    /// The posted review as GitHub reports it: its body and one inline comment.
+    fn posted(rig: &Rig, key: &str, finding: &str) {
+        let comment = |id: String, body: String| {
+            serde_json::json!({
+                "id": id, "state": "COMMENTED", "author": {"login": "zuse"}, "body": body,
+            })
+        };
+        rig.github.detail.lock().unwrap().reviews.push(
+            serde_json::from_value(comment(
+                format!("review-{key}"),
+                format!("Found 1. {}", review_marker_tag(key)),
+            ))
             .unwrap(),
-        ];
+        );
+        rig.github
+            .threads
+            .lock()
+            .unwrap()
+            .push(ChangeRequestReviewThread {
+                comments: vec![
+                    serde_json::from_value(comment(
+                        format!("inline-{key}"),
+                        format!("### T\n\n{}", finding_marker_tag(finding)),
+                    ))
+                    .unwrap(),
+                ],
+                zuse_finding: Some(finding.into()),
+                ..Default::default()
+            });
+    }
+
+    #[tokio::test]
+    async fn off_keeps_this_computers_findings_from_the_chat_but_not_another_ones() {
         let rig = Rig::new(true, true);
+        rig.set(true, false);
+        rig.reviewer(&["one"], false);
         rig.open();
-        let record = rig.watches.store().records[0].clone();
-        assert!(pending_feedback(&detail, None, &record, false).actionable());
-        assert!(!pending_feedback(&detail, None, &record, true).actionable());
+        rig.step().await;
+        let key = rig.runs()[0].review_key.clone().unwrap();
+        posted(&rig, &key, "one");
+        for _ in 0..3 {
+            rig.step().await;
+        }
+        // Auto-fix is on for this chat, and still nothing of it arrives.
+        assert!(rig.watches.store().records[0].status.auto_fix);
+        assert_eq!(rig.prompt(), None);
+        // Read once, then remembered.
+        assert_eq!(rig.github.thread_reads.load(Ordering::SeqCst), 1);
+        assert!(
+            rig.watches
+                .reviewed_here(&finding_marker_tag("one"), |url| url == request().url)
+        );
+        assert!(
+            !rig.watches
+                .reviewed_here(&finding_marker_tag("one"), |_| false)
+        );
+        // A review another computer ran is feedback like any reviewer's.
+        posted(&rig, &"d".repeat(64), "elsewhere");
+        rig.step().await;
+        let prompt = rig.prompt().unwrap();
+        assert!(prompt.contains("elsewhere") && !prompt.contains("zuse-finding:one"));
+        rig.close().await;
+    }
+
+    #[tokio::test]
+    async fn a_linked_pull_request_is_reviewed_and_keeps_no_poll_error() {
+        let rig = Rig::new(true, true);
+        rig.watches.set_linked(Arc::new(|_, _| true));
+        rig.set(true, true);
+        rig.reviewer(&["one"], false);
+        rig.open();
+        let record = || rig.watches.store().records[0].clone();
+        // Left from before it was linked.
+        rig.watches
+            .change(&record(), |r| {
+                r.status.error = Some("offline".into());
+                r.poll_error = true;
+            })
+            .unwrap();
+        // A failed read says nothing on the watch, and a good one clears it.
+        rig.github.fail_reads.store(true, Ordering::SeqCst);
+        let error = rig.watches.poll_one(&record()).await.unwrap_err();
+        rig.watches.poll_failed(&record(), &error);
+        assert_eq!(record().status.error.as_deref(), Some("offline"));
+        rig.github.fail_reads.store(false, Ordering::SeqCst);
+        rig.step().await;
+        assert_eq!((record().status.error, record().poll_error), (None, false));
+        assert_eq!(rig.runs().len(), 1);
+        // A step that fails is tried again later, not shown as a broken watch.
+        rig.github.fail_threads.store(true, Ordering::SeqCst);
+        rig.step().await;
+        assert_eq!((record().status.error, rig.prompt()), (None, None));
+        rig.github.fail_threads.store(false, Ordering::SeqCst);
+        rig.release();
+        rig.step().await;
+        assert!(rig.prompt().unwrap().contains("round 1/3"));
+        // Nothing seen here turns a linked watch off.
+        rig.watches
+            .inner
+            .workspace
+            .set_chat_branch("chat", "elsewhere")
+            .unwrap();
+        poll(&rig.watches).await;
+        assert!(record().status.enabled && record().status.auto_fix);
+        rig.close().await;
+    }
+
+    #[tokio::test]
+    async fn findings_go_only_to_the_chat_that_opened_it_with_its_auto_fix_on() {
+        // Someone else's pull request, open in a chat with auto-fix on.
+        let rig = Rig::new(true, true);
+        rig.set(true, true);
+        rig.watches.observe(request()).unwrap();
+        rig.step().await;
+        enable(&rig.watches).unwrap();
+        rig.push('b', &["one"]);
+        rig.step().await;
+        rig.step().await;
+        let status = rig.status();
+        assert_eq!((rig.prompt(), status.phase), (None, Phase::Skipped));
+        assert!(status.reason.unwrap().contains("the chat that opened"));
+        rig.close().await;
+
+        // Its own, with auto-fix switched off for this one.
+        let rig = Rig::new(true, true);
+        rig.set(true, true);
+        rig.reviewer(&["one"], false);
+        rig.open();
+        rig.step().await;
+        let auto_fix = |on| {
+            rig.watches
+                .set(SetPrWatchRequest {
+                    watch: request(),
+                    enabled: true,
+                    auto_fix: on,
+                    reset_attempts: false,
+                })
+                .unwrap()
+        };
+        auto_fix(false);
+        rig.step().await;
+        rig.step().await;
+        let status = rig.status();
+        assert_eq!((rig.prompt(), status.phase), (None, Phase::Skipped));
+        assert!(status.reason.unwrap().contains("Auto-fix is off"));
+        auto_fix(true);
+        rig.step().await;
+        assert!(rig.prompt().unwrap().contains("round 1/3"));
+        rig.close().await;
+    }
+
+    #[tokio::test]
+    async fn a_blocked_hand_over_reads_nothing_and_backs_off() {
+        let rig = Rig::new(true, true);
+        rig.set(true, true);
+        rig.reviewer(&["one"], false);
+        rig.github.checkout.store(false, Ordering::SeqCst);
+        rig.open();
+        let watch = watch_id(&rig.watches.store().records[0].status);
+        let reviews = &rig.watches.inner.reviews;
+        rig.step().await;
+        for tries in 0..3 {
+            rig.release();
+            rig.step().await;
+            assert_eq!(rig.status().phase, Phase::Skipped);
+            assert_eq!(reviews.holds()[&watch].tries, tries);
+            assert!(!reviews.pending(&watch, &request().url));
+        }
         assert_eq!(rig.github.thread_reads.load(Ordering::SeqCst), 0);
+        // Still held, so a checkout that is fine again waits for the hold.
+        rig.github.checkout.store(true, Ordering::SeqCst);
+        rig.step().await;
+        assert_eq!(rig.prompt(), None);
+        rig.release();
+        assert!(reviews.pending(&watch, &request().url));
+        rig.step().await;
+        assert!(rig.prompt().unwrap().contains("round 1/3"));
+        rig.close().await;
+    }
+
+    #[tokio::test]
+    async fn how_the_last_findings_ended_is_not_said_of_newer_commits() {
+        let rig = Rig::new(true, true);
+        rig.set(true, true);
+        rig.reviewer(&["one"], false);
+        rig.open();
+        rig.step().await;
+        rig.step().await;
+        rig.push('b', &[]);
+        rig.step().await;
+        rig.step().await;
+        assert_eq!(rig.status().phase, Phase::Resolved);
+        rig.set(false, true);
+        rig.push('c', &[]);
+        rig.step().await;
+        assert_eq!(rig.status().phase, Phase::Idle);
         rig.close().await;
     }
 }
