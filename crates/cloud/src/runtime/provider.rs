@@ -26,19 +26,22 @@ pub struct RuntimeProvider {
     fast_start: bool,
 }
 impl super::RuntimeControl {
-    pub(super) async fn provider_for_job(
+    /// The adapter for the machine of one workspace.
+    pub(super) async fn provider_for_workspace(
         &self,
         registry: &crate::providers::registry::Registry,
-        job: &crate::jobs::Job,
+        workspace: &str,
     ) -> Result<RuntimeProvider, crate::error::ApiError> {
         let row: Option<Value> = sqlx::query_scalar(
             "SELECT jsonb_build_object('account_id',account_id,'provider',provider,'request_config',request_config) FROM api_cloud_workspaces WHERE workspace_id=$1",
         )
-        .bind(&job.resource_id)
+        .bind(workspace)
         .fetch_optional(&self.pool)
         .await?;
-        let code = match row {
-            None => "cloud_provider_not_configured",
+        match row {
+            None => Err(crate::error::ApiError::unavailable(
+                "cloud_provider_not_configured",
+            )),
             Some(row) => match self.resolver(registry).for_workspace(&row).await {
                 Ok(provider) => {
                     let config = &row["request_config"];
@@ -61,11 +64,32 @@ impl super::RuntimeControl {
                     );
                     adapter.artifact_binding = binding;
                     adapter.fast_start = config["rustFastStartVersion"] == 1;
-                    return Ok(adapter);
+                    Ok(adapter)
                 }
-                Err(error) if error.code == "cloud_database_unavailable" => return Err(error),
-                Err(error) => error.code,
+                Err(error) => Err(error),
             },
+        }
+    }
+    pub(super) async fn provider_for_job(
+        &self,
+        registry: &crate::providers::registry::Registry,
+        job: &crate::jobs::Job,
+    ) -> Result<RuntimeProvider, crate::error::ApiError> {
+        let code = match self
+            .provider_for_workspace(registry, &job.resource_id)
+            .await
+        {
+            Ok(adapter) => return Ok(adapter),
+            // Neither is the job's fault, so neither uses up one of its tries.
+            Err(error)
+                if matches!(
+                    error.code,
+                    "cloud_database_unavailable" | "cloud_provider_artifact_binding_invalid"
+                ) =>
+            {
+                return Err(error);
+            }
+            Err(error) => error.code,
         };
         if crate::jobs::retry(&self.pool, job, chrono::Utc::now().timestamp_millis(), code).await? {
             sqlx::query("UPDATE api_cloud_workspaces w SET status_code=$3,revision=revision+1 WHERE workspace_id=$1 AND state NOT IN ('deleted','archived','paused') AND EXISTS(SELECT 1 FROM zuse_rust_control_owners o WHERE o.resource_kind='workspace' AND o.resource_id=w.workspace_id AND o.backend='rust' AND o.generation=$2)")

@@ -513,7 +513,10 @@ impl Record {
             .in_progress
             .take()
             .is_some_and(|step| step.kind == StepKind::Repair && step.effect == Effect::Accepted);
-        o.failure = Some(match o.failure {
+        let before = o.failure.filter(|f| {
+            f.cause != Cause::OutOfMemory || now - f.first_at < deadlines::MEMORY_WINDOW
+        });
+        o.failure = Some(match before {
             Some(before) if before.cause == cause => Failure {
                 count: before.count.saturating_add(1),
                 at: now,
@@ -616,9 +619,13 @@ impl Record {
         );
         if serving && awake {
             // An update's own failure outlives this: the computer works.
-            if o.failure
-                .is_some_and(|f| f.cause != Cause::LauncherUnproven)
-            {
+            // Serving for a moment does not undo a kill for lack of memory: a
+            // computer that is killed again and again serves each time.
+            if o.failure.is_some_and(|f| match f.cause {
+                Cause::LauncherUnproven => false,
+                Cause::OutOfMemory => now - f.first_at >= deadlines::MEMORY_WINDOW,
+                _ => true,
+            }) {
                 o.failure = None;
             }
             // From here on its work holds it, starting now: the time it took

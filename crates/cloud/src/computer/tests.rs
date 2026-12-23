@@ -566,7 +566,7 @@ fn an_out_of_memory_kill_during_probation_starts_the_same_version_again() {
         starts,
         local_proof: false,
     };
-    for starts in 1..=3 {
+    for starts in 1..=2 {
         story.now += 1_000;
         story.saw(Sighting::Runtime {
             runtime: killed(starts),
@@ -588,13 +588,13 @@ fn an_out_of_memory_kill_during_probation_starts_the_same_version_again() {
             }
         );
     }
-    // The fourth time it stops, asleep, and says why.
+    // The third time it stops, asleep, and says why.
     story.saw(Sighting::Runtime {
-        runtime: killed(4),
+        runtime: killed(3),
         version: Some(NEW),
     });
     assert_eq!(
-        story.until_a_step(&killed(4)),
+        story.until_a_step(&killed(3)),
         Step::Sleep { memory: false }
     );
     story.now += 1;
@@ -605,6 +605,44 @@ fn an_out_of_memory_kill_during_probation_starts_the_same_version_again() {
             cause: Cause::OutOfMemory
         })
     );
+}
+
+/// Serving in between does not start the count anew; ten minutes do.
+#[test]
+fn kills_for_lack_of_memory_count_within_ten_minutes_only() {
+    for (apart, stops) in [(3 * 60_000, true), (6 * 60_000, false)] {
+        let mut story = Story::asleep_after_an_update();
+        story.next();
+        story.saw(Sighting::Machine(Machine::Running));
+        let mut given_up = false;
+        for starts in 1..=6 {
+            story.now += apart;
+            story.saw(Sighting::Runtime {
+                runtime: Runtime::Serving,
+                version: Some(NEW),
+            });
+            assert!(
+                !story
+                    .next()
+                    .step
+                    .is_some_and(|s| s.kind() == StepKind::Start)
+            );
+            story.saw(Sighting::Runtime {
+                runtime: Runtime::Exited {
+                    exit: Exit {
+                        signal: Some(9),
+                        out_of_memory: Some(true),
+                        ..Exit::default()
+                    },
+                    starts,
+                    local_proof: true,
+                },
+                version: Some(NEW),
+            });
+            given_up |= story.record.observed.failure.unwrap().count >= 3;
+        }
+        assert_eq!(given_up, stops, "{apart} ms apart");
+    }
 }
 
 /// 2026-11-24: a computer updated in place could not cold start, because

@@ -10,6 +10,9 @@ use zuse_protocol::{
 /// Rust's exit code for a panic.
 const PANIC: i32 = 101;
 
+/// The status a computer shows that was stopped for lack of memory.
+pub(crate) const OUT_OF_MEMORY: &str = "cloud_computer_out_of_memory";
+
 /// A signal a process raises by its own fault: SIGILL, SIGTRAP, SIGABRT,
 /// SIGBUS, SIGFPE, SIGSEGV, SIGSYS. Any other came from outside.
 fn own_fault(signal: i32) -> bool {
@@ -46,6 +49,7 @@ pub(super) fn of_exit(exit: &Exit, proven: bool, starts: u32) -> Option<Cause> {
 /// repeat a step.
 pub(super) fn of_code(code: &str) -> Cause {
     match code {
+        OUT_OF_MEMORY => Cause::OutOfMemory,
         "launcher_harness_release_refused" | "launcher_exit_126" | "launcher_exit_127" => {
             Cause::BinaryCannotStart
         }
@@ -66,14 +70,8 @@ pub(super) fn of_code(code: &str) -> Cause {
     }
 }
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the guest adapters that call it arrive in phases 3 and 4"
-    )
-)]
-pub(super) fn of_facts(facts: &Facts) -> Option<Cause> {
+/// Why the runtime is not running, in the supervisor's words.
+pub(crate) fn of_facts(facts: &Facts) -> Option<Cause> {
     let runtime = &facts.runtime;
     if runtime.state != RuntimeState::Exited {
         return None;

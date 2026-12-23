@@ -27,6 +27,8 @@ struct Box1 {
     /// The next wake happens, and its answer is lost.
     lose_wake: AtomicBool,
     launch_exit: AtomicI32,
+    /// What its supervisor says when it is asked.
+    facts: Mutex<Option<Value>>,
 }
 use crate::providers::MachineState;
 #[async_trait::async_trait]
@@ -76,7 +78,15 @@ impl Provider for Box1 {
         }
         Ok(OperationState::Completed)
     }
-    async fn execute(&self, _: &str, _: &str) -> Result<ExecResult, ProviderError> {
+    async fn execute(&self, _: &str, command: &str) -> Result<ExecResult, ProviderError> {
+        if command.contains("\"facts\"") {
+            let facts = self.facts.lock().unwrap().clone();
+            return Ok(ExecResult {
+                stdout: facts.map_or(vec![], |facts| facts.to_string().into_bytes()),
+                stderr: vec![],
+                exit_code: 0,
+            });
+        }
         self.launches.fetch_add(1, SeqCst);
         Ok(ExecResult {
             stdout: vec![],
@@ -103,6 +113,16 @@ impl Adapters for Arc<Box1> {
         &self,
         _: &RuntimeControl,
         _: &jobs::Job,
+    ) -> Result<provider::RuntimeProvider, ApiError> {
+        Ok(provider::RuntimeProvider::new(
+            self.clone(),
+            "default".into(),
+        ))
+    }
+    async fn guest(
+        &self,
+        _: &RuntimeControl,
+        _: &str,
     ) -> Result<provider::RuntimeProvider, ApiError> {
         Ok(provider::RuntimeProvider::new(
             self.clone(),
@@ -160,6 +180,7 @@ impl World {
                 deletes: AtomicUsize::new(0),
                 lose_wake: AtomicBool::new(false),
                 launch_exit: AtomicI32::new(0),
+                facts: Mutex::new(None),
             }),
         }
     }
@@ -873,6 +894,71 @@ async fn a_computer_that_cannot_be_read_or_decided_on_is_overdue() {
         0
     );
     w.close().await;
+}
+
+/// The supervisor has stopped starting a runtime that runs out of memory. The
+/// server asks why, stops too, and the computer says so; any other end is
+/// repaired.
+#[tokio::test]
+#[ignore = "requires isolated localhost PostgreSQL"]
+async fn a_computer_that_keeps_running_out_of_memory_stops_and_says_why() {
+    for (memory, answers) in [(true, true), (false, true), (true, false)] {
+        let w = World::new(0).await;
+        w.run(include_str!("../../../migrations/0021_runtime_repairs.sql"))
+            .await;
+        w.run("UPDATE api_cloud_workspaces SET request_config=request_config||'{\"rustRuntimeRepairVersion\":1,\"rustRuntimeSupervisorVersion\":1,\"runtimeCredentialExpiresAtMs\":1}'").await;
+        w.mode(Mode::Controller).await;
+        let now = clock();
+        sqlx::query("INSERT INTO zuse_rust_task_command_execution(workspace_id,command_id,state,created_at,updated_at) VALUES('ws-bob','one','running',$1,$1)")
+            .bind(now).execute(&w.pool).await.unwrap();
+        let generation = w.row().await["request_config"]["runtimeGeneration"].clone();
+        *w.machine.facts.lock().unwrap() = answers.then(|| {
+            json!({"version":1,"bootNonce":"n","generation":generation,"epoch":0,
+                "runtime":{"state":"exited","startsThisBoot":4,"exit":{"signal":9,"outOfMemory":memory}}})
+        });
+        // First seen to be silent, then for long enough.
+        w.run("UPDATE zuse_rust_computers SET due_at=0").await;
+        assert!(
+            w.runtime
+                .controller_once(&w.controller, &w.machine, clock)
+                .await
+                .unwrap()
+        );
+        assert_eq!(w.row().await["state"], "ready");
+        w.run("UPDATE zuse_rust_computers SET observed=jsonb_set(observed,'{silentSince}',to_jsonb((observed->>'silentSince')::bigint-200000))").await;
+        w.turns().await;
+        // The wait after a failure, and the sleep.
+        w.run("UPDATE zuse_rust_computers SET failure=jsonb_set(failure,'{at}','0') WHERE failure IS NOT NULL").await;
+        w.turns().await;
+        let row = w.row().await;
+        if memory && answers {
+            assert_eq!(
+                (&row["state"], &row["status_code"], w.asked()),
+                (
+                    &json!("paused"),
+                    &json!("cloud_computer_out_of_memory"),
+                    (1, 0)
+                ),
+                "{:#}",
+                w.why().await
+            );
+            let turn: String =
+                sqlx::query_scalar("SELECT state FROM zuse_rust_task_command_execution")
+                    .fetch_one(&w.pool)
+                    .await
+                    .unwrap();
+            assert_eq!(turn, "outcome-unknown");
+            w.turns().await;
+            assert_eq!(w.asked(), (1, 0), "it tried again by itself");
+        } else {
+            assert!(
+                row["request_config"]["rustRuntimeRepair"].is_object(),
+                "{:#}",
+                w.why().await
+            );
+        }
+        w.close().await;
+    }
 }
 
 /// A panic ends a task, not the controller; stopping it stops the task too.

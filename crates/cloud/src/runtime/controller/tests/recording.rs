@@ -197,6 +197,13 @@ impl Adapters for Arc<Hardware> {
     ) -> Result<provider::RuntimeProvider, ApiError> {
         Ok(self.runtime())
     }
+    async fn guest(
+        &self,
+        _: &RuntimeControl,
+        _: &str,
+    ) -> Result<provider::RuntimeProvider, ApiError> {
+        Ok(self.runtime())
+    }
 }
 trait AsRuntime {
     fn runtime(&self) -> provider::RuntimeProvider;

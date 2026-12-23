@@ -303,6 +303,12 @@ pub(crate) fn issue(code: &str) -> Option<Issue> {
             "Your task and message are saved. Open Computer to review access and retry the original start when authorized. No replacement computer or message was created.",
             Recovery::Operator,
         ),
+        "cloud_computer_out_of_memory" => (
+            "Computer stopped",
+            "This computer ran out of memory",
+            "It ran out of memory three times in ten minutes, so it was put to sleep. Your work is saved. Send a message to try again, or choose a larger computer.",
+            Recovery::Operator,
+        ),
         "agent_connection_refresh_uncertain" => (
             "Agent connecting",
             "Coding agent credential needs review",

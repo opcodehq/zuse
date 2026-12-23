@@ -275,7 +275,7 @@ impl At<'_> {
         let failure = self
             .o
             .failure
-            .filter(|f| f.cause != Cause::LauncherUnproven);
+            .filter(|f| !matches!(f.cause, Cause::LauncherUnproven | Cause::OutOfMemory));
         let asked = failure.is_some_and(|f| {
             f.cause == Cause::QuiesceUnanswered
                 || self.now - f.first_at >= deadlines::deadline(StepKind::Quiesce)

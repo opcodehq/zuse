@@ -17,6 +17,7 @@ export interface Issue { codes: string[]; title: string; detail: string; recover
 
 const ISSUES: Issue[] = [
   { codes: ["cloud_provider_rejected"], title: "Computer start was rejected", detail: "Your task and message are saved. Open Computer to review access and retry the original start when authorized. No replacement computer or message was created.", recovery: "operator" },
+  { codes: ["cloud_computer_out_of_memory"], title: "This computer ran out of memory", detail: "It ran out of memory three times in ten minutes, so it was put to sleep. Your work is saved. Send a message to try again, or choose a larger computer.", recovery: "operator" },
   { codes: ["agent_connection_refresh_uncertain"], title: "Coding agent credential needs review", detail: "The selected account's credential renewal could not be confirmed. Review that exact connection in Cloud settings before restarting the runtime. No message was replayed.", recovery: "agent" },
   { codes: ["codex_memory_transport_recovery_required"], title: "Coding agent needs recovery", detail: "The retained agent connection could not be safely renewed. Your work is saved and no message was replayed. Open Computer and use Restart runtime when available; it restarts agent and terminal processes while keeping the repository.", recovery: "operator" },
   { codes: ["cloud_entitlement_required", "cloud_subscription_required"], title: "Compute access required", detail: "This task is saved. Starting its computer requires an active compute subscription or an explicit staging allowance.", recovery: "billing" },

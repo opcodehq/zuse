@@ -46,6 +46,9 @@ pub(super) const AWAKE_RECHECK: Millis = 10 * MINUTE;
 pub(super) const REST_RECHECK: Millis = 24 * HOUR;
 /// How long a new wish to be awake holds before activity facts take over.
 pub(super) const AWAKE_GRACE: Millis = HOUR;
+/// Kills for lack of memory count together when they are this close, also when
+/// the runtime served in between.
+pub(super) const MEMORY_WINDOW: Millis = 10 * MINUTE;
 /// A machine that still runs this long after it should sleep is reported.
 pub(super) const LEFT_RUNNING: Millis = HOUR;
 /// Local health proof after a swap.

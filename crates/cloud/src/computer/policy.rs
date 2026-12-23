@@ -45,7 +45,8 @@ pub(super) fn policy(cause: Cause) -> Policy {
         Cause::ResumeUnconfirmed => row(LookThenRetry, Limit::For(AWAKE_WITHIN), GiveUp),
         Cause::GuestBusy => row(LookThenRetry, Limit::For(AWAKE_WITHIN), GiveUp),
         Cause::GuestFenced => row(Repair, Limit::Times(1), GiveUp),
-        Cause::OutOfMemory => row(Retry, Limit::Times(3), GiveUp),
+        // The third time within `MEMORY_WINDOW` is the last.
+        Cause::OutOfMemory => row(Retry, Limit::Times(2), GiveUp),
         Cause::Killed => row(Retry, Limit::Times(3), Repair),
         Cause::ProviderUnavailable | Cause::ProviderOutcomeUnknown => {
             row(Retry, Limit::For(AWAKE_WITHIN), GiveUp)

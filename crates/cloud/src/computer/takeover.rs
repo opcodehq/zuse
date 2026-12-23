@@ -50,6 +50,9 @@ pub(crate) enum Outcome {
     Moved,
     /// Nothing to do before this time.
     Idle(Millis),
+    /// The supervisor started the runtime three times in ten minutes, and each
+    /// time it was killed for lack of memory: the rule of [`policy`] is met.
+    OutOfMemory,
     /// It failed with this code of the older code.
     Failed(String),
     /// The computer changed before anything was done: this decision is void.
@@ -331,6 +334,13 @@ impl Controller {
             }
             Outcome::Moved => now,
             Outcome::Idle(at) => at.min(turn.decision.check_at),
+            Outcome::OutOfMemory => {
+                for _ in 0..3 {
+                    turn.record.failed(Cause::OutOfMemory, now);
+                }
+                turn.record.settle(now);
+                now
+            }
             Outcome::Failed(code) => {
                 let cause = cause::of_legacy(&code);
                 turn.record.failed(cause, now);

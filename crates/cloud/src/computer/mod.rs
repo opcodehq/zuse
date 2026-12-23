@@ -38,6 +38,7 @@ mod takeover;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use cause::{OUT_OF_MEMORY, of_facts};
 pub use holds::{Hold, HoldReason, Limits, Span, Work, holds};
 pub(crate) use legacy::Doing;
 use record::Record;

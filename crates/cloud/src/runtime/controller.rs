@@ -6,11 +6,12 @@
 //! workspace lock, that the decision still stands.
 use super::*;
 use crate::{
-    computer::{Controller, Doing, Hand, Outcome, Switch, Turn},
+    computer::{Controller, Doing, Hand, OUT_OF_MEMORY, Outcome, Switch, Turn, of_facts},
     jobs,
     providers::registry::Registry,
 };
 use std::time::Duration;
+use zuse_protocol::computer_control::{Cause, Facts};
 
 const KINDS: [&str; 6] = [
     lifecycle::JOB_KIND,
@@ -48,6 +49,12 @@ pub(super) trait Adapters: Send + Sync {
         runtime: &RuntimeControl,
         job: &jobs::Job,
     ) -> Result<provider::RuntimeProvider, ApiError>;
+    /// The adapter for a computer without a job.
+    async fn guest(
+        &self,
+        runtime: &RuntimeControl,
+        workspace: &str,
+    ) -> Result<provider::RuntimeProvider, ApiError>;
 }
 #[async_trait::async_trait]
 impl Adapters for Registry {
@@ -57,6 +64,13 @@ impl Adapters for Registry {
         job: &jobs::Job,
     ) -> Result<provider::RuntimeProvider, ApiError> {
         runtime.provider_for_job(self, job).await
+    }
+    async fn guest(
+        &self,
+        runtime: &RuntimeControl,
+        workspace: &str,
+    ) -> Result<provider::RuntimeProvider, ApiError> {
+        runtime.provider_for_workspace(self, workspace).await
     }
 }
 
@@ -285,7 +299,51 @@ impl RuntimeControl {
                 }
                 Ok(Outcome::Moved)
             }
+            // The runtime is gone. The supervisor starts a killed one again by
+            // itself, three times in ten minutes; whoever starts it after that
+            // has to ask first why it ended.
+            Hand::Repair if self.out_of_memory(adapters, turn).await => Ok(Outcome::OutOfMemory),
             _ => self.change_operation(controller, turn, clock()).await,
+        }
+    }
+
+    /// Whether the runtime ended for lack of memory, as its supervisor tells.
+    /// No answer is no reason to leave the computer down.
+    async fn out_of_memory(&self, adapters: &dyn Adapters, turn: &Turn) -> bool {
+        let asked = async {
+            let machine: Option<(Option<String>, i64)> = sqlx::query_as("SELECT provider_sandbox_id,COALESCE((request_config->>'runtimeGeneration')::bigint,1) FROM api_cloud_workspaces WHERE workspace_id=$1")
+                .bind(turn.computer()).fetch_optional(&self.pool).await?;
+            let Some((Some(machine), generation)) = machine else {
+                return Ok(None);
+            };
+            let adapter = adapters.guest(self, turn.computer()).await?;
+            let request = serde_json::json!({ "version": 1, "action": "facts" });
+            let answer = repair::RepairProvider::rpc(&adapter, &machine, &request)
+                .await
+                .map_err(|_| ApiError::unavailable("computer_facts_unavailable"))?;
+            let facts: Facts = serde_json::from_value(answer)
+                .map_err(|_| ApiError::unavailable("computer_facts_unreadable"))?;
+            Ok::<_, ApiError>(
+                (i64::try_from(facts.generation) == Ok(generation)).then(|| of_facts(&facts)),
+            )
+        };
+        match asked.await {
+            Ok(cause) => {
+                tracing::info!(
+                    computer = turn.computer(),
+                    ?cause,
+                    "Why the runtime is not running"
+                );
+                cause.flatten() == Some(Cause::OutOfMemory)
+            }
+            Err(error) => {
+                tracing::info!(
+                    computer = turn.computer(),
+                    code = error.code,
+                    "The supervisor did not say why the runtime ended"
+                );
+                false
+            }
         }
     }
 
@@ -323,7 +381,14 @@ impl RuntimeControl {
                     .bind(id).bind(operation).fetch_optional(&mut *tx).await?;
                 sqlx::query("UPDATE zuse_rust_jobs SET state='failed',last_error_code=COALESCE(last_error_code,'cloud_lifecycle_timed_out'),lease_token=NULL,lease_expires_at=NULL,updated_at=$3 WHERE resource_id=$1 AND payload->>'operationId'=$2 AND state IN ('pending','running')")
                     .bind(id).bind(operation).bind(now).execute(&mut *tx).await?;
-                let code = code.unwrap_or_else(|| "cloud_lifecycle_timed_out".to_owned());
+                let code = match cause {
+                    Cause::OutOfMemory => OUT_OF_MEMORY.to_owned(),
+                    _ => code.unwrap_or_else(|| "cloud_lifecycle_timed_out".to_owned()),
+                };
+                if turn.doing == Doing::Nothing {
+                    // The turn its dead runtime was in waits for a review.
+                    lifecycle::backstop::settle_lost_turns_tx(&mut tx, &row, now).await?;
+                }
                 tracing::warn!(
                     computer = id,
                     ?cause,
@@ -337,6 +402,9 @@ impl RuntimeControl {
                 }
                 let resume =
                     operation.filter(|_| config["rustLifecycleOperation"]["action"] == "resume");
+                // Without a wake of its own the step stands for it, so that
+                // the reason stays with the computer.
+                let resume = resume.or((turn.doing == Doing::Nothing).then_some(step.as_str()));
                 lifecycle::settle_to_sleep(
                     &mut tx,
                     &row,
