@@ -64,14 +64,23 @@ async fn review(f: &Fixture, command: &str, lost: &str, now: i64) {
 /// transcript yet.
 fn reads_as_held_for_review(rows: &Value) -> bool {
     let rows = rows.as_array().unwrap();
-    let state = |row: &Value| row["executionState"].as_str().unwrap_or_default().to_owned();
+    let state = |row: &Value| {
+        row["executionState"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned()
+    };
     let at = |row: &Value| row["createdAt"].as_i64().unwrap_or_default();
     let eligible = |row: &&Value| {
         row["messageId"].as_str().is_some_and(|id| !id.is_empty()) && row["text"].is_string()
     };
     let waits = |row: &&Value| matches!(state(row).as_str(), "admitted" | "accepted" | "queued");
-    let active =
-        |row: &&Value| matches!(state(row).as_str(), "starting" | "running" | "waiting-input");
+    let active = |row: &&Value| {
+        matches!(
+            state(row).as_str(),
+            "starting" | "running" | "waiting-input"
+        )
+    };
     let newest = |of: &dyn Fn(&&Value) -> bool| {
         rows.iter()
             .filter(eligible)
@@ -202,7 +211,13 @@ async fn older_interrupted_messages_block_nothing_and_each_is_still_reviewed_by_
 
     // A new message runs past both.
     send(&f, run("run:new", &[]), now + 20).await.unwrap();
-    execute(&f.control, "run:new", &[E::Starting, E::Completed], now + 21).await;
+    execute(
+        &f.control,
+        "run:new",
+        &[E::Starting, E::Completed],
+        now + 21,
+    )
+    .await;
     assert_eq!(shown(&f, "m:run:new").await.0, S::Finished);
 
     // Discard of the older one, which the app no longer shows.
