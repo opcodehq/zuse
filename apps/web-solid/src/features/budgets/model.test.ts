@@ -27,15 +27,16 @@ test("Usage puts the workspace first, then you, then the highest spend", () => {
     interns: [row("intern", 1e6, 1e6, { id: "i1" }), row("intern", 0, 1e6, { id: "gone" })],
   }), id => (id === "i1" ? "Scout" : undefined));
   assert.deepEqual(rows.map(r => r.name), ["Workspace", "You", "Bo", "Ada", "Scout"]);
-  assert.equal(rows[2]!.detail, "Stops at $70.00, where the workspace budget ends");
+  assert.equal(rows[2]!.detail, "Workspace budget leaves $30.00");
   assert.equal(rows[4]!.detail, "New work is paused until tomorrow");
 });
 
 test("the notice says who can raise a budget that paused work", () => {
   const notice = { id: "n", scope: "workspace" as const, spentMicros: 50e6, limitMicros: 50e6, reached: true, paused: true };
   assert.equal(noticeCopy(status()), null);
-  assert.ok(noticeCopy(status({ notice }))!.subtitle.includes("until you raise it or January 1"));
-  assert.ok(noticeCopy(status({ notice, canEdit: false }))!.subtitle.includes("Ask a workspace owner or admin"));
+  assert.ok(noticeCopy(status({ notice }))!.subtitle.endsWith("$50. New messages wait until January 1."));
+  assert.ok(noticeCopy(status({ notice, canEdit: false }))!.subtitle.endsWith("New messages wait until January 1 or an admin raises it."));
+  assert.ok(noticeCopy(status({ notice }), true)!.subtitle.endsWith("No new messages until January 1."), "the cloud refuses rather than queues");
   assert.equal(noticeCopy(status({ notice: { ...notice, spentMicros: 49.9e6, reached: false, paused: false } }))!.title, "Workspace budget is 99% used");
 });
 

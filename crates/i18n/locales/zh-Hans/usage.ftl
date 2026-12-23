@@ -35,9 +35,35 @@ usage-usage_dashboard_updating = 正在更新…
 
 usage-usage_dashboard_budgets = 预算
 
-usage-usage_dashboard_budgets_estimated = 根据令牌数和公开价格估算。订阅内的使用按相同价格计入，但订阅不会为此收费。
+usage-usage_dashboard_budgets_estimated = 按公开价格估算，包含订阅内的使用。
 
 usage-usage_dashboard_budgets_partial = 没有已知价格的模型不计入。
+
+usage-usage_dashboard_budgets_resets = { $date }重置
+
+usage-usage_dashboard_budgets_this_computer = 此电脑
+
+usage-usage_dashboard_budgets_workspace = 工作区
+
+usage-usage_dashboard_budgets_you = 你
+
+usage-usage_dashboard_budgets_used = { $spent } / { $limit }
+
+usage-usage_dashboard_budgets_used_today = 今天 { $spent } / { $limit }
+
+usage-usage_dashboard_budgets_none = 没有成员预算
+
+usage-usage_dashboard_budgets_paused_day = 新工作暂停至明天
+
+usage-usage_dashboard_budgets_paused = 新工作暂停至{ $date }
+
+usage-usage_dashboard_budgets_left = 工作区预算还剩 { $amount }
+
+usage-usage_dashboard_budgets_over = 已超出预算，工作继续
+
+usage-usage_dashboard_budgets_pauses = 达到上限时暂停新工作
+
+usage-usage_dashboard_budgets_notifies = 达到上限时通知
 
 usage-usage_dashboard_plan_limits = 套餐限额
 

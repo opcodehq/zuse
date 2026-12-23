@@ -55,6 +55,8 @@ test("the queue says what it waits for", () => {
   assert.equal(queueHeader({ degraded: false, paused: true, error: "workspace_plan_required" }), "Queue paused");
   assert.equal(queueHeader({ degraded: true, paused: true, error: null }), "Waiting for connection");
   assert.equal(queueHeader({ degraded: false, paused: false, error: "other" }), "Queued");
+  assert.equal(queueHeader({ degraded: false, paused: false, error: null, overBudget: true }), "Waiting: budget reached");
+  assert.equal(queueHeader({ degraded: false, paused: true, error: null, overBudget: true }), "Queue paused");
 });
 
 test("server refusals lose their machine prefixes", () => {

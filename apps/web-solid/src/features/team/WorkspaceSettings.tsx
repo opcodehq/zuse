@@ -3,7 +3,7 @@
 import { navigate } from "@/core/view";
 import { state } from "@/core/store";
 import { owner, ownerKey, signedIn } from "@/features/plugins-cloud/account";
-import { BudgetSettings } from "@/features/budgets/Settings";
+import { WorkspaceBudget } from "@/features/budgets/Settings";
 import { Action, ErrorStrip, Group, PageTitle, Row, Segmented } from "@/features/plugins-cloud/ui";
 import { Icon } from "@/ui/Icon";
 import { createEffect, createSignal, For, Match, onCleanup, Show, Switch } from "solid-js";
@@ -105,7 +105,7 @@ function Page(props: { onOpen: (open: Open) => void }) {
           <Show when={admin()}><SentInvitations onAgain={() => props.onOpen("invite")} /><Rename /></Show>
           <Defaults />
           <Show when={canRun(role())}><PolicySection /><KeySections /></Show>
-          <Show when={canBill(role())}><BudgetSettings /><LimitsSection /></Show>
+          <Show when={canBill(role())}><WorkspaceBudget /><LimitsSection /></Show>
         </Show>
       </Show>
       <Workspaces onCreate={() => props.onOpen("create")} />

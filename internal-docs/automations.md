@@ -32,7 +32,8 @@ caps the estimated cost of one run and of one UTC day of runs. While a run works
 chat's spend is read every few seconds. Reaching either amount stops the run, records it
 as failed with what it spent (`spentMicros`) and the limit it reached, and turns the
 automation off with `pausedReason`. Turning it on again, or raising the limit first,
-resumes it. The estimate is the one budgets use, so a run can pass its limit by the
+resumes it. A run already working also finishes when only a workspace, member or Intern
+budget above it is used up; the next one waits. The estimate is the one budgets use, so a run can pass its limit by the
 requests already in flight. Cloud runs can't have one: they follow the workspace's
 budgets (`workspace-billing.md`).
 

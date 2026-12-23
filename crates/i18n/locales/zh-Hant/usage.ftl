@@ -35,9 +35,35 @@ usage-usage_dashboard_updating = 正在更新…
 
 usage-usage_dashboard_budgets = 預算
 
-usage-usage_dashboard_budgets_estimated = 根據權杖數和公開價格估算。訂閱內的使用按相同價格計入，但訂閱不會為此收費。
+usage-usage_dashboard_budgets_estimated = 按公開價格估算，包含訂閱內的使用。
 
 usage-usage_dashboard_budgets_partial = 沒有已知價格的模型不計入。
+
+usage-usage_dashboard_budgets_resets = { $date }重設
+
+usage-usage_dashboard_budgets_this_computer = 這台電腦
+
+usage-usage_dashboard_budgets_workspace = 工作區
+
+usage-usage_dashboard_budgets_you = 你
+
+usage-usage_dashboard_budgets_used = { $spent } / { $limit }
+
+usage-usage_dashboard_budgets_used_today = 今天 { $spent } / { $limit }
+
+usage-usage_dashboard_budgets_none = 沒有成員預算
+
+usage-usage_dashboard_budgets_paused_day = 新工作暫停至明天
+
+usage-usage_dashboard_budgets_paused = 新工作暫停至{ $date }
+
+usage-usage_dashboard_budgets_left = 工作區預算還剩 { $amount }
+
+usage-usage_dashboard_budgets_over = 已超出預算，工作繼續
+
+usage-usage_dashboard_budgets_pauses = 達到上限時暫停新工作
+
+usage-usage_dashboard_budgets_notifies = 達到上限時通知
 
 usage-usage_dashboard_plan_limits = 方案限額
 

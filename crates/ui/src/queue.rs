@@ -153,7 +153,7 @@ impl Composer {
 
     /// The server takes this conversation's queue verbs, whatever its
     /// computer runs.
-    fn queue_goes_to_server(&self, cx: &gpui::App) -> bool {
+    pub(crate) fn queue_goes_to_server(&self, cx: &gpui::App) -> bool {
         self.queue_route(cx).is_some_and(|route| route.is_cloud())
     }
 }
@@ -427,6 +427,21 @@ fn visible_queue_rows(offset: f32, height: f32, count: usize) -> std::ops::Range
 }
 
 impl Composer {
+    /// A used-up budget starts nothing new, so a row has no action to offer. A
+    /// running turn still takes text, but not files, which need a new request.
+    fn over_budget(&self, attachments: bool, cx: &gpui::App) -> bool {
+        let state = self.state.read(cx);
+        // This computer's own budget doesn't hold work in the cloud.
+        if self.queue_goes_to_server(cx) && state.budgets().is_some_and(|status| status.local) {
+            return false;
+        }
+        let held = state
+            .selected_chat
+            .as_deref()
+            .is_some_and(|chat| state.held_by_budget(chat));
+        held && (attachments || !self.run_live(cx))
+    }
+
     /// The queue section of the composer's tray, or `None` when nothing is
     /// waiting: a small "Queued" header over the rows, which use spacing and
     /// hover wash rather than nesting raised cards inside the tray.
@@ -562,6 +577,8 @@ impl Composer {
                 crate::localization::text("chat-queue_tray_queue_paused", cx)
             } else if let Some(held) = held {
                 held.into()
+            } else if self.over_budget(false, cx) {
+                "Waiting: budget reached".into()
             } else {
                 crate::localization::text("chat-queue_tray_queued", cx)
             })
@@ -670,6 +687,7 @@ impl Composer {
             return self.not_sent_queue_row(&key, item, theme, cx);
         }
         let interaction_blocked = delivery_blocked || being_removed || sending;
+        let over_budget = self.over_budget(!item.attachments.is_empty(), cx);
         let (text, chips) = match &item.delivery_gate {
             Some(QueueDeliveryGate::Editing {
                 owner_device_id, ..
@@ -712,7 +730,7 @@ impl Composer {
             }),
         );
         let resolved_primary = available_queue_primary_action(
-            interaction_blocked,
+            interaction_blocked || over_budget,
             host_supports_actions
                 && (self.queue_goes_to_server(cx)
                     || self.pickers().read(cx).steering_capability(cx).is_some()),
@@ -908,7 +926,7 @@ impl Composer {
                         .gap(px(3.0))
                         .child(discard)
                         .child(edit)
-                        .child(primary),
+                        .when(!over_budget, |el| el.child(primary)),
                 )
             });
 
@@ -1702,7 +1720,7 @@ impl Composer {
             )
         };
         let Some(action) = available_queue_primary_action(
-            delivery_blocked,
+            delivery_blocked || self.over_budget(has_attachments, cx),
             host_supports_actions
                 && (self.queue_goes_to_server(cx)
                     || self.pickers().read(cx).steering_capability(cx).is_some()),
@@ -2552,7 +2570,10 @@ impl Composer {
             Some(crate::state::OptimisticState::Sending)
         );
         available_queue_primary_action(
-            item.delivery_gate.is_some() || self.queue_removing.contains(&item.id) || sending,
+            item.delivery_gate.is_some()
+                || self.queue_removing.contains(&item.id)
+                || sending
+                || self.over_budget(!item.attachments.is_empty(), cx),
             host_supports_actions
                 && (self.queue_goes_to_server(cx)
                     || self.pickers().read(cx).steering_capability(cx).is_some()),

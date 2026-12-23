@@ -97,6 +97,7 @@ pub struct ShortcutsPage {
     semantic_access_prompted: bool,
     /// Settings → General's thread naming card (its own title-bound picker).
     thread_naming: Entity<crate::settings::thread_naming::ThreadNamingCard>,
+    budget: Option<Entity<super::budget::BudgetGroup>>,
     worktrees: Entity<super::worktrees::WorktreeSettingsCard>,
     _state: Entity<AppState>,
 }
@@ -147,6 +148,7 @@ impl ShortcutsPage {
                 let state = state.clone();
                 cx.new(|cx| crate::settings::thread_naming::ThreadNamingCard::new(state, cx))
             },
+            budget: None,
             worktrees: cx.new(|cx| super::worktrees::WorktreeSettingsCard::new(state.clone(), cx)),
             general_account: cx
                 .new(|cx| crate::settings::plugins::PluginsCard::account(state.clone(), cx)),
@@ -756,6 +758,12 @@ fn group(id: ShortcutId) -> &'static str {
 
 impl Render for ShortcutsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.general_page && self.budget.is_none() {
+            let state = self._state.clone();
+            let budget = cx.new(|cx| super::budget::BudgetGroup::new(&state, window, cx));
+            cx.observe(&budget, |_, _, cx| cx.notify()).detach();
+            self.budget = Some(budget);
+        }
         // Feature pages (Voice) rebind their shortcut through the store. Read
         // it back so a later commit here never republishes an older keymap.
         if self.recording.is_none()
@@ -1120,6 +1128,7 @@ impl Render for ShortcutsPage {
                                                     .mt_0()
                                                     .child(pull_request_destination_row),
                                             ))
+                                            .children(self.budget.clone().filter(|budget| budget.read(cx).shown(cx)))
                                             .child(self.thread_naming.clone())
                                             .child(self.worktrees.clone()))
                                             .child(self.general_app_updates(&theme, cx)),

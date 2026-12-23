@@ -4198,6 +4198,27 @@ impl AppState {
         self.budgets.as_ref()
     }
 
+    /// The Intern this chat works for and its daily limit, once the day is
+    /// used up.
+    pub(crate) fn intern_day(&self, chat: &str) -> Option<(String, i64)> {
+        let intern = self.interns.iter().find(|intern| {
+            intern.coordinator_chat_id == chat || intern.workers.iter().any(|w| w.chat_id == chat)
+        })?;
+        let row = self
+            .budgets()?
+            .interns
+            .iter()
+            .find(|row| row.id.as_deref() == Some(intern.id.as_str()) && row.paused())?;
+        Some((intern.config.name.clone(), row.limit_micros?))
+    }
+    /// Whether a budget keeps this chat's next message waiting.
+    pub(crate) fn held_by_budget(&self, chat: &str) -> bool {
+        self.budgets()
+            .and_then(|status| status.notice.as_ref())
+            .is_some_and(|notice| notice.paused)
+            || self.intern_day(chat).is_some()
+    }
+
     /// Percent of one queued attachment's relay transfer, by the uploadId
     /// its `pending://{uploadId}/…` ref names. Same 99-clamp as
     /// [`Self::upload_progress_percent`]: the last point belongs to the

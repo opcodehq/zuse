@@ -146,18 +146,16 @@ impl Editor {
     }
 }
 
-/// Field problems the host would reject regardless of policy (the PR's
-/// `formErrors`, minus fields this contract does not have).
 /// A saved limit as its field shows it: "2", "2.50" or blank.
 pub(super) fn amount_text(micros: Option<i64>) -> String {
     micros.map_or_else(String::new, |micros| {
-        let text = zuse_protocol::budget::dollars(micros);
-        text.trim_start_matches('$')
-            .trim_end_matches(".00")
-            .to_owned()
+        let text = zuse_protocol::budget::amount(micros);
+        text.trim_start_matches('$').to_owned()
     })
 }
 
+/// Field problems the host would reject regardless of policy (the PR's
+/// `formErrors`, minus fields this contract does not have).
 fn form_errors(config: &a::AutomationConfig) -> BTreeMap<String, String> {
     let mut errors = BTreeMap::new();
     if config.name.trim().is_empty() {

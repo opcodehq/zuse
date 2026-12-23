@@ -1,4 +1,5 @@
 //! Shared Cloud hosting and billing presentation. Hosts retain account-bound RPC ownership.
+use crate::budgets::card::BudgetCard;
 use crate::cloud_settings::kit;
 use crate::cloud_settings::style::{badge, button, group, note, setting_row};
 use crate::localization::message as tr;
@@ -114,6 +115,8 @@ pub struct Data<'a> {
     pub limits_dirty: bool,
     /// The viewer may change limits (owners, admins and billing members).
     pub manage_limits: bool,
+    /// The workspace's monthly budgets, when the host reads them.
+    pub budgets: Option<Entity<BudgetCard>>,
 }
 
 impl<'a> Data<'a> {
@@ -151,6 +154,7 @@ impl<'a> Data<'a> {
             limit_menu: None,
             limits_dirty: false,
             manage_limits: false,
+            budgets: None,
         }
     }
 }
@@ -171,12 +175,26 @@ pub fn billing<T: 'static>(
     cx: &mut Context<T>,
     act: impl Fn(&mut T, Action, &mut Window, &mut Context<T>) + Copy + 'static,
 ) -> Div {
+    let budget = data
+        .budgets
+        .as_ref()
+        .and_then(|card| crate::budgets::card::section(card, cx));
     let limits = match (data.limits.filter(|_| !data.personal), inputs.limits) {
-        (Some(limits), Some(fields)) => Some(
-            member_limits::card(data, limits, fields, inputs.viewport, cx, act).into_any_element(),
-        ),
+        (Some(limits), Some(fields)) => {
+            Some(member_limits::card(data, limits, fields, cx, act).into_any_element())
+        }
         _ => None,
     };
+    let limits = (budget.is_some() || limits.is_some()).then(|| {
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(kit::SECTION_GAP))
+            .children(budget)
+            .children(limits)
+            .children(member_limits::unsaved(data, inputs.viewport, cx, act))
+            .into_any_element()
+    });
     pages::billing(data, inputs.cap, limits, focus, cx, act)
 }
 

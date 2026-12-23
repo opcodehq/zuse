@@ -35,9 +35,35 @@ usage-usage_dashboard_updating = Aktualisierung…
 
 usage-usage_dashboard_budgets = Budgets
 
-usage-usage_dashboard_budgets_estimated = Aus Tokens zu veröffentlichten Preisen geschätzt. Nutzung über ein Abo zählt zu denselben Preisen, auch wenn das Abo sie nicht abrechnet.
+usage-usage_dashboard_budgets_estimated = Zu veröffentlichten Preisen geschätzt, einschließlich Abo-Nutzung.
 
 usage-usage_dashboard_budgets_partial = Modelle ohne bekannten Preis werden nicht mitgezählt.
+
+usage-usage_dashboard_budgets_resets = Wird am { $date } zurückgesetzt
+
+usage-usage_dashboard_budgets_this_computer = Dieser Computer
+
+usage-usage_dashboard_budgets_workspace = Arbeitsbereich
+
+usage-usage_dashboard_budgets_you = Du
+
+usage-usage_dashboard_budgets_used = { $spent } von { $limit }
+
+usage-usage_dashboard_budgets_used_today = Heute { $spent } von { $limit }
+
+usage-usage_dashboard_budgets_none = Kein Mitgliedsbudget
+
+usage-usage_dashboard_budgets_paused_day = Neue Arbeit ist bis morgen pausiert
+
+usage-usage_dashboard_budgets_paused = Neue Arbeit ist bis { $date } pausiert
+
+usage-usage_dashboard_budgets_left = Das Budget des Arbeitsbereichs lässt noch { $amount }
+
+usage-usage_dashboard_budgets_over = Budget überschritten. Die Arbeit geht weiter
+
+usage-usage_dashboard_budgets_pauses = Pausiert neue Arbeit am Limit
+
+usage-usage_dashboard_budgets_notifies = Benachrichtigt am Limit
 
 usage-usage_dashboard_plan_limits = Plangrenzen
 

@@ -53,10 +53,49 @@ usage-usage_dashboard_updating = Updating…
 usage-usage_dashboard_budgets = Budgets
 
 # Source key: usage:usage_dashboard_budgets_estimated
-usage-usage_dashboard_budgets_estimated = Estimated from tokens at published prices. Use on a subscription counts at the same prices, although your plan doesn't bill it.
+usage-usage_dashboard_budgets_estimated = Estimated at published prices, subscription use included.
 
 # Source key: usage:usage_dashboard_budgets_partial
 usage-usage_dashboard_budgets_partial = Models without a known price aren't counted.
+
+# Source key: usage:usage_dashboard_budgets_resets
+usage-usage_dashboard_budgets_resets = Resets { $date }
+
+# Source key: usage:usage_dashboard_budgets_this_computer
+usage-usage_dashboard_budgets_this_computer = This computer
+
+# Source key: usage:usage_dashboard_budgets_workspace
+usage-usage_dashboard_budgets_workspace = Workspace
+
+# Source key: usage:usage_dashboard_budgets_you
+usage-usage_dashboard_budgets_you = You
+
+# Source key: usage:usage_dashboard_budgets_used
+usage-usage_dashboard_budgets_used = { $spent } of { $limit }
+
+# Source key: usage:usage_dashboard_budgets_used_today
+usage-usage_dashboard_budgets_used_today = { $spent } of { $limit } today
+
+# Source key: usage:usage_dashboard_budgets_none
+usage-usage_dashboard_budgets_none = No member budget
+
+# Source key: usage:usage_dashboard_budgets_paused_day
+usage-usage_dashboard_budgets_paused_day = New work is paused until tomorrow
+
+# Source key: usage:usage_dashboard_budgets_paused
+usage-usage_dashboard_budgets_paused = New work is paused until { $date }
+
+# Source key: usage:usage_dashboard_budgets_left
+usage-usage_dashboard_budgets_left = Workspace budget leaves { $amount }
+
+# Source key: usage:usage_dashboard_budgets_over
+usage-usage_dashboard_budgets_over = Over budget. Work continues
+
+# Source key: usage:usage_dashboard_budgets_pauses
+usage-usage_dashboard_budgets_pauses = Pauses new work at the limit
+
+# Source key: usage:usage_dashboard_budgets_notifies
+usage-usage_dashboard_budgets_notifies = Notifies at the limit
 
 # Source key: usage:usage_dashboard_plan_limits
 usage-usage_dashboard_plan_limits = Plan limits

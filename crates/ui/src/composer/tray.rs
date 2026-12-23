@@ -2518,11 +2518,28 @@ impl Composer {
         cx.notify();
     }
 
-    /// The sign-in row and the last turn's recovery actions.
     /// The budget's warning, or why new messages wait and who can change it.
     fn budget_row(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Option<TrayPill> {
-        let status = self.state.read(cx).budgets()?.clone();
-        let (title, subtitle) = zuse_viewport::budgets::notice_copy(&status)?;
+        let state = self.state.read(cx);
+        let status = state.budgets()?.clone();
+        let draft = state.selected_chat.is_none() && state.cloud_project.is_some();
+        let cloud = draft || self.is_native_cloud() || self.queue_goes_to_server(cx);
+        // This computer's own budget says nothing about work in the cloud.
+        if cloud && status.local {
+            return None;
+        }
+        let Some((title, subtitle)) = zuse_viewport::budgets::notice_copy(&status, cloud) else {
+            let (name, limit) = state.intern_day(state.selected_chat.as_deref()?)?;
+            let limit = zuse_protocol::budget::amount(limit);
+            return Some(
+                TrayPill::new("intern-day", format!("{name} reached its daily limit"))
+                    .subtitle(format!(
+                        "{limit} a day. New messages wait until tomorrow or a higher limit."
+                    ))
+                    .tone(TrayTone::Warning)
+                    .glyph(icons::DASHBOARD_SPEED),
+            );
+        };
         let notice = status.notice?;
         let mut row = TrayPill::new("budget-notice", title)
             .subtitle(subtitle)
@@ -2534,14 +2551,17 @@ impl Composer {
             } else {
                 "Settings"
             };
+            let section = if status.local {
+                crate::shell::SettingsSection::General
+            } else {
+                crate::shell::SettingsSection::Billing
+            };
             row = row.action(
                 tray_text_action("budget-settings", label, None, theme)
                     .tab_index(0)
-                    .on_click(cx.listener(|_, _, window, cx| {
+                    .on_click(cx.listener(move |_, _, window, cx| {
                         if let Some(shell) = window.root::<crate::shell::Shell>().flatten() {
-                            shell.update(cx, |shell, cx| {
-                                shell.open_settings(crate::shell::SettingsSection::Workspace, cx)
-                            });
+                            shell.update(cx, |shell, cx| shell.open_settings(section, cx));
                         }
                     })),
             );
@@ -2549,27 +2569,33 @@ impl Composer {
         if !notice.paused {
             let id = notice.id;
             row = row.action(
-                tray_text_action("budget-dismiss", "Dismiss", None, theme)
-                    .tab_index(0)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        let Some(engine) = this.state.read(cx).engine().cloned() else {
-                            return;
-                        };
-                        let params = serde_json::json!({"id": id});
-                        // The watch brings the notice's end to every window.
-                        cx.spawn(async move |_, _| {
-                            let _ = engine
-                                .client()
-                                .call(methods::BUDGET_NOTICE_DISMISS, params)
-                                .await;
-                        })
-                        .detach();
-                    })),
+                tray_icon_action(
+                    "budget-dismiss",
+                    icons::CLOSE,
+                    "Dismiss",
+                    ICON_ACTION,
+                    theme,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let Some(engine) = this.state.read(cx).engine().cloned() else {
+                        return;
+                    };
+                    let params = serde_json::json!({"id": id});
+                    // The watch brings the notice's end to every window.
+                    cx.spawn(async move |_, _| {
+                        let _ = engine
+                            .client()
+                            .call(methods::BUDGET_NOTICE_DISMISS, params)
+                            .await;
+                    })
+                    .detach();
+                })),
             );
         }
         Some(row)
     }
 
+    /// The sign-in row and the last turn's recovery actions.
     fn provider_rows(
         &mut self,
         theme: &Theme,

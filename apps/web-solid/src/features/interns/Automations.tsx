@@ -9,7 +9,7 @@ import type { Intern } from "@/core/intern-types";
 import { Button, toast, Toggle, Tooltip } from "@/ui/primitives";
 import { createEffect, createSignal, createStore, For, reconcile, Show } from "solid-js";
 import { inCloudComputer } from "./cloud";
-import { checkIn, describeTriggers, friendlyError, hasCheckIns, inOrder, lastRun, shortTriggers, type AutomationRun, type InternAutomation, withLimit } from "./automations-model";
+import { checkIn, describeTriggers, friendlyError, hasCheckIns, inOrder, lastRun, shortTriggers, type InternAutomation, withLimit } from "./automations-model";
 
 const REFRESH = 15_000;
 
@@ -54,8 +54,8 @@ export function Automations(props: { intern: Intern }) {
     setOpen(null);
     setSure(null);
     void load(id, home);
-    // An older computer has no limits; the field stays away.
-    rpc.call(M.BUDGETS, { targetDeviceId: home }).then(value => takeDaily(id, value), () => {});
+    // An older computer has no limits, and a cloud computer follows the workspace's budgets.
+    if (!inCloudComputer()) rpc.call(M.BUDGETS, { targetDeviceId: home }).then(value => takeDaily(id, value), () => {});
     return () => { live = ""; clearTimeout(timer); };
   });
   const change = async (key: string, params: Record<string, unknown>, failure: string) => {
@@ -71,16 +71,6 @@ export function Automations(props: { intern: Intern }) {
     void change(row.id, { action: "setEnabled", id: row.id, expectedRevision: row.revision, enabled }, enabled ? "Could not turn on the automation" : "Could not pause the automation");
   const setLimit = (row: InternAutomation, amount: Parameters<typeof withLimit>[1]) =>
     void change(row.id, { action: "setSpendLimit", id: row.id, expectedRevision: row.revision, spendLimit: withLimit(row.config.spendLimit, amount) }, "Could not save the limit");
-  // Why it went off is in its latest runs.
-  const [runs, setRuns] = createSignal<AutomationRun[]>([]);
-  createEffect(() => { const row = list.rows?.find(r => r.id === open()); return row && !row.config.enabled && row.pausedReason ? row.id : null; }, automation => {
-    setRuns([]);
-    if (!automation) return;
-    const { id, config } = props.intern;
-    let current = true;
-    call(id, config.homeDeviceId, { action: "runs", id: automation }).then(rows => { if (current && Array.isArray(rows)) setRuns((rows as AutomationRun[]).slice(0, 3)); }, () => {});
-    return () => { current = false; };
-  });
   const toggle = (id: string) => { setSure(null); setOpen(current => (current === id ? null : id)); };
   const remove = (row: InternAutomation) => {
     if (sure() !== row.id) return void setSure(row.id);
@@ -94,6 +84,12 @@ export function Automations(props: { intern: Intern }) {
       <Show when={list.rows} fallback={<p class="zp-auto-note">{list.error ?? "Loading…"}</p>}>
         {rows => (
           <>
+            <Show when={list.daily !== undefined}>
+              <LimitField
+                label="Intern daily limit" unit="a day" value={list.daily} onSave={micros => void saveDaily(micros)}
+                hint="Covers everything this Intern does, estimated at published prices. When it's reached, new work waits until tomorrow."
+              />
+            </Show>
             <Show when={!hasCheckIns(rows())}>
               <div class="zp-auto-line">
                 <Tooltip content="Looks at Slack and open issues twice a day. Skips when nothing is new."><span class="zp-auto-name">Check-ins</span></Tooltip>
@@ -122,14 +118,7 @@ export function Automations(props: { intern: Intern }) {
                       <p class="zp-auto-prompt">{row.config.prompt}</p>
                       <p class="zp-auto-note">{when()}</p>
                       <Show when={paused()}>{reason => <p class="zp-auto-note" data-danger="true">{reason()}</p>}</Show>
-                      <Show when={paused() && runs().length}>
-                        <ul class="zp-auto-runs" aria-label="Recent runs"><For each={runs()}>{run => <li class="zp-auto-note">{lastRun(run)}</li>}</For></ul>
-                      </Show>
-                      <div class="zp-limits">
-                        <span class="zp-auto-note">Spend limit</span>
-                        <LimitField label="A run" name="Spend limit a run" value={row.config.spendLimit?.perRunMicros} busy={busy()} onSave={perRunMicros => setLimit(row, { perRunMicros })} />
-                        <LimitField label="A day" name="Spend limit a day" value={row.config.spendLimit?.perDayMicros} busy={busy()} onSave={perDayMicros => setLimit(row, { perDayMicros })} />
-                      </div>
+                      <LimitField label="Spend limit" unit="a run" value={row.config.spendLimit?.perRunMicros} busy={busy()} onSave={perRunMicros => setLimit(row, { perRunMicros })} />
                       <div class="zp-auto-actions">
                         <Show when={row.needsApproval}><Button size="sm" variant="primary" disabled={busy()} onClick={() => setEnabled(row, true)}>Turn on</Button></Show>
                         <Show when={row.config.enabled}><Button size="sm" disabled={busy()} onClick={() => void change(row.id, { action: "run", id: row.id, requestId: uuid() }, "Could not start the run")}>Run now</Button></Show>
@@ -140,14 +129,6 @@ export function Automations(props: { intern: Intern }) {
                 );
               }}
             </For>
-            <Show when={list.daily !== undefined}>
-              <div class="zp-auto-line">
-                <LimitField
-                  label="Daily spend limit" name="Daily spend limit" value={list.daily} onSave={micros => void saveDaily(micros)}
-                  hint="Estimated from tokens at published prices, for everything this Intern does. When it's reached, new work waits until tomorrow."
-                />
-              </div>
-            </Show>
           </>
         )}
       </Show>

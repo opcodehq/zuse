@@ -2,6 +2,7 @@
 //! every member and per-member overrides, off unless set. Shown as a section
 //! on the Billing page and as "used of limit" meters in Usage → Team.
 use super::*;
+use crate::budgets::card::BudgetCard;
 use zuse_model::cloud_billing::grouped;
 use zuse_protocol::cloud_billing::MemberLimits;
 
@@ -229,6 +230,7 @@ const READ_ONLY_TIP: &str = "Everyone shares the workspace's machine minutes. A 
 fn member_menu<T: 'static>(
     index: usize,
     row: &LimitRow,
+    budgets: Option<&Entity<BudgetCard>>,
     open: bool,
     disabled: bool,
     cx: &mut Context<T>,
@@ -288,6 +290,25 @@ fn member_menu<T: 'static>(
                     cx.listener(move |this, _, window, cx| act(this, action, window, cx)),
                 ));
         }
+        // Their part of the workspace budget, on the same row and menu.
+        if let Some(card) = budgets {
+            let mut items = vec![("member-budget-set", "pen", "Set budget…", false)];
+            if card.read(cx).has_budget(&row.membership_id) {
+                items.push(("member-budget-remove", "close", "Remove budget", true));
+            }
+            for (id, glyph, label, remove) in items {
+                let (card, member) = (card.clone(), row.membership_id.clone());
+                menu = menu.child(kit::menu_item((id, index), glyph, label, false).on_click(
+                    cx.listener(move |this, _, window, cx| {
+                        act(this, Action::LimitMenu(None), window, cx);
+                        card.update(cx, |card, cx| match remove {
+                            true => card.remove_member(member.clone(), cx),
+                            false => card.edit_member(member.clone(), cx),
+                        });
+                    }),
+                ));
+            }
+        }
         trigger = trigger.child(
             div()
                 .absolute()
@@ -306,13 +327,12 @@ fn member_menu<T: 'static>(
 }
 
 /// Billing → Member limits: the default for every member, then each member
-/// with their minutes against their limit and a ⋯ menu to change it. Edits
-/// collect in place and save from the floating unsaved bar.
+/// with their minutes and budget against their limits and a ⋯ menu to change
+/// them. Edits collect in place and save from the floating unsaved bar.
 pub(super) fn card<T: 'static>(
     data: &Data<'_>,
     limits: &MemberLimits,
     [default_input, member_input]: [AnyElement; 2],
-    viewport: Size<Pixels>,
     cx: &mut Context<T>,
     act: impl Fn(&mut T, Action, &mut Window, &mut Context<T>) + Copy + 'static,
 ) -> Div {
@@ -354,23 +374,44 @@ pub(super) fn card<T: 'static>(
             (true, None) => "Own setting",
             (false, _) => "Workspace default",
         };
+        let mut detail = detail.to_owned();
+        let mut money = None;
+        let mut spending = false;
+        if let Some(card) = data.budgets.as_ref().filter(|_| manage) {
+            let id = row.membership_id.as_str();
+            card.update(cx, |card, cx| {
+                spending = card.edits(id);
+                match card.member_detail(id, cx) {
+                    Some(about) if spending => detail = about,
+                    Some(about) => detail = format!("{detail} · {about}"),
+                    None => {}
+                }
+                money = card.member_control(id, cx);
+            });
+        }
         let mut trailing = div().flex().items_center().gap(px(8.));
         if row.limited {
             trailing = trailing.child(kit::pill("Paused", kit::Tone::Attention));
         }
-        trailing = trailing.child(if editing {
-            minutes_field(
-                member_input
-                    .take()
-                    .unwrap_or_else(|| div().into_any_element()),
-            )
-        } else {
-            usage_meter(row.used_machine_minutes, row.limit_machine_minutes, 150.)
-        });
+        trailing = trailing.children(money);
+        if !spending {
+            trailing = trailing.child(if editing {
+                minutes_field(
+                    member_input
+                        .take()
+                        .unwrap_or_else(|| div().into_any_element()),
+                )
+            } else {
+                usage_meter(row.used_machine_minutes, row.limit_machine_minutes, 150.)
+            });
+        }
         if manage && data.members.iter().any(|(id, _)| *id == row.membership_id) {
             trailing = trailing.child(member_menu(
                 i,
                 row,
+                data.budgets
+                    .as_ref()
+                    .filter(|card| card.read(cx).editable().is_some()),
                 data.limit_menu == Some(i),
                 disabled,
                 cx,
@@ -385,31 +426,58 @@ pub(super) fn card<T: 'static>(
             Some(trailing.into_any_element()),
         ));
     }
-    let mut section = kit::section(
+    kit::section(
         "Member limits",
         if manage { TIP } else { READ_ONLY_TIP },
         None,
         body,
-    );
-    if manage && (data.limits_dirty || data.limit_member.is_some()) {
-        let reset = kit::reset_button("member-limits-reset", !busy).when(!busy, |b| {
-            b.on_click(
-                cx.listener(move |this, _, window, cx| act(this, Action::ResetLimits, window, cx)),
-            )
-        });
-        let save = kit::primary_button(
-            "member-limits-save",
-            if busy { "Saving…" } else { "Save" },
-            !disabled,
-        )
-        .when(!disabled, |b| {
-            b.on_click(
-                cx.listener(move |this, _, window, cx| act(this, Action::SaveLimits, window, cx)),
-            )
-        });
-        section = section.child(kit::unsaved_bar(viewport, reset, save));
+    )
+}
+
+/// One bar for everything on the page that isn't saved: minutes and budgets.
+pub(super) fn unsaved<T: 'static>(
+    data: &Data<'_>,
+    viewport: Size<Pixels>,
+    cx: &mut Context<T>,
+    act: impl Fn(&mut T, Action, &mut Window, &mut Context<T>) + Copy + 'static,
+) -> Option<AnyElement> {
+    let limits = data.manage_limits && (data.limits_dirty || data.limit_member.is_some());
+    let budgets = data
+        .budgets
+        .clone()
+        .filter(|card| card.read(cx).editable().is_some() && card.read(cx).dirty(cx));
+    if !limits && budgets.is_none() {
+        return None;
     }
-    section
+    let busy = data.pending.limits || budgets.as_ref().is_some_and(|c| c.read(cx).saving());
+    let disabled = busy || data.pending.loading;
+    let edited = budgets.clone();
+    let reset = kit::reset_button("member-limits-reset", !busy).when(!busy, |b| {
+        b.on_click(cx.listener(move |this, _, window, cx| {
+            if let Some(card) = &edited {
+                card.update(cx, |card, cx| card.reset(cx));
+            }
+            if limits {
+                act(this, Action::ResetLimits, window, cx);
+            }
+        }))
+    });
+    let save = kit::primary_button(
+        "member-limits-save",
+        if busy { "Saving…" } else { "Save" },
+        !disabled,
+    )
+    .when(!disabled, |b| {
+        b.on_click(cx.listener(move |this, _, window, cx| {
+            if let Some(card) = &budgets {
+                card.update(cx, |card, cx| card.save(cx));
+            }
+            if limits {
+                act(this, Action::SaveLimits, window, cx);
+            }
+        }))
+    });
+    Some(kit::unsaved_bar(viewport, reset, save).into_any_element())
 }
 
 /// One member's line in Usage → Team: minutes against their limit.

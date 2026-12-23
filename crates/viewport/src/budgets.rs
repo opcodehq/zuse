@@ -1,12 +1,10 @@
 //! How budgets read. The engine and the cloud own the arithmetic
 //! (`zuse_protocol::budget`).
+pub mod card;
+use chrono::Datelike as _;
+use zuse_i18n::{Localizer, messages::usage as msg};
 use zuse_protocol::budget::*;
 
-/// A chosen amount, without cents nobody typed: "$200", "$2.50".
-pub fn amount(micros: i64) -> String {
-    let text = dollars(micros);
-    text.strip_suffix(".00").map(str::to_owned).unwrap_or(text)
-}
 /// "January 1".
 pub fn reset_day(status: &BudgetStatus) -> String {
     chrono::DateTime::from_timestamp_millis(status.resets_at)
@@ -14,30 +12,45 @@ pub fn reset_day(status: &BudgetStatus) -> String {
         .unwrap_or_else(|| "next month".into())
 }
 /// One line under a name: what happens at the limit, or why it is lower than
-/// it says.
-pub fn detail(row: &BudgetRow, status: &BudgetStatus) -> String {
+/// it says. Usage is translated; settings pass the English default.
+pub fn detail(l: &Localizer, row: &BudgetRow, status: &BudgetStatus) -> String {
     if row.limit_micros.is_none() {
-        "No budget of their own".into()
+        msg::usage_dashboard_budgets_none(l)
     } else if row.paused() {
         match row.scope {
-            BudgetScope::Intern => "New work is paused until tomorrow".into(),
-            _ => format!("New work is paused until {}", reset_day(status)),
+            BudgetScope::Intern => msg::usage_dashboard_budgets_paused_day(l),
+            _ => msg::usage_dashboard_budgets_paused(l, reset_date(l, status)),
         }
     } else if let Some(capped) = row.capped_micros {
-        format!(
-            "Stops at {}, where the workspace budget ends",
-            dollars(capped)
-        )
+        msg::usage_dashboard_budgets_left(l, dollars((capped - row.spent_micros).max(0)))
     } else if row.reached() {
-        "Over budget. Work continues".into()
+        msg::usage_dashboard_budgets_over(l)
     } else if row.at_limit == AtLimit::Pause {
-        "Pauses new work at the limit".into()
+        msg::usage_dashboard_budgets_pauses(l)
     } else {
-        "Notifies at the limit".into()
+        msg::usage_dashboard_budgets_notifies(l)
     }
 }
-/// The composer's one notice: its title and what it means.
-pub fn notice_copy(status: &BudgetStatus) -> Option<(String, String)> {
+/// The day budgets start over, as the language writes dates.
+pub fn reset_date(l: &Localizer, status: &BudgetStatus) -> String {
+    chrono::DateTime::from_timestamp_millis(status.resets_at)
+        .and_then(|at| l.date(at.year(), at.month() as u8, at.day() as u8))
+        .unwrap_or_else(|| reset_day(status))
+}
+/// "$61.40 of $70", with "today" for an Intern's day.
+pub fn figure(l: &Localizer, row: &BudgetRow) -> String {
+    let spent = dollars(row.spent_micros);
+    match row.limit_micros.map(amount) {
+        None => spent,
+        Some(limit) if row.scope == BudgetScope::Intern => {
+            msg::usage_dashboard_budgets_used_today(l, limit, spent)
+        }
+        Some(limit) => msg::usage_dashboard_budgets_used(l, limit, spent),
+    }
+}
+/// The composer's one notice: its title and what it means. A computer keeps
+/// new messages in the queue; the cloud refuses them.
+pub fn notice_copy(status: &BudgetStatus, cloud: bool) -> Option<(String, String)> {
     let notice = status.notice.as_ref()?;
     let name = match notice.scope {
         BudgetScope::Workspace if status.local => "Monthly budget",
@@ -46,31 +59,41 @@ pub fn notice_copy(status: &BudgetStatus) -> Option<(String, String)> {
         BudgetScope::Intern => "Daily limit",
     };
     let used = format!(
-        "{} of {} this month.",
+        "{} of {}",
         dollars(notice.spent_micros),
         amount(notice.limit_micros)
     );
     if !notice.reached {
         let percent =
             i128::from(notice.spent_micros) * 100 / i128::from(notice.limit_micros.max(1));
-        return Some((format!("{name} is {}% used", percent.min(99)), used));
+        return Some((
+            format!("{name} is {}% used", percent.min(99)),
+            format!("{used} this month."),
+        ));
     }
-    let next = match (notice.paused, status.can_edit) {
-        (false, _) => "Work continues.".to_owned(),
-        (true, true) => format!(
-            "New messages wait until you raise it or {}.",
-            reset_day(status)
-        ),
-        (true, false) => format!(
-            "New messages wait. Ask a workspace owner or admin to raise it, or wait until {}.",
-            reset_day(status)
-        ),
+    let title = format!("{name} reached");
+    if !notice.paused {
+        return Some((title, format!("{used} this month. Work continues.")));
+    }
+    let held = if cloud {
+        "No new messages"
+    } else {
+        "New messages wait"
     };
-    Some((format!("{name} reached"), format!("{used} {next}")))
+    let raise = if status.can_edit {
+        ""
+    } else {
+        " or an admin raises it"
+    };
+    Some((
+        title,
+        format!("{used}. {held} until {}{raise}.", reset_day(status)),
+    ))
 }
 /// What Usage lists: the workspace, the caller, the rest by spend, then
 /// Interns. Nothing without a budget.
 pub fn usage_rows<'a>(
+    l: &Localizer,
     status: &'a BudgetStatus,
     intern: impl Fn(&str) -> Option<String>,
 ) -> Vec<(String, &'a BudgetRow)> {
@@ -78,11 +101,11 @@ pub fn usage_rows<'a>(
     if status.any() {
         if status.workspace.limit_micros.is_some() {
             let name = if status.local {
-                "This computer"
+                msg::usage_dashboard_budgets_this_computer(l)
             } else {
-                "Workspace"
+                msg::usage_dashboard_budgets_workspace(l)
             };
-            rows.push((name.to_owned(), &status.workspace));
+            rows.push((name, &status.workspace));
         }
         let mine = |row: &BudgetRow| row.id.is_some() && row.id == status.membership_id;
         let mut members: Vec<_> = status
@@ -97,7 +120,7 @@ pub fn usage_rows<'a>(
         members.sort_by_key(|row| (!mine(row), std::cmp::Reverse(row.spent_micros)));
         rows.extend(members.into_iter().map(|row| {
             let name = if mine(row) {
-                "You".to_owned()
+                msg::usage_dashboard_budgets_you(l)
             } else {
                 row.name.clone().unwrap_or_else(|| "Member".into())
             };
@@ -138,27 +161,53 @@ mod tests {
     fn a_notice_says_what_happens_next() {
         let warned = status(20_000_000, 16_500_000, AtLimit::Pause);
         assert_eq!(
-            notice_copy(&warned),
+            notice_copy(&warned, false),
             Some((
                 "Monthly budget is 82% used".into(),
                 "$16.50 of $20 this month.".into()
             ))
         );
         let mut paused = status(20_000_000, 20_700_000, AtLimit::Pause);
-        let (title, text) = notice_copy(&paused).unwrap();
+        let (title, text) = notice_copy(&paused, false).unwrap();
         assert_eq!(title, "Monthly budget reached");
-        assert!(text.contains("wait until you raise it"), "{text}");
+        assert!(
+            text.starts_with("$20.70 of $20. New messages wait until "),
+            "{text}"
+        );
         paused.can_edit = false;
-        assert!(notice_copy(&paused).unwrap().1.contains("owner or admin"));
+        let (_, text) = notice_copy(&paused, true).unwrap();
+        assert!(text.ends_with(" or an admin raises it."), "{text}");
         let told = status(20_000_000, 20_700_000, AtLimit::Notify);
-        assert!(notice_copy(&told).unwrap().1.ends_with("Work continues."));
+        assert!(
+            notice_copy(&told, false)
+                .unwrap()
+                .1
+                .ends_with("Work continues.")
+        );
     }
 
     #[std::prelude::v1::test]
     fn usage_lists_nothing_until_a_budget_exists() {
+        let l = Localizer::default();
+        let plain = |text: String| text.replace(['\u{2068}', '\u{2069}'], "");
         let now = chrono::DateTime::from_timestamp_millis(1_797_000_000_000).unwrap();
-        assert!(usage_rows(&BudgetStatus::empty(now), |_| None).is_empty());
+        assert!(usage_rows(&l, &BudgetStatus::empty(now), |_| None).is_empty());
         let set = status(20_000_000, 0, AtLimit::Notify);
-        assert_eq!(usage_rows(&set, |_| None)[0].0, "This computer");
+        assert_eq!(usage_rows(&l, &set, |_| None)[0].0, "This computer");
+        assert_eq!(plain(figure(&l, &set.workspace)), "$0.00 of $20");
+        let mut capped = BudgetRow::new(
+            BudgetScope::Member,
+            Some("om".into()),
+            5_000_000,
+            Some(Budget {
+                limit_micros: 50_000_000,
+                at_limit: AtLimit::Pause,
+            }),
+        );
+        capped.capped_micros = Some(20_000_000);
+        assert_eq!(
+            plain(detail(&l, &capped, &set)),
+            "Workspace budget leaves $15.00"
+        );
     }
 }

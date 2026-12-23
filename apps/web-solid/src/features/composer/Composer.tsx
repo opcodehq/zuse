@@ -18,6 +18,7 @@ import { composerFlash, ComposerList, composerList, listKeyDown, mac, searchHist
 import { cycleReasoning, ModelPill, openModelPicker, toggleFastMode } from "./ModelPicker";
 import { cancelQueueEdit, commitQueueEdit, queueEdit } from "./queueEdit";
 import { draftKey, hasContent, interrupt, runLive, runWorkspaceCommand, sendBlocked, stageFiles, submit } from "./send";
+import { BudgetNotice } from "@/features/budgets/Notice";
 import { ContextRow } from "./Targets";
 import { installTypeToFocus } from "./typeToFocus";
 import { CloudAccess, cloudProject, setupChat, cloudProjectName, cloudSendBlocked, cloudTarget, CloudTray, sendCloud } from "./cloud";
@@ -260,7 +261,7 @@ function Live() {
           fallback={
             <div class="cmp-context">
               <div class="cmp-tray-rows">
-                <Show when={cloudTarget()}><CloudTray /></Show>
+                <Show when={cloudTarget()}><CloudTray /><BudgetNotice /></Show>
                 <Show when={!cloudTarget() && r().noAgents}>
                   <TrayPill tone="warning" icon="terminal" title="No agents available" subtitle="Enable an installed agent in Settings → Providers, or install an agent CLI.">
                     <button type="button" class="cmp-text-action" onClick={() => navigate({ kind: "settings", section: "providers" })}>Settings</button>

@@ -35,9 +35,35 @@ usage-usage_dashboard_updating = 업데이트 중…
 
 usage-usage_dashboard_budgets = 예산
 
-usage-usage_dashboard_budgets_estimated = 토큰 수와 공개 가격으로 추정한 값입니다. 구독으로 사용한 양도 같은 가격으로 계산하지만 요금제에서 청구되지는 않습니다.
+usage-usage_dashboard_budgets_estimated = 공개 가격으로 추정한 값이며 구독 사용량을 포함합니다.
 
 usage-usage_dashboard_budgets_partial = 가격을 알 수 없는 모델은 포함되지 않습니다.
+
+usage-usage_dashboard_budgets_resets = { $date }에 초기화
+
+usage-usage_dashboard_budgets_this_computer = 이 컴퓨터
+
+usage-usage_dashboard_budgets_workspace = 워크스페이스
+
+usage-usage_dashboard_budgets_you = 나
+
+usage-usage_dashboard_budgets_used = { $limit } 중 { $spent }
+
+usage-usage_dashboard_budgets_used_today = 오늘 { $limit } 중 { $spent }
+
+usage-usage_dashboard_budgets_none = 멤버 예산 없음
+
+usage-usage_dashboard_budgets_paused_day = 새 작업이 내일까지 일시 중지됨
+
+usage-usage_dashboard_budgets_paused = 새 작업이 { $date }까지 일시 중지됨
+
+usage-usage_dashboard_budgets_left = 워크스페이스 예산 { $amount } 남음
+
+usage-usage_dashboard_budgets_over = 예산 초과. 작업은 계속됩니다
+
+usage-usage_dashboard_budgets_pauses = 한도에 도달하면 새 작업 일시 중지
+
+usage-usage_dashboard_budgets_notifies = 한도에 도달하면 알림
 
 usage-usage_dashboard_plan_limits = 계획 한도
 

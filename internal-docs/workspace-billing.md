@@ -51,9 +51,11 @@ A budget is money, not minutes. There are three levels, all off until someone se
 - a member's month inside it;
 - one Intern's day, or one automation's run and day (`interns.md`, `automations.md`).
 
-Workspace and member budgets are set in Settings: on desktop and hosted web under
-Workspace, and under General in the web app of a computer, which has no Workspace page.
-Everyone sees progress on the Usage page.
+This computer's own budget is set under Settings, General, in both clients. A shared
+workspace's sits above Member limits, and a member's budget is on their Member limits
+row: Billing on desktop, Workspace on hosted web. The web app of a computer has neither
+page, so it shows the workspace's amount under General. Everyone sees progress on the
+Usage page.
 
 Whoever sets a workspace or member budget (owners, admins and billing members) chooses
 what happens when it is used up: notify, or pause. The arithmetic is shared by the
@@ -69,6 +71,13 @@ Months and days are UTC.
 At 80% and at 100% each level raises one notice. Its ID is made from the month, level,
 amount and threshold, so a dismissed one stays gone on every restart and a raised
 budget starts over. A paused notice stays until work can start again.
+
+Cloud use counts for the member who sent the turn it ran in, the same person whose
+budget is checked. An agent's records without a known turn count for the computer's
+creator.
+
+A computer reads its agents' logs for this at most every two seconds while turns run,
+and not again while nothing runs.
 
 When a budget pauses, turns already running finish and nothing is reserved for them, so
 spend can pass the budget by what they use. New turns don't start:

@@ -871,12 +871,10 @@
 .zp-config .zp-form :is(input:not([type="checkbox"], [type="file"]), textarea), .zp-config .zp-upload-button { border: 1px solid var(--hairline); }
 
 /* Spend limits beside an Intern's automations */
-.zp-auto-runs { display: flex; flex-direction: column; gap: 4px; margin: 0; padding: 0; list-style: none; }
-.zp-limits { display: flex; flex-direction: column; gap: 4px; }
-.zp-limit { flex: 1; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 12px; font-size: 12.5px; color: var(--text); }
-.zp-limit-field { display: inline-flex; align-items: center; gap: 4px; box-sizing: border-box; width: 104px; height: 26px; padding: 0 8px; border: 1px solid var(--border); border-radius: 7px; font-size: 12px; color: var(--text-muted); }
+.zp-limit { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-height: 28px; font-size: 12px; color: var(--text-muted); }
+.zp-limit-field { display: inline-flex; align-items: center; gap: 4px; box-sizing: border-box; width: 88px; height: 26px; padding: 0 8px; border: 1px solid var(--border); border-radius: 7px; font-size: 12px; color: var(--text-muted); }
 .zp-limit-field:focus-within { border-color: var(--text-faint); }
-.zp-limit-field input { flex: 1; min-width: 0; padding: 0; border: 0; outline: none; background: transparent; color: var(--text); font: inherit; text-align: right; }
+.zp-limit-field input { flex: 1; min-width: 0; padding: 0; border: 0; outline: none; background: transparent; color: var(--text); font: inherit; }
 .zp-limit-field input::placeholder { color: var(--text-faint); }
-.zp-limit small { flex-basis: 100%; text-align: right; font-size: 11px; color: var(--danger, #e16d76); }
+.zp-limit small { font-size: 11px; color: var(--danger, #e16d76); }
 .zp-limit[data-wrong] .zp-limit-field { border-color: var(--danger, #e16d76); }

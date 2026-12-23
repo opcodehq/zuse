@@ -169,9 +169,9 @@ export function queueHoldMessage(code: unknown): string | null {
     default: return null;
   }
 }
-/** The queue panel's header. A dropped connection outranks a pause, which outranks a server hold. */
-export const queueHeader = (queue: { degraded: boolean; paused: boolean; error: unknown }) =>
-  queue.degraded ? "Waiting for connection" : queue.paused ? "Queue paused" : queueHoldMessage(queue.error) ?? "Queued";
+/** The queue panel's header. A dropped connection outranks a pause, which outranks a server or budget hold. */
+export const queueHeader = (queue: { degraded: boolean; paused: boolean; error: unknown; overBudget?: boolean }) =>
+  queue.degraded ? "Waiting for connection" : queue.paused ? "Queue paused" : queueHoldMessage(queue.error) ?? (queue.overBudget ? "Waiting: budget reached" : "Queued");
 
 export type SendError =
   /** Refused outright: nothing was admitted, so the next send is a new message. */

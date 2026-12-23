@@ -4391,8 +4391,21 @@
     "usage-usage_dashboard_loading_usage_2": "0134e99d31350d7dfa492ab2aea53a0c086fbc94faf314f401bf04e1a93ad23c",
     "usage-usage_dashboard_updating": "dfe40efe921fe88e332575a3516f4e8cd6bbb71437cf260b2bb9b947c65d1484",
     "usage-usage_dashboard_budgets": "a1a06e046b0b9ad36e712f098b0c9b350b7ad9e1f562f72bb24c01dcf6e616e5",
-    "usage-usage_dashboard_budgets_estimated": "78b410f96ed56caec794b7c18ee0ef0ba50b8af11b40a66b209eb369fd97c7a4",
+    "usage-usage_dashboard_budgets_estimated": "539b6c1f7d6f396954760a805298afa3d2efef3005ec8f53a51a7de1f43a126e",
     "usage-usage_dashboard_budgets_partial": "5b0b6d127e39018384770d4978feffa898c6d9cefccbf48f78d23cb52f669ec6",
+    "usage-usage_dashboard_budgets_resets": "3850028fcafe23f83ae8a8cbe9dd96c2b384191ec7c114c3f05c0d8805b4bda9",
+    "usage-usage_dashboard_budgets_this_computer": "26f9f95a152ffb426e3ed80cf650c2b81ac0694df0cfb5c3c01dbc25fd9f73cf",
+    "usage-usage_dashboard_budgets_workspace": "87bb59ba2f92f2a5a9f13e021fd58dd14ae5c065b1046146875e6e68d5ebc8b7",
+    "usage-usage_dashboard_budgets_you": "08b041935798fbf6fd6ff51099ffedb140a475889986d14f5559ff8e7fc571dd",
+    "usage-usage_dashboard_budgets_used": "9cefcc48b78a26b4766b4aa6983af6dbcc64e0696761bc51435ef239c3ee6355",
+    "usage-usage_dashboard_budgets_used_today": "3b54018299cbb74e448863bc0666415164272768d9e9700dd3db2f46c88ab091",
+    "usage-usage_dashboard_budgets_none": "60f666d5c6bea30a9e14004b393dac283a62caffcb79a22fc66a27664026fbe7",
+    "usage-usage_dashboard_budgets_paused_day": "7b880f225c343db89a5b3612f12feffc8175a74ef5ef04632e3d643f517f102b",
+    "usage-usage_dashboard_budgets_paused": "d3b67b28621f335e39c211ea4f164e267926c2629633a20ed19f07271db3fa6d",
+    "usage-usage_dashboard_budgets_left": "119f03c41eca03db6b8f218a32c21395f3884965eda0683070a0df048c5fd7fc",
+    "usage-usage_dashboard_budgets_over": "8c5a18a9f9a844dfa7583ba908492806f14e2c8adc3fb2e4b612a41348b2a1f7",
+    "usage-usage_dashboard_budgets_pauses": "1fa4a655fcd71a2bb6bf4b7b86b5c7fffc7b20b6f5b2e41a4f0aec7981c87f97",
+    "usage-usage_dashboard_budgets_notifies": "7e16107eac7595f5d5ba0849b452a68db700c19453c12ac96705a8a5a520292c",
     "usage-usage_dashboard_plan_limits": "925788cde89d48bb47d9061f2f86a8197f599b2d1336852122997c462ceec541",
     "usage-usage_dashboard_live_provider_allowance": "6c2cae22667aa7930fb532b12105a6c1f5060908994671f7ce3abf9baf0a7361",
     "usage-usage_dashboard_credits": "be379a30f1aa05d130468f4818fc077ccd2a8b9c972cf5dc901eed1be8587ab8",
@@ -4568,6 +4581,10 @@
       "cli-local_only": {
         "status": "needs-review",
         "sourceHash": "b5f85c26352cb0f0bf59cae3f1c4666e48ec4df6956e6de00da1d324e777d661"
+      },
+      "usage-usage_dashboard_budgets_estimated": {
+        "status": "needs-review",
+        "sourceHash": "78b410f96ed56caec794b7c18ee0ef0ba50b8af11b40a66b209eb369fd97c7a4"
       }
     },
     "zh-Hant": {
@@ -4670,6 +4687,10 @@
       "cli-local_only": {
         "status": "needs-review",
         "sourceHash": "b5f85c26352cb0f0bf59cae3f1c4666e48ec4df6956e6de00da1d324e777d661"
+      },
+      "usage-usage_dashboard_budgets_estimated": {
+        "status": "needs-review",
+        "sourceHash": "78b410f96ed56caec794b7c18ee0ef0ba50b8af11b40a66b209eb369fd97c7a4"
       }
     },
     "ja": {
@@ -4772,6 +4793,10 @@
       "cli-local_only": {
         "status": "needs-review",
         "sourceHash": "b5f85c26352cb0f0bf59cae3f1c4666e48ec4df6956e6de00da1d324e777d661"
+      },
+      "usage-usage_dashboard_budgets_estimated": {
+        "status": "needs-review",
+        "sourceHash": "78b410f96ed56caec794b7c18ee0ef0ba50b8af11b40a66b209eb369fd97c7a4"
       }
     },
     "de": {
@@ -4874,6 +4899,10 @@
       "cli-local_only": {
         "status": "needs-review",
         "sourceHash": "b5f85c26352cb0f0bf59cae3f1c4666e48ec4df6956e6de00da1d324e777d661"
+      },
+      "usage-usage_dashboard_budgets_estimated": {
+        "status": "needs-review",
+        "sourceHash": "78b410f96ed56caec794b7c18ee0ef0ba50b8af11b40a66b209eb369fd97c7a4"
       }
     },
     "ko": {
@@ -4976,6 +5005,10 @@
       "cli-local_only": {
         "status": "needs-review",
         "sourceHash": "b5f85c26352cb0f0bf59cae3f1c4666e48ec4df6956e6de00da1d324e777d661"
+      },
+      "usage-usage_dashboard_budgets_estimated": {
+        "status": "needs-review",
+        "sourceHash": "78b410f96ed56caec794b7c18ee0ef0ba50b8af11b40a66b209eb369fd97c7a4"
       }
     },
     "fr": {
@@ -5078,6 +5111,10 @@
       "cli-local_only": {
         "status": "needs-review",
         "sourceHash": "b5f85c26352cb0f0bf59cae3f1c4666e48ec4df6956e6de00da1d324e777d661"
+      },
+      "usage-usage_dashboard_budgets_estimated": {
+        "status": "needs-review",
+        "sourceHash": "78b410f96ed56caec794b7c18ee0ef0ba50b8af11b40a66b209eb369fd97c7a4"
       }
     }
   }

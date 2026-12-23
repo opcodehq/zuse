@@ -602,6 +602,7 @@ impl WorkspaceView {
             // Limits are only readable with billing access, which also
             // allows changing them.
             manage_limits: true,
+            budgets: None,
         }
     }
     fn billing_action(

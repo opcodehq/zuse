@@ -150,6 +150,7 @@ pub struct CloudBillingPage {
     /// The workspace default and the selected member's limit.
     limit_inputs: [Entity<zuse_viewport::input::TextInput>; 2],
     limit_member: Option<String>,
+    budgets: Entity<zuse_viewport::budgets::card::BudgetCard>,
     /// Member row whose ⋯ menu is open.
     limit_menu: Option<usize>,
     scope: zuse_viewport::cloud_billing_view::Scope,
@@ -349,6 +350,7 @@ impl CloudBillingPage {
             },
         )
         .detach();
+        let budgets = super::budget::card(&state, window, cx);
         Self {
             view: CloudView::Overview,
             usage_pages: 0,
@@ -392,6 +394,7 @@ impl CloudBillingPage {
             limit_inputs: ["No limit", "No limit"]
                 .map(|label| cx.new(|cx| zuse_viewport::input::TextInput::new(label, window, cx))),
             limit_member: None,
+            budgets,
             limit_menu: None,
             scope: Default::default(),
             split: Default::default(),
@@ -1133,6 +1136,13 @@ impl Render for CloudBillingPage {
             // Limits are only readable with billing access, which also
             // allows changing them.
             manage_limits: true,
+            // This computer's own budget is on General.
+            budgets: self
+                .budgets
+                .read(cx)
+                .editable()
+                .is_some_and(|status| !status.local)
+                .then(|| self.budgets.clone()),
         };
         let action = |this: &mut Self, action, _window: &mut Window, cx: &mut Context<Self>| {
             match action {

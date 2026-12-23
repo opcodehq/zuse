@@ -44,6 +44,13 @@ pub const ENTRIES: &[SettingEntry] = &[
     },
     SettingEntry {
         section: SettingsSection::General,
+        group: "Monthly budget",
+        title: "Budget",
+        description: "Set a monthly budget and choose what happens when it's used up.",
+        keywords: &["spend", "spending", "limit", "cost", "money", "pause"],
+    },
+    SettingEntry {
+        section: SettingsSection::General,
         group: "Composer",
         title: "Send messages with",
         description: "Choose whether Enter or Cmd+Enter sends messages from the composer.",

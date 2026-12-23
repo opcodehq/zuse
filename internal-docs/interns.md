@@ -97,9 +97,12 @@ After three failed scheduled runs in a row the automation is turned off with
 `pausedReason`, shown on its row, and an Intern gets one event saying so. This
 applies to every scheduled automation, not only an Intern's.
 
-The owner can limit what an automation spends a run and a day
+The owner can limit what an automation spends a run
 (`InternAutomationAction::SetSpendLimit`, see `automations.md`) and what the Intern
-spends a day with everything it does (`InternBudgetUpdate`). At the daily limit its
+spends a day with everything it does (`InternBudgetUpdate`, not on a cloud computer,
+which follows the workspace's budgets). A run's cost is the coordinator turn that
+carries its event plus the messages that turn sent to worker threads. Reaching the
+limit stops only that turn; its threads finish theirs. At the daily limit its
 running turns finish and new ones wait until the next UTC day or a higher limit. An
 Intern can't set either; an edit it makes keeps the owner's limit.
 

@@ -1055,7 +1055,6 @@ impl Render for TeamCard {
                     "Workspaces share repositories, agents and billing with your team. Sign in from General to create or join one.",
                     None,
                 ))
-                .child(self.budgets_section(cx))
                 .into_any_element();
         }
         if let Some((_, text)) = &self.flash {
@@ -1119,7 +1118,6 @@ impl Render for TeamCard {
                     "This server hasn't enabled team workspaces yet. Everything you do stays on your account in the meantime.",
                     None,
                 ))
-                .child(self.budgets_section(cx))
                 .into_any_element();
         }
         if self.needs_team() {
@@ -1145,7 +1143,6 @@ impl Render for TeamCard {
                     "A workspace holds your team's repositories, agents and billing. Create one, then invite people.",
                     Some(create),
                 ))
-                .child(self.budgets_section(cx))
                 .into_any_element();
         }
         if let Some(welcome) = self.welcome_card(cx) {
@@ -1184,7 +1181,6 @@ impl Render for TeamCard {
         if let Some(defaults) = self.defaults_section(admin, cx) {
             page = page.child(defaults);
         }
-        page = page.child(self.budgets_section(cx));
         page = page.child(self.workspaces_section(cx));
         if self.selected_org().is_some()
             && let Some(danger) = self.leave_and_delete(&role, cx)

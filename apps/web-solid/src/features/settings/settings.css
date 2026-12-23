@@ -447,10 +447,9 @@ textarea.st-field { height: auto; min-height: 60px; padding: 6px 10px; resize: v
 .us-budget + .us-budget { border-top: 1px solid var(--st-card-border); }
 .us-budget-copy { display: flex; flex-direction: column; min-width: 0; }
 .us-budget-spend { flex: none; width: 240px; display: flex; flex-direction: column; gap: 6px; align-items: flex-end; font-size: var(--text-sm); font-variant-numeric: tabular-nums; }
-.us-budget-spend small { font-size: inherit; color: var(--text-muted); }
 .us-budget-bar { width: 100%; height: 4px; border-radius: 999px; overflow: hidden; background: color-mix(in srgb, var(--text-muted) 16%, transparent); }
 .us-budget-bar i { display: block; height: 100%; border-radius: 999px; background: color-mix(in srgb, var(--accent) 70%, transparent); }
-.us-budget-bar[data-state="near"] i { background: color-mix(in srgb, #fcd34d 65%, transparent); }
+.us-budget-bar[data-state="near"] i { background: var(--warning); }
 .us-budget-bar[data-state="reached"] i { background: var(--danger); }
 .us-budget-note { margin: 0; padding: 8px 12px; font-size: var(--text-xs); line-height: 17px; color: var(--text-muted); }
 .us-table-wrap { overflow-x: auto; }

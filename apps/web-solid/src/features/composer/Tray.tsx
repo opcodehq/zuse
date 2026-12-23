@@ -4,6 +4,7 @@ import { queueHold, threadGoal } from "@/core/chat";
 import { state } from "@/core/store";
 import { navigate, view } from "@/core/view";
 import { BudgetNotice } from "@/features/budgets/Notice";
+import { heldByBudget } from "@/features/budgets/state";
 import { ProjectCreationNotice } from "@/features/projects/CreationNotice";
 import { writeClipboard } from "@/ui/clipboard";
 import { Icon } from "@/ui/Icon";
@@ -426,6 +427,8 @@ const PRIMARY_TIP: Record<Primary, string> = {
 /** crates/protocol/src/presentation/queue.rs queue_primary_action. */
 function primaryFor(row: QueuedMessage): Primary | null {
   if (row.deliveryGate) return null;
+  // A used-up budget starts nothing new; a running turn still takes a message.
+  if (heldByBudget(view.selectedChatId) && (!runLive() || row.attachments?.length)) return null;
   if (row.attachments?.length) return "sendNow";
   const h = resolve().harnessInfo;
   return h?.supportsSteering && h.steeringMode === "step-boundary" ? "steer" : "sendNext";
@@ -498,7 +501,7 @@ function QueuePanel() {
     <Show when={rows().length}>
       <div class="cmp-queue" role="region" aria-label="Queued messages">
         <div class="cmp-queue-head">
-          <span>{queueHeader({ degraded: state.connection.kind !== "connected" || deliveryDegraded(), ...queueHold(chatId()!) })}</span>
+          <span>{queueHeader({ degraded: state.connection.kind !== "connected" || deliveryDegraded(), ...queueHold(chatId()!), overBudget: !runLive(chatId()) && heldByBudget(chatId()) })}</span>
           <Show when={openCloud && queueHold(chatId()!).paused}>
             <button type="button" class="cmp-text-action" disabled={resuming()} onClick={() => void resume()}>Resume</button>
           </Show>
@@ -578,20 +581,22 @@ function QueuePanel() {
                       </Match>
                       <Match when={true}>
                         {actions(row)}
-                        <button
-                          type="button"
-                          class="cmp-queue-action"
-                          data-primary="true"
-                          aria-label={primary() ? PRIMARY_TIP[primary()!] : "Waiting for provider capabilities"}
-                          title={primary() ? PRIMARY_TIP[primary()!] : "Waiting for provider capabilities"}
-                          disabled={!primary() || state.connection.kind !== "connected"}
-                          onClick={() => {
-                            const p = primary();
-                            if (p) void queueAction(p === "sendNow" ? "sendNow" : "steer", chatId()!, row.id);
-                          }}
-                        >
-                          {primary() ? PRIMARY_LABEL[primary()!] : "Send"}
-                        </button>
+                        <Show when={primary() || !heldByBudget(chatId())}>
+                          <button
+                            type="button"
+                            class="cmp-queue-action"
+                            data-primary="true"
+                            aria-label={primary() ? PRIMARY_TIP[primary()!] : "Waiting for provider capabilities"}
+                            title={primary() ? PRIMARY_TIP[primary()!] : "Waiting for provider capabilities"}
+                            disabled={!primary() || state.connection.kind !== "connected"}
+                            onClick={() => {
+                              const p = primary();
+                              if (p) void queueAction(p === "sendNow" ? "sendNow" : "steer", chatId()!, row.id);
+                            }}
+                          >
+                            {primary() ? PRIMARY_LABEL[primary()!] : "Send"}
+                          </button>
+                        </Show>
                       </Match>
                     </Switch>
                   </span>

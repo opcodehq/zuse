@@ -26,76 +26,63 @@ pub(in crate::shell) struct InternAutomations {
     /// The automation shown expanded, with its review and switch.
     pub(in crate::shell) open: Option<String>,
     confirm_delete: Option<String>,
-    /// The open automation's spend limits, a run and a day.
-    limits: Option<LimitInputs>,
+    /// The open automation's spend limit a run.
+    limits: Option<LimitInput>,
     /// The Intern's own daily limit; `None` until its computer answers.
     daily: Option<Option<i64>>,
-    daily_input: Option<LimitInputs>,
+    daily_input: Option<LimitInput>,
 }
 
-/// Dollar fields for limits that are already saved, kept while they match.
-struct LimitInputs {
+/// The dollar field of a saved limit, kept while it matches.
+struct LimitInput {
     key: String,
-    saved: Vec<Option<i64>>,
-    inputs: Vec<Entity<ComposerInput>>,
-    _subscriptions: Vec<Subscription>,
+    saved: Option<i64>,
+    input: Entity<ComposerInput>,
+    _subscription: Subscription,
 }
-impl LimitInputs {
-    fn new(key: &str, saved: Vec<Option<i64>>, cx: &mut Context<Shell>) -> Self {
-        let mut subscriptions = Vec::new();
-        let inputs = saved
-            .iter()
-            .map(|micros| {
-                let input = cx.new(|cx| {
-                    ComposerInput::new("No limit", cx)
-                        .with_text_metrics(12.0, 18.0)
-                        .with_single_line()
-                });
-                let text = super::editor::amount_text(*micros);
-                input.update(cx, |input, cx| input.set_text(text, cx));
-                subscriptions.push(
-                    cx.subscribe(&input, |_, _, event: &ComposerInputEvent, cx| {
-                        if matches!(event, ComposerInputEvent::Edited) {
-                            cx.notify();
-                        }
-                    }),
-                );
-                input
-            })
-            .collect();
+impl LimitInput {
+    fn new(key: &str, saved: Option<i64>, cx: &mut Context<Shell>) -> Self {
+        let input = cx.new(|cx| {
+            ComposerInput::new("No limit", cx)
+                .with_text_metrics(12.0, 18.0)
+                .with_single_line()
+        });
+        let text = super::editor::amount_text(saved);
+        input.update(cx, |input, cx| input.set_text(text, cx));
+        let subscription = cx.subscribe(&input, |_, _, event: &ComposerInputEvent, cx| {
+            if matches!(event, ComposerInputEvent::Edited) {
+                cx.notify();
+            }
+        });
         Self {
             key: key.into(),
             saved,
-            inputs,
-            _subscriptions: subscriptions,
+            input,
+            _subscription: subscription,
         }
     }
-    /// The typed amounts, or `None` when one isn't an amount above zero.
-    fn typed(&self, cx: &App) -> Option<Vec<Option<i64>>> {
-        self.inputs
-            .iter()
-            .map(|input| {
-                budget::parse_dollars(input.read(cx).text())
-                    .ok()
-                    .filter(|micros| *micros != Some(0))
-            })
-            .collect()
+    /// The typed amount, or an error when it isn't one above zero.
+    fn typed(&self, cx: &App) -> Result<Option<i64>, ()> {
+        match budget::parse_dollars(self.input.read(cx).text())? {
+            Some(0) => Err(()),
+            typed => Ok(typed),
+        }
     }
 }
 
-/// Its fields in one line, with Save once something changed.
+/// A limit in one line, with Save once it changed.
 #[allow(clippy::too_many_arguments)]
 fn limit_line(
     theme: &Theme,
     id: &str,
     label: &'static str,
-    units: &[&'static str],
-    limits: &LimitInputs,
+    unit: &'static str,
+    limit: &LimitInput,
     busy: bool,
-    save: impl Fn(&mut Shell, Vec<Option<i64>>, &mut Context<Shell>) + 'static,
+    save: impl Fn(&mut Shell, Option<i64>, &mut Context<Shell>) + 'static,
     cx: &Context<Shell>,
 ) -> gpui::Div {
-    let typed = limits.typed(cx);
+    let typed = limit.typed(cx);
     let small = |color: gpui::Hsla, text: &'static str| {
         div()
             .flex_none()
@@ -103,24 +90,21 @@ fn limit_line(
             .text_color(color)
             .child(text)
     };
-    let mut row = line()
+    let row = line()
         .gap(px(6.0))
         .flex_wrap()
-        .child(small(theme.text_muted, label).mr(px(6.0)));
-    for (input, unit) in limits.inputs.iter().zip(units) {
-        row = row
-            .child(small(theme.text_faint, "$"))
-            .child(
-                div()
-                    .w(px(72.0))
-                    .child(controls::input_frame(theme, input, typed.is_none())),
-            )
-            .child(small(theme.text_faint, unit).mr(px(6.0)));
-    }
-    let Some(typed) = typed else {
+        .child(small(theme.text_muted, label).mr(px(2.0)))
+        .child(small(theme.text_faint, "$"))
+        .child(
+            div()
+                .w(px(72.0))
+                .child(controls::input_frame(theme, &limit.input, typed.is_err())),
+        )
+        .child(small(theme.text_faint, unit).mr(px(6.0)));
+    let Ok(typed) = typed else {
         return row.child(small(theme.danger, "Enter an amount above $0."));
     };
-    if typed == limits.saved {
+    if typed == limit.saved {
         return row;
     }
     row.child(
@@ -132,7 +116,7 @@ fn limit_line(
             "Save",
         )
         .when(busy, |b| b.opacity(0.5))
-        .on_click(cx.listener(move |this, _, _, cx| save(this, typed.clone(), cx))),
+        .on_click(cx.listener(move |this, _, _, cx| save(this, typed, cx))),
     )
 }
 
@@ -283,28 +267,25 @@ impl Shell {
         let open = ui.open.as_deref().and_then(|id| {
             let row = ui.rows.as_ref()?.iter().find(|r| r.automation.id == id)?;
             let limit = row.automation.config.spend_limit.unwrap_or_default();
-            Some((
-                id.to_owned(),
-                vec![limit.per_run_micros, limit.per_day_micros],
-            ))
+            Some((id.to_owned(), limit.per_run_micros))
         });
         let daily = ui
             .daily
             .zip(ui.intern.clone())
-            .map(|(micros, id)| (id, vec![micros]));
-        let current = |inputs: &Option<LimitInputs>, wanted: &Option<(String, _)>| match wanted {
-            Some((key, saved)) => inputs
+            .map(|(micros, id)| (id, micros));
+        let current = |input: &Option<LimitInput>, wanted: &Option<(String, _)>| match wanted {
+            Some((key, saved)) => input
                 .as_ref()
                 .is_some_and(|i| i.key == *key && i.saved == *saved),
-            None => inputs.is_none(),
+            None => input.is_none(),
         };
         if !current(&ui.limits, &open) {
             self.intern_ui.automations.limits =
-                open.map(|(key, saved)| LimitInputs::new(&key, saved, cx));
+                open.map(|(key, saved)| LimitInput::new(&key, saved, cx));
         }
         if !current(&self.intern_ui.automations.daily_input, &daily) {
             self.intern_ui.automations.daily_input =
-                daily.map(|(key, saved)| LimitInputs::new(&key, saved, cx));
+                daily.map(|(key, saved)| LimitInput::new(&key, saved, cx));
         }
     }
 
@@ -482,6 +463,25 @@ impl Shell {
                 )
                 .into_any_element();
         };
+        if let Some(limits) = &self.intern_ui.automations.daily_input {
+            let target = intern.clone();
+            section = section.child(
+                limit_line(
+                    theme,
+                    "intern-daily-limit",
+                    "Intern daily limit",
+                    "a day",
+                    limits,
+                    false,
+                    move |this, typed, cx| this.intern_daily_limit(&target, Some(typed), cx),
+                    cx,
+                )
+                .id("intern-daily-limit")
+                .tooltip(crate::settings::widgets::text_tooltip(
+                    "Covers everything this Intern does, estimated at published prices. When it's reached, new work waits until tomorrow.",
+                )),
+            );
+        }
         if !rows.iter().any(|r| r.automation.config.only_when_new) {
             let target = intern.clone();
             let busy = self.intern_ui.automations.pending.contains("check-in");
@@ -522,25 +522,6 @@ impl Shell {
             .partition(|r| r.automation.config.only_when_new && !r.automation.needs_approval);
         for row in check_ins.into_iter().chain(others) {
             section = section.child(self.intern_automation_row(intern, row, theme, cx));
-        }
-        if let Some(limits) = &self.intern_ui.automations.daily_input {
-            let target = intern.clone();
-            section = section.child(
-                limit_line(
-                    theme,
-                    "intern-daily-limit",
-                    "Spend limit",
-                    &["a day"],
-                    limits,
-                    false,
-                    move |this, typed, cx| this.intern_daily_limit(&target, Some(typed[0]), cx),
-                    cx,
-                )
-                .id("intern-daily-limit")
-                .tooltip(crate::settings::widgets::text_tooltip(
-                    "Estimated from tokens at published prices, for everything this Intern does. When it's reached, new work waits until tomorrow.",
-                )),
-            );
         }
         section.into_any_element()
     }
@@ -653,7 +634,7 @@ impl Shell {
             .child(line().child(head).children(control));
         if open {
             let mut when = f::describe_triggers(&config.triggers);
-            if let Some(run) = row.last_run.as_ref() {
+            if let Some(run) = row.last_run.as_ref().filter(|_| paused.is_none()) {
                 when = format!("{when} · {}", last_run(run));
             }
             view = view
@@ -663,17 +644,18 @@ impl Shell {
             if let Some(limits) = ui.limits.as_ref().filter(|limits| limits.key == id) {
                 let target = intern.clone();
                 let (limited, revision) = (id.clone(), record.revision);
+                let saved = config.spend_limit.unwrap_or_default();
                 view = view.child(limit_line(
                     theme,
                     "intern-automation-limit",
                     "Spend limit",
-                    &["a run", "a day"],
+                    "a run",
                     limits,
                     busy,
                     move |this, typed, cx| {
                         let limit = a::AutomationSpendLimit {
-                            per_run_micros: typed[0],
-                            per_day_micros: typed[1],
+                            per_run_micros: typed,
+                            ..saved
                         };
                         this.change_intern_automation(
                             &target,

@@ -58,6 +58,7 @@
 .pc-segmented.ws-sharing { width: auto; }
 .ws-sharing .pc-segment { flex: 1 0 auto; }
 .ws-save { display: flex; justify-content: flex-end; gap: 6px; }
+.ws-save-group { padding: 8px 8px 4px; }
 .ws-routing { padding: 8px 0 4px; }
 .ws-details { display: flex; flex-direction: column; gap: 6px; margin: 0; padding: 10px 12px; border: 1px solid var(--hairline); border-radius: 8px; background: var(--wash); list-style: none; font-size: var(--text-xs); line-height: 17px; color: var(--text-muted); font-variant-numeric: tabular-nums; }
 .ws-confirm-name { font-weight: 500; color: var(--text-strong); user-select: all; }
@@ -75,7 +76,6 @@
 .ws-minutes { display: inline-flex; align-items: center; gap: 6px; box-sizing: border-box; width: 150px; height: 28px; padding: 0 9px; border: 1px solid var(--card-border); border-radius: 7px; background: var(--bg); font-size: 11px; color: var(--text-muted); white-space: nowrap; }
 .ws-minutes:focus-within { border-color: var(--text-faint); }
 .ws-minutes input { flex: 1; min-width: 0; padding: 0; border: 0; outline: none; background: transparent; color: var(--text); font: inherit; font-size: 12px; }
-.ws-budget-note { margin: 0 0 4px; text-align: right; font-size: 11px; line-height: 15px; color: var(--text-muted); }
 .ws-meter { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; width: 150px; font-size: 12px; line-height: 16px; color: var(--text); font-variant-numeric: tabular-nums; }
 .ws-meter small { font-size: 11px; line-height: 12px; color: var(--text-muted); }
 .ws-bar { width: 100%; height: 4px; border-radius: 2px; background: var(--hover); overflow: hidden; }

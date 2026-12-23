@@ -1433,7 +1433,8 @@ impl UsageDashboard {
     pub(super) fn budgets(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let status = self.budgets.as_ref()?;
         let interns = &self.properties.interns;
-        let rows = crate::budgets::usage_rows(status, |id| {
+        let localizer = crate::localization::localizer(cx);
+        let rows = crate::budgets::usage_rows(&localizer, status, |id| {
             let intern = interns.iter().find(|intern| intern.id == id)?;
             Some(intern.label.clone())
         });
@@ -1443,16 +1444,10 @@ impl UsageDashboard {
         let mut list = card();
         for (index, (name, budget)) in rows.into_iter().enumerate() {
             let limit = budget.limit_micros;
-            let spent = zuse_protocol::budget::dollars(budget.spent_micros);
-            let figure = match limit {
-                Some(limit) => format!("{spent} of {}", crate::budgets::amount(limit)),
-                None => spent,
-            };
-            let day = budget.scope == zuse_protocol::budget::BudgetScope::Intern;
             let tone: Hsla = if budget.reached() {
                 style::destructive_text()
             } else if budget.warned() {
-                rgb(0xe2b876).into()
+                rgb(0xfcd34d).into()
             } else {
                 crate::cloud_settings::kit::accent()
             };
@@ -1475,7 +1470,7 @@ impl UsageDashboard {
                             .min_w_0()
                             .child(label(name, 12.).font_weight(FontWeight::MEDIUM).truncate())
                             .child(
-                                label(crate::budgets::detail(budget, status), 11.)
+                                label(crate::budgets::detail(&localizer, budget, status), 11.)
                                     .text_color(rgb(MUTED))
                                     .truncate(),
                             ),
@@ -1486,14 +1481,7 @@ impl UsageDashboard {
                             .w(px(240.))
                             .gap(px(6.))
                             .items_end()
-                            .child(label(
-                                if day {
-                                    format!("{figure} today")
-                                } else {
-                                    figure
-                                },
-                                12.,
-                            ))
+                            .child(label(crate::budgets::figure(&localizer, budget), 12.))
                             .when_some(fraction, |v, fraction| {
                                 v.child(div().w_full().child(
                                     crate::cloud_settings::kit::meter_colored(
@@ -1525,8 +1513,16 @@ impl UsageDashboard {
                                 .font_weight(FontWeight::MEDIUM),
                         )
                         .child(
-                            label(format!("Resets {}", crate::budgets::reset_day(status)), 11.)
-                                .text_color(rgb(MUTED)),
+                            label(
+                                tr(cx, |l| {
+                                    msg::usage::usage_dashboard_budgets_resets(
+                                        l,
+                                        crate::budgets::reset_date(l, status),
+                                    )
+                                }),
+                                11.,
+                            )
+                            .text_color(rgb(MUTED)),
                         ),
                 )
                 .child(list)

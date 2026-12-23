@@ -35,9 +35,35 @@ usage-usage_dashboard_updating = 更新中…
 
 usage-usage_dashboard_budgets = 予算
 
-usage-usage_dashboard_budgets_estimated = トークン数と公開価格から見積もっています。サブスクリプションでの利用も同じ価格で計算しますが、プランから請求されることはありません。
+usage-usage_dashboard_budgets_estimated = 公開価格による見積もりです。サブスクリプションの利用も含みます。
 
 usage-usage_dashboard_budgets_partial = 価格が不明なモデルは含まれません。
+
+usage-usage_dashboard_budgets_resets = { $date }にリセット
+
+usage-usage_dashboard_budgets_this_computer = このコンピューター
+
+usage-usage_dashboard_budgets_workspace = ワークスペース
+
+usage-usage_dashboard_budgets_you = あなた
+
+usage-usage_dashboard_budgets_used = { $limit } 中 { $spent }
+
+usage-usage_dashboard_budgets_used_today = 今日 { $limit } 中 { $spent }
+
+usage-usage_dashboard_budgets_none = メンバー予算なし
+
+usage-usage_dashboard_budgets_paused_day = 新しい作業は明日まで一時停止中
+
+usage-usage_dashboard_budgets_paused = 新しい作業は{ $date }まで一時停止中
+
+usage-usage_dashboard_budgets_left = ワークスペース予算の残り { $amount }
+
+usage-usage_dashboard_budgets_over = 予算超過。作業は続きます
+
+usage-usage_dashboard_budgets_pauses = 上限で新しい作業を一時停止
+
+usage-usage_dashboard_budgets_notifies = 上限で通知
 
 usage-usage_dashboard_plan_limits = プランの制限
 

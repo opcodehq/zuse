@@ -35,9 +35,35 @@ usage-usage_dashboard_updating = Mise à jour…
 
 usage-usage_dashboard_budgets = Budgets
 
-usage-usage_dashboard_budgets_estimated = Estimation d’après les jetons, aux prix publiés. L’utilisation d’un abonnement compte aux mêmes prix, même si votre abonnement ne la facture pas.
+usage-usage_dashboard_budgets_estimated = Estimation aux prix publiés, utilisation des abonnements comprise.
 
 usage-usage_dashboard_budgets_partial = Les modèles sans prix connu ne sont pas comptés.
+
+usage-usage_dashboard_budgets_resets = Réinitialisation le { $date }
+
+usage-usage_dashboard_budgets_this_computer = Cet ordinateur
+
+usage-usage_dashboard_budgets_workspace = Espace de travail
+
+usage-usage_dashboard_budgets_you = Vous
+
+usage-usage_dashboard_budgets_used = { $spent } sur { $limit }
+
+usage-usage_dashboard_budgets_used_today = { $spent } sur { $limit } aujourd’hui
+
+usage-usage_dashboard_budgets_none = Aucun budget de membre
+
+usage-usage_dashboard_budgets_paused_day = Nouveau travail en pause jusqu’à demain
+
+usage-usage_dashboard_budgets_paused = Nouveau travail en pause jusqu’au { $date }
+
+usage-usage_dashboard_budgets_left = Le budget de l’espace de travail laisse { $amount }
+
+usage-usage_dashboard_budgets_over = Budget dépassé. Le travail continue
+
+usage-usage_dashboard_budgets_pauses = Met en pause le nouveau travail à la limite
+
+usage-usage_dashboard_budgets_notifies = Avertit à la limite
 
 usage-usage_dashboard_plan_limits = Limites du régime
 

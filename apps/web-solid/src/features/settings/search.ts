@@ -75,6 +75,13 @@ export const SETTING_SEARCH_ENTRIES: readonly SettingSearchEntry[] = [
   },
   {
     section: "general",
+    group: "Monthly budget",
+    title: "Budget",
+    description: "Set a monthly budget and choose what happens when it's used up.",
+    keywords: ["spend", "spending", "limit", "cost", "money", "pause"],
+  },
+  {
+    section: "general",
     group: "Account",
     title: "Account & sign in",
     description: "Sign in to sync your Zuse account, cloud workspaces, and plugins.",
