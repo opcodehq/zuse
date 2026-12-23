@@ -1564,6 +1564,9 @@ case!(
         let row = world.clients[1].row(&steer);
         row.intent = Intent::JoinTurn;
         row.frozen.as_mut().unwrap().intent = Intent::JoinTurn;
+        // What it carries becomes the conversation's, not its own: it joins
+        // a turn that keeps the settings it runs with.
+        world.model.known.get_mut(&steer).unwrap().plan = None;
         world.step(Step::Send { client: 1 }).await?;
         let reply = deliver(world).await?;
         let stands = world.last.messages.get(&steer);
@@ -1578,9 +1581,6 @@ case!(
                 stands.and_then(|seen| seen.held.clone())
             ),
         )?;
-        // What it carried is the conversation's now, not its own: it joined
-        // a turn that keeps the settings it runs with.
-        world.model.known.get_mut(&steer).unwrap().plan = None;
         world.step(Step::Lease).await?;
         let joined = command(world, &steer)?;
         world.step(Step::Ack(joined)).await?;

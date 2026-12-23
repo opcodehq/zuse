@@ -71,13 +71,11 @@ pub(super) const OPEN: &[Gap] = &[Gap::LeaseWedge, Gap::BusyAsleep];
 /// prints why; once it passes the test fails until its line is removed
 /// here, so a gap that closes is seen. A listed case that fails any other way
 /// fails the test.
-pub(super) const PENDING: &[(&str, &str, &str)] = &[
-    (
-        "command_reported_before_it_is_handed_out_again_does_not_stop_the_lease",
-        "finding 14 (every lease is refused after a restarted computer reports a kept command first)",
-        "the lease to be answered",
-    ),
-];
+pub(super) const PENDING: &[(&str, &str, &str)] = &[(
+    "command_reported_before_it_is_handed_out_again_does_not_stop_the_lease",
+    "finding 14 (every lease is refused after a restarted computer reports a kept command first)",
+    "the lease to be answered",
+)];
 
 pub(super) fn pending(case: &str) -> Option<(&'static str, &'static str)> {
     PENDING
