@@ -105,10 +105,17 @@ pub(super) fn runtime_killed_mid_turn(gate: &mut Gate) -> Result<(), String> {
         gate.running(COMMAND)?;
         gate.fault("kill-runtime", &[workspace])?;
         let second = format!("second{}", team_intern::nonce());
-        gate.ask_word(
-            &second,
-            "recovered",
+        let how = gate.send(&format!("{second}: reply with the single word: recovered"))?;
+        gate.note(format!("asked for \"recovered\" ({second}): {how}"));
+        // The interrupted message runs again as soon as this one ends, so the
+        // chat may never be seen at rest in between.
+        gate.wait_clean(
             "the message sent while the runtime was down gets its reply",
+            Duration::from_secs(180),
+            |gate| match gate.screen() {
+                screen if screen.assistant.iter().any(|t| t.contains("recovered")) => Ok(()),
+                screen => Err(screen.brief()),
+            },
         )?;
         // A second copy or a second run shows shortly after.
         let until = Instant::now() + Duration::from_secs(20);
