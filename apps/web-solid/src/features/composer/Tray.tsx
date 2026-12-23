@@ -13,10 +13,10 @@ import { createEffect, createMemo, createSignal, For, Match, Show, Switch } from
 import { deviceOnline, draftSpace, resolve, selectedChat } from "./catalog";
 import { attachmentsFor, clearFailure, composer, draftFor, fail, focusComposer, removeDraftAnnotation, removeAttachment, setComposer } from "./drafts";
 import { cancelLogin, login, providerName, reopenLoginPage, signsIn, startLogin, submitLoginCode } from "./login";
-import { beginQueueEdit, cancelQueueEdit, commitQueueEdit, queueEdit, queueTitle, type QueuedMessage } from "./queueEdit";
+import { beginQueueEdit, cancelQueueEdit, commitQueueEdit, queueEdit, queuedRows, queueTitle, type QueuedMessage } from "./queueEdit";
 import { classifyError, providerErrorMessage, type ErrorKind } from "./failureClass";
 import { goalPill, queueHeader } from "./cloudSend";
-import { act, conversation, forget, queuedMessages, resumeQueue, sendAgain } from "./messages";
+import { act, conversation, forget, resumeQueue, sendAgain } from "./messages";
 import { heldLabel, notice, responseStarted, type Notice } from "./messages/shown";
 import { openCloud } from "./cloudCatalog";
 import { useUsageResume } from "./usageResume";
@@ -426,11 +426,6 @@ function primaryFor(row: QueuedMessage): Primary | null {
   if (row.attachments?.length) return "sendNow";
   const h = resolve().harnessInfo;
   return h?.supportsSteering && h.steeringMode === "step-boundary" ? "steer" : "sendNext";
-}
-
-export function queuedRows(chatId: string | null): QueuedMessage[] {
-  if (!chatId) return [];
-  return (openCloud && queuedMessages(chatId)) || ((state.queue[chatId] ?? []) as QueuedMessage[]);
 }
 
 /** Mod+Enter on an empty composer delivers the first waiting message. */

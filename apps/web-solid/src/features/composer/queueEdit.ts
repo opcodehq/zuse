@@ -8,6 +8,8 @@ import { state } from "@/core/store";
 import { view } from "@/core/view";
 import { createEffect, createRoot, createSignal } from "solid-js";
 import { rowRevision } from "./cloudSend";
+import { openCloud } from "./cloudTarget";
+import { queuedMessages } from "./messages";
 import { draftFor, fail, holdPersistedDraft, setDraft, snapshotDraft, type Draft } from "./drafts";
 
 export interface QueuedMessage {
@@ -23,6 +25,12 @@ export interface QueuedMessage {
   issuedBy?: string;
   issuedAt?: number;
   deliveryGate?: { kind: "editing" | "reviewRequired" | string; ownerDeviceId?: string; previousLeaseId?: string } | null;
+}
+
+/** The messages waiting in a chat. Where the server keeps message records, they say which. */
+export function queuedRows(chatId: string | null): QueuedMessage[] {
+  if (!chatId) return [];
+  return (openCloud && queuedMessages(chatId)) || ((state.queue[chatId] ?? []) as QueuedMessage[]);
 }
 
 interface Lease { id: string; baseTextHash: string; attachments: string[] }
@@ -201,7 +209,7 @@ createRoot(() => {
   createEffect(() => {
     const current = edit();
     if (!current?.lease || current.finishing) return null;
-    const rows = (state.queue[current.chatId] ?? []) as QueuedMessage[];
+    const rows = queuedRows(current.chatId);
     if (rows.some(row => row.id === current.id)) return null;
     return { current, text: [current.previous?.text ?? "", draftFor(current.chatId).text].filter(t => t.trim()).join("\n\n") };
   }, (removed) => {

@@ -3178,10 +3178,7 @@ impl CloudApi {
                             reply["runtimeGeneration"] = saved["runtimeGeneration"].clone();
                             reply["cursor"] = saved["cursor"].clone();
                             reply["sessionId"] = json!(session);
-                            reply["commandAdmissions"] = saved["commandAdmissions"].clone();
-                            reply["registeredConversations"] =
-                                saved["registeredConversations"].clone();
-                            reply["queuePaused"] = saved["queuePaused"].clone();
+                            carry_history(&mut reply, &saved);
                             break 'history reply;
                         } else if let Some(mut head) = reauthorized.filter(|head| {
                             params["incremental"] == true || head.older_message_sequence.is_none()
@@ -3197,10 +3194,7 @@ impl CloudApi {
                                 history_base_reply(&account, &workspace, &command_metadata);
                             reply["head"] = serde_json::to_value(head)?;
                             reply["source"] = json!("postgres");
-                            reply["commandAdmissions"] = saved["commandAdmissions"].clone();
-                            reply["registeredConversations"] =
-                                saved["registeredConversations"].clone();
-                            reply["queuePaused"] = saved["queuePaused"].clone();
+                            carry_history(&mut reply, &saved);
                             reply["historyPage"] = json!(false);
                             reply["requestedBefore"] = Value::Null;
                             break 'history reply;
@@ -3265,9 +3259,7 @@ impl CloudApi {
                         reply["source"] = json!("admission");
                         reply["admission"] = saved["admission"].clone();
                         reply["session"] = saved["session"].clone();
-                        reply["commandAdmissions"] = saved["commandAdmissions"].clone();
-                        reply["registeredConversations"] = saved["registeredConversations"].clone();
-                        reply["queuePaused"] = saved["queuePaused"].clone();
+                        carry_history(&mut reply, &saved);
                         reply["acceptedAt"] = saved["acceptedAt"].clone();
                         break 'history reply;
                     }
@@ -3285,10 +3277,7 @@ impl CloudApi {
                                 history_base_reply(&account, &workspace, &command_metadata);
                             reply["head"] = serde_json::to_value(head)?;
                             reply["source"] = json!("postgres");
-                            reply["commandAdmissions"] = saved["commandAdmissions"].clone();
-                            reply["registeredConversations"] =
-                                saved["registeredConversations"].clone();
-                            reply["queuePaused"] = saved["queuePaused"].clone();
+                            carry_history(&mut reply, &saved);
                             reply["historyPage"] = json!(before.is_some());
                             reply["requestedBefore"] = json!(before);
                             break 'history reply;
@@ -3712,6 +3701,22 @@ fn task_history_query(before: Option<i64>, include_projection: bool) -> Vec<(Str
     query
 }
 
+/// What a saved conversation says besides its transcript.
+fn carry_history(reply: &mut Value, saved: &Value) {
+    for field in [
+        "commandAdmissions",
+        "registeredConversations",
+        "queuePaused",
+        "messageRecordVersion",
+        "messages",
+        "conversationSettingsVersion",
+        "conversationSettings",
+    ] {
+        if let Some(value) = saved.get(field) {
+            reply[field] = value.clone();
+        }
+    }
+}
 fn history_base_reply(account: &str, workspace: &Workspace, command_metadata: &Value) -> Value {
     let mut reply = json!({
         "accountId": account,
