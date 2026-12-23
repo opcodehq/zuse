@@ -1002,6 +1002,23 @@ enum Ending {
     Shutdown,
 }
 
+/// The update's boundary, retried as the runtime retries it: a queue drain
+/// that is just finishing declines it for a moment.
+async fn parked_for_update(
+    runtime: &zuse_engine::chat_runtime::ChatRuntime,
+) -> zuse_engine::chat_runtime::ParkedExecution {
+    let mut swap = None;
+    wait_for(
+        || {
+            swap = runtime.try_park_for_update();
+            swap.is_some()
+        },
+        "the update to carry the waiting question",
+    )
+    .await;
+    swap.unwrap()
+}
+
 fn a_question_outlives_its_process(ending: Ending) {
     let dir = tempfile::tempdir().unwrap();
     let requests: Arc<Mutex<Vec<RunRequest>>> = Default::default();
@@ -1092,15 +1109,11 @@ fn a_question_outlives_its_process(ending: Ending) {
             !runtime.update_would_interrupt(),
             "a question waiting for its answer does not hold the update"
         );
-        let swap = runtime
-            .try_park_for_update()
-            .expect("the update carries the waiting question");
+        let swap = parked_for_update(runtime).await;
         // An update that does not happen leaves the live turn as it was.
         runtime.resume(swap).unwrap();
         assert_eq!(runtime.carried_question_message(CHAT), None);
-        let swap = runtime
-            .try_park_for_update()
-            .expect("the update carries the waiting question");
+        let swap = parked_for_update(runtime).await;
         assert_eq!(
             runtime.carried_question_message(CHAT).as_deref(),
             Some("ask-message")
