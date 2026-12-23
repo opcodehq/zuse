@@ -51,3 +51,8 @@ test-group = 'cloud-postgres'
 # Bound how many run at once so they do not starve each other on busy runners.
 filter = 'package(zuse-ui) & test(/^markdown::mermaid::tests::corpus_renders_through_gpui::/)'
 test-group = 'mermaid-corpus'
+
+[[profile.ci.overrides]]
+# The message model prints a failing seed to replay: a retry would hide it.
+filter = 'package(zuse-cloud) & test(message_model)'
+retries = 0
