@@ -15,89 +15,6 @@ pub(crate) const SENDER_REVOKED: &str = "organization-access-revoked";
 const TERMINAL: &str = "('applied','rejected','expired','cancelled','outcome-unknown')";
 
 impl RuntimeControl {
-    pub async fn command_enqueue(
-        &self,
-        id: &str,
-        access: &Access,
-        mut command: CommandEnvelope,
-        now: i64,
-    ) -> Result<Value, ApiError> {
-        if !matches!(
-            command.kind.as_str(),
-            "zuse.session.interrupt" | "zuse.session.stop-background-task"
-        ) {
-            self.require_workspace_plan(&access.owner_id, now).await?;
-        }
-        // Intern calls are sealed by the server only, after its access check.
-        if command.workspace_id != id
-            || !command.eligible()
-            || command.kind == zuse_protocol::intern_relay::KIND
-        {
-            return Err(ApiError::bad_request("cloud_command_not_eligible"));
-        }
-        self.scope_access(id, Some(&access.actor.account_id), true)
-            .await?;
-        let mut tx = self.pool.begin().await?;
-        let (row, generation, _) = locked_workspace(&mut tx, id).await?;
-        authorize(&row, access, true)?;
-        if super::task_commands::command_mode(&row) {
-            return Err(ApiError::conflict("server_command_admission_required"));
-        }
-        if blocked(&row)
-            || row["desired_state"] == "archived"
-            || row["request_config"]["cloudMailboxLifecyclePending"]["action"] == "archive"
-        {
-            return Err(ApiError::conflict("cloud_workspace_unavailable"));
-        }
-        if row["request_config"]["runtimeRpcProtocol"] != zuse_protocol::cloud_gateway::RUST_RPC
-            || row["request_config"]["rustCommandMailboxEnabled"] != true
-        {
-            return Err(ApiError::conflict("cloud_command_runtime_update_required"));
-        }
-        if wire::is_session_command_kind(&command.kind) && !native_commands_accepted(&row) {
-            return Err(ApiError::conflict("cloud_command_runtime_update_required"));
-        }
-        if command.destruction_fence != destruction_fence(&row) {
-            return Err(ApiError::conflict("cloud_command_fence_stale"));
-        }
-        // Derive identity from fresh authorization; ingress markers are server owned.
-        command.actor = access
-            .command_principal()
-            .map(|member| CommandActor::Member(member).to_value());
-        mailbox(&mut tx, id).await?;
-        if let Some(existing) = sqlx::query("SELECT command_id,fingerprint,state,workspace_sequence,revision,accepted_at FROM zuse_rust_mailbox_commands WHERE workspace_id=$1 AND command_id=$2")
-            .bind(id).bind(&command.command_id).fetch_optional(&mut *tx).await? {
-            if existing.get::<String,_>("fingerprint") != command.fingerprint {
-                return Err(ApiError::conflict("command-fingerprint-mismatch"));
-            }
-            if matches!(existing.get::<String,_>("state").as_str(), "accepted"|"waiting-for-runtime") {
-                enqueue_wake(&mut tx,id,generation,&command.command_id,now).await?;
-            }
-            let result = acceptance(&existing);
-            tx.commit().await?;
-            return Ok(result);
-        }
-        let (count,bytes):(i64,i64)=sqlx::query_as(&format!("SELECT COUNT(*),COALESCE(SUM(envelope_bytes),0)::bigint FROM zuse_rust_mailbox_commands WHERE workspace_id=$1 AND state NOT IN {TERMINAL}"))
-            .bind(id).fetch_one(&mut *tx).await?;
-        let envelope = serde_json::to_value(&command)
-            .map_err(|_| ApiError::bad_request("cloud_command_not_eligible"))?;
-        let size = serde_json::to_vec(&envelope)
-            .map_err(|_| ApiError::bad_request("cloud_command_not_eligible"))?
-            .len() as i64;
-        if count >= wire::MAX_NONTERMINAL || bytes + size > wire::MAX_MAILBOX_BYTES {
-            return Err(ApiError::conflict("cloud_mailbox_full"));
-        }
-        let (sequence,revision):(i64,i64)=sqlx::query_as("UPDATE zuse_rust_mailboxes SET sequence=sequence+1,revision=revision+1 WHERE workspace_id=$1 RETURNING sequence,revision")
-            .bind(id).fetch_one(&mut *tx).await?;
-        sqlx::query("INSERT INTO zuse_rust_mailbox_commands (workspace_id,command_id,workspace_sequence,revision,lane,fingerprint,envelope,envelope_bytes,state,accepted_at,updated_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'accepted',$9,$9)")
-            .bind(id).bind(&command.command_id).bind(sequence).bind(revision).bind(format!("session:{}",command.session_id)).bind(&command.fingerprint).bind(envelope).bind(size).bind(now).execute(&mut *tx).await?;
-        enqueue_wake(&mut tx, id, generation, &command.command_id, now).await?;
-        tx.commit().await?;
-        let _ = self.mailbox_changes.send(Arc::from(id));
-        Ok(
-            json!({"commandId":command.command_id,"workspaceSequence":sequence,"revision":revision,"acceptedAt":now,"state":"accepted"}),
-        )
-    }
     /// Reads and cancellation never contact the provider or resume compute.
     pub async fn command_status(
         &self,
@@ -756,29 +673,6 @@ fn terminal(state: &str) -> bool {
 fn acceptance(row: &sqlx::postgres::PgRow) -> Value {
     let state: String = row.get("state");
     json!({"commandId":row.get::<String,_>("command_id"),"workspaceSequence":row.get::<i64,_>("workspace_sequence"),"revision":row.get::<i64,_>("revision"),"acceptedAt":row.get::<i64,_>("accepted_at"),"state":if matches!(state.as_str(),"waiting-for-runtime"|"blocked"){state.as_str()}else{"accepted"}})
-}
-async fn enqueue_wake(
-    tx: &mut Transaction<'_, Postgres>,
-    id: &str,
-    generation: i64,
-    command: &str,
-    now: i64,
-) -> Result<(), ApiError> {
-    let key = format!(
-        "mailbox-wake:{}",
-        hash(&json!([id, generation, command]).to_string())
-    );
-    crate::jobs::enqueue(
-        tx,
-        &key,
-        "mailbox-wake",
-        id,
-        generation,
-        &json!({"workspaceId":id,"commandId":command}),
-        now,
-    )
-    .await?;
-    Ok(())
 }
 async fn mailbox(tx: &mut Transaction<'_, Postgres>, id: &str) -> Result<(), ApiError> {
     sqlx::query("INSERT INTO zuse_rust_mailboxes(workspace_id) VALUES ($1) ON CONFLICT DO NOTHING")

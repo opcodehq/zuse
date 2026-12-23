@@ -202,8 +202,7 @@ async fn v2_initial_write_is_atomic_under_the_actual_restricted_role() {
             .unwrap(),
             crate::tickets::TicketSigner::from_jwk(&jwk.to_string(), "https://api.example.test")
                 .unwrap(),
-        )
-        .with_task_command_creation(true),
+        ),
     );
     let access = crate::access::Access {
         actor: crate::auth::Principal {
@@ -269,9 +268,9 @@ async fn v2_initial_write_is_atomic_under_the_actual_restricted_role() {
         .ok()
         .expect("fixture control has no outstanding dispatch");
     rollback.creation_accounts = crate::access_policy::Accounts::listed(["user-test".to_owned()]);
-    let control = std::sync::Arc::new(rollback.with_task_command_creation(false));
-    assert!(!control.task_command_creation_available().await.unwrap());
-    let request:super::super::creation::CreateWorkspace=serde_json::from_value(json!({"projectId":"project","providerId":"boxd","baseRef":"main","agent":"codex","model":"fixture","idempotencyKey":"new-after-creation-rollback","firstMessage":"Must not allocate","initialMessageDelivery":"server-admitted-v2"})).unwrap();
+    // Without the authority it reads admissions through, it creates nothing.
+    let control = std::sync::Arc::new(rollback);
+    let request:super::super::creation::CreateWorkspace=serde_json::from_value(json!({"projectId":"project","providerId":"boxd","baseRef":"main","agent":"codex","model":"fixture","idempotencyKey":"new-after-creation-rollback","firstMessage":"Must not allocate"})).unwrap();
     assert_eq!(
         control
             .create_workspace(&access, request, now)
@@ -282,7 +281,6 @@ async fn v2_initial_write_is_atomic_under_the_actual_restricted_role() {
     );
     let leaked:i64=sqlx::query_scalar("SELECT count(*) FROM api_cloud_workspaces WHERE idempotency_key='new-after-creation-rollback'").fetch_one(&application).await.unwrap();
     assert_eq!(leaked, 0);
-    // All queue/direct-dispatch assertions now run with creation disabled.
     queue_drain::exercise(&control, &application, &access, now).await;
     agent_switch::exercise(
         &control,

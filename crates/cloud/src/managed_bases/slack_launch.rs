@@ -120,8 +120,7 @@ async fn a_slack_request_launches_a_server_admitted_chat_like_the_desktop() {
     )
     .with_creation_accounts(vec!["user-test".into()])
     .with_fast_start_accounts(vec!["user-test".into()])
-    .with_credential_authority(authority.clone())
-    .with_task_command_creation(true);
+    .with_credential_authority(authority.clone());
     let github =
         crate::github::native::admission_fixture::connected(&pool, "user-test", "user-test").await;
     control

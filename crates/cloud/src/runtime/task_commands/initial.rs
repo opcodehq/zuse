@@ -14,10 +14,6 @@ pub(in crate::runtime) struct InitialPrepared {
     session_ciphertext: String,
 }
 impl RuntimeControl {
-    pub(crate) fn with_task_command_creation(mut self, enabled: bool) -> Self {
-        self.command_admission_creation = enabled;
-        self
-    }
     /// The command admission version a new chat of `owner` may launch with:
     /// what the desktop reads as the launch context's
     /// `commandAdmissionVersion`.
@@ -57,7 +53,7 @@ impl RuntimeControl {
         }))
     }
     pub(crate) async fn task_command_creation_available(&self) -> Result<bool, ApiError> {
-        if !self.command_admission_creation || !self.admission_batch_available().await? {
+        if !self.admission_batch_available().await? {
             return Ok(false);
         }
         self.task_command_delivery_available().await
