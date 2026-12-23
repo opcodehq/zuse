@@ -11859,7 +11859,7 @@ impl Composer {
                         .await
                         {
                             tracing::warn!(name = %att.name, error = %err, "local attachment stage failed");
-                            return Err(format!("{} couldn't be uploaded: {err}", att.name));
+                            return Err(format!("{} couldn't be uploaded: {err}", att.name).into());
                         }
                         transfers.push(zuse_protocol::session_commands::AttachmentTransfer {
                             upload_id: upload_id.clone(),
@@ -12087,7 +12087,7 @@ impl Composer {
                     .await
                     {
                         tracing::warn!(error = %err, "side chat createChat failed");
-                        return Err("Couldn't create the side chat.".to_string());
+                        return Err("Couldn't create the side chat.".into());
                     }
                     let saved = chat_id.clone();
                     this.update(cx, |composer, cx| {

@@ -59,6 +59,33 @@ impl Chat {
         chat.earlier = earlier;
         chat
     }
+    /// Close the chat, as a workspace switch does, and open it again in a new
+    /// composer. Returns the read of what is still unsent.
+    pub(in crate::composer) fn reopen(&mut self, cx: &mut gpui::TestAppContext) -> Value {
+        let target = self
+            .composer
+            .read_with(cx, |c, _| c.native_cloud_target().cloned().unwrap());
+        self.composer = cx.new(|cx| Composer::new(self.state.clone(), cx));
+        // The chat's own state went with its view.
+        self.state.update(cx, |state, _| {
+            for id in state
+                .pending_echoes()
+                .iter()
+                .map(|echo| echo.id.clone())
+                .collect::<Vec<_>>()
+            {
+                state.remove_echo("session", &id);
+            }
+        });
+        self.settle(cx);
+        self.composer.update(cx, |c, cx| {
+            let config = json!({"agent":"codex","model":"gpt-6.1-sol",
+                "runtimeMode":"full-access","queueRunSelectionVersion":1});
+            c.set_cloud_task(target, config, cx);
+            c.sync_draft_disk(cx);
+        });
+        self.asked(methods::WATCH_MESSAGES, cx)
+    }
     /// The same chat on this computer's own engine.
     pub(in crate::composer) fn local(cx: &mut gpui::TestAppContext) -> Self {
         Self::unbound(cx, |state, engine| {

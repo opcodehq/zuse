@@ -1969,9 +1969,9 @@ pub(crate) async fn computer_engine(
 
 #[cfg(test)]
 mod cached_tests {
-    use super::test_chat::{Chat, answered};
+    use super::test_chat::{Chat, answered, taken};
     use super::*;
-    use zuse_protocol::submit::OutgoingState;
+    use zuse_protocol::submit::{OutgoingState, Verb};
 
     #[gpui::test]
     fn cloud_messages_not_yet_sent_count_as_unsent_input(cx: &mut gpui::TestAppContext) {
@@ -2248,7 +2248,7 @@ mod cached_tests {
         let chat = Chat::new(cx);
         let watch = chat.earlier.clone();
         let refused = answered(
-            &json!({"id":"old","conversation":{"chatId":"session"},"text":"Plot this",
+            &json!({"id":"old-files","conversation":{"chatId":"session"},"text":"Plot this",
                 "intent":"run","files":[{"path":"/data/uploads/a/sales.csv"}]}),
             OutgoingState::Refused {
                 reason: "No plan.".into(),
