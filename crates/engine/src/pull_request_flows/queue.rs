@@ -766,8 +766,25 @@ impl PullRequestWork {
                 let sent = entry.merging.as_ref().map_or(0, |(_, at)| *at);
                 let misses = entry.missing + 1;
                 // It leaves the queue a moment before it shows as merged.
-                if misses >= 3 && (entry.entered || crate::now_ms() - sent > SETTLE_MS) {
+                if misses >= 3 && entry.entered {
                     return Ok(self.drop_out(entry, "GitHub took it out of its merge queue."));
+                }
+                if misses >= 3 && crate::now_ms() - sent > SETTLE_MS {
+                    // The request never got there.
+                    if entry.unconfirmed + 1 >= MERGE_TRIES {
+                        return Ok(self.drop_out(
+                            entry,
+                            format!(
+                                "GitHub didn't add it to its merge queue after {MERGE_TRIES} tries"
+                            ),
+                        ));
+                    }
+                    self.update(entry, |saved| {
+                        saved.merging = None;
+                        saved.missing = 0;
+                        saved.unconfirmed += 1;
+                    });
+                    return Ok(Next::Pass(SOON));
                 }
                 self.update(entry, |saved| saved.missing = misses);
                 return Ok(Next::Pass(SOON));

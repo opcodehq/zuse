@@ -1423,3 +1423,19 @@ async fn a_failure_after_the_push_leaves_the_checkout_where_github_is() {
     assert_eq!(world.commits("main", "change-3"), ["Change 3", "Change 2"]);
     assert_eq!(sh(&chat, &["rev-parse", "HEAD"]), world.head("change-2"));
 }
+
+#[tokio::test]
+async fn a_request_githubs_queue_never_got_is_sent_again() {
+    let world = World::new();
+    world.open(1, "main", "a.txt", "a\n");
+    world.github().own_queue = true;
+    world.github().failing_merges = 1;
+    let work = world.work();
+    queue(&work, 1).await.unwrap();
+    settle(&work).await;
+    assert_eq!(world.merges(), ["merge 1"]);
+    wait_out_the_merge(&work);
+    settle(&work).await;
+    assert_eq!(shown(&work, 1).0, State::WaitingForChecks);
+    assert_eq!(world.merges(), ["merge 1", "merge 1"]);
+}

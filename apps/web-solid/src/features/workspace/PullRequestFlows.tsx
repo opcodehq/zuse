@@ -193,7 +193,7 @@ export function QueueList(props: { target: Target; rows: MergeQueueEntry[]; onOp
   return (
     <Show when={props.rows.length}>
       <div class="ws-queue" role="group" aria-label="Merge queue">
-        <div class="ws-section-label">{props.rows[0]!.service === "github" ? "GitHub's merge queue" : "Merge queue"} <span class="ws-count">{props.rows.length}</span></div>
+        <div class="ws-section-label">{props.rows[0]!.service === "github" ? "GitHub's merge queue" : "Merge queue"} <span class="ws-faint ws-count">{props.rows.length}</span></div>
         <For each={props.rows} keyed={(entry) => entry.url}>
           {(entry) => (
             <div class="ws-queue-item" role="listitem">

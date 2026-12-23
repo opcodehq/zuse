@@ -155,11 +155,6 @@ try {
   await page.waitFor(`document.activeElement?.closest('.ws-stack-start')`);
   await page.type("Show rounded prices in the cart");
   await shot("start-on-top");
-  world.refuse = "Validation Failed: you can't open more pull requests today";
-  await pressText("Start", ".dialog-footer");
-  await page.waitFor(`document.querySelector('.ws-stack-start')?.innerText.includes("Validation Failed")`, 60_000);
-  await shot("start-failed");
-  world.refuse = null;
   await pressText("Start", ".dialog-footer");
   await page.waitFor(`window.__zuse.view.selectedChatId !== 'chat-38'`, 60_000);
   await stackSays("Round prices to the customer's currency", 60_000);
@@ -218,9 +213,21 @@ try {
   await pressText("Add to GitHub's merge queue", ".menu");
   await page.waitFor(`/Waiting on checks/.test(document.querySelector('.ws-pr-props')?.innerText) && document.querySelector('.ws-pr-props').innerText.includes("GitHub's merge queue")`, 60_000);
   await shot("github-merge-queue");
+  for (const number of [39, 37, 38]) await engine.rpc("RemoveFromMergeQueue", { url: github.url(number) });
   await page.eval(`[...document.querySelectorAll('button')].find(e => e.innerText.trim() === 'Pull requests').click()`);
   await page.waitFor(`document.querySelector('.ws-queue')?.innerText.includes("GitHub's merge queue")`);
   await shot("github-merge-queue-list");
+
+  // GitHub refuses the new pull request: the dialog stays, with what became of the branch.
+  await openPanel("chat-48", 48);
+  await press('[aria-label="Pull request actions"]');
+  await pressText("Start a pull request on top", ".menu");
+  await page.waitFor(`document.activeElement?.closest('.ws-stack-start')`);
+  await page.type("Suggest related products");
+  world.refuse = "Validation Failed";
+  await pressText("Start", ".dialog-footer");
+  await page.waitFor(`document.querySelector('.ws-stack-start [role="alert"]')?.innerText.includes("has its own chat")`, 60_000);
+  await shot("start-failed");
 
   // The pane at its narrowest: titles give way before the status does.
   await page.eval(`localStorage.setItem('zuse.web.preferences.v1', JSON.stringify({ rightPanelWidth: 340, rightPanelSized: true }))`);

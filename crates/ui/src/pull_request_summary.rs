@@ -2307,13 +2307,27 @@ impl PullRequestDetailPage {
         theme: &Theme,
         cx: &gpui::App,
     ) -> Option<gpui::Stateful<gpui::Div>> {
-        let stack = &detail.stack;
+        let merged = self.flows.read(cx).merged_rows();
+        // The last one of a merging stack is no longer stacked on anything.
+        let alone = [zuse_protocol::ChangeRequestStackEntry {
+            number: detail.number,
+            title: detail.title.clone(),
+            url: detail.url.clone(),
+            head_ref_name: detail.head_ref_name.clone(),
+            base_ref_name: detail.base_ref_name.clone(),
+            is_draft: detail.is_draft,
+        }];
+        let stack = if detail.stack.is_empty() && !merged.is_empty() {
+            &alone[..]
+        } else {
+            &detail.stack[..]
+        };
         let position = stack
             .iter()
             .position(|entry| entry.number == detail.number)?;
-        let count = stack.len();
+        // Places count from the bottom, those already merged included.
+        let count = stack.len() + merged.len();
         let trunk = stack.last()?.base_ref_name.clone();
-        let merged = self.flows.read(cx).merged_rows();
         // A sibling opens on this page's device: its remote target, or this
         // computer named outright so nothing else picks one.
         let device = self
