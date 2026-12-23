@@ -11,11 +11,11 @@ use zuse_protocol::{
     intern_relay::{self as relay, Call, Reply, Request},
 };
 
-const OWNER: &str = "organization:team";
+pub(super) const OWNER: &str = "organization:team";
 const INTERN: &str = "team-bot";
 
 /// Alice and Bob are both in the team.
-struct Team;
+pub(super) struct Team;
 #[async_trait::async_trait]
 impl crate::auth::Identity for Team {
     async fn verify(&self, token: &str) -> Result<crate::auth::Principal, ApiError> {
@@ -40,7 +40,7 @@ impl crate::auth::Identity for Team {
     }
 }
 
-fn member(person: &str) -> crate::access::Access {
+pub(super) fn member(person: &str) -> crate::access::Access {
     crate::access::Access {
         actor: crate::auth::Principal {
             account_id: person.into(),
