@@ -1621,6 +1621,94 @@ async fn a_dismiss_ends_a_question_kept_across_a_shutdown() {
     asked.rig.core.shutdown().await;
 }
 
+/// INVARIANT ZAP-52 (review of 2026-12-23): a new turn in the chat ends a
+/// kept question the same way Stop does. Forgetting it without a word left
+/// its card open with nothing to answer, and its turn waiting on the server,
+/// which held every later message.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_new_turn_ends_a_question_kept_across_a_shutdown() {
+    let dir = tempfile::tempdir().unwrap();
+    let asked = restarted_with(dir.path(), vec![question("q1", "Where?")]).await;
+    assert_eq!(asked.ended, [], "the question is kept");
+    assert_eq!(
+        asked
+            .send(mailbox("next", run("next-message", "go on"), None))
+            .await,
+        SessionCommandStatus::Applied
+    );
+    wait_for(
+        || asked.states("next-message").last() == Some(&State::Completed),
+        "the next message's turn",
+    )
+    .await;
+    let runtime = &asked.rig.core.chat_runtime;
+    assert_eq!(asked.states("ask-message"), [State::Cancelled]);
+    assert_eq!(input_cards(&asked.rig.entries(), true), [""; 0]);
+    assert_eq!(runtime.carried_question_message(CHAT), None);
+    assert_eq!(
+        asked.send(answer("late", &asked.cards[0])).await,
+        SessionCommandStatus::Rejected
+    );
+    assert_eq!(asked.requests.lock().unwrap().len(), 2, "one new turn");
+    asked.rig.core.shutdown().await;
+}
+
+/// INVARIANT ZAP-52 (review of 2026-12-23): dismissing a card ends the kept
+/// question only when that card is the kept question's. A card an earlier
+/// turn left open is not, and dismissing it leaves the kept turn waiting.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_dismiss_of_another_card_leaves_a_kept_question_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let asked = restarted_with(dir.path(), vec![question("q1", "Where?")]).await;
+    let runtime = &asked.rig.core.chat_runtime;
+    runtime
+        .reopen(CHAT)
+        .unwrap()
+        .doc()
+        .push_message(&SessionMessageEntry {
+            parts: vec![zuse_model::MessagePart::Input {
+                id: "older-card".into(),
+                request_id: "older-card".into(),
+                questions: vec![question("q0", "Which?")],
+                resolved: false,
+                answers: Vec::new(),
+            }],
+            id: "older-turn".into(),
+            role: MessageRole::Assistant,
+            created_at: 1,
+            device_id: asked.rig.core.device_id.clone(),
+            status: Some(zuse_doc::MessageStatus::Aborted),
+            continuation_of: None,
+            duration_ms: None,
+        })
+        .unwrap();
+    let dismiss = |request_id: &str| SessionCommandPayload::RespondInput {
+        request_id: request_id.into(),
+        answers: Vec::new(),
+    };
+    assert_eq!(
+        asked
+            .send(mailbox("dismiss-older", dismiss("older-card"), None))
+            .await,
+        SessionCommandStatus::Rejected
+    );
+    assert_eq!(asked.states("ask-message"), [], "the kept turn still waits");
+    assert_eq!(
+        runtime.carried_question_message(CHAT).as_deref(),
+        Some("ask-message")
+    );
+    assert!(input_cards(&asked.rig.entries(), true).contains(&asked.cards[0]));
+    assert_eq!(
+        asked
+            .send(mailbox("dismiss", dismiss(&asked.cards[0]), None))
+            .await,
+        SessionCommandStatus::Applied
+    );
+    assert_eq!(asked.states("ask-message"), [State::Cancelled]);
+    assert_eq!(runtime.carried_question_message(CHAT), None);
+    asked.rig.core.shutdown().await;
+}
+
 /// INVARIANT ZAP-52: a pending request whose answer only the live process can
 /// take is never kept, whichever request came last: an approval would resume
 /// as prompt text, and a private secret's card lost its broker. The turn ends
