@@ -269,14 +269,22 @@ impl Fixture {
             .query_pairs_mut()
             .append_pair("options", &format!("-csearch_path={schema}"));
         let pool = sqlx::PgPool::connect(scoped.as_str()).await.unwrap();
-        for sql in [
-            include_str!("../../../migrations/0072_workspace_memberships.sql"),
-            include_str!("../../../migrations/0074_workspace_administration.sql"),
-            include_str!("../../../migrations/0125_workspace_security.sql"),
-            // Installing it twice is safe.
-            include_str!("../../../migrations/0125_workspace_security.sql"),
-        ] {
-            sqlx::raw_sql(sql).execute(&pool).await.unwrap();
+        let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/migrations");
+        let mut files: Vec<_> = std::fs::read_dir(folder)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            // Superseded by 0027 and never installed.
+            .filter(|path| !path.ends_with("0022_computer_recreations.sql"))
+            .filter(|path| path.extension().is_some_and(|e| e == "sql"))
+            .collect();
+        files.sort();
+        // Installing ours twice is safe.
+        files.push(format!("{folder}/0125_workspace_security.sql").into());
+        for file in files {
+            sqlx::raw_sql(&std::fs::read_to_string(&file).unwrap())
+                .execute(&pool)
+                .await
+                .unwrap_or_else(|e| panic!("{}: {e}", file.display()));
         }
         let named = |name: &str| format!("{prefix}-{name}");
         let world: Shared = Arc::new(Mutex::new(World {
@@ -496,6 +504,8 @@ async fn an_admin_verifies_a_domain_opens_setup_and_then_requires_sso() {
             "sso.domain.verified",
             "sso.setup.open",
             "sso.require.on",
+            // The fixture also picks another role for people who join.
+            "sso.join.update",
             "sso.owner_access",
             "sso.domain.remove",
             "sso.require.off",
@@ -753,7 +763,7 @@ fn every_recorded_action_belongs_to_a_filter_and_has_a_sentence() {
             pending.extend(std::fs::read_dir(path).unwrap().map(|e| e.unwrap().path()));
             continue;
         }
-        if path.extension().is_none_or(|e| e != "rs") {
+        if path.extension().is_none_or(|e| e != "rs") || path.ends_with("tests.rs") {
             continue;
         }
         let source = std::fs::read_to_string(&path).unwrap();

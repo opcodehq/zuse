@@ -97,11 +97,15 @@ async fn every_team_the_actor_belongs_to_gets_org_workspaces_without_an_allow_li
         .await
         .unwrap_or_else(|e| panic!("{org}: {}", e.code));
         assert_eq!(access.owner_id, format!("organization:{org}"));
+        // Routes pass the same gate, then read whether the team requires
+        // single sign-on. There is no database here, so that is where it ends.
         let routed = state
             .access(&headers("alice", org), AccessKind::Membership)
-            .await
-            .unwrap_or_else(|e| panic!("{org}: {}", e.code));
-        assert_eq!(routed.owner_id, format!("organization:{org}"));
+            .await;
+        assert_eq!(
+            routed.err().map(|e| e.code),
+            Some("cloud_database_unavailable")
+        );
         // A linked Slack identity acting later.
         let slack = for_member(
             &state,
