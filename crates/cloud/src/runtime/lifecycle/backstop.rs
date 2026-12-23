@@ -16,6 +16,7 @@
 //! recovery) are reported instead of raced. Every firing logs one WARN: it
 //! means a normal path failed.
 use super::*;
+use crate::runtime::messages::transitions::{Lost, lost_tx};
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
@@ -215,6 +216,9 @@ impl RuntimeControl {
     }
 }
 
+/// The command a forced sleep's pause is recorded under starts with this.
+pub(in crate::runtime) const FORCED: &str = "backstop:";
+
 /// What [`force_sleep_tx`] did.
 pub(in crate::runtime) struct Slept {
     /// The runtime was alive and is asked to stop first.
@@ -228,7 +232,9 @@ pub(in crate::runtime) struct Slept {
 /// Sleep a computer that nothing else will bring further, through the ordinary
 /// retained lifecycle: a pause that starts `quiescing` when its runtime is
 /// alive to answer, and `quiesced` otherwise (its recorded turns are then
-/// settled as lost, and named in [`Slept::lost`]). Every job of a superseded lifecycle operation is retired.
+/// settled as lost, and named in [`Slept::lost`]). What the computer still
+/// holds when its pause completes is settled then, the same way
+/// (`wake_when_paused_tx`). Every job of a superseded lifecycle operation is retired.
 ///
 /// The caller holds the workspace lock (from `row`) and has decided the
 /// computer must stop; `marker` names the config key recording why. Returns
@@ -257,7 +263,7 @@ pub(in crate::runtime) async fn force_sleep_tx(
     let lost = if alive {
         vec![]
     } else {
-        settle_lost_turns_tx(tx, row, now).await?
+        settle_lost_turns_tx(tx, row, Lost::ProcessGone, now).await?
     };
     let phase = if alive { "quiescing" } else { "quiesced" };
     let superseded = config["rustLifecycleOperation"].clone();
@@ -277,7 +283,7 @@ pub(in crate::runtime) async fn force_sleep_tx(
     sqlx::query("UPDATE zuse_rust_jobs SET state='failed',last_error_code='superseded-by-idle-backstop',lease_token=NULL,lease_expires_at=NULL,updated_at=$3 WHERE kind=$2 AND resource_id=$1 AND state IN ('pending','running')")
         .bind(id).bind(JOB_KIND).bind(now).execute(&mut **tx).await?;
     sqlx::query("INSERT INTO zuse_rust_lifecycle_operations(operation_id,workspace_id,command_id,generation,source_machine_id,storage_incarnation_id,action,phase,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,'pause',$7,$8,$8)")
-        .bind(&operation).bind(id).bind(format!("backstop:{generation}:{now}")).bind(generation).bind(machine)
+        .bind(&operation).bind(id).bind(format!("{FORCED}{generation}:{now}")).bind(generation).bind(machine)
         .bind(disk).bind(phase).bind(now).execute(&mut **tx).await?;
     sqlx::query("UPDATE api_cloud_workspaces SET state='pausing',desired_state='paused',status_code=$4,runtime_state=CASE WHEN $5 THEN runtime_state ELSE 'offline' END,request_config=$2,revision=revision+1,updated_at=GREATEST(updated_at+1,$3),next_action_at=$3 WHERE workspace_id=$1")
         .bind(id).bind(&config).bind(now).bind(if alive {"pause-quiescing"} else {"runtime-quiesced"}).bind(alive)
@@ -306,19 +312,19 @@ pub(in crate::runtime) async fn force_sleep_tx(
 /// Mark every turn still recorded as starting, running or waiting for input
 /// on this computer as lost (`outcome-unknown`, `runtime-process-lost`), as
 /// the next runtime would on its cold start, and tell open apps so each shows
-/// the message was interrupted.
+/// the message was interrupted. `cause` says which of them are over
+/// ([`Lost`]).
 pub(in crate::runtime) async fn settle_lost_turns_tx(
     tx: &mut Transaction<'_, Postgres>,
     row: &Value,
+    cause: Lost<'_>,
     now: i64,
 ) -> Result<Vec<String>, ApiError> {
     let id = row["workspace_id"].as_str().unwrap_or_default();
-    use crate::runtime::messages::transitions::{Lost, lost_tx};
-    let (commands, mut sessions): (Vec<String>, Vec<String>) =
-        lost_tx(&mut **tx, id, Lost::ProcessGone, now)
-            .await?
-            .into_iter()
-            .unzip();
+    let (commands, mut sessions): (Vec<String>, Vec<String>) = lost_tx(&mut **tx, id, cause, now)
+        .await?
+        .into_iter()
+        .unzip();
     sessions.sort();
     sessions.dedup();
     if let Some(owner) = row["account_id"].as_str() {

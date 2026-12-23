@@ -437,6 +437,10 @@ pub(in crate::runtime) enum Lost<'a> {
     Replaced { generation: i64, disk: &'a str },
     /// The computer's process is gone.
     ProcessGone,
+    /// The computer was put to sleep by force and sleeps now: no turn works
+    /// on it, and what it took and had not begun it does not have any more.
+    /// A turn that waits for a person's answer sleeps with it.
+    ForcedAsleep,
     /// A live turn stopped showing any progress.
     Stalled { command: &'a str },
 }
@@ -454,7 +458,7 @@ pub(in crate::runtime) async fn lost_tx(
     const RETURNING: &str = "RETURNING command_id,session_id";
     let (event, code) = match cause {
         Lost::Replaced { .. } => (Event::Interrupted, "runtime-execution-replaced"),
-        Lost::ProcessGone => (Event::Interrupted, "runtime-process-lost"),
+        Lost::ProcessGone | Lost::ForcedAsleep => (Event::Interrupted, "runtime-process-lost"),
         Lost::Stalled { .. } => (Event::Failed, FailureClass::Stalled.as_str()),
     };
     let lost: Vec<(String, String)> = match cause {
@@ -464,6 +468,12 @@ pub(in crate::runtime) async fn lost_tx(
         }
         Lost::ProcessGone => {
             sqlx::query_as(&format!("{INTERRUPTED} state IN ('starting','running','waiting-input') {RETURNING}"))
+                .bind(workspace).bind(now).bind("runtime-process-lost").fetch_all(&mut *conn).await?
+        }
+        // A message the computer took and had not begun is over with it too:
+        // nothing else takes it back from a computer that sleeps.
+        Lost::ForcedAsleep => {
+            sqlx::query_as(&format!("{INTERRUPTED} (state IN ('starting','running') OR (state='queued' AND delivered_at IS NOT NULL)) {RETURNING}"))
                 .bind(workspace).bind(now).bind("runtime-process-lost").fetch_all(&mut *conn).await?
         }
         Lost::Stalled { command } => {
