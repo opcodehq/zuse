@@ -12,13 +12,16 @@
 //! [`state::state_of`] derives the state from those facts; it is never stored.
 //! Only [`transitions`] writes the two tables' `state` columns, which
 //! [`writers_lint`] checks: liveness, the backstop, Stop, handoff and the
-//! mailbox call it with what they learned.
+//! mailbox call it with what they learned. Every message enters through
+//! [`accept`], which [`accept_lint`] checks.
 pub(in crate::runtime) use super::task_commands::{authorized_actor, context, error};
 use super::*;
 use zuse_protocol::cloud_task_commands as wire;
 
 mod accept;
 mod act;
+#[cfg(test)]
+mod accept_lint;
 pub(in crate::runtime) mod held;
 mod legacy;
 mod promote;

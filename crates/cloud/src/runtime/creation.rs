@@ -1544,32 +1544,12 @@ impl RuntimeControl {
                         zuse_protocol::cloud_assets::LAUNCH_LIMITED,
                     ));
                 }
-                // The Slack request keeps its Slack label when the runtime
-                // this computer boots reads it; an older one gets the member.
-                if let Some(request) = slack_request
-                    && Self::runtime_release_has(
-                        &mut *tx,
-                        release["manifest"]["commandAdmission"]["runtimeSha256"]
-                            .as_str()
-                            .unwrap_or_default(),
-                        zuse_protocol::cloud_task_commands::SLACK_SESSION_SOURCE_CAPABILITY,
-                    )
-                    .await?
-                {
-                    admission[zuse_protocol::cloud_task_commands::LAUNCH_SLACK_SOURCE] =
-                        json!(request);
-                }
-                if slack.is_some() {
-                    // Also when its computer can't show the request's source.
-                    admission["origin"] = json!(super::messages::Origin::Chat.as_str());
-                }
                 let initial_row = json!({"workspace_id":plan.workspace_id,"account_id":plan.owner_id,"chat_id":plan.chat_id,"initial_session_id":plan.session_id,"wrapped_transcript_key":plan.wrapped_transcript_key,"request_config":plan.request_config,"state":"provisioning","desired_state":"ready","runtime_state":"offline"});
                 plan.initial_task_command = Some(self.prepare_initial_task_command(
                     &initial_row,
                     access,
                     &admission,
                     release,
-                    now,
                 )?);
             }
             let row = self.write_fresh_admission_batch_tx(&mut tx, &plan).await?;
@@ -1577,16 +1557,26 @@ impl RuntimeControl {
                 self.reserve_pending_assets_tx(&mut tx, owner, &plan.workspace_id, &pending, now)
                     .await?;
             }
-            if server_admitted && !launch_assets.is_empty() {
-                // The first message's files are bound to its launch command.
-                self.hold_assets_tx(
+            if server_admitted {
+                // The first message is accepted with its computer, like any
+                // message: one record, its files held for its command. A Slack
+                // request keeps its label where the runtime this computer
+                // boots reads it; an older one gets the member.
+                use super::messages::Origin;
+                let origin = if slack.is_some() {
+                    Origin::Chat
+                } else if automation_author.is_some() {
+                    Origin::Automation
+                } else {
+                    Origin::Launch
+                };
+                self.accept_launch_tx(
                     &mut tx,
-                    &plan.workspace_id,
-                    super::assets::Holder::Command {
-                        session: &plan.session_id,
-                        command: &plan.command_id,
-                    },
-                    &launch_assets,
+                    &row,
+                    access,
+                    &admission,
+                    origin,
+                    slack_request,
                     now,
                 )
                 .await?;

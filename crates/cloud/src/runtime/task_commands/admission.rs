@@ -619,7 +619,7 @@ impl RuntimeControl {
         }
         Ok(acceptance)
     }
-    async fn save_task_action_tx(
+    pub(super) async fn save_task_action_tx(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         id: &str,
@@ -1216,7 +1216,11 @@ impl RuntimeControl {
             ciphertext: String::new(),
             dependencies: vec![],
             actor,
-            author: None,
+            // A computer an automation started says so on its first message.
+            author: row["request_config"]["automationAuthor"]
+                .as_str()
+                .filter(|_| command == super::super::launch_command_id(id))
+                .map(|name| json!({"name":name})),
         };
         let (iv, ciphertext) =
             key.encrypt(&envelope, bytes)

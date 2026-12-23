@@ -408,34 +408,38 @@ pub(super) async fn fixture_as(
     let release = json!({"harnesses":[{"agent":"codex","catalog":{"id":"codex","name":"Codex","defaultModel":"fixture","models":[{"id":"fixture","label":"Fixture"}]}}]});
     let plan = json!({
         "workspaceId":WS,"ownerId":owner,"projectId":"project","buildId":"legacy-image","provider":"boxd","chatId":"chat-release","sessionId":SESSION,"branch":"task/release","baseRef":"main","wrappedTranscriptKey":wrapped,"idempotencyKey":"key:release","requestConfig":config,"bootTokenHash":"fixture-hash","bootExpiresAt":now+60000,"commandId":format!("launch:{WS}"),"turnId":format!("turn:{WS}"),"launchCiphertext":"fixture-ciphertext","launchExpiresAt":now+60000,"admissionCiphertext":master.seal_api(&format!("task-admission:{owner}:{WS}"),&intent.to_string()).unwrap(),"operationId":"allocate:release","snapshotId":"fixture-snapshot","machineName":"machine-release","storageIncarnationId":DISK,"sealedBootToken":"fixture-ciphertext","jobId":"job:release","now":now,
-        "initialTaskCommand":control.prepare_initial_task_command(&row, access, &intent, &release, now).unwrap(),
+        "initialTaskCommand":control.prepare_initial_task_command(&row, access, &intent, &release).unwrap(),
     });
-    sqlx::query_scalar::<_, Value>(WRITE_V2.as_str())
+    // As creation does: the computer, then its declared files, then its first
+    // message, whose command holds them.
+    let mut tx = application.begin().await.unwrap();
+    let created: Value = sqlx::query_scalar(WRITE_V2.as_str())
         .bind(plan)
-        .fetch_one(&application)
+        .fetch_one(&mut *tx)
         .await
         .unwrap();
-    if !pending.is_empty() {
-        let mut tx = application.begin().await.unwrap();
-        control
-            .reserve_pending_assets_tx(&mut tx, owner, WS, &pending, now)
-            .await
-            .unwrap();
-        control
-            .hold_assets_tx(
-                &mut tx,
-                WS,
-                crate::runtime::assets::Holder::Command {
-                    session: SESSION,
-                    command: &format!("launch:{WS}"),
-                },
-                &pending,
-                now,
-            )
-            .await
-            .unwrap();
-        tx.commit().await.unwrap();
-    }
+    control
+        .reserve_pending_assets_tx(&mut tx, owner, WS, &pending, now)
+        .await
+        .unwrap();
+    control
+        .accept_launch_tx(
+            &mut tx,
+            &created,
+            access,
+            &intent,
+            // A chat app's worker says so when it starts a computer.
+            if intent["origin"] == "chat" {
+                crate::runtime::messages::Origin::Chat
+            } else {
+                crate::runtime::messages::Origin::Launch
+            },
+            None,
+            now,
+        )
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
     let enrollment = json!({"runtimeBootstrapReceipt":{"workspaceId":WS,"generation":1,"gatewayEpoch":1},"runtimeCredentialExpiresAtMs":now+3600000,"runtimeCredentialKeyThumbprint":"key","runtimeSigningKeyThumbprint":"sign","rustStorageEnrollment":{"phase":"committed","generation":1,"sourceSandboxId":"release-machine","storageIncarnationId":DISK,"credentialKeyThumbprint":"key","signingKeyThumbprint":"sign","capabilities":["rust-session-commands-v1",w::CAPABILITY]}});
     sqlx::query("UPDATE api_cloud_workspaces SET state='ready',desired_state='ready',runtime_state='online',provider_sandbox_id='release-machine',runtime_credential_hash=$2,request_config=request_config||$3 WHERE workspace_id=$1").bind(WS).bind(hash("runtime-fixture")).bind(enrollment).execute(&application).await.unwrap();
     Fixture {
