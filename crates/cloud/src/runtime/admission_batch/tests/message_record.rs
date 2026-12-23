@@ -1274,9 +1274,17 @@ async fn a_turn_that_ran_is_not_run_again_by_itself_though_it_said_it_had_not_ac
         .unwrap();
     // Its first tool call ran; the report of it never arrived.
     let lost = Some("runtime-process-lost");
-    says(&f, "run:m1", 3, E::OutcomeUnknown, lost, Some(false), f.now + 2)
-        .await
-        .unwrap();
+    says(
+        &f,
+        "run:m1",
+        3,
+        E::OutcomeUnknown,
+        lost,
+        Some(false),
+        f.now + 2,
+    )
+    .await
+    .unwrap();
     let m1 = record(&f, "m:run:m1").await;
     assert_eq!((m1.state, m1.attempt), (w::MessageState::Interrupted, 1));
     assert!(m1.notice_open && m1.can_retry);
@@ -1315,14 +1323,28 @@ async fn messages_lost_one_after_the_other_run_again_in_the_order_they_were_sent
     let f2 = idle().await;
     restarted(&f2, 1, true).await;
     send(&f2, run("run:m0", &[]), f2.now).await.unwrap();
-    execute(&f2.control, "run:m0", &[E::Starting, E::Running, E::Failed], f2.now).await;
+    execute(
+        &f2.control,
+        "run:m0",
+        &[E::Starting, E::Running, E::Failed],
+        f2.now,
+    )
+    .await;
     send(&f2, run("run:m1", &[]), f2.now + 1).await.unwrap();
     starts(&f2, "run:m1", f2.now + 1).await;
     send(&f2, queue("m2", "Second"), f2.now + 2).await.unwrap();
     let lost = Some("runtime-process-lost");
-    says(&f2, "run:m1", 3, E::OutcomeUnknown, lost, Some(false), f2.now + 3)
-        .await
-        .unwrap();
+    says(
+        &f2,
+        "run:m1",
+        3,
+        E::OutcomeUnknown,
+        lost,
+        Some(false),
+        f2.now + 3,
+    )
+    .await
+    .unwrap();
     assert_eq!(waiting(&f2).await, ["m:run:m1", "m2"]);
     send(&f2, retry("retry-m0", "m:run:m0"), f2.now + 4)
         .await
@@ -1379,7 +1401,11 @@ async fn a_file_outlives_seven_days_while_a_message_that_is_not_over_names_it() 
         .await
         .unwrap();
     assert_eq!(kept(&unsent), 0, "nobody sent it");
-    for (name, file) in [("shows Retry", &shows), ("sealed", &sealed), ("waits", &waits)] {
+    for (name, file) in [
+        ("shows Retry", &shows),
+        ("sealed", &sealed),
+        ("waits", &waits),
+    ] {
         assert_eq!(kept(file), 2, "{name}: to be kept past seven days");
     }
     assert!(record(&f, "m:run:lost").await.can_retry);
