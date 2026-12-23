@@ -103,6 +103,7 @@ class CloudOutboxTests {
             "/v1/environments" to """{"environments":[]}""",
         )
     private val unknown = CopyOnWriteArrayList<String>()
+    @Volatile private var trace: String? = null
 
     private val chat = CloudChat("w", "p", "c", "s", title = "Chat", repositoryDisplayName = "acme/web", state = "paused", runtimeState = "paused")
     private val key = "${BuildConfig.API_URL}|user_test|personal|workspace:w|s"
@@ -306,6 +307,7 @@ class CloudOutboxTests {
         val watch =
             androidx.compose.runtime.snapshots.Snapshot.registerGlobalWriteObserver {
                 model.error?.let(said::add)
+                if (said.isNotEmpty() && model.draft == "" && trace == null) trace = Throwable().stackTraceToString().take(3000)
             }
         model.attachments.add(obj("path" to "photo.png".json()))
         model.updateDraft("Look")
@@ -313,7 +315,7 @@ class CloudOutboxTests {
         until("says why") { said.any { it.contains("Upload this attachment") } }
         watch.dispose()
         // Nothing was sent or lost: it is all still in the composer.
-        assertEquals("Look", model.draft)
+        assertEquals("trace=$trace saved=${saved()}", "Look", model.draft)
         assertEquals(1, model.attachments.size)
         assertTrue(bodies.isEmpty() && saved().outbox.isEmpty())
         until("can send again") { !model.sending }
