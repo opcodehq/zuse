@@ -4,6 +4,37 @@
   "models": [
     {
       "description": "Most intelligent model for building agents",
+      "id": "claude-fable-5-2",
+      "label": "Fable 5.2",
+      "options": [
+        {
+          "choices": [
+            {
+              "id": "200k",
+              "label": "200K"
+            },
+            {
+              "id": "1m",
+              "label": "1M"
+            }
+          ],
+          "defaultChoice": "200k",
+          "id": "contextWindow",
+          "label": "Context Window"
+        }
+      ],
+      "reasoningLevels": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max",
+        "ultracode",
+        "ultrathink"
+      ]
+    },
+    {
+      "description": "Previous generation Fable",
       "id": "claude-fable-5-1",
       "label": "Fable 5.1",
       "options": [
@@ -34,7 +65,7 @@
       ]
     },
     {
-      "description": "Previous generation Fable",
+      "description": "Older generation Fable",
       "id": "claude-fable-5",
       "label": "Fable 5",
       "options": [
@@ -219,6 +250,68 @@
     },
     {
       "description": "Balanced speed and intelligence",
+      "id": "claude-sonnet-5-6",
+      "label": "Sonnet 5.6",
+      "options": [
+        {
+          "choices": [
+            {
+              "id": "200k",
+              "label": "200K"
+            },
+            {
+              "id": "1m",
+              "label": "1M"
+            }
+          ],
+          "defaultChoice": "200k",
+          "id": "contextWindow",
+          "label": "Context Window"
+        }
+      ],
+      "reasoningLevels": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max",
+        "ultracode",
+        "ultrathink"
+      ]
+    },
+    {
+      "description": "Previous generation Sonnet",
+      "id": "claude-sonnet-5-5",
+      "label": "Sonnet 5.5",
+      "options": [
+        {
+          "choices": [
+            {
+              "id": "200k",
+              "label": "200K"
+            },
+            {
+              "id": "1m",
+              "label": "1M"
+            }
+          ],
+          "defaultChoice": "200k",
+          "id": "contextWindow",
+          "label": "Context Window"
+        }
+      ],
+      "reasoningLevels": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max",
+        "ultracode",
+        "ultrathink"
+      ]
+    },
+    {
+      "description": "Older generation Sonnet",
       "id": "claude-sonnet-5",
       "label": "Sonnet 5",
       "options": [

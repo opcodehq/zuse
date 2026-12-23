@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Added
+
+- Claude Fable 5.2, Sonnet 5.6 and Sonnet 5.5.
+
+### Changed
+
+- The model picker lists the current Claude and GPT models. Older ones are off, and you can turn them on in Settings → Providers → Models. Chats already on one keep working.
+- OpenCode hides Claude, GPT and other paid models unless you have an OpenCode subscription. You can turn them on in the same place.
+
 ## 0.29.4 - 2026-12-23
 
 ### Added
