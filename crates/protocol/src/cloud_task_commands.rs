@@ -429,6 +429,10 @@ pub struct RuntimeBinding {
     /// of the work: the agent is told, the transcript is not.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub cut_off: bool,
+    /// Which attempt at its message this command is, from 1, for the
+    /// computer's log lines. Servers before it send none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attempt: Option<i32>,
     #[serde(default)]
     pub attachments: Vec<Asset>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

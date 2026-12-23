@@ -977,6 +977,14 @@ impl RuntimeControl {
             }
             _ => None,
         };
+        // A message with no record yet is being sent at once: its first.
+        let attempt: Option<i32> = match payload {
+            SessionCommandPayload::Run { .. } | SessionCommandPayload::Steer { .. } => Some(
+                sqlx::query_scalar("SELECT attempt::int FROM zuse_rust_task_command_queue WHERE workspace_id=$1 AND session_id=$2 AND message_id=$3")
+                    .bind(id).bind(session).bind(message).fetch_optional(&mut **tx).await?.unwrap_or(1),
+            ),
+            _ => None,
+        };
         let native = CloudSessionCommand {
             command_id: command.into(),
             session_id: session.into(),
@@ -996,6 +1004,7 @@ impl RuntimeControl {
                     _ => ".".into(),
                 },
                 cut_off,
+                attempt,
                 attachments: assets.to_vec(),
                 session: if !run || session == row["initial_session_id"] {
                     None
