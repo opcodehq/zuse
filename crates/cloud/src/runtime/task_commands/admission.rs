@@ -587,7 +587,8 @@ impl RuntimeControl {
                 let attempt =
                     attempt.ok_or_else(|| ApiError::not_found("cloud_task_queue_not_found"))?;
                 transitions::dismiss_tx(&mut **tx, id, &request.session_id, &attempt, now).await?;
-                // Nothing asks for its files again; the sweep deletes them.
+                // Its files stay for a message sent with them, until they
+                // expire (`assets/release.rs`).
                 self.settle_command_assets_tx(tx, id, &attempt, now).await?;
                 json!({"dismissed":true})
             }
