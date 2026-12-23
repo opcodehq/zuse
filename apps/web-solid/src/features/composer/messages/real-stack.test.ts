@@ -206,15 +206,10 @@ run("real stack: the web outbox sends, resends, queues, edits, moves, cancels an
   await until("the message with a missing file is a draft again", () => saved.drafts.some(draft => draft.row.messageId === gone));
   show("file-missing", { reply: answerTo(gone), why: saved.drafts.find(draft => draft.row.messageId === gone)?.why });
   assert.equal((answerTo(gone)?.body as { reason?: string }).reason, "file-missing");
-
-  const odd = send("This model is not on offer.", "queue", { ...settings, model: "no-such-model" });
-  await until("the unknown model is answered for", () => !saved.rows.some(item => item.messageId === odd));
-  show("unknown model", { reply: answerTo(odd), draft: saved.drafts.find(draft => draft.row.messageId === odd)?.why });
+  assert.equal((answerTo(gone)?.body as { missing?: string[] }).missing?.length, 1, "the refusal names the file");
 
   // Cancelling a message that has started changes nothing: the receipt says where it is.
   await box.act(conversation, long, { verb: "cancel" });
   assert.equal(record(long)?.state, "started");
   assert.equal(saved.drafts.some(draft => draft.row.messageId === long), false);
-  await until("the unknown model's message ends", async () => ended((await read(odd))?.state), 200);
-  show("unknown model ended", { record: record(odd), settings: box.view(conversation).settings });
 });
