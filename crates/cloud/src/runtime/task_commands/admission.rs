@@ -357,9 +357,34 @@ impl RuntimeControl {
             ),
             &serialized,
         );
-        // Sending a message id again is the same message, whatever the bytes
-        // of the repeat and whichever command carries it: where it is now is
-        // the answer, and nothing is written.
+        if let Some(existing)=sqlx::query("SELECT actor_id,request_digest,acceptance FROM zuse_rust_task_command_actions WHERE workspace_id=$1 AND command_id=$2").bind(id).bind(&request.command_id).fetch_optional(&mut **tx).await? {
+            // A control sent again must be the same control from the same
+            // person. A message is known by its id alone.
+            if !messages::is_message(&request.action)
+                && (existing.get::<String, _>("actor_id") != access.actor.account_id
+                    || existing.get::<String, _>("request_digest") != digest)
+            {
+                return Err(error("cloud_task_command_idempotency_conflict"));
+            }
+            let mut acceptance: Value = existing.get("acceptance");
+            if let Some(fields) = acceptance.as_object_mut() {
+                fields.remove("senderMembershipId");
+                fields.remove("viewerWake");
+            }
+            // The first answer, with where the message is now.
+            if messages::is_message(&request.action)
+                && let Some(message) = messages::named(&request.action)
+                && let Some(receipt) = self
+                    .message_receipt_tx(tx, id, &request.session_id, message)
+                    .await?
+            {
+                acceptance["message"] = json!(receipt);
+            }
+            return Ok(acceptance);
+        }
+        // A message id sent again under another command is the same message,
+        // whatever the bytes of the repeat: where it is now is the answer,
+        // and nothing is written.
         if messages::is_message(&request.action)
             && let Some(landed) = self.accepted_before_tx(tx, row, request).await?
         {
@@ -372,22 +397,6 @@ impl RuntimeControl {
                     .await?
             {
                 acceptance["message"] = json!(receipt);
-            }
-            return Ok(acceptance);
-        }
-        if let Some(existing)=sqlx::query("SELECT actor_id,request_digest,acceptance FROM zuse_rust_task_command_actions WHERE workspace_id=$1 AND command_id=$2").bind(id).bind(&request.command_id).fetch_optional(&mut **tx).await? {
-            // A control sent again must be the same control from the same
-            // person. A message is known by its id alone, above.
-            if !messages::is_message(&request.action)
-                && (existing.get::<String, _>("actor_id") != access.actor.account_id
-                    || existing.get::<String, _>("request_digest") != digest)
-            {
-                return Err(error("cloud_task_command_idempotency_conflict"));
-            }
-            let mut acceptance: Value = existing.get("acceptance");
-            if let Some(fields) = acceptance.as_object_mut() {
-                fields.remove("senderMembershipId");
-                fields.remove("viewerWake");
             }
             return Ok(acceptance);
         }

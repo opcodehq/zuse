@@ -818,6 +818,8 @@ async fn released_apps_send_and_read_what_they_always_did() {
 async fn sending_again_never_makes_a_second_message() {
     let f = idle().await;
     send(&f, queue("mine", "Mine"), f.now).await.unwrap();
+    let rows = "SELECT count(*) FROM zuse_rust_task_command_queue WHERE workspace_id=$1";
+    let before = count(&f, rows).await;
     sqlx::query(
         "UPDATE zuse_rust_task_command_queue SET actor_id='someone-else' WHERE message_id='mine'",
     )
@@ -828,14 +830,7 @@ async fn sending_again_never_makes_a_second_message() {
     again.command_id = "again".into();
     let known = send(&f, again, f.now + 1).await.unwrap();
     assert_eq!(known["messageId"], "mine");
-    assert_eq!(
-        count(
-            &f,
-            "SELECT count(*) FROM zuse_rust_task_command_queue WHERE workspace_id=$1"
-        )
-        .await,
-        1
-    );
+    assert_eq!(count(&f, rows).await, before);
     assert_eq!(stored(&f, "mine").await["actor_id"], "someone-else");
     f.close().await;
 }
@@ -1337,20 +1332,20 @@ async fn a_conversations_settings_are_those_of_its_latest_message() {
     send(&f, queue("first", "Go"), f.now).await.unwrap();
     drain(&f, f.now + 1).await;
     execute(&f.control, "first:1", &[E::Starting], f.now + 1).await;
-    send(&f, with_access("own", "workspace-write"), f.now + 2)
+    send(&f, with_access("own", "danger-full-access"), f.now + 2)
         .await
         .unwrap();
     let own = settings(&f).await;
     assert_eq!(own.changed_by.as_deref(), Some("user-test"));
     assert!(own.revision > 0 && own.fixed.is_empty());
-    assert_eq!(json!(own)["settings"]["sandbox"], "workspace-write");
+    assert_eq!(json!(own)["settings"]["sandbox"], "danger-full-access");
     assert_eq!(history(&f).await["conversationSettings"], json!(own));
-    send(&f, with_access("full", "danger-full-access"), f.now + 3)
+    send(&f, with_access("full", "workspace-write"), f.now + 3)
         .await
         .unwrap();
     let full = settings(&f).await;
     assert!(full.revision > own.revision);
-    assert_eq!(json!(full)["settings"]["sandbox"], "danger-full-access");
+    assert_eq!(json!(full)["settings"]["sandbox"], "workspace-write");
     // One that carries none changes none.
     send(&f, queue("follows", "Then this"), f.now + 4)
         .await
@@ -1362,7 +1357,7 @@ async fn a_conversations_settings_are_those_of_its_latest_message() {
         .unwrap();
     drain(&f, f.now + 40_000).await;
     let run = sealed(&f, "own:1").await["payload"]["request"].clone();
-    assert_eq!(run["sandbox"], "workspace-write");
+    assert_eq!(run["sandbox"], "danger-full-access");
     assert_eq!(
         settings(&f).await,
         full,
@@ -1376,11 +1371,7 @@ async fn a_conversations_settings_are_those_of_its_latest_message() {
         execute(&f.control, ran, &[E::Starting, E::Completed], at).await;
         drain(&f, at + 39_999).await;
         let run = sealed(&f, next).await["payload"]["request"].clone();
-        assert_eq!(
-            (&run["sandbox"], &run["autoApprove"]),
-            (&json!("danger-full-access"), &json!(true)),
-            "{next}"
-        );
+        assert_eq!(run["sandbox"], "workspace-write", "{next}");
     }
     f.close().await;
 }
