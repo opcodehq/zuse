@@ -1,0 +1,424 @@
+//! The reference model: what the records should be, as SIMPLE-PLAN.md says
+//! it, independent of the server's own derivation.
+//!
+//! It knows what was sent (every outbox row), what each actor did (it sees
+//! every step) and the plan's rules. After each step it reads the database
+//! and checks the change against those rules: only legal transitions, only
+//! for a reason the step gives, retries only by the retry rule. It never
+//! reads the server's `state_of`.
+use super::*;
+use gaps::Gap;
+use std::collections::{BTreeMap, BTreeSet};
+
+/// A message's state, derived here from its two stored rows. `Waiting` and
+/// `Sealed` together are the plan's accepted/held: the difference is whether
+/// an attempt is sealed for the computer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum S {
+    Waiting,
+    Sealed,
+    Delivered,
+    Started,
+    Finished,
+    Failed,
+    Cancelled,
+    Interrupted,
+}
+
+impl S {
+    /// A turn of this message may still run without anyone asking.
+    pub(super) fn open(self) -> bool {
+        matches!(self, S::Waiting | S::Sealed | S::Delivered | S::Started)
+    }
+    /// An attempt occupies the conversation.
+    pub(super) fn attempt_open(self) -> bool {
+        matches!(self, S::Sealed | S::Delivered | S::Started)
+    }
+}
+
+/// Codes of an attempt whose computer was lost (plan 2, rule 1).
+pub(super) const LOST: [&str; 3] = [
+    "runtime-process-lost",
+    "runtime-execution-replaced",
+    "runtime_lost",
+];
+
+pub(super) fn derive(row: &Value, attempt: Option<&Value>) -> S {
+    match row["state"].as_str() {
+        Some("deleted") => S::Cancelled,
+        Some("queued" | "carried") => S::Waiting,
+        _ => match attempt.and_then(|attempt| attempt["state"].as_str()) {
+            Some("queued") if attempt.is_some_and(|a| a["delivered_at"].is_null()) => S::Sealed,
+            Some("queued" | "starting") => S::Delivered,
+            Some("running" | "waiting-input") => S::Started,
+            Some("completed") => S::Finished,
+            Some("failed") => S::Failed,
+            Some("cancelled") => S::Cancelled,
+            Some("outcome-unknown") => S::Interrupted,
+            _ => S::Sealed,
+        },
+    }
+}
+
+/// One message as the database has it.
+#[derive(Clone, Debug)]
+pub(super) struct Seen {
+    pub state: S,
+    pub attempt: i64,
+    pub held: Option<String>,
+    pub origin: Option<String>,
+    pub command: Option<String>,
+    pub code: Option<String>,
+    pub retry_cause: Option<String>,
+    pub notice: bool,
+    /// Its current attempt reported that it runs.
+    pub ran: bool,
+    pub position: i64,
+    pub row: Value,
+}
+
+/// Everything the checks read, in one consistent look after a step.
+pub(super) struct Snapshot {
+    pub workspace: Value,
+    pub messages: BTreeMap<String, Seen>,
+    /// Ids with more than one row, and attempts no message owns.
+    pub doubled: Vec<String>,
+    pub strays: Vec<String>,
+    pub wakes: i64,
+    /// File id to its stored state.
+    pub files: BTreeMap<String, String>,
+    pub settings: Value,
+}
+
+impl Snapshot {
+    pub(super) async fn load(db: &db::Db) -> Self {
+        let ids = &db.ids;
+        let mut tx = db.pool.begin().await.unwrap();
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        let rows: Vec<(Value, Option<Value>)> = sqlx::query_as("SELECT to_jsonb(q),to_jsonb(e) FROM zuse_rust_task_command_queue q LEFT JOIN zuse_rust_task_command_execution e ON e.workspace_id=q.workspace_id AND e.command_id=q.claimed_command_id WHERE q.workspace_id=$1 ORDER BY q.created_at,q.message_id")
+            .bind(&ids.workspace).fetch_all(&mut *tx).await.unwrap();
+        let strays: Vec<String> = sqlx::query_scalar("SELECT e.command_id FROM zuse_rust_task_command_execution e WHERE e.workspace_id=$1 AND e.message_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM zuse_rust_task_command_queue q WHERE q.workspace_id=e.workspace_id AND q.session_id=e.session_id AND (q.message_id=e.message_id OR q.claimed_command_id=e.command_id)) ORDER BY 1")
+            .bind(&ids.workspace).fetch_all(&mut *tx).await.unwrap();
+        let files: Vec<(String, String)> = sqlx::query_as(
+            "SELECT asset_id,state FROM zuse_rust_launch_assets WHERE workspace_id=$1",
+        )
+        .bind(&ids.workspace)
+        .fetch_all(&mut *tx)
+        .await
+        .unwrap();
+        let workspace: Value = sqlx::query_scalar(
+            "SELECT to_jsonb(w) FROM api_cloud_workspaces w WHERE workspace_id=$1",
+        )
+        .bind(&ids.workspace)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        let wakes: i64 = sqlx::query_scalar("SELECT count(*) FROM zuse_rust_lifecycle_operations WHERE workspace_id=$1 AND action='resume'")
+            .bind(&ids.workspace).fetch_one(&mut *tx).await.unwrap();
+        let settings: Option<Value> = sqlx::query_scalar("SELECT jsonb_build_object('revision',settings_revision,'by',settings_actor_id,'metadata',md5(metadata_ciphertext)) FROM zuse_rust_task_command_sessions WHERE workspace_id=$1 AND session_id=$2")
+            .bind(&ids.workspace).bind(&ids.session).fetch_optional(&mut *tx).await.unwrap();
+        tx.commit().await.unwrap();
+        let mut messages = BTreeMap::new();
+        let mut doubled = vec![];
+        for (row, attempt) in rows {
+            let id = row["message_id"].as_str().unwrap_or_default().to_owned();
+            let text = |value: &Value| value.as_str().map(str::to_owned);
+            let seen = Seen {
+                state: derive(&row, attempt.as_ref()),
+                attempt: row["attempt"].as_i64().unwrap_or(1),
+                held: text(&row["held_reason"]),
+                origin: text(&row["origin"]),
+                command: text(&row["claimed_command_id"]),
+                code: attempt.as_ref().and_then(|a| text(&a["error_code"])),
+                retry_cause: text(&row["retry_cause"]),
+                notice: attempt.as_ref().is_some_and(|a| a["notice_open"] == true),
+                ran: attempt.as_ref().is_some_and(|a| !a["started_at"].is_null()),
+                position: row["position"].as_i64().unwrap_or(0),
+                row,
+            };
+            if messages.insert(id.clone(), seen).is_some() {
+                doubled.push(id);
+            }
+        }
+        Self {
+            workspace,
+            messages,
+            doubled,
+            strays,
+            wakes,
+            files: files.into_iter().collect(),
+            settings: settings.unwrap_or(Value::Null),
+        }
+    }
+
+    /// A turn of the conversation has not ended.
+    pub(super) fn busy(&self) -> bool {
+        self.messages.values().any(|seen| seen.state.attempt_open())
+    }
+}
+
+/// What the model knows about one message: what was sent, and what happened
+/// to it that the database cannot be trusted to say.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Known {
+    /// The client that sent it. `None`: the launch.
+    pub by: Option<usize>,
+    pub text: String,
+    /// Its server-held file, once uploaded.
+    pub file: Option<String>,
+    /// Plan mode as sent. `None`: the launch's own settings.
+    pub plan: Option<bool>,
+    /// A submit for it was answered with a receipt.
+    pub accepted: bool,
+    /// A receipt said cancelled.
+    pub cancelled: bool,
+    /// Receipts of a person's Retry.
+    pub retries_asked: i64,
+    /// `(attempt, command)` of every turn the computer started for it.
+    pub starts: Vec<(i64, String)>,
+    /// Attempts whose turn made a tool call or output.
+    pub acted: BTreeSet<i64>,
+    /// The computer ran a turn of it to its end.
+    pub finished: bool,
+    /// Computer starts the server made while it was waiting.
+    pub wakes: u32,
+}
+
+/// What a step did, as far as the checks need it.
+#[derive(Default)]
+pub(super) struct Did {
+    /// A submit for this message was handled, and how it was answered.
+    pub submit: Option<(String, &'static str)>,
+    /// A person's Retry for this message was answered with a receipt.
+    pub retry: Option<String>,
+    /// A person's Dismiss was answered.
+    pub dismiss: Option<String>,
+}
+
+#[derive(Default)]
+pub(super) struct Model {
+    pub known: BTreeMap<String, Known>,
+    /// Message ids in the order their accepts committed.
+    pub order: Vec<String>,
+    /// `(message, attempt)` of each command the computer was given.
+    pub attempt_of: BTreeMap<String, (String, i64)>,
+    pub plan: bool,
+}
+
+fn legal(from: S, to: S) -> bool {
+    use S::*;
+    from == to
+        || matches!(
+            (from, to),
+            (Waiting, Sealed | Cancelled | Failed)
+                | (Sealed, Delivered | Started | Cancelled | Failed | Interrupted)
+                | (Delivered, Sealed | Started | Finished | Failed | Cancelled | Interrupted)
+                | (Started, Finished | Failed | Cancelled | Interrupted)
+        )
+}
+
+impl Model {
+    pub(super) fn automatic_retries(&self, id: &str, attempt: i64) -> i64 {
+        attempt - 1 - self.known.get(id).map_or(0, |known| known.retries_asked)
+    }
+
+    /// The plan's retry rule for an attempt that was lost with `cause`.
+    pub(super) fn may_retry_itself(&self, id: &str, attempt: i64, cause: Option<&str>, ran: bool) -> bool {
+        let lost = cause.is_some_and(|cause| LOST.contains(&cause));
+        let did_nothing = gaps::open(Gap::RetryRule)
+            || !ran
+            || !self.known.get(id).is_some_and(|known| known.acted.contains(&attempt));
+        lost && did_nothing && self.automatic_retries(id, attempt) < 3
+    }
+
+    /// Check one step's change of the database against the plan. Returns the
+    /// server events it amounts to (LOGS-PLAN names), or the violated rule.
+    pub(super) fn observe(
+        &mut self,
+        before: &Snapshot,
+        after: &Snapshot,
+        did: &Did,
+    ) -> Result<Vec<String>, String> {
+        let mut events = vec![];
+        if let Some(id) = after.doubled.first() {
+            return Err(format!("I1: two records for message {id}"));
+        }
+        if let Some(command) = after.strays.first() {
+            return Err(format!(
+                "I1/I10: attempt {command} names a message that has no record"
+            ));
+        }
+        for id in before.messages.keys() {
+            if !after.messages.contains_key(id) {
+                return Err(format!("I1: the record of {id} is gone"));
+            }
+        }
+        for (id, now) in &after.messages {
+            let submitted = did.submit.as_ref().filter(|(message, _)| message == id);
+            let Some(known) = self.known.get_mut(id) else {
+                return Err(format!(
+                    "I10: a record for {id}, which nobody sent through accept"
+                ));
+            };
+            let Some(was) = before.messages.get(id) else {
+                match submitted {
+                    Some((_, "receipt")) => {}
+                    Some((_, "refused")) => {
+                        return Err(format!("I2: {id} was refused and has a record"));
+                    }
+                    // Committed, then failed to answer: the sender resends.
+                    Some(_) => known.accepted = true,
+                    None => {
+                        return Err(format!(
+                            "I10: a record for {id} appeared in a step that accepted nothing"
+                        ));
+                    }
+                }
+                if !self.order.contains(id) {
+                    self.order.push(id.clone());
+                }
+                events.push(format!(
+                    "{} message={id} attempt={} code={}",
+                    if now.held.is_some() { "held" } else { "accepted" },
+                    now.attempt,
+                    now.held.as_deref().unwrap_or("-")
+                ));
+                continue;
+            };
+            if now.attempt < was.attempt || now.attempt > was.attempt + 1 {
+                return Err(format!(
+                    "I4: attempt of {id} went from {} to {}",
+                    was.attempt, now.attempt
+                ));
+            }
+            if was.state == S::Finished && (now.state != S::Finished || now.attempt != was.attempt) {
+                return Err(format!(
+                    "I4: {id} had finished and is now {:?}, attempt {}",
+                    now.state, now.attempt
+                ));
+            }
+            if was.state == S::Cancelled
+                && now.state != S::Cancelled
+                && !gaps::open(Gap::CancelReceipt)
+            {
+                return Err(format!(
+                    "I3/cancel: {id} was cancelled and is now {:?}: a cancelled id never runs",
+                    now.state
+                ));
+            }
+            if now.attempt == was.attempt + 1 {
+                let person = did.retry.as_deref() == Some(id.as_str());
+                let revived = was.state == S::Cancelled;
+                if !matches!(now.state, S::Waiting | S::Sealed) {
+                    return Err(format!(
+                        "I4: {id} began attempt {} as {:?}",
+                        now.attempt, now.state
+                    ));
+                }
+                if person {
+                    self.known.get_mut(id).unwrap().retries_asked += 1;
+                } else if !revived {
+                    let cause = now.retry_cause.as_deref();
+                    if !matches!(was.state, S::Sealed | S::Delivered | S::Started | S::Interrupted | S::Failed)
+                        || !self.may_retry_itself(id, was.attempt, cause, was.ran)
+                    {
+                        let known = &self.known[id];
+                        return Err(format!(
+                            "I4: {id} runs again by itself as attempt {} (was {:?}, cause {:?}, ran={}, acted={}, automatic retries before={}); the rule allows it only for a turn lost before it acted, three times",
+                            now.attempt,
+                            was.state,
+                            cause,
+                            was.ran,
+                            known.acted.contains(&was.attempt),
+                            self.automatic_retries(id, was.attempt),
+                        ));
+                    }
+                }
+                events.push(format!(
+                    "retried message={id} attempt={} code={}",
+                    now.attempt,
+                    now.retry_cause.as_deref().unwrap_or("-")
+                ));
+                continue;
+            }
+            if !legal(was.state, now.state)
+                && !(was.state == S::Cancelled && gaps::open(Gap::CancelReceipt))
+            {
+                return Err(format!(
+                    "I10: {id} went from {:?} to {:?}, which is no transition of the plan",
+                    was.state, now.state
+                ));
+            }
+            if was.state != now.state {
+                let name = match now.state {
+                    S::Waiting => "held",
+                    S::Sealed => "released",
+                    S::Delivered => "delivered",
+                    S::Started => "started",
+                    S::Finished => "finished",
+                    S::Failed => "failed",
+                    S::Cancelled => "cancelled",
+                    S::Interrupted => "interrupted",
+                };
+                events.push(format!(
+                    "{name} message={id} attempt={} code={}",
+                    now.attempt,
+                    now.code.as_deref().or(now.held.as_deref()).unwrap_or("-")
+                ));
+            } else if was.notice && !now.notice {
+                events.push(format!("dismissed message={id} attempt={}", now.attempt));
+            }
+        }
+        // I8: a conversation's settings change only inside an accept.
+        if before.settings != after.settings
+            && !before.settings.is_null()
+            && !matches!(did.submit, Some((_, "receipt" | "none")))
+        {
+            return Err(format!(
+                "I8: the conversation's settings changed outside an accept: {} -> {}",
+                before.settings, after.settings
+            ));
+        }
+        // I6: the server starts a computer only for a message that may.
+        if after.wakes > before.wakes {
+            let waiting: Vec<&String> = after
+                .messages
+                .iter()
+                .filter(|(_, seen)| {
+                    matches!(seen.state, S::Waiting | S::Sealed | S::Delivered)
+                        && matches!(seen.origin.as_deref(), Some("app" | "chat" | "launch"))
+                })
+                .map(|(id, _)| id)
+                .collect();
+            if waiting.is_empty() {
+                return Err(
+                    "I6: the server started the computer and no unstarted message of a person waits"
+                        .into(),
+                );
+            }
+            if !self.plan {
+                return Err("I6: the server started the computer without a plan".into());
+            }
+            for id in waiting {
+                let known = self.known.get_mut(id).unwrap();
+                known.wakes += 1;
+                if known.wakes > 3 && !gaps::open(Gap::WakeRule) {
+                    return Err(format!(
+                        "I6: the computer was started {} times for {id}; the rule stops at 3",
+                        known.wakes
+                    ));
+                }
+            }
+            events.push(format!("wake_started wakes={}", after.wakes));
+        }
+        for (file, state) in &after.files {
+            if before.files.get(file).is_some_and(|was| was == "ready") && state != "ready" {
+                events.push(format!("files_released file={file} code={state}"));
+            }
+        }
+        Ok(events)
+    }
+}

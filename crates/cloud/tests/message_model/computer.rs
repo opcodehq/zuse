@@ -1,0 +1,244 @@
+//! The computer: one runtime process that leases commands, runs their turns
+//! and reports. Its journal and unsent reports are on its disk and survive a
+//! kill; the process does not.
+//!
+//! It follows `crates/cloud-runtime/src/{mailbox,task_progress}.rs`: a
+//! restarted new runtime reports each turn it had started as lost and asks
+//! about each it had only admitted before running it; an old runtime knows
+//! nothing of that and the server ends what it had.
+use super::*;
+use std::collections::{BTreeMap, VecDeque};
+use wire::ExecutionState as E;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Phase {
+    /// Leased; the process has not durably taken it yet.
+    Leased,
+    /// Durably taken, and the server is told so (or will be).
+    Admitted,
+    /// It told the server it starts.
+    Starting,
+    Running,
+    /// Its first tool call or output happened.
+    Acted,
+    Ended,
+}
+
+/// One leased command, as the computer read it.
+#[derive(Clone, Debug)]
+pub(super) struct Turn {
+    pub command: String,
+    pub order: i64,
+    pub fingerprint: String,
+    pub token: String,
+    /// The message id the computer was given for it.
+    pub seen_as: String,
+    pub text: String,
+    /// What it runs with: sandbox and plan mode, as sent.
+    pub sandbox: Value,
+    pub plan: Value,
+    pub cut_off: bool,
+    pub phase: Phase,
+    pub acked: bool,
+    pub revision: i64,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct Report {
+    pub command: String,
+    pub revision: i64,
+    pub state: E,
+    pub code: Option<&'static str>,
+    /// The plan's additive field. `None` on an old runtime.
+    pub acted: Option<bool>,
+}
+
+pub(super) struct Computer {
+    /// A runtime without `acted` and without the message lifecycle.
+    pub old: bool,
+    pub alive: bool,
+    pub generation: i64,
+    pub journal: BTreeMap<String, Turn>,
+    pub outbox: VecDeque<Report>,
+}
+
+impl Computer {
+    pub(super) fn new(old: bool) -> Self {
+        Self {
+            old,
+            alive: true,
+            generation: 1,
+            journal: BTreeMap::new(),
+            outbox: VecDeque::new(),
+        }
+    }
+
+    /// A lease arrived. One the journal already has is the same command.
+    pub(super) fn take(&mut self, lease: &zuse_protocol::cloud_commands::RuntimeLease, opened: &Value) {
+        let command = lease.command.command_id.clone();
+        if let Some(turn) = self.journal.get_mut(&command) {
+            // Handed out again after a restart: the newest lease answers it.
+            turn.token = lease.lease_token.clone();
+            if turn.phase == Phase::Leased {
+                turn.acked = false;
+            }
+            return;
+        }
+        let request = &opened["payload"]["request"];
+        self.journal.insert(
+            command.clone(),
+            Turn {
+                command,
+                order: lease.workspace_sequence,
+                fingerprint: lease.command.fingerprint.clone(),
+                token: lease.lease_token.clone(),
+                seen_as: opened["payload"]["messageId"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned(),
+                text: request["prompt"].as_str().unwrap_or_default().to_owned(),
+                sandbox: request["sandbox"].clone(),
+                plan: request["plan"].clone(),
+                cut_off: opened["runtimeBinding"]["cutOff"] == true,
+                phase: Phase::Leased,
+                acked: false,
+                revision: 0,
+            },
+        );
+    }
+
+    /// Turns in `phase`, oldest lease first.
+    pub(super) fn in_phase(&self, phase: Phase) -> Vec<String> {
+        let mut turns: Vec<&Turn> = self
+            .journal
+            .values()
+            .filter(|turn| turn.phase == phase)
+            .collect();
+        turns.sort_by_key(|turn| turn.order);
+        turns.iter().map(|turn| turn.command.clone()).collect()
+    }
+
+    /// Whether a turn occupies the conversation on the computer.
+    pub(super) fn busy(&self) -> bool {
+        self.journal.values().any(|turn| {
+            matches!(
+                turn.phase,
+                Phase::Starting | Phase::Running | Phase::Acted
+            )
+        })
+    }
+
+    fn append(&mut self, command: &str, state: E, code: Option<&'static str>, acted: Option<bool>) {
+        let turn = self.journal.get_mut(command).expect("a journaled turn");
+        turn.revision += 1;
+        let acted = if self.old { None } else { acted };
+        self.outbox.push_back(Report {
+            command: command.into(),
+            revision: turn.revision,
+            state,
+            code,
+            acted,
+        });
+    }
+
+    /// Move a turn on by one phase and write the report that says so.
+    pub(super) fn advance(&mut self, command: &str, to: Phase, code: Option<&'static str>) {
+        let from = self.journal[command].phase;
+        match to {
+            Phase::Admitted => {}
+            Phase::Starting => self.append(command, E::Starting, None, None),
+            Phase::Running => self.append(command, E::Running, None, Some(false)),
+            // A report of its own only where the server can read `acted`.
+            Phase::Acted if !self.old => self.append(command, E::Running, None, Some(true)),
+            Phase::Acted => {}
+            Phase::Ended => {
+                let state = if code.is_some() { E::Failed } else { E::Completed };
+                let acted = from >= Phase::Acted;
+                self.append(command, state, code, Some(acted));
+            }
+            Phase::Leased => unreachable!("a turn is never leased twice in its journal"),
+        }
+        self.journal.get_mut(command).unwrap().phase = to;
+    }
+
+    pub(super) fn kill(&mut self) {
+        self.alive = false;
+    }
+
+    /// The process starts again on the same disk, as generation `generation`.
+    /// Returns what it did with each turn it had, for the trace.
+    pub(super) fn restart(&mut self, generation: i64) -> Vec<String> {
+        self.alive = true;
+        self.generation = generation;
+        let mut said = vec![];
+        let commands: Vec<String> = self.journal.keys().cloned().collect();
+        for command in commands {
+            let phase = self.journal[&command].phase;
+            match phase {
+                // Never durably taken: the server hands it out again.
+                Phase::Leased => {
+                    self.journal.remove(&command);
+                    said.push(format!("{command}: forgotten, never taken"));
+                }
+                Phase::Running | Phase::Acted => {
+                    self.append(
+                        &command,
+                        E::OutcomeUnknown,
+                        Some("runtime-process-lost"),
+                        Some(phase == Phase::Acted),
+                    );
+                    self.journal.get_mut(&command).unwrap().phase = Phase::Ended;
+                    said.push(format!("{command}: lost while running"));
+                }
+                Phase::Admitted | Phase::Starting if self.old => {
+                    // It gave up what it had; the server ends it by the
+                    // generation, and takes no report for it.
+                    self.journal.get_mut(&command).unwrap().phase = Phase::Ended;
+                    said.push(format!("{command}: given up (old runtime)"));
+                }
+                Phase::Admitted | Phase::Starting => {
+                    // Ask the server before it may start.
+                    self.append(&command, E::Starting, None, None);
+                    self.journal.get_mut(&command).unwrap().phase = Phase::Starting;
+                    said.push(format!("{command}: carried, asking the server"));
+                }
+                Phase::Ended => {}
+            }
+        }
+        if self.old {
+            // Its unsent reports named the old generation.
+            self.outbox.clear();
+        }
+        said
+    }
+
+    /// The server answered the head report.
+    pub(super) fn reported(&mut self, answer: &Result<Value, String>) -> String {
+        let Some(report) = self.outbox.front().cloned() else {
+            return "nothing to report".into();
+        };
+        match answer {
+            Ok(value) if value["superseded"] == true => {
+                // The server ended it meanwhile: it must not run here.
+                self.outbox.retain(|other| other.command != report.command);
+                if let Some(turn) = self.journal.get_mut(&report.command) {
+                    turn.phase = Phase::Ended;
+                }
+                format!("superseded as {}", value["state"])
+            }
+            Ok(_) => {
+                self.outbox.pop_front();
+                "taken".into()
+            }
+            Err(code) if code == "cloud_task_progress_runtime_fenced" => {
+                // Disowned: drop every report for it, never run it.
+                self.outbox.retain(|other| other.command != report.command);
+                if let Some(turn) = self.journal.get_mut(&report.command) {
+                    turn.phase = Phase::Ended;
+                }
+                "disowned".into()
+            }
+            Err(code) => format!("kept ({code})"),
+        }
+    }
+}

@@ -1,0 +1,792 @@
+//! One run: the actors, the one scheduler that picks whose step is next, the
+//! fake clock, and the checks after every step.
+//!
+//! Nothing here runs concurrently and nothing sleeps. A step is one actor
+//! doing one thing (one request handled, one report sent, one process
+//! killed); the seed alone decides the order, so a failing seed replays.
+use super::*;
+use client::{Answer, Client, Packet, RowState};
+use computer::{Computer, Phase};
+use lifecycle::Machine;
+use model::{Did, Known, Model, S, Snapshot};
+use server::Reply;
+use zuse_protocol::messages::{Act, Intent, Verb};
+
+#[derive(Clone, Debug)]
+pub(super) enum Step {
+    Compose { client: usize, file: bool, plan: bool, queue: bool },
+    Upload { client: usize, commit: bool },
+    Send { client: usize },
+    Cancel { client: usize, id: String },
+    Retry { client: usize, id: String },
+    Dismiss { client: usize, id: String },
+    ClientCrash(usize),
+    ClientStart(usize),
+    /// The person goes to another workspace, or comes back.
+    Switch(usize),
+    Acknowledge(usize),
+    /// A server takes a request. `answer=false`: it crashed after its commit.
+    Handle { packet: usize, server: usize, answer: bool },
+    DropRequest(usize),
+    DuplicateRequest(usize),
+    /// A copy of a request under the same id with other bytes.
+    OtherBytes(usize),
+    /// A copy of a request as another client version words it.
+    OtherShape(usize),
+    Hear(usize),
+    DropReply(usize),
+    DuplicateReply(usize),
+    Drain(usize),
+    Liveness(usize),
+    Backstop(usize),
+    Sweep(usize),
+    Lease,
+    Admit(String),
+    Ack(String),
+    Begin(String),
+    Run(String),
+    Act(String),
+    End { command: String, failed: bool },
+    /// Send the oldest unsent report. `heard=false`: the answer was lost.
+    Report { heard: bool },
+    Kill,
+    Restart,
+    Sleep,
+    PauseDone,
+    WakeDone { ok: bool },
+    Tick(i64),
+    PlanLost,
+    PlanBack,
+}
+
+pub(super) struct World<'a> {
+    pub db: &'a db::Db,
+    pub seed: u64,
+    pub rng: rng::Rng,
+    pub clock: i64,
+    pub objects: Arc<objects::Store>,
+    pub servers: Vec<Arc<RuntimeControl>>,
+    pub clients: Vec<Client>,
+    pub computer: Computer,
+    pub requests: Vec<Packet>,
+    pub replies: Vec<Answer>,
+    pub model: Model,
+    pub last: Snapshot,
+    pub trace: Vec<String>,
+    pub steps: usize,
+    /// Messages each client may still write.
+    pub budget: usize,
+    sleeps: u32,
+}
+
+impl<'a> World<'a> {
+    /// A fresh computer with its launch message accepted and nothing run.
+    pub(super) async fn new(db: &'a db::Db, seed: u64, old_runtime: bool) -> World<'a> {
+        db.reset().await;
+        let objects = Arc::new(objects::Store::default());
+        let servers = vec![db.server(objects.clone()), db.server(objects.clone())];
+        db.computer(&servers[0], old_runtime).await;
+        let mut model = Model {
+            plan: true,
+            ..Model::default()
+        };
+        let launch = db.ids.launch_message();
+        model.known.insert(
+            launch.clone(),
+            Known {
+                text: db::LAUNCH_TEXT.into(),
+                accepted: true,
+                ..Known::default()
+            },
+        );
+        model.order.push(launch.clone());
+        model
+            .attempt_of
+            .insert(db.ids.launch_command(), (launch, 1));
+        let last = Snapshot::load(db).await;
+        World {
+            db,
+            seed,
+            rng: rng::Rng::new(seed),
+            clock: db::T0,
+            objects,
+            servers,
+            clients: vec![Client::new(0), Client::new(1)],
+            computer: Computer::new(old_runtime),
+            requests: vec![],
+            replies: vec![],
+            model,
+            last,
+            trace: vec![],
+            steps: 0,
+            budget: 3,
+            sleeps: 0,
+        }
+    }
+
+    fn ids(&self) -> &db::Ids {
+        &self.db.ids
+    }
+    fn machine(&self) -> Machine {
+        lifecycle::machine(&self.last.workspace)
+    }
+
+    /// Every step some actor could take now, with how often to pick it.
+    pub(super) fn enabled(&self) -> Vec<(u32, Step)> {
+        let mut steps: Vec<(u32, Step)> = vec![];
+        let machine = self.machine();
+        for client in &self.clients {
+            let c = client.name;
+            if !client.up {
+                steps.push((6, Step::ClientStart(c)));
+                continue;
+            }
+            if client.outbox.len() < self.budget {
+                steps.push((
+                    5,
+                    Step::Compose {
+                        client: c,
+                        file: false,
+                        plan: false,
+                        queue: false,
+                    },
+                ));
+            }
+            if let Some(row) = client.head() {
+                if row.frozen.is_none() {
+                    steps.push((8, Step::Upload { client: c, commit: true }));
+                    steps.push((1, Step::Upload { client: c, commit: false }));
+                }
+            }
+            if client.next_packet().is_some() {
+                steps.push((8, Step::Send { client: c }));
+            }
+            for row in &client.outbox {
+                let seen = self.last.messages.get(&row.id);
+                let unanswered = row.state == RowState::Sending && row.frozen.is_some();
+                let waiting = row.state == RowState::Sent
+                    && seen.is_some_and(|seen| matches!(seen.state, S::Waiting | S::Sealed));
+                if !row.cancelling && (unanswered || waiting) {
+                    steps.push((1, Step::Cancel { client: c, id: row.id.clone() }));
+                }
+            }
+            for (id, seen) in &self.last.messages {
+                if matches!(seen.state, S::Failed | S::Interrupted) && seen.notice {
+                    steps.push((3, Step::Retry { client: c, id: id.clone() }));
+                    steps.push((1, Step::Dismiss { client: c, id: id.clone() }));
+                }
+            }
+            steps.push((1, Step::ClientCrash(c)));
+            steps.push((1, Step::Switch(c)));
+            if client.open
+                && client
+                    .outbox
+                    .iter()
+                    .any(|row| matches!(row.state, RowState::Refused(_) | RowState::Cancelled))
+            {
+                steps.push((6, Step::Acknowledge(c)));
+            }
+        }
+        for packet in 0..self.requests.len() {
+            for server in 0..self.servers.len() {
+                steps.push((6, Step::Handle { packet, server, answer: true }));
+                steps.push((1, Step::Handle { packet, server, answer: false }));
+            }
+            steps.push((1, Step::DropRequest(packet)));
+            steps.push((1, Step::DuplicateRequest(packet)));
+            if matches!(self.requests[packet], Packet::Submit { .. }) {
+                steps.push((1, Step::OtherBytes(packet)));
+                steps.push((1, Step::OtherShape(packet)));
+            }
+        }
+        for reply in 0..self.replies.len() {
+            steps.push((10, Step::Hear(reply)));
+            steps.push((1, Step::DropReply(reply)));
+            steps.push((1, Step::DuplicateReply(reply)));
+        }
+        for server in 0..self.servers.len() {
+            steps.push((6, Step::Drain(server)));
+            steps.push((1, Step::Liveness(server)));
+            steps.push((1, Step::Sweep(server)));
+            if !self.computer.alive && machine == Machine::Up {
+                steps.push((3, Step::Backstop(server)));
+            }
+        }
+        if self.computer.alive && machine == Machine::Up {
+            steps.push((8, Step::Lease));
+            for command in self.computer.in_phase(Phase::Leased) {
+                steps.push((8, Step::Admit(command)));
+            }
+            for turn in self.computer.journal.values() {
+                if turn.phase >= Phase::Admitted && !turn.acked && turn.phase != Phase::Ended {
+                    steps.push((6, Step::Ack(turn.command.clone())));
+                }
+            }
+            if !self.computer.busy() {
+                if let Some(command) = self.computer.in_phase(Phase::Admitted).first() {
+                    steps.push((8, Step::Begin(command.clone())));
+                }
+            }
+            for command in self.computer.in_phase(Phase::Starting) {
+                // It starts only once the server took what it said so far.
+                if !self.computer.outbox.iter().any(|r| r.command == command) {
+                    steps.push((8, Step::Run(command)));
+                }
+            }
+            for command in self.computer.in_phase(Phase::Running) {
+                steps.push((5, Step::Act(command.clone())));
+                steps.push((2, Step::End { command: command.clone(), failed: false }));
+                steps.push((1, Step::End { command, failed: true }));
+            }
+            for command in self.computer.in_phase(Phase::Acted) {
+                steps.push((6, Step::End { command: command.clone(), failed: false }));
+                steps.push((1, Step::End { command, failed: true }));
+            }
+            if !self.computer.outbox.is_empty() {
+                steps.push((10, Step::Report { heard: true }));
+                steps.push((1, Step::Report { heard: false }));
+            }
+            steps.push((2, Step::Kill));
+            if !self.last.busy() && !self.computer.busy() && self.computer.outbox.is_empty() && self.sleeps < 3 {
+                steps.push((2, Step::Sleep));
+            }
+        }
+        if !self.computer.alive && machine == Machine::Up {
+            steps.push((4, Step::Restart));
+        }
+        if machine == Machine::Pausing {
+            steps.push((8, Step::PauseDone));
+        }
+        if machine == Machine::Waking {
+            steps.push((8, Step::WakeDone { ok: true }));
+            steps.push((2, Step::WakeDone { ok: false }));
+        }
+        steps.push((3, Step::Tick(1_000)));
+        steps.push((3, Step::Tick(31_000)));
+        steps.push((2, Step::Tick(301_000)));
+        steps.push((1, Step::Tick(1_260_000)));
+        steps.push((1, if self.model.plan { Step::PlanLost } else { Step::PlanBack }));
+        steps
+    }
+
+    /// Let the seed pick the next step, and fill in what it leaves open.
+    pub(super) fn choose(&mut self) -> Step {
+        let steps = self.enabled();
+        let total: u32 = steps.iter().map(|(weight, _)| weight).sum();
+        let mut at = self.rng.below(total as usize) as u32;
+        let mut picked = steps[0].1.clone();
+        for (weight, step) in steps {
+            if at < weight {
+                picked = step;
+                break;
+            }
+            at -= weight;
+        }
+        if let Step::Compose { client, .. } = picked {
+            picked = Step::Compose {
+                client,
+                file: self.rng.percent(25),
+                plan: self.rng.percent(40),
+                queue: self.rng.percent(50),
+            };
+        }
+        picked
+    }
+
+    fn say(&mut self, component: &str, text: String) {
+        self.trace.push(format!(
+            "#{:<4} t=+{:<8} {component:<9} {text}",
+            self.steps,
+            self.clock - db::T0
+        ));
+    }
+
+    /// Take one step, then check everything that must hold after any step.
+    pub(super) async fn step(&mut self, step: Step) -> Result<(), String> {
+        self.steps += 1;
+        let did = self.act(step).await?;
+        let after = Snapshot::load(self.db).await;
+        let events = self.model.observe(&self.last, &after, &did)?;
+        for event in events {
+            self.say("server", event);
+        }
+        invariants::files_kept(self, &after)?;
+        self.last = after;
+        Ok(())
+    }
+
+    async fn act(&mut self, step: Step) -> Result<Did, String> {
+        let mut did = Did::default();
+        let now = self.clock;
+        let ids = self.ids().clone();
+        match step {
+            Step::Compose { client, file, plan, queue } => {
+                let intent = if queue { Intent::Queue } else { Intent::Run };
+                let id = self.clients[client].compose(file, plan, intent);
+                self.model.known.insert(
+                    id.clone(),
+                    Known {
+                        by: Some(client),
+                        text: format!("text of {id}"),
+                        plan: Some(plan),
+                        ..Known::default()
+                    },
+                );
+                self.say(&format!("client-{client}"), format!("outbox_saved message={id} file={file} plan={plan} intent={intent:?}"));
+            }
+            Step::Upload { client, commit } => {
+                let Some(row) = self.clients[client].head().cloned() else {
+                    return Ok(did);
+                };
+                let name = row.file.clone().unwrap_or_default();
+                self.say(&format!("client-{client}"), format!("upload_started message={} commit={commit}", row.id));
+                match server::upload(&self.servers[0], &ids, &name, commit, now).await {
+                    Ok(Some(asset)) => {
+                        self.model.known.get_mut(&row.id).unwrap().file = Some(asset.asset_id.clone());
+                        self.clients[client].row(&row.id).freeze(vec![asset]);
+                        self.clients[client].chunked = None;
+                        self.say(&format!("client-{client}"), format!("upload_finished message={}", row.id));
+                    }
+                    Ok(None) => self.clients[client].chunked = Some(name),
+                    Err(code) => self.say(&format!("client-{client}"), format!("upload_failed message={} code={code}", row.id)),
+                }
+            }
+            Step::Send { client } => {
+                if let Some(packet) = self.clients[client].next_packet() {
+                    self.say(&format!("client-{client}"), format!("submit_sent {}", packet.label()));
+                    self.requests.push(packet);
+                }
+            }
+            Step::Cancel { client, id } => {
+                self.clients[client].row(&id).cancelling = true;
+                self.say(&format!("client-{client}"), format!("cancel_asked message={id}"));
+            }
+            Step::Retry { client, id } => {
+                let attempt = self.last.messages.get(&id).map_or(1, |seen| seen.attempt);
+                self.requests.push(Packet::Act {
+                    client,
+                    message: id.clone(),
+                    act: Act { verb: Verb::Retry, revision: None },
+                    key: format!("retry:{id}:{attempt}"),
+                });
+                self.say(&format!("client-{client}"), format!("retry_asked message={id} attempt={attempt}"));
+            }
+            Step::Dismiss { client, id } => {
+                let attempt = self.last.messages.get(&id).map_or(1, |seen| seen.attempt);
+                self.requests.push(Packet::Act {
+                    client,
+                    message: id.clone(),
+                    act: Act { verb: Verb::Dismiss, revision: None },
+                    key: format!("dismiss:{id}:{attempt}"),
+                });
+                self.say(&format!("client-{client}"), format!("dismiss_asked message={id}"));
+            }
+            Step::ClientCrash(client) => {
+                self.clients[client].crash();
+                self.say(&format!("client-{client}"), "crashed".into());
+            }
+            Step::ClientStart(client) => {
+                self.clients[client].up = true;
+                self.say(&format!("client-{client}"), "started".into());
+            }
+            Step::Switch(client) => {
+                self.clients[client].open = !self.clients[client].open;
+                let open = self.clients[client].open;
+                self.say(&format!("client-{client}"), format!("workspace_switched composer_open={open}"));
+            }
+            Step::Acknowledge(client) => {
+                let saved = self.clients[client].acknowledge();
+                self.say(&format!("client-{client}"), format!("drafts_saved {saved:?}"));
+            }
+            Step::Handle { packet, server, answer } => {
+                let packet = self.requests.remove(packet);
+                let control = self.servers[server].clone();
+                let reply = match &packet {
+                    Packet::Submit { submit, shape, .. } => {
+                        server::submit(&control, &ids, submit, *shape, now).await
+                    }
+                    Packet::Act { message, act, key, .. } => {
+                        server::act(&control, &ids, message, act, key, now).await
+                    }
+                };
+                let heard = match &reply {
+                    Reply::Receipt(_) => "receipt",
+                    Reply::Refused(_) => "refused",
+                    Reply::None(_) => "none",
+                };
+                match (&packet, &reply) {
+                    (Packet::Submit { submit, .. }, _) => {
+                        did.submit = Some((submit.message_id.clone(), heard));
+                        if let Reply::Receipt(receipt) = &reply {
+                            let known = self.model.known.get_mut(&submit.message_id).unwrap();
+                            known.accepted = true;
+                            known.cancelled |= receipt.state == zuse_protocol::messages::MessageState::Cancelled;
+                        }
+                    }
+                    (Packet::Act { message, act, .. }, Reply::Receipt(receipt)) => match act.verb {
+                        Verb::Retry => did.retry = Some(message.clone()),
+                        Verb::Dismiss => did.dismiss = Some(message.clone()),
+                        Verb::Cancel => {
+                            if receipt.state == zuse_protocol::messages::MessageState::Cancelled {
+                                if let Some(known) = self.model.known.get_mut(message) {
+                                    known.cancelled = true;
+                                }
+                            }
+                        }
+                        _ => {}
+                    },
+                    _ => {}
+                }
+                let text = match &reply {
+                    Reply::Receipt(receipt) => format!("receipt state={:?} held={:?} attempt={}", receipt.state, receipt.held_reason, receipt.attempt),
+                    Reply::Refused(refusal) => format!("refused reason={:?} code={}", refusal.reason, refusal.code),
+                    Reply::None(why) => format!("no answer ({why})"),
+                };
+                self.say(&format!("api-{server}"), format!("handled {} -> {text}", packet.label()));
+                if answer {
+                    self.replies.push(Answer { to: packet, reply });
+                } else {
+                    // The process died after its commit: the reply is lost and
+                    // a new process has none of the old one's memory.
+                    self.servers[server] = self.db.server(self.objects.clone());
+                    self.say(&format!("api-{server}"), "crashed after its commit; restarted".into());
+                }
+            }
+            Step::DropRequest(packet) => {
+                let packet = self.requests.remove(packet);
+                self.say("network", format!("request_dropped {}", packet.label()));
+            }
+            Step::DuplicateRequest(packet) => {
+                let copy = self.requests[packet].clone();
+                self.say("network", format!("request_duplicated {}", copy.label()));
+                self.requests.push(copy);
+            }
+            Step::OtherBytes(packet) => {
+                let mut copy = self.requests[packet].clone();
+                if let Packet::Submit { submit, .. } = &mut copy {
+                    submit.content.text.push_str(" (other bytes)");
+                }
+                self.say("network", format!("request_other_bytes {}", copy.label()));
+                self.requests.push(copy);
+            }
+            Step::OtherShape(packet) => {
+                let mut copy = self.requests[packet].clone();
+                if let Packet::Submit { shape, .. } = &mut copy {
+                    *shape += 1;
+                }
+                self.say("network", format!("request_other_shape {}", copy.label()));
+                self.requests.push(copy);
+            }
+            Step::Hear(reply) => {
+                let answer = self.replies.remove(reply);
+                let client = answer.to.client();
+                if self.clients[client].up {
+                    let made = self.clients[client].hear(&answer);
+                    self.say(&format!("client-{client}"), format!("heard {} -> {made}", answer.to.label()));
+                } else {
+                    self.say("network", format!("reply_dropped {} (client down)", answer.to.label()));
+                }
+            }
+            Step::DropReply(reply) => {
+                let answer = self.replies.remove(reply);
+                self.say("network", format!("reply_dropped {}", answer.to.label()));
+            }
+            Step::DuplicateReply(reply) => {
+                let copy = self.replies[reply].clone();
+                self.say("network", format!("reply_duplicated {}", copy.to.label()));
+                self.replies.push(copy);
+            }
+            Step::Drain(server) => {
+                let said = server::drain(&self.servers[server], &ids, now).await;
+                self.say(&format!("worker-{server}"), format!("drain {said}"));
+            }
+            Step::Liveness(server) => {
+                let said = server::liveness(&self.servers[server], now).await;
+                self.say(&format!("worker-{server}"), format!("liveness {said}"));
+            }
+            Step::Backstop(server) => {
+                let said = server::backstop(&self.servers[server], now).await;
+                self.say(&format!("worker-{server}"), format!("forced_sleep {said}"));
+            }
+            Step::Sweep(server) => {
+                let said = server::sweep(&self.servers[server], now).await;
+                self.say(&format!("worker-{server}"), format!("file_sweep {said}"));
+            }
+            Step::Lease => match server::lease(&self.servers[0], &ids, now).await {
+                Ok(leases) => {
+                    for lease in &leases {
+                        let opened = server::open(&self.servers[0], &ids, lease).await;
+                        let command = lease.command.command_id.clone();
+                        self.computer.take(lease, &opened);
+                        let owner: Option<(String, i32)> = sqlx::query_as("SELECT message_id,attempt FROM zuse_rust_task_command_queue WHERE workspace_id=$1 AND claimed_command_id=$2")
+                            .bind(&ids.workspace).bind(&command).fetch_optional(&self.db.pool).await.unwrap();
+                        let Some((message, attempt)) = owner else {
+                            return Err(format!("I1/I10: the computer was given {command}, which is no message's current attempt"));
+                        };
+                        self.model.attempt_of.insert(command.clone(), (message.clone(), attempt as i64));
+                        self.say("runtime", format!("claimed message={message} attempt={attempt} command={command}"));
+                        invariants::as_sent(self, &command)?;
+                    }
+                    if leases.is_empty() {
+                        self.say("runtime", "lease: nothing".into());
+                    }
+                }
+                Err(code) => self.say("runtime", format!("lease refused code={code}")),
+            },
+            Step::Admit(command) => {
+                self.computer.advance(&command, Phase::Admitted, None);
+                self.say("runtime", format!("admitted command={command}"));
+            }
+            Step::Ack(command) => {
+                let turn = self.computer.journal[&command].clone();
+                match server::ack(&self.servers[1], &ids, &command, &turn.token, &turn.fingerprint, now).await {
+                    Ok(()) => {
+                        self.computer.journal.get_mut(&command).unwrap().acked = true;
+                        self.say("runtime", format!("delivery_acknowledged command={command}"));
+                    }
+                    Err(code) => {
+                        // A lease from before a restart is answered by the next one.
+                        self.say("runtime", format!("delivery_ack refused command={command} code={code}"));
+                        if code != "cloud_command_lease_fenced" && code != "cloud_mailbox_lease_fenced" {
+                            self.computer.journal.get_mut(&command).unwrap().acked = true;
+                        }
+                    }
+                }
+            }
+            Step::Begin(command) => {
+                self.computer.advance(&command, Phase::Starting, None);
+                self.say("runtime", format!("starting command={command}"));
+            }
+            Step::Run(command) => {
+                invariants::may_start(self, &command)?;
+                self.computer.advance(&command, Phase::Running, None);
+                let (message, attempt) = self.model.attempt_of[&command].clone();
+                self.model.known.get_mut(&message).unwrap().starts.push((attempt, command.clone()));
+                self.say("runtime", format!("started message={message} attempt={attempt} command={command}"));
+            }
+            Step::Act(command) => {
+                self.computer.advance(&command, Phase::Acted, None);
+                let (message, attempt) = self.model.attempt_of[&command].clone();
+                self.model.known.get_mut(&message).unwrap().acted.insert(attempt);
+                self.say("runtime", format!("acted message={message} attempt={attempt}"));
+            }
+            Step::End { command, failed } => {
+                self.computer.advance(&command, Phase::Ended, failed.then_some("harness_crash"));
+                let (message, attempt) = self.model.attempt_of[&command].clone();
+                if !failed {
+                    self.model.known.get_mut(&message).unwrap().finished = true;
+                }
+                self.say("runtime", format!("{} message={message} attempt={attempt}", if failed { "failed" } else { "finished" }));
+            }
+            Step::Report { heard } => {
+                let Some(report) = self.computer.outbox.front().cloned() else {
+                    return Ok(did);
+                };
+                let fingerprint = self.computer.journal[&report.command].fingerprint.clone();
+                let answer = server::report(&self.servers[1], &ids, &report, &fingerprint, now).await;
+                let text = match &answer {
+                    Ok(value) => value.to_string(),
+                    Err(code) => format!("error {code}"),
+                };
+                let made = if heard {
+                    self.computer.reported(&answer)
+                } else {
+                    "answer lost: it reports again".into()
+                };
+                self.say("runtime", format!("report command={} revision={} state={} acted={:?} -> {text} ({made})", report.command, report.revision, serde_json::to_value(report.state).unwrap(), report.acted));
+            }
+            Step::Kill => {
+                self.computer.kill();
+                self.say("runtime", "killed".into());
+            }
+            Step::Restart => {
+                let generation = self.computer.generation + 1;
+                lifecycle::bootstrap(self.db, generation, self.computer.old).await;
+                lifecycle::renew(self.db, now).await;
+                let said = self.computer.restart(generation);
+                self.say("runtime", format!("runtime_restarted generation={generation} {said:?}"));
+            }
+            Step::Sleep => {
+                self.sleeps += 1;
+                let op = format!("idle-sleep-{}", self.sleeps);
+                lifecycle::sleep(self.db, &op, now).await;
+                self.computer.kill();
+                let hook = server::pause_completed(&self.servers[0], &ids, &op, now).await;
+                self.say("lifecycle", format!("slept (idle); pause hook: {hook}"));
+            }
+            Step::PauseDone => {
+                if let Some(op) = lifecycle::pause_done(self.db, now).await {
+                    self.computer.kill();
+                    let hook = server::pause_completed(&self.servers[0], &ids, &op, now).await;
+                    self.say("lifecycle", format!("pause completed; pause hook: {hook}"));
+                }
+            }
+            Step::WakeDone { ok } => {
+                match lifecycle::wake_done(self.db, ok, self.computer.old, now).await {
+                    Some(generation) => {
+                        let said = self.computer.restart(generation);
+                        self.say("lifecycle", format!("wake succeeded generation={generation}"));
+                        self.say("runtime", format!("runtime_restarted generation={generation} {said:?}"));
+                    }
+                    None => self.say("lifecycle", format!("wake_failed ok={ok}")),
+                }
+            }
+            Step::Tick(ms) => {
+                self.clock += ms;
+                if self.computer.alive && self.machine() == Machine::Up {
+                    lifecycle::renew(self.db, self.clock).await;
+                }
+                self.say("clock", format!("+{ms}ms"));
+            }
+            Step::PlanLost => {
+                self.db.plan(false).await;
+                self.model.plan = false;
+                self.say("billing", "plan lost".into());
+            }
+            Step::PlanBack => {
+                self.db.plan(true).await;
+                self.model.plan = true;
+                self.say("billing", "plan back".into());
+            }
+        }
+        Ok(did)
+    }
+
+    /// No more faults and nothing new: every actor does its part, in a fixed
+    /// order, until a whole round and every timer change nothing.
+    pub(super) async fn settle(&mut self) -> Result<(), String> {
+        self.say("scheduler", "settling: no more faults".into());
+        let mut quiet = 0;
+        for _round in 0..400 {
+            let before = self.fingerprint();
+            for client in 0..self.clients.len() {
+                if !self.clients[client].up {
+                    self.step(Step::ClientStart(client)).await?;
+                }
+                if !self.clients[client].open {
+                    self.step(Step::Switch(client)).await?;
+                }
+                self.step(Step::Acknowledge(client)).await?;
+                if self.clients[client].head().is_some_and(|row| row.frozen.is_none()) {
+                    self.step(Step::Upload { client, commit: true }).await?;
+                }
+                let waiting = self.requests.iter().any(|p| p.client() == client)
+                    || self.replies.iter().any(|a| a.to.client() == client);
+                if !waiting && self.clients[client].next_packet().is_some() {
+                    self.step(Step::Send { client }).await?;
+                }
+            }
+            while !self.requests.is_empty() {
+                self.step(Step::Handle { packet: 0, server: 0, answer: true }).await?;
+            }
+            while !self.replies.is_empty() {
+                self.step(Step::Hear(0)).await?;
+            }
+            self.step(Step::Drain(0)).await?;
+            match self.machine() {
+                Machine::Pausing => self.step(Step::PauseDone).await?,
+                Machine::Waking => self.step(Step::WakeDone { ok: true }).await?,
+                Machine::Up if !self.computer.alive => self.step(Step::Restart).await?,
+                _ => {}
+            }
+            if self.computer.alive && self.machine() == Machine::Up {
+                self.step(Step::Lease).await?;
+                for command in self.computer.in_phase(Phase::Leased) {
+                    self.step(Step::Admit(command)).await?;
+                }
+                let unacked: Vec<String> = self
+                    .computer
+                    .journal
+                    .values()
+                    .filter(|turn| turn.phase >= Phase::Admitted && turn.phase != Phase::Ended && !turn.acked)
+                    .map(|turn| turn.command.clone())
+                    .collect();
+                for command in unacked {
+                    self.step(Step::Ack(command)).await?;
+                }
+                for _ in 0..self.computer.outbox.len() {
+                    self.step(Step::Report { heard: true }).await?;
+                }
+                if !self.computer.busy() {
+                    if let Some(command) = self.computer.in_phase(Phase::Admitted).first().cloned() {
+                        self.step(Step::Begin(command)).await?;
+                    }
+                }
+                for command in self.computer.in_phase(Phase::Starting) {
+                    if !self.computer.outbox.iter().any(|r| r.command == command) {
+                        self.step(Step::Run(command)).await?;
+                    }
+                }
+                for command in self.computer.in_phase(Phase::Running) {
+                    self.step(Step::Act(command)).await?;
+                }
+                for command in self.computer.in_phase(Phase::Acted) {
+                    self.step(Step::End { command, failed: false }).await?;
+                }
+                for _ in 0..self.computer.outbox.len() {
+                    self.step(Step::Report { heard: true }).await?;
+                }
+            }
+            self.step(Step::Sweep(0)).await?;
+            if self.fingerprint() != before {
+                quiet = 0;
+                continue;
+            }
+            // Nothing moved: let each timer of the plan pass once more.
+            quiet += 1;
+            match quiet {
+                1 => self.step(Step::Tick(31_000)).await?,
+                2 => self.step(Step::Tick(301_000)).await?,
+                3 => self.step(Step::Tick(31_000)).await?,
+                _ => {
+                    self.say("scheduler", "quiescent".into());
+                    return Ok(());
+                }
+            }
+        }
+        Err("liveness: the run never came to rest in 400 rounds".into())
+    }
+
+    /// Everything that changes while a run still moves, clock aside.
+    fn fingerprint(&self) -> String {
+        let messages: Vec<String> = self
+            .last
+            .messages
+            .iter()
+            .map(|(id, seen)| format!("{id}:{:?}:{}:{:?}:{}", seen.state, seen.attempt, seen.held, seen.notice))
+            .collect();
+        let rows: Vec<String> = self
+            .clients
+            .iter()
+            .flat_map(|client| client.outbox.iter().map(|row| format!("{}:{:?}:{}", row.id, row.state, row.cancelling)))
+            .collect();
+        let turns: Vec<String> = self
+            .computer
+            .journal
+            .values()
+            .map(|turn| format!("{}:{:?}:{}", turn.command, turn.phase, turn.acked))
+            .collect();
+        format!(
+            "{messages:?}|{rows:?}|{turns:?}|{}|{:?}|{}|{:?}|{}",
+            self.computer.outbox.len(),
+            self.machine(),
+            self.computer.alive,
+            self.last.files,
+            self.last.wakes,
+        )
+    }
+
+    /// What a failure prints: the seed, the rule, and the steps that led there.
+    pub(super) fn report(&self, violation: &str) -> String {
+        let from = self.trace.len().saturating_sub(400);
+        format!(
+            "\n=== message model: seed {} failed at step {} ===\n{violation}\n\nreplay: ZUSE_MODEL_SEED={} (runtime: {})\n\n--- trace (last {} lines) ---\n{}\n",
+            self.seed,
+            self.steps,
+            self.seed,
+            if self.computer.old { "old" } else { "new" },
+            self.trace.len() - from,
+            self.trace[from..].join("\n"),
+        )
+    }
+}
