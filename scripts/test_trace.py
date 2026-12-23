@@ -73,9 +73,9 @@ class Lines(unittest.TestCase):
 
     def test_json_line_of_the_fixed_schema(self):
         line = json.dumps({"ts": "2026-12-23T11:00:02Z", "level": "info", "component": "runtime", "event": "claimed",
-                           "workspace": WS, "message": "m-1", "ref": "7KQ2M9XA", "attempt": 1})
+                           "workspace": WS, "message_id": "m-1", "ref": "7KQ2M9XA", "attempt": 1})
         entry = trace.parse_line(line, "runtime-file")
-        self.assertEqual((entry.component, entry.level, entry.fields["event"], entry.fields["message"]), ("runtime", "INFO", "claimed", "m-1"))
+        self.assertEqual((entry.component, entry.level, entry.fields["event"], entry.fields["message_id"], entry.message), ("runtime", "INFO", "claimed", "m-1", "claimed"))
 
     def test_supervisor_line_has_no_time_and_takes_the_one_above(self):
         above = at("2026-12-23T11:00:00Z")

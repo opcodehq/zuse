@@ -75,7 +75,7 @@ REDACTIONS = (
     (re.compile(r"\b((?:postgres(?:ql)?|mysql|redis|amqps?|mongodb(?:\+srv)?)://)\S+", re.I), r"\1<redacted>"),
     (re.compile(r"\b(https?://)[^/\s:@]+:[^/\s@]+@", re.I), r"\1<redacted>@"),
     # A URL keeps its origin and path; the query (signatures, tokens) goes.
-    (re.compile(r"\b(https?://[^\s?#\"'<>]+)[?#][^\s\"'<>]*", re.I), r"\1?<redacted>"),
+    (re.compile(r"\b(https?://[^\s?#\"'<>]+)[?#][^\s\"'<>]*", re.I), r"\1?[redacted]"),
     (re.compile(r"\b(Bearer|Basic|DPoP)\s+[A-Za-z0-9._~+/=-]{8,}", re.I), r"\1 <redacted>"),
     (re.compile(r"\beyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}(?:\.[A-Za-z0-9_-]*)?"), "<redacted-jwt>"),
     (re.compile(r"\b(?:sk|pk|rk)-[A-Za-z0-9_-]{16,}|\bgh[pousr]_[A-Za-z0-9]{20,}|\bgithub_pat_[A-Za-z0-9_]{20,}"
