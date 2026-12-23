@@ -106,7 +106,7 @@ pub(super) struct Intake {
     services: OnceLock<IssueServices>,
     trackers: tokio::sync::Mutex<HashMap<IssueTracker, (Instant, Arc<Tracker>)>>,
     /// Journal position each chat was last read at for pull requests.
-    read_to: Mutex<HashMap<String, u64>>,
+    read_to: Mutex<HashMap<String, Reading>>,
     task: Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
 impl Drop for Intake {
@@ -186,6 +186,18 @@ impl Intake {
 fn wait(failures: u32) -> i64 {
     (INTERVAL_MS << failures.min(4)).min(MAX_WAIT_MS)
 }
+/// How far a run's chat was read. Its transcript is written a moment after its
+/// journal, so a chat that stopped is read once more later before it is left alone.
+#[derive(Clone, Copy)]
+struct Reading {
+    cursor: u64,
+    first_at: i64,
+    last_at: i64,
+    /// No other run shares the chat, so pull requests it owns are this run's.
+    alone: bool,
+}
+const TRANSCRIPT_LAG_MS: i64 = 10_000;
+
 /// One issue across sites and trackers.
 fn identity(issue: &TrackedIssue) -> String {
     format!("{}:{}:{}", issue.tracker.source(), issue.site, issue.key)
@@ -648,8 +660,8 @@ impl Automations {
             answer.reviewed = true;
             save(answer);
         }
-        if let Some((cursor, _)) = opened {
-            lock(&self.inner.issues.read_to).insert(run.to_owned(), cursor);
+        if let Some((reading, _)) = opened {
+            lock(&self.inner.issues.read_to).insert(run.to_owned(), reading);
         }
         Ok(())
     }
@@ -684,45 +696,40 @@ impl Automations {
         )?;
         Some(crate::chat_links::zuse_conversation_link(chat, &locator))
     }
-    /// Pull requests the run's chat opened, or `None` when the chat hasn't
-    /// moved since it was last read. A chat that several issues continue
-    /// counts each one for the issue it was working on. Comes with where the
-    /// reading started, so later work is read next time.
-    fn pull_requests_of(&self, run: &str, chat: &str) -> Option<(u64, Vec<String>)> {
+    /// Pull requests the run's chat opened. A chat that several issues
+    /// continue counts each one for the issue it was working on. An unmoved
+    /// transcript is not read again; pull requests opened with the app's own
+    /// button never show up there and are always looked up.
+    fn pull_requests_of(&self, run: &str, chat: &str) -> Option<(Reading, Vec<String>)> {
         if chat.is_empty() {
             return None;
         }
         let cursor = self.inner.sessions.journal_cursor(chat).ok()?;
-        if lock(&self.inner.issues.read_to).get(run) == Some(&cursor) {
-            return None;
-        }
-        let entries = self
-            .inner
-            .docs
-            .open_local(chat)
-            .ok()?
-            .doc()
-            .read_entries()
-            .ok()?;
-        let mine = format!("automation-message:{run}");
-        let start = entries.iter().position(|e| e.id == mine)?;
-        let rest = &entries[start + 1..];
-        let end = rest
-            .iter()
-            .position(|e| e.id.starts_with("automation-message:"));
-        let mut urls = crate::pr_watch::pull_requests_in(&rest[..end.unwrap_or(rest.len())]);
-        // One opened with the app's own button, when the chat is this run's.
-        let alone = end.is_none()
-            && !entries[..start]
-                .iter()
-                .any(|e| e.id.starts_with("automation-message:"));
-        let links = self
-            .inner
-            .issues
-            .services
-            .get()
-            .and_then(|s| s.links.as_ref());
+        let now = crate::now_ms();
+        let before = lock(&self.inner.issues.read_to)
+            .get(run)
+            .copied()
+            .filter(|r| r.cursor == cursor);
+        let settled = before.filter(|r| r.last_at - r.first_at >= TRANSCRIPT_LAG_MS);
+        let (mut urls, alone) = match settled {
+            Some(reading) => (vec![], reading.alone),
+            None => {
+                let entries = self.inner.docs.chat_entries(chat).ok()?;
+                let mine = format!("automation-message:{run}");
+                let start = entries.iter().position(|e| e.id == mine)?;
+                let of_a_run =
+                    |e: &zuse_model::SessionMessageEntry| e.id.starts_with("automation-message:");
+                let rest = &entries[start + 1..];
+                let end = rest.iter().position(of_a_run);
+                (
+                    crate::pr_watch::pull_requests_in(&rest[..end.unwrap_or(rest.len())]),
+                    end.is_none() && !entries[..start].iter().any(of_a_run),
+                )
+            }
+        };
+        let links = self.inner.issues.services.get();
         for owned in links
+            .and_then(|s| s.links.as_ref())
             .filter(|_| alone)
             .map(|links| links.owned(Some(chat)))
             .unwrap_or_default()
@@ -731,7 +738,13 @@ impl Automations {
                 urls.push(owned.url);
             }
         }
-        Some((cursor, urls))
+        let reading = Reading {
+            cursor,
+            first_at: before.map_or(now, |r| r.first_at),
+            last_at: now,
+            alone,
+        };
+        Some((reading, urls))
     }
 }
 fn answer_for(run: &StoredRun) -> Option<Answer> {

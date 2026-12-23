@@ -411,6 +411,23 @@ impl Setup {
         self.look().await;
         run
     }
+    /// Look again until the tracker holds what a run owes it. The transcript
+    /// a pull request is read from is written just after the run ends.
+    async fn until(&self, done: impl Fn(&Account) -> bool) {
+        for _ in 0..200 {
+            if with(&self.fake, |a| done(a)) {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            self.look().await;
+        }
+        with(&self.fake, |a| {
+            let comments = |all: &[Issue]| -> Vec<Vec<String>> {
+                all.iter().map(|i| i.comments.clone()).collect()
+            };
+            panic!("still {:?} {:?}", comments(&a.jira), comments(&a.linear))
+        });
+    }
     fn problem(&self, id: &str) -> Option<String> {
         self.service.get(id).unwrap().problem
     }
@@ -465,6 +482,7 @@ async fn an_assigned_jira_issue_starts_one_chat_with_the_issue_attached_and_answ
         assert!(file.contains(part), "{part} missing from\n{file}");
     }
 
+    s.until(|a| a.jira[1].status == "In Review").await;
     s.look().await;
     with(&s.fake, |a| {
         let web = &a.jira[1];
@@ -502,6 +520,7 @@ async fn linear_labels_and_statuses_start_chats_and_write_back_can_be_turned_off
     s.look().await;
     assert_eq!(s.settle(&loud.id).await.source, "linear");
     s.settle(&quiet.id).await;
+    s.until(|a| a.linear[0].comments.len() == 2).await;
     with(&s.fake, |a| {
         assert_eq!(a.linear[0].comments.len(), 2);
         assert_eq!(a.linear[0].status, "In Progress");
@@ -532,9 +551,9 @@ async fn a_signed_out_account_is_reported_and_missed_issues_arrive_after_reconne
     // Signing out before the answer keeps it owed rather than losing it.
     with(&s.fake, |a| a.signed_out = true);
     s.settle(&a.id).await;
-    assert!(s.problem(&a.id).unwrap().contains("WEB-7"));
+    assert!(s.problem(&a.id).unwrap().contains("sign in again"));
     with(&s.fake, |a| a.signed_out = false);
-    s.look().await;
+    s.until(|a| a.jira[0].comments.len() == 2).await;
     with(&s.fake, |a| assert_eq!(a.jira[0].comments.len(), 2));
     assert_eq!(s.problem(&a.id), None);
 }
@@ -556,7 +575,7 @@ async fn a_restart_or_a_lost_reply_repeats_neither_the_chat_nor_the_comment() {
         service: open(&s.core, &s.root, tools),
         ..s
     };
-    again.look().await;
+    again.until(|a| a.jira[0].comments.len() == 2).await;
     again.look().await;
     assert_eq!(again.service.runs(&a.id, 10).len(), 1);
     with(&again.fake, |a| {
