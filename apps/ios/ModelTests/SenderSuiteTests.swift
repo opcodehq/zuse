@@ -1,0 +1,414 @@
+import XCTest
+import ZuseCore
+
+@testable import Zuse_Native
+
+/// The sender suite (crates/protocol/fixtures/messages/sender-suite): every scenario run through
+/// the app's own model against the real `fake-messages` server, and once more per step with the
+/// app killed and reopened there. The app's cloud requests are forwarded to the server as they
+/// are; a request that gets no answer fails the way a timeout does.
+@MainActor final class SenderSuiteTests: XCTestCase {
+  /// Scenarios a phone cannot run, and why.
+  private static let skipped = [
+    "file-uploaded-once": "a phone's files go to the chat's computer when attached; Send uploads nothing",
+    "kill-mid-upload": "a phone's files go to the chat's computer when attached; Send uploads nothing",
+    "upload-fails-then-works": "a phone's files go to the chat's computer when attached; Send uploads nothing",
+    "stale-edit-is-refused": "the phone apps have no edit of a waiting message",
+  ]
+
+  private final class Wire: @unchecked Sendable {
+    private let lock = NSLock()
+    private var isOffline = false
+    private var flying = 0
+    private var limit = 0.4
+    let port: Int
+    init(port: Int) { self.port = port }
+    var offline: Bool {
+      get { lock.withLock { isOffline } }
+      set { lock.withLock { isOffline = newValue } }
+    }
+    var attempt: Double {
+      get { lock.withLock { limit } }
+      set { lock.withLock { limit = newValue } }
+    }
+    var inFlight: Int { lock.withLock { flying } }
+
+    /// One request to the server; status 0 when nothing came back.
+    func call(_ method: String, _ target: String, _ body: Data? = nil, limit: Double = 5) -> (
+      Int, String
+    ) {
+      let curl = Process()
+      curl.executableURL = URL(fileURLWithPath: "/usr/bin/curl")
+      curl.arguments = [
+        "-s", "-m", String(limit), "-X", method, "-H", "Content-Type: application/json",
+        "--data-binary", "@-", "-w", "\n%{http_code}", "http://127.0.0.1:\(port)\(target)",
+      ]
+      let input = Pipe()
+      let output = Pipe()
+      curl.standardInput = input
+      curl.standardOutput = output
+      curl.standardError = FileHandle.nullDevice
+      guard (try? curl.run()) != nil else { return (0, "") }
+      input.fileHandleForWriting.write(body ?? Data())
+      try? input.fileHandleForWriting.close()
+      let text = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+      curl.waitUntilExit()
+      guard curl.terminationStatus == 0, let cut = text.lastIndex(of: "\n") else { return (0, "") }
+      return (Int(text[text.index(after: cut)...]) ?? 0, String(text[..<cut]))
+    }
+    /// The app's request, as the server answers it.
+    func forward(_ request: URLRequest) -> (Int, String)? {
+      guard let url = request.url else { return nil }
+      if url.path.hasSuffix("/task-history") { return (200, #"{"source":"admission"}"#) }
+      guard url.path.contains("/conversations/"), url.path.contains("/messages") else { return nil }
+      if offline { return (0, "") }
+      lock.withLock { flying += 1 }
+      defer { lock.withLock { flying -= 1 } }
+      return call(
+        request.httpMethod ?? "GET", url.path + (url.query.map { "?" + $0 } ?? ""),
+        Self.body(of: request), limit: attempt)
+    }
+    func json(_ method: String, _ target: String, _ body: JSONValue? = nil) -> JSONValue {
+      let reply = call(method, target, body.flatMap { try? JSONEncoder().encode($0) })
+      return (try? JSONDecoder().decode(JSONValue.self, from: Data(reply.1.utf8))) ?? .null
+    }
+    private static func body(of request: URLRequest) -> Data? {
+      if let data = request.httpBody { return data }
+      guard let stream = request.httpBodyStream else { return nil }
+      stream.open()
+      defer { stream.close() }
+      var data = Data()
+      var buffer = [UInt8](repeating: 0, count: 4096)
+      while true {
+        let count = stream.read(&buffer, maxLength: buffer.count)
+        guard count > 0 else { return data }
+        data.append(buffer, count: count)
+      }
+    }
+  }
+  private struct Sent {
+    let id: String
+    let workspace: String
+    let session: String
+    let text: String
+    let files: [JSONValue]
+  }
+
+  nonisolated(unsafe) private static var server: Process?
+  nonisolated(unsafe) private static var wire: Wire?
+  nonisolated(unsafe) private static var scenarios: [JSONValue] = []
+  nonisolated(unsafe) private static var problem: String?
+
+  /// Builds and starts the server once, and reads the scenarios beside it.
+  nonisolated override class func setUp() {
+    let scripts = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+      .deletingLastPathComponent().appendingPathComponent("scripts")
+    func shell(_ script: String) -> String? {
+      let run = Process()
+      run.executableURL = URL(fileURLWithPath: "/bin/bash")
+      run.arguments = [scripts.appendingPathComponent(script).path]
+      var environment = ProcessInfo.processInfo.environment
+      let home = environment["HOME"] ?? NSHomeDirectory()
+      environment["PATH"] =
+        "\(home)/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:"
+        + (environment["PATH"] ?? "")
+      run.environment = environment
+      let output = Pipe()
+      run.standardOutput = output
+      guard (try? run.run()) != nil else { return nil }
+      let text = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+      run.waitUntilExit()
+      return run.terminationStatus == 0
+        ? text.trimmingCharacters(in: .whitespacesAndNewlines) : nil
+    }
+    guard let contract = shell("contract.sh"), let binary = shell("fake-messages.sh") else {
+      problem = "scripts/fake-messages.sh could not build the fake server"
+      return
+    }
+    let folder = URL(fileURLWithPath: contract).appendingPathComponent(
+      "crates/protocol/fixtures/messages/sender-suite")
+    scenarios = ((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? [])
+      .filter { $0.hasSuffix(".json") }.sorted().compactMap {
+        try? JSONDecoder().decode(
+          JSONValue.self, from: Data(contentsOf: folder.appendingPathComponent($0)))
+      }
+    let fake = Process()
+    fake.executableURL = URL(fileURLWithPath: binary)
+    fake.arguments = ["--port", "0"]
+    let output = Pipe()
+    fake.standardOutput = output
+    guard (try? fake.run()) != nil else {
+      problem = "\(binary) did not start"
+      return
+    }
+    server = fake
+    var line = ""
+    while !line.contains("\n") {
+      let more = output.fileHandleForReading.availableData
+      guard !more.isEmpty else { break }
+      line += String(decoding: more, as: UTF8.self)
+    }
+    guard
+      let port = line.split(separator: "\n").first?.split(separator: ":").last.flatMap({
+        Int($0)
+      })
+    else {
+      problem = "the fake server did not say where it listens: \(line)"
+      return
+    }
+    wire = Wire(port: port)
+  }
+  nonisolated override class func tearDown() {
+    server?.terminate()
+    CloudPreview.answers = nil
+    CloudPreview.archives = nil
+    CloudPreview.backoff = nil
+  }
+
+  private var model: WorkspaceModel!
+  private var sent: [String: Sent] = [:]
+  private var opened: [(workspace: String, session: String)] = []
+  private var failures: [String] = []
+
+  func testEveryScenarioAndEachWithTheAppKilledAtEveryStep() async throws {
+    let wire = try XCTUnwrap(Self.wire, Self.problem ?? "no server")
+    XCTAssertGreaterThanOrEqual(Self.scenarios.count, 27, "scenarios read")
+    AIConsent.shared.allowed = true
+    CloudPreview.answers = { wire.forward($0) }
+    var ran = 0
+    for scenario in Self.scenarios {
+      let name = scenario["name"].string ?? "?"
+      if let why = Self.skipped[name] {
+        print("sender-suite: skipped \(name): \(why)")
+        continue
+      }
+      let steps = scenario["client"].array
+      var kills: [Int?] = [nil]
+      if scenario["killAtEachStep"].bool { kills += steps.indices.map { Optional($0) } }
+      for kill in kills {
+        let run = name + (kill.map { " killed after step \($0 + 1)" } ?? "")
+        try await play(scenario, killAfter: kill, on: wire)
+        for failure in failures { XCTFail("\(run): \(failure)") }
+        print("sender-suite: \(failures.isEmpty ? "passed" : "FAILED") \(run)")
+        ran += 1
+      }
+    }
+    print("sender-suite: \(ran) runs, \(Self.skipped.count) scenarios skipped")
+  }
+
+  private func play(_ scenario: JSONValue, killAfter: Int?, on wire: Wire) async throws {
+    failures = []
+    sent = [:]
+    opened = []
+    wire.offline = false
+    wire.attempt = Double(scenario["timing"]["attemptMs"].int ?? 400) / 1000
+    CloudPreview.backoff = scenario["timing"]["backoffMs"].array.compactMap(\.int).map {
+      Duration.milliseconds($0)
+    }
+    CloudPreview.archives = FileManager.default.temporaryDirectory.appendingPathComponent(
+      "ZuseSenderSuite-" + UUID().uuidString)
+    _ = wire.call("POST", "/__fake/reset")
+    _ = wire.json("POST", "/__fake/script", .object(["rules": scenario["server"]]))
+    model = WorkspaceModel()
+    for (index, step) in scenario["client"].array.enumerated() {
+      guard await perform(step, on: wire) else { break }
+      if index == killAfter, failures.isEmpty {
+        await kill(wire)
+        await restart()
+      }
+    }
+    if failures.isEmpty { await expect(scenario["expect"], killed: killAfter != nil, on: wire) }
+    await kill(wire)
+  }
+
+  /// The app is gone, with no chance to finish anything: what was on its way has arrived or not.
+  private func kill(_ wire: Wire) async {
+    await model.stopOutboxes()
+    _ = await until { wire.inFlight == 0 }
+  }
+  /// The app again, from what it saved, on the chats that were open.
+  private func restart() async {
+    model = WorkspaceModel()
+    let chats = opened
+    opened = []
+    for chat in chats { await open(chat.workspace, chat.session) }
+  }
+  private func open(_ workspace: String, _ session: String) async {
+    opened.removeAll { $0 == (workspace, session) }
+    opened.append((workspace, session))
+    model.openCloud(workspaceID: workspace, sessionID: session)
+    if model.selectedSession?.id != session {
+      model.selectSession(
+        SessionRow(
+          id: session, projectId: "p", title: session, providerId: "", model: "", worktreeId: nil))
+    }
+    if !(await until { self.model.canSend && self.model.selectedSession?.id == session }) {
+      failures.append("\(workspace)/\(session) did not open: \(model.error ?? "-")")
+    }
+  }
+  private func until(_ seconds: Double = 10, _ condition: () async -> Bool) async -> Bool {
+    let end = ContinuousClock.now.advanced(by: .seconds(seconds))
+    while ContinuousClock.now < end {
+      if await condition() { return true }
+      try? await Task.sleep(for: .milliseconds(20))
+    }
+    return await condition()
+  }
+  private func saved(_ message: Sent) async -> SessionArchive? {
+    try? await model.makeArchive(for: .cloud(message.workspace)).load(message.session)
+  }
+  /// Where a message is on this device: still being sent, a draft again, or neither (the
+  /// server's).
+  private func place(_ message: Sent) async -> String {
+    guard let saved = await saved(message) else { return "unreadable" }
+    let row = saved.outbox?.first { $0.id == message.id }
+    if let row, row.refusal == nil { return "sending" }
+    let files = saved.attachments ?? []
+    let drafted =
+      saved.draft.contains(message.text) && message.files.allSatisfy(files.contains)
+    return drafted ? "draft" : "record"
+  }
+
+  private func perform(_ step: JSONValue, on wire: Wire) async -> Bool {
+    let label = step["label"].string ?? ""
+    switch step["step"].string {
+    case "send":
+      let workspace = step["workspace"].string ?? opened.last?.workspace ?? "ws-1"
+      let session = step["session"].string ?? "session-1"
+      if opened.last.map({ $0 != (workspace, session) }) ?? true { await open(workspace, session) }
+      // A phone's files are on the chat's computer by the time Send is tapped.
+      let files: [JSONValue] = step["files"].array.map {
+        JSONValue.object(["path": .string("/home/zuse/uploads/" + ($0["name"].string ?? "file"))])
+      }
+      // What an earlier message left in the composer is set aside while this one is written.
+      let aside = (model.draft, model.attachments)
+      model.attachments = files
+      model.draft = step["text"].string ?? ""
+      let id = await model.send()
+      model.draft = [aside.0, model.draft].filter { !$0.isEmpty }.joined(separator: "\n\n")
+      model.attachments = aside.1 + model.attachments
+      model.persistDraft(immediate: true)
+      guard let id else {
+        failures.append("send \(label) saved nothing: \(model.error ?? "-")")
+        return false
+      }
+      sent[label] = Sent(
+        id: id, workspace: workspace, session: session, text: step["text"].string ?? "",
+        files: files)
+    case "act":
+      guard step["verb"].string == "cancel", let message = sent[label] else {
+        failures.append("act \(step["verb"].string ?? "?") on \(label) is not a phone's to do")
+        return false
+      }
+      if opened.last.map({ $0 != (message.workspace, message.session) }) ?? true {
+        await open(message.workspace, message.session)
+      }
+      await model.cancelMessage(message.id, in: message.session, text: message.text)
+    case "kill": await kill(wire)
+    case "restart": await restart()
+    case "offline": wire.offline = true
+    case "online": wire.offline = false
+    case "open-workspace": await open(step["workspace"].string ?? "ws-1", "session-1")
+    case "settle":
+      let settled = await until {
+        for message in self.sent.values {
+          if await self.place(message) == "sending" { return false }
+        }
+        return true
+      }
+      if !settled { failures.append("never settled") }
+    case "wait-requests":
+      let route = step["route"].string ?? ""
+      let count = step["count"].int ?? 1
+      let arrived = await until {
+        wire.json("GET", "/__fake/log")["requests"].array.filter { $0["route"].string == route }
+          .count >= count
+      }
+      if !arrived { failures.append("fewer than \(count) \(route) requests") }
+    case "advance":
+      guard let message = sent[label] else { return false }
+      _ = wire.json(
+        "POST", "/__fake/advance",
+        .object([
+          "workspace": .string(message.workspace), "session": .string(message.session),
+          "messageId": .string(message.id), "state": step["state"],
+        ]))
+    case "script": _ = wire.json("POST", "/__fake/script", .object(["rules": step["server"]]))
+    default: failures.append("unknown step \(step["step"].string ?? "?")")
+    }
+    return failures.isEmpty
+  }
+
+  /// Checks what the server has and what this device shows, for as long as the suite allows.
+  private func expect(_ expect: JSONValue, killed: Bool, on wire: Wire) async {
+    var wrong: [String] = []
+    _ = await until {
+      wrong = await self.differences(expect, killed: killed, on: wire)
+      return wrong.isEmpty
+    }
+    failures += wrong
+  }
+  private func differences(_ expect: JSONValue, killed: Bool, on wire: Wire) async -> [String] {
+    var wrong: [String] = []
+    let log = wire.json("GET", "/__fake/log")
+    let labels = Dictionary(uniqueKeysWithValues: sent.map { ($0.value.id, $0.key) })
+    func named(_ ids: [JSONValue]) -> [String] {
+      ids.map { labels[$0["messageId"].string ?? $0.string ?? ""] ?? "?" }
+    }
+    func fields(_ value: JSONValue) -> [String: JSONValue] {
+      if case .object(let fields) = value { return fields }
+      return [:]
+    }
+    if expect["accepted"] != .null {
+      let accepted = named(log["accepted"].array)
+      let wanted = expect["accepted"].array.compactMap(\.string)
+      if accepted != wanted { wrong.append("accepted \(accepted), expected \(wanted)") }
+    }
+    if expect["cancelledUnseen"] != .null {
+      let unseen = named(log["cancelledUnseen"].array)
+      let wanted = expect["cancelledUnseen"].array.compactMap(\.string)
+      if unseen != wanted { wrong.append("cancelled unseen \(unseen), expected \(wanted)") }
+    }
+    for (label, state) in fields(expect["states"]) {
+      let has = log["accepted"].array.first { $0["messageId"].string == sent[label]?.id }
+      if has?["state"] != state {
+        wrong.append("\(label) is \(has?["state"].string ?? "missing") on the server")
+      }
+    }
+    for (label, end) in fields(expect["client"]) {
+      guard let message = sent[label] else {
+        wrong.append("\(label) was never sent")
+        continue
+      }
+      let here = await place(message)
+      if here != end.string {
+        wrong.append("\(label) is \(here) here, expected \(end.string ?? "?")")
+      }
+      // A record is shown from the records read, where its chat is the open one.
+      let isOpen = opened.last.map { $0 == (message.workspace, message.session) } ?? false
+      if end.string == "record", isOpen, !model.hasRecord(message.id) {
+        wrong.append("\(label) is not among the records read")
+      }
+      if end.string == "draft", isOpen, !model.draft.contains(message.text) {
+        wrong.append("\(label) is not in the composer")
+      }
+    }
+    func requests(_ route: String) -> Int {
+      log["requests"].array.filter { $0["route"].string == route }.count
+    }
+    // How many requests it took depends on where the app was killed (a request on its way may
+    // or may not have arrived); the end state does not. Counts are held in the unkilled run.
+    if !killed {
+      for (route, count) in fields(expect["requestsExactly"]) where requests(route) != count.int {
+        wrong.append("\(requests(route)) \(route) requests, expected \(count.int ?? 0)")
+      }
+      for (route, count) in fields(expect["requestsAtLeast"])
+      where requests(route) < (count.int ?? 0) {
+        wrong.append("\(requests(route)) \(route) requests, expected at least \(count.int ?? 0)")
+      }
+    }
+    // Order per conversation, and the same bytes for the same id: the server's own checks.
+    if !log["violations"].array.isEmpty { wrong.append("violations \(log["violations"])") }
+    return wrong
+  }
+}
