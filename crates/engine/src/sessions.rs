@@ -197,6 +197,10 @@ struct RunHandle {
     /// is unambiguously before the stop (cancelled with it) or after it
     /// (re-dispatched to a fresh runtime — never lost).
     retiring: Arc<std::sync::atomic::AtomicBool>,
+    /// The shutdown carries this run's open question: the run ends without
+    /// settling its turn, so the question stays open (see
+    /// [`SessionsEngine::end_carried_run`]).
+    carried: Arc<std::sync::atomic::AtomicBool>,
     /// Epoch ms the run task last proved it is alive (see `run_alive_at`).
     alive_at: Arc<std::sync::atomic::AtomicI64>,
     /// Monotonic sequence stamped when this runtime enters idle/parked state,
@@ -210,6 +214,15 @@ struct RunHandle {
     /// Harnesses with an explicit long parked window (e.g. Devin whose resume
     /// replays history) are exempt from aggressive LRU eviction.
     preserve_long_parked: bool,
+}
+
+/// What ends the process under a waiting question.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Boundary {
+    /// An in-place update: optional, so it waits for work it would end.
+    Update,
+    /// The engine stops now, whatever is running.
+    Shutdown,
 }
 
 /// Default number of idle between-turn agent runtimes kept warm across all
@@ -394,6 +407,9 @@ struct Inner {
     /// Auto-titler for untitled chats (wired at engine assembly; absent in bare tests).
     titles: OnceLock<crate::titles::TitleGenerator>,
     generated_images: OnceLock<(crate::uploads::Uploads, std::path::PathBuf)>,
+    /// Resolvers of questions carried across this engine's shutdown, held
+    /// unanswered: dropping one reads as an empty answer to the agent.
+    carried_inputs: Mutex<Vec<oneshot::Sender<Vec<UserInputAnswer>>>>,
     /// [`crate::Repos::scratch_root`]; bare tests fall back to
     /// `~/.zuse/scratch`.
     scratch_root: OnceLock<std::path::PathBuf>,
@@ -645,6 +661,7 @@ impl SessionsEngine {
                 harness_mcp: Mutex::new(HashMap::new()),
                 titles: OnceLock::new(),
                 generated_images: OnceLock::new(),
+                carried_inputs: Mutex::new(Vec::new()),
                 scratch_root: OnceLock::new(),
                 turn_listener: OnceLock::new(),
                 provider_context: OnceLock::new(),
@@ -1201,7 +1218,7 @@ impl SessionsEngine {
     pub(crate) fn waiting_turns_carriable(&self) -> bool {
         self.waiting_chats()
             .iter()
-            .all(|chat_id| self.question_carry(chat_id).is_ok())
+            .all(|chat_id| self.question_carry(chat_id, Boundary::Update).is_ok())
     }
 
     /// Persist every waiting question so the restarted runtime can resume
@@ -1214,7 +1231,7 @@ impl SessionsEngine {
         let mut carried = Vec::new();
         for chat_id in self.waiting_chats() {
             let carry = self
-                .question_carry(&chat_id)
+                .question_carry(&chat_id, Boundary::Update)
                 .map_err(|_| EngineError::Other("runtime_update_question_not_carriable".into()));
             let saved = carry.and_then(|carry| match carry {
                 Some(carry) => self
@@ -1301,6 +1318,7 @@ impl SessionsEngine {
     fn question_carry(
         &self,
         chat_id: &str,
+        boundary: Boundary,
     ) -> Result<Option<crate::run_journal::CarriedQuestion>, ()> {
         let question = lock(&self.inner.statuses).get(chat_id).is_some_and(|s| {
             s.status == SessionStatus::AwaitingInput
@@ -1311,11 +1329,13 @@ impl SessionsEngine {
             let Some(run) = runs.get(chat_id) else {
                 return Ok(None);
             };
-            if !question
-                || run.voice_active.live()
-                || run.turn.background_live()
-                || !lock(&run.routed_steers).is_empty()
-            {
+            // An update waits for this work; a shutdown ends it either way, and
+            // the question must not be lost with it.
+            let held = boundary == Boundary::Update
+                && (run.voice_active.live()
+                    || run.turn.background_live()
+                    || !lock(&run.routed_steers).is_empty());
+            if !question || held {
                 return Err(());
             }
             let message_id = run.active_message.clone().ok_or(())?;
@@ -2207,10 +2227,16 @@ impl SessionsEngine {
                 });
                 let pending = pending.clone();
                 let engine_tx = engine_tx.clone();
+                // Weak: a question carried across a shutdown is never
+                // answered here, and must not keep the engine alive.
+                let engine = Arc::downgrade(&permission_engine.inner);
                 tokio::spawn(async move {
                     tokio::select! {
                         // A dropped resolver stays an error for the harness, as before.
-                        answer = answer_rx => if let Ok(answer) = answer {
+                        answer = answer_rx => if let Ok(answer) = answer
+                            && let Some(inner) = engine.upgrade()
+                        {
+                            let permission_engine = SessionsEngine { inner };
                             let mut answer = permission_engine.finish_permission_input(&permission_chat, &permission_run, &permission_questions, answer);
                             answer.extend(automatic);
                             let _ = tx.send(answer);
@@ -2245,6 +2271,7 @@ impl SessionsEngine {
         }
         let started = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let fork_history_sent = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let carried = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let (voice_handle, realtime, _voice_events) = zuse_providers::codex::realtime::channel();
         let voice_active = Arc::new(VoiceActivity::default());
         let controls = RunControls {
@@ -2290,6 +2317,7 @@ impl SessionsEngine {
                 routed_steers: Arc::new(Mutex::new(std::collections::VecDeque::new())),
                 fork_history_sent: fork_history_sent.clone(),
                 retiring: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                carried: carried.clone(),
                 alive_at: Arc::new(std::sync::atomic::AtomicI64::new(now_ms())),
                 parked_seq: parked_seq.clone(),
                 evict_parked: evict_parked.clone(),
@@ -2346,6 +2374,7 @@ impl SessionsEngine {
                 started,
                 parked_seq,
                 evict_parked,
+                carried,
             },
             turn,
         ));
@@ -2984,7 +3013,7 @@ impl SessionsEngine {
             let checkpoint = checkpoints.remove(&chat_id);
             let handle = self.doc_handle(&chat_id)?;
             if self.inner.journal.carried_question(&chat_id).is_some() {
-                // A question carried across a runtime update. The agent that
+                // A question carried across an update or a shutdown. The agent that
                 // asked is gone; the question stays open in the transcript and
                 // its answer resumes the turn (`take_carried_question`).
                 // Nothing failed, so the transcript says nothing about it.
@@ -3004,7 +3033,7 @@ impl SessionsEngine {
                 );
                 let settled = handle.settle_carried_streams()?;
                 self.set_status(&chat_id, SessionStatus::Idle, false);
-                tracing::info!(chat = %chat_id, settled, "question carried across a runtime update");
+                tracing::info!(chat = %chat_id, settled, "question carried across a restart");
                 recovered += 1;
                 continue;
             }
@@ -3237,7 +3266,62 @@ impl SessionsEngine {
         }
     }
 
-    /// Graceful shutdown: interrupt every live run so streaming entries settle.
+    /// Save this chat's waiting question for the next start and end its run
+    /// without answering or settling the turn: an empty answer would speak
+    /// for the user, and a settled turn could never take the real one.
+    /// `false` when the chat waits on no question that can be resumed.
+    async fn end_carried_run(&self, chat_id: &str) -> bool {
+        if !self.awaiting_input(chat_id) {
+            return false;
+        }
+        let Ok(Some(carry)) = self.question_carry(chat_id, Boundary::Shutdown) else {
+            return false;
+        };
+        if let Err(error) = self.inner.journal.save_carried_question(chat_id, &carry) {
+            tracing::warn!(chat = %chat_id, %error, "waiting question could not be saved for the next start");
+            return false;
+        }
+        let target = {
+            let runs = lock(&self.inner.runs);
+            runs.get(chat_id).and_then(|run| {
+                let held: Vec<_> = lock(&run.pending_inputs)
+                    .drain()
+                    .map(|(_, resolver)| resolver)
+                    .collect();
+                if held.is_empty() {
+                    return None; // answered a moment ago: the turn goes on
+                }
+                lock(&self.inner.carried_inputs).extend(held);
+                let _order = lock(&run.routed_steers);
+                run.retiring
+                    .store(true, std::sync::atomic::Ordering::Release);
+                run.website_turn.cancel();
+                run.turn.cancel_steers();
+                run.carried
+                    .store(true, std::sync::atomic::Ordering::Release);
+                let _ = run.cancel.send(true);
+                Some((run.run_id.clone(), run.interrupt_token.clone()))
+            })
+        };
+        let Some((run_id, token)) = target else {
+            self.inner.journal.clear_carried_question(chat_id);
+            return false;
+        };
+        // The run ends first: a harness interrupted while it is still read
+        // would report its turn cancelled.
+        for _ in 0..500 {
+            if !self.is_live(chat_id, &run_id) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        token.cancel();
+        tracing::info!(chat = %chat_id, "waiting question kept for the next start");
+        true
+    }
+
+    /// Graceful shutdown: interrupt every live run so streaming entries
+    /// settle. A question waiting for the user is kept for the next start.
     pub(crate) async fn shutdown(&self) {
         self.inner
             .shutting_down
@@ -3247,6 +3331,9 @@ impl SessionsEngine {
         // Drain independently: several slow children must share the settle
         // window rather than adding one timeout per agent to an app restart.
         futures::future::join_all(chats.into_iter().map(|chat_id| async move {
+            if self.end_carried_run(&chat_id).await {
+                return;
+            }
             if let Err(err) = self.terminate(&chat_id).await {
                 tracing::warn!(chat = %chat_id, error = %err, "shutdown interrupt failed");
             }
@@ -4939,6 +5026,8 @@ struct RunResumeState {
     started: Arc<std::sync::atomic::AtomicBool>,
     parked_seq: Arc<std::sync::atomic::AtomicU64>,
     evict_parked: Arc<tokio::sync::Notify>,
+    /// See [`RunHandle::carried`].
+    carried: Arc<std::sync::atomic::AtomicBool>,
 }
 
 fn cursor_unstarted_history(
@@ -5483,6 +5572,23 @@ async fn drive_run(
                 biased;
                 changed = cancel_rx.changed(), if !interrupted => {
                     let _ = changed;
+                    if resume_state.carried.load(std::sync::atomic::Ordering::Acquire) {
+                        // The engine is shutting down under a question that
+                        // still waits for the user. Nothing ended: the reply
+                        // is complete up to its question, which stays open,
+                        // the journal gets no `Done`, and the turn is not
+                        // reported over. The next start picks it up
+                        // (`recover_stale`) and the answer resumes it.
+                        if let Err(err) = finish_segment(
+                            doc_ref, writer.take(), &entry_id, &device_id, segment_started,
+                            &folded, MessageStatus::Complete,
+                        ) {
+                            tracing::warn!(chat = %chat_id, error = %err, "carried segment finish failed");
+                        }
+                        execution_message = None;
+                        interrupted = true;
+                        break SessionStatus::AwaitingInput;
+                    }
                     interrupted = true;
                     interrupt_deadline = Some(
                         tokio::time::Instant::now() + std::time::Duration::from_secs(3),
