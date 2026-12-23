@@ -382,6 +382,17 @@ def swept():
             if SWEPT in log.read_text(errors="replace")}
 
 
+# How a worker thread's first prompt starts in the scripted model's log.
+DELEGATED = '"[Delegated by cloud workspace '
+
+
+def worker_runs():
+    """How many worker threads' turns the scripted model has run."""
+    log = STATE / "model-wire.log"
+    return sum(" < user " in line and DELEGATED in line
+               for line in log.read_text(errors="replace").splitlines()) if log.exists() else 0
+
+
 def test_of(flow):
     return FLOWS[int(flow.removesuffix(DISK_SLEEP))]
 
@@ -457,8 +468,14 @@ def run_here(flows, args, timings):
             env = gate_environment(target)
             known = swept()
             for flow in group:
+                before = worker_runs()
                 result, seconds, log = run_flow(binary, flow, env, args.attempts)
                 rows.append((flow, test_of(flow), result, seconds, detail(result, log)))
+                # An Intern that does not read its thread's result asks for
+                # the work again until it does; the flow alone passes then.
+                if flow == "7" and result == "passed" and (runs := worker_runs() - before) != 1:
+                    rows[-1] = (flow, test_of(flow), "failed", seconds,
+                                f"one task ran {runs} worker threads; expected exactly 1")
                 # Whatever the flow saw, some other flow's agent was stopped.
                 if crossed := swept() - known:
                     known |= crossed

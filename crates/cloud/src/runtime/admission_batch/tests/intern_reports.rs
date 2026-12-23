@@ -3,7 +3,7 @@
 //! turn's reply; an Intern told in between runs a turn that finds no reply
 //! (F11, flow 7 on runtime 0.29.1). Real PG under the restricted role.
 use super::asset_release::{DISK, Fixture, SESSION, WS, access, fixture_as};
-use super::message_record::{attempt, count, paid};
+use super::message_record::{attempt, count, paid, sealed, stored};
 use super::steer_settings::{runs, settings, submit};
 use super::*;
 use zuse_protocol::cloud_task_commands::{self as w, ExecutionState as E};
@@ -86,6 +86,17 @@ async fn due(f: &Fixture) -> i64 {
 async fn posted(f: &Fixture) -> i64 {
     count(f, "SELECT count(*) FROM zuse_rust_task_command_queue WHERE workspace_id=$1 AND message_id LIKE 'zapper-report-%' AND origin='report'").await
 }
+/// What the Intern's conversation was told.
+async fn report_text(f: &Fixture) -> String {
+    let message: String = sqlx::query_scalar("SELECT message_id FROM zuse_rust_task_command_queue WHERE workspace_id=$1 AND origin='report'")
+        .bind(WS).fetch_one(&f.pool).await.unwrap();
+    let command = stored(f, &message).await["claimed_command_id"].clone();
+    let sealed = sealed(f, command.as_str().expect("the report is sent")).await;
+    sealed["payload"]["request"]["prompt"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
 /// One pass of the worker that posts reports.
 async fn sweep(f: &Fixture, now: i64) {
     for _ in 0..20 {
@@ -113,20 +124,31 @@ async fn a_worker_report_is_posted_once_the_turns_reply_can_be_read() {
         (1, 0),
         "the reply is there"
     );
+    let text = report_text(&f).await;
+    assert!(text.contains("\nStatus: completed\n"), "{text}");
+    assert!(text.contains(&format!("\nReply: {TURN}\n")), "{text}");
     sweep(&f, ended + 60_000).await;
     assert_eq!(posted(&f).await, 1, "one report for one turn");
     f.close().await;
 }
 
-/// The computer was lost before it stored the reply: the Intern still hears
-/// that the turn ended.
+/// The computer was lost before it stored the reply: the Intern hears once
+/// that the turn failed, with the code, and never that it completed. A reply
+/// stored later changes nothing.
 #[tokio::test]
 #[ignore = "requires explicit isolated localhost PostgreSQL"]
-async fn a_worker_report_whose_reply_never_comes_is_posted_after_half_a_minute() {
+async fn a_worker_report_whose_reply_never_comes_is_one_failed_report_with_a_code() {
     let (f, ended) = a_worker_turn_completed().await;
     sweep(&f, ended + 29_000).await;
     assert_eq!((posted(&f).await, due(&f).await), (0, 1));
     sweep(&f, ended + 30_000).await;
     assert_eq!((posted(&f).await, due(&f).await), (1, 0));
+    let text = report_text(&f).await;
+    assert!(text.contains("\nStatus: failed (runtime_lost)\n"), "{text}");
+    assert!(text.contains("\nReply: \n"), "names no reply: {text}");
+    assert!(!text.contains("completed"), "{text}");
+    stores_reply(&f, "complete").await;
+    sweep(&f, ended + 600_000).await;
+    assert_eq!((posted(&f).await, due(&f).await), (1, 0), "no second one");
     f.close().await;
 }
