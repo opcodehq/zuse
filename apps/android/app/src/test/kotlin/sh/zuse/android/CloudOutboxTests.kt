@@ -58,7 +58,7 @@ class CloudOutboxTests {
         val held =
             when {
                 // Held for a person, though about to run: placed `run`.
-                state == "held" && id in needs -> ""","heldReason":"${needs[id]}","intent":"run""""
+                state == "held" && needs.containsKey(id) -> ""","heldReason":"${needs[id]}","intent":"run""""
                 state == "held" -> ""","heldReason":"turn-running","intent":"queue""""
                 else -> ""","intent":"run""""
             }
