@@ -1829,7 +1829,7 @@ mod tests {
     struct CloudController {
         paused: std::sync::atomic::AtomicBool,
         wakes: std::sync::atomic::AtomicUsize,
-        /// Requests the server admitted (`CloudTaskCommand`).
+        /// Messages handed to this computer's engine (`OutboxSend`).
         admitted: std::sync::Mutex<Vec<serde_json::Value>>,
         connections: std::sync::atomic::AtomicUsize,
         /// What `CloudHistory` answers (a computer's saved history and its
@@ -1889,12 +1889,12 @@ mod tests {
             // composer (a cloud chat's or a cloud Intern's, one path): a
             // foreground run asks it to wake a sleeping computer.
             if method == methods::OUTBOX_SEND {
-                let message = serde_json::from_value(params.clone()).unwrap();
-                let request = json!(zuse_protocol::submit::message_request(&message));
-                if request["wake"] == "explicit-resume" && self.paused.load(SeqCst) {
+                // The server wakes a sleeping computer for a message that
+                // runs now.
+                if params["submit"]["intent"] == "run" && self.paused.load(SeqCst) {
                     self.wakes.fetch_add(1, SeqCst);
                 }
-                self.admitted.lock().unwrap().push(request);
+                self.admitted.lock().unwrap().push(params.clone());
                 return Ok(zuse_rpc::RpcReply::Value(
                     crate::composer::cloud::test_chat::taken(&params),
                 ));

@@ -862,3 +862,5 @@ fn notice_wording(record: &MessageRecord) -> Wording {
         })
 }
 
+#[cfg(test)]
+mod tests;

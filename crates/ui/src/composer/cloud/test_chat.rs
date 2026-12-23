@@ -1,26 +1,25 @@
 //! A cloud chat whose engine the test plays: what the app asks of it lands in
 //! a channel, in order, and the test answers.
 use super::*;
-use zuse_protocol::submit::{Outgoing, OutgoingState, Submission as Message};
+use zuse_protocol::methods::outbox::Send;
 
-/// What the engine answers once the conversation has message `params`.
+/// What the engine answers once it saved message `params`: its row.
 pub(crate) fn taken(params: &Value) -> Value {
-    answered(
-        params,
-        OutgoingState::Accepted {
-            queue_id: None,
-            revision: None,
-            command_id: None,
-            waiting_for: None,
-        },
-    )
+    row(params, json!({"state":"sending"}))
 }
-pub(crate) fn answered(params: &Value, state: OutgoingState) -> Value {
-    json!(Outgoing {
-        submission: serde_json::from_value(params.clone()).expect("a message"),
-        created_at: 1,
-        state,
-    })
+/// The engine's row of message `params` (an `OutboxSend`) in `state`.
+pub(crate) fn row(params: &Value, state: Value) -> Value {
+    let mut row = params.clone();
+    row["createdAt"] = json!(1);
+    for (key, value) in state.as_object().expect("a state") {
+        row[key] = value.clone();
+    }
+    row
+}
+/// A row the server refused with `code`.
+pub(crate) fn refused(params: &Value, code: &str) -> Value {
+    let refusal = json!({"reason":"invalid","code":code});
+    row(params, json!({"state":"refused","refusal":refusal}))
 }
 
 pub(in crate::composer) struct Chat {
@@ -28,8 +27,14 @@ pub(in crate::composer) struct Chat {
     pub(in crate::composer) state: Entity<AppState>,
     requests: tokio::sync::mpsc::Receiver<String>,
     replies: tokio::sync::mpsc::Sender<String>,
-    /// The read of what an earlier run of the app left unsent.
+    /// The read of what the engine says of the chat, which stays open.
     pub(in crate::composer) earlier: Value,
+    streaming: bool,
+    /// What the engine says of the chat: this device's rows, the server's
+    /// records and settings. [`Self::say`] tells the app.
+    pub(in crate::composer) rows: Vec<Value>,
+    pub(in crate::composer) records: Vec<Value>,
+    pub(in crate::composer) settings: Value,
     runtime: &'static tokio::runtime::Runtime,
     _entered: tokio::runtime::EnterGuard<'static>,
 }
@@ -54,7 +59,7 @@ impl Chat {
             };
             c.set_cloud_task(target, config, cx);
         });
-        let earlier = chat.next(cx).expect("an earlier run's messages are read");
+        let earlier = chat.next(cx).expect("the chat's messages are read");
         assert_eq!(earlier["method"], methods::OUTBOX_WATCH);
         chat.earlier = earlier;
         chat
@@ -88,7 +93,29 @@ impl Chat {
             });
         });
         self.composer.update(cx, |c, cx| c.sync_draft_disk(cx));
-        self.asked(methods::OUTBOX_WATCH, cx)
+        self.earlier = self.asked(methods::OUTBOX_WATCH, cx);
+        self.streaming = false;
+        self.earlier.clone()
+    }
+    /// The engine tells the app what it has of the chat now.
+    pub(in crate::composer) fn say(&mut self, cx: &mut gpui::TestAppContext) {
+        let mut said = json!({"sending": self.rows, "records": self.records});
+        if !self.settings.is_null() {
+            said["settings"] = self.settings.clone();
+        }
+        let watch = self.earlier.clone();
+        self.say_to(&watch, said, cx);
+    }
+    fn say_to(&mut self, watch: &Value, said: Value, cx: &mut gpui::TestAppContext) {
+        if !std::mem::replace(&mut self.streaming, true) {
+            self.stream(watch, said, cx);
+            return;
+        }
+        let frame = json!({"id":watch["id"],"item":said});
+        self.runtime
+            .block_on(self.replies.send(format!("{frame}\n")))
+            .unwrap();
+        self.settle(cx);
     }
     /// The same chat on this computer's own engine.
     pub(in crate::composer) fn local(cx: &mut gpui::TestAppContext) -> Self {
@@ -142,6 +169,10 @@ impl Chat {
             replies,
             runtime,
             earlier: Value::Null,
+            streaming: false,
+            rows: Vec::new(),
+            records: Vec::new(),
+            settings: Value::Null,
             _entered: entered,
         };
         (chat, engine)
@@ -206,9 +237,8 @@ impl Chat {
     pub(in crate::composer) fn handed_over(
         &mut self,
         cx: &mut gpui::TestAppContext,
-    ) -> (Value, Message) {
-        let request = self.next(cx).expect("a message is handed over");
-        assert_eq!(request["method"], methods::OUTBOX_SEND);
+    ) -> (Value, Send) {
+        let request = self.asked(methods::OUTBOX_SEND, cx);
         let message = serde_json::from_value(request["params"].clone()).expect("a message");
         (request, message)
     }
@@ -234,33 +264,42 @@ impl Chat {
             .unwrap();
         self.settle(cx);
     }
-    /// The conversation takes the message `request` carries.
-    pub(in crate::composer) fn take(&self, request: &Value, cx: &mut gpui::TestAppContext) {
+    fn id(request: &Value) -> Value {
+        request["params"]["submit"]["messageId"].clone()
+    }
+    fn unlist(&mut self, request: &Value) {
+        let id = Self::id(request);
+        self.rows.retain(|row| row["submit"]["messageId"] != id);
+    }
+    /// The engine saved the message `request` carries, and is sending it.
+    pub(in crate::composer) fn saved(&mut self, request: &Value, cx: &mut gpui::TestAppContext) {
         self.answer(request, taken(&request["params"]), cx);
+        self.rows.push(taken(&request["params"]));
+        self.say(cx);
     }
-    /// It is refused; the engine keeps it until it is back in the draft, and
-    /// the app then drops it.
-    pub(in crate::composer) fn fail(
-        &mut self,
-        request: &Value,
-        state: OutgoingState,
-        cx: &mut gpui::TestAppContext,
-    ) {
-        self.answer(request, answered(&request["params"], state), cx);
-        let act = self.next(cx).expect("the message is dropped");
-        assert_eq!(act["method"], methods::OUTBOX_ACT);
-        assert_eq!(act["params"]["verb"], "dismiss");
-        assert_eq!(act["params"]["messageId"], request["params"]["id"]);
-        self.answer(&act, json!({}), cx);
+    /// The server took it: its row is gone.
+    pub(in crate::composer) fn take(&mut self, request: &Value, cx: &mut gpui::TestAppContext) {
+        self.saved(request, cx);
+        self.unlist(request);
+        self.say(cx);
     }
+    /// The server refused it with `code`: the engine keeps its row until the
+    /// app says its draft has it.
     pub(in crate::composer) fn refuse(
         &mut self,
         request: &Value,
-        reason: &str,
+        code: &str,
         cx: &mut gpui::TestAppContext,
     ) {
-        let reason = reason.to_owned();
-        self.fail(request, OutgoingState::Refused { reason }, cx);
+        self.saved(request, cx);
+        self.unlist(request);
+        self.rows.push(refused(&request["params"], code));
+        self.say(cx);
+        let ack = self.asked(methods::OUTBOX_ACK, cx);
+        assert_eq!(ack["params"]["messageId"], Self::id(request));
+        self.answer(&ack, json!({}), cx);
+        self.unlist(request);
+        self.say(cx);
     }
     /// The messages in the chat that its transcript doesn't have yet.
     pub(in crate::composer) fn echoed(

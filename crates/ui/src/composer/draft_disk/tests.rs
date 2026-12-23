@@ -224,9 +224,9 @@ fn a_sent_draft_leaves_the_disk_once_the_send_settles(cx: &mut TestAppContext) {
 /// way, or a crash would show the text twice: sent, and waiting to be sent.
 #[gpui::test]
 fn a_crash_while_a_message_is_on_its_way_shows_it_once(cx: &mut TestAppContext) {
-    use super::super::cloud::test_chat::{Chat, answered};
+    use super::super::cloud::test_chat::{Chat, taken};
     use serde_json::json;
-    use zuse_protocol::{methods, submit::OutgoingState};
+    use zuse_protocol::methods;
     let written = |chat: &Chat, cx: &mut TestAppContext| {
         write(&chat.composer, "Ship it", cx);
         chat.wait(SAVE_AFTER, cx);
@@ -267,15 +267,15 @@ fn a_crash_while_a_message_is_on_its_way_shows_it_once(cx: &mut TestAppContext) 
             assert_eq!(records(dir.path()), 0);
             continue;
         }
-        let on_its_way = answered(&request["params"], OutgoingState::Sending);
+        let on_its_way = taken(&request["params"]);
         chat.answer(&request, on_its_way.clone(), cx);
         assert_eq!(records(dir.path()), 0);
 
         // The app crashed there and starts again: the message, no draft.
         launch(dir.path(), cx);
         let mut chat = open(true, cx);
-        let earlier = chat.earlier.clone();
-        chat.stream(&earlier, json!([on_its_way]), cx);
+        chat.rows = vec![on_its_way];
+        chat.say(cx);
         let shown = chat.echoed(cx);
         assert_eq!(shown.len(), 1);
         assert_eq!(shown[0].1, "Ship it");
@@ -284,7 +284,7 @@ fn a_crash_while_a_message_is_on_its_way_shows_it_once(cx: &mut TestAppContext) 
         // One that comes back as a draft is on disk again.
         chat.send("And this", false, cx);
         let request = chat.asked(methods::OUTBOX_SEND, cx);
-        chat.refuse(&request, "No room.", cx);
+        chat.refuse(&request, "cloud_plan_required", cx);
         assert_eq!(chat.draft(cx), "And this");
         chat.wait(SAVE_AFTER, cx);
         assert_eq!(records(dir.path()), 1);
@@ -302,8 +302,8 @@ fn open_cloud(cx: &mut TestAppContext) -> super::super::cloud::test_chat::Chat {
     chat
 }
 
-/// A message whose files still upload is only on this device. The next draft
-/// must not take its place on disk.
+/// A message the engine has not saved yet is only on this device. The next
+/// draft must not take its place on disk.
 #[gpui::test]
 fn a_new_draft_leaves_the_message_still_uploading_on_disk(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
@@ -337,37 +337,35 @@ fn a_new_draft_leaves_the_message_still_uploading_on_disk(cx: &mut TestAppContex
 /// The engine keeps a refused message until its text is on disk as a draft,
 /// so a crash at any point leaves it in one of the two.
 #[gpui::test]
-fn a_refused_message_is_dropped_only_once_its_draft_is_saved(cx: &mut TestAppContext) {
-    use super::super::cloud::test_chat::answered;
-    use zuse_protocol::{methods, submit::OutgoingState};
+fn a_refused_message_is_let_go_only_once_its_draft_is_saved(cx: &mut TestAppContext) {
+    use super::super::cloud::test_chat::{refused, taken};
+    use zuse_protocol::methods;
     let dir = tempfile::tempdir().unwrap();
     launch(dir.path(), cx);
     let mut chat = open_cloud(cx);
     chat.send("Ship it", false, cx);
     let request = chat.asked(methods::OUTBOX_SEND, cx);
-    let refused = OutgoingState::Refused {
-        reason: "No room.".into(),
-    };
-    let refused = answered(&request["params"], refused);
-    chat.answer(&request, refused.clone(), cx);
-    let act = chat.asked(methods::OUTBOX_ACT, cx);
-    assert_eq!(act["params"]["verb"], "dismiss");
+    chat.answer(&request, taken(&request["params"]), cx);
+    let mut refused = refused(&request["params"], "cloud_plan_required");
+    chat.rows = vec![refused.clone()];
+    chat.say(cx);
+    let ack = chat.asked(methods::OUTBOX_ACK, cx);
+    assert_eq!(ack["params"]["messageId"], request["params"]["submit"]["messageId"]);
     let saved = draft_folders(&dir.path().join(DIRECTORY));
     let record = std::fs::read_to_string(saved[0].join(FILE)).unwrap();
     assert!(record.contains("Ship it"));
 
-    // It crashed before the engine forgot the message: one copy, not two.
+    // It crashed before the engine heard: one copy, not two.
     launch(dir.path(), cx);
     let mut chat = open_cloud(cx);
-    let earlier = chat.earlier.clone();
-    let mut refused = refused;
     // (Another run of the app: this one's claim on the message is over.)
-    refused["submission"]["id"] = "another-run".into();
-    chat.stream(&earlier, serde_json::json!([refused]), cx);
+    refused["submit"]["messageId"] = "another-run".into();
+    chat.rows = vec![refused];
+    chat.say(cx);
     chat.wait(Duration::from_secs(2), cx);
     assert_eq!(chat.draft(cx), "Ship it");
-    let act = chat.asked(methods::OUTBOX_ACT, cx);
-    assert_eq!(act["params"]["verb"], "dismiss");
+    let ack = chat.asked(methods::OUTBOX_ACK, cx);
+    assert_eq!(ack["params"]["messageId"], "another-run");
 }
 
 /// Close `chat` and open it again, for the same account and computer.
@@ -383,24 +381,27 @@ fn reopen(
 }
 
 /// Switching the workspace closes the chat. What was on its way is there
-/// when it opens again, wherever it was.
+/// when it opens again, wherever it was: exactly one of a message or a draft.
 #[gpui::test]
 fn a_chat_closed_in_the_middle_of_a_send_loses_nothing(cx: &mut TestAppContext) {
-    use super::super::cloud::test_chat::answered;
-    use serde_json::json;
-    use zuse_protocol::{methods, submit::OutgoingState};
-    // Its files still upload: it was never sent, so it is the draft again.
+    use super::super::cloud::test_chat::{refused, taken};
+    use zuse_protocol::methods;
+    // Closed before the engine answered: it is saved all the same, and is
+    // the chat's message, not its draft.
     let dir = tempfile::tempdir().unwrap();
     launch(dir.path(), cx);
     let mut chat = open_cloud(cx);
     let picture = attachments::stage_png_bytes("pasted.png".into(), b"only here".to_vec());
     attach(&chat.composer, picture, cx);
     chat.send("Ship it", false, cx);
-    chat.settle(cx);
-    let left = reopen(&mut chat, cx);
-    chat.stream(&left, json!([]), cx);
-    assert_eq!(chat.draft(cx), "Ship it");
-    assert_eq!(staged(&chat.composer, cx)[0].bytes(), b"only here");
+    let request = chat.asked(methods::OUTBOX_SEND, cx);
+    assert_eq!(records(dir.path()), 1, "on disk until the engine has it");
+    reopen(&mut chat, cx);
+    chat.saved(&request, cx);
+    assert_eq!(chat.draft(cx), "");
+    assert!(staged(&chat.composer, cx).is_empty());
+    assert_eq!(chat.echoed(cx).len(), 1);
+    assert_eq!(records(dir.path()), 0);
 
     // Handed over: it is the engine's, and refused while nobody looked.
     let dir = tempfile::tempdir().unwrap();
@@ -408,22 +409,15 @@ fn a_chat_closed_in_the_middle_of_a_send_loses_nothing(cx: &mut TestAppContext) 
     let mut chat = open_cloud(cx);
     chat.send("Ship that", false, cx);
     let request = chat.asked(methods::OUTBOX_SEND, cx);
-    let sending = answered(&request["params"], OutgoingState::Sending);
-    chat.answer(&request, sending.clone(), cx);
-    let old = chat.asked(methods::OUTBOX_WATCH, cx);
-    let left = reopen(&mut chat, cx);
-    let refused = OutgoingState::Refused {
-        reason: "No room.".into(),
-    };
-    let refused = answered(&request["params"], refused);
-    chat.stream(&old, json!([refused.clone()]), cx);
+    chat.answer(&request, taken(&request["params"]), cx);
+    reopen(&mut chat, cx);
     assert_eq!(chat.draft(cx), "");
-    chat.stream(&left, json!([refused]), cx);
+    chat.rows = vec![refused(&request["params"], "cloud_plan_required")];
+    chat.say(cx);
     chat.wait(Duration::from_secs(2), cx);
     assert_eq!(chat.draft(cx), "Ship that");
     assert_eq!(records(dir.path()), 1);
-    let act = chat.asked(methods::OUTBOX_ACT, cx);
-    assert_eq!(act["params"]["verb"], "dismiss");
+    chat.asked(methods::OUTBOX_ACK, cx);
 }
 
 /// 0.29.4 kept a cloud chat's whole settings with its draft. Its text and

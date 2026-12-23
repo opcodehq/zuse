@@ -286,7 +286,7 @@ fn an_admitted_send_claims_its_computer_after_and_a_rejected_one_never_does(
         .unwrap();
     assert_eq!(claim["params"]["workspaceId"], "task");
     assert_eq!(claim["params"]["chatId"], "session");
-    assert_eq!(claim["params"]["commandId"], command["params"]["id"]);
+    assert_eq!(claim["params"]["commandId"], command["params"]["submit"]["messageId"]);
     composer.read_with(cx, |c, _| {
         assert!(
             c.failure.is_none(),
