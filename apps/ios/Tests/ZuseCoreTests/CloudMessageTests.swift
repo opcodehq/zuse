@@ -215,7 +215,7 @@ private func traceFixture(_ name: String) throws -> [JSONValue] {
   var chat = CloudConversation()
   let more = chat.merge(
     json(
-      #"{"records":[{"messageId":"a","state":"held","heldReason":"turn-running","revision":3,"acceptedAt":1,"input":{"text":"A"}},{"state":"accepted"},{"messageId":"b","state":"interrupted","noticeOpen":true,"canRetry":true,"revision":4,"acceptedAt":2}],"revision":4,"more":true,"settings":{"settings":{"model":"opus"},"revision":41,"fixed":["access"]}}"#
+      #"{"records":[{"messageId":"a","state":"held","heldReason":"turn-running","intent":"queue","revision":3,"acceptedAt":1,"input":{"text":"A"}},{"state":"accepted"},{"messageId":"b","state":"interrupted","noticeOpen":true,"canRetry":true,"revision":4,"acceptedAt":2}],"revision":4,"more":true,"settings":{"settings":{"model":"opus"},"revision":41,"fixed":["access"]}}"#
     ))
   #expect(more && chat.revision == 4 && chat.records.map(\.messageID) == ["a", "b"])
   #expect(chat.queue.rows.map(\.messageID) == ["a"] && chat.notice?.messageID == "b")
