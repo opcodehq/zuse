@@ -6935,10 +6935,6 @@ pub struct Composer {
     /// session navigation, which must continue to snap.
     launching_new_chat: bool,
     pub(crate) failure: Option<SharedString>,
-    /// A queued message the server kept queued instead of steering it into
-    /// the running turn (it chose other agent settings): `(chat, queue id)`.
-    /// A quiet note while it waits; it sends when the turn ends.
-    pub(crate) queued_after_turn: Option<(String, String)>,
     /// The chat key `failure` belongs to (`None` = global, e.g. "Engine not
     /// connected"). Chat-scoped failures survive navigation and render only
     /// under their own chat — a blanket clear-on-switch erased the one
@@ -7938,7 +7934,6 @@ impl Composer {
             sending: false,
             launching_new_chat: false,
             failure: None,
-            queued_after_turn: None,
             wizard: None,
             intern_prompt: Default::default(),
             private_input: None,
@@ -11085,7 +11080,6 @@ impl Composer {
         // model, so a reconnecting picker must not hold it up.
         let plain_cloud_steer = self.native_cloud_task()
             && self.run_live(cx)
-            && !self.pickers.read(cx).cloud_task_selection_changed()
             && self.staged().is_empty()
             && self.staged_appshots().is_empty();
         if self.native_cloud_task()
@@ -11392,10 +11386,23 @@ impl Composer {
         }
     }
 
-    /// Whether Enter reaches a running agent instead of waiting behind its
-    /// turn. Always in an Intern's chat, which reads like texting someone.
-    fn enter_steers(&self, cx: &App) -> bool {
+    /// An Intern's chat reads like texting someone: what is sent while the
+    /// Intern works reaches it now. Only the queue chord makes it wait.
+    fn in_intern_chat(&self, cx: &App) -> bool {
         self.state.read(cx).selected_chat_is_intern_coordinator()
+    }
+    /// The queue chord: the message waits behind the running turn.
+    #[cfg(test)]
+    pub(crate) fn queue_for_test(&mut self, cx: &mut Context<Self>) {
+        self.submit_with(SubmitIntent::Queue, cx);
+    }
+
+    /// Whether a plain send reaches a running agent instead of waiting
+    /// behind its turn: in an Intern's chat, in a cloud chat, and with direct
+    /// steer on.
+    pub(crate) fn enter_steers(&self, cx: &App) -> bool {
+        self.in_intern_chat(cx)
+            || self.native_cloud_task()
             || crate::settings::direct_steer_enabled(cx)
     }
 
@@ -11424,14 +11431,14 @@ impl Composer {
     }
 
     /// Send `text` as the user's next message without touching the draft:
-    /// queued behind a running turn, like a normal busy send. Returns false
+    /// behind or into a running turn, like a normal busy send. Returns false
     /// when nothing was sent.
     pub(crate) fn send_reply(&mut self, text: String, cx: &mut Context<Self>) -> bool {
         if text.trim().is_empty() || self.send_blocked(cx) {
             return false;
         }
         let queue = self.button_mode(cx) != SendButtonMode::Send;
-        self.send(text, queue, false, true, cx)
+        self.send(text, queue, self.enter_steers(cx), true, cx)
     }
 
     /// Queue a Run doc command with an optimistic echo — or, with the agent
@@ -11602,9 +11609,13 @@ impl Composer {
         self.preview = None;
         let message_id = uuid::Uuid::new_v4().to_string();
         let created_at = chrono::Utc::now().timestamp_millis();
-        // A steer is queued and then taken into the running turn.
-        let queue = kind != SendKind::Run;
-        let steer = kind == SendKind::Steer;
+        // A steer joins the running turn as it is: it never waits in the
+        // queue, and its settings are the conversation's from the next turn.
+        let queue = kind == SendKind::Queue;
+        let intent = match kind {
+            SendKind::Steer => Intent::JoinTurn,
+            _ => Intent::Run,
+        };
         // A cloud computer's queue is the server's: its files travel as
         // assets beside the text and its computer writes the attachment
         // trailer itself, so the text never carries one (it would show twice
@@ -11768,11 +11779,14 @@ impl Composer {
         let err_message_id = message_id.clone();
         let send_profile_epoch = self.profile_epoch;
         let send_profile_scope = self.profile_scope.clone();
-        let settings = resolved
-            .clone()
-            .settings(crate::settings::current(cx).prompt_suggestions_enabled);
         let route = Route::of_engine(&engine);
         let is_cloud = route.is_cloud();
+        // A cloud computer makes no suggestions from this device's setting:
+        // its server drops the option from every run, so a message that
+        // carried it never matched the turn it was sent into.
+        let settings = resolved
+            .clone()
+            .settings(!is_cloud && crate::settings::current(cx).prompt_suggestions_enabled);
         let task = cx.spawn(async move |this, cx| {
             let take = std::cell::RefCell::new(take);
             // Hand the message over and wait until it is taken. The composer
@@ -12141,7 +12155,7 @@ impl Composer {
                     files: attachment_paths.clone(),
                     local: Vec::new(),
                     settings: Some(settings),
-                    intent: Intent::Run,
+                    intent,
                     place: if route.is_cloud() {
                         Place::default()
                     } else {
@@ -12303,9 +12317,6 @@ impl Composer {
                         chat_id: err_chat_id.clone(),
                         message_id: message_id.clone(),
                     });
-                    if steer {
-                        composer.steer_queued_message(&err_chat_id, message_id.clone(), cx);
-                    }
                 }
                 if let Err(message) = result {
                     // Failure: red banner, echo removed, prompt back in the

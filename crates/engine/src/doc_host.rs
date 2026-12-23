@@ -4438,6 +4438,19 @@ impl DocHost {
         Ok(true)
     }
 
+    /// In an Intern's coordinator chat, steering redirects the Intern right
+    /// away: stop the in-flight turn in place (keeping the warm runtime alive
+    /// when supported) so the Intern drops its old reply and answers the new
+    /// message instead.
+    async fn redirect_intern(&self, chat_id: &str) {
+        if let Some(sessions) = self.sessions()
+            && sessions.is_intern_coordinator(chat_id)
+            && sessions.turn_in_flight(chat_id)
+        {
+            let _ = sessions.stop_turn(chat_id).await;
+        }
+    }
+
     /// Promote one held row without ever interrupting a turn. A live,
     /// steerable turn receives it as steering; if that turn has already ended,
     /// it starts normally as the next turn. Turn-boundary providers retain it
@@ -4456,19 +4469,10 @@ impl DocHost {
         {
             return Ok(false);
         }
-        // In an Intern's coordinator chat, steering redirects the Intern right
-        // away: stop the in-flight turn in place (keeping the warm runtime
-        // alive when supported) so the Intern drops its old reply and answers
-        // the new message instead.
-        if let Some(sessions) = self.sessions()
-            && sessions.is_intern_coordinator(chat_id)
-            && sessions.turn_in_flight(chat_id)
-        {
-            let _ = sessions.stop_turn(chat_id).await;
-        }
+        self.redirect_intern(chat_id).await;
         if self
             .sessions()
-            .is_some_and(|sessions| sessions.defers_to_turn_end(chat_id, None))
+            .is_some_and(|sessions| sessions.defers_to_turn_end(chat_id))
         {
             // Send next: lead the ordinary rows; the drain delivers it the
             // moment the current turn ends.
@@ -6842,7 +6846,7 @@ impl DocHost {
                         tracing::warn!(chat = %chat_id, error = %err, "run-config backfill failed");
                     }
                 }
-                if sessions.defers_to_turn_end(chat_id, Some((harness, &request))) {
+                if sessions.defers_to_turn_end(chat_id) {
                     self.hold_until_turn_end(
                         handle,
                         message_id,
@@ -6885,6 +6889,7 @@ impl DocHost {
                 Ok(Outcome::Applied)
             }
             SessionCommandPayload::Steer { prompt, message_id } => {
+                self.redirect_intern(chat_id).await;
                 self.deliver_prompt(
                     sessions,
                     handle,
@@ -7193,9 +7198,7 @@ impl DocHost {
         // dispatch below would interrupt it.
         let unsteerable_turn =
             sessions.turn_in_flight(chat_id) && !sessions.live_run_steerable(chat_id);
-        if !prompt.trim().is_empty()
-            && (unsteerable_turn || sessions.defers_to_turn_end(chat_id, None))
-        {
+        if !prompt.trim().is_empty() && (unsteerable_turn || sessions.defers_to_turn_end(chat_id)) {
             let id = message_id.unwrap_or_else(new_id);
             self.hold_until_turn_end(handle, &id, &prompt, issued_at, true, None)?;
             return Ok(Outcome::HeldUntilTurnEnd);

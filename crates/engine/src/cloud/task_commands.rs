@@ -1144,10 +1144,6 @@ pub(super) fn action_failure_message(error: &str, reason: &str) -> String {
             "cloud_task_steer_harness_changed",
             "This message uses a different agent. Let it run next, or use Send now to switch agents.",
         ),
-        (
-            "cloud_task_steer_selection_changed",
-            "This queued message uses different agent settings. It is still queued. Click Steer to use the running turn’s model, or let it run afterward.",
-        ),
     ] {
         if error.contains(code) {
             return with_reason(message);

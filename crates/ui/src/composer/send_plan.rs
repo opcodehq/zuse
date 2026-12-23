@@ -46,8 +46,6 @@ pub(crate) enum Target {
         limit: AttachmentLimit,
         /// The server saves the chosen agent with a queued message.
         queue_keeps_choice: bool,
-        /// The agent reads messages between steps of its turn.
-        steers_mid_turn: bool,
     },
     /// The first message of a new cloud chat.
     CloudLaunch { limit: AttachmentLimit },
@@ -196,9 +194,9 @@ pub(crate) fn plan(target: &Target, message: &Outgoing) -> Result<SendKind, Refu
             }
             // A new chat has no turn to queue behind.
             let kind = SendKind::of(message.busy && !new, message.steer, has_files);
-            // A steer is queued first and then taken into the turn.
+            // A steer joins the turn: only a queued message needs the queue.
             let queue_ok = if has_files { queues_files } else { queues };
-            if kind != SendKind::Run && !queue_ok {
+            if kind == SendKind::Queue && !queue_ok {
                 return Err(Refusal::QueueNeedsUpdate);
             }
             Ok(kind)
@@ -206,15 +204,9 @@ pub(crate) fn plan(target: &Target, message: &Outgoing) -> Result<SendKind, Refu
         Target::CloudChat {
             limit,
             queue_keeps_choice,
-            steers_mid_turn,
         } => {
             cloud_files(limit, message)?;
-            let kind = match SendKind::of(message.busy, message.steer, has_files) {
-                // An agent that reads messages only at the turn's end
-                // gets it from the queue.
-                SendKind::Steer if !steers_mid_turn => SendKind::Queue,
-                kind => kind,
-            };
+            let kind = SendKind::of(message.busy, message.steer, has_files);
             if kind == SendKind::Queue && !queue_keeps_choice {
                 return Err(Refusal::CloudQueueDropsChoice);
             }
@@ -327,7 +319,6 @@ mod tests {
         Target::CloudChat {
             limit: AttachmentLimit::new(20),
             queue_keeps_choice: true,
-            steers_mid_turn: true,
         }
     }
 
@@ -424,19 +415,6 @@ mod tests {
                 Refusal::QueueNeedsUpdate,
             ),
             (
-                "a steer is queued first, so it needs the queue too",
-                with(engine(), |t| {
-                    if let Target::Engine { queues, .. } = t {
-                        *queues = false
-                    }
-                }),
-                Outgoing {
-                    steer: true,
-                    ..busy
-                },
-                Refusal::QueueNeedsUpdate,
-            ),
-            (
                 "files queued on an engine that queues only text",
                 with(engine(), |t| {
                     if let Target::Engine { queues_files, .. } = t {
@@ -499,25 +477,6 @@ mod tests {
                 busy,
                 Refusal::CloudQueueDropsChoice,
             ),
-            (
-                "a steer an end-of-turn agent reads from the queue",
-                with(cloud_chat(), |t| {
-                    if let Target::CloudChat {
-                        queue_keeps_choice,
-                        steers_mid_turn,
-                        ..
-                    } = t
-                    {
-                        *queue_keeps_choice = false;
-                        *steers_mid_turn = false;
-                    }
-                }),
-                Outgoing {
-                    steer: true,
-                    ..busy
-                },
-                Refusal::CloudQueueDropsChoice,
-            ),
         ];
         for (case, target, outgoing, refusal) in cases {
             assert_eq!(plan(&target, &outgoing), Err(refusal), "{case}");
@@ -542,12 +501,9 @@ mod tests {
                 *new = true
             }
         });
-        let end_of_turn = with(cloud_chat(), |t| {
-            if let Target::CloudChat {
-                steers_mid_turn, ..
-            } = t
-            {
-                *steers_mid_turn = false
+        let no_queue = with(engine(), |t| {
+            if let Target::Engine { queues, .. } = t {
+                *queues = false
             }
         });
         let old_server = with(cloud_chat(), |t| {
@@ -603,7 +559,12 @@ mod tests {
                 steer_file,
                 SendKind::Queue,
             ),
-            ("end-of-turn agent", end_of_turn, steer, SendKind::Queue),
+            (
+                "a steer joins the turn, so it needs no queue",
+                no_queue,
+                steer,
+                SendKind::Steer,
+            ),
             (
                 "a steer needs no queued choice",
                 old_server,

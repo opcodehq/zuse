@@ -66,7 +66,7 @@ DISK_SLEEP = "-disk"
 DEFAULT = (*(str(flow) for flow in FLOWS), f"15{DISK_SLEEP}")
 # Seconds a flow takes, to share the flows out over parallel stacks; a flow not
 # listed takes about 20. Only the balance depends on these.
-SECONDS = {"8": 130, "9": 130, "15-disk": 45, "7": 85, "15": 45, "18": 30, "19": 36, "17": 30}
+SECONDS = {"8": 130, "9": 130, "15-disk": 45, "7": 85, "15": 45, "18": 75, "19": 36, "17": 30}
 # Product defects a flow finds here, by flow as named on the command line: the
 # step that fails and where the finding is written down. Reported as KNOWN
 # FAILURE, never as passed; a different failure, or a pass, fails the run.

@@ -223,13 +223,7 @@ mod tests {
             let mut chat = Chat::new(cx);
             chat.records = vec![sent("earlier", "held", Some(1), 2)];
             chat.say(cx);
-            // Other settings than the running turn's: it can only wait.
-            chat.composer.update(cx, |c, cx| {
-                c.pickers.update(cx, |p, cx| {
-                    p.change_cloud_task_model_for_test("another-model", cx)
-                });
-            });
-            chat.send("and this", true, cx);
+            chat.queue("and this", cx);
             assert_eq!(chat.queued(cx), ["earlier", "and this"]);
             let (request, message) = chat.handed_over(cx);
             let id = message.submit.message_id.clone();

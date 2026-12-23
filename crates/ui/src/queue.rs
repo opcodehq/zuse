@@ -54,57 +54,6 @@ fn queue_mutation_acknowledged(method: &str, reply: &serde_json::Value) -> bool 
     reply.get(field).and_then(serde_json::Value::as_bool) == Some(true)
 }
 
-/// The server kept a message queued rather than steer it into the running
-/// turn, because it chose other agent settings than that turn.
-fn steer_kept_queued(error: &str) -> bool {
-    error.contains("This queued message uses different agent settings")
-}
-
-/// Whether the "sends after this turn" note still describes `hint`: its chat
-/// is in front, its turn is still running and the message is still queued.
-fn queued_after_turn_visible<'a>(
-    hint: Option<&(String, String)>,
-    selected_chat: Option<&str>,
-    live: bool,
-    mut queued: impl Iterator<Item = &'a str>,
-) -> bool {
-    hint.is_some_and(|(chat, id)| {
-        live && selected_chat == Some(chat.as_str()) && queued.any(|row| row == id)
-    })
-}
-
-impl Composer {
-    /// A quiet tray note for a message the running turn could not take: it
-    /// stays queued and sends after this turn.
-    pub(crate) fn queued_after_turn_row(
-        &self,
-        cx: &mut Context<Self>,
-    ) -> Option<crate::composer::tray::TrayPill> {
-        let state = self.state.read(cx);
-        if !queued_after_turn_visible(
-            self.queued_after_turn.as_ref(),
-            state.selected_chat.as_deref(),
-            self.run_live(cx),
-            // A row being edited or reviewed does not send by itself.
-            state
-                .queue
-                .iter()
-                .filter(|row| {
-                    row.delivery_gate.is_none()
-                        && self.editing_queued.as_deref() != Some(row.id.as_str())
-                })
-                .map(|row| row.id.as_str()),
-        ) {
-            return None;
-        }
-        Some(
-            crate::composer::tray::TrayPill::new("queued-after-turn", "Sends after this turn")
-                .subtitle("It uses other agent settings than the running turn.")
-                .glyph(icons::CLOCK_CIRCLE),
-        )
-    }
-}
-
 impl Composer {
     /// Where this conversation takes messages, queue verbs, answers and Stop:
     /// a cloud chat's bound task, else its computer ([`Route::of`]).
@@ -123,9 +72,7 @@ impl Composer {
 }
 
 fn queue_action_failure_message(error: &str, fallback: &str) -> String {
-    if error.contains("This queued message uses different agent settings") {
-        "This message is still queued. Stop the current turn and use Send now to change its agent or model, or let it run afterward.".into()
-    } else if error.contains("Your message is queued")
+    if error.contains("Your message is queued")
         || error.contains("Edit and save this queued message")
         || error.contains("This message uses a different agent")
     {
@@ -1524,39 +1471,6 @@ impl Composer {
         }
     }
 
-    /// Deliver a just-queued message into the live turn without interrupting
-    /// it (direct steer, or the force-submit chord while the agent runs).
-    /// Rows that could only be sent by interrupting stay queued.
-    pub(crate) fn steer_queued_message(
-        &mut self,
-        chat_id: &str,
-        id: String,
-        cx: &mut Context<Self>,
-    ) {
-        let host_supports_actions = {
-            let state = self.state.read(cx);
-            if state.selected_chat.as_deref() != Some(chat_id) {
-                return;
-            }
-            self.queue_goes_to_server(cx)
-                || state.chat_host_supports(
-                    chat_id,
-                    zuse_protocol::capabilities::MESSAGE_QUEUE_ACTIONS_V1,
-                )
-        };
-        let action = available_queue_primary_action(
-            false,
-            host_supports_actions
-                && (self.queue_goes_to_server(cx)
-                    || self.pickers().read(cx).steering_capability(cx).is_some()),
-            false,
-            self.queue_goes_to_server(cx) || self.pickers().read(cx).steers_mid_turn(cx),
-        );
-        if let Some(action @ (QueuePrimaryAction::Steer | QueuePrimaryAction::SendNext)) = action {
-            self.activate_queued_primary(id, action, false, cx);
-        }
-    }
-
     /// Cmd/Ctrl+Enter on an empty composer activates the same action shown on
     /// the most recently queued row: steer text, or send attachments with an interrupt.
     /// An edit/review gate or an old chat host makes it a no-op.
@@ -2458,27 +2372,8 @@ impl Composer {
                                 cx.notify();
                             });
                         }
-                        let error = err.to_string();
-                        if method == methods::STEER_QUEUED_MESSAGE_NOW
-                            && steer_kept_queued(&error)
-                            && let Some(id) = &pending_message
-                        {
-                            // It chose other agent settings than the running
-                            // turn: it stays queued and sends when the turn
-                            // ends. A quiet note, not a failure.
-                            composer.queued_after_turn = Some((chat_id.clone(), id.clone()));
-                            // An earlier failure of this same delivery is superseded.
-                            if composer.failure.as_ref().is_some_and(|shown| {
-                                let shown = shown.to_string();
-                                shown == failure
-                                    || shown == queue_action_failure_message(&error, failure)
-                            }) {
-                                composer.failure = None;
-                            }
-                        } else {
-                            composer.failure =
-                                Some(queue_action_failure_message(&error, failure).into());
-                        }
+                        composer.failure =
+                            Some(queue_action_failure_message(&err.to_string(), failure).into());
                         composer
                             .state
                             .update(cx, |state, cx| state.refresh_selected_queue(cx));

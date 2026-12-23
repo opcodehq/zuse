@@ -79,13 +79,28 @@ pub struct Message {
 /// The engine call `message` is.
 pub fn engine_call(message: &Message) -> Result<(&'static str, Value), &'static str> {
     let chat = &message.chat_id;
-    if message.intent != Intent::Run {
-        return Ok((
-            methods::QUEUE_MESSAGE,
-            json!({ "chatId": chat, "text": message.text, "attachments": message.files, "holdForTurnEnd": true }),
-        ));
-    }
     let place = &message.place;
+    match message.intent {
+        Intent::Run => {}
+        Intent::Queue => {
+            return Ok((
+                methods::QUEUE_MESSAGE,
+                json!({ "chatId": chat, "text": message.text, "attachments": message.files, "holdForTurnEnd": true }),
+            ));
+        }
+        // Into the running turn as it is: the engine's steer, which starts a
+        // turn of its own when none runs. It has no queue row.
+        Intent::JoinTurn => {
+            let command = SessionCommandPayload::Steer {
+                prompt: place.prompt.as_ref().unwrap_or(&message.text).clone(),
+                message_id: Some(message.id.clone()),
+            };
+            return Ok((
+                methods::QUEUE_COMMAND,
+                json!({ "chatId": chat, "command": command }),
+            ));
+        }
+    }
     let settings = message
         .settings
         .clone()
@@ -169,6 +184,12 @@ mod tests {
         assert_eq!(method, methods::QUEUE_MESSAGE);
         assert_eq!(params["text"], "hello");
         assert_eq!(params["holdForTurnEnd"], true);
+        local.intent = Intent::JoinTurn;
+        let (method, params) = engine_call(&local).unwrap();
+        assert_eq!(method, methods::QUEUE_COMMAND);
+        assert_eq!(params["command"]["kind"], "steer");
+        assert_eq!(params["command"]["prompt"], "hello\n\nAttached");
+        assert_eq!(params["command"]["messageId"], "m1");
         assert_eq!(
             engine_accepted(&json!({"id":"q1","commandId":"c9"})),
             Taken {

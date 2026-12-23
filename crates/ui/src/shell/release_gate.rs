@@ -41,7 +41,9 @@
 //!
 //! Flows 18-22 pull a fault switch on the stack (`faults`), so they run on
 //! the local target only and are skipped on staging:
-//! 18. the runtime is killed mid-turn: nothing is lost or delivered twice;
+//! 18. the runtime is killed under a turn that has acted: its message shows
+//!     with Retry and is not run again by itself, the next message is
+//!     answered, and Retry runs it once more;
 //! 19. the model fails, sends nothing or sends only keepalives: tried again
 //!     once, then shown with a Retry that works;
 //! 20. an image sent to a model that cannot view images gets a reply, and so

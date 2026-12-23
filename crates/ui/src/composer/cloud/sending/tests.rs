@@ -103,8 +103,8 @@ fn retry_is_the_same_message(cx: &mut gpui::TestAppContext) {
     chat.records = vec![failed("m1", 1)];
     chat.say(cx);
     chat.composer.update(cx, |c, cx| {
-        assert_eq!(c.cloud_notice().unwrap().message_id, "m1");
-        c.act_on_outcome(Verb::Retry, cx);
+        assert_eq!(c.cloud_notices()[0].message_id, "m1");
+        c.act_on_outcome("m1", Verb::Retry, cx);
     });
     let act = chat.asked(methods::ACT_ON_MESSAGE, cx);
     assert_eq!(act["params"]["messageId"], "m1");
@@ -114,7 +114,7 @@ fn retry_is_the_same_message(cx: &mut gpui::TestAppContext) {
     chat.answer(&act, json!({ "receipt": receipt }), cx);
     chat.composer.update(cx, |c, _| {
         assert!(
-            c.cloud_notice().is_none(),
+            c.cloud_notices().is_empty(),
             "an older read can't bring it back"
         );
     });
@@ -123,7 +123,51 @@ fn retry_is_the_same_message(cx: &mut gpui::TestAppContext) {
     chat.records = vec![failed("m1", 2)];
     chat.say(cx);
     chat.composer
-        .update(cx, |c, _| assert_eq!(c.cloud_notice().unwrap().attempt, 2));
+        .update(cx, |c, _| assert_eq!(c.cloud_notices()[0].attempt, 2));
+}
+
+/// A message its computer lost keeps its row with Retry when a newer message
+/// came after it: Retry there runs that message, not the newest.
+#[gpui::test]
+fn an_interrupted_message_keeps_its_retry_behind_a_newer_message(cx: &mut gpui::TestAppContext) {
+    let mut chat = Chat::new(cx);
+    let lost = json!({"messageId":"m1","sessionId":"session","state":"interrupted","attempt":1,
+        "revision":1,"acceptedAt":1,"noticeOpen":true,"canRetry":true,
+        "outcomeCode":"runtime_lost","input":{"text":"Run the tests"}});
+    let done = json!({"messageId":"m2","sessionId":"session","state":"finished","attempt":1,
+        "revision":2,"acceptedAt":2,"input":{"text":"And then this"}});
+    chat.records = vec![lost, done];
+    chat.say(cx);
+    chat.composer.update(cx, |c, cx| {
+        let open: Vec<&str> = c
+            .cloud_notices()
+            .iter()
+            .map(|record| record.message_id.as_str())
+            .collect();
+        assert_eq!(open, ["m1"]);
+        c.act_on_outcome("m1", Verb::Retry, cx);
+    });
+    let act = chat.asked(methods::ACT_ON_MESSAGE, cx);
+    assert_eq!(act["params"]["messageId"], "m1");
+    assert_eq!(act["params"]["act"], json!({"verb":"retry"}));
+}
+
+/// Two messages that ended badly each have their own row.
+#[gpui::test]
+fn every_message_that_ended_badly_has_its_own_row(cx: &mut gpui::TestAppContext) {
+    let mut chat = Chat::new(cx);
+    let mut second = failed("m2", 1);
+    second["acceptedAt"] = json!(2);
+    chat.records = vec![second, failed("m1", 1)];
+    chat.say(cx);
+    chat.composer.update(cx, |c, _| {
+        let open: Vec<&str> = c
+            .cloud_notices()
+            .iter()
+            .map(|record| record.message_id.as_str())
+            .collect();
+        assert_eq!(open, ["m1", "m2"], "oldest first");
+    });
 }
 
 /// A message sent before the chat was last closed is in it again, and one
@@ -304,7 +348,7 @@ fn plain_cloud_followup_steers_without_catalog_or_picker_override(cx: &mut gpui:
     chat.composer.update(cx, |c, cx| {
         let choice = c.pickers.read(cx).cloud_task_choice().unwrap();
         assert_eq!(choice.model.as_deref(), Some("gpt-6.1-sol"));
-        assert!(c.send_cloud_task_as("keep going".into(), true, false, cx));
+        assert!(c.send_cloud_task_as("keep going".into(), true, true, cx));
     });
     assert_eq!(chat.handed_over(cx).1.submit.intent, Intent::JoinTurn);
 }
@@ -325,7 +369,7 @@ fn a_pick_goes_with_the_next_message_and_nowhere_else(cx: &mut gpui::TestAppCont
         });
     });
     assert!(chat.next(cx).is_none(), "a pick asks nobody");
-    chat.send("Keep this queued draft", true, cx);
+    chat.queue("Keep this queued draft", cx);
     assert_eq!(
         chat.draft(cx),
         "",
@@ -390,23 +434,87 @@ fn a_message_looks_the_same_in_a_local_and_a_cloud_chat(cx: &mut gpui::TestAppCo
     assert_eq!(*refused, ("Look at this".to_owned(), vec![], true));
 }
 
+/// A message sent while a turn runs joins it, whatever was picked since:
+/// no queue row, no notice. The pick goes with it, for the next turn.
 #[gpui::test]
-fn cloud_model_pick_reverted_to_running_model_steers(cx: &mut gpui::TestAppContext) {
+fn a_cloud_message_with_another_model_joins_the_running_turn(cx: &mut gpui::TestAppContext) {
     let mut chat = Chat::new(cx);
     chat.composer.update(cx, |c, cx| {
         c.pickers.update(cx, |p, cx| {
             p.change_cloud_task_model_for_test("another-model", cx);
-            assert!(p.cloud_task_selection_changed());
-            p.change_cloud_task_model_for_test("gpt-6.1-sol", cx);
-            assert!(!p.cloud_task_selection_changed());
         });
     });
     chat.send("Follow up", true, cx);
-    assert_eq!(chat.handed_over(cx).1.submit.intent, Intent::JoinTurn);
+    let (request, message) = chat.handed_over(cx);
+    assert_eq!(message.submit.intent, Intent::JoinTurn);
+    assert_eq!(message.submit.settings.unwrap().model, "another-model");
+    chat.take(&request, cx);
+    assert!(chat.queued(cx).is_empty(), "a steer is no queue row");
+    assert_eq!(chat.failure(cx), None);
+}
+
+/// The calls asked of the engine from now on that send, queue or act on a
+/// message, each answered.
+fn message_calls(chat: &mut Chat, cx: &mut gpui::TestAppContext) -> Vec<(String, Value)> {
+    let about_messages = [
+        methods::OUTBOX_SEND,
+        methods::ACT_ON_MESSAGE,
+        methods::QUEUE_COMMAND,
+        methods::QUEUE_MESSAGE,
+        methods::STEER_QUEUED_MESSAGE_NOW,
+        methods::SEND_QUEUED_MESSAGE_NOW,
+    ];
+    let mut calls = Vec::new();
+    while let Some(request) = chat.next(cx) {
+        let method = request["method"].as_str().unwrap_or_default().to_owned();
+        if !about_messages.contains(&method.as_str()) {
+            continue;
+        }
+        match method.as_str() {
+            methods::OUTBOX_SEND => chat.take(&request, cx),
+            methods::QUEUE_MESSAGE => chat.answer(&request, json!({"id":"q1"}), cx),
+            _ => chat.answer(&request, json!({"commandId":"c"}), cx),
+        }
+        calls.push((method, request["params"].clone()));
+    }
+    calls
+}
+fn one_call(chat: &mut Chat, cx: &mut gpui::TestAppContext) -> (String, Value) {
+    let mut calls = message_calls(chat, cx);
+    assert_eq!(calls.len(), 1, "one call: {calls:?}");
+    calls.remove(0)
+}
+
+/// One message is one call. A plain send while a turn runs joins it; the
+/// queue chord makes it wait. Nothing acts on either afterwards.
+#[gpui::test]
+fn a_message_sent_while_a_turn_runs_is_one_call(cx: &mut gpui::TestAppContext) {
+    let mut chat = Chat::new(cx);
+    chat.send("Join it", true, cx);
+    let (method, params) = one_call(&mut chat, cx);
+    assert_eq!(method, methods::OUTBOX_SEND);
+    assert_eq!(params["submit"]["intent"], "join-turn");
+
+    let mut chat = Chat::new(cx);
+    chat.queue("Wait for it", cx);
+    let (method, params) = one_call(&mut chat, cx);
+    assert_eq!(method, methods::OUTBOX_SEND);
+    assert_eq!(params["submit"]["intent"], "queue");
+
+    // A steer on this computer's engine is one call too.
+    let mut chat = Chat::local(cx);
+    chat.composer.update(cx, |c, cx| {
+        c.input
+            .update(cx, |input, cx| input.set_text("Join it", cx));
+        assert!(c.send("Join it".into(), true, true, false, cx));
+    });
+    let (method, params) = one_call(&mut chat, cx);
+    assert_eq!(method, methods::QUEUE_COMMAND);
+    assert_eq!(params["command"]["kind"], "steer");
 }
 
 #[gpui::test]
-fn cloud_model_pick_survives_reopening_and_queues(cx: &mut gpui::TestAppContext) {
+fn cloud_model_pick_survives_reopening_and_joins_the_turn(cx: &mut gpui::TestAppContext) {
     let mut chat = Chat::new(cx);
     let target = chat.composer.update(cx, |c, cx| {
         c.pickers.update(cx, |p, cx| {
@@ -420,13 +528,68 @@ fn cloud_model_pick_survives_reopening_and_queues(cx: &mut gpui::TestAppContext)
         c.set_cloud_task(target.clone(), config.clone(), cx);
         // Repeated history refreshes must also preserve the unsent pick.
         c.set_cloud_task(target, config, cx);
-        assert!(c.pickers.read(cx).cloud_task_selection_changed());
     });
     chat.asked(methods::OUTBOX_WATCH, cx);
     chat.send("Follow up", true, cx);
     let (_, message) = chat.handed_over(cx);
-    assert_eq!(message.submit.intent, Intent::Queue);
+    assert_eq!(message.submit.intent, Intent::JoinTurn);
     assert_eq!(message.submit.settings.unwrap().model, "another-model");
+}
+
+/// An Intern on this computer's engine takes what is sent while it works
+/// into its turn: the engine is asked to steer, never to queue, and nothing
+/// waits in the queue or is said about it.
+#[gpui::test]
+fn a_message_to_a_working_intern_is_a_steer_with_no_queue_row(cx: &mut gpui::TestAppContext) {
+    let mut chat = Chat::local(cx);
+    chat.state.update(cx, |state, _| {
+        state.interns = vec![
+            serde_json::from_value(json!({
+                "id":"release","revision":1,"status":"active",
+                "config":{"name":"Release","purpose":"","homeDeviceId":"here",
+                    "repositories":[],"coordinatorModel":{"harness":"codex","model":"gpt-6.1-sol"},
+                    "workerDeviceId":"here","maxConcurrentWorkers":1,"maxFollowups":1},
+                "coordinatorChatId":"session","previousCoordinatorChats":[],"workers":[],
+                "decisions":[]
+            }))
+            .unwrap(),
+        ];
+        let now = chrono::Utc::now();
+        state.apply_sessions(vec![
+            serde_json::from_value(json!({
+                "chatId":"session","deviceId":"here","status":"working",
+                "startedAt": now, "updatedAt": now,
+                "runningSubagents": 0, "backgroundTasks": [],
+            }))
+            .unwrap(),
+        ]);
+    });
+    chat.composer.update(cx, |c, cx| {
+        assert!(c.run_live(cx), "the Intern works");
+        c.input
+            .update(cx, |input, cx| input.set_text("Do this instead", cx));
+        c.submit_for_test(cx);
+    });
+    let request = chat.asked(methods::QUEUE_COMMAND, cx);
+    let command = &request["params"]["command"];
+    assert_eq!(command["kind"], "steer");
+    assert_eq!(command["prompt"], "Do this instead");
+    chat.answer(&request, json!({"commandId":"c"}), cx);
+    while let Some(later) = chat.next(cx) {
+        let method = later["method"].as_str().unwrap_or_default();
+        assert!(
+            ![
+                methods::QUEUE_MESSAGE,
+                methods::STEER_QUEUED_MESSAGE_NOW,
+                methods::QUEUE_COMMAND
+            ]
+            .contains(&method),
+            "nothing follows the steer: {later}"
+        );
+    }
+    assert!(chat.queued(cx).is_empty(), "a steer is no queue row");
+    assert_eq!(chat.failure(cx), None);
+    assert_eq!(chat.draft(cx), "");
 }
 
 fn annotation(note: &str) -> crate::context_items::ContextItem {
@@ -502,12 +665,7 @@ fn annotations_stay_with_their_own_message(cx: &mut gpui::TestAppContext) {
 fn a_queued_cloud_message_is_in_the_queue_at_once(cx: &mut gpui::TestAppContext) {
     for sent in [true, false] {
         let mut chat = Chat::new(cx);
-        chat.composer.update(cx, |c, cx| {
-            c.pickers.update(cx, |p, cx| {
-                p.change_cloud_task_model_for_test("another-model", cx)
-            });
-        });
-        chat.send("and also this", true, cx);
+        chat.queue("and also this", cx);
         // Before anything answers: in the queue, out of the draft.
         assert_eq!(chat.draft(cx), "");
         assert_eq!(chat.queued(cx), ["and also this"]);

@@ -1087,7 +1087,11 @@ impl Composer {
         } else if let Some(notice) = self.cloud_model_notice_row(&theme, cx) {
             rows.push(TrayRow::Pill(notice));
         }
-        rows.extend(self.cloud_outcome_row(&theme, cx).map(TrayRow::Pill));
+        rows.extend(
+            self.cloud_outcome_rows(&theme, cx)
+                .into_iter()
+                .map(TrayRow::Pill),
+        );
         rows.extend(self.cloud_held_row(&theme).map(TrayRow::Pill));
         rows.extend(self.cloud_uploading_row().map(TrayRow::Pill));
         rows.extend(self.cloud_waiting_row().map(TrayRow::Pill));
@@ -1102,7 +1106,6 @@ impl Composer {
         rows.extend(self.connection_row(cx).map(TrayRow::Pill));
         rows.extend(self.attachment_limit_row(cx).map(TrayRow::Pill));
         rows.extend(self.project_creation_row(&theme, cx).map(TrayRow::Pill));
-        rows.extend(self.queued_after_turn_row(cx).map(TrayRow::Pill));
         rows.extend(
             self.attachment_row(&theme, window, cx)
                 .map(TrayRow::Element),
