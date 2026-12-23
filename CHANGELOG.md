@@ -5,6 +5,7 @@
 ### Added
 
 - Claude Fable 5.2, Sonnet 5.6 and Sonnet 5.5.
+- Pull requests can be stacked from Zuse: start one on top, restack when a lower one changes or merges, and merge the whole stack in order. “Merge when ready” queues pull requests to merge one by one, or uses GitHub's merge queue where the repository has it.
 
 ### Changed
 

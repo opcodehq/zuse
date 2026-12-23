@@ -68,6 +68,24 @@ The durable background CI watcher shares the provider summary cache with visible
 Sidebar lookup failures are explicit frames: a previous PR and its successful timestamp survive with an error, and an initial failure is distinct from a successful no-match lookup. Native sidebar rows show a warning with the provider failure reason.
 
 
+## Stacks and the merge queue
+
+The engine hosting the repository's checkout owns both (`source_control/pull_request_flows`, protocol types in `pull_request_flows.rs`, capability `pull-request-flows-v1`). Clients render `WatchPullRequestFlows` and send requests; without the capability they show the stack as before and offer none of this. State is saved in `pull-request-flows.sqlite` before each step, and every step reads GitHub and Git again first, so a restart or somebody else's change continues from where things stand.
+
+A stack is what GitHub calls one: a linear chain of open pull requests, each based on the branch below. The bases make the stack. Zuse also links it through GitHub's `stacks` endpoints where the repository has them, and carries on without the link where it doesn't.
+
+**Start on top** (`StartStackedPullRequest`) makes a worktree and branch from this pull request's branch, commits an empty commit (GitHub refuses a pull request without one), pushes, opens a draft based on this branch and starts a chat in the worktree. Forks can't be stacked on.
+
+**Restack** (`RestackPullRequests`) goes bottom up. `GetPullRequestStack` marks a pull request that no longer contains the one below, or whose one below merged. The rebase runs in a scratch worktree in the data directory, then pushes with a lease on the exact commit it read and moves the local branch with `git reset --keep`. The engine remembers which commit of the lower pull request each one was built on, so an amended or squash-merged parent replays only the upper one's own commits. It refuses before moving anything when a branch has unpushed work, its agent is busy, or one of the stack is queued. At a conflict it stops, leaves the rest alone, and sends the exact rebase to the chat on that branch the way auto-fix does.
+
+**The queue** (`AddToMergeQueue`) merges one pull request at a time per repository, in order. The first is updated onto its base when behind, waits for the checks of that commit, and merges at that exact head. One waiting only for a review lets the others pass. An entry leaves with its reason when a check fails, it conflicts, a reviewer requests changes, it becomes a draft, its base changes, or somebody closes it. Network and rate-limit errors keep its place and retry with backoff. A lost merge receipt is settled by reading the pull request, never by merging twice.
+
+**Merge stack** (`MergePullRequestStack`) queues every pull request bottom first with a shared group, so its progress is the queue's. When one merges, the next moves onto the base branch and its checks run again. When one leaves, those above leave with it.
+
+**GitHub's own queue**: when the base branch requires it, both actions add the pull request there with `gh pr merge` and mirror GitHub's state and position. Zuse then never updates or merges the branch. The merge menu, the queue row and the list say which queue is in use.
+
+`e2e/capture-stacks.mjs` in `apps/web-solid` runs all of this against a fixture GitHub over a real Git repository. Development builds read its address from `ZUSE_GITHUB_API_URL`; release builds ignore it.
+
 ## Conversation PR list
 
 The right pane’s + menu offers Pull requests as a searchable picker, including when a PR tab is already open. Each choice opens its detail directly; native details remain separate tabs. Direct PR links still open details immediately. The full PR list remains available from the pane launcher with single-line rows and no extra header. Branch discovery remains a fallback for PRs not yet claimed. Local lists match the owning chat, while cloud lists match the workspace across its session tabs. PRs is offered without local Git detection and native opening skips the cloud computer wake flow; GitHub metadata uses the existing PR route and cached summary reads. Both clients limit background reads to four at a time, retain every loaded summary, and refresh on a sixty-second cadence without occupying foreground watch slots. Browser metadata is keyed by URL and execution device; remote chats read through their owning device, while cloud summaries do not wake their computer. Sidebar line counts use these PR summaries, never the checkout’s uncommitted diff, and sum distinct linked PRs once all counts are available.
