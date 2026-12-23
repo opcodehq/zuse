@@ -12,7 +12,7 @@ import { createEffect, createRoot } from "solid-js";
 import { deleteAttachments, loadAttachments, pruneAttachments, saveAttachment, type StoredAttachment } from "./attachmentStore";
 import { attachmentOnlyText, withAttachments } from "./attachmentNote";
 import { cloudTarget, openCloud } from "./cloudCatalog";
-import { rowRevision, runSelection, sendIntent, steersInto } from "./cloudSend";
+import { filesBack, rowRevision, runSelection, sendIntent, steersInto } from "./cloudSend";
 import { act, fileKey, queuedMessages, remove, sendCloudMessage, startMessages, type Row } from "./messages";
 import { contentOf, referenceOf, type Verb } from "./messages/contract";
 import { catalog, chatConfig, cloudPayer, draftSpace, resolve, selectedChat, setCatalog, targetDeviceId } from "./catalog";
@@ -37,7 +37,7 @@ export function runLive(chatId: string | null = view.selectedChatId) {
 }
 
 export function hasContent(key = draftKey()) {
-  return draftFor(key).text.trim().length > 0 || !!draftFor(key).annotations?.length || attachmentsFor(key).length > 0;
+  return draftFor(key).text.trim().length > 0 || !!draftFor(key).annotations?.length || attachmentsFor(key).some(a => !a.expired);
 }
 
 export const uploading = (key = draftKey()) => attachmentsFor(key).some((a) => !a.path && !a.error);
@@ -84,10 +84,11 @@ function stageFile(file: File, key: string, restored?: StoredAttachment, onEngin
   if (onEngine) Object.assign(row, { uploadId: restored!.uploadId, path: restored!.path });
   // So does the cloud, for a file of a message that came back.
   if (restored?.asset) Object.assign(row, { asset: restored.asset, path: AWAITING_CHAT });
-  addAttachment(key, row);
-  if (row.error || onEngine || row.asset) return;
   // A new cloud chat has no computer yet, and an open one's may sleep: the files go up once the chat or the message is accepted.
-  if (cloudTarget() || (openCloud && state.connection.kind !== "connected")) return updateAttachment(key, id, { path: AWAITING_CHAT });
+  const waits = !row.error && !onEngine && !row.asset && (cloudTarget() || (openCloud && state.connection.kind !== "connected"));
+  if (waits) row.path = AWAITING_CHAT;
+  addAttachment(key, row);
+  if (row.error || onEngine || row.path) return;
   startStageUpload(key, row);
 }
 
@@ -177,7 +178,7 @@ export async function submit(options: { steer?: boolean; openModelPicker: () => 
     if (blocked !== "Sending…" && blocked !== "Uploading image…") fail(key, blocked);
     return;
   }
-  if (attachmentsFor(key).some((a) => a.error)) return fail(key, "Remove the attachments that failed to upload before sending.");
+  if (attachmentsFor(key).some((a) => a.error && !a.expired)) return fail(key, "Remove the attachments that failed to upload before sending.");
   if (openCloud) return sendToCloud(key, draft);
   if (runLive()) return queueMessage(key, draft, !!options.steer);
   return run(key, draft);
@@ -199,7 +200,7 @@ function sendToCloud(key: string, draft: Draft) {
   const running = runSelection(chat.config);
   const steers = r.harnessInfo?.supportsSteering === true && r.harnessInfo.steeringMode === "step-boundary";
   const changed = !steers || !running || !steersInto(selection, running, r.model ? [r.model] : []);
-  const files = takeAttachments(key);
+  const files = takeAttachments(key).filter(f => !f.expired);
   // On the computer already, in the cloud already, or still here: only the last go up with the message.
   const paths = files.filter(f => f.path !== AWAITING_CHAT).map(f => f.path!);
   const here = files.filter(f => f.path === AWAITING_CHAT && !f.asset);
@@ -231,17 +232,10 @@ async function restoreMessage(row: Row, why: string) {
   const typed = draftFor(chatId).text.trim() ? snapshotDraft(chatId) : null;
   // The page died after the draft was written and before the row was dropped.
   if (!typed?.text.includes(draft.text) || !draft.text) setDraft(chatId, typed ? { ...draft, text: `${draft.text}\n\n${typed.text}`, mentions: [...draft.mentions, ...typed.mentions], skills: [...draft.skills, ...typed.skills] } : draft);
-  if (why) fail(chatId, `${why} Reference: ${await referenceOf(row.messageId)}`);
-  const local = [...(await stored)];
-  const known = new Set(attachmentsFor(chatId).map(file => JSON.stringify(file.asset)));
-  // A file of another device's message has no bytes here; its name is enough to send it again.
-  const held = row.content.attachments.filter(asset => !known.has(JSON.stringify(asset))).map((asset): Attachment => {
-    const name = String(asset.originalName ?? "file");
-    const mine = local.findIndex(file => file.name === name && file.size === asset.sizeBytes);
-    const file = mine < 0 ? { id: uuid(), name, mime: String(asset.mimeType ?? ""), size: Number(asset.sizeBytes ?? 0), file: new File([], name), savedAt: Date.now() } : local.splice(mine, 1)[0]!;
-    return { ...file, asset, path: AWAITING_CHAT, uploadId: undefined };
-  });
-  restoreAttachments(chatId, [...held, ...local.filter(file => !file.asset || !known.has(JSON.stringify(file.asset)))]);
+  const quoted = why && `${why} Reference: ${await referenceOf(row.messageId)}`;
+  if (quoted) fail(chatId, quoted);
+  const known = new Set<unknown>(attachmentsFor(chatId).map(file => file.asset?.assetId ?? file.id));
+  restoreAttachments(chatId, filesBack(row.content.attachments.filter(asset => !known.has(asset.assetId)), await stored, AWAITING_CHAT, why.includes("(file-missing)") ? quoted : null));
 }
 startMessages((row, why) => void restoreMessage(row, why));
 

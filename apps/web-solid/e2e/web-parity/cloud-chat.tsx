@@ -35,6 +35,7 @@ const sharing = { workspaceId: "ws1", revision: 1, audience: "private", permissi
 const server = { holdUploads: true, status: row(), revision: 1, messages: [] as Row[], held: null as string | null, refuse: null as Row | null, hang: false, settings: { sessionId: "chat1", revision: 1, settings: { harness: "codex", model: "gpt-5.5", reasoning: "high", modelOptions: {}, sandbox: "workspace-write", plan: false } }, fail: {} as Record<string, string | undefined>, create: null as string | null, sharing, queue: { items: [] as Row[], queuePaused: false, queueError: null as string | null } };
 const bound = (extra: Row) => ({ accountId: ACCOUNT, organizationId: "org_acme", ...extra });
 /** Writes a record the way the server does: every change gets the next revision. */
+const pieces = new Map<string, Row[]>();
 function put(messageId: unknown, change: Row) {
   const old = server.messages.find(item => item.messageId === messageId);
   const next = { messageId, sessionId: "chat1", attempt: 1, waitingForPerson: false, noticeOpen: false, canRetry: false, acceptedAt: Date.now(), ...old, ...change, revision: ++server.revision };
@@ -76,10 +77,14 @@ world.extra = {
   [M.CLOUD_TASK_ASSET]: async (params: Row) => {
     const inner = params.params as Row;
     while (server.holdUploads) await new Promise(done => setTimeout(done, 50));
-    if (params.method === "UploadChunk") return bound({ data: {} });
-    const create = requests.filter(item => item.method === M.CLOUD_CREATE).at(-1)!.params as { pendingAttachments: Row[] };
-    const file = create.pendingAttachments.find(item => item.uploadId === inner.uploadId)!;
-    return bound({ data: { asset: { assetId: "a1", sizeBytes: file.sizeBytes, sha256: file.sha256 } } });
+    if (params.method === "UploadChunk") { pieces.set(String(inner.uploadId), [...(pieces.get(String(inner.uploadId)) ?? []), inner]); return bound({ data: {} }); }
+    const create = requests.filter(item => item.method === M.CLOUD_CREATE).at(-1)?.params as { pendingAttachments: Row[] } | undefined;
+    const file = create?.pendingAttachments.find(item => item.uploadId === inner.uploadId);
+    if (file) return bound({ data: { asset: { assetId: "a1", sizeBytes: file.sizeBytes, sha256: file.sha256 } } });
+    // A file of a message in an open chat: the asset says what arrived.
+    const bytes = Uint8Array.from(atob(pieces.get(String(inner.uploadId))!.sort((a, b) => Number(a.seq) - Number(b.seq)).map(piece => String(piece.data)).join("")), char => char.charCodeAt(0));
+    const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+    return bound({ data: { asset: { assetId: `asset-${String(inner.uploadId)}`, mimeType: "image/png", originalName: inner.fileName, sizeBytes: bytes.length, sha256: btoa(String.fromCharCode(...hash)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "") } } });
   },
   [M.CLOUD_COMPUTER_CONTROL]: () => [],
   [M.CLOUD_CHAT_SHARING]: () => bound({ data: server.sharing }),

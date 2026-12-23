@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { Model } from "./catalog";
-import { goalPill, queueHeader, rowRevision, runSelection, sendIntent, steersInto } from "./cloudSend";
+import { goalPill, queueHeader, rowRevision, runSelection, sendIntent, steersInto, filesBack } from "./cloudSend";
 
 const models: Model[] = [{ id: "m", label: "M", reasoningLevels: ["low", "high"], options: [{ id: "serviceTier", label: "Tier", defaultChoice: "standard", choices: [{ id: "standard", label: "Standard" }, { id: "fast", label: "Fast" }] }] }];
 const selection = { harness: "codex", model: "m", reasoning: "high", modelOptions: {}, sandbox: "danger-full-access" };
@@ -45,4 +45,16 @@ test("a goal shows until it is complete", () => {
   assert.equal(goalPill({ objective: "Ship", status: "usageLimited" })?.title, "Goal · usage limit");
   assert.equal(goalPill({ objective: "Ship", status: "complete" }), null);
   assert.equal(goalPill(null), null);
+});
+
+test("a message that comes back keeps the files the cloud holds; a file that is gone is uploaded again or marked expired", () => {
+  const asset = (name: string, sizeBytes: number) => ({ assetId: `a-${name}`, originalName: name, mimeType: "image/png", sizeBytes, sha256: "s" });
+  const mine = { id: "f1", name: "shot.png", mime: "image/png", size: 3, file: new File(["abc"], "shot.png") };
+  const held = [asset("shot.png", 3), asset("theirs.png", 9)];
+  // Cancelled: both are named again, the one from another device by its name alone.
+  const kept = filesBack(held, [mine], "waiting:", null);
+  assert.deepEqual(kept.map(file => [file.id, file.asset?.assetId, file.path, file.expired]), [["f1", "a-shot.png", "waiting:", undefined], ["a-theirs.png", "a-theirs.png", "waiting:", undefined]]);
+  // Refused because a file is gone: this device's copy goes up again, the other is shown as expired with the reason.
+  const gone = filesBack(held, [mine], "waiting:", "That file is no longer available. (file-missing) Reference: 0123ABCD");
+  assert.deepEqual(gone.map(file => [file.id, file.asset, file.expired, file.error]), [["f1", undefined, undefined, undefined], ["a-theirs.png", undefined, true, "That file is no longer available. (file-missing) Reference: 0123ABCD"]]);
 });

@@ -36,6 +36,8 @@ export interface Attachment {
   /** The cloud holds it already, from a message that came back: the next message names it and nothing is uploaded. */
   asset?: Record<string, unknown>;
   error?: string;
+  /** Nobody has the file any more, as `error` says: it stays to be seen and the next message leaves it out. */
+  expired?: boolean;
   /** When the file was first staged. A restored file keeps it, so a reload does not extend the expiry. */
   savedAt?: number;
 }

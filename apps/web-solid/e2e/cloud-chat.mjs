@@ -210,6 +210,35 @@ try {
     assert.equal(await page.eval("Object.keys(localStorage).filter(key => key.startsWith('zuse.web.outbox.')).length"), 0);
     await page.eval("(() => { chat.server.refuse = null; const e = document.querySelector('.cmp-input'); e.focus(); e.select(); document.execCommand('delete'); })()");
   });
+  await step("a cancelled message's draft keeps its file, and sending it again uploads nothing", async () => {
+    // Without its computer a chat's file waits here and goes to the cloud with the message.
+    await page.eval("chat.connected(false)");
+    await write("With a picture");
+    await attach("shot.png", 300);
+    await page.waitFor("!!document.querySelector('.cmp-thumb[data-state=ready]')");
+    await page.eval("chat.server.hang = true; chat.server.holdUploads = false; chat.connected(true)");
+    await press("Send message");
+    await page.waitFor("chat.asked('SubmitMessage').some(c => c.submit.content.text === 'With a picture')");
+    const first = (await sends()).at(-1);
+    const commits = (await asked("CloudTaskAsset")).filter(call => call.method === "UploadCommit").length;
+    assert.equal(first.content.attachments[0].originalName, "shot.png");
+    // No answer comes; after a while the person takes the message back.
+    await page.waitFor(has("Still sending"), 60000);
+    await page.waitFor(`!!${button("Copy reference")}`);
+    await shot("15-still-sending");
+    await page.eval("chat.server.hang = false");
+    await press("Cancel");
+    await page.waitFor("document.querySelector('.cmp-input').value === 'With a picture' && !!document.querySelector('.cmp-thumb[data-state=ready]')");
+    await page.waitFor("Object.keys(localStorage).filter(key => key.startsWith('zuse.web.outbox.')).length === 0");
+    await shot("15-draft-with-file");
+    await press("Send message");
+    await page.waitFor(`chat.asked('SubmitMessage').some(c => c.submit.messageId !== ${JSON.stringify(first.messageId)} && c.submit.content.text === 'With a picture')`);
+    const second = (await sends()).at(-1);
+    assert.deepEqual(second.content.attachments, first.content.attachments, "the same file, named again");
+    assert.equal((await asked("CloudTaskAsset")).filter(call => call.method === "UploadCommit").length, commits, "nothing uploaded again");
+    await page.waitFor("!document.querySelector('.cmp-thumb')");
+    await refresh("chat.settle()");
+  });
   await step("a message outlives its tab: the page reloads mid-send and sends it once, as the same message", async () => {
     await page.eval("chat.server.hang = true");
     await write("Before the tab closed");
