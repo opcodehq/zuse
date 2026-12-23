@@ -382,6 +382,10 @@ mod tests {
             if method == methods::CLOUD_TASK_ASSET {
                 let inner = &params["params"];
                 if params["method"] == methods::UPLOAD_CHUNK {
+                    assert_eq!(
+                        inner["directOnly"], true,
+                        "a file's bytes must never pass through the API server"
+                    );
                     let (id, seq, bytes) = chunk(inner);
                     world
                         .storage
