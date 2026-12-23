@@ -1239,7 +1239,9 @@ async fn a_model_that_is_not_offered_is_refused_for_every_intent() {
                 execute(&f.control, "send:turn", &[E::Starting, E::Running], now).await;
             }
             "paused" => {
-                execute(&f.control, "send:turn", &[E::Completed], now).await;
+                progress(&f, "send:turn", 3, E::Completed, None, now)
+                    .await
+                    .unwrap();
                 sqlx::query("UPDATE zuse_rust_task_command_sessions SET queue_paused=true WHERE workspace_id=$1 AND session_id=$2")
                     .bind(WS).bind(SESSION).execute(&f.pool).await.unwrap();
             }
