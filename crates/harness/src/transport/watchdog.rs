@@ -25,17 +25,38 @@ pub struct Limits {
 }
 impl Default for Limits {
     fn default() -> Self {
-        Self {
+        let limits = Self {
             reservation: Duration::from_secs(30),
             headers: Duration::from_secs(90),
             first_progress: Duration::from_secs(90),
             progress_idle: Duration::from_secs(120),
             reasoning: Duration::from_secs(150),
             silence: Duration::from_secs(120),
-        }
+        };
+        #[cfg(feature = "local-acceptance")]
+        let limits = limits.for_local_acceptance();
+        limits
     }
 }
 impl Limits {
+    /// The local acceptance stack's scripted model answers at once or never:
+    /// `ZUSE_LOCAL_MODEL_WAIT_DIVISOR` shortens every wait on it, so a stall
+    /// is seen in seconds. The reservation is not a wait on the model.
+    #[cfg(feature = "local-acceptance")]
+    fn for_local_acceptance(self) -> Self {
+        let divisor = std::env::var("ZUSE_LOCAL_MODEL_WAIT_DIVISOR")
+            .ok()
+            .and_then(|divisor| divisor.parse::<u32>().ok())
+            .map_or(1, |divisor| divisor.max(1));
+        Self {
+            reservation: self.reservation,
+            headers: self.headers / divisor,
+            first_progress: self.first_progress / divisor,
+            progress_idle: self.progress_idle / divisor,
+            reasoning: self.reasoning / divisor,
+            silence: self.silence / divisor,
+        }
+    }
     /// Bounds a reservation (admission, the request budget). Past the bound
     /// the request fails with `code`, which reads as a timeout.
     pub async fn reserve<T>(

@@ -188,7 +188,10 @@ impl Slack {
                 .timeout(Duration::from_secs(15))
                 .redirect(reqwest::redirect::Policy::none())
                 .build()?,
+            #[cfg(not(feature = "local-acceptance"))]
             api_origin: "https://slack.com/api".into(),
+            #[cfg(feature = "local-acceptance")]
+            api_origin: crate::local_acceptance::fixture_url("/fixture-chat-app/api")?,
             retry_after: Arc::new(std::sync::atomic::AtomicI64::new(0)),
         })
     }
