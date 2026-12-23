@@ -2152,14 +2152,8 @@ impl WorkspaceView {
                         Some("saveDrafts" | "loadDrafts" | "savePreferences") => { let _ = this.requests.unbounded_send(request); }
                         _ => {
                             if request["cancel"]==true{if let Some(child)=request["id"].as_u64(){let forward=this.cloud.forwards.iter().find(|(_, (id,_))|*id==child).map(|(id,_)|*id);if let Some(id)=forward{this.cancel(id);this.cloud.forwards.remove(&id);}}return;}
+                            if this.pass_cloud_message_call(&request) { return; }
                             if let (Some(target),Some(child_id),Some(method))=(&this.cloud.target,request["id"].as_u64(),request["method"].as_str()){
-                                // The three message calls go to the engine as they are, named with this conversation's computer and account.
-                                if messages::is_message_call(method) {
-                                    let mut params=request["params"].as_object().cloned().unwrap_or_default();
-                                    params.insert("workspaceId".into(),target["workspaceId"].clone());params.insert("expectedAccountId".into(),json!(this.cloud.account));params.insert("expectedOrganizationId".into(),json!(this.cloud.organization));
-                                    let id=this.call(method,Value::Object(params));
-                                    this.cloud.forwards.insert(id,(child_id,method.to_owned()));return;
-                                }
                                 if target["commandDeliveryMode"]=="server-admitted-v2"&&method==methods::CLOUD_TASK_COMMAND&&matches!(request["params"]["request"]["action"]["type"].as_str(),Some("pause-queue")){
                                     let id=this.call(methods::CLOUD_TASK_COMMAND,json!({"workspaceId":target["workspaceId"],"expectedAccountId":this.cloud.account,"expectedOrganizationId":this.cloud.organization,"request":request["params"]["request"]}));
                                     this.cloud.forwards.insert(id,(child_id,method.to_owned()));return;
@@ -2273,6 +2267,31 @@ impl WorkspaceView {
                     ),
             )
             .into_any_element()
+    }
+    /// The guest view's three message calls go to the engine as they are,
+    /// named with this conversation's computer and account, whichever way
+    /// the guest view is connected. `false`: `request` is none of them.
+    fn pass_cloud_message_call(&mut self, request: &Value) -> bool {
+        let (Some(target), Some(child_id), Some(method)) = (
+            &self.cloud.target,
+            request["id"].as_u64(),
+            request["method"].as_str(),
+        ) else {
+            return false;
+        };
+        if !messages::is_message_call(method) {
+            return false;
+        }
+        let mut params = request["params"].as_object().cloned().unwrap_or_default();
+        params.insert("workspaceId".into(), target["workspaceId"].clone());
+        params.insert("expectedAccountId".into(), json!(self.cloud.account));
+        params.insert(
+            "expectedOrganizationId".into(),
+            json!(self.cloud.organization),
+        );
+        let id = self.call(method, Value::Object(params));
+        self.cloud.forwards.insert(id, (child_id, method.to_owned()));
+        true
     }
     fn prepare_cloud_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let ready = self.cloud.status["state"] == "ready";
@@ -2407,6 +2426,7 @@ impl WorkspaceView {
                             if let Some(id)=forward {this.cancel(id);this.cloud.forwards.remove(&id);} return;
                         }
                         if this.forward_cloud_account_control(&request) {return;}
+                        if this.pass_cloud_message_call(&request) {return;}
                         let Some(target)=&this.cloud.target else{return;};
                         let method=request["method"].as_str().unwrap_or_default().to_owned();
                         let local_chat=request["params"]["targetDeviceId"].as_str().and_then(|s|s.strip_prefix(crate::terminals::LOCAL_MIRROR_PREFIX));
