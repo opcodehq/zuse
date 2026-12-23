@@ -139,6 +139,12 @@ impl RuntimeControl {
                 input,
             });
         }
+        // Nobody can run a message again whose files are gone.
+        for record in records.iter_mut().filter(|record| record.can_retry) {
+            record.can_retry = self
+                .assets_kept_tx(tx, id, &record.input.attachments)
+                .await?;
+        }
         records.sort_by_key(|record| {
             // What waits comes last, in the order it will be sent.
             (
@@ -184,7 +190,7 @@ impl RuntimeControl {
     }
 
     /// The text of a message that has only its attempt.
-    fn open_presentation(
+    pub(super) fn open_presentation(
         &self,
         owner: &str,
         id: &str,

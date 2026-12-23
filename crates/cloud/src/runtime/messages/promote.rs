@@ -6,7 +6,12 @@ use wire::{QUEUE_COMPUTER_ASLEEP, QUEUE_PAUSED, QUEUE_REVIEW_REQUIRED};
 
 /// Holds this pass decides, as written to the drain's `last_error`; cleared
 /// once none applies. Servers before the review gate ended wrote the last.
-const QUEUE_HELD: [&str; 3] = [QUEUE_PAUSED, QUEUE_COMPUTER_ASLEEP, QUEUE_REVIEW_REQUIRED];
+const QUEUE_HELD: [&str; 4] = [
+    QUEUE_PAUSED,
+    QUEUE_COMPUTER_ASLEEP,
+    held::OPENING,
+    QUEUE_REVIEW_REQUIRED,
+];
 
 /// A turn that has not ended. A steer joins a live run on the control lane;
 /// once its own inference starts it occupies the conversation like a run.
@@ -131,9 +136,13 @@ impl RuntimeControl {
             now,
         )
         .await?;
-        if let Some(code) = self.not_now_tx(tx, workspace, session).await? {
+        if let Some(code) = held::computer(workspace) {
             return Err(error(code));
         }
+        // Its computer still has to wake before it can register it.
+        let opening = self
+            .session_awaits_computer_tx(tx, workspace, session)
+            .await?;
         if sharing_changed {
             return Err(error("workspace_sharing_changed"));
         }
@@ -162,13 +171,21 @@ impl RuntimeControl {
             .await?;
         let moving = crate::runtime::handoff::fence_tx(tx, id, session, now).await?;
         let asleep = workspace["desired_state"] != "ready";
-        if paused || busy || moving.is_some() || asleep || !message["edit_lease_hash"].is_null() {
+        if paused
+            || busy
+            || opening
+            || moving.is_some()
+            || asleep
+            || !message["edit_lease_hash"].is_null()
+        {
             let code = if moving.is_some() {
                 moving
             } else if paused {
                 Some(QUEUE_PAUSED)
             } else if asleep {
                 Some(QUEUE_COMPUTER_ASLEEP)
+            } else if opening {
+                Some(held::OPENING)
             } else {
                 None
             };
@@ -178,7 +195,6 @@ impl RuntimeControl {
             // again for what still waits there.
             let owed = code == Some(QUEUE_COMPUTER_ASLEEP)
                 && message["edit_lease_hash"].is_null()
-                && self.message_parts.on(Part::QueuedWakes)
                 && sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM zuse_rust_task_command_queue WHERE workspace_id=$1 AND session_id=$2 AND state='queued' AND wake_owed)")
                     .bind(id).bind(session).fetch_one(&mut **tx).await?;
             let mut code = code;
@@ -200,8 +216,16 @@ impl RuntimeControl {
         }
         let input = self.open_queue_input(workspace, session, &message)?;
         let owner = required(workspace, "account_id")?;
-        self.verify_launch_assets(tx, owner, id, &input.attachments)
-            .await?;
+        let gone = match self
+            .verify_launch_assets(tx, owner, id, &input.attachments)
+            .await
+        {
+            Ok(()) => false,
+            // Waiting longer than its files are kept: it can never be sent,
+            // so it ends here instead of holding up the ones behind it.
+            Err(refused) if refused.code == retry::FILES_GONE => true,
+            Err(refused) => return Err(refused),
+        };
         let message_id = required(&message, "message_id")?;
         let queue_id = required(&message, "queue_id")?;
         let command = attempt_id(message_id, message["attempt"].as_i64().unwrap_or(1));
@@ -226,6 +250,13 @@ impl RuntimeControl {
         .await?;
         if !transitions::sent_tx(&mut **tx, id, session, queue_id, &command, now).await? {
             return Err(error("cloud_task_queue_changed"));
+        }
+        if gone {
+            transitions::unsendable_tx(tx, id, &command, retry::FILES_GONE, now).await?;
+            tracing::warn!(workspace = %id, "Message failed: its files expired while it waited");
+            self.enqueue_task_drain_tx(tx, workspace, session, now)
+                .await?;
+            return Ok(true);
         }
         // Sent: whatever it was waiting for is over.
         sqlx::query("UPDATE zuse_rust_task_command_drains SET next_attempt_at=$4,last_error=NULL WHERE workspace_id=$1 AND session_id=$2 AND revision=$3")

@@ -1023,6 +1023,7 @@ impl RuntimeControl {
                 }
                 if self.message_parts.on(messages::Part::Redelivery) {
                     response[zuse_protocol::cloud_task_commands::REDELIVER_FIELD] = json!(true);
+                    self.tell_it_keeps_tx(&mut tx, id, generation).await?;
                 }
                 // An Intern here starts each worker thread on its own computer.
                 response["zapperThreads"] = json!(true);

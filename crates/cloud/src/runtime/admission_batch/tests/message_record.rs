@@ -900,22 +900,43 @@ async fn each_part_can_be_turned_off_without_another_release() {
     assert!(page["messages"].is_null() && page["messageRecordVersion"].is_null());
     assert!(page["commandAdmissions"].is_array());
 
-    // A queued message waits for somebody to wake the computer.
+    // A computer that lost its runtime is not told that it keeps anything:
+    // what it had is interrupted, and with retries off a person asks again.
+    off(&mut f, &[Part::Redelivery, Part::Retries]);
+    restarted(&f, 1, true).await;
+    send(&f, run("run:cut", &[]), f.now).await.unwrap();
+    execute(&f.control, "run:cut", &[], f.now).await;
+    restarted(&f, 2, true).await;
+    assert!(lease(&f, f.now + 1).await.is_empty());
+    let cut = record(&f, "m:run:cut").await;
+    assert_eq!(cut.state, w::MessageState::Interrupted);
+    assert!(cut.notice_open && !cut.can_retry);
+
+    // Only a queued message wakes the computer without asking for it.
     off(&mut f, &[Part::QueuedWakes]);
     sleep(&f, "pause", "paused").await;
-    send(&f, queue("quiet", "Later"), f.now).await.unwrap();
+    send(&f, run("run:quiet", &[]), f.now + 2).await.unwrap();
     drain(&f, f.now + 31_000).await;
     assert_eq!(wakes(&f).await, 0);
+    send(&f, queue("loud", "Now"), f.now + 32_000).await.unwrap();
+    assert_eq!(wakes(&f).await, 1);
 
-    // A wake that fails refuses the send, and nothing is left of it.
+    // A computer that can't wake keeps the message, one that needs somebody
+    // refuses it, and nothing is left of that.
     off(&mut f, &[Part::Holds]);
-    sleep(&f, "pause", "quiesced").await;
-    let mut request = run("run:off", &[]);
+    sleep(&f, "pause-2", "quiesced").await;
+    let mut request = run("run:kept", &[]);
     request.wake = w::WakePolicy::ExplicitResume;
-    assert_eq!(
-        send(&f, request, f.now).await.unwrap_err().code,
-        "cloud_lifecycle_quiescence_required"
-    );
+    let kept = send(&f, request, f.now + 33_000).await.unwrap();
+    assert_eq!(kept["wake"]["state"], "held");
+    sqlx::query("UPDATE api_cloud_workspaces SET request_config=request_config||$2 WHERE workspace_id=$1")
+        .bind(WS).bind(json!({"rustRuntimeRepair":{"phase":"attention-required"}})).execute(&f.pool).await.unwrap();
+    for request in [run("run:off", &[]), queue("m:run:off", "Now")] {
+        assert_eq!(
+            send(&f, request, f.now + 34_000).await.unwrap_err().code,
+            "runtime_repair_attention_required"
+        );
+    }
     assert_eq!(attempt(&f, "run:off").await, Value::Null);
     assert_eq!(count(&f, "SELECT count(*) FROM zuse_rust_task_command_queue WHERE workspace_id=$1 AND message_id='m:run:off'").await, 0);
     f.close().await;
@@ -933,7 +954,7 @@ async fn restarted(f: &Fixture, generation: i64, lifecycle: bool) {
     };
     sqlx::query("UPDATE api_cloud_workspaces SET request_config=jsonb_set(request_config||$2,'{rustStorageEnrollment,generation}',$3) WHERE workspace_id=$1")
         .bind(WS)
-        .bind(json!({"runtimeGeneration":generation,"gatewayEpoch":generation,"runtimeBootstrapReceipt":{"workspaceId":WS,"generation":generation,"gatewayEpoch":generation,"capabilities":capabilities}}))
+        .bind(json!({"runtimeGeneration":generation,"gatewayEpoch":generation,"messageRedeliveryGeneration":generation,"runtimeBootstrapReceipt":{"workspaceId":WS,"generation":generation,"gatewayEpoch":generation,"capabilities":capabilities}}))
         .bind(json!(generation)).execute(&f.pool).await.unwrap();
 }
 async fn lease(f: &Fixture, now: i64) -> Vec<zuse_protocol::cloud_commands::RuntimeLease> {
@@ -1494,6 +1515,27 @@ async fn a_pick_made_on_the_computer_is_the_conversations_until_the_part_is_off(
         sealed(&f, "next:1").await["payload"]["request"]["sandbox"],
         "danger-full-access"
     );
+    f.close().await;
+}
+
+/// The previous server started this computer, which gave up what it had then
+/// and says nothing about it. This server must not wait for it.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_computer_an_older_server_started_leaves_nothing_stuck() {
+    let f = idle().await;
+    restarted(&f, 1, true).await;
+    send(&f, run("run:left", &[]), f.now).await.unwrap();
+    execute(&f.control, "run:left", &[], f.now).await;
+    restarted(&f, 2, true).await;
+    sqlx::query("UPDATE api_cloud_workspaces SET request_config=request_config-'messageRedeliveryGeneration' WHERE workspace_id=$1")
+        .bind(WS).execute(&f.pool).await.unwrap();
+    assert!(lease(&f, f.now + 1).await.is_empty());
+    drain(&f, f.now + 2).await;
+    let again = record(&f, "m:run:left").await;
+    assert_eq!((again.state, again.attempt), (w::MessageState::Accepted, 2));
+    let next = lease(&f, f.now + 3).await;
+    assert_eq!(next[0].command.command_id, "m:run:left:2");
     f.close().await;
 }
 

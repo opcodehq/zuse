@@ -101,14 +101,16 @@ pub(super) fn reason(code: &str) -> &'static str {
 /// could not start and a conversation still opening are new to released apps;
 /// to them the computer is asleep, which they word.
 pub(in crate::runtime) fn queue_error(code: &str) -> &str {
-    if code == OPENING
-        || code == "cloud_transcript_store_unavailable"
-        || code.starts_with("cloud_lifecycle_")
-    {
+    if code == OPENING || wake_failed(code) {
         QUEUE_COMPUTER_ASLEEP
     } else {
         code
     }
+}
+
+/// Whether `code` says that a wake could not start.
+pub(super) fn wake_failed(code: &str) -> bool {
+    code == "cloud_transcript_store_unavailable" || code.starts_with("cloud_lifecycle_")
 }
 
 /// Whether anything here explains `code`, now or while a message waits.

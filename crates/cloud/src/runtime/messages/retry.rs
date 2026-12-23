@@ -1,6 +1,7 @@
 //! A message that failed or was interrupted runs again: by itself when its
 //! computer was lost under it, or when a person asks.
 use super::*;
+use crate::runtime::assets::Holder;
 use crate::runtime::capabilities::RuntimeCapabilities;
 use zuse_protocol::failure_class::FailureClass;
 
@@ -15,6 +16,13 @@ const LOST: [&str; 3] = [
     "runtime-execution-replaced",
     "runtime_lost",
 ];
+
+/// The files a message was sent with have left object storage: nobody can run
+/// it as it was written.
+pub(in crate::runtime) const FILES_GONE: &str = "launch_asset_released";
+/// Config key: the runtime generation whose start was told that it keeps the
+/// messages it had ([`wire::REDELIVER_FIELD`]).
+const KEEPS: &str = "messageRedeliveryGeneration";
 
 /// Whether an attempt that ended with this code may have done part of its work.
 fn cut_off(cause: Option<&str>) -> bool {
@@ -34,12 +42,29 @@ pub(in crate::runtime) struct SentAs {
 }
 
 impl RuntimeControl {
-    fn retries_messages(&self, workspace: &Value) -> bool {
+    pub(in crate::runtime) fn retries_messages(&self, workspace: &Value) -> bool {
         RuntimeCapabilities::recorded(workspace).has(wire::MESSAGE_LIFECYCLE_CAPABILITY)
     }
-    /// Its computer settles after a restart what it already had.
+    /// Its computer settles after a restart what it already had. Only when
+    /// this start of it was told so ([`KEEPS`]): one that an older server
+    /// started has given up what it had, and says nothing more about it.
     pub(in crate::runtime) fn keeps_unstarted(&self, workspace: &Value) -> bool {
-        self.message_parts.on(Part::Redelivery) && self.retries_messages(workspace)
+        let config = &workspace["request_config"];
+        self.message_parts.on(Part::Redelivery)
+            && self.retries_messages(workspace)
+            && config[KEEPS].is_i64()
+            && config[KEEPS] == config["runtimeGeneration"]
+    }
+    /// The computer that starts now is told that it keeps what it had.
+    pub(in crate::runtime) async fn tell_it_keeps_tx(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        id: &str,
+        generation: i64,
+    ) -> Result<(), ApiError> {
+        sqlx::query("UPDATE api_cloud_workspaces SET request_config=jsonb_set(request_config,ARRAY[$2::text],to_jsonb($3::bigint)) WHERE workspace_id=$1 AND request_config->$2 IS DISTINCT FROM to_jsonb($3::bigint)")
+            .bind(id).bind(KEEPS).bind(generation).execute(&mut **tx).await?;
+        Ok(())
     }
 
     /// A computer without the message lifecycle refuses a message id it has
@@ -88,15 +113,10 @@ impl RuntimeControl {
         let mut retried = vec![];
         for message in &lost {
             let session = required(message, "session_id")?;
-            if !self.can_run_again(workspace, session, message)
-                || !transitions::retry_tx(
-                    &mut **tx,
-                    id,
-                    session,
-                    required(message, "message_id")?,
-                    now,
-                )
+            if self
+                .again_tx(tx, workspace, session, message, now)
                 .await?
+                .is_err()
             {
                 continue;
             }
@@ -109,10 +129,39 @@ impl RuntimeControl {
         Ok(retried)
     }
 
-    /// A queued message can't be a goal, so a goal is not sent again.
-    pub(super) fn can_run_again(&self, workspace: &Value, session: &str, message: &Value) -> bool {
-        self.open_queue_input(workspace, session, message)
-            .is_ok_and(|input| !input.as_goal)
+    /// The message waits once more as its next attempt, holding its files. The
+    /// inner error says why it can't: it has not failed, it is a goal (a
+    /// queued message can't be one), or its files are gone.
+    async fn again_tx(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        workspace: &Value,
+        session: &str,
+        message: &Value,
+        now: i64,
+    ) -> Result<Result<(), ApiError>, ApiError> {
+        let id = required(workspace, "workspace_id")?;
+        let refused = || Ok(Err(error("cloud_task_message_not_retryable")));
+        let Ok(input) = self.open_queue_input(workspace, session, message) else {
+            return refused();
+        };
+        if input.as_goal {
+            return refused();
+        }
+        if !self.assets_kept_tx(tx, id, &input.attachments).await? {
+            return Ok(Err(error(FILES_GONE)));
+        }
+        let message_id = required(message, "message_id")?;
+        if !transitions::retry_tx(&mut **tx, id, session, message_id, now).await? {
+            return refused();
+        }
+        let holder = Holder::Queue {
+            session,
+            queue: required(message, "queue_id")?,
+        };
+        self.hold_assets_tx(tx, id, holder, &input.attachments, now)
+            .await?;
+        Ok(Ok(()))
     }
 
     /// Every open app reads the conversation again.
@@ -149,12 +198,9 @@ impl RuntimeControl {
         let message: Option<Value> = sqlx::query_scalar("SELECT to_jsonb(q) FROM zuse_rust_task_command_queue q WHERE workspace_id=$1 AND session_id=$2 AND message_id=$3 AND state<>'deleted' FOR UPDATE")
             .bind(id).bind(session).bind(message_id).fetch_optional(&mut **tx).await?;
         let message = message.ok_or_else(|| ApiError::not_found("cloud_task_queue_not_found"))?;
-        let waits = message["state"] == "queued";
-        if !waits
-            && (!self.can_run_again(workspace, session, &message)
-                || !transitions::retry_tx(&mut **tx, id, session, message_id, now).await?)
-        {
-            return Err(error("cloud_task_message_not_retryable"));
+        if message["state"] != "queued" {
+            self.again_tx(tx, workspace, session, &message, now)
+                .await??;
         }
         let mut acceptance = json!({"id":message["queue_id"],"messageId":message_id,"state":"queued","queuedItemId":message["queue_id"]});
         let mut held = self.not_now_tx(tx, workspace, session).await?;

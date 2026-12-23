@@ -192,15 +192,17 @@ impl RuntimeControl {
         else {
             return Ok(false);
         };
-        if !self
-            .retry_lost_tx(&mut tx, &row, &lost, now)
-            .await?
-            .is_empty()
+        self.retry_lost_tx(&mut tx, &row, &lost, now).await?;
+        if self
+            .message_parts
+            .on(crate::runtime::messages::Part::QueuedWakes)
         {
-            // What it was working on starts a fresh runtime, not this one.
-            // Its retries are counted, so a computer that keeps losing its
+            // What it was working on, and what waited behind that, starts a
+            // fresh runtime, not this one. Each message wakes it once and
+            // retries are counted, so a computer that keeps losing its
             // runtime stays asleep.
             crate::runtime::messages::transitions::wakes_owed_tx(&mut *tx, id).await?;
+            Self::resume_waiting_queues_tx(&mut tx, &row, now).await?;
         }
         tx.commit().await?;
         tracing::warn!(
