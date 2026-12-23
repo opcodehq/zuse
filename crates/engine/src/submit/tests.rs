@@ -354,6 +354,19 @@ async fn a_refused_read_is_said_and_not_asked_again() {
     }
 }
 
+/// What an earlier run left goes out from the moment the engine is served,
+/// before any view of a chat asks for it.
+#[tokio::test]
+async fn the_outbox_starts_with_the_engines_first_connection() {
+    let dir = tempfile::tempdir().unwrap();
+    let registry = Arc::new(crate::HarnessRegistry::new());
+    let mock = zuse_protocol::HarnessId::Mock;
+    let core = crate::EngineCore::assemble(dir.path(), registry, mock, None).unwrap();
+    assert!(!core.submit.started());
+    let _served = core.rpc_service();
+    assert!(core.submit.started(), "nothing was asked of it yet");
+}
+
 /// I2, I11: quit at any point between Send and the receipt, start again, and
 /// the message is the server's exactly once.
 #[tokio::test]

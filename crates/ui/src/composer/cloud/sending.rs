@@ -916,6 +916,8 @@ impl Composer {
         {
             return Vec::new();
         }
+        let watch = self.cloud.sending.watch.as_ref();
+        let workspace = watch.map(|(of, _)| of.workspace_id.clone());
         let rows = self.cloud_notices().into_iter().map(|record| {
             let id = &record.message_id;
             let Wording { title, next } = notice_wording(record);
@@ -941,7 +943,13 @@ impl Composer {
             };
             let pill = pill.action(button("dismiss-cloud-message", "Dismiss", Verb::Dismiss));
             let copy = format!("copy-cloud-message-outcome-{id}");
-            pill.action(copy_action(copy, "copy-cloud-message-outcome", said, theme))
+            let pill = pill.action(copy_action(copy, "copy-cloud-message-outcome", said, theme));
+            let about = workspace.clone().map(|workspace| (workspace, id.clone()));
+            pill.action(
+                tray_text_action(format!("diagnose-{id}"), "Copy diagnostics", None, theme)
+                    .debug_selector(|| "copy-cloud-message-diagnostics".into())
+                    .on_click(move |_, _, cx| crate::diagnostics::copy(about.clone(), cx)),
+            )
         });
         rows.collect()
     }

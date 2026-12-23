@@ -342,6 +342,10 @@ impl Shared {
             submit: Arc::default(),
         }
     }
+    #[cfg(test)]
+    pub(crate) fn started(&self) -> bool {
+        self.submit.get().is_some()
+    }
     pub(crate) fn get(&self, auth: crate::cloud::identity::CloudIdentity) -> &Submit {
         self.submit.get_or_init(|| {
             let api = crate::cloud::CloudApi::shared()
