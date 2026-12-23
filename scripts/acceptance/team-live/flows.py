@@ -347,6 +347,9 @@ def gate_environment(target):
         "PATH": f"{harness}:{os.environ['PATH']}",
         "NO_PROXY": "127.0.0.1", "HTTP_PROXY": "http://127.0.0.1:1", "HTTPS_PROXY": "http://127.0.0.1:1",
         "DO_NOT_TRACK": "1",
+        # A failed flow keeps what it stood on, at the moment it fails.
+        "ZUSE_GATE_EVIDENCE_DIR": str(STATE / "evidence"),
+        "ZUSE_GATE_EVIDENCE_HOOK": str(HERE / "evidence.py"),
         # As cargo runs a test.
         "CARGO_MANIFEST_DIR": str(UI),
     }
