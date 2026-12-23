@@ -699,13 +699,34 @@ async fn delivered_attachments_leave_object_storage_and_undelivered_ones_expire(
         .unwrap();
     assert_eq!(lingering().await, 0);
 
-    // Never delivered: expires after the TTL, not a moment before.
+    // Never delivered. While its failed message shows Retry it stays, also
+    // past the TTL; once that is dismissed nothing names it, and it expires
+    // after the TTL, not a moment before.
     let ttl = crate::runtime::assets::UNDELIVERED_ASSET_TTL_MS;
     control
         .sweep_asset_releases_once(now + ttl - 1)
         .await
         .unwrap();
     assert_eq!(state(&application, &refused).await.0, "ready");
+    control.sweep_asset_releases_once(now + ttl).await.unwrap();
+    assert_eq!(state(&application, &refused).await.0, "ready");
+    assert_eq!(objects.keys(refused_id), 2, "Retry needs it");
+    control
+        .task_command_submit(
+            WS,
+            &access(),
+            w::Request {
+                command_id: "dismiss-c".into(),
+                session_id: SESSION.into(),
+                wake: w::WakePolicy::PreserveSleep,
+                action: w::Action::Dismiss {
+                    message_id: "m:run:c".into(),
+                },
+            },
+            now,
+        )
+        .await
+        .unwrap();
     assert!(control.sweep_asset_releases_once(now + ttl).await.unwrap());
     assert_eq!(
         state(&application, &refused).await,

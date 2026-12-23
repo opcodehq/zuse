@@ -6,7 +6,8 @@
 //!        command or queued message still needs it ([`live_hold`])
 //!     -> releasing -> released (objects deleted; the row keeps metadata only)
 //!
-//!   uploading | ready -> expired after `UNDELIVERED_ASSET_TTL_MS` -> releasing
+//!   uploading | ready -> expired after `UNDELIVERED_ASSET_TTL_MS`, unless a
+//!     message that is not over names it ([`live_hold`]) -> releasing
 //!
 //! What an attempt means for its files is decided here and nowhere else:
 //!
@@ -27,7 +28,9 @@
 //! so a failed delete is retried by the sweep.
 use super::*;
 
-/// An attachment that no computer received is deleted this long after upload.
+/// An attachment that no message which is not over names (nobody sent it, or
+/// its message was cancelled or ended before it started) is deleted this long
+/// after upload.
 pub const UNDELIVERED_ASSET_TTL_MS: i64 = 7 * 86_400_000;
 /// Unconfirmed chunk receipts (left by servers that staged chunk bytes in
 /// PostgreSQL; none do now) older than this are abandoned uploads.
@@ -235,7 +238,11 @@ impl RuntimeControl {
         // Never-created launch workspaces belong to the staging sweep, which
         // serializes with creation under the account lock.
         let mut tx = self.pool.begin().await?;
-        let due: Vec<(String, String)> = sqlx::query_as("SELECT a.workspace_id,a.asset_id FROM zuse_rust_launch_assets a WHERE a.state IN ('uploading','ready') AND a.created_at<=$1 AND EXISTS(SELECT 1 FROM api_cloud_workspaces w WHERE w.workspace_id=a.workspace_id) ORDER BY a.created_at LIMIT $2 FOR UPDATE OF a SKIP LOCKED").bind(now - UNDELIVERED_ASSET_TTL_MS).bind(SWEEP_BATCH).fetch_all(&mut *tx).await?;
+        // The seven days are for files no message waits for: one a waiting,
+        // sealed, running or Retry-showing message names stays until that
+        // message is over (I7).
+        let live = self.live_hold();
+        let due: Vec<(String, String)> = sqlx::query_as(&format!("SELECT a.workspace_id,a.asset_id FROM zuse_rust_launch_assets a WHERE a.state IN ('uploading','ready') AND a.created_at<=$1 AND EXISTS(SELECT 1 FROM api_cloud_workspaces w WHERE w.workspace_id=a.workspace_id) AND NOT EXISTS(SELECT 1 FROM zuse_rust_launch_asset_holds h WHERE h.workspace_id=a.workspace_id AND h.asset_id=a.asset_id AND {live}) ORDER BY a.created_at LIMIT $2 FOR UPDATE OF a SKIP LOCKED")).bind(now - UNDELIVERED_ASSET_TTL_MS).bind(SWEEP_BATCH).fetch_all(&mut *tx).await?;
         if !due.is_empty() {
             let (workspaces, ids): (Vec<String>, Vec<String>) = due.into_iter().unzip();
             sqlx::query("UPDATE zuse_rust_launch_assets a SET state='releasing',release_reason='expired',updated_at=$3 FROM unnest($1::text[],$2::text[]) d(workspace_id,asset_id) WHERE a.workspace_id=d.workspace_id AND a.asset_id=d.asset_id AND a.state IN ('uploading','ready')").bind(&workspaces).bind(&ids).bind(now).execute(&mut *tx).await?;
@@ -245,7 +252,6 @@ impl RuntimeControl {
         self.wrote("release")?;
         // A delivered asset may have waited on another command that has since
         // ended without fetching it, or on a queued message since removed.
-        let live = self.live_hold();
         let candidates: Vec<(String, String)> = sqlx::query_as(&format!("SELECT a.workspace_id,a.asset_id FROM zuse_rust_launch_assets a WHERE a.state='ready' AND EXISTS(SELECT 1 FROM zuse_rust_launch_asset_holds h WHERE h.workspace_id=a.workspace_id AND h.asset_id=a.asset_id AND h.delivered_at IS NOT NULL) AND NOT EXISTS(SELECT 1 FROM zuse_rust_launch_asset_holds h WHERE h.workspace_id=a.workspace_id AND h.asset_id=a.asset_id AND {live}) ORDER BY a.created_at LIMIT $1")).bind(SWEEP_BATCH).fetch_all(&self.pool).await?;
         for (workspace, asset) in candidates {
             let mut tx = self.pool.begin().await?;
