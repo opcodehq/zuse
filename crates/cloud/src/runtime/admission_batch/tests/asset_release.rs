@@ -851,7 +851,7 @@ async fn fetch_direct(
 #[tokio::test]
 #[ignore = "requires explicit isolated localhost PostgreSQL"]
 async fn direct_uploads_never_pass_file_bytes_through_the_server() {
-    use w::ExecutionState::{Running, Starting};
+    use w::ExecutionState::{Completed, Running, Starting};
     let fixture = fixture(&["shot"]).await;
     let (control, application, objects, now) = (
         fixture.control.clone(),
@@ -975,13 +975,7 @@ async fn direct_uploads_never_pass_file_bytes_through_the_server() {
     }
 
     // Done with: its parts leave object storage.
-    execute(
-        &control,
-        &launch,
-        &[Starting, Running, Completed],
-        now + 4,
-    )
-    .await;
+    execute(&control, &launch, &[Starting, Running, Completed], now + 4).await;
     assert_eq!(
         state(&application, &committed["asset"]).await,
         ("released".into(), Some("delivered".into()))
