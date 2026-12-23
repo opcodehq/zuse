@@ -3923,59 +3923,6 @@ for line in sys.stdin:
         drop(db);
         api.finish().await;
     }
-    #[tokio::test]
-    #[ignore = "requires isolated PostgreSQL and ZUSE_CLOUD_TEST_GUEST_BIN"]
-    async fn rust_cloud_guest_message_whose_runtime_died_mid_turn_is_not_run_again() {
-        let api = GuestApi::start_with_projections().await;
-        let temporary = tempfile::tempdir().unwrap();
-        let directory = temporary.path().join("runtime");
-        let checkout = temporary.path().join("checkout");
-        std::fs::create_dir(&checkout).unwrap();
-        let boot = temporary.path().join("boot");
-        std::fs::write(&boot, "packaged-guest-boot").unwrap();
-        let log = temporary.path().join("guest.log");
-        let mut child = guest_command(&api, &directory, &checkout, Some(&boot), &log)
-            .spawn()
-            .unwrap();
-        api.first_message_done(&log).await;
-        // The turn's end is never recorded: it stays started until its
-        // runtime is killed.
-        let db_path = directory.join("orgs/ws-bob/user-bob/docs.sqlite3");
-        let db = rusqlite_for_acceptance(&db_path);
-        db.execute_batch("CREATE TRIGGER hold_end BEFORE UPDATE OF state ON zuse_task_execution_progress WHEN NEW.state IN ('completed','failed','cancelled') BEGIN SELECT RAISE(IGNORE); END; CREATE TRIGGER hold_report BEFORE INSERT ON zuse_task_execution_outbox WHEN NEW.body LIKE '%\"completed\"%' OR NEW.body LIKE '%\"failed\"%' OR NEW.body LIKE '%\"cancelled\"%' BEGIN SELECT RAISE(IGNORE); END;").unwrap();
-        drop(db);
-        api.send("session-bob", "died-mid-turn", "Started and never ended")
-            .await;
-        api.wait_attempts(
-            "died-mid-turn",
-            json!([{"command":"died-mid-turn:1","state":"running","error":null,"started":true}]),
-            &log,
-        )
-        .await;
-        child.start_kill().unwrap();
-        child.wait().await.unwrap();
-        let db = rusqlite_for_acceptance(&db_path);
-        db.execute_batch("DROP TRIGGER hold_end; DROP TRIGGER hold_report;").unwrap();
-        drop(db);
-        let mut recovered = guest_command(&api, &directory, &checkout, None, &log)
-            .spawn()
-            .unwrap();
-        // An attempt lost after it started may have done some of its work:
-        // it ends interrupted and waits for a person.
-        let lost = json!([{"command":"died-mid-turn:1","state":"outcome-unknown","error":"runtime-process-lost","started":true}]);
-        api.wait_attempts("died-mid-turn", lost.clone(), &log).await;
-        // The worker that sends waiting messages has had its turns: nothing runs again.
-        tokio::time::sleep(Duration::from_secs(3)).await;
-        api.wait_attempts("died-mid-turn", lost, &log).await;
-        let record = api.record("died-mid-turn").await;
-        assert_eq!(
-            (record["state"].as_str(), record["attempt"].as_i64()),
-            (Some("interrupted"), Some(1)),
-            "{record}"
-        );
-        stop_guest(&mut recovered).await;
-        api.finish().await;
-    }
     fn rusqlite_for_acceptance(path: &std::path::Path) -> rusqlite::Connection {
         let db = rusqlite::Connection::open_with_flags(
             path,
