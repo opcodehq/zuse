@@ -35,6 +35,11 @@ const server = {
   ] as Row[],
   limits: { revision: 1, defaultMachineMinutes: 6000 as number | null, overrides: [{ membershipId: "om_ada", machineMinutes: 2000 }] as Row[], usage: [{ membershipId: "om_me", usedMachineMinutes: 1840, limitMachineMinutes: 6000, limited: false }, { membershipId: "om_ada", usedMachineMinutes: 2000, limitMachineMinutes: 2000, limited: true }] },
   deletion: null as Row | null, price: 1250,
+  security: { domains: [] as Row[], connection: null as Row | null, required: false as unknown, autoJoin: false as unknown, defaultRole: "member" as unknown, revision: 0, signedInWithSso: true },
+  log: [
+    { id: 2, summary: "Changed Ada Lovelace from member to developer", action: "workspace.member.role", createdAt: Date.now() - 60_000, actorId: "account", actorName: "Grace Hopper", ip: "203.0.113.9", client: "Zuse/0.29.4" },
+    { id: 1, summary: "Couldn't sign in with a password", action: "signin.failed", createdAt: Date.now() - 7_200_000, actorId: "", actorEmail: "katherine@example.invalid", ip: "198.51.100.4", client: "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_5) Chrome/140.0.0.0 Safari/537.36" },
+  ] as Row[],
 };
 const admin = () => ["owner", "admin"].includes(server.role);
 const account = () => setState(draft => { draft.account = { user: { id: server.accountId, name: "Grace Hopper", email: "grace@example.invalid" }, orgId: server.org }; });
@@ -60,7 +65,16 @@ function answer(method: string, params: Row): unknown {
     case M.CLOUD_WORKSPACE_INVITE_REVOKE: server.invitations = server.invitations.filter(row => row.id !== params.invitationId); return { revoked: true };
     case M.CLOUD_WORKSPACE_INVITE_RESEND: return { resent: true };
     case M.CLOUD_WORKSPACE_DEFAULTS_UPDATE: server.defaults = { newChatSharing: String(params.newChatSharing), revision: server.defaults.revision + 1, available: true }; return server.defaults;
-    case M.CLOUD_WORKSPACE_SECURITY: return { domains: [], connection: null, required: false, autoJoin: false, defaultRole: "member", revision: 0, signedInWithSso: false };
+    case M.CLOUD_WORKSPACE_SECURITY: return server.security;
+    case M.CLOUD_WORKSPACE_SECURITY_UPDATE: {
+      const { required, autoJoin, defaultRole, expectedRevision } = params;
+      if (expectedRevision !== server.security.revision) throw new Error("Someone else changed these settings.");
+      return Object.assign(server.security, { required, autoJoin, defaultRole, revision: server.security.revision + 1 });
+    }
+    case M.CLOUD_WORKSPACE_DOMAIN_ADD: server.security.domains.push({ id: `d${server.security.domains.length + 1}`, domain: params.domain, state: "pending", record: { type: "TXT", name: params.domain, value: "workos-verification=q8Jw2vX0sTn4" } }); return server.security;
+    case M.CLOUD_WORKSPACE_DOMAIN_VERIFY: server.security.domains.find(row => row.id === params.domainId)!.state = "verified"; return server.security;
+    case M.CLOUD_WORKSPACE_AUDIT: return { events: server.log, nextCursor: null, groups: [{ id: "signin", label: "Sign-ins" }, { id: "sso", label: "Single sign-on" }], retentionDays: 365 };
+    case M.CLOUD_WORKSPACE_AUDIT_EXPORT: return { csv: "time,person\n", nextCursor: null };
     case M.CLOUD_WORKSPACE_DELETION: return { deletion: server.deletion };
     case M.CLOUD_WORKSPACE_DELETION_REQUEST:
       if (params.previewOnly) return { preview: { retainedResources: 2, hostedMachines: 1, nativeChats: 3, teammates: 2, pendingInvitations: 1, activeSubscription: true, alreadyRequested: false }, retainsFinancialHistory: true, requiresConfirmation: server.org };

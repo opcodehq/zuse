@@ -144,6 +144,37 @@ try {
   assert.deepEqual([first.confirmWorkspaceId, first.reason], ["org_acme", "Requested from workspace settings"]);
   await page.close();
 
+  // Security: a domain is verified, single sign-on is required after a warning, and the audit log opens.
+  page = await open();
+  const security = section(page, "Security");
+  await security.scrollIntoViewIfNeeded();
+  assert.equal(await page.getByRole("switch", { name: "Require single sign-on" }).isDisabled(), true);
+  await shot(page, "security-empty");
+  await button(page, "Add domain", security).click();
+  await dialog(page).getByRole("textbox").fill("acme.example");
+  await button(page, "Add domain", dialog(page)).click();
+  await security.getByText("workos-verification=").waitFor();
+  await shot(page, "security-record");
+  await button(page, "Verify", security).click();
+  await security.getByText("Verified", { exact: true }).waitFor();
+  // Finished in the identity provider's pages, in another tab.
+  await page.evaluate(() => { window.fixture.server.security.connection = { id: "c", name: "Okta", type: "OktaSAML", state: "active" }; window.dispatchEvent(new Event("focus")); });
+  await security.getByText("Okta (SAML) · Active").waitFor();
+  await page.getByRole("switch", { name: "Require single sign-on" }).click({ force: true });
+  await dialog(page).getByText(/^Everyone with an address on acme.example must sign in/).waitFor();
+  await shot(page, "security-require");
+  await button(page, "Require single sign-on", dialog(page)).click();
+  await security.getByText(/Owners can always open these settings/).waitFor();
+  assert.deepEqual(await sent(page, "CloudWorkspaceSecurityUpdate"), [{ required: true, autoJoin: false, defaultRole: "member", expectedRevision: 0 }]);
+  await shot(page, "security-required");
+  await button(page, "View", security).click();
+  await page.getByText("Changed Ada Lovelace from member to developer").waitFor();
+  await shot(page, "audit-log");
+  await page.getByRole("button", { name: /^Activity/ }).click();
+  await page.getByRole("menuitem", { name: "Single sign-on" }).click();
+  await page.waitForFunction(() => window.fixture.requests.at(-1).params.action === "sso");
+  await page.close();
+
   // Leaving opens the next workspace.
   page = await open();
   await button(page, "Leave…").click();

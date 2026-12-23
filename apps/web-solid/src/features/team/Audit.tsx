@@ -14,7 +14,8 @@ const EXACT = new Intl.DateTimeFormat(undefined, { dateStyle: "long", timeStyle:
 
 export function AuditLog(props: { onBack: () => void }) {
   const [saved, setSaved] = createSignal(false);
-  void loadAudit();
+  // Not during the render: loading writes to the store this page reads.
+  queueMicrotask(() => void loadAudit());
   const people = () => [{ value: "", label: "Everyone" }, ...(team.team?.members ?? []).map(row => ({ value: row.userId ?? "", label: memberName(row) })).filter(row => row.value)];
   const groups = () => [{ value: "", label: "All activity" }, ...audit.groups.map(row => ({ value: row.id, label: row.label }))];
   const filtered = () => !!(audit.filter.actor || audit.filter.action || audit.filter.days);
