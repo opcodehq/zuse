@@ -1,275 +1,550 @@
 use super::*;
 use serde_json::json;
-use std::collections::VecDeque;
-use zuse_protocol::submit::{CloudPlace, Intent};
+use std::collections::{HashSet, VecDeque};
+use zuse_protocol::messages::{Content, Intent, Receipt, Submit as Message};
 
-type Answer = Option<Result<OutgoingState, RouteError>>;
-/// Answers from a script; `None` never answers. Past its end it accepts.
-#[derive(Default)]
-struct Script {
-    answers: Mutex<VecDeque<Answer>>,
-    sent: Mutex<Vec<String>>,
-    acted: Mutex<Vec<Act>>,
-    /// What taking a message back comes to; past its end it is taken back.
-    withdrawn: Mutex<VecDeque<Option<Result<bool, RouteError>>>>,
+/// What the fake server does with the next submit.
+#[derive(Clone)]
+enum Next {
+    /// Never answers.
+    Hang,
+    /// Does not take it and does not answer.
+    Lost,
+    /// Takes it and does not answer.
+    TakenUnanswered,
+    Refuse(RefusalReason),
 }
-impl Script {
-    fn new(answers: Vec<Answer>) -> Arc<Self> {
+/// A server that keeps messages by id as the contract says, and misbehaves
+/// only as scripted. Past the script it takes every submit.
+#[derive(Default)]
+struct Fake {
+    script: Mutex<VecDeque<Next>>,
+    /// Every submit as it arrived: its id and its bytes.
+    sent: Mutex<Vec<(String, String)>>,
+    accepted: Mutex<Vec<String>>,
+    cancelled: Mutex<HashSet<String>>,
+    started: Mutex<HashSet<String>>,
+    acts: Mutex<Vec<String>>,
+    uploads: Mutex<Vec<String>>,
+    /// Uploads that fail before one works; `None` hangs.
+    upload_script: Mutex<VecDeque<Option<UploadFailed>>>,
+}
+impl Fake {
+    fn new(script: Vec<Next>) -> Arc<Self> {
         Arc::new(Self {
-            answers: Mutex::new(answers.into()),
+            script: Mutex::new(script.into()),
             ..Self::default()
         })
     }
     fn sent(&self) -> Vec<String> {
-        self.sent.lock().unwrap().clone()
+        let sent = self.sent.lock().unwrap();
+        sent.iter().map(|(id, _)| id.clone()).collect()
+    }
+    fn accepted(&self) -> Vec<String> {
+        self.accepted.lock().unwrap().clone()
+    }
+    fn receipt(&self, id: &str) -> Answer {
+        let state = if self.cancelled.lock().unwrap().contains(id) {
+            MessageState::Cancelled
+        } else if self.started.lock().unwrap().contains(id) {
+            MessageState::Started
+        } else {
+            MessageState::Accepted
+        };
+        Answer::Receipt(Receipt {
+            message_id: id.to_owned(),
+            state,
+            held_reason: None,
+            attempt: 1,
+            revision: 1,
+            reference: None,
+        })
+    }
+    fn take(&self, id: &str) {
+        let cancelled = self.cancelled.lock().unwrap().contains(id);
+        let mut accepted = self.accepted.lock().unwrap();
+        if !cancelled && !accepted.iter().any(|known| known == id) {
+            accepted.push(id.to_owned());
+        }
     }
 }
 #[async_trait]
-impl Route for Script {
-    async fn submit(&self, message: &Submission) -> Result<OutgoingState, RouteError> {
-        self.sent.lock().unwrap().push(message.id.clone());
-        let answer = self.answers.lock().unwrap().pop_front();
-        match answer {
-            Some(Some(answer)) => answer,
-            Some(None) => std::future::pending().await,
-            None => Ok(accepted()),
+impl Server for Fake {
+    async fn submit(&self, _: &Conversation, body: &str) -> Answer {
+        let message: Message = serde_json::from_str(body).unwrap();
+        let id = message.message_id;
+        self.sent.lock().unwrap().push((id.clone(), body.to_owned()));
+        let next = self.script.lock().unwrap().pop_front();
+        match next {
+            Some(Next::Hang) => std::future::pending().await,
+            Some(Next::Lost) => Answer::None,
+            Some(Next::TakenUnanswered) => {
+                self.take(&id);
+                Answer::None
+            }
+            Some(Next::Refuse(reason)) => Answer::Refused(Refusal {
+                reason,
+                code: "cloud_task_refused".into(),
+                reference: None,
+            }),
+            None => {
+                self.take(&id);
+                self.receipt(&id)
+            }
         }
     }
-    async fn act(&self, act: &Act) -> Result<Value, RouteError> {
-        self.acted.lock().unwrap().push(act.clone());
-        Ok(json!({"removed": true}))
+    async fn act(&self, _: &Conversation, message: &str, body: &str) -> Answer {
+        assert_eq!(body, r#"{"verb":"cancel"}"#);
+        self.acts.lock().unwrap().push(message.to_owned());
+        if !self.started.lock().unwrap().contains(message) {
+            self.cancelled.lock().unwrap().insert(message.to_owned());
+        }
+        self.receipt(message)
     }
-    async fn withdraw(&self, act: &Act) -> Result<bool, RouteError> {
-        self.acted.lock().unwrap().push(act.clone());
-        let answer = self.withdrawn.lock().unwrap().pop_front();
-        match answer {
-            Some(Some(answer)) => answer,
+    async fn read(&self, to: &Conversation, _: &ReadQuery) -> Option<Records> {
+        let records: Vec<_> = self
+            .accepted()
+            .iter()
+            .map(|id| {
+                json!({"messageId":id,"sessionId":to.session_id,"state":"accepted","attempt":1,
+                    "revision":1,"acceptedAt":1,"input":{"text":id}})
+            })
+            .collect();
+        let settings = json!({"sessionId":to.session_id,"revision":1});
+        serde_json::from_value(
+            json!({"records":records,"revision":1,"more":false,"settings":settings}),
+        )
+        .ok()
+    }
+    async fn upload(
+        &self,
+        _: &Conversation,
+        _: &str,
+        _: &str,
+        file: &LocalFile,
+    ) -> Result<Placed, UploadFailed> {
+        let bytes = std::fs::read(&file.path).expect("the row's own copy of the file");
+        self.uploads.lock().unwrap().push(file.name.clone());
+        let next = self.upload_script.lock().unwrap().pop_front();
+        match next {
             Some(None) => std::future::pending().await,
-            None => Ok(true),
+            Some(Some(failed)) => Err(failed),
+            None => Ok(Placed::Held(zuse_protocol::cloud_assets::Asset {
+                asset_id: format!("asset-{}", file.name),
+                mime_type: file.mime_type.clone(),
+                original_name: file.name.clone(),
+                size_bytes: bytes.len(),
+                sha256: String::new(),
+            })),
         }
     }
-    async fn again(&self, _: &Act) -> Result<Again, RouteError> {
-        Ok(Again::New(Box::new(message("m1-again"))))
-    }
-    async fn pick(&self, pick: &PickSettings) -> Result<SettingsView, RouteError> {
-        Err(RouteError::NoAnswer(pick.conversation.chat_id.clone()))
-    }
 }
-fn accepted() -> OutgoingState {
-    OutgoingState::Accepted {
-        queue_id: None,
-        revision: None,
-        command_id: None,
-        waiting_for: None,
-    }
-}
-fn no_answer() -> Answer {
-    Some(Err(RouteError::NoAnswer("503".into())))
-}
-fn conversation() -> Conversation {
+
+fn conversation(session: &str) -> Conversation {
     Conversation {
-        chat_id: "c1".into(),
-        cloud: Some(CloudPlace {
-            account_id: "a".into(),
-            organization_id: None,
-            workspace_id: "w".into(),
-        }),
+        account_id: "user_1".into(),
+        organization_id: None,
+        workspace_id: "ws-1".into(),
+        session_id: session.into(),
     }
 }
-fn message(id: &str) -> Submission {
-    Submission {
-        id: id.into(),
-        conversation: conversation(),
-        text: "hi".into(),
+fn message(id: &str) -> Send {
+    Send {
+        conversation: conversation("s1"),
+        submit: Message {
+            message_id: id.into(),
+            content: Content::text(format!("Message {id}")),
+            settings: None,
+            intent: Intent::Run,
+        },
         files: vec![],
-        settings: None,
-        intent: Intent::Run,
-        place: Default::default(),
     }
 }
-fn act(id: &str, verb: Verb) -> Act {
-    Act {
-        conversation: conversation(),
-        message_id: id.into(),
-        verb,
+fn fast() -> Timing {
+    Timing {
+        attempt: Duration::from_millis(200),
+        backoff: vec![Duration::from_millis(10), Duration::from_millis(20)],
+        offline: Duration::from_millis(20),
     }
 }
-/// The conversation's messages once `done` holds for them.
-async fn until(submit: &Submit, done: impl Fn(&[Outgoing]) -> bool) -> Vec<Outgoing> {
-    let mut messages = submit.watch(&conversation());
-    loop {
-        let now = messages.next().await.unwrap();
-        if done(&now) {
-            return now;
+/// A device: its store and its folder of files, across restarts.
+struct Device {
+    dir: tempfile::TempDir,
+}
+impl Device {
+    fn new() -> Self {
+        Self {
+            dir: tempfile::tempdir().unwrap(),
+        }
+    }
+    fn start(&self, server: Arc<Fake>) -> Submit {
+        let store = Arc::new(DocsStore::open(&self.dir.path().join("store")).unwrap());
+        let disk = Disk {
+            store: Some(store),
+            files: Some(self.dir.path().join("outbox")),
+        };
+        Submit::new(server, disk, fast())
+    }
+    fn file(&self, name: &str, bytes: &[u8]) -> LocalFile {
+        let path = self.dir.path().join(name);
+        std::fs::write(&path, bytes).unwrap();
+        LocalFile {
+            name: name.into(),
+            mime_type: "application/octet-stream".into(),
+            path: path.to_string_lossy().into_owned(),
         }
     }
 }
-fn settled(messages: &[Outgoing]) -> bool {
-    !messages.is_empty() && messages.iter().all(|m| m.state != OutgoingState::Sending)
+/// Stop a client the hard way and wait until its tasks let go of the store.
+async fn kill(submit: Submit) {
+    let inner = Arc::downgrade(&submit.0);
+    drop(submit);
+    while inner.strong_count() > 0 {
+        tokio::task::yield_now().await;
+    }
+    for _ in 0..50 {
+        tokio::task::yield_now().await;
+    }
 }
-fn is_accepted(message: &Outgoing) -> bool {
-    matches!(message.state, OutgoingState::Accepted { .. })
+async fn rows(submit: &Submit, session: &str) -> Vec<Row> {
+    submit.watch(&conversation(session)).next().await.unwrap().sending
 }
-
-#[tokio::test(start_paused = true)]
-async fn an_unanswered_message_goes_again_under_its_id_and_the_next_one_waits_its_turn() {
-    let route = Script::new(vec![no_answer(), None, no_answer()]);
-    let submit = Submit::new(route.clone(), None);
-    submit.send(message("m1")).unwrap();
-    submit.send(message("m2")).unwrap();
-    let messages = until(&submit, settled).await;
-    assert!(messages.iter().all(is_accepted));
-    assert_eq!(route.sent(), ["m1", "m1", "m1", "m1", "m2"]);
-}
-
-#[tokio::test(start_paused = true)]
-async fn the_same_id_is_one_message() {
-    let route = Script::new(vec![]);
-    let submit = Submit::new(route.clone(), None);
-    submit.send(message("m1")).unwrap();
-    until(&submit, settled).await;
-    assert!(is_accepted(&submit.send(message("m1")).unwrap()));
-    assert_eq!(route.sent(), ["m1"]);
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_minute_without_an_answer_shows_not_sent_and_retry_keeps_the_id() {
-    let route = Script::new((0..200).map(|_| no_answer()).collect());
-    let submit = Submit::new(route.clone(), None);
-    let started = Instant::now();
-    submit.send(message("m1")).unwrap();
-    let messages = until(&submit, settled).await;
-    assert_eq!(messages[0].state, OutgoingState::NotSent);
-    assert!(started.elapsed() >= budget::CONFIRM);
-    assert!(started.elapsed() < budget::CONFIRM + budget::ATTEMPT);
-    route.answers.lock().unwrap().clear();
-    submit.act(act("m1", Verb::Retry)).await.unwrap();
-    assert!(is_accepted(&until(&submit, settled).await[0]));
-    assert!(route.sent().iter().all(|id| id == "m1"));
-}
-
-#[tokio::test(start_paused = true)]
-async fn waiting_for_an_updating_computer_is_never_a_failure() {
-    let updating = || Some(Err(RouteError::NotYet("updating")));
-    let route = Script::new((0..40).map(|_| updating()).collect());
-    let submit = Submit::new(route, None);
-    let started = Instant::now();
-    submit.send(message("m1")).unwrap();
-    assert!(is_accepted(&until(&submit, settled).await[0]));
-    assert!(started.elapsed() > budget::CONFIRM * 3);
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_refusal_is_final_and_does_not_hold_up_the_next_message() {
-    let route = Script::new(vec![Some(Err(RouteError::Refused("No plan.".into())))]);
-    let submit = Submit::new(route.clone(), None);
-    submit.send(message("m1")).unwrap();
-    submit.send(message("m2")).unwrap();
-    let messages = until(&submit, settled).await;
-    assert_eq!(
-        messages[0].state,
-        OutgoingState::Refused {
-            reason: "No plan.".into()
+/// Wait until the conversation's rows are as `wanted` says.
+async fn until(submit: &Submit, session: &str, wanted: impl Fn(&[Row]) -> bool) -> Vec<Row> {
+    let mut watch = submit.watch(&conversation(session));
+    let found = tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            let watched = watch.next().await.unwrap();
+            if wanted(&watched.sending) {
+                return watched.sending;
+            }
         }
-    );
-    assert!(is_accepted(&messages[1]));
-    submit.act(act("m1", Verb::Dismiss)).await.unwrap();
-    assert_eq!(until(&submit, |_| true).await.len(), 1);
-    // A refused message was never taken, so there is nothing to take back.
-    assert!(route.acted.lock().unwrap().is_empty());
+    });
+    found.await.expect("the outbox got there")
+}
+fn state(rows: &[Row], id: &str) -> Option<RowState> {
+    let row = rows.iter().find(|row| row.submit.message_id == id);
+    row.map(|row| row.state.clone())
 }
 
+/// I3: however long nobody answers, the message stays a message under its
+/// one id and every attempt is the same bytes.
 #[tokio::test(start_paused = true)]
-async fn a_message_taken_back_while_sending_is_taken_back_everywhere() {
-    let route = Script::new(vec![None]);
-    let submit = Submit::new(route.clone(), None);
-    submit.send(message("m1")).unwrap();
-    submit.send(message("m2")).unwrap();
-    tokio::time::sleep(Duration::from_secs(1)).await;
-    submit
-        .act(act("m1", Verb::Cancel { revision: None }))
-        .await
-        .unwrap();
-    let messages = until(&submit, settled).await;
-    assert_eq!(messages.len(), 1);
-    assert_eq!(messages[0].submission.id, "m2");
-    assert_eq!(
-        *route.acted.lock().unwrap(),
-        [act("m1", Verb::Cancel { revision: None })]
-    );
+async fn an_unanswered_message_never_becomes_a_draft_or_another_message() {
+    let server = Fake::new(vec![Next::Lost; 500]);
+    let device = Device::new();
+    let submit = device.start(server.clone());
+    submit.send(message("m1")).await.unwrap();
+    while server.sent().len() < 500 {
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        assert_eq!(
+            state(&rows(&submit, "s1").await, "m1"),
+            Some(RowState::Sending)
+        );
+    }
+    let sent = server.sent.lock().unwrap().clone();
+    assert!(sent.iter().all(|attempt| attempt == &sent[0]), "same bytes");
+    assert_eq!(sent[0].0, "m1");
+    // The answer, whenever it comes, ends it as the server's.
+    until(&submit, "s1", |rows| rows.is_empty()).await;
+    assert_eq!(server.accepted(), ["m1"]);
 }
 
+/// A request that hangs is given up after the attempt's time and sent again.
 #[tokio::test(start_paused = true)]
-async fn an_unconfirmed_message_survives_quitting_and_an_accepted_one_is_forgotten() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = Arc::new(DocsStore::open(dir.path()).unwrap());
-    let first = Submit::new(Script::new(vec![None]), Some(store.clone()));
-    first.send(message("m1")).unwrap();
-    first.send(message("m2")).unwrap();
-    tokio::time::sleep(Duration::from_secs(1)).await;
-    drop(first);
-    assert_eq!(store.outgoing().unwrap().len(), 2);
-
-    let route = Script::new(vec![]);
-    let again = Submit::new(route.clone(), Some(store.clone()));
-    until(&again, settled).await;
-    assert_eq!(route.sent(), ["m1", "m2"]);
-    assert!(store.outgoing().unwrap().is_empty());
+async fn a_request_without_an_answer_in_time_is_sent_again() {
+    let server = Fake::new(vec![Next::Hang, Next::TakenUnanswered]);
+    let submit = Device::new().start(server.clone());
+    submit.send(message("m1")).await.unwrap();
+    until(&submit, "s1", |rows| rows.is_empty()).await;
+    assert_eq!(server.sent(), ["m1", "m1", "m1"]);
+    assert_eq!(server.accepted(), ["m1"]);
 }
 
-#[tokio::test(start_paused = true)]
-async fn retry_of_a_message_the_conversation_has_sends_it_once_more() {
-    let route = Script::new(vec![]);
-    let submit = Submit::new(route.clone(), None);
-    let reply = submit.act(act("m1", Verb::Retry)).await.unwrap();
-    assert_eq!(reply["messageId"], "m1-again");
-    until(&submit, settled).await;
-    assert_eq!(route.sent(), ["m1-again"]);
+/// I2, I11: quit at any point between Send and the receipt, start again, and
+/// the message is the server's exactly once.
+#[tokio::test]
+async fn a_quit_at_any_step_ends_with_exactly_one_record() {
+    // Each step: what the server does, and how many uploads and requests it
+    // has seen when the client is killed.
+    let steps: [(&str, Vec<Next>, bool, usize, usize); 4] = [
+        ("before anything was sent", vec![], false, 0, 0),
+        ("while its file uploads", vec![], true, 1, 0),
+        ("while the request is on its way", vec![Next::Hang], false, 1, 1),
+        (
+            "after the server took it, before its answer",
+            vec![Next::TakenUnanswered, Next::Hang],
+            false,
+            1,
+            2,
+        ),
+    ];
+    for (step, script, mid_upload, uploads, requests) in steps {
+        let server = Fake::new(script);
+        if mid_upload {
+            server.upload_script.lock().unwrap().push_back(None);
+        }
+        let device = Device::new();
+        let submit = device.start(server.clone());
+        let mut send = message("m1");
+        send.files = vec![device.file("shot.png", b"png")];
+        // The app's copy may go the moment the row is saved.
+        let original = send.files[0].path.clone();
+        submit.send(send).await.unwrap();
+        std::fs::remove_file(original).unwrap();
+        while server.uploads.lock().unwrap().len() < uploads || server.sent().len() < requests {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        kill(submit).await;
+        let submit = device.start(server.clone());
+        until(&submit, "s1", |rows| rows.is_empty()).await;
+        assert_eq!(server.accepted(), ["m1"], "{step}");
+        let sent = server.sent.lock().unwrap().clone();
+        assert!(sent.iter().all(|attempt| attempt == &sent[0]), "{step}");
+        let body: Message = serde_json::from_str(&sent[0].1).unwrap();
+        assert_eq!(body.content.attachments[0].original_name, "shot.png", "{step}");
+        // The upload that was cut off may happen once more; no other does.
+        let uploaded = server.uploads.lock().unwrap().len();
+        assert!(
+            uploaded == 1 || (requests == 0 && uploaded == 2),
+            "{step}: {uploaded}"
+        );
+        // Nothing of it is left on this device.
+        assert!(!device.dir.path().join("outbox").join(digest("m1")).exists());
+        kill(submit).await;
+        assert!(rows(&device.start(server), "s1").await.is_empty(), "{step}");
+    }
 }
 
-/// A message nobody confirmed may be running. It leaves this device only once
-/// the cloud says it does not have it.
-#[tokio::test(start_paused = true)]
-async fn an_unconfirmed_message_is_kept_until_the_cloud_says_what_became_of_it() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = Arc::new(DocsStore::open(dir.path()).unwrap());
-    let route = Script::new((0..200).map(|_| no_answer()).collect());
-    let submit = Submit::new(route.clone(), Some(store.clone()));
-    submit.send(message("m1")).unwrap();
-    until(&submit, settled).await;
-    route.withdrawn.lock().unwrap().extend([
-        None,
-        Some(Err(RouteError::NoAnswer("503".into()))),
-        Some(Ok(false)),
-    ]);
-    // The app quits, or the connection is gone, while the cloud is asked.
-    let cancel = || act("m1", Verb::Cancel { revision: None });
-    let asked = tokio::time::timeout(Duration::from_secs(1), submit.act(cancel())).await;
-    assert!(asked.is_err());
-    assert_eq!(store.outgoing().unwrap().len(), 1);
-    assert!(submit.act(cancel()).await.is_err(), "nothing is known yet");
-    assert_eq!(store.outgoing().unwrap().len(), 1);
-    assert_eq!(
-        until(&submit, settled).await[0].state,
-        OutgoingState::NotSent
-    );
-    // It ran after all: it is the conversation's, not a draft's.
-    assert_eq!(submit.act(cancel()).await.unwrap()["removed"], false);
-    assert!(is_accepted(&until(&submit, settled).await[0]));
-    assert!(store.outgoing().unwrap().is_empty());
+/// I5: three messages written quickly while nothing answers arrive in the
+/// order they were sent, each only after the one before it was answered.
+#[tokio::test]
+async fn messages_of_a_conversation_arrive_in_the_order_they_were_sent() {
+    let server = Fake::new(vec![Next::Lost, Next::Lost, Next::TakenUnanswered, Next::Lost]);
+    let device = Device::new();
+    let submit = device.start(server.clone());
+    for id in ["a", "b", "c"] {
+        submit.send(message(id)).await.unwrap();
+    }
+    // And across a restart in the middle.
+    while server.sent().len() < 2 {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    kill(submit).await;
+    let submit = device.start(server.clone());
+    until(&submit, "s1", |rows| rows.is_empty()).await;
+    assert_eq!(server.accepted(), ["a", "b", "c"]);
+    let sent = server.sent();
+    let first_b = sent.iter().position(|id| id == "b").unwrap();
+    assert!(sent[..first_b].iter().all(|id| id == "a"));
+    assert!(sent[first_b..].iter().all(|id| id != "a"));
 }
 
-/// Back to the draft: the text is still saved until the app says it has it.
-#[tokio::test(start_paused = true)]
-async fn a_message_taken_back_is_kept_until_its_text_is_somewhere_else() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = Arc::new(DocsStore::open(dir.path()).unwrap());
-    let submit = Submit::new(Script::new(vec![None]), Some(store.clone()));
-    submit.send(message("m1")).unwrap();
-    submit.act(act("m1", Verb::TakeBack)).await.unwrap();
-    let held = until(&submit, settled).await;
-    assert!(matches!(held[0].state, OutgoingState::Refused { .. }));
-    assert_eq!(store.outgoing().unwrap().len(), 1);
-    submit.act(act("m1", Verb::Dismiss)).await.unwrap();
-    assert!(store.outgoing().unwrap().is_empty());
+/// A switch of chat or computer mid-send changes nothing: every
+/// conversation has its own lane, and none waits for another.
+#[tokio::test]
+async fn a_conversation_that_is_not_answered_holds_up_no_other() {
+    let server = Fake::new(vec![Next::Hang]);
+    let submit = Device::new().start(server.clone());
+    submit.send(message("stuck")).await.unwrap();
+    while server.sent().is_empty() {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let mut other = message("other");
+    other.conversation = Conversation {
+        workspace_id: "ws-2".into(),
+        ..conversation("s9")
+    };
+    let to = other.conversation.clone();
+    submit.send(other).await.unwrap();
+    let mut watch = submit.watch(&to);
+    while !watch.next().await.unwrap().sending.is_empty() {}
+    assert_eq!(server.accepted(), ["other"]);
+    // The first is still on its way and arrives after its attempt's time.
+    until(&submit, "s1", |rows| rows.is_empty()).await;
+    assert_eq!(server.accepted(), ["other", "stuck"]);
+}
+
+/// Two composers of one chat (two windows, or one opened later) see the same
+/// rows; the same message handed over twice is one message.
+#[tokio::test]
+async fn two_windows_on_one_chat_hold_one_message() {
+    let server = Fake::new(vec![Next::Refuse(RefusalReason::ModelNotOffered)]);
+    let submit = Device::new().start(server.clone());
+    let (first, second) = (submit.clone(), submit.clone());
+    let (a, b) = tokio::join!(first.send(message("m1")), second.send(message("m1")));
+    assert_eq!(a.unwrap().created_at, b.unwrap().created_at);
+    let refused = |rows: &[Row]| matches!(state(rows, "m1"), Some(RowState::Refused { .. }));
+    let seen_by_one = until(&submit, "s1", refused).await;
+    let seen_by_other = until(&submit, "s1", refused).await;
+    assert_eq!(seen_by_one, seen_by_other);
+    assert_eq!(server.sent(), ["m1"]);
+    // It stays until one of them has saved the draft, and then is gone for both.
+    let ack = Ack {
+        conversation: conversation("s1"),
+        message_id: "m1".into(),
+    };
+    assert!(submit.ack(&ack));
+    assert!(!submit.ack(&ack));
+    assert!(rows(&submit, "s1").await.is_empty());
+    assert!(server.accepted().is_empty());
+}
+
+/// A refused message keeps its text and its files on this device, across a
+/// restart, until a composer says it has them; later messages go on.
+#[tokio::test]
+async fn a_refused_message_keeps_its_files_until_the_draft_is_saved() {
+    let server = Fake::new(vec![Next::Refuse(RefusalReason::PlanOrCreditsNeeded)]);
+    let device = Device::new();
+    let submit = device.start(server.clone());
+    let mut send = message("m1");
+    send.files = vec![device.file("notes.txt", b"the notes")];
+    submit.send(send).await.unwrap();
+    submit.send(message("m2")).await.unwrap();
+    until(&submit, "s1", |rows| rows.len() == 1).await;
+    assert_eq!(server.accepted(), ["m2"]);
+    kill(submit).await;
+    let submit = device.start(server.clone());
+    let rows = rows(&submit, "s1").await;
+    let RowState::Refused { refusal } = &rows[0].state else {
+        panic!("{:?}", rows[0].state)
+    };
+    assert_eq!(refusal.reason, RefusalReason::PlanOrCreditsNeeded);
+    assert_eq!(rows[0].submit.content.text, "Message m1");
+    let kept = rows[0].files[0].path.clone();
+    assert_eq!(std::fs::read(&kept).unwrap(), b"the notes");
+    // A refused message is never sent again by itself.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(server.sent(), ["m1", "m2"]);
+    submit.ack(&Ack {
+        conversation: conversation("s1"),
+        message_id: "m1".into(),
+    });
+    assert!(!Path::new(&kept).exists());
+}
+
+/// A file storage does not take is a refusal of the message; one it did not
+/// answer for is uploaded again.
+#[tokio::test]
+async fn a_file_that_is_not_answered_for_is_uploaded_again_and_a_refused_one_ends_it() {
+    let server = Fake::new(vec![]);
+    server
+        .upload_script
+        .lock()
+        .unwrap()
+        .push_back(Some(UploadFailed::NoAnswer("503".into())));
+    let device = Device::new();
+    let submit = device.start(server.clone());
+    let mut send = message("m1");
+    send.files = vec![device.file("a.txt", b"a")];
+    submit.send(send).await.unwrap();
+    until(&submit, "s1", |rows| rows.is_empty()).await;
+    assert_eq!(*server.uploads.lock().unwrap(), ["a.txt", "a.txt"]);
+
+    let refused = Some(UploadFailed::Refused(zuse_protocol::methods::outbox::FILE_TOO_LARGE));
+    server.upload_script.lock().unwrap().push_back(refused);
+    let mut send = message("m2");
+    send.files = vec![device.file("b.txt", b"b")];
+    submit.send(send).await.unwrap();
+    let rows = until(&submit, "s1", |rows| state(rows, "m2") != Some(RowState::Sending)).await;
+    let RowState::Refused { refusal } = &rows[0].state else {
+        panic!("{:?}", rows[0].state)
+    };
+    assert_eq!(refusal.code, "outbox_file_too_large");
+    assert_eq!(server.sent(), ["m1"]);
+}
+
+/// A cancel before anything left this device is final at once. After, only
+/// the server can say: `cancelled` makes it a draft, `started` leaves it a
+/// record.
+#[tokio::test]
+async fn a_cancel_asks_the_server_once_the_message_may_have_left() {
+    let to = conversation("s1");
+    // Nothing left: its file never finished uploading.
+    let server = Fake::new(vec![]);
+    server.upload_script.lock().unwrap().push_back(None);
+    let device = Device::new();
+    let submit = device.start(server.clone());
+    let mut send = message("m1");
+    send.files = vec![device.file("a.txt", b"a")];
+    submit.send(send).await.unwrap();
+    assert!(submit.cancel(&to, "m1"));
+    let rows = until(&submit, "s1", |rows| state(rows, "m1") == Some(RowState::Cancelled)).await;
+    assert!(Path::new(&rows[0].files[0].path).exists());
+    assert!(server.acts.lock().unwrap().is_empty() && server.sent().is_empty());
+
+    // On its way, not arrived: the server remembers the cancel.
+    let server = Fake::new(vec![Next::Hang]);
+    let submit = Device::new().start(server.clone());
+    submit.send(message("m2")).await.unwrap();
+    while server.sent().is_empty() {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert!(submit.cancel(&to, "m2"));
+    until(&submit, "s1", |rows| state(rows, "m2") == Some(RowState::Cancelled)).await;
+    assert_eq!(*server.acts.lock().unwrap(), ["m2"]);
+    assert!(server.accepted().is_empty());
+
+    // Arrived and started before the cancel did: the record stands.
+    let server = Fake::new(vec![Next::TakenUnanswered, Next::Hang]);
+    server.started.lock().unwrap().insert("m3".into());
+    let submit = Device::new().start(server.clone());
+    submit.send(message("m3")).await.unwrap();
+    while server.sent().len() < 2 {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert!(submit.cancel(&to, "m3"));
+    until(&submit, "s1", |rows| rows.is_empty()).await;
+    assert_eq!(server.accepted(), ["m3"]);
+    // A message this device no longer holds is not the outbox's to cancel.
+    assert!(!submit.cancel(&to, "m3"));
+}
+
+/// Whoever watches a conversation gets its records and settings, read again
+/// when a message of it was taken.
+#[tokio::test]
+async fn a_watcher_sees_the_record_take_over_from_the_row() {
+    let server = Fake::new(vec![Next::Lost]);
+    let submit = Device::new().start(server.clone());
+    let mut watch = submit.watch(&conversation("s1"));
+    submit.send(message("m1")).await.unwrap();
+    let mut saw_row = false;
+    let watched = loop {
+        let watched = watch.next().await.unwrap();
+        saw_row |= state(&watched.sending, "m1") == Some(RowState::Sending);
+        if watched.sending.is_empty() && !watched.records.is_empty() {
+            break watched;
+        }
+    };
+    assert!(saw_row);
+    assert_eq!(watched.records[0].message_id, "m1");
+    assert_eq!(watched.settings.unwrap().session_id, "s1");
+}
+
+#[test]
+fn records_merge_by_id_and_keep_only_the_newest_finished() {
+    let record = |id: usize, state: &str| {
+        json!({"messageId":format!("m{id}"),"sessionId":"s1","state":state,"attempt":1,
+            "revision":id,"acceptedAt":id,"input":{"text":""}})
+    };
+    let read = |records: Vec<serde_json::Value>, revision: i64| -> Records {
+        let settings = json!({"sessionId":"s1","revision":revision});
+        serde_json::from_value(
+            json!({"records":records,"revision":revision,"more":false,"settings":settings}),
+        )
+        .unwrap()
+    };
+    let mut held = Held::default();
+    let mut first: Vec<_> = (1..=100).map(|id| record(id, "finished")).collect();
+    first.push(record(101, "held"));
+    held.take(read(first, 101));
+    assert_eq!(held.records.len(), RECENT_FINISHED + 1);
+    assert_eq!(held.records[0].message_id, format!("m{}", 101 - RECENT_FINISHED));
+    held.take(read(vec![record(101, "started")], 102));
+    assert_eq!(held.records.len(), RECENT_FINISHED + 1);
+    assert_eq!(held.records.last().unwrap().state, MessageState::Started);
+    assert_eq!(held.revision, Some(102));
+    // An older view of the settings never replaces a newer one.
+    held.take(read(vec![], 90));
+    assert_eq!(held.settings.unwrap().revision, 102);
 }

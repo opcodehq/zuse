@@ -1058,10 +1058,9 @@ pub const METHODS: &[Method] = &[
     m(SUBMIT_MESSAGE).hosted().guest_blocked(),
     m(ACT_ON_MESSAGE).hosted().guest_blocked(),
     m(READ_MESSAGES).read().hosted(),
-    m(OUTBOX_SEND).hosted().guest_blocked(),
-    m(OUTBOX_ACT).hosted().guest_blocked(),
-    m(OUTBOX_WATCH).stream().read().hosted(),
-    m(PICK_CONVERSATION_SETTINGS).hosted().guest_blocked(),
+    m(OUTBOX_SEND).guest_blocked(),
+    m(OUTBOX_WATCH).stream().read(),
+    m(OUTBOX_ACK).guest_blocked(),
     m(CLOUD_TASK_COMMAND)
         .route(Cloud)
         .cloud(Native)

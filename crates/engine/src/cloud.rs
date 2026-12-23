@@ -311,64 +311,6 @@ impl TaskRejection {
     }
 }
 
-/// What a message's failed request means for the message.
-pub(crate) enum MessageFailure {
-    /// Final: nothing was admitted. A sentence to show.
-    Refused(String),
-    /// Its computer takes it soon: it is updating.
-    ComputerNotReady,
-    /// The server has something under this id already: an earlier attempt of
-    /// the same message, sent in another shape.
-    AlreadyTaken,
-    /// A server from before message records wants a lost message reviewed.
-    ReviewFirst,
-    /// It may or may not have been admitted; the same request is safe.
-    NoAnswer,
-}
-/// Anything not known to be final reads as unanswered: sending the same
-/// request again never makes a second message.
-pub(crate) fn message_failure(error: &anyhow::Error) -> MessageFailure {
-    use zuse_protocol::cloud_runtime_updates::{CODEX_UPDATING, RUNTIME_UPDATING};
-    if error
-        .downcast_ref::<unknown_outcome::UnknownOutcome>()
-        .is_some()
-    {
-        return MessageFailure::ReviewFirst;
-    }
-    if let Some(TaskRejection(message)) = error.downcast_ref::<TaskRejection>() {
-        return match *message {
-            RUNTIME_UPDATING | CODEX_UPDATING => MessageFailure::ComputerNotReady,
-            code if runtime_update::rejection(code).is_some() => MessageFailure::Refused(
-                "This computer needs an update before it can take this message. Update the computer, then send it again."
-                    .into(),
-            ),
-            message => MessageFailure::Refused(message.into()),
-        };
-    }
-    match error.downcast_ref::<CloudHttpFailure>() {
-        // Soon, on a new computer; never, on one that lost the conversation.
-        Some(CloudHttpFailure(_, Some(code))) if code == "cloud_task_session_not_registered" => {
-            MessageFailure::NoAnswer
-        }
-        Some(CloudHttpFailure(_, Some(code)))
-            if matches!(
-                code.as_str(),
-                "cloud_task_command_idempotency_conflict" | "cloud_task_queue_identity_conflict"
-            ) =>
-        {
-            MessageFailure::AlreadyTaken
-        }
-        Some(CloudHttpFailure(status, code))
-            if status.is_client_error() && !matches!(status.as_u16(), 401 | 408 | 429) =>
-        {
-            MessageFailure::Refused(task_commands::action_failure_message(
-                code.as_deref().unwrap_or_default(),
-                &failure_log::reason(error),
-            ))
-        }
-        _ => MessageFailure::NoAnswer,
-    }
-}
 
 /// What a rejected cloud message or attachment means for the user.
 fn task_rejection(code: &str) -> Option<&'static str> {
@@ -3246,7 +3188,9 @@ impl CloudApi {
                             reply["runtimeGeneration"] = saved["runtimeGeneration"].clone();
                             reply["cursor"] = saved["cursor"].clone();
                             reply["sessionId"] = json!(session);
-                            carry_history(&mut reply, &saved);
+                            reply["commandAdmissions"] = saved["commandAdmissions"].clone();
+                            reply["registeredConversations"] = saved["registeredConversations"].clone();
+                            reply["queuePaused"] = saved["queuePaused"].clone();
                             break 'history reply;
                         } else if let Some(mut head) = reauthorized.filter(|head| {
                             params["incremental"] == true || head.older_message_sequence.is_none()
@@ -3262,7 +3206,9 @@ impl CloudApi {
                                 history_base_reply(&account, &workspace, &command_metadata);
                             reply["head"] = serde_json::to_value(head)?;
                             reply["source"] = json!("postgres");
-                            carry_history(&mut reply, &saved);
+                            reply["commandAdmissions"] = saved["commandAdmissions"].clone();
+                            reply["registeredConversations"] = saved["registeredConversations"].clone();
+                            reply["queuePaused"] = saved["queuePaused"].clone();
                             reply["historyPage"] = json!(false);
                             reply["requestedBefore"] = Value::Null;
                             break 'history reply;
@@ -3327,7 +3273,9 @@ impl CloudApi {
                         reply["source"] = json!("admission");
                         reply["admission"] = saved["admission"].clone();
                         reply["session"] = saved["session"].clone();
-                        carry_history(&mut reply, &saved);
+                        reply["commandAdmissions"] = saved["commandAdmissions"].clone();
+                        reply["registeredConversations"] = saved["registeredConversations"].clone();
+                        reply["queuePaused"] = saved["queuePaused"].clone();
                         reply["acceptedAt"] = saved["acceptedAt"].clone();
                         break 'history reply;
                     }
@@ -3345,7 +3293,9 @@ impl CloudApi {
                                 history_base_reply(&account, &workspace, &command_metadata);
                             reply["head"] = serde_json::to_value(head)?;
                             reply["source"] = json!("postgres");
-                            carry_history(&mut reply, &saved);
+                            reply["commandAdmissions"] = saved["commandAdmissions"].clone();
+                            reply["registeredConversations"] = saved["registeredConversations"].clone();
+                            reply["queuePaused"] = saved["queuePaused"].clone();
                             reply["historyPage"] = json!(before.is_some());
                             reply["requestedBefore"] = json!(before);
                             break 'history reply;
@@ -3769,22 +3719,6 @@ fn task_history_query(before: Option<i64>, include_projection: bool) -> Vec<(Str
     query
 }
 
-/// What a saved conversation says besides its transcript.
-fn carry_history(reply: &mut Value, saved: &Value) {
-    for field in [
-        "commandAdmissions",
-        "registeredConversations",
-        "queuePaused",
-        "messageRecordVersion",
-        "messages",
-        "conversationSettingsVersion",
-        "conversationSettings",
-    ] {
-        if let Some(value) = saved.get(field) {
-            reply[field] = value.clone();
-        }
-    }
-}
 fn history_base_reply(account: &str, workspace: &Workspace, command_metadata: &Value) -> Value {
     let mut reply = json!({
         "accountId": account,

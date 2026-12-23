@@ -1,4 +1,6 @@
 //! Canonical native/browser engine RPC method names. [`spec`] describes each one.
+pub mod local;
+pub mod outbox;
 mod spec;
 pub use spec::*;
 
@@ -579,16 +581,14 @@ pub const READ_MESSAGES: &str = "ReadMessages";
 /// The error of a message call the server did not answer.
 pub const MESSAGE_NO_ANSWER: &str = "cloud_message_no_answer";
 
-/// Save a message on this device and send it until it is answered
-/// ([`crate::submit::Submission`]).
+/// Save a message for a cloud conversation on this device and send it until
+/// the server answers ([`outbox::Send`] → [`outbox::Row`]). Desktop only.
 pub const OUTBOX_SEND: &str = "OutboxSend";
-/// Act on a message this device still holds ([`crate::submit::Act`]).
-pub const OUTBOX_ACT: &str = "OutboxAct";
-/// A conversation's messages this device still holds ([`crate::submit::Outgoing`]).
+/// A conversation's unsent messages, records and settings, now and on every
+/// change ([`outbox::Watch`] → stream of [`outbox::Watched`]).
 pub const OUTBOX_WATCH: &str = "OutboxWatch";
-
-/// Change a cloud conversation's settings ([`crate::submit::PickSettings`]).
-pub const PICK_CONVERSATION_SETTINGS: &str = "PickConversationSettings";
+/// A refused or cancelled message is saved in a draft ([`outbox::Ack`]).
+pub const OUTBOX_ACK: &str = "OutboxAck";
 
 /// Scoped API-owned workspace asset transfer; does not acquire execution.
 pub const CLOUD_TASK_ASSET: &str = "CloudTaskAsset";

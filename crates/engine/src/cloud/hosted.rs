@@ -108,15 +108,7 @@ impl zuse_serve::hosted::Factory for Factory {
         let (scope, receiver) = watch::channel((None, None));
         let auth = CloudIdentity::hosted(account.clone(), receiver);
         let closed = CancellationToken::new();
-        let submit = crate::submit::Submit::new(
-            Arc::new(crate::submit::relayed::Relayed::new(
-                Some(api.clone()),
-                auth.clone(),
-            )),
-            None,
-        );
         let service = Arc::new(Controller {
-            submit,
             account: account.clone(),
             api,
             auth,
@@ -159,7 +151,6 @@ impl zuse_serve::hosted::Factory for Factory {
 }
 struct Controller {
     /// Messages on their way, for as long as the page is open.
-    submit: crate::submit::Submit,
     control_requests: Arc<Semaphore>,
     account: Account,
     api: Arc<CloudApi>,
@@ -332,9 +323,6 @@ impl RpcService for Controller {
                 | methods::CLOUD_TASK_COMMAND
                 | methods::SUBMIT_MESSAGE
                 | methods::ACT_ON_MESSAGE
-                | methods::OUTBOX_SEND
-                | methods::OUTBOX_ACT
-                | methods::PICK_CONVERSATION_SETTINGS
                 | methods::CLOUD_PAUSE
                 | methods::CLOUD_DELETE
         );
@@ -404,7 +392,6 @@ impl RpcService for Controller {
                 scoped = true;
                 match method {
                     methods::SUBMIT_MESSAGE | methods::ACT_ON_MESSAGE | methods::READ_MESSAGES => cloud::messages::handle(&self.api, &self.auth, method, params).await?,
-                    methods::OUTBOX_SEND | methods::OUTBOX_ACT | methods::OUTBOX_WATCH | methods::PICK_CONVERSATION_SETTINGS => self.submit.handle(method, params).await?,
                     methods::CLOUD_EVENTS => cloud::events::handle_with_api(&self.auth, params, self.api.clone()).await?,
                     methods::CLOUD_ENVIRONMENT | methods::CLOUD_ENVIRONMENT_RETRY | methods::CLOUD_RPC => {
                         if method == methods::CLOUD_ENVIRONMENT && params.get("interactiveResume").is_none() { params["interactiveResume"] = json!(false); }

@@ -415,7 +415,7 @@ impl EngineCore {
             DocsStore::open(profile.store_root())?
         });
         boot.mark("docs_store");
-        let submit = submit::Shared::new(store.clone());
+        let submit = submit::Shared::new(store.clone(), data_dir.join("outbox"));
         let interns = interns::Interns::open(profile.store_root(), &device_id)
             .map_err(|e| EngineError::Other(e.to_string()))?;
         if let Some(thread) = automation_thread {

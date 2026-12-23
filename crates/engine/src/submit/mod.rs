@@ -1,116 +1,260 @@
-//! One way a message leaves this device for a cloud computer.
+//! The outbox: how a message leaves this device for a cloud conversation.
 //!
 //! ```text
-//! send ─▶ outbox (saved) ─▶ one lane per conversation, in order ─▶ Route
-//!                               │  no answer: same id again, backing off
-//!                               │  no connection: waits, no clock
-//!                               ├─ accepted ─▶ its record takes over
-//!                               ├─ refused ──▶ kept until the app has the text
-//!                               └─ a minute online unconfirmed ─▶ kept, the next one goes
-//!                                     ├─ Retry: the same id again
-//!                                     └─ taken back: only once the cloud says it has it not
+//! send ─▶ row saved (text, settings, copies of its files) ─▶ one lane per conversation, in order
+//!           ─▶ files uploaded ─▶ request frozen ─▶ the same bytes, again and again, until an answer
+//!                ├─ receipt ───────────▶ row gone: the server's record is the message
+//!                ├─ receipt cancelled ─▶ row `cancelled` ┐ kept, with its files, until a composer
+//!                └─ refusal ───────────▶ row `refused`   ┘ saved the draft and said so (`ack`)
+//! cancel ─▶ nothing left this device yet: `cancelled` at once
+//!        └▶ else the server is asked until it answers: `cancelled`, or the record stands
 //! ```
 //!
-//! `send` saves and returns; it never waits for a computer or a server. The
-//! same id is the same message however often it is handed over, so a lost
-//! reply is resolved by sending it again. A message leaves the outbox when the
-//! conversation has it or the app drops a refused one, never on a guess.
-//! Nothing outside [`relayed`] knows
-//! that servers have versions.
+//! What holds:
+//! - The row is saved before anything else happens, so quitting at any point
+//!   ends with exactly one of: the server's record, or the row.
+//! - Nothing but a receipt saying `cancelled` or a refusal ends a row as a
+//!   draft. No timeout does.
+//! - A conversation's next message is not sent before this one has an answer.
+//! - Lanes run for every conversation with a row, whichever computer the app
+//!   shows. A lane whose account or workspace is not the open one waits.
 //!
-//! A conversation on this engine needs no outbox: its document already keeps
-//! every command across restarts, so [`zuse_protocol::submit::engine_call`]
-//! turns the same [`Submission`] into that document's command.
+//! [`Server`] is the seam to the network; nothing above it knows HTTP.
 use async_trait::async_trait;
 use futures::{StreamExt, stream::BoxStream};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
     collections::HashMap,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard},
 };
 use tokio::{
     sync::{Notify, watch},
-    time::{Duration, Instant},
+    time::Duration,
 };
 use tokio_util::task::AbortOnDropHandle;
 use zuse_protocol::{
     message_budget as budget,
-    messages::SettingsView,
-    submit::{Act, Conversation, Outgoing, OutgoingState, PickSettings, Submission, Verb},
+    messages::{
+        Act, Answer, MessageRecord, MessageState, RECENT_FINISHED, ReadQuery, Records, Refusal,
+        RefusalReason, SettingsView, Verb,
+    },
+    methods::outbox::{Ack, Conversation, LocalFile, Row, RowState, Send, Watch, Watched},
 };
 use zuse_sync::DocsStore;
 
-pub(crate) mod relayed;
+pub(crate) use crate::cloud::messages::{Placed, UploadFailed};
+
+pub(crate) mod cloud;
+#[cfg(test)]
+mod sender_suite;
 #[cfg(test)]
 mod tests;
 
-/// Why a route did not take a message.
-#[derive(Debug, PartialEq)]
-pub(crate) enum RouteError {
-    /// It may or may not have it. The same message is sent again.
-    NoAnswer(String),
-    /// It can't be asked yet (another account is signed in, the computer is
-    /// updating). Waiting is not a failure and uses up no time.
-    NotYet(&'static str),
-    /// Final. A sentence to show.
-    Refused(String),
-}
-
-impl RouteError {
-    pub(crate) fn rpc(self) -> zuse_rpc::RpcError {
-        zuse_rpc::RpcError::Failed(match self {
-            Self::Refused(reason) => reason,
-            Self::NotYet(_) | Self::NoAnswer(_) => {
-                "Couldn't reach the cloud. Check your connection, then try again.".into()
-            }
-        })
+/// The seam between the outbox and the server. Every call is one request.
+#[async_trait]
+pub(crate) trait Server: std::marker::Send + Sync {
+    /// Post a frozen submit.
+    async fn submit(&self, to: &Conversation, body: &str) -> Answer;
+    /// Post a frozen act on `message`.
+    async fn act(&self, to: &Conversation, message: &str, body: &str) -> Answer;
+    /// `None`: no answer.
+    async fn read(&self, to: &Conversation, query: &ReadQuery) -> Option<Records>;
+    /// Put a file where the conversation's computer can read it. `upload`
+    /// names this file of its message, the same on every attempt.
+    async fn upload(
+        &self,
+        to: &Conversation,
+        message: &str,
+        upload: &str,
+        file: &LocalFile,
+    ) -> Result<Placed, UploadFailed>;
+    /// One item each time something on `to`'s computer may have changed.
+    fn changes(&self, _to: &Conversation) -> BoxStream<'static, ()> {
+        futures::stream::pending().boxed()
     }
 }
 
-/// The seam between a message and where its conversation runs.
-#[async_trait]
-pub(crate) trait Route: Send + Sync {
-    /// Hand it over. Must be the same message every time for the same id.
-    async fn submit(&self, message: &Submission) -> Result<OutgoingState, RouteError>;
-    /// Act on a message the conversation has.
-    async fn act(&self, act: &Act) -> Result<Value, RouteError>;
-    /// Take back a message that may or may not have arrived. `false`: the
-    /// conversation has it and it is past taking back.
-    async fn withdraw(&self, act: &Act) -> Result<bool, RouteError>;
-    /// Try a message the conversation has once more.
-    async fn again(&self, act: &Act) -> Result<Again, RouteError>;
-    /// Change the conversation's settings for everyone in it.
-    async fn pick(&self, pick: &PickSettings) -> Result<SettingsView, RouteError>;
+/// How long an attempt may take and how long to wait before the next.
+#[derive(Clone, Debug)]
+pub(crate) struct Timing {
+    pub(crate) attempt: Duration,
+    /// The wait before each resend; the last one repeats.
+    pub(crate) backoff: Vec<Duration>,
+    /// The wait while the system says there is no connection: it may be wrong.
+    pub(crate) offline: Duration,
+}
+impl Default for Timing {
+    fn default() -> Self {
+        Self {
+            attempt: budget::ATTEMPT,
+            backoff: (1..=5).map(budget::backoff).collect(),
+            offline: Duration::from_secs(15),
+        }
+    }
+}
+impl Timing {
+    fn wait(&self, retry: u32) -> Duration {
+        let last = self.backoff.len().saturating_sub(1);
+        let at = (retry.saturating_sub(1) as usize).min(last);
+        self.backoff.get(at).copied().unwrap_or(Duration::ZERO)
+    }
 }
 
-/// What trying a message again came to.
-#[derive(Debug)]
-pub(crate) enum Again {
-    /// The conversation runs it again under its own id.
-    Same,
-    /// The conversation can't; this copy of it is to be sent.
-    New(Box<Submission>),
+/// A row as it is saved.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Saved {
+    row: Row,
+    /// Where each uploaded file is, in the order of `row.files`.
+    #[serde(default)]
+    placed: Vec<Placed>,
+    /// The request, frozen once every file is placed. Never changed after.
+    #[serde(default)]
+    body: Option<String>,
+    /// A request for it may have left this device: only the server knows now
+    /// whether it has the message.
+    #[serde(default)]
+    attempted: bool,
+}
+impl Saved {
+    fn id(&self) -> &str {
+        &self.row.submit.message_id
+    }
 }
 
-const TAKEN_BACK: &str = "This message wasn't sent. It's back in your draft.";
-/// Accepted messages stay listed this long, so a watcher that looks away for
-/// a moment still learns that its message was taken.
-const REMEMBERED: usize = 32;
-/// How long a message waits without a connection before trying anyway: the
-/// system may be wrong about it.
-const OFFLINE_WAIT: Duration = Duration::from_secs(15);
+/// What one conversation's watchers see.
+#[derive(Clone, Default)]
+struct Held {
+    rows: Vec<Saved>,
+    records: Vec<MessageRecord>,
+    settings: Option<SettingsView>,
+    /// The revision the records were read up to.
+    revision: Option<i64>,
+}
+impl Held {
+    fn watched(&self) -> Watched {
+        Watched {
+            sending: self.rows.iter().map(|saved| saved.row.clone()).collect(),
+            records: self.records.clone(),
+            settings: self.settings.clone(),
+        }
+    }
+    fn take(&mut self, read: Records) {
+        for record in read.records {
+            match self
+                .records
+                .iter_mut()
+                .find(|known| known.message_id == record.message_id)
+            {
+                Some(known) => *known = record,
+                None => self.records.push(record),
+            }
+        }
+        self.records.sort_by_key(|record| record.accepted_at);
+        // Like a first read: every unfinished one and the newest finished.
+        let mut extra = self
+            .records
+            .iter()
+            .filter(|record| done(record))
+            .count()
+            .saturating_sub(RECENT_FINISHED);
+        self.records.retain(|record| {
+            let drop = extra > 0 && done(record);
+            extra -= usize::from(drop);
+            !drop
+        });
+        if self
+            .settings
+            .as_ref()
+            .is_none_or(|known| known.revision <= read.settings.revision)
+        {
+            self.settings = Some(read.settings);
+        }
+        self.revision = Some(read.revision);
+    }
+}
+fn done(record: &MessageRecord) -> bool {
+    match record.state {
+        MessageState::Finished | MessageState::Cancelled => true,
+        MessageState::Failed | MessageState::Interrupted => !record.notice_open,
+        _ => false,
+    }
+}
 
-/// One conversation's messages and the task that sends them.
 struct Lane {
-    messages: Arc<watch::Sender<Vec<Outgoing>>>,
-    changed: Arc<Notify>,
+    held: Arc<watch::Sender<Held>>,
+    /// Asks the reader for the records.
+    read: Arc<Notify>,
     _worker: AbortOnDropHandle<()>,
+    _reader: AbortOnDropHandle<()>,
+}
+
+/// Where rows and their files are kept. `None` keeps them in memory only.
+#[derive(Clone, Default)]
+pub(crate) struct Disk {
+    pub(crate) store: Option<Arc<DocsStore>>,
+    /// A folder per message for the copies of its files.
+    pub(crate) files: Option<PathBuf>,
+}
+impl Disk {
+    fn save(&self, saved: &Saved) -> anyhow::Result<()> {
+        if let Some(store) = &self.store {
+            store.save_outgoing(saved.id(), &serde_json::to_string(saved)?)?;
+        }
+        Ok(())
+    }
+    fn remove(&self, id: &str) {
+        if let Some(store) = &self.store
+            && let Err(error) = store.remove_outgoing(id)
+        {
+            // Sent again after a restart, under the same id.
+            tracing::error!(message = %id, %error, "a sent message could not be removed from the outbox");
+        }
+        if let Some(folder) = self.folder(id) {
+            let _ = std::fs::remove_dir_all(folder);
+        }
+    }
+    fn folder(&self, id: &str) -> Option<PathBuf> {
+        Some(self.files.as_ref()?.join(digest(id)))
+    }
+    /// Copy `files` into the message's folder. The copies are the row's.
+    fn keep(&self, id: &str, files: &[LocalFile]) -> std::io::Result<Vec<LocalFile>> {
+        let Some(folder) = self.folder(id).filter(|_| !files.is_empty()) else {
+            return Ok(files.to_vec());
+        };
+        std::fs::create_dir_all(&folder)?;
+        files
+            .iter()
+            .enumerate()
+            .map(|(index, file)| {
+                let name = Path::new(&file.name)
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or("file");
+                let to = folder.join(format!("{index}-{name}"));
+                if Path::new(&file.path) != to {
+                    std::fs::copy(&file.path, &to)?;
+                }
+                Ok(LocalFile {
+                    path: to.to_string_lossy().into_owned(),
+                    ..file.clone()
+                })
+            })
+            .collect()
+    }
+}
+fn digest(text: &str) -> String {
+    use sha2::{Digest as _, Sha256};
+    let hash = Sha256::digest(text.as_bytes());
+    hash.iter().take(20).map(|b| format!("{b:02x}")).collect()
 }
 
 struct Inner {
-    route: Arc<dyn Route>,
-    /// `None` where nothing may be written (a browser's engine).
-    store: Option<Arc<DocsStore>>,
+    server: Arc<dyn Server>,
+    disk: Disk,
+    timing: Timing,
     lanes: Mutex<HashMap<Conversation, Lane>>,
 }
 #[derive(Clone)]
@@ -119,13 +263,16 @@ pub(crate) struct Submit(Arc<Inner>);
 /// The engine's one [`Submit`], made when it is first served.
 #[derive(Clone)]
 pub(crate) struct Shared {
-    store: Arc<DocsStore>,
+    disk: Disk,
     submit: Arc<std::sync::OnceLock<Submit>>,
 }
 impl Shared {
-    pub(crate) fn new(store: Arc<DocsStore>) -> Self {
+    pub(crate) fn new(store: Arc<DocsStore>, files: PathBuf) -> Self {
         Self {
-            store,
+            disk: Disk {
+                store: Some(store),
+                files: Some(files),
+            },
             submit: Arc::default(),
         }
     }
@@ -135,382 +282,489 @@ impl Shared {
                 .inspect_err(|error| tracing::warn!(%error, "messages can't reach the cloud"))
                 .ok();
             Submit::new(
-                Arc::new(relayed::Relayed::new(api, auth)),
-                Some(self.store.clone()),
+                Arc::new(cloud::Cloud::new(api, auth)),
+                self.disk.clone(),
+                Timing::default(),
             )
         })
     }
 }
 
 impl Submit {
-    /// Take up what an earlier run left unconfirmed. Must be called inside a
-    /// Tokio runtime.
-    pub(crate) fn new(route: Arc<dyn Route>, store: Option<Arc<DocsStore>>) -> Self {
+    /// Take up what an earlier run left. Must be called inside a Tokio
+    /// runtime.
+    pub(crate) fn new(server: Arc<dyn Server>, disk: Disk, timing: Timing) -> Self {
         let submit = Self(Arc::new(Inner {
-            route,
-            store,
+            server,
+            disk,
+            timing,
             lanes: Mutex::default(),
         }));
         let saved = submit
             .0
+            .disk
             .store
             .as_ref()
             .map(|store| store.outgoing())
             .transpose()
             .unwrap_or_else(|error| {
-                tracing::error!(%error, "unsent messages could not be read");
+                tracing::error!(%error, "the outbox could not be read");
                 None
             });
         for body in saved.unwrap_or_default() {
-            match serde_json::from_str::<Outgoing>(&body) {
-                Ok(outgoing) => submit.list(outgoing),
-                Err(error) => tracing::error!(%error, "an unsent message could not be read"),
+            match serde_json::from_str::<Saved>(&body) {
+                Ok(saved) => submit.list(saved),
+                Err(error) => tracing::error!(%error, "an outbox row could not be read"),
             }
         }
         submit
     }
 
-    /// Serve the submit calls for a conversation on a cloud computer.
+    /// Serve `OutboxSend`, `OutboxWatch` and `OutboxAck`.
     pub(crate) async fn handle(
         &self,
         method: &str,
         params: Value,
     ) -> Result<zuse_rpc::RpcReply, zuse_rpc::RpcError> {
-        use zuse_protocol::{methods, submit::WatchMessages};
+        use zuse_protocol::methods;
         use zuse_rpc::{RpcError, RpcReply};
         let bad = |error: serde_json::Error| RpcError::BadParams(error.to_string());
         match method {
             methods::OUTBOX_SEND => {
-                let message = serde_json::from_value(params).map_err(bad)?;
-                RpcReply::value(&self.send(message).map_err(RpcError::Failed)?)
+                let send = serde_json::from_value(params).map_err(bad)?;
+                RpcReply::value(&self.send(send).await.map_err(RpcError::Failed)?)
             }
-            methods::OUTBOX_ACT => {
-                let act = serde_json::from_value(params).map_err(bad)?;
-                RpcReply::value(&self.act(act).await.map_err(RouteError::rpc)?)
+            methods::OUTBOX_ACK => {
+                let ack: Ack = serde_json::from_value(params).map_err(bad)?;
+                RpcReply::value(&serde_json::json!({ "removed": self.ack(&ack) }))
             }
-            methods::PICK_CONVERSATION_SETTINGS => {
-                let pick = serde_json::from_value(params).map_err(bad)?;
-                match self.0.route.pick(&pick).await {
-                    Ok(view) => RpcReply::value(&view),
-                    Err(RouteError::Refused(reason)) => Err(RpcError::Failed(reason)),
-                    // Not a refusal: the app keeps the pick and tries again.
-                    Err(error) => Err(RpcError::Transport(format!("{error:?}"))),
-                }
-            }
-            _ => {
-                let watch: WatchMessages = serde_json::from_value(params).map_err(bad)?;
+            methods::OUTBOX_WATCH => {
+                let watch: Watch = serde_json::from_value(params).map_err(bad)?;
                 Ok(RpcReply::Stream(
                     self.watch(&watch.conversation)
-                        .map(|messages| serde_json::json!(messages))
+                        .map(|watched| serde_json::json!(watched))
                         .boxed(),
                 ))
             }
+            _ => Err(RpcError::UnknownMethod(method.into())),
         }
     }
 
     fn lanes(&self) -> MutexGuard<'_, HashMap<Conversation, Lane>> {
         self.0.lanes.lock().unwrap_or_else(|e| e.into_inner())
     }
-    fn lane<R>(&self, conversation: &Conversation, use_lane: impl FnOnce(&Lane) -> R) -> R {
+    fn lane<R>(&self, to: &Conversation, use_lane: impl FnOnce(&Lane) -> R) -> R {
         let mut lanes = self.lanes();
-        let lane = lanes.entry(conversation.clone()).or_insert_with(|| {
-            let messages = Arc::new(watch::Sender::new(Vec::new()));
-            let changed = Arc::new(Notify::new());
+        let lane = lanes.entry(to.clone()).or_insert_with(|| {
+            let held = Arc::new(watch::Sender::new(Held::default()));
+            let read = Arc::new(Notify::new());
             let worker = Worker {
-                route: self.0.route.clone(),
-                store: self.0.store.clone(),
-                messages: messages.clone(),
-                changed: changed.clone(),
+                to: to.clone(),
+                server: self.0.server.clone(),
+                disk: self.0.disk.clone(),
+                timing: self.0.timing.clone(),
+                held: held.clone(),
+                read: read.clone(),
+                current: String::new(),
+                retries: 0,
+            };
+            let reader = Reader {
+                to: to.clone(),
+                server: self.0.server.clone(),
+                timing: self.0.timing.clone(),
+                held: held.clone(),
+                read: read.clone(),
             };
             Lane {
-                messages,
-                changed,
+                held,
+                read,
                 _worker: AbortOnDropHandle::new(tokio::spawn(worker.run())),
+                _reader: AbortOnDropHandle::new(tokio::spawn(reader.run())),
             }
         });
         use_lane(lane)
     }
-    fn list(&self, outgoing: Outgoing) {
-        self.lane(&outgoing.submission.conversation.clone(), |lane| {
-            lane.messages
-                .send_modify(|messages| messages.push(outgoing));
-            lane.changed.notify_one();
+    fn list(&self, saved: Saved) {
+        self.lane(&saved.row.conversation.clone(), |lane| {
+            lane.held.send_modify(|held| {
+                if !held.rows.iter().any(|known| known.id() == saved.id()) {
+                    held.rows.push(saved);
+                }
+            });
         });
+    }
+    fn row(&self, to: &Conversation, id: &str) -> Option<Row> {
+        self.lane(to, |lane| {
+            let held = lane.held.borrow();
+            let saved = held.rows.iter().find(|saved| saved.id() == id);
+            saved.map(|saved| saved.row.clone())
+        })
     }
 
     /// Save the message on this device and return. Sending goes on by itself.
-    /// An id already used returns that message.
-    pub(crate) fn send(&self, submission: Submission) -> Result<Outgoing, String> {
-        if submission.id.is_empty() || submission.id.len() > 128 {
+    /// An id this outbox holds returns that row and changes nothing.
+    pub(crate) async fn send(&self, send: Send) -> Result<Row, String> {
+        const UNSAVED: &str = "This message couldn't be saved on this device. Free up disk space, then send it again.";
+        let id = send.submit.message_id.clone();
+        if id.is_empty() || id.len() > 128 {
             return Err("This message has no identity. Send it again.".into());
         }
-        if submission.text.trim().is_empty() && submission.files.is_empty() {
+        let content = &send.submit.content;
+        if content.text.trim().is_empty() && send.files.is_empty() && content.attachments.is_empty()
+        {
             return Err("Write a message first.".into());
         }
-        let known = self.lane(&submission.conversation, |lane| {
-            find(&lane.messages.borrow(), &submission.id).cloned()
-        });
-        if let Some(known) = known {
-            return Ok(known);
+        if let Some(row) = self.row(&send.conversation, &id) {
+            return Ok(row);
         }
-        let outgoing = Outgoing {
-            submission,
-            created_at: chrono::Utc::now().timestamp_millis(),
-            state: OutgoingState::Sending,
+        let disk = self.0.disk.clone();
+        let (kept_id, files) = (id.clone(), send.files);
+        let files = tokio::task::spawn_blocking(move || disk.keep(&kept_id, &files))
+            .await
+            .map_err(|error| error.to_string())
+            .and_then(|kept| kept.map_err(|error| error.to_string()))
+            .map_err(|error| {
+                tracing::error!(message = %id, %error, "a message's files could not be saved before sending");
+                UNSAVED.to_owned()
+            })?;
+        let saved = Saved {
+            row: Row {
+                conversation: send.conversation,
+                submit: send.submit,
+                files,
+                created_at: chrono::Utc::now().timestamp_millis(),
+                cancelling: false,
+                state: RowState::Sending,
+            },
+            placed: Vec::new(),
+            body: None,
+            attempted: false,
         };
-        save(self.0.store.as_deref(), &outgoing).map_err(|error| {
-            tracing::error!(%error, "a message could not be saved before sending");
-            "This message couldn't be saved on this device. Free up disk space, then send it again."
-                .to_owned()
+        // The same id may have been saved meanwhile: that row stands.
+        if let Some(row) = self.row(&saved.row.conversation, &id) {
+            return Ok(row);
+        }
+        self.0.disk.save(&saved).map_err(|error| {
+            tracing::error!(message = %id, %error, "a message could not be saved before sending");
+            UNSAVED.to_owned()
         })?;
-        self.list(outgoing.clone());
-        Ok(outgoing)
+        let row = saved.row.clone();
+        self.list(saved);
+        Ok(row)
     }
 
-    /// Retry, cancel or move a message, wherever it is by now.
-    pub(crate) async fn act(&self, act: Act) -> Result<Value, RouteError> {
-        let held = self.lane(&act.conversation, |lane| {
-            find(&lane.messages.borrow(), &act.message_id).cloned()
-        });
-        let held = held.filter(|held| !matches!(held.state, OutgoingState::Accepted { .. }));
-        match (&act.verb, held) {
-            (Verb::Retry, Some(held)) => {
-                self.put(&held.submission, OutgoingState::Sending);
-                Ok(serde_json::json!({ "messageId": act.message_id }))
-            }
-            (Verb::Retry, None) => {
-                let id = match self.0.route.again(&act).await? {
-                    Again::Same => act.message_id,
-                    Again::New(again) => {
-                        let id = again.id.clone();
-                        self.send(*again).map_err(RouteError::Refused)?;
-                        id
-                    }
+    /// The person cancels message `id`. `false`: this outbox does not hold
+    /// it, so the cancel is for the server. `true`: the row says what
+    /// becomes of it.
+    pub(crate) fn cancel(&self, to: &Conversation, id: &str) -> bool {
+        self.lane(to, |lane| {
+            let mut found = false;
+            lane.held.send_if_modified(|held| {
+                let Some(saved) = held.rows.iter_mut().find(|saved| saved.id() == id) else {
+                    return false;
                 };
-                Ok(serde_json::json!({ "messageId": id }))
-            }
-            (Verb::Dismiss | Verb::Cancel { .. } | Verb::TakeBack, Some(held))
-                if matches!(held.state, OutgoingState::Refused { .. }) =>
-            {
-                if act.verb != Verb::TakeBack {
-                    self.forget(&held.submission);
+                found = true;
+                if saved.row.state != RowState::Sending || saved.row.cancelling {
+                    return false;
                 }
-                Ok(serde_json::json!({ "removed": true }))
-            }
-            (Verb::Dismiss | Verb::Cancel { .. } | Verb::TakeBack, Some(held)) => {
-                // Nothing sends it while the cloud is asked, and it stays
-                // saved until there is an answer.
-                self.put(&held.submission, OutgoingState::NotSent);
-                let removed = self.0.route.withdraw(&act).await?;
-                if !removed {
-                    self.put(&held.submission, arrived(&held.submission));
-                } else if act.verb == Verb::TakeBack {
-                    let reason = TAKEN_BACK.to_owned();
-                    self.put(&held.submission, OutgoingState::Refused { reason });
-                } else {
-                    self.forget(&held.submission);
+                saved.row.cancelling = true;
+                if let Err(error) = self.0.disk.save(saved) {
+                    tracing::error!(message = %id, %error, "a cancel could not be saved");
                 }
-                Ok(serde_json::json!({ "removed": removed }))
-            }
-            (_, Some(_)) => Err(RouteError::Refused(
-                "This message is still being sent. Try again in a moment.".into(),
-            )),
-            (_, None) => self.0.route.act(&act).await,
-        }
-    }
-    /// Give a message a new state, here and on disk.
-    fn put(&self, message: &Submission, state: OutgoingState) {
-        self.lane(&message.conversation, |lane| {
-            settle(&lane.messages, self.0.store.as_deref(), &message.id, state);
-            lane.changed.notify_one();
-        });
-    }
-    fn forget(&self, message: &Submission) {
-        if let Some(store) = &self.0.store
-            && let Err(error) = store.remove_outgoing(&message.id)
-        {
-            tracing::error!(%error, "a dropped message could not be removed");
-        }
-        self.lane(&message.conversation, |lane| {
-            lane.messages.send_modify(|messages| {
-                messages.retain(|held| held.submission.id != message.id);
+                true
             });
-            lane.changed.notify_one();
-        });
+            found
+        })
     }
 
-    /// Every message of a conversation this device still holds, in the order
-    /// they were sent, now and whenever one changes.
-    pub(crate) fn watch(&self, conversation: &Conversation) -> BoxStream<'static, Vec<Outgoing>> {
-        let messages = self.lane(conversation, |lane| lane.messages.subscribe());
-        futures::stream::unfold((messages, true), |(mut messages, first)| async move {
+    /// The text and files of a refused or cancelled row are in a draft: the
+    /// row goes. `false` when there was nothing to drop.
+    pub(crate) fn ack(&self, ack: &Ack) -> bool {
+        self.lane(&ack.conversation, |lane| {
+            lane.held.send_if_modified(|held| {
+                let before = held.rows.len();
+                held.rows.retain(|saved| {
+                    saved.id() != ack.message_id || saved.row.state == RowState::Sending
+                });
+                if held.rows.len() == before {
+                    return false;
+                }
+                self.0.disk.remove(&ack.message_id);
+                true
+            })
+        })
+    }
+
+    /// The conversation's rows, records and settings, now and whenever one
+    /// changes.
+    pub(crate) fn watch(&self, to: &Conversation) -> BoxStream<'static, Watched> {
+        let (held, read) = self.lane(to, |lane| (lane.held.subscribe(), lane.read.clone()));
+        read.notify_one();
+        futures::stream::unfold((held, true), |(mut held, first)| async move {
             if !first {
-                messages.changed().await.ok()?;
+                held.changed().await.ok()?;
             }
-            let now = messages.borrow_and_update().clone();
-            Some((now, (messages, false)))
+            let now = held.borrow_and_update().watched();
+            Some((now, (held, false)))
         })
         .boxed()
     }
 }
 
-fn find<'a>(messages: &'a [Outgoing], id: &str) -> Option<&'a Outgoing> {
-    messages.iter().find(|message| message.submission.id == id)
-}
-fn save(store: Option<&DocsStore>, outgoing: &Outgoing) -> anyhow::Result<()> {
-    if let Some(store) = store {
-        store.save_outgoing(&outgoing.submission.id, &serde_json::to_string(outgoing)?)?;
-    }
-    Ok(())
-}
-
+/// Sends one conversation's rows, oldest first, one at a time.
 struct Worker {
-    route: Arc<dyn Route>,
-    store: Option<Arc<DocsStore>>,
-    messages: Arc<watch::Sender<Vec<Outgoing>>>,
-    changed: Arc<Notify>,
+    to: Conversation,
+    server: Arc<dyn Server>,
+    disk: Disk,
+    timing: Timing,
+    held: Arc<watch::Sender<Held>>,
+    read: Arc<Notify>,
+    /// The row being worked on and how often it went unanswered in a row.
+    current: String,
+    retries: u32,
 }
 impl Worker {
-    async fn run(self) {
+    async fn run(mut self) {
+        let mut changes = self.held.subscribe();
         loop {
-            let next = self
-                .messages
-                .borrow()
+            let next = changes
+                .borrow_and_update()
+                .rows
                 .iter()
-                .find(|message| message.state == OutgoingState::Sending)
-                .map(|message| message.submission.clone());
+                .find(|saved| saved.row.state == RowState::Sending)
+                .cloned();
             match next {
-                Some(message) => {
-                    let state = self.deliver(&message).await;
-                    if let Some(state) = state.filter(|_| self.still_sending(&message.id)) {
-                        settle(&self.messages, self.store.as_deref(), &message.id, state);
+                Some(saved) => self.step(saved).await,
+                None => {
+                    if changes.changed().await.is_err() {
+                        return;
                     }
                 }
-                None => self.changed.notified().await,
             }
         }
     }
-    fn still_sending(&self, id: &str) -> bool {
-        find(&self.messages.borrow(), id)
-            .is_some_and(|message| message.state == OutgoingState::Sending)
+
+    /// One step for the oldest row that is being sent.
+    async fn step(&mut self, saved: Saved) {
+        let id = saved.id().to_owned();
+        if self.current != id {
+            self.current = id.clone();
+            self.retries = 0;
+        }
+        if saved.row.cancelling {
+            return self.cancel(&saved).await;
+        }
+        if saved.placed.len() < saved.row.files.len() {
+            return self.upload(&saved).await;
+        }
+        let Some(body) = &saved.body else {
+            return self.freeze(&saved);
+        };
+        if !saved.attempted {
+            // Saved first: from here on only the server knows.
+            self.change(&id, |saved| saved.attempted = true);
+        }
+        let attempt = tokio::time::timeout(self.timing.attempt, self.server.submit(&self.to, body));
+        let answer = tokio::select! {
+            biased;
+            () = self.interrupted(&id) => return,
+            answer = attempt => answer.unwrap_or(Answer::None),
+        };
+        match answer {
+            Answer::Receipt(receipt) if receipt.state == MessageState::Cancelled => {
+                self.settle(&id, RowState::Cancelled);
+            }
+            Answer::Receipt(_) => self.taken(&id),
+            Answer::Refused(refusal) => {
+                tracing::warn!(message = %id, code = %refusal.code, "a message was refused");
+                self.settle(&id, RowState::Refused { refusal });
+            }
+            Answer::None => self.wait(&id).await,
+        }
     }
-    /// Send one message until it is answered or its time is up. `None` when
-    /// the person took it back meanwhile.
-    async fn deliver(&self, message: &Submission) -> Option<OutgoingState> {
-        let mut online = zuse_sync::wake::subscribe_online();
-        let mut woke = zuse_sync::wake::subscribe();
-        let mut unanswered = Duration::ZERO;
-        let mut retries = 0;
+
+    /// The person cancelled it. Before anything left this device that is
+    /// all; after, the server says whether it runs.
+    async fn cancel(&mut self, saved: &Saved) {
+        let id = saved.id().to_owned();
+        if !saved.attempted {
+            return self.settle(&id, RowState::Cancelled);
+        }
+        let body = serde_json::json!(Act {
+            verb: Verb::Cancel,
+            revision: None
+        })
+        .to_string();
+        let attempt = self.server.act(&self.to, &id, &body);
+        match tokio::time::timeout(self.timing.attempt, attempt)
+            .await
+            .unwrap_or(Answer::None)
+        {
+            Answer::Receipt(receipt) if receipt.state == MessageState::Cancelled => {
+                self.settle(&id, RowState::Cancelled);
+            }
+            // It started before the cancel: the record stands.
+            Answer::Receipt(_) => self.taken(&id),
+            Answer::Refused(refusal) => self.settle(&id, RowState::Refused { refusal }),
+            Answer::None => self.wait(&id).await,
+        }
+    }
+
+    async fn upload(&mut self, saved: &Saved) {
+        let (id, index) = (saved.id().to_owned(), saved.placed.len());
+        let name = digest(&format!("{id}:{index}"));
+        let file = &saved.row.files[index];
+        let upload = self.server.upload(&self.to, &id, &name, file);
+        let placed = tokio::select! {
+            biased;
+            () = self.interrupted(&id) => return,
+            placed = upload => placed,
+        };
+        match placed {
+            Ok(placed) => {
+                self.retries = 0;
+                self.change(&id, |saved| {
+                    if saved.placed.len() == index {
+                        saved.placed.push(placed);
+                    }
+                });
+            }
+            Err(UploadFailed::Refused(code)) => {
+                let refusal = Refusal {
+                    reason: RefusalReason::FileMissing,
+                    code: code.to_owned(),
+                    reference: None,
+                };
+                self.settle(&id, RowState::Refused { refusal });
+            }
+            Err(UploadFailed::NoAnswer(error)) => {
+                tracing::info!(message = %id, %error, "a message's file is not uploaded yet");
+                self.wait(&id).await;
+            }
+        }
+    }
+
+    /// Every file is placed: the request is what it is from now on.
+    fn freeze(&self, saved: &Saved) {
+        let mut submit = saved.row.submit.clone();
+        for placed in &saved.placed {
+            match placed {
+                Placed::Held(asset) => submit.content.attachments.push(asset.clone()),
+                Placed::Path(path) => submit.content.computer_files.push(path.clone()),
+            }
+        }
+        let body = serde_json::json!(submit).to_string();
+        self.change(saved.id(), |saved| {
+            saved.body.get_or_insert(body);
+        });
+    }
+
+    /// Returns once row `id` is gone or the person cancelled it.
+    async fn interrupted(&self, id: &str) {
+        let mut changes = self.held.subscribe();
         loop {
-            // Only what happens during the wait below cuts it short.
-            while online.try_recv().is_ok() {}
-            while woke.try_recv().is_ok() {}
-            let started = Instant::now();
-            let attempt = tokio::select! {
-                biased;
-                () = self.taken_back(&message.id) => return None,
-                attempt = tokio::time::timeout(budget::ATTEMPT, self.route.submit(message)) => attempt,
-            };
-            let (wait, counts) = match attempt {
-                Ok(Ok(state)) => return Some(state),
-                Ok(Err(RouteError::Refused(reason))) => {
-                    return Some(OutgoingState::Refused { reason });
-                }
-                Ok(Err(RouteError::NotYet(reason))) => {
-                    tracing::info!(message = %message.id, reason, "a message waits to be sent");
-                    (budget::backoff(u32::MAX), false)
-                }
-                Ok(Err(RouteError::NoAnswer(error))) => {
-                    retries += 1;
-                    tracing::info!(message = %message.id, retries, %error, "a message was not confirmed; sending it again");
-                    (budget::backoff(retries), true)
-                }
-                Err(_) => {
-                    retries += 1;
-                    tracing::info!(message = %message.id, retries, "a message got no answer; sending it again");
-                    (budget::backoff(retries), true)
-                }
-            };
-            // The time without a connection is nobody's failure.
-            let offline = zuse_sync::wake::path_is_offline();
-            let wait = if offline { OFFLINE_WAIT } else { wait };
-            tokio::select! {
-                () = self.taken_back(&message.id) => return None,
-                () = tokio::time::sleep(wait) => {}
-                Ok(()) = online.recv() => retries = 0,
-                Ok(()) = woke.recv() => retries = 0,
-            }
-            if counts && !offline {
-                unanswered += started.elapsed();
-                if unanswered >= budget::CONFIRM {
-                    tracing::warn!(message = %message.id, "a message was not confirmed in time");
-                    return Some(OutgoingState::NotSent);
-                }
-            }
-        }
-    }
-    async fn taken_back(&self, id: &str) {
-        let mut messages = self.messages.subscribe();
-        while self.still_sending(id) {
-            if messages.changed().await.is_err() {
+            let goes_on = changes
+                .borrow_and_update()
+                .rows
+                .iter()
+                .any(|saved| saved.id() == id && !saved.row.cancelling);
+            if !goes_on || changes.changed().await.is_err() {
                 return;
             }
         }
     }
-}
-
-/// The state of a message its conversation turned out to have.
-pub(crate) fn arrived(message: &Submission) -> OutgoingState {
-    OutgoingState::Accepted {
-        queue_id: (message.intent == zuse_protocol::submit::Intent::Queue)
-            .then(|| message.id.clone()),
-        revision: None,
-        command_id: Some(message.id.clone()),
-        waiting_for: None,
-    }
-}
-
-/// Record what became of a message. An accepted one is the conversation's:
-/// it leaves the disk and stays listed for a while.
-fn settle(
-    messages: &watch::Sender<Vec<Outgoing>>,
-    store: Option<&DocsStore>,
-    id: &str,
-    state: OutgoingState,
-) {
-    let accepted = |state: &OutgoingState| matches!(state, OutgoingState::Accepted { .. });
-    if let Some(store) = store {
-        let saved = if accepted(&state) {
-            store.remove_outgoing(id).map_err(Into::into)
+    /// The wait before the next attempt. A connection that comes back ends
+    /// it early.
+    async fn wait(&mut self, id: &str) {
+        self.retries += 1;
+        let offline = zuse_sync::wake::path_is_offline();
+        let wait = if offline {
+            self.timing.offline
         } else {
-            find(&messages.borrow(), id).map_or(Ok(()), |held| {
-                save(
-                    Some(store),
-                    &Outgoing {
-                        state: state.clone(),
-                        ..held.clone()
-                    },
-                )
-            })
+            self.timing.wait(self.retries)
         };
-        if let Err(error) = saved {
-            // Sent again after a restart, under the same id.
-            tracing::error!(%error, "a message's outcome could not be saved");
+        let mut online = zuse_sync::wake::subscribe_online();
+        let mut woke = zuse_sync::wake::subscribe();
+        tracing::info!(message = %id, retries = self.retries, offline, "a message has no answer yet; it is sent again");
+        tokio::select! {
+            () = tokio::time::sleep(wait) => {}
+            Ok(()) = online.recv() => self.retries = 0,
+            Ok(()) = woke.recv() => self.retries = 0,
         }
     }
-    messages.send_modify(|messages| {
-        if let Some(held) = messages.iter_mut().find(|held| held.submission.id == id) {
-            held.state = state;
-        }
-        let mut extra = messages
-            .iter()
-            .filter(|held| accepted(&held.state))
-            .count()
-            .saturating_sub(REMEMBERED);
-        messages.retain(|held| {
-            let drop = extra > 0 && accepted(&held.state);
-            extra -= usize::from(drop);
-            !drop
+
+    /// Change row `id`, on disk and for its watchers.
+    fn change(&self, id: &str, change: impl FnOnce(&mut Saved)) {
+        self.held.send_if_modified(|held| {
+            let Some(saved) = held.rows.iter_mut().find(|saved| saved.id() == id) else {
+                return false;
+            };
+            change(saved);
+            if let Err(error) = self.disk.save(saved) {
+                // Worked out again after a restart, under the same id.
+                tracing::error!(message = %id, %error, "an outbox row could not be saved");
+            }
+            true
         });
-    });
+    }
+    fn settle(&self, id: &str, state: RowState) {
+        self.change(id, |saved| {
+            saved.row.state = state;
+            saved.row.cancelling = false;
+        });
+    }
+    /// The server has it: its record is the message from here on.
+    fn taken(&self, id: &str) {
+        self.disk.remove(id);
+        self.held.send_modify(|held| {
+            held.rows.retain(|saved| saved.id() != id);
+        });
+        self.read.notify_one();
+    }
+}
+
+/// Keeps one conversation's records and settings current while somebody
+/// watches.
+struct Reader {
+    to: Conversation,
+    server: Arc<dyn Server>,
+    timing: Timing,
+    held: Arc<watch::Sender<Held>>,
+    read: Arc<Notify>,
+}
+impl Reader {
+    /// The worker listens too; anyone else is a watcher.
+    fn watched(&self) -> bool {
+        self.held.receiver_count() > 1
+    }
+    async fn run(self) {
+        let mut changes = self.server.changes(&self.to);
+        loop {
+            tokio::select! {
+                () = self.read.notified() => {}
+                Some(()) = changes.next() => {}
+            }
+            let mut retries = 0;
+            while self.watched() {
+                let query = ReadQuery {
+                    since: self.held.borrow().revision,
+                    ..ReadQuery::default()
+                };
+                let read = self.server.read(&self.to, &query);
+                match tokio::time::timeout(self.timing.attempt, read).await {
+                    Ok(Some(read)) => {
+                        let more = read.more;
+                        self.held.send_modify(|held| held.take(read));
+                        if !more {
+                            break;
+                        }
+                    }
+                    _ => {
+                        retries += 1;
+                        tokio::time::sleep(self.timing.wait(retries)).await;
+                    }
+                }
+            }
+        }
+    }
 }

@@ -1085,15 +1085,13 @@ impl EngineRpc {
             .map(|submit| submit.get(auth))
             .ok_or_else(|| RpcError::Failed("Messages can't be sent from here.".into()))
     }
-    /// A message for a cloud computer. One for this engine is its own queue
-    /// call ([`zuse_protocol::submit::engine_call`]), counted and guarded as
-    /// every other caller's.
+    /// The outbox's calls ([`crate::submit`]).
     async fn submit(&self, method: &str, params: serde_json::Value) -> Result<RpcReply, RpcError> {
         if !crate::cloud::beta_enabled() {
             return Err(RpcError::Failed(crate::cloud::BETA_MESSAGE.into()));
         }
         let target = zuse_protocol::AttentionTarget::CloudWorkspace {
-            workspace_id: params["conversation"]["cloud"]["workspaceId"]
+            workspace_id: params["conversation"]["workspaceId"]
                 .as_str()
                 .ok_or_else(|| RpcError::BadParams("Choose a cloud conversation.".into()))?
                 .to_owned(),
@@ -1125,6 +1123,17 @@ impl EngineRpc {
         let target = zuse_protocol::AttentionTarget::CloudWorkspace {
             workspace_id: params["workspaceId"].as_str().unwrap_or_default().to_owned(),
         };
+        // Cancelling a message this device still holds is the outbox's.
+        if method == methods::ACT_ON_MESSAGE
+            && params["act"]["verb"] == "cancel"
+            && let (Ok(to), Some(id)) = (
+                crate::cloud::messages::conversation(&params),
+                params["messageId"].as_str(),
+            )
+            && self.outbox()?.cancel(&to, id)
+        {
+            return RpcReply::value(&serde_json::json!({ "outbox": true }));
+        }
         let reply = crate::cloud::messages::handle(&api, &auth, method, params).await?;
         // The person has spoken, and the server has the message.
         let taken = matches!(&reply, RpcReply::Value(reply) if reply["receipt"].is_object());
@@ -2819,9 +2828,8 @@ impl EngineRpc {
                 | methods::ACT_ON_MESSAGE
                 | methods::READ_MESSAGES
                 | methods::OUTBOX_SEND
-                | methods::OUTBOX_ACT
                 | methods::OUTBOX_WATCH
-                | methods::PICK_CONVERSATION_SETTINGS
+                | methods::OUTBOX_ACK
         );
         let private_profile = !AuthRpc::handles(method)
             && !cloud_message
@@ -3651,9 +3659,8 @@ impl EngineRpc {
         if matches!(
             method,
             methods::OUTBOX_SEND
-                | methods::OUTBOX_ACT
                 | methods::OUTBOX_WATCH
-                | methods::PICK_CONVERSATION_SETTINGS
+                | methods::OUTBOX_ACK
         ) {
             return self.submit(method, params).await;
         }

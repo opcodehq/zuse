@@ -1,4 +1,5 @@
-//! The server's three message routes, passed through as they are.
+//! The server's three message routes ([`zuse_protocol::messages`]), and a
+//! message's files on their way to its computer.
 //!
 //! ```text
 //! SubmitMessage ─▶ POST …/conversations/{session}/messages            ─▶ receipt | refusal
@@ -6,192 +7,145 @@
 //! ReadMessages  ─▶ GET  …/conversations/{session}/messages?since&ids&limit ─▶ records
 //! ```
 //!
-//! Nothing is kept here and nothing is sent twice: the caller owns the message
-//! and sends the same request again until it is answered. An answer is a
-//! receipt, or a refusal (a 4xx whose body has `reason` and `code`), which is
-//! final. Everything else (no connection, a timeout, a 5xx, a bare 404, a body
-//! that is neither) is no answer.
+//! Nothing is kept here and nothing is sent twice: each call is one request.
+//! Whoever owns the message (the outbox in [`crate::submit`], or a browser's
+//! own) sends the same request again until it is answered.
 use super::{Auth, CloudApi};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
-use zuse_protocol::methods;
+use std::{sync::Arc, time::Duration};
+use zuse_protocol::{
+    cloud_assets::{Asset, CHUNK_BYTES, committed_name},
+    messages::{Answer, ReadQuery, Records, act_path, answer_of, messages_path},
+    methods::{
+        self,
+        outbox::{Conversation, LocalFile},
+    },
+};
 use zuse_rpc::{RpcError, RpcReply};
 
-/// A cloud conversation and the account it is sent for.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub(crate) struct Place {
-    pub account: String,
-    pub organization: Option<String>,
-    pub workspace: String,
-    pub session: String,
-}
-impl Place {
-    /// `{expectedAccountId, expectedOrganizationId, workspaceId, sessionId}`,
-    /// as every scoped cloud call names them.
-    fn of(params: &Value) -> Result<Self, RpcError> {
-        let text = |key: &str| {
-            params[key]
-                .as_str()
-                .filter(|value| !value.is_empty())
-                .map(str::to_owned)
-        };
-        let need =
-            |key: &str| text(key).ok_or_else(|| RpcError::BadParams(format!("{key} is required")));
-        Ok(Self {
-            account: need("expectedAccountId")?,
-            organization: text("expectedOrganizationId"),
-            workspace: need("workspaceId")?,
-            session: need("sessionId")?,
-        })
-    }
-    fn path<'a>(&'a self, rest: &[&'a str]) -> Vec<&'a str> {
-        let mut path = vec![
-            "v1",
-            "cloud",
-            "workspaces",
-            &self.workspace,
-            "conversations",
-            &self.session,
-            "messages",
-        ];
-        path.extend_from_slice(rest);
-        path
-    }
+/// `{expectedAccountId, expectedOrganizationId, workspaceId, sessionId}`, as
+/// every scoped cloud call names them.
+pub(crate) fn conversation(params: &Value) -> Result<Conversation, RpcError> {
+    let text = |key: &str| {
+        params[key]
+            .as_str()
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
+    };
+    let need =
+        |key: &str| text(key).ok_or_else(|| RpcError::BadParams(format!("{key} is required")));
+    Ok(Conversation {
+        account_id: need("expectedAccountId")?,
+        organization_id: text("expectedOrganizationId"),
+        workspace_id: need("workspaceId")?,
+        session_id: need("sessionId")?,
+    })
 }
 
-/// What the server said about a message.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) enum Answer {
-    /// It has the message; the body says where it is.
-    Receipt(Value),
-    /// Final: it does not take this. The body is `{reason, code}`.
-    Refusal(Value),
-}
-impl Answer {
-    fn reply(&self) -> Value {
-        match self {
-            Self::Receipt(receipt) => json!({ "receipt": receipt }),
-            Self::Refusal(refusal) => json!({ "refusal": refusal }),
-        }
-    }
-}
-/// The request may or may not have arrived. Why, for the log only.
-#[derive(Debug, PartialEq)]
-pub(crate) struct NoAnswer(pub String);
-impl NoAnswer {
-    fn rpc(self) -> RpcError {
-        RpcError::Capability(methods::MESSAGE_NO_ANSWER.into())
-    }
-}
-
-/// Read a reply about `message`. Only a receipt for this message or a refusal
-/// is an answer.
-fn answer(status: reqwest::StatusCode, body: &[u8], message: &str) -> Result<Answer, NoAnswer> {
-    let unread = || NoAnswer(format!("status {}", status.as_u16()));
-    let body: Value = serde_json::from_slice(body).map_err(|_| unread())?;
-    if status.is_success() {
-        return (body["messageId"].as_str() == Some(message) && body["state"].is_string())
-            .then_some(Answer::Receipt(body))
-            .ok_or_else(unread);
-    }
-    (status.is_client_error() && body["reason"].is_string() && body["code"].is_string())
-        .then_some(Answer::Refusal(body))
-        .ok_or_else(unread)
+/// Whether `auth` is the account and workspace `to` is sent as. While it is
+/// not, nobody can be asked.
+fn open(auth: &Auth, to: &Conversation) -> bool {
+    auth.user_id().as_deref() == Some(&to.account_id)
+        && auth.state().org_id() == to.organization_id.as_deref()
 }
 
 impl CloudApi {
-    async fn message_token(&self, auth: &Auth, place: &Place) -> Result<String, NoAnswer> {
-        // Another account or workspace is signed in: nobody was asked.
-        if auth.user_id().as_deref() != Some(&place.account)
-            || auth.state().org_id() != place.organization.as_deref()
-        {
-            return Err(NoAnswer("another account or workspace is open".into()));
-        }
-        auth.access_token()
-            .await
-            .map_err(|error| NoAnswer(format!("no credential: {error:#}")))
-    }
+    /// One request to a message route: its status and body, or `(0, [])`
+    /// when there was no reply.
     async fn message_exchange(
         &self,
         token: &str,
-        place: &Place,
-        rest: &[&str],
+        to: &Conversation,
+        path: &[&str],
         body: Option<Value>,
         query: &[(String, String)],
-    ) -> Result<(reqwest::StatusCode, Vec<u8>), NoAnswer> {
+    ) -> (u16, Vec<u8>) {
         let verb = if body.is_some() {
             reqwest::Method::POST
         } else {
             reqwest::Method::GET
         };
-        self.exchange(
-            token,
-            &place.path(rest),
-            body,
-            place.organization.as_deref(),
-            query,
-            verb,
-        )
-        .await
-        .map_err(|error| NoAnswer(format!("{error:#}")))
+        let organization = to.organization_id.as_deref();
+        match self
+            .exchange(token, path, body, organization, query, verb)
+            .await
+        {
+            Ok((status, body)) => (status.as_u16(), body),
+            Err(_) => (0, Vec::new()),
+        }
     }
-    /// Hand `submit` (the contract's `Submit`) to the server, once.
+    async fn message_reply(
+        &self,
+        auth: &Auth,
+        to: &Conversation,
+        path: &[&str],
+        body: Option<Value>,
+        query: &[(String, String)],
+    ) -> (u16, Vec<u8>) {
+        if !open(auth, to) {
+            return (0, Vec::new());
+        }
+        let Ok(token) = auth.access_token().await else {
+            return (0, Vec::new());
+        };
+        self.message_exchange(&token, to, path, body, query).await
+    }
+    /// Post `submit` (the contract's `Submit`), once.
     pub(crate) async fn submit_message(
         &self,
         auth: &Auth,
-        place: &Place,
+        to: &Conversation,
         submit: Value,
-    ) -> Result<Answer, NoAnswer> {
+    ) -> (u16, Vec<u8>) {
         let message = submit["messageId"].as_str().unwrap_or_default().to_owned();
-        let token = self.message_token(auth, place).await?;
-        tracing::info!(event = "submit_sent", workspace = %place.workspace, session = %place.session, %message);
-        let (status, body) = self
-            .message_exchange(&token, place, &[], Some(submit), &[])
-            .await?;
-        answer(status, &body, &message)
+        tracing::info!(event = "submit_sent", workspace = %to.workspace_id, session = %to.session_id, %message);
+        let path = messages_path(&to.workspace_id, &to.session_id);
+        self.message_reply(auth, to, &path, Some(submit), &[]).await
     }
-    /// Hand `act` (the contract's `Act`) on `message` to the server, once.
+    /// Post `act` (the contract's `Act`) on `message`, once.
     pub(crate) async fn act_on_message(
         &self,
         auth: &Auth,
-        place: &Place,
+        to: &Conversation,
         message: &str,
         act: Value,
-    ) -> Result<Answer, NoAnswer> {
-        let token = self.message_token(auth, place).await?;
-        let (status, body) = self
-            .message_exchange(&token, place, &[message, "act"], Some(act), &[])
-            .await?;
-        answer(status, &body, message)
+    ) -> (u16, Vec<u8>) {
+        let path = act_path(&to.workspace_id, &to.session_id, message);
+        self.message_reply(auth, to, &path, Some(act), &[]).await
     }
-    /// The contract's `Records`: without `since`, every unfinished record and
-    /// the newest finished ones.
+    /// The conversation's records, or `None` when there was no answer.
     pub(crate) async fn read_messages(
         &self,
         auth: &Auth,
-        place: &Place,
-        query: &[(String, String)],
-    ) -> Result<Value, NoAnswer> {
-        let token = self.message_token(auth, place).await?;
-        let (status, body) = self
-            .message_exchange(&token, place, &[], None, query)
-            .await?;
-        let unread = || NoAnswer(format!("status {}", status.as_u16()));
-        let records: Value = serde_json::from_slice(&body).map_err(|_| unread())?;
-        (status.is_success() && records["records"].is_array() && records["revision"].is_i64())
+        to: &Conversation,
+        query: &ReadQuery,
+    ) -> Option<Value> {
+        let mut pairs = Vec::new();
+        if let Some(since) = query.since {
+            pairs.push(("since".to_owned(), since.to_string()));
+        }
+        if let Some(ids) = query.ids.as_ref().filter(|ids| !ids.is_empty()) {
+            pairs.push(("ids".to_owned(), ids.clone()));
+        }
+        if let Some(limit) = query.limit {
+            pairs.push(("limit".to_owned(), limit.to_string()));
+        }
+        let path = messages_path(&to.workspace_id, &to.session_id);
+        let (status, body) = self.message_reply(auth, to, &path, None, &pairs).await;
+        let records: Value = serde_json::from_slice(&body).ok()?;
+        (status == 200 && serde_json::from_value::<Records>(records.clone()).is_ok())
             .then_some(records)
-            .ok_or_else(unread)
     }
 }
 
-/// `{since?, ids?, limit?}` of a `ReadMessages` call as the route's query.
-fn read_query(params: &Value) -> Result<Vec<(String, String)>, RpcError> {
+/// `{since?, ids?, limit?}` of a `ReadMessages` call.
+fn read_query(params: &Value) -> Result<ReadQuery, RpcError> {
     let bad = |what: &str| RpcError::BadParams(what.into());
-    let mut query = Vec::new();
+    let mut query = ReadQuery::default();
     if !params["since"].is_null() {
-        let since = params["since"]
-            .as_i64()
-            .ok_or_else(|| bad("since is a revision"))?;
-        query.push(("since".to_owned(), since.to_string()));
+        let since = params["since"].as_i64();
+        query.since = Some(since.ok_or_else(|| bad("since is a revision"))?);
     }
     if !params["ids"].is_null() {
         let ids = params["ids"]
@@ -199,18 +153,27 @@ fn read_query(params: &Value) -> Result<Vec<(String, String)>, RpcError> {
             .and_then(|ids| ids.iter().map(Value::as_str).collect::<Option<Vec<_>>>())
             .filter(|ids| ids.iter().all(|id| !id.is_empty() && !id.contains(',')))
             .ok_or_else(|| bad("ids are message ids"))?;
-        if !ids.is_empty() {
-            query.push(("ids".to_owned(), ids.join(",")));
-        }
+        query.ids = (!ids.is_empty()).then(|| ids.join(","));
     }
     if !params["limit"].is_null() {
         let limit = params["limit"]
             .as_u64()
-            .filter(|limit| (1..=200).contains(limit))
+            .filter(|limit| (1..=zuse_protocol::messages::MAX_READ as u64).contains(limit))
             .ok_or_else(|| bad("limit is 1 to 200"))?;
-        query.push(("limit".to_owned(), limit.to_string()));
+        query.limit = Some(limit as usize);
     }
     Ok(query)
+}
+
+/// `{receipt}` or `{refusal}` with the server's own body; no answer is the
+/// error [`methods::MESSAGE_NO_ANSWER`].
+fn answered(status: u16, body: &[u8]) -> Result<Value, RpcError> {
+    let whole = || serde_json::from_slice::<Value>(body).unwrap_or(Value::Null);
+    match answer_of(status, body) {
+        Answer::Receipt(_) => Ok(json!({ "receipt": whole() })),
+        Answer::Refused(_) => Ok(json!({ "refusal": whole() })),
+        Answer::None => Err(RpcError::Capability(methods::MESSAGE_NO_ANSWER.into())),
+    }
 }
 
 /// Serve `SubmitMessage`, `ActOnMessage` and `ReadMessages`.
@@ -228,7 +191,7 @@ pub(crate) async fn handle(
     method: &str,
     params: Value,
 ) -> Result<RpcReply, RpcError> {
-    let place = Place::of(&params)?;
+    let to = conversation(&params)?;
     let object = |key: &str| {
         Some(params[key].clone())
             .filter(Value::is_object)
@@ -241,85 +204,253 @@ pub(crate) async fn handle(
             .map(str::to_owned)
             .ok_or_else(|| RpcError::BadParams("messageId is required".into()))
     };
-    let answered = match method {
+    let reply = match method {
         methods::SUBMIT_MESSAGE => {
             let submit = object("submit")?;
             id(&submit["messageId"])?;
-            api.submit_message(auth, &place, submit)
-                .await
-                .map(|answer| answer.reply())
+            let (status, body) = api.submit_message(auth, &to, submit).await;
+            answered(status, &body)
         }
         methods::ACT_ON_MESSAGE => {
             let message = id(&params["messageId"])?;
-            api.act_on_message(auth, &place, &message, object("act")?)
-                .await
-                .map(|answer| answer.reply())
+            let (status, body) = api
+                .act_on_message(auth, &to, &message, object("act")?)
+                .await;
+            answered(status, &body)
         }
-        methods::READ_MESSAGES => api.read_messages(auth, &place, &read_query(&params)?).await,
+        methods::READ_MESSAGES => api
+            .read_messages(auth, &to, &read_query(&params)?)
+            .await
+            .ok_or_else(|| RpcError::Capability(methods::MESSAGE_NO_ANSWER.into())),
         _ => return Err(RpcError::UnknownMethod(method.into())),
     };
-    match answered {
-        Ok(reply) => RpcReply::value(&reply),
-        Err(error) => {
-            tracing::info!(method, workspace = %place.workspace, session = %place.session, reason = %error.0, "a message call got no answer");
-            Err(error.rpc())
+    if reply.is_err() {
+        tracing::info!(method, workspace = %to.workspace_id, session = %to.session_id, "a message call got no answer");
+    }
+    RpcReply::value(&reply?)
+}
+
+// ------------------------------------------------------------------ files
+
+/// Where a computer finds a file of a message.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum Placed {
+    /// The server holds it until the message is done.
+    Held(Asset),
+    /// On the computer itself, by its path there.
+    Path(String),
+}
+/// Why a file is not where its computer can read it.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum UploadFailed {
+    /// Try the same file again.
+    NoAnswer(String),
+    /// Final. A refusal code of [`methods::outbox`].
+    Refused(&'static str),
+}
+
+/// A chunk to a connected computer rides one relay frame, capped at 1 MiB.
+const COMPUTER_CHUNK: usize = 510_000;
+const COMPUTER_CHUNK_WAIT: Duration = Duration::from_secs(30);
+const COMMIT_WAIT: Duration = Duration::from_secs(150);
+const STORAGE_CHUNK_WAIT: Duration = Duration::from_secs(60);
+/// Storage answers a write in most of a second however small: chunks overlap.
+const STORAGE_AT_ONCE: usize = 8;
+
+/// Put `file` where `to`'s computer can read it: straight to the computer
+/// while this engine is connected to it, else (or when that fails) straight
+/// to object storage. A file's bytes never pass through the API server.
+/// `upload` names this file of this message, the same on every attempt.
+pub(crate) async fn upload(
+    api: &Arc<CloudApi>,
+    auth: &Auth,
+    to: &Conversation,
+    message: &str,
+    upload: &str,
+    file: &LocalFile,
+) -> Result<Placed, UploadFailed> {
+    use methods::outbox::{FILE_TOO_LARGE, FILE_UNREADABLE};
+    if !open(auth, to) {
+        return Err(UploadFailed::NoAnswer(
+            "another account or workspace is open".into(),
+        ));
+    }
+    let path = file.path.clone();
+    let bytes = tokio::task::spawn_blocking(move || std::fs::read(path))
+        .await
+        .map_err(|error| UploadFailed::NoAnswer(error.to_string()))?
+        .map_err(|error| {
+            tracing::error!(event = "upload_failed", %message, %error, code = FILE_UNREADABLE, "a message's file could not be read");
+            UploadFailed::Refused(FILE_UNREADABLE)
+        })?;
+    if bytes.len() > zuse_protocol::cloud_assets::MAX_BYTES {
+        return Err(UploadFailed::Refused(FILE_TOO_LARGE));
+    }
+    tracing::info!(event = "upload_started", %message, bytes = bytes.len());
+    let organization = to.organization_id.as_deref();
+    let computer =
+        super::environment::connected(api, &to.account_id, organization, &to.workspace_id);
+    if let Some(computer) = computer {
+        match to_computer(&computer, upload, &file.name, &bytes).await {
+            Ok(path) => {
+                tracing::info!(event = "upload_finished", %message, route = "computer");
+                return Ok(Placed::Path(path));
+            }
+            Err(error) => {
+                tracing::warn!(%message, %error, "a file goes to object storage instead of its computer");
+            }
         }
+    }
+    match to_storage(api, auth, to, upload, &file.name, &bytes).await {
+        Ok(asset) => {
+            tracing::info!(event = "upload_finished", %message, route = "storage");
+            Ok(Placed::Held(asset))
+        }
+        Err(error) => {
+            let failed = upload_failure(&error);
+            tracing::warn!(event = "upload_failed", %message, error = %format!("{error:#}"), ?failed);
+            Err(failed)
+        }
+    }
+}
+
+async fn to_computer(
+    computer: &zuse_rpc::RpcClient,
+    upload: &str,
+    name: &str,
+    bytes: &[u8],
+) -> Result<String, String> {
+    let call = |method: &'static str, params: Value, wait: Duration| async move {
+        tokio::time::timeout(wait, computer.call(method, params))
+            .await
+            .map_err(|_| "no answer in time".to_owned())?
+            .map_err(|error| error.to_string())
+    };
+    // An empty file still sends one empty chunk: a commit needs it staged.
+    let chunks: Vec<&[u8]> = if bytes.is_empty() {
+        vec![bytes]
+    } else {
+        bytes.chunks(COMPUTER_CHUNK).collect()
+    };
+    for (seq, chunk) in chunks.into_iter().enumerate() {
+        let params = json!({"uploadId": upload, "seq": seq, "data": STANDARD.encode(chunk)});
+        call(methods::UPLOAD_CHUNK, params, COMPUTER_CHUNK_WAIT).await?;
+    }
+    let params = json!({"uploadId": upload, "fileName": name});
+    let reply = call(methods::UPLOAD_COMMIT, params, COMMIT_WAIT).await?;
+    reply["path"]
+        .as_str()
+        .map(str::to_owned)
+        .ok_or_else(|| "the computer didn't say where it put the file".into())
+}
+
+async fn to_storage(
+    api: &Arc<CloudApi>,
+    auth: &Auth,
+    to: &Conversation,
+    upload: &str,
+    name: &str,
+    bytes: &[u8],
+) -> anyhow::Result<Asset> {
+    use futures::{StreamExt as _, TryStreamExt as _};
+    let organization = to.organization_id.as_deref();
+    let forward = |method: &'static str, params: Value, wait: Duration| async move {
+        let sent = super::task_commands::assets::forward(
+            api,
+            auth,
+            &to.account_id,
+            organization,
+            &to.workspace_id,
+            method,
+            params,
+        );
+        tokio::time::timeout(wait, sent)
+            .await
+            .map_err(|_| anyhow::Error::new(super::CloudUnreachable("Storage didn't answer.")))?
+    };
+    let chunks: Vec<&[u8]> = if bytes.is_empty() {
+        vec![bytes]
+    } else {
+        bytes.chunks(CHUNK_BYTES).collect()
+    };
+    futures::stream::iter(chunks.into_iter().enumerate())
+        .map(|(seq, chunk)| {
+            // The engine seals the bytes and puts them in storage itself: a
+            // service that can't hand out links refuses the file.
+            let params = json!({"uploadId": upload, "seq": seq, "size": bytes.len(),
+                "data": STANDARD.encode(chunk), "directOnly": true});
+            forward(methods::UPLOAD_CHUNK, params, STORAGE_CHUNK_WAIT)
+        })
+        .buffer_unordered(STORAGE_AT_ONCE)
+        .try_for_each(|_| async { Ok(()) })
+        .await?;
+    let params = json!({"uploadId": upload, "fileName": committed_name(name)});
+    let reply = forward(methods::UPLOAD_COMMIT, params, COMMIT_WAIT).await?;
+    Ok(serde_json::from_value(reply["asset"].clone())?)
+}
+
+/// Storage that did not answer, answered an error of its own or lost what was
+/// staged is asked again; anything it said about the file itself is final.
+fn upload_failure(error: &anyhow::Error) -> UploadFailed {
+    let text = format!("{error:#}");
+    let again = error.downcast_ref::<super::CloudUnreachable>().is_some()
+        || error
+            .downcast_ref::<super::CloudHttpFailure>()
+            .is_some_and(|failure| failure.status() >= 500 || failure.status() == 429)
+        || error.downcast_ref::<reqwest::Error>().is_some()
+        || zuse_protocol::cloud_assets::staging_missing(&text)
+        || text.contains("The cloud account changed");
+    if again {
+        UploadFailed::NoAnswer(text)
+    } else {
+        UploadFailed::Refused(methods::outbox::FILE_REFUSED)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use reqwest::StatusCode;
 
-    fn place() -> Place {
-        Place {
-            account: "user_1".into(),
-            organization: Some("org_1".into()),
-            workspace: "ws-1".into(),
-            session: "sess-1".into(),
+    fn to() -> Conversation {
+        Conversation {
+            account_id: "user_1".into(),
+            organization_id: Some("org_1".into()),
+            workspace_id: "ws-1".into(),
+            session_id: "sess-1".into(),
         }
     }
 
     #[test]
-    fn only_a_receipt_for_this_message_or_a_refusal_is_an_answer() {
-        let receipt = br#"{"messageId":"m1","state":"held","heldReason":"computer-asleep","attempt":1,"revision":7}"#;
-        assert!(matches!(
-            answer(StatusCode::OK, receipt, "m1"),
-            Ok(Answer::Receipt(body)) if body["revision"] == 7
-        ));
-        // A repeat of the id is answered the same way.
-        assert!(matches!(
-            answer(StatusCode::OK, receipt, "m1"),
-            Ok(Answer::Receipt(_))
-        ));
+    fn only_a_receipt_or_a_refusal_is_an_answer() {
+        let receipt = br#"{"messageId":"m1","state":"held","heldReason":"computer-asleep","attempt":1,"revision":7,"later":"kept"}"#;
+        // The server's own body, fields this build does not know included.
+        assert_eq!(
+            answered(200, receipt).unwrap()["receipt"]["later"],
+            json!("kept")
+        );
         let refusal = br#"{"reason":"model-not-offered","code":"cloud_task_model_not_installed"}"#;
         assert_eq!(
-            answer(StatusCode::CONFLICT, refusal, "m1"),
-            Ok(Answer::Refusal(
-                json!({"reason":"model-not-offered","code":"cloud_task_model_not_installed"})
-            ))
+            answered(409, refusal).unwrap(),
+            json!({"refusal":{"reason":"model-not-offered","code":"cloud_task_model_not_installed"}})
         );
         for (status, body) in [
-            // Another message's receipt, or none.
-            (StatusCode::OK, &receipt[..]),
-            (StatusCode::OK, b"{}"),
-            (StatusCode::OK, b"ok"),
+            (0, &b""[..]),
+            (200, b"{}"),
+            (200, b"ok"),
             // An older server, a proxy, an error page.
-            (StatusCode::NOT_FOUND, br#"{"error":"not_found"}"#),
-            (StatusCode::NOT_FOUND, b""),
-            (
-                StatusCode::CONFLICT,
-                br#"{"error":"cloud_task_queue_full"}"#,
-            ),
-            (StatusCode::BAD_GATEWAY, b"<html>"),
+            (404, br#"{"error":"not_found"}"#),
+            (404, b""),
+            (409, br#"{"error":"cloud_task_queue_full"}"#),
+            (502, b"<html>"),
             // A refusal is a 4xx.
-            (StatusCode::INTERNAL_SERVER_ERROR, &refusal[..]),
-            (StatusCode::OK, &refusal[..]),
+            (500, &refusal[..]),
+            (200, &refusal[..]),
         ] {
-            let message = if body == &receipt[..] { "m2" } else { "m1" };
-            assert!(
-                answer(status, body, message).is_err(),
+            let no_answer = RpcError::Capability(methods::MESSAGE_NO_ANSWER.into());
+            assert_eq!(
+                answered(status, body).unwrap_err().to_string(),
+                no_answer.to_string(),
                 "{status} {:?}",
                 String::from_utf8_lossy(body)
             );
@@ -328,14 +459,14 @@ mod tests {
 
     #[test]
     fn a_read_asks_for_what_it_was_given() {
-        assert_eq!(read_query(&json!({})).unwrap(), vec![]);
+        assert_eq!(read_query(&json!({})).unwrap(), ReadQuery::default());
         assert_eq!(
             read_query(&json!({"since":12,"ids":["a","b"],"limit":200})).unwrap(),
-            vec![
-                ("since".to_owned(), "12".to_owned()),
-                ("ids".to_owned(), "a,b".to_owned()),
-                ("limit".to_owned(), "200".to_owned()),
-            ]
+            ReadQuery {
+                since: Some(12),
+                ids: Some("a,b".into()),
+                limit: Some(200)
+            }
         );
         for bad in [
             json!({"since":"1"}),
@@ -351,14 +482,14 @@ mod tests {
     #[test]
     fn a_call_names_its_conversation() {
         let named = json!({"expectedAccountId":"user_1","expectedOrganizationId":"org_1","workspaceId":"ws-1","sessionId":"sess-1"});
-        assert_eq!(Place::of(&named).unwrap(), place());
+        assert_eq!(conversation(&named).unwrap(), to());
         let mut personal = named.clone();
         personal["expectedOrganizationId"] = Value::Null;
-        assert_eq!(Place::of(&personal).unwrap().organization, None);
+        assert_eq!(conversation(&personal).unwrap().organization_id, None);
         for missing in ["expectedAccountId", "workspaceId", "sessionId"] {
             let mut params = named.clone();
             params[missing] = Value::Null;
-            assert!(Place::of(&params).is_err(), "{missing}");
+            assert!(conversation(&params).is_err(), "{missing}");
         }
     }
 
@@ -371,7 +502,7 @@ mod tests {
             extract::{OriginalUri, State},
             http::Method,
         };
-        use std::sync::{Arc, Mutex};
+        use std::sync::Mutex;
         type Seen = Arc<Mutex<Vec<(String, String, Value)>>>;
         async fn route(
             State(seen): State<Seen>,
@@ -392,11 +523,7 @@ mod tests {
                 let refusal = json!({"reason":"message-changed","code":"cloud_task_queue_changed"});
                 return (axum::http::StatusCode::CONFLICT, refusal.to_string());
             }
-            let reply = if method == Method::GET {
-                json!({"records":[],"revision":4,"more":false})
-            } else {
-                json!({"messageId":"m1","state":"accepted","attempt":1,"revision":3})
-            };
+            let reply = json!({"messageId":"m1","state":"accepted","attempt":1,"revision":3});
             (axum::http::StatusCode::OK, reply.to_string())
         }
         let seen = Seen::default();
@@ -405,33 +532,29 @@ mod tests {
         let app = Router::new().fallback(route).with_state(seen.clone());
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let api = CloudApi::new(&origin).unwrap();
-        let place = place();
+        let to = to();
         let base = "/v1/cloud/workspaces/ws-1/conversations/sess-1/messages";
 
         let submit = json!({"messageId":"m1","content":{"text":"hi"},"intent":"run"});
+        let path = messages_path(&to.workspace_id, &to.session_id);
         let (status, body) = api
-            .message_exchange("token", &place, &[], Some(submit.clone()), &[])
-            .await
-            .unwrap();
-        assert!(matches!(
-            answer(status, &body, "m1"),
-            Ok(Answer::Receipt(_))
-        ));
+            .message_exchange("token", &to, &path, Some(submit.clone()), &[])
+            .await;
+        assert!(matches!(answer_of(status, &body), Answer::Receipt(_)));
 
         let act = json!({"verb":"cancel"});
+        let act_path = act_path(&to.workspace_id, &to.session_id, "m1");
         let (status, body) = api
-            .message_exchange("token", &place, &["m1", "act"], Some(act.clone()), &[])
-            .await
-            .unwrap();
-        assert!(matches!(
-            answer(status, &body, "m1"),
-            Ok(Answer::Refusal(_))
-        ));
+            .message_exchange("token", &to, &act_path, Some(act.clone()), &[])
+            .await;
+        assert!(matches!(answer_of(status, &body), Answer::Refused(_)));
 
-        let query = read_query(&json!({"since":3,"ids":["m1","m2"]})).unwrap();
-        api.message_exchange("token", &place, &[], None, &query)
-            .await
-            .unwrap();
+        let query = [
+            ("since".to_owned(), "3".to_owned()),
+            ("ids".to_owned(), "m1,m2".to_owned()),
+        ];
+        api.message_exchange("token", &to, &path, None, &query)
+            .await;
 
         assert_eq!(
             *seen.lock().unwrap(),
@@ -448,10 +571,30 @@ mod tests {
 
         // A server that is not there is no answer, never a refusal.
         let gone = CloudApi::new("http://127.0.0.1:9").unwrap();
-        assert!(
-            gone.message_exchange("token", &place, &[], Some(json!({})), &[])
-                .await
-                .is_err()
+        let (status, body) = gone
+            .message_exchange("token", &to, &path, Some(json!({})), &[])
+            .await;
+        assert_eq!(answer_of(status, &body), Answer::None);
+    }
+
+    #[test]
+    fn storage_that_did_not_answer_is_asked_again_and_a_refused_file_is_final() {
+        let again = [
+            anyhow::Error::new(crate::cloud::CloudUnreachable("down")),
+            anyhow::anyhow!("Unknown or expired upload"),
+            anyhow::anyhow!("The cloud account changed. Reopen this computer."),
+        ];
+        for error in again {
+            assert!(
+                matches!(upload_failure(&error), UploadFailed::NoAnswer(_)),
+                "{error:#}"
+            );
+        }
+        assert_eq!(
+            upload_failure(&anyhow::anyhow!(
+                "Cloud upload receipt does not match its bytes."
+            )),
+            UploadFailed::Refused(methods::outbox::FILE_REFUSED)
         );
     }
 }
