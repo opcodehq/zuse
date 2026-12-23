@@ -16,7 +16,8 @@
 //! | not ended                                               | kept      |
 //! | failed or interrupted, shows Retry (`notice_open`)       | kept      |
 //! | finished                                                | let go    |
-//! | started, then stopped, or dismissed after it failed     | let go    |
+//! | started, then stopped                                   | let go    |
+//! | dismissed after it failed or was interrupted            | until expiry: a new message may be sent with them |
 //! | ended before it started, and nobody can retry it        | until expiry: its text is a draft again, and may be sent with them |
 //!
 //! A message that runs again holds them as a queued message, then as its next
@@ -41,8 +42,9 @@ const SWEEP_BATCH: i64 = 16;
 /// on another disk.
 const FETCHES_OR_RETRIES: &str = "(e.state IN ('queued','starting') OR (e.message_id IS NOT NULL AND (e.state IN ('running','waiting-input') OR (e.state IN ('failed','outcome-unknown') AND e.notice_open))))";
 /// The attempt `e` is over and its computer had its files: nothing fetches
-/// them for it again.
-const OVER: &str = "(e.state='completed' OR (e.started_at IS NOT NULL AND (e.state='cancelled' OR (e.state IN ('failed','outcome-unknown') AND NOT e.notice_open))))";
+/// them for it again. A dismissed one is not that: released apps dismiss a
+/// message and then send its files again under a new id.
+const OVER: &str = "(e.state='completed' OR (e.started_at IS NOT NULL AND e.state='cancelled'))";
 
 #[derive(Clone, Copy)]
 pub(in crate::runtime) enum Holder<'a> {
@@ -130,8 +132,8 @@ impl RuntimeControl {
     }
 
     /// A command's attempt changed: it ended, or someone dismissed it. Its
-    /// files are let go when it is [`OVER`]. Returns assets to delete after
-    /// commit.
+    /// files are let go when it is [`OVER`], and one it no longer keeps when
+    /// another command had it. Returns assets to delete after commit.
     pub(in crate::runtime) async fn settle_command_assets_tx(
         &self,
         tx: &mut Transaction<'_, Postgres>,
