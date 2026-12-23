@@ -822,7 +822,10 @@ async fn a_message_with_files_is_sent_again_only_as_it_first_was() {
     send(&f, first.clone(), f.now).await.unwrap();
     let refused = send(&f, anew, f.now + 1).await.unwrap_err();
     assert_eq!(refused.code, "cloud_task_queue_identity_conflict");
-    assert_eq!(send(&f, first, f.now + 2).await.unwrap()["commandId"], "send-m");
+    assert_eq!(
+        send(&f, first, f.now + 2).await.unwrap()["commandId"],
+        "send-m"
+    );
     record(&f, "m").await;
     f.close().await;
 }
