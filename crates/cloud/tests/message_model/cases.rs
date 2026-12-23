@@ -1165,8 +1165,8 @@ case!(
     }
 );
 
-// Flow 18b after an edit: a person edits a waiting message, then the running
-// turn is lost before it acted. It runs again ahead of everything behind it.
+// Flow 18b with an edit: the running turn is lost before it acted and waits
+// to run again; a person edits a message behind it. It still goes first.
 case!(
     gap_message_that_runs_again_keeps_its_place_after_an_edit,
     old = false,
@@ -1176,31 +1176,77 @@ case!(
         bring(world, &m1, Phase::Running).await?;
         let m2 = send(world, 1, false).await?;
         let m3 = send(world, 0, false).await?;
+        kill_and_restart(world).await?;
+        expect(
+            world,
+            attempt(world, &m1) == 2 && state(world, &m1) == Some(S::Waiting),
+            "M1 to wait to run again by itself: it had not acted",
+        )?;
         let reply = press(world, 0, &m3, 3).await?;
         expect(
             world,
             receipt(&reply).is_some(),
             &format!("the edit of a waiting message to be taken; the answer was {}", said(&reply)),
         )?;
+        world.step(Step::Drain(0)).await?;
+        expect(
+            world,
+            state(world, &m1) != Some(S::Waiting)
+                && state(world, &m2) == Some(S::Waiting)
+                && state(world, &m3) == Some(S::Waiting),
+            &format!(
+                "the message that runs again to be sent first after an edit; M1 is {:?}, M2 {:?}, M3 {:?}",
+                state(world, &m1),
+                state(world, &m2),
+                state(world, &m3)
+            ),
+        )?;
+        bring(world, &m1, Phase::Ended).await?;
+    }
+);
+
+// The same with a move of a message behind it: the one that was not moved
+// does not pass the message that runs again.
+case!(
+    gap_message_that_runs_again_keeps_its_place_after_a_move,
+    old = false,
+    |world| {
+        launch_done(world).await?;
+        let m1 = send(world, 0, false).await?;
+        bring(world, &m1, Phase::Running).await?;
+        let m2 = send(world, 1, false).await?;
+        let m3 = send(world, 0, false).await?;
         kill_and_restart(world).await?;
         expect(
             world,
-            attempt(world, &m1) == 2,
-            "M1 to run again by itself: it had not acted",
+            attempt(world, &m1) == 2 && state(world, &m1) == Some(S::Waiting),
+            "M1 to wait to run again by itself: it had not acted",
+        )?;
+        world
+            .step(Step::Move {
+                client: 0,
+                id: m3.clone(),
+                to: 1,
+            })
+            .await?;
+        let reply = deliver(world).await?;
+        expect(
+            world,
+            receipt(&reply).is_some(),
+            &format!("the move of a waiting message to be taken; the answer was {}", said(&reply)),
         )?;
         world.step(Step::Drain(0)).await?;
         expect(
             world,
             state(world, &m1) != Some(S::Waiting) && state(world, &m2) == Some(S::Waiting),
             &format!(
-                "the message that runs again to be sent first; M1 is {:?} and M2 is {:?}",
+                "the message that runs again to be sent first after a move; M1 is {:?}, M2 {:?}, M3 {:?}",
                 state(world, &m1),
-                state(world, &m2)
+                state(world, &m2),
+                state(world, &m3)
             ),
         )?;
         bring(world, &m1, Phase::Ended).await?;
-        bring(world, &m2, Phase::Ended).await?;
-        bring(world, &m3, Phase::Ended).await?;
     }
 );
 

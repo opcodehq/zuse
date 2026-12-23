@@ -116,11 +116,6 @@ pub(super) const PENDING: &[(&str, &str, &str)] = &[
         "to be kept past seven days",
     ),
     (
-        "gap_message_that_runs_again_keeps_its_place_after_an_edit",
-        "finding 10 (after an edit or a move, a message that runs again by itself is passed)",
-        "the message that runs again to be sent first",
-    ),
-    (
         "file_is_kept_while_its_message_waits",
         "finding 9 (a file is deleted after seven days while its message shows Retry)",
         "to be kept past seven days",
