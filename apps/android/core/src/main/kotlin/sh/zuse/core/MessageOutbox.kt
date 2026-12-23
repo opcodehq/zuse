@@ -205,24 +205,34 @@ class MessageOutbox(
     }
 
     private suspend fun lane(conversation: String) {
-        while (true) {
-            synchronized(lanes) { wanted.remove(conversation) }
-            try {
-                drain(conversation)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (failure: Exception) {
-                // The store failed: what is saved is tried again.
-                log("outbox lane failed code=store-failed: ${failure.message}")
-                pause(5_000)
-                synchronized(lanes) { wanted.add(conversation) }
-            }
-            synchronized(lanes) {
-                if (conversation !in wanted) {
-                    lanes.remove(conversation)
-                    return
+        val me = currentCoroutineContext()[Job]
+        try {
+            while (true) {
+                synchronized(lanes) {
+                    // Stopped, and maybe started again since: the conversation is no longer this lane's.
+                    if (lanes[conversation] !== me) return
+                    wanted.remove(conversation)
+                }
+                try {
+                    drain(conversation)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (failure: Exception) {
+                    // The store failed: what is saved is tried again.
+                    log("outbox lane failed code=store-failed: ${failure.message}")
+                    pause(5_000)
+                    synchronized(lanes) { wanted.add(conversation) }
+                }
+                synchronized(lanes) {
+                    if (conversation !in wanted) {
+                        if (lanes[conversation] === me) lanes.remove(conversation)
+                        return
+                    }
                 }
             }
+        } finally {
+            // However it ended, the next message of this conversation gets a lane.
+            synchronized(lanes) { if (lanes[conversation] === me) lanes.remove(conversation) }
         }
     }
 
@@ -230,7 +240,10 @@ class MessageOutbox(
         try {
             withTimeoutOrNull(attemptMs) { transport(row, method, path, body) }
         } catch (cancelled: CancellationException) {
-            throw cancelled
+            // Only a stop ends the lane; a request that was cancelled under it is one that had no answer.
+            currentCoroutineContext().ensureActive()
+            log("outbox ${row.messageId} unanswered code=request-cancelled")
+            null
         } catch (failure: Exception) {
             log("outbox ${row.messageId} unanswered code=transport-failed: ${failure.message}")
             null
@@ -240,6 +253,8 @@ class MessageOutbox(
     private suspend fun drain(conversation: String) {
         var attempt = 0
         while (true) {
+            // A read that doesn't have to wait wouldn't notice the stop.
+            currentCoroutineContext().ensureActive()
             val row = store.read(conversation).outbox.firstOrNull { it.refusal == null } ?: return
             val trace = "message_id=${row.messageId} ref=${CloudMessages.reference(row.messageId)} attempt=${attempt + 1}"
             val answer =
@@ -250,6 +265,8 @@ class MessageOutbox(
                     log("event=submit_sent $trace")
                     ask(row, "POST", CloudMessages.path(row.workspaceId, row.sessionId), row.body)
                 }
+            // Stopped meanwhile: whatever came back is not this outbox's to act on any more.
+            currentCoroutineContext().ensureActive()
             val receipt = answer?.let { CloudMessages.receipt(it.status, it.body) }?.takeIf { it.messageId == row.messageId }
             val refusal = answer?.let { CloudMessages.refusal(it.status, it.body) }
             when {
