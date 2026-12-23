@@ -1,5 +1,5 @@
 {
-  "_about": "Answers of GET \u2026/messages. `first`: no `since` (every unfinished record and the newest 64 finished, in accept order). `since`: only what changed after the revision asked, oldest change first. `more`: read again since `revision`. A cancelled record is in a `since` read so every device learns it; an id cancelled before its message arrived is in no read unless `ids` names it. `origin` is who sent it and `intent` what they asked; `paused` is there while the conversation's queue is paused, also when nothing waits. `steered-with-a-file` was sent with intent join-turn and a file: it waits as the next turn, so its `intent` reads `queue`. `input.runSelection` is the settings a message was sent with, absent when it named none (`finished` has them); in any settings `reasoning` is always written, `null` when none was picked, and a reader takes an omitted one the same.",
+  "_about": "Answers of GET \u2026/messages. `first`: no `since` (every unfinished record and the newest 64 finished, in accept order). `since`: only what changed after the revision asked, oldest change first. `more`: read again since `revision`. A cancelled record is in a `since` read so every device learns it; an id cancelled before its message arrived is in no read unless `ids` names it. `origin` is who sent it and `intent` what they asked; `paused` is there while the conversation's queue is paused, also when nothing waits. `steered-with-a-file` was sent with intent join-turn and a file: it waits as the next turn, so its `intent` reads `queue`. `input.runSelection` is the settings a message was sent with, absent when it named none (`finished` has them); in any settings `reasoning` is always written, `null` when none was picked, and a reader takes an omitted one the same. `steered-keeping-the-settings` was sent with intent join-turn and a model this computer does not offer: it joined the turn, has no `input.runSelection`, and `settingsKept` says why the conversation kept its own settings.",
   "first": {
     "records": [
       {
@@ -211,6 +211,29 @@
         "queueId": "steered-with-a-file",
         "origin": "app",
         "intent": "queue"
+      },
+      {
+        "messageId": "steered-keeping-the-settings",
+        "sessionId": "session-1",
+        "state": "delivered",
+        "waitingForPerson": false,
+        "attempt": 1,
+        "noticeOpen": false,
+        "canRetry": false,
+        "revision": 46,
+        "acceptedAt": 4500,
+        "input": {
+          "text": "And the tests",
+          "attachments": [],
+          "fileRefs": [],
+          "skillRefs": [],
+          "annotations": [],
+          "asGoal": false
+        },
+        "deliveredAt": 4600,
+        "origin": "app",
+        "intent": "run",
+        "settingsKept": "model-not-offered"
       }
     ],
     "revision": 46,

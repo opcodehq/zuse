@@ -22,6 +22,18 @@
       "heldReason": "computer-asleep"
     }
   },
+  "joined-a-turn-keeping-the-settings": {
+    "status": 200,
+    "answer": "receipt",
+    "body": {
+      "messageId": "message-1",
+      "state": "delivered",
+      "attempt": 1,
+      "revision": 42,
+      "reference": "7ZK3M9QA",
+      "settingsKept": "model-not-offered"
+    }
+  },
   "repeat-of-a-started-message": {
     "status": 200,
     "answer": "receipt",

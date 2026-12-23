@@ -125,6 +125,7 @@ impl RuntimeControl {
             } else {
                 Intent::Run
             },
+            settings_kept: None,
         }))
     }
 
@@ -359,6 +360,7 @@ impl RuntimeControl {
                 .unwrap_or(1),
             revision: message["record_revision"].as_i64().unwrap_or(0),
             reference: Some(reference(message_id)),
+            settings_kept: None,
         }))
     }
 }
