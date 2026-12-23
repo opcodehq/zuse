@@ -2111,6 +2111,83 @@ mod cached_tests {
         }
     }
 
+    /// The next call that acts on a message, past whatever else is asked.
+    fn acted(chat: &mut Chat, cx: &mut gpui::TestAppContext) -> Option<Value> {
+        std::iter::from_fn(|| chat.next(cx))
+            .find(|request| request["method"] == methods::ACT_ON_MESSAGE)
+    }
+
+    /// The cloud may have it: it stays in the chat under its id, and nothing
+    /// puts a second copy of it in the draft.
+    #[gpui::test]
+    fn an_unconfirmed_message_stays_in_the_chat_and_retry_is_the_same_message(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        for queue in [false, true] {
+            let mut chat = Chat::new(cx);
+            chat.send("Look at this", queue, cx);
+            let (request, message) = chat.handed_over(cx);
+            chat.answer(
+                &request,
+                answered(&request["params"], OutgoingState::NotSent),
+                cx,
+            );
+            assert_eq!(chat.draft(cx), "");
+            assert_eq!(chat.echoed(cx).len(), 1);
+            assert!(acted(&mut chat, cx).is_none(), "nothing takes it back");
+            let _ = message;
+        }
+    }
+
+    /// A pending message is this chat's however it was left: the composer it
+    /// was sent from is gone after a workspace switch.
+    #[gpui::test]
+    fn a_pending_message_is_there_when_its_chat_opens_again(cx: &mut gpui::TestAppContext) {
+        let mut chat = Chat::new(cx);
+        let pending = |state| {
+            let mut message = answered(
+                &json!({"id":"pending","conversation":{"chatId":"session"},
+                    "text":"Sent just now","intent":"run"}),
+                state,
+            );
+            message["createdAt"] = json!(chrono::Utc::now().timestamp_millis() + 60_000);
+            message
+        };
+        let watch = chat.earlier.clone();
+        chat.stream(&watch, json!([pending(OutgoingState::Sending)]), cx);
+        assert_eq!(
+            chat.echoed(cx),
+            [("pending".to_owned(), "Sent just now".to_owned())]
+        );
+        // Refused while nobody showed the chat.
+        let mut chat = Chat::new(cx);
+        let watch = chat.earlier.clone();
+        let reason = "No plan.".to_owned();
+        chat.stream(&watch, json!([pending(OutgoingState::Refused { reason })]), cx);
+        assert_eq!(chat.draft(cx), "Sent just now");
+        assert!(chat.failure(cx).unwrap().contains("No plan."));
+        assert_eq!(acted(&mut chat, cx).unwrap()["params"]["verb"], "dismiss");
+    }
+
+    /// The files of a message from an earlier run can't be put back.
+    #[gpui::test]
+    fn a_recovered_message_names_the_files_it_lost(cx: &mut gpui::TestAppContext) {
+        let chat = Chat::new(cx);
+        let watch = chat.earlier.clone();
+        let refused = answered(
+            &json!({"id":"old","conversation":{"chatId":"session"},"text":"Plot this",
+                "intent":"run","files":[{"path":"/data/uploads/a/sales.csv"}]}),
+            OutgoingState::Refused {
+                reason: "No plan.".into(),
+            },
+        );
+        chat.stream(&watch, json!([refused]), cx);
+        assert_eq!(chat.draft(cx), "Plot this");
+        let failure = chat.failure(cx).unwrap();
+        assert!(failure.contains("sales.csv"), "{failure}");
+        assert!(failure.contains("again"), "{failure}");
+    }
+
     /// One view, one state: a chat on this computer and one on a cloud
     /// computer look the same at every step, sent or not.
     #[gpui::test]

@@ -322,6 +322,33 @@ mod tests {
         assert_eq!(after.share(None).unwrap().access, None);
     }
 
+    /// Someone else picked another model while this app was closed. Theirs is
+    /// the newer pick, whichever of the two is read first here.
+    #[test]
+    fn a_restored_pick_never_undoes_a_newer_one_of_the_same_setting() {
+        let before = CloudSettings::default();
+        before.observe(read(&history(1, "one", EDIT), "s").unwrap());
+        before.pick(chose("two", FULL));
+        let kept = serde_json::to_value(before.unsaved().unwrap()).unwrap();
+        for read_first in [true, false] {
+            let after = CloudSettings::default();
+            after.seed(chose("one", EDIT));
+            let now = || read(&history(2, "three", EDIT), "s").unwrap();
+            if read_first {
+                after.observe(now());
+            }
+            after.restore(serde_json::from_value(kept.clone()).unwrap());
+            if !read_first {
+                assert!(after.share(None).is_none(), "nobody asked the server yet");
+                after.observe(now());
+            }
+            assert_eq!(after.current(), Some(chose("three", FULL)));
+            let shared = after.share(None).unwrap();
+            assert_eq!(shared.model, None);
+            assert_eq!(shared.access, Some(FULL));
+        }
+    }
+
     /// A chat opened empty takes a pick before it has any settings.
     #[test]
     fn the_first_pick_of_an_empty_chat_is_saved_too() {

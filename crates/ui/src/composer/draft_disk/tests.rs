@@ -291,6 +291,71 @@ fn a_crash_while_a_message_is_on_its_way_shows_it_once(cx: &mut TestAppContext) 
     }
 }
 
+/// `Chat` with its drafts kept on disk.
+fn open_cloud(cx: &mut TestAppContext) -> super::super::cloud::test_chat::Chat {
+    let chat = super::super::cloud::test_chat::Chat::new(cx);
+    chat.state
+        .update(cx, |state, _| state.draft_home = Some(home("work")));
+    chat.composer
+        .update(cx, |composer, cx| composer.sync_draft_disk(cx));
+    chat.settle(cx);
+    chat
+}
+
+/// A message whose files still upload is only on this device. The next draft
+/// must not take its place on disk.
+#[gpui::test]
+fn a_new_draft_leaves_the_message_still_uploading_on_disk(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    launch(dir.path(), cx);
+    let chat = open_cloud(cx);
+    let picture = attachments::stage_png_bytes("pasted.png".into(), b"only here".to_vec());
+    attach(&chat.composer, picture, cx);
+    // Sent before the pause in typing that would have saved it.
+    chat.send("Ship it", false, cx);
+    chat.settle(cx);
+    assert_eq!(records(dir.path()), 1);
+    write(&chat.composer, "Next thing", cx);
+    chat.wait(SAVE_AFTER, cx);
+
+    // It crashes here.
+    launch(dir.path(), cx);
+    let chat = open_cloud(cx);
+    let draft = chat.draft(cx);
+    assert!(draft.contains("Ship it"), "{draft}");
+    assert!(draft.contains("Next thing"), "{draft}");
+    assert_eq!(staged(&chat.composer, cx)[0].bytes(), b"only here");
+    // Joined, they are one draft, and stay one.
+    chat.wait(SAVE_AFTER, cx);
+    assert_eq!(records(dir.path()), 1);
+    launch(dir.path(), cx);
+    let chat = open_cloud(cx);
+    assert_eq!(chat.draft(cx), draft);
+    assert_eq!(staged(&chat.composer, cx).len(), 1);
+}
+
+/// 0.29.4 kept a cloud chat's whole settings with its draft. Its text and
+/// files still come back.
+#[gpui::test]
+fn a_draft_saved_by_the_previous_release_comes_back(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    launch(dir.path(), cx);
+    let composer = open("work", Some("chat"), cx);
+    write(&composer, "From before", cx);
+    drop(composer);
+    cx.run_until_parked();
+    let saved = draft_folders(&dir.path().join(DIRECTORY))[0].join(FILE);
+    let mut record: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&saved).unwrap()).unwrap();
+    record["settings"] = serde_json::json!({"cloud": {"harness":"codex","model":"m",
+        "reasoning":null,"modelOptions":{},"sandbox":"workspace-write","plan":false}});
+    std::fs::write(&saved, record.to_string()).unwrap();
+
+    launch(dir.path(), cx);
+    let composer = open("work", Some("chat"), cx);
+    assert_eq!(text(&composer, cx), "From before");
+}
+
 #[gpui::test]
 fn an_emptied_draft_leaves_the_disk(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();

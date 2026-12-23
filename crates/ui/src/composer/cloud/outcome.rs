@@ -311,4 +311,30 @@ mod tests {
         // While the server retries it by itself, there is nothing to press.
         assert_eq!(of_records(&record(false)), None);
     }
+
+    /// Retry failed too: that is news, and the message can be retried again.
+    #[gpui::test]
+    fn a_message_that_fails_again_after_retry_says_so(cx: &mut gpui::TestAppContext) {
+        let mut chat = super::super::test_chat::Chat::new(cx);
+        let failed = |attempt: u32| {
+            json!({"messageRecordVersion":1,"messages":[{"messageId":"m","sessionId":"session",
+                "state":"failed","attempt":attempt,"revision":attempt,"acceptedAt":1,
+                "noticeOpen":true,"canRetry":true,"input":{"text":"hi"}}]})
+        };
+        let observe = |chat: &super::super::test_chat::Chat,
+                       attempt,
+                       cx: &mut gpui::TestAppContext| {
+            chat.composer.update(cx, |c, cx| {
+                c.observe_cloud_outcome(&failed(attempt), cx);
+                c.cloud.outcome.current.is_some()
+            })
+        };
+        assert!(observe(&chat, 1, cx));
+        chat.composer
+            .update(cx, |c, cx| c.act_on_outcome(Verb::Retry, cx));
+        let act = chat.asked(zuse_protocol::methods::ACT_ON_MESSAGE, cx);
+        chat.answer(&act, json!({"messageId":"m"}), cx);
+        assert!(!observe(&chat, 1, cx), "an older read changes nothing");
+        assert!(observe(&chat, 2, cx));
+    }
 }

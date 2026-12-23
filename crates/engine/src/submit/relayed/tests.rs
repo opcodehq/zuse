@@ -15,6 +15,17 @@ async fn server(
     version: Option<u32>,
     answer: impl Fn(usize, &Value) -> (StatusCode, Value) + Clone + Send + Sync + 'static,
 ) -> (Relayed, Conversation, Posts, tempfile::TempDir) {
+    let lost = json!({"commandAdmissions":[
+        {"commandId":"lost","messageId":"old","text":"earlier","executionState":"outcome-unknown",
+         "runSelection":{"harness":"codex","model":"m","reasoning":null,"modelOptions":{},"sandbox":"workspace-write"}}]});
+    server_with(version, move |_| lost.clone(), answer).await
+}
+/// `history` is what the conversation's history says after that many commands.
+async fn server_with(
+    version: Option<u32>,
+    history: impl Fn(usize) -> Value + Clone + Send + Sync + 'static,
+    answer: impl Fn(usize, &Value) -> (StatusCode, Value) + Clone + Send + Sync + 'static,
+) -> (Relayed, Conversation, Posts, tempfile::TempDir) {
     let posts = Posts::default();
     let seen = posts.clone();
     let mut metadata =
@@ -29,10 +40,12 @@ async fn server(
         )
         .route(
             "/v1/cloud/workspaces/w/sessions/c1/task-history",
-            get(|| async {
-                Json(json!({"commandAdmissions":[
-                    {"commandId":"lost","messageId":"old","text":"earlier","executionState":"outcome-unknown",
-                     "runSelection":{"harness":"codex","model":"m","reasoning":null,"modelOptions":{},"sandbox":"workspace-write"}}]}))
+            get({
+                let posts = posts.clone();
+                move || async move {
+                    let commands = posts.lock().unwrap().len();
+                    Json(history(commands))
+                }
             }),
         )
         .route(
@@ -264,4 +277,102 @@ async fn an_answer_wakes_the_computer_and_goes_again_under_its_id_until_taken() 
     assert_eq!(posts[0]["wake"], "explicit-resume");
     assert_eq!(posts[0]["action"]["payload"]["requestId"], "q");
     assert_eq!(posts.last().unwrap()["wake"], "preserve-sleep");
+}
+
+fn records(state: &str, can_retry: bool, attempt: u32) -> Value {
+    json!({"messageRecordVersion":1,"messages":[{"messageId":"old","sessionId":"c1",
+        "state":state,"attempt":attempt,"revision":attempt,"acceptedAt":1,
+        "canRetry":can_retry,"input":{"text":"earlier"}}],
+        "commandAdmissions":[{"commandId":"old","messageId":"old","text":"earlier"}]})
+}
+fn retry(conversation: &Conversation) -> Act {
+    Act {
+        conversation: conversation.clone(),
+        message_id: "old".into(),
+        verb: Verb::Retry,
+    }
+}
+
+/// Someone else retried it, or this Retry landed and its reply was lost: it
+/// already runs again. A copy would run it twice.
+#[tokio::test]
+async fn retry_never_makes_a_second_message() {
+    let (route, conversation, posts, _root) =
+        server_with(Some(1), |_| records("started", false, 2), ok).await;
+    let again = route.again(&retry(&conversation)).await.unwrap();
+    assert!(matches!(again, Again::Same), "{again:?}");
+    assert!(posts.lock().unwrap().is_empty());
+
+    // Retried by someone between the read and this request.
+    let (route, conversation, _, _root) = server_with(
+        Some(1),
+        |commands| records(["failed", "started"][commands.min(1)], commands == 0, 1),
+        |_, _| {
+            let code = "cloud_task_message_not_retryable";
+            (StatusCode::CONFLICT, json!({ "error": code }))
+        },
+    )
+    .await;
+    let again = route.again(&retry(&conversation)).await.unwrap();
+    assert!(matches!(again, Again::Same), "{again:?}");
+
+    // One the server won't run again says so.
+    let (route, conversation, _, _root) =
+        server_with(Some(1), |_| records("failed", false, 1), ok).await;
+    let refused = route.again(&retry(&conversation)).await;
+    assert!(
+        matches!(refused, Err(RouteError::Refused(_))),
+        "{refused:?}"
+    );
+}
+
+/// A server without records can't retry a message itself. Every window that
+/// asks for the copy gets the same one, so the server takes it once.
+#[tokio::test]
+async fn an_older_server_gets_one_copy_however_often_it_is_retried() {
+    let mut ids = Vec::new();
+    for _ in 0..2 {
+        let (route, conversation, _, _root) = server(None, ok).await;
+        let Again::New(copy) = route.again(&retry(&conversation)).await.unwrap() else {
+            panic!("this server can't retry a message itself")
+        };
+        ids.push(copy.id);
+    }
+    assert_eq!(ids[0], ids[1]);
+}
+
+/// The server was replaced by one that takes the message in another shape
+/// between two attempts. The id is this message's alone, so a conflict on it
+/// means the first attempt landed.
+#[tokio::test]
+async fn an_id_the_server_already_has_is_a_message_it_took() {
+    for code in [
+        "cloud_task_command_idempotency_conflict",
+        "cloud_task_queue_identity_conflict",
+    ] {
+        for version in [Some(1), None] {
+            let (route, conversation, _, _root) = server(version, move |_, _| {
+                (StatusCode::CONFLICT, json!({ "error": code }))
+            })
+            .await;
+            let taken = route.submit(&message(conversation, Intent::Queue)).await;
+            assert!(
+                matches!(&taken, Ok(OutgoingState::Accepted { queue_id: Some(id), .. }) if id == "m1"),
+                "{code} {version:?} {taken:?}"
+            );
+        }
+    }
+}
+
+/// Waiting for a conversation to be registered uses up the message's time:
+/// without an end it would hold up everything sent after it.
+#[tokio::test]
+async fn an_unregistered_conversation_does_not_wait_forever() {
+    let (route, conversation, _, _root) = server(Some(1), |_, _| {
+        let code = "cloud_task_session_not_registered";
+        (StatusCode::CONFLICT, json!({ "error": code }))
+    })
+    .await;
+    let answer = route.submit(&message(conversation, Intent::Run)).await;
+    assert!(matches!(answer, Err(RouteError::NoAnswer(_))), "{answer:?}");
 }
