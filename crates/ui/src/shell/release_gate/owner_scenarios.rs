@@ -698,36 +698,71 @@ fn answer_while_asleep(gate: &mut Gate, id: &str) -> Result<(), String> {
         "the Intern continued after waking: {:?}",
         reply.chars().take(120).collect::<String>()
     ));
-    image_while_asleep(gate, id, &workspace)
+    image_while_asleep(gate, id, &workspace, &coordinator, &key)
 }
 
 /// A message with an image sent to the Intern while its computer sleeps is
 /// a message like any other: in the conversation at once and out of the
 /// draft, never held for the computer ("Sends when this computer is back").
 /// The computer wakes for it and the Intern answers it, once. (ZUSE-317)
-fn image_while_asleep(gate: &mut Gate, id: &str, workspace: &str) -> Result<(), String> {
+fn image_while_asleep(
+    gate: &mut Gate,
+    id: &str,
+    workspace: &str,
+    coordinator: &str,
+    key: &str,
+) -> Result<(), String> {
     use zuse_protocol::interns::ComputerStatus;
     let shell = gate.shell.clone();
     let state = gate.state.clone();
-    let composer = gate
-        .cx
-        .update(|_, cx| shell.read(cx).conversation_composer(cx));
+    let said = gate.screen().assistant.join("\n");
+    let latest: String = {
+        let chars: Vec<char> = said.chars().collect();
+        chars[chars.len().saturating_sub(40)..].iter().collect()
+    };
+    // Away and asleep, as before the question was answered.
+    shell.update(gate.cx, |shell, cx| shell.open_threads(cx));
+    gate.tick();
     gate.sleep_computer(workspace)?;
     gate.wait(
-        "the Intern's computer sleeps again under its open chat",
+        "the Intern's computer goes to sleep again",
         SLEEP_LIMIT,
         |gate| {
-            gate.cx.update(|_, cx| {
-                let status = state.read(cx).cloud_intern_computer_status(id);
+            gate.cx.update(
+                |_, cx| match state.read(cx).cloud_intern_computer_status(id) {
+                    Some(ComputerStatus::Asleep) => Ok(()),
+                    status => Err(format!("computer status {status:?}")),
+                },
+            )
+        },
+    )?;
+    let mut last_open = Instant::now() - Duration::from_secs(60);
+    let composer = gate.wait_clean(
+        "the sleeping Intern opens with what it said, its computer still asleep",
+        Duration::from_secs(120),
+        |gate| {
+            if last_open.elapsed() > Duration::from_secs(15) {
+                last_open = Instant::now();
+                let coordinator = coordinator.to_owned();
+                shell.update(gate.cx, |shell, cx| {
+                    shell.open_intern_chat_on(key, coordinator, cx)
+                });
+            }
+            let screen = gate.screen();
+            let (composer, away) = gate.cx.update(|_, cx| {
+                let composer = shell.read(cx).conversation_composer(cx);
                 let computer = composer.read(cx).state_entity();
                 let away = computer.read(cx).cloud_computer_coming_up();
-                match status {
-                    Some(ComputerStatus::Asleep) if away => Ok(()),
-                    status => Err(format!(
-                        "computer status {status:?}; its chat reads it away: {away}"
-                    )),
-                }
-            })
+                (composer, away)
+            });
+            if screen.intern && away && screen.assistant.join("\n").contains(&latest) {
+                Ok(composer)
+            } else {
+                Err(format!(
+                    "its chat reads its computer away: {away}; {}",
+                    screen.brief()
+                ))
+            }
         },
     )?;
     let directory = tempfile::tempdir().map_err(|error| error.to_string())?;
