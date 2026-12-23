@@ -23,7 +23,7 @@ use futures::channel::oneshot;
 use gpui::{AsyncApp, WeakEntity};
 use std::sync::{LazyLock, Mutex, PoisonError};
 use zuse_protocol::failure_class::{FailureClass, Wording};
-use zuse_protocol::messages::{Act, MessageRecord, MessageState, Verb, held};
+use zuse_protocol::messages::{Act, MessageRecord, MessageState, Refusal, Verb, held};
 use zuse_protocol::methods::outbox::{Conversation, LocalFile, Row, RowState, Watched};
 
 /// How long a draft may take to be read from disk before a message that
@@ -54,6 +54,8 @@ pub(in crate::composer) struct State {
     records: Vec<MessageRecord>,
     /// The read says the conversation's queue is paused.
     paused: bool,
+    /// The server refused the read: the chat is not there for this account.
+    refusal: Option<Refusal>,
     /// Refused or cancelled rows another window is returning to its draft.
     elsewhere: HashSet<String>,
     /// Retry or Dismiss on its way.
@@ -662,6 +664,7 @@ impl Composer {
         sending.rows.clear();
         sending.records.clear();
         sending.paused = false;
+        sending.refusal = None;
         sending.elsewhere.clear();
         let (Some(route), Some(conversation)) = (route, conversation) else {
             cx.notify();
@@ -716,6 +719,7 @@ impl Composer {
         let before = std::mem::replace(&mut sending.rows, watched.sending);
         sending.records = watched.records;
         sending.paused = watched.paused.is_some();
+        sending.refusal = watched.refusal;
         let listed = |rows: &[Row], id: &str| rows.iter().any(|row| row.submit.message_id == id);
         sending.handing.retain(|(id, _)| !listed(&sending.rows, id));
         if let Some(view) = &watched.settings {
@@ -1001,6 +1005,29 @@ impl Composer {
                 crate::state::AppState::wake_computer(computer, cx)
             }
         }))
+    }
+    /// Why the server does not show this chat: said, never a silent empty
+    /// chat. About no message, so without a reference.
+    pub(in crate::composer) fn cloud_read_refused(&self) -> Option<String> {
+        let reason = json!(self.cloud.sending.refusal.as_ref()?.reason);
+        let reason = reason.as_str().unwrap_or_default();
+        let known = zuse_message_trace::code::lookup(reason);
+        let said = known.map_or("This chat could not be read.", |known| known.text);
+        Some(format!("{said} ({reason})"))
+    }
+    pub(in crate::composer) fn cloud_read_refused_row(&self, theme: &Theme) -> Option<TrayPill> {
+        let said = self.cloud_read_refused()?;
+        Some(
+            TrayPill::new("cloud-chat-refused", said.clone())
+                .tone(TrayTone::Warning)
+                .glyph(crate::icons::ALERT_CIRCLE)
+                .action(copy_action(
+                    "copy-cloud-chat-refused",
+                    "copy-cloud-chat-refused",
+                    said,
+                    theme,
+                )),
+        )
     }
     /// A sent message that waits because the app is signed in to another
     /// account or organization than it is sent as: it says so, never silent.

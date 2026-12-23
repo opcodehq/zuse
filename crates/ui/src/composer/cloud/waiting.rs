@@ -16,7 +16,6 @@
 use super::*;
 use crate::turn_activity::cloud::queued;
 use zuse_doc::QueuedMessage;
-use zuse_protocol::chat_queue::QueueDeliveryGate;
 use zuse_protocol::messages::{MessageRecord, held};
 
 /// The records that wait in the queue, in the order they will be sent.
@@ -36,8 +35,6 @@ fn row(record: &MessageRecord) -> QueuedMessage {
         .filter_map(|asset| zuse_engine::cloud::task_commands::asset_ref(asset).ok())
         .collect();
     attachments.extend(input.computer_files.iter().cloned());
-    // An app from before edits were one act holds it while it edits.
-    let editing = record.held_reason.as_deref() == Some(held::BEING_EDITED);
     QueuedMessage {
         id: record.message_id.clone(),
         text: input.text.clone(),
@@ -46,14 +43,9 @@ fn row(record: &MessageRecord) -> QueuedMessage {
         issued_by: String::new(),
         issued_at: record.accepted_at,
         edited_at: None,
-        delivery_gate: editing.then(|| QueueDeliveryGate::Editing {
-            lease_id: String::new(),
-            owner_device_id: "another device".into(),
-            owner_instance_id: String::new(),
-            acquired_at_ms: 0,
-            expires_at_ms: 0,
-            base_text_hash: String::new(),
-        }),
+        // An act wins over the edit an older app holds it for, so nothing
+        // blocks a row here.
+        delivery_gate: None,
     }
 }
 
@@ -167,9 +159,6 @@ mod tests {
         assert_eq!(rows[0].text, "typed-last");
         assert_eq!(rows[1].attachments, ["/data/uploads/1-notes.txt"]);
         assert!(rows.iter().all(|row| row.delivery_gate.is_none()));
-        // One an older app is editing can't be acted on meanwhile.
-        let editing = row(&held_at("edited", 1, held::BEING_EDITED));
-        assert!(editing.delivery_gate.is_some());
     }
 
     use super::super::test_chat::Chat;
@@ -295,7 +284,7 @@ mod tests {
         assert_eq!(act["params"]["messageId"], "first");
         assert_eq!(
             act["params"]["act"],
-            json!({"verb":"send-now","revision":7})
+            json!({"verb":"join-turn","revision":7})
         );
         chat.answer(&act, receipt(8), cx);
         chat.composer.update(cx, |c, cx| c.move_queued(1, 0, cx));
@@ -327,6 +316,41 @@ mod tests {
         assert_eq!(act["params"]["act"]["verb"], "edit");
         assert_eq!(act["params"]["act"]["revision"], 12);
         assert_eq!(act["params"]["act"]["content"]["text"], "first, edited");
+    }
+
+    /// Sending a waiting message now is one act that joins the running turn,
+    /// never one that stops it: with a file, and also while an older app has
+    /// it open for editing, which the act wins over.
+    #[gpui::test]
+    fn a_waiting_message_sent_now_joins_the_turn(cx: &mut gpui::TestAppContext) {
+        for (reason, files) in [
+            (held::TURN_RUNNING, json!([])),
+            (held::TURN_RUNNING, json!(["/data/uploads/shot.png"])),
+            (held::BEING_EDITED, json!([])),
+        ] {
+            let mut chat = Chat::new(cx);
+            chat.state
+                .update(cx, |state, _| state.confirm_configuration_for_test());
+            let mut waits = sent("and this", "held", Some(1), 3);
+            waits["heldReason"] = json!(reason);
+            waits["input"]["computerFiles"] = files;
+            chat.records = vec![sent("running", "started", None, 1), waits];
+            chat.say(cx);
+            while chat.next(cx).is_some() {}
+            chat.composer
+                .update(cx, |c, cx| c.activate_latest_queued(cx));
+            let asked: Vec<Value> = std::iter::from_fn(|| chat.next(cx))
+                .filter(|asked| asked["method"] == methods::ACT_ON_MESSAGE)
+                .collect();
+            let [act] = &asked[..] else {
+                panic!("one act for a message held for {reason}: {asked:?}");
+            };
+            assert_eq!(act["params"]["messageId"], "and this");
+            assert_eq!(
+                act["params"]["act"],
+                json!({"verb":"join-turn","revision":3})
+            );
+        }
     }
 
     /// A message the server placed to run waits for its computer as the

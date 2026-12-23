@@ -334,7 +334,7 @@ async fn update_deferred_steering_preserves_the_active_turn_and_queued_prompt() 
     // Explicit queued-row steering must also preserve the row and active turn.
     assert!(
         core.doc_host
-            .steer_queued_now(CHAT, "follow-up")
+            .send_queued_now(CHAT, "follow-up")
             .await
             .is_err()
     );

@@ -7,7 +7,7 @@
 //!                      ├─ receipt ───────────▶ row gone; the server's record shows it
 //!                      ├─ receipt cancelled ─▶ row `cancelled` ┐ kept until a composer saved
 //!                      └─ refusal ───────────▶ row `refused`   ┘ the draft: OutboxAck
-//! OutboxWatch ─▶ {sending, records, settings}, now and on every change
+//! OutboxWatch ─▶ {sending, records, settings, refusal}, now and on every change
 //! OutboxPrepare ─▶ a file attached to a draft starts uploading now; a send
 //!                  that names its `uploadId` takes the upload along
 //! ```
@@ -137,6 +137,10 @@ pub struct Watched {
     /// conversation's queue is paused, also when nothing waits.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paused: Option<Paused>,
+    /// The server refused the newest read, for good: the conversation is not
+    /// there for this account. What was read before stays in `records`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refusal: Option<Refusal>,
 }
 
 /// `OutboxAck`: the text and files of a refused or cancelled row are saved in

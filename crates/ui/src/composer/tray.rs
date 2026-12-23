@@ -1064,6 +1064,7 @@ impl Composer {
                 .into_iter()
                 .map(TrayRow::Pill),
         );
+        rows.extend(self.cloud_read_refused_row(&theme).map(TrayRow::Pill));
         rows.extend(self.cloud_held_row(&theme, cx).map(TrayRow::Pill));
         rows.extend(self.cloud_uploading_row().map(TrayRow::Pill));
         rows.extend(self.cloud_waiting_row().map(TrayRow::Pill));

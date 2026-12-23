@@ -67,8 +67,8 @@ pub(crate) trait Server: std::marker::Send + Sync {
     async fn submit(&self, to: &Conversation, body: &str) -> Answer;
     /// Post a frozen act on `message`.
     async fn act(&self, to: &Conversation, message: &str, body: &str) -> Answer;
-    /// `None`: no answer.
-    async fn read(&self, to: &Conversation, query: &ReadQuery) -> Option<Records>;
+    /// `None`: no answer, so ask again. A refusal is final.
+    async fn read(&self, to: &Conversation, query: &ReadQuery) -> Option<Result<Records, Refusal>>;
     /// Put a file where the conversation's computer can read it. `upload`
     /// names this file of its message, the same on every attempt. `sent`
     /// is set to the bytes that are up as they go.
@@ -186,6 +186,8 @@ struct Held {
     settings: Option<SettingsView>,
     /// What the newest read said of the queue: paused or not.
     paused: Option<Paused>,
+    /// The newest read was refused.
+    refusal: Option<Refusal>,
     /// The revision the records were read up to.
     revision: Option<i64>,
 }
@@ -196,10 +198,12 @@ impl Held {
             records: self.records.clone(),
             settings: self.settings.clone(),
             paused: self.paused.clone(),
+            refusal: self.refusal.clone(),
         }
     }
     fn take(&mut self, read: Records) {
         self.paused = read.paused;
+        self.refusal = None;
         for record in read.records {
             match self
                 .records
@@ -1014,12 +1018,18 @@ impl Reader {
                 };
                 let read = self.server.read(&self.to, &query);
                 match tokio::time::timeout(self.timing.attempt, read).await {
-                    Ok(Some(read)) => {
+                    Ok(Some(Ok(read))) => {
                         let more = read.more;
                         self.held.send_modify(|held| held.take(read));
                         if !more {
                             break;
                         }
+                    }
+                    // Final. The next change of the computer, message sent
+                    // or window opened on the chat asks once more.
+                    Ok(Some(Err(refusal))) => {
+                        self.held.send_modify(|held| held.refusal = Some(refusal));
+                        break;
                     }
                     _ => {
                         retries += 1;
