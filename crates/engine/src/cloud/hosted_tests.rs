@@ -715,7 +715,6 @@ mod hosted_controller_tests {
             json!({"source":"object-fallback","reason":"legacy_history"})
         };
         for (field, value) in [
-            ("queuePaused", json!(false)),
             ("messageRecordVersion", json!(1)),
             ("messages", json!([{"messageId":"just-accepted"}])),
             ("conversationSettingsVersion", json!(1)),

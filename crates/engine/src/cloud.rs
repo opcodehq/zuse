@@ -3720,9 +3720,7 @@ fn task_history_query(before: Option<i64>, include_projection: bool) -> Vec<(Str
 /// What a saved conversation says besides its transcript.
 fn carry_history(reply: &mut Value, saved: &Value) {
     for field in [
-        "commandAdmissions",
         "registeredConversations",
-        "queuePaused",
         "messageRecordVersion",
         "messages",
         "conversationSettingsVersion",
