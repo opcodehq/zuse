@@ -1,0 +1,117 @@
+# Message search
+
+The palette finds chats by what was said in them. The engine keeps a full-text
+index of the messages on this computer; both clients ask it with one request
+and draw what comes back.
+
+- Engine: `crates/engine/src/chat_search.rs` (service and ranking),
+  `chat_search/index.rs` (the file), `chat_search/text.rs` (words, queries,
+  snippets).
+- Request: `SearchMessages`, types in `crates/protocol/src/message_search.rs`.
+- Clients: `Palette.tsx` and `Find.tsx` in the web app,
+  `shell/command_palette.rs` and `transcript/find.rs` on the desktop.
+
+## What is indexed
+
+The user's messages and the agent's prose, in every chat of this device that
+the lists show, archived ones included.
+
+Left out on purpose:
+
+- **Tool calls and their output, reasoning, errors and cards.** Tool output is
+  machine text, many times larger than the conversation, so it would bury what
+  people said and make the file many times bigger. It is also collapsed in the
+  transcript, so a hit would have nowhere visible to land. Files are found with
+  the palette's Files and In Files groups.
+- **Side chats, worker chats and Intern conversations.** The palette's Threads
+  group does not list them either.
+- **Text after the first 64 KiB of one message part.** That is a pasted log.
+
+**Code blocks inside a message are indexed**, because people remember a command
+or a function name from a reply. They count for less than prose: a message that
+talks about `retry` ranks above one whose code happens to contain it.
+
+## Words and queries
+
+A word is a run of letters and digits, without case or accents. Everything else
+separates, so `src/chat_store.rs` is the four words `src chat store rs` in a
+row, and any part of the path finds it. Words inside a camel-case name
+(`verifySignature`) are indexed too, at a lower weight. Characters of scripts
+written without spaces are a word each.
+
+- Several words must all be in the message.
+- The last word matches as a prefix, because it is still being typed.
+- `"quoted words"` must be next to each other, and so must the parts of a path.
+- Fewer than three letters search nothing (two are enough in scripts where two
+  characters make a word). `long_enough` holds the rule for both clients.
+
+The best 200 text matches are then reordered: the user's own messages count
+1.2 times, age takes away up to half, an archived chat counts half. One message
+is one hit, and one chat gives at most three; find in chat has the rest.
+
+The engine also cuts the snippet, marks the matches in it as byte ranges, and
+names the text to `find` in the opened chat. Clients do none of that.
+
+## The file
+
+`chat-search.sqlite3`, beside `docs.sqlite3` in the profile. It holds nothing
+that cannot be read again, so it is never migrated or repaired: another
+`VERSION`, a failed `quick_check` at start, or a corruption error in use deletes
+the file and starts over. Raise `VERSION` when the tables, the word splitting or
+what is indexed changes.
+
+`docs.sqlite3` counts the saves of each chat in `snapshot_versions`, with
+triggers, so no writer can forget. The index stores the count it read. Comparing
+the two is the whole recovery story: the first run, a crash, a missed message
+and a rebuilt file all look like chats that are behind.
+
+Deleting a chat removes its rows. SQLite reuses those pages later; they are not
+wiped at once.
+
+## Staying out of the way
+
+One background thread does all the writing.
+
+- It starts three seconds after the engine, and reads chats that are behind most
+  recent first, resting three times as long as each one took.
+- A running chat is read at most every two seconds, and no sooner than twenty
+  times what the last read cost.
+- Only passages whose text changed are written.
+- One chat is in memory at a time. The two connections cache 4 MiB each.
+
+While it catches up, answers say `indexing`. The palette shows what is there
+already and asks again.
+
+## Speed
+
+`cargo test -p zuse-engine --lib chat_search::tests::measure -- --ignored --nocapture`
+seeds 200 chats with 6,000 messages and prints the times.
+
+An unoptimized test build on a shared Linux VM (5.8 MB of text, a 9.4 MB file,
+indexed in 2.3 s without the rests), 40 runs each:
+
+| Query | Median | Slowest |
+| --- | --- | --- |
+| `ses` | 5.6 ms | 22.7 ms |
+| `the` (in nearly every message) | 6.0 ms | 25.9 ms |
+| `session token` | 10.9 ms | 30.5 ms |
+| `"session token"` | 6.4 ms | 16.6 ms |
+| `session token ret` | 17.2 ms | 42.3 ms |
+| `src/module_12/file` | 4.5 ms | 16.6 ms |
+| no match | 0.2 ms | 0.3 ms |
+
+The palette waits 80 ms after the last keystroke before it asks.
+
+## Opening a result
+
+Choosing a row opens the chat, opens find in chat on the matched text, and moves
+to that message. Work folded under a finished turn and long prompts are opened
+if they hide the match. If the message is older than the loaded history, the
+desktop loads back to it first.
+
+## Not covered
+
+- **Chats on cloud computers and on other devices.** This computer does not
+  hold their messages, and a cloud computer does not run the index. Covering
+  them needs an index on the cloud side, not a bigger one here.
+- The hosted web app has no computer of its own, so it does not ask.

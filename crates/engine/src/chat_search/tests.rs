@@ -1,0 +1,651 @@
+use super::text::{Query, columns, snippet, words};
+use super::*;
+use zuse_doc::{MessagePart, MessageRole, MessageStatus, SessionDoc, SessionMessageEntry};
+
+const DEVICE: &str = "here";
+const FAST: Pace = Pace {
+    start: Duration::ZERO,
+    settle: Duration::ZERO,
+    chat_rest: 0,
+    catch_up_rest: 0,
+    compare: Duration::ZERO,
+};
+
+struct Fixture {
+    dir: tempfile::TempDir,
+    store: Arc<DocsStore>,
+    chats: watch::Sender<Vec<Chat>>,
+    search: ChatSearch,
+}
+
+fn chat(id: &str) -> Chat {
+    serde_json::from_value(serde_json::json!({
+        "id": id, "deviceId": DEVICE, "title": id, "archived": false,
+        "cwd": null, "branch": null, "checkoutId": null, "config": null,
+        "lastMessagePreview": null, "lastMessageAt": null, "createdAt": "2026-01-01T00:00:00Z",
+    }))
+    .unwrap()
+}
+
+fn text_part(id: &str, text: &str) -> MessagePart {
+    MessagePart::Text {
+        id: id.into(),
+        text: text.into(),
+    }
+}
+
+fn message(id: &str, role: MessageRole, parts: Vec<MessagePart>) -> SessionMessageEntry {
+    SessionMessageEntry {
+        id: id.into(),
+        role,
+        parts,
+        created_at: chrono::Utc::now().timestamp_millis(),
+        device_id: DEVICE.into(),
+        status: Some(MessageStatus::Complete),
+        continuation_of: None,
+        duration_ms: None,
+    }
+}
+
+fn user(id: &str, text: &str) -> SessionMessageEntry {
+    message(id, MessageRole::User, vec![text_part("t", text)])
+}
+
+fn agent(id: &str, text: &str) -> SessionMessageEntry {
+    message(id, MessageRole::Assistant, vec![text_part("t", text)])
+}
+
+fn save(store: &DocsStore, id: &str, messages: &[SessionMessageEntry]) {
+    let doc = SessionDoc::init(id).unwrap();
+    for message in messages {
+        doc.push_message(message).unwrap();
+    }
+    store
+        .save_snapshot(id, &doc.export_snapshot().unwrap())
+        .unwrap();
+}
+
+fn start(store: &Arc<DocsStore>, root: &Path, chats: &watch::Sender<Vec<Chat>>) -> ChatSearch {
+    ChatSearch::start_at(store, root, chats.subscribe(), DEVICE, FAST)
+}
+
+/// An engine's worth of chats: `(id, messages)`, saved before the index starts.
+fn fixture(saved: &[(&str, Vec<SessionMessageEntry>)]) -> Fixture {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(DocsStore::open(dir.path()).unwrap());
+    for (id, messages) in saved {
+        save(&store, id, messages);
+    }
+    let (chats, _) = watch::channel(saved.iter().map(|(id, _)| chat(id)).collect());
+    let search = start(&store, dir.path(), &chats);
+    Fixture {
+        dir,
+        store,
+        chats,
+        search,
+    }
+}
+
+fn until(what: &str, mut done: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !done() {
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+impl Fixture {
+    fn result(&self, query: &str) -> SearchMessagesResult {
+        let request = SearchMessagesRequest {
+            query: query.into(),
+            limit: None,
+        };
+        self.search.search(&request, |_| true)
+    }
+
+    fn hits(&self, query: &str) -> Vec<MessageHit> {
+        until("the index", || !self.result(query).indexing);
+        self.result(query).hits
+    }
+
+    fn messages(&self, query: &str) -> Vec<String> {
+        self.hits(query).into_iter().map(|h| h.message_id).collect()
+    }
+
+    /// A second engine start over the same files.
+    fn restart(self) -> Self {
+        let Fixture {
+            dir,
+            store,
+            chats,
+            search,
+        } = self;
+        search.shutdown();
+        drop((search, store));
+        let store = Arc::new(DocsStore::open(dir.path()).unwrap());
+        let search = start(&store, dir.path(), &chats);
+        Fixture {
+            dir,
+            store,
+            chats,
+            search,
+        }
+    }
+
+    fn indexed_version(&self, chat: &str) -> Option<i64> {
+        rusqlite::Connection::open(index::path(self.dir.path()))
+            .unwrap()
+            .query_row(
+                "SELECT version FROM chats WHERE chat_id = ?1",
+                [chat],
+                |r| r.get(0),
+            )
+            .ok()
+    }
+}
+
+/// The marked pieces of a snippet.
+fn marked(text: &str, ranges: &[(u32, u32)]) -> Vec<String> {
+    ranges
+        .iter()
+        .map(|(start, end)| text[*start as usize..*end as usize].to_owned())
+        .collect()
+}
+
+#[test]
+fn finds_what_both_sides_said_and_nothing_the_tools_printed() {
+    let reply = message(
+        "reply",
+        MessageRole::Assistant,
+        vec![
+            MessagePart::Reasoning {
+                id: "r".into(),
+                text: "Maybe the walrus did it".into(),
+            },
+            text_part("note", "Looking at the retry budget first."),
+            serde_json::from_value(serde_json::json!({
+                "kind": "tool", "id": "tool", "resolved": true, "output": "walrus walrus",
+                "call": { "kind": "shell", "command": "grep walrus" },
+            }))
+            .unwrap(),
+            text_part("answer", "The backoff never resets."),
+        ],
+    );
+    let fixture = fixture(&[(
+        "chat",
+        vec![user("ask", "Why does the upload keep failing?"), reply],
+    )]);
+    assert_eq!(fixture.messages("upload failing"), ["ask"]);
+    let hit = &fixture.hits("backoff")[0];
+    assert_eq!(
+        (hit.message_id.as_str(), hit.part_id.as_str()),
+        ("reply", "answer")
+    );
+    assert_eq!(hit.author, MessageAuthor::Agent);
+    assert!(fixture.messages("walrus").is_empty());
+}
+
+#[test]
+fn a_message_saved_while_running_is_found_and_an_edited_one_replaced() {
+    let fixture = fixture(&[("chat", vec![user("one", "first question")])]);
+    assert_eq!(fixture.messages("question"), ["one"]);
+    save(
+        &fixture.store,
+        "chat",
+        &[user("one", "first question"), agent("two", "a partial ans")],
+    );
+    until("the new message", || fixture.messages("partial") == ["two"]);
+    save(
+        &fixture.store,
+        "chat",
+        &[
+            user("one", "first question"),
+            agent("two", "the whole answer"),
+        ],
+    );
+    until("the rewrite", || {
+        fixture.messages("whole answer") == ["two"]
+    });
+    assert!(fixture.messages("partial").is_empty());
+}
+
+#[test]
+fn a_reply_continued_after_an_interruption_is_one_message() {
+    let mut more = agent("more", "and the second half");
+    more.continuation_of = Some("reply".into());
+    more.parts = vec![text_part("t2", "and the second half")];
+    let fixture = fixture(&[("chat", vec![agent("reply", "The first half"), more])]);
+    let hit = &fixture.hits("second half")[0];
+    assert_eq!(
+        (hit.message_id.as_str(), hit.part_id.as_str()),
+        ("reply", "t2")
+    );
+}
+
+#[test]
+fn the_last_word_matches_while_it_is_typed_and_earlier_words_whole() {
+    let fixture = fixture(&[(
+        "chat",
+        vec![
+            user("one", "Rename the migration helper"),
+            user("two", "Mig welding"),
+        ],
+    )]);
+    assert_eq!(fixture.messages("migrat"), ["one"]);
+    assert_eq!(fixture.messages("rename mig"), ["one"]);
+    assert!(fixture.messages("renam migration").is_empty());
+    // The whole word ranks above a longer one that starts with it.
+    assert_eq!(fixture.messages("mig"), ["two", "one"]);
+}
+
+#[test]
+fn quotes_ask_for_the_words_together() {
+    let fixture = fixture(&[(
+        "chat",
+        vec![
+            user("apart", "The token for this session expired"),
+            user("together", "Refresh the session token before it expires"),
+        ],
+    )]);
+    assert_eq!(fixture.messages("\"session token\""), ["together"]);
+    // Still open while typing, so the last word is a prefix.
+    assert_eq!(fixture.messages("\"session tok"), ["together"]);
+    assert!(fixture.messages("\"session tok\"").is_empty());
+    // Without quotes both match, side by side first.
+    assert_eq!(fixture.messages("session token"), ["together", "apart"]);
+}
+
+#[test]
+fn paths_and_identifiers_are_found_by_any_of_their_parts() {
+    let fixture = fixture(&[(
+        "chat",
+        vec![
+            agent("path", "Fixed in `crates/engine/src/chat_store.rs`."),
+            agent("camel", "Call parseHTTPReply from the client."),
+            agent("other", "The store has a chat about engines."),
+        ],
+    )]);
+    for query in [
+        "crates/engine/src/chat_store.rs",
+        "chat_store.rs",
+        "chat_store",
+        "src/chat_st",
+    ] {
+        assert_eq!(fixture.messages(query), ["path"], "{query}");
+    }
+    for query in ["parseHTTPReply", "parsehttp", "reply"] {
+        assert_eq!(fixture.messages(query), ["camel"], "{query}");
+    }
+    let hit = &fixture.hits("chat_store.rs")[0];
+    assert_eq!(marked(&hit.snippet, &hit.ranges), ["chat_store.rs"]);
+    assert_eq!(hit.find, "chat_store.rs");
+    // Characters with a meaning in the index's query language are only text.
+    for query in ["\"", "foo:bar*", "a OR (", "NEAR(", "-- ' ;", "^chat"] {
+        fixture.hits(query);
+    }
+}
+
+#[test]
+fn accents_and_scripts_without_spaces_match() {
+    let fixture = fixture(&[(
+        "chat",
+        vec![
+            user("fr", "Le résumé est prêt"),
+            user("zh", "请修复全文搜索的问题"),
+        ],
+    )]);
+    let hit = &fixture.hits("resume")[0];
+    assert_eq!(hit.message_id, "fr");
+    assert_eq!(marked(&hit.snippet, &hit.ranges), ["résumé"]);
+    let hit = &fixture.hits("搜索")[0];
+    assert_eq!(hit.message_id, "zh");
+    assert_eq!(marked(&hit.snippet, &hit.ranges), ["搜索"]);
+}
+
+#[test]
+fn prose_ranks_above_code_recent_above_old_and_archived_last() {
+    let mut old = user("old", "Deploy checklist");
+    old.created_at -= 400 * DAY_MS as i64;
+    let fixture = fixture(&[
+        ("archived", vec![user("archived", "Deploy checklist")]),
+        ("old", vec![old]),
+        ("new", vec![user("new", "Deploy checklist")]),
+        (
+            "code",
+            vec![user("code", "Run it:\n```sh\ndeploy checklist\n```")],
+        ),
+    ]);
+    fixture.chats.send_modify(|chats| chats[0].archived = true);
+    let hits = fixture.hits("deploy");
+    let order: Vec<_> = hits.iter().map(|h| h.chat_id.as_str()).collect();
+    assert_eq!(order[0], "new");
+    assert_eq!(order.len(), 4);
+    assert!(hits.iter().all(|h| h.archived == (h.chat_id == "archived")));
+    let place = |id| order.iter().position(|o| *o == id).unwrap();
+    assert!(place("old") < place("archived"));
+    assert!(place("new") < place("code"));
+}
+
+#[test]
+fn one_chat_cannot_fill_the_list_and_a_message_counts_once() {
+    let many = (0..10)
+        .map(|ix| user(&format!("m{ix}"), "flaky test again"))
+        .collect();
+    let mut twice = agent("twice", "");
+    twice.parts = vec![text_part("a", "flaky here"), text_part("b", "flaky there")];
+    let fixture = fixture(&[("busy", many), ("other", vec![twice])]);
+    let hits = fixture.hits("flaky");
+    let count = |chat| hits.iter().filter(|h| h.chat_id == chat).count();
+    assert_eq!((count("busy"), count("other")), (HITS_PER_CHAT, 1));
+}
+
+#[test]
+fn another_devices_chats_workers_and_hidden_chats_are_left_out() {
+    let said = |id: &str| vec![user(id, "shared phrase")];
+    let fixture = fixture(&[
+        ("mine", said("mine")),
+        ("theirs", said("theirs")),
+        ("worker", said("worker")),
+    ]);
+    fixture.chats.send_modify(|chats| {
+        chats[1].device_id = "elsewhere".into();
+        chats[2].parent_chat_id = Some("mine".into());
+    });
+    assert_eq!(fixture.messages("shared"), ["mine"]);
+    let request = SearchMessagesRequest {
+        query: "shared".into(),
+        limit: None,
+    };
+    assert!(fixture.search.search(&request, |_| false).hits.is_empty());
+}
+
+#[test]
+fn deleting_a_chat_removes_its_entries() {
+    let fixture = fixture(&[
+        ("gone", vec![user("a", "secret plan")]),
+        ("kept", vec![user("b", "public plan")]),
+    ]);
+    assert_eq!(fixture.hits("plan").len(), 2);
+    fixture
+        .chats
+        .send_modify(|chats| chats.retain(|c| c.id != "gone"));
+    // Hidden at once, before the thread has caught up.
+    assert_eq!(fixture.messages("plan"), ["b"]);
+    fixture.store.delete_snapshot("gone").unwrap();
+    until("the entries to go", || {
+        fixture.indexed_version("gone").is_none()
+    });
+    let left: i64 = rusqlite::Connection::open(index::path(fixture.dir.path()))
+        .unwrap()
+        .query_row(
+            "SELECT count(*) FROM passage_words WHERE passage_words MATCH 'secret'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(left, 0);
+    // A run that outlives its deleted chat may still save it once more.
+    save(&fixture.store, "gone", &[user("a", "secret plan")]);
+    save(&fixture.store, "kept", &[user("b", "public plan, revised")]);
+    until("the later save", || fixture.messages("revised") == ["b"]);
+    assert_eq!(fixture.indexed_version("gone"), None);
+}
+
+#[test]
+fn a_restart_reads_only_what_changed_meanwhile() {
+    let mut fixture = fixture(&[
+        ("same", vec![user("a", "unchanged words")]),
+        ("grown", vec![user("b", "before")]),
+        ("gone", vec![user("c", "before too")]),
+    ]);
+    assert_eq!(fixture.hits("before").len(), 2);
+    fixture.search.shutdown();
+    // Saved and deleted while nothing was indexing, as after a crash.
+    save(
+        &fixture.store,
+        "grown",
+        &[user("b", "before"), agent("d", "afterwards")],
+    );
+    fixture.store.delete_snapshot("gone").unwrap();
+    fixture
+        .chats
+        .send_modify(|chats| chats.retain(|c| c.id != "gone"));
+    // Proof that the unchanged chat is not read again: change its entry only.
+    rusqlite::Connection::open(index::path(fixture.dir.path()))
+        .unwrap()
+        .execute(
+            "UPDATE passages SET part_id = 'untouched' WHERE chat_id = 'same'",
+            [],
+        )
+        .unwrap();
+    fixture = fixture.restart();
+    assert_eq!(fixture.messages("afterwards"), ["d"]);
+    assert_eq!(fixture.messages("before"), ["b"]);
+    assert_eq!(fixture.hits("unchanged")[0].part_id, "untouched");
+    assert_eq!(fixture.indexed_version("gone"), None);
+}
+
+#[test]
+fn a_damaged_or_older_file_is_rebuilt() {
+    let mut fixture = fixture(&[("chat", vec![user("a", "still here")])]);
+    assert_eq!(fixture.messages("still"), ["a"]);
+    let file = index::path(fixture.dir.path());
+
+    fixture.search.shutdown();
+    std::fs::write(&file, b"this is not a database at all").unwrap();
+    fixture = fixture.restart();
+    assert_eq!(fixture.messages("still"), ["a"]);
+
+    fixture.search.shutdown();
+    let conn = rusqlite::Connection::open(&file).unwrap();
+    conn.execute_batch("DELETE FROM passages; PRAGMA user_version = 0;")
+        .unwrap();
+    drop(conn);
+    fixture = fixture.restart();
+    assert_eq!(fixture.messages("still"), ["a"]);
+
+    // Damage found by a search while running.
+    rusqlite::Connection::open(&file)
+        .unwrap()
+        .execute_batch("DROP TABLE passages;")
+        .unwrap();
+    assert!(fixture.result("still").indexing);
+    assert_eq!(fixture.messages("still"), ["a"]);
+}
+
+#[test]
+fn a_file_that_breaks_while_indexing_is_rebuilt() {
+    let fixture = fixture(&[("chat", vec![user("a", "still here")])]);
+    assert_eq!(fixture.messages("still"), ["a"]);
+    rusqlite::Connection::open(index::path(fixture.dir.path()))
+        .unwrap()
+        .execute_batch("DROP TABLE passages;")
+        .unwrap();
+    save(
+        &fixture.store,
+        "chat",
+        &[user("a", "still here"), agent("b", "and more")],
+    );
+    until("the rebuilt index", || fixture.messages("more") == ["b"]);
+    assert_eq!(fixture.messages("still"), ["a"]);
+}
+
+#[test]
+fn snippets_are_one_line_around_the_match() {
+    let query = Query::parse("retry budget").unwrap();
+    let long = format!(
+        "{}\n\n## Findings\n\nThe **retry** `budget` is spent\n\ttwice. {}",
+        "Filler words come first. ".repeat(20),
+        "And more follows. ".repeat(20)
+    );
+    let found = snippet(&long, &query);
+    assert!(found.text.starts_with('…') && found.text.ends_with('…'));
+    assert!(
+        found
+            .text
+            .contains("Findings The retry budget is spent twice."),
+        "{}",
+        found.text
+    );
+    assert_eq!(marked(&found.text, &found.ranges), ["retry", "budget"]);
+    // The two words are split by markup in the source, so one is looked for.
+    assert_eq!(found.find, "budget");
+
+    let found = snippet("Raise the Retry Budget", &query);
+    assert_eq!(found.text, "Raise the Retry Budget");
+    assert_eq!(found.find, "Retry Budget");
+
+    let found = snippet(
+        "A retry budget:\n\n```rust\nlet left = 3;\n```\nDone.",
+        &query,
+    );
+    assert_eq!(found.text, "A retry budget: let left = 3; Done.");
+
+    // Only what was typed of a longer word is marked.
+    let found = snippet("Résumés überall", &Query::parse("resu").unwrap());
+    assert_eq!(marked(&found.text, &found.ranges), ["Résu"]);
+
+    // Words far apart: the stretch with both wins over an earlier single one.
+    let text = format!("budget. {} the budget for a retry", "x ".repeat(300));
+    let found = snippet(&text, &query);
+    assert_eq!(marked(&found.text, &found.ranges), ["budget", "retry"]);
+}
+
+#[test]
+fn text_is_split_into_prose_code_and_inner_words() {
+    let found = columns("Use fooBar:\n```rust\nlet snake_case = 1;\n```\nDone");
+    assert_eq!(found.prose, "use foobar done");
+    assert_eq!(found.code, "rust let snake case 1");
+    assert_eq!(found.inner, "foo bar");
+    // A decomposed accent folds like a composed one.
+    let folded: Vec<_> = words("e\u{301}te\u{301} été")
+        .into_iter()
+        .map(|w| w.text)
+        .collect();
+    assert_eq!(folded, ["ete", "ete"]);
+    assert_eq!(Query::parse("  \"\" -> "), None);
+}
+
+/// `cargo test -p zuse-engine --lib chat_search::tests::measure -- --ignored --nocapture`
+#[test]
+#[ignore = "prints timings"]
+fn measure() {
+    const WORDS: &[&str] = &[
+        "the",
+        "session",
+        "token",
+        "retry",
+        "budget",
+        "upload",
+        "queue",
+        "worker",
+        "render",
+        "sidebar",
+        "palette",
+        "index",
+        "branch",
+        "merge",
+        "test",
+        "flaky",
+        "timeout",
+        "cache",
+        "parse",
+        "reply",
+        "stream",
+        "window",
+        "scroll",
+        "layout",
+        "schema",
+        "migration",
+        "engine",
+        "client",
+        "server",
+        "message",
+        "snapshot",
+        "restart",
+        "deploy",
+        "review",
+        "comment",
+        "issue",
+        "in",
+        "of",
+        "and",
+        "to",
+        "with",
+        "for",
+    ];
+    let mut seed = 7_u64;
+    let mut next = |below: usize| {
+        seed = seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (seed >> 33) as usize % below
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(DocsStore::open(dir.path()).unwrap());
+    let mut rows = Vec::new();
+    let (mut messages, mut bytes) = (0, 0);
+    for c in 0..200 {
+        let id = format!("chat-{c}");
+        let entries: Vec<_> = (0..30)
+            .map(|m| {
+                let count = if m % 2 == 0 { 40 } else { 250 };
+                let mut text = (0..count)
+                    .map(|_| WORDS[next(WORDS.len())])
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                text += &format!(" src/module_{}/file_{}.rs", next(300), next(300));
+                messages += 1;
+                bytes += text.len();
+                if m % 2 == 0 {
+                    user(&format!("{m}"), &text)
+                } else {
+                    agent(&format!("{m}"), &text)
+                }
+            })
+            .collect();
+        save(&store, &id, &entries);
+        rows.push(chat(&id));
+    }
+    let (chats, _) = watch::channel(rows);
+    let started = Instant::now();
+    let search = start(&store, dir.path(), &chats);
+    let fixture = Fixture {
+        dir,
+        store,
+        chats,
+        search,
+    };
+    until("the index", || !fixture.result("x").indexing);
+    let file = std::fs::metadata(index::path(fixture.dir.path()))
+        .unwrap()
+        .len();
+    println!(
+        "{messages} messages, {bytes} bytes of text: indexed in {:?} without rests, file {file} bytes",
+        started.elapsed()
+    );
+    for query in [
+        "ses",
+        "the",
+        "session token",
+        "\"session token\"",
+        "session token ret",
+        "src/module_12/file",
+        "nothinglikeit",
+    ] {
+        let mut times: Vec<_> = (0..40)
+            .map(|_| {
+                let at = Instant::now();
+                fixture.result(query);
+                at.elapsed()
+            })
+            .collect();
+        times.sort();
+        println!(
+            "{query:24} {:3} hits  median {:?}  slowest {:?}",
+            fixture.result(query).hits.len(),
+            times[20],
+            times[39]
+        );
+    }
+}

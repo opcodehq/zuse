@@ -5,6 +5,7 @@
 ### Added
 
 - Claude Fable 5.2, Sonnet 5.6 and Sonnet 5.5.
+- The palette also finds chats by what was said in them. Choose a message to open its chat at that place. It covers chats on this computer, archived ones too.
 
 ### Changed
 

@@ -66,6 +66,7 @@ mod change_request_store;
 pub mod change_requests;
 pub mod chat2_host;
 pub mod chat_runtime;
+mod chat_search;
 pub use chat_runtime::{ChatRuntime, ParkedExecution};
 pub mod chat_commands;
 mod chat_persistence;
@@ -261,6 +262,8 @@ pub struct EngineCore {
     /// The chat lifecycle (admission, drain, runs, queue holds, preparation,
     /// turn facts, park and retire) over `doc_host` and `sessions`.
     pub chat_runtime: ChatRuntime,
+    /// Absent on cloud computers.
+    chat_search: Option<chat_search::ChatSearch>,
     pub pr_watches: pr_watch::PrWatches,
     pub usage: usage::Usage,
     pub doc_host: DocHost,
@@ -413,6 +416,7 @@ impl EngineCore {
             DocsStore::open(profile.store_root())?
         });
         boot.mark("docs_store");
+        let search_store = store.clone();
         let interns = interns::Interns::open(profile.store_root(), &device_id)
             .map_err(|e| EngineError::Other(e.to_string()))?;
         if let Some(thread) = automation_thread {
@@ -472,6 +476,16 @@ impl EngineCore {
             Err(err) => tracing::error!(error = %err, "stale-session recovery failed"),
         }
         doc_host.spawn_transcript_salvage(profile.store_root().join("journals"));
+        // A cloud computer holds a few chats for one thread and is billed by
+        // the minute; its chats are searched from no palette yet.
+        let chat_search = (!profile.durable_command_commits()).then(|| {
+            chat_search::ChatSearch::start(
+                &search_store,
+                profile.store_root(),
+                workspace.watch_chats(),
+                &device_id,
+            )
+        });
         boot.mark("recover_stale");
         let repos = Repos::new(data_dir, &device_id);
         sessions.set_scratch_root(repos.scratch_root());
@@ -878,6 +892,7 @@ impl EngineCore {
             plugins,
             sessions,
             chat_runtime,
+            chat_search,
             doc_host,
             workspace,
             registry,
@@ -1118,6 +1133,9 @@ impl EngineCore {
         .with_pull_request_links(self.pull_request_links.clone())
         .with_previews(self.previews.clone())
         .with_harness_updates(self.harness_updates.clone());
+        if let Some(search) = &self.chat_search {
+            rpc = rpc.with_chat_search(search.clone());
+        }
         if let Some(links) = self.links() {
             rpc = rpc.with_links(links);
         }
@@ -1217,6 +1235,10 @@ impl EngineCore {
         self.spaces_sync.shutdown().await;
         self.chat_runtime.retire().await;
         self.workspace.shutdown();
+        if let Some(search) = self.chat_search.clone() {
+            // Joins the indexing thread, which may be reading one chat.
+            let _ = tokio::task::spawn_blocking(move || search.shutdown()).await;
+        }
         self.analytics.capture("app closed", serde_json::json!({}));
         self.analytics.shutdown().await;
     }

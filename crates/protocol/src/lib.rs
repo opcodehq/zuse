@@ -42,6 +42,7 @@ pub mod input_answers;
 pub mod invocation;
 pub mod machine_setup;
 pub mod managed_connection;
+pub mod message_search;
 pub mod methods;
 pub mod model_defaults;
 pub mod model_maker;

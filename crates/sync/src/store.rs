@@ -81,7 +81,26 @@ const MIGRATIONS: &[&str] = &[
         doc_id TEXT NOT NULL, command_id TEXT NOT NULL, digest TEXT NOT NULL,
         PRIMARY KEY(doc_id,command_id)
      ) STRICT;",
+    // A counter per snapshot, so an index built from snapshots can tell what
+    // changed without reading them (`saved_at` sits behind the blob, and
+    // reading it walks every page of the bytes). Rows outlive a deleted
+    // snapshot, so a doc id never repeats a version.
+    "CREATE TABLE snapshot_versions (
+        doc_id  TEXT PRIMARY KEY,
+        version INTEGER NOT NULL
+     ) STRICT, WITHOUT ROWID;
+     CREATE TRIGGER snapshot_inserted AFTER INSERT ON snapshots BEGIN
+        INSERT INTO snapshot_versions VALUES (NEW.doc_id, 1)
+        ON CONFLICT(doc_id) DO UPDATE SET version = version + 1;
+     END;
+     CREATE TRIGGER snapshot_updated AFTER UPDATE ON snapshots BEGIN
+        INSERT INTO snapshot_versions VALUES (NEW.doc_id, 1)
+        ON CONFLICT(doc_id) DO UPDATE SET version = version + 1;
+     END;",
 ];
+
+/// Told which doc's snapshot was saved or deleted, after the commit.
+type SnapshotListener = Box<dyn Fn(&str) + Send + Sync>;
 
 #[path = "cloud_authority.rs"]
 mod cloud_authority;
@@ -120,6 +139,7 @@ pub struct DocsStore {
     failed_publications: Mutex<HashSet<String>>,
     /// Snapshot jobs wait here asynchronously before entering the blocking pool.
     pub snapshot_writer: std::sync::Arc<tokio::sync::Mutex<()>>,
+    snapshot_listener: std::sync::OnceLock<SnapshotListener>,
 }
 
 impl DocsStore {
@@ -153,6 +173,53 @@ impl DocsStore {
             conn: Mutex::new(conn),
             failed_publications: Mutex::new(HashSet::new()),
             snapshot_writer: std::sync::Arc::new(tokio::sync::Mutex::new(())),
+            snapshot_listener: std::sync::OnceLock::new(),
+        })
+    }
+
+    /// Call `listener` with the doc id after each snapshot save or delete
+    /// (first caller wins). It runs on the writer's thread and must not block.
+    pub fn on_snapshot_change(&self, listener: impl Fn(&str) + Send + Sync + 'static) {
+        let _ = self.snapshot_listener.set(Box::new(listener));
+    }
+
+    fn snapshot_changed(&self, doc_id: &str) {
+        if let Some(listener) = self.snapshot_listener.get() {
+            listener(doc_id);
+        }
+    }
+
+    /// Every stored doc with its snapshot's version. Reads no snapshot bytes.
+    /// Version 0: last saved before versions were counted.
+    pub fn snapshot_versions(&self) -> Result<Vec<(String, i64)>, StoreError> {
+        store_blocking(|| {
+            let conn = self.conn();
+            let mut stmt = conn.prepare(
+                "SELECT s.doc_id, COALESCE(v.version, 0)
+                 FROM snapshots s LEFT JOIN snapshot_versions v ON v.doc_id = s.doc_id",
+            )?;
+            Ok(stmt
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+                .collect::<Result<_, _>>()?)
+        })
+    }
+
+    /// The latest snapshot with its version, read together.
+    pub fn load_versioned_snapshot(
+        &self,
+        doc_id: &str,
+    ) -> Result<Option<(Vec<u8>, i64)>, StoreError> {
+        store_blocking(|| {
+            Ok(self
+                .conn()
+                .query_row(
+                    "SELECT s.bytes, COALESCE(v.version, 0)
+                     FROM snapshots s LEFT JOIN snapshot_versions v ON v.doc_id = s.doc_id
+                     WHERE s.doc_id = ?1",
+                    params![doc_id],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()?)
         })
     }
 
@@ -331,7 +398,9 @@ impl DocsStore {
 
     /// Save (upsert) the snapshot for `doc_id`.
     pub fn save_snapshot(&self, doc_id: &str, bytes: &[u8]) -> Result<(), StoreError> {
-        store_blocking(|| self.save_snapshot_blocking(doc_id, bytes))
+        store_blocking(|| self.save_snapshot_blocking(doc_id, bytes))?;
+        self.snapshot_changed(doc_id);
+        Ok(())
     }
 
     fn save_snapshot_blocking(&self, doc_id: &str, bytes: &[u8]) -> Result<(), StoreError> {
@@ -357,7 +426,9 @@ impl DocsStore {
         cursor: u64,
         epoch: u32,
     ) -> Result<(), StoreError> {
-        store_blocking(|| self.save_snapshot_with_cursor_blocking(doc_id, bytes, cursor, epoch))
+        store_blocking(|| self.save_snapshot_with_cursor_blocking(doc_id, bytes, cursor, epoch))?;
+        self.snapshot_changed(doc_id);
+        Ok(())
     }
 
     fn save_snapshot_with_cursor_blocking(
@@ -389,7 +460,9 @@ impl DocsStore {
     ) -> Result<(), StoreError> {
         store_blocking(|| {
             self.save_verified_snapshot_with_cursor_blocking(doc_id, bytes, cursor, epoch)
-        })
+        })?;
+        self.snapshot_changed(doc_id);
+        Ok(())
     }
 
     fn save_verified_snapshot_with_cursor_blocking(
@@ -490,7 +563,9 @@ impl DocsStore {
     /// Delete the snapshot row for `doc_id` (destructive schema breaks: the
     /// legacy `workspace` row is dropped on open). Missing rows are a no-op.
     pub fn delete_snapshot(&self, doc_id: &str) -> Result<(), StoreError> {
-        store_blocking(|| self.delete_snapshot_blocking(doc_id))
+        store_blocking(|| self.delete_snapshot_blocking(doc_id))?;
+        self.snapshot_changed(doc_id);
+        Ok(())
     }
 
     fn delete_snapshot_blocking(&self, doc_id: &str) -> Result<(), StoreError> {
@@ -801,6 +876,33 @@ mod tests {
         );
         assert!(store.is_processed("cmd-1").unwrap());
         assert!(!store.mark_processed("cmd-1").unwrap());
+    }
+
+    #[test]
+    fn snapshot_versions_count_every_save_and_tell_the_listener() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = DocsStore::open(dir.path()).unwrap();
+        let seen = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let heard = seen.clone();
+        store.on_snapshot_change(move |id| heard.lock().unwrap().push(id.to_owned()));
+        store.save_snapshot("a", b"one").unwrap();
+        store.save_snapshot_with_cursor("a", b"two", 1, 2).unwrap();
+        store
+            .save_verified_snapshot_with_cursor("b", b"b", 1, 2)
+            .unwrap();
+        let mut versions = store.snapshot_versions().unwrap();
+        versions.sort();
+        assert_eq!(versions, [("a".into(), 2), ("b".into(), 1)]);
+        assert_eq!(
+            store.load_versioned_snapshot("a").unwrap(),
+            Some((b"two".to_vec(), 2))
+        );
+        store.delete_snapshot("a").unwrap();
+        assert_eq!(store.load_versioned_snapshot("a").unwrap(), None);
+        // A doc saved again after a delete never repeats a version.
+        store.save_snapshot("a", b"three").unwrap();
+        assert_eq!(store.load_versioned_snapshot("a").unwrap().unwrap().1, 3);
+        assert_eq!(*seen.lock().unwrap(), ["a", "a", "b", "a", "a"]);
     }
 }
 

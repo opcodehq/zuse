@@ -594,6 +594,7 @@ pub const METHODS: &[Method] = &[
     m(SEARCH_WORKSPACE_FILES).device(),
     m(WARM_WORKSPACE_SEARCH).device(),
     m(SEARCH_WORKSPACE_CONTENT).device(),
+    m(SEARCH_MESSAGES).device().read(),
     m(READ_WORKSPACE_IMAGE).device(),
     m(READ_WORKSPACE_FILE).device().read(),
     m(READ_WORKSPACE_FILE_CHUNK).device().read(),

@@ -214,6 +214,8 @@ pub const SEARCH_WORKSPACE_FILES: &str = "SearchWorkspaceFiles";
 pub const WARM_WORKSPACE_SEARCH: &str = "WarmWorkspaceSearch";
 /// Plain-text search over a workspace's file contents.
 pub const SEARCH_WORKSPACE_CONTENT: &str = "SearchWorkspaceContent";
+/// Full-text search over the messages of every chat this device hosts.
+pub const SEARCH_MESSAGES: &str = "SearchMessages";
 pub const READ_WORKSPACE_IMAGE: &str = "ReadWorkspaceImage";
 pub const READ_WORKSPACE_FILE: &str = "ReadWorkspaceFile";
 pub const READ_WORKSPACE_FILE_CHUNK: &str = "ReadWorkspaceFileChunk";
