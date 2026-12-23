@@ -437,6 +437,12 @@ impl RuntimeControl {
                     .await;
             }
         }
+        if action == Action::Unarchive
+            && !super::task_commands::command_mode(&row)
+            && !empty_archive(&row)
+        {
+            return Err(ApiError::conflict(super::messages::refusal::RECREATE));
+        }
         if self
             .recovery_action(&mut tx, &row, action, &command, now)
             .await?
