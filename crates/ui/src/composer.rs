@@ -68,6 +68,7 @@ use crate::uploads;
 mod chip;
 pub(crate) mod cloud;
 pub(crate) mod computers;
+pub(crate) mod draft_disk;
 pub(crate) mod draft_store;
 mod editing;
 mod message_recall;
@@ -6829,12 +6830,13 @@ struct AttachmentDestination {
     account: Option<String>,
     organization: Option<String>,
 }
-/// In-memory drafts belong to the immutable authenticated profile, including its membership.
+/// Drafts belong to the immutable authenticated profile, including its membership.
 #[derive(Default)]
 struct ProfileDrafts {
     sending: bool,
     cloud: cloud::Launch,
     drafts: draft_store::DraftStore,
+    kept: draft_disk::Kept,
     appshot_entrances: HashMap<String, Instant>,
     cleared_drafts: Vec<editing::RecallEntry>,
     cloud_canvas_key: Option<String>,
@@ -6884,8 +6886,12 @@ pub struct Composer {
     permission_active: usize,
     permission_focus: FocusHandle,
     configuration_notice_seen: Option<(String, String)>,
-    /// Every chat's unsent draft (see [`draft_store`]); memory-only.
+    /// Every chat's unsent draft (see [`draft_store`]).
     pub(crate) drafts: DraftStore,
+    /// Where those drafts are on disk (see [`draft_disk`]).
+    kept: draft_disk::Kept,
+    /// The next save of a changed draft.
+    draft_save: Option<Task<()>>,
     /// First-page PDF thumbnails, scoped to the currently visible draft.
     document_thumbnails: HashMap<String, Option<std::sync::Arc<gpui::Image>>>,
     appshot_entrances: HashMap<String, Instant>,
@@ -7088,6 +7094,7 @@ pub struct Composer {
     /// SNAP instead of morphing (see [`ROUTE_SNAP_MS`]).
     route_snap_until: Option<Instant>,
     _observe: Subscription,
+    _draft_quit: Subscription,
     _context_usage: Subscription,
     _pickers_observe: Subscription,
     /// The footer's rings: plan usage of the session harness's live
@@ -7582,6 +7589,7 @@ impl Composer {
             }
             self.drafts.discard(key);
         }
+        self.draft_changed(cx);
         if active {
             self.cloud = Default::default();
             self.cloud_canvas_key = None;
@@ -7707,6 +7715,7 @@ impl Composer {
             }
         });
         cx.on_release(|this, cx| {
+            this.flush_drafts(true, cx);
             this.input.update(cx, |input, _| input.cancel_dictation());
             this.release_queue_previews(cx);
         })
@@ -7738,6 +7747,7 @@ impl Composer {
                 this.add_menu_open = false;
             }
             this.on_input_edited(cx);
+            this.note_draft_settings(cx);
             cx.notify();
         });
         let picker_focus = cx.subscribe(
@@ -7775,6 +7785,7 @@ impl Composer {
             this.release_held_send(cx);
             this.on_state_changed(cx);
             this.purge_vanished_chats(cx);
+            this.sync_draft_disk(cx);
         });
         let context_usage = cx.subscribe(
             &state,
@@ -7962,6 +7973,8 @@ impl Composer {
             advance_task: None,
             send_task: None,
             cloud: Default::default(),
+            kept: Default::default(),
+            draft_save: None,
             computers: Default::default(),
             computer_focus: cx.focus_handle(),
             focus_computer_approval: false,
@@ -8017,6 +8030,10 @@ impl Composer {
             morph_clock: Instant::now(),
             route_snap_until: None,
             _observe: observe,
+            _draft_quit: cx.on_app_quit(|this, cx| {
+                this.flush_drafts(false, cx);
+                std::future::ready(())
+            }),
             _context_usage: context_usage,
             _pickers_observe: pickers_observe,
             account_usage,
@@ -8078,6 +8095,7 @@ impl Composer {
                 composer.adopt_staged_attachments(key, staged, cx);
             }
         }
+        composer.sync_draft_disk(cx);
         composer
     }
 
@@ -8177,6 +8195,7 @@ impl Composer {
         // the displaced draft; it must not be lost or change the in-flight edit.
         self.drafts
             .add_capture(&key, appshot, self.queue_edit_finishing);
+        self.draft_changed(cx);
         self.failure = None;
         self.failure_key = None;
         cx.notify();
@@ -8267,6 +8286,7 @@ impl Composer {
     /// Move a draft and its notes to another key.
     fn rekey_draft(&mut self, from: &str, to: &str, cx: &mut Context<Self>) {
         self.drafts.rekey(from, to);
+        self.kept.rekey(from, to);
         self.state.update(cx, |state, cx| {
             state.rekey_draft_items(from, to);
             cx.notify();
@@ -8515,6 +8535,7 @@ impl Composer {
         self.input.update(cx, |input, cx| {
             input.set_attachment_chips(&scope, attachments, cx)
         });
+        self.draft_changed(cx);
         // A cloud chat's files upload as soon as they're attached.
         self.reconcile_pre_uploads(cx);
     }
@@ -8552,6 +8573,7 @@ impl Composer {
             return;
         }
         self.drafts.remove_capture(&self.current_key, id);
+        self.draft_changed(cx);
         cx.notify();
     }
 
@@ -8614,6 +8636,7 @@ impl Composer {
     /// raw image bytes, and a deleted chat's stage could never be sent again.
     pub fn purge_chat(&mut self, chat_id: &str, cx: &mut Context<Self>) {
         self.drafts.discard(chat_id);
+        self.forget_draft(chat_id, cx);
         self.state.update(cx, |state, _| {
             state.purge_review_comments(chat_id);
         });
@@ -9249,6 +9272,7 @@ impl Composer {
     }
 
     fn on_input_edited(&mut self, cx: &mut Context<Self>) {
+        self.draft_changed(cx);
         self.reconcile_attachment_mentions(cx);
         self.refresh_typed_lists(cx);
         if self.wizard.is_some() || self.intern_answering(cx) {
@@ -10460,12 +10484,14 @@ impl Composer {
                 .unwrap_or_else(|| self.input.read(cx).text().to_owned());
             self.drafts.save_text(&self.current_key, text);
         }
+        self.save_drafts(cx);
         self.cloud.task = None;
         self.cloud.pause_task = None;
         let saved = ProfileDrafts {
             sending: self.sending,
             cloud: std::mem::take(&mut self.cloud),
             drafts: std::mem::take(&mut self.drafts),
+            kept: std::mem::take(&mut self.kept),
             appshot_entrances: std::mem::take(&mut self.appshot_entrances),
             cleared_drafts: std::mem::take(&mut self.cleared_drafts),
             cloud_canvas_key: std::mem::take(&mut self.cloud_canvas_key),
@@ -10479,6 +10505,7 @@ impl Composer {
         self.sending = restored.sending;
         self.cloud = restored.cloud;
         self.drafts = restored.drafts;
+        self.kept = restored.kept;
         self.appshot_entrances = restored.appshot_entrances;
         self.cleared_drafts = restored.cleared_drafts;
         self.cloud_canvas_key = restored.cloud_canvas_key;
@@ -11445,6 +11472,14 @@ impl Composer {
         if self.pickers.read(cx).preparing_source(cx) {
             return false;
         }
+        let missing = self
+            .staged()
+            .iter()
+            .find_map(|file| Some(file.missing()?.why.sentence(&file.name)));
+        if let Some(why) = missing.filter(|_| !keep_draft) {
+            self.refuse(send_plan::Refusal::FileMissing(why), cx);
+            return false;
+        }
         let cloud_handled = if keep_draft {
             self.keeping_draft(cx, |this, cx| {
                 this.send_cloud_task_as(text.clone(), queue, steer, cx)
@@ -11826,34 +11861,26 @@ impl Composer {
                         })
                         .ok();
                     }
-                    if let Some(target) = engine.cloud_target() {
-                        attachment_paths = cloud::send_upload::upload_for_engine(
-                            &this, cx, &engine, &target, &staged, progress,
-                        )
-                        .await
-                        .inspect_err(|error| {
-                            tracing::warn!(%error, "attachment upload failed");
-                        })?;
-                    } else {
-                        for (att, upload_id) in staged.iter().zip(&upload_ids) {
-                            match uploads::upload_attachment(
-                                &engine,
-                                cx.background_executor(),
-                                uploads::Destination::device(host_device_id.as_deref()),
-                                upload_id,
-                                att,
-                                Some(progress.clone()),
-                            )
+                    let executor = cx.background_executor().clone();
+                    let upload = uploads::for_chat(
+                        &executor,
+                        &engine,
+                        host_device_id.as_deref(),
+                        &staged,
+                        &upload_ids,
+                        progress,
+                    );
+                    let uploaded = if engine.cloud_target().is_some() {
+                        cloud::send_upload::painting(&this, cx, upload)
                             .await
-                            {
-                                Ok(path) => attachment_paths.push(path),
-                                Err(err) => {
-                                    tracing::warn!(name = %att.name, error = %err, "attachment upload failed");
-                                    return Err(format!("{} couldn't be uploaded: {err}", att.name));
-                                }
-                            }
-                        }
-                    }
+                            .map_err(|_| "This chat closed before its files uploaded.".to_owned())?
+                    } else {
+                        // Goes on even if this window closes meanwhile.
+                        upload.await
+                    };
+                    attachment_paths = uploaded.inspect_err(|error| {
+                        tracing::warn!(%error, "attachment upload failed");
+                    })?;
                     // Seed the transcript cache from local bytes so the sent
                     // bubble's thumbnails never round-trip (seedTranscript-
                     // Attachment in the original send path).
@@ -12459,6 +12486,7 @@ impl Composer {
                             if bin.drafts.text(&key).is_empty() {
                                 bin.drafts.save_text(&key, recovered);
                             }
+                            composer.save_profile_drafts(&send_profile_scope, cx);
                         }
                     }
                     return;

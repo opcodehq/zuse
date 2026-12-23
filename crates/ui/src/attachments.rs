@@ -13,7 +13,7 @@
 
 use crate::localization::message as tr;
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use zuse_i18n::messages as msg;
@@ -278,6 +278,48 @@ pub fn user_message_rail_text(content: &str) -> String {
 pub enum AttachmentContent {
     Image(Arc<Image>),
     File(Arc<Vec<u8>>),
+    /// A restored draft's file whose bytes this computer no longer has. It
+    /// stays on the draft, saying why, until the user removes it.
+    Missing(Arc<MissingFile>),
+}
+
+/// What a draft remembers of a file it can't read back.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MissingFile {
+    pub why: MissingReason,
+    /// Where it was attached from. Back there unchanged, it is found again.
+    pub path: Option<PathBuf>,
+    pub sha256: String,
+    pub size: u64,
+    /// The image format's extension, for an image.
+    pub image: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MissingReason {
+    /// Nothing is at its path anymore.
+    Gone,
+    /// The file at its path isn't the one that was attached.
+    Changed,
+    /// It is there but can't be read.
+    Unreadable,
+    /// It was pasted, and the draft's own copy is lost.
+    CopyLost,
+    /// It was pasted, and the draft was too large to keep a copy.
+    NotKept,
+}
+
+impl MissingReason {
+    /// Why `name` can't be sent, in words for the user.
+    pub fn sentence(self, name: &str) -> String {
+        match self {
+            Self::Gone => format!("{name} is no longer where you attached it from."),
+            Self::Changed => format!("{name} has changed since you attached it."),
+            Self::Unreadable => format!("{name} can’t be read anymore."),
+            Self::CopyLost => format!("{name} could not be restored."),
+            Self::NotKept => format!("{name} was too large to keep with this draft."),
+        }
+    }
 }
 
 /// A file staged in the composer, before upload.
@@ -294,6 +336,9 @@ pub struct StagedAttachment {
     pub mention: Option<u32>,
     /// A local checkpoint can only launch a private workspace chat.
     pub(crate) workspace_handoff: bool,
+    /// The local file whose bytes `content` is, exactly. A saved draft names
+    /// it instead of keeping a copy.
+    pub(crate) source: Option<Arc<Path>>,
 }
 
 impl StagedAttachment {
@@ -301,14 +346,28 @@ impl StagedAttachment {
         match &self.content {
             AttachmentContent::Image(image) => &image.bytes,
             AttachmentContent::File(bytes) => bytes,
+            AttachmentContent::Missing(_) => &[],
         }
+    }
+
+    /// Why this file can't be sent, when its bytes are gone.
+    pub(crate) fn missing(&self) -> Option<&Arc<MissingFile>> {
+        match &self.content {
+            AttachmentContent::Missing(missing) => Some(missing),
+            _ => None,
+        }
+    }
+
+    fn from_path(mut self, path: &Path) -> Self {
+        self.source = std::path::absolute(path).ok().map(Arc::from);
+        self
     }
 
     /// The picture, for attachments that are images.
     pub fn image(&self) -> Option<&Arc<Image>> {
         match &self.content {
             AttachmentContent::Image(image) => Some(image),
-            AttachmentContent::File(_) => None,
+            AttachmentContent::File(_) | AttachmentContent::Missing(_) => None,
         }
     }
 
@@ -319,6 +378,7 @@ impl StagedAttachment {
             content,
             mention: None,
             workspace_handoff: false,
+            source: None,
         }
     }
 
@@ -382,6 +442,7 @@ pub fn stage_file(path: &Path) -> Result<StagedAttachment, String> {
         let png =
             bmp_to_png(image).map_err(|_| format!("{} is not a valid image.", staged.name))?;
         staged.content = AttachmentContent::Image(Arc::new(png));
+        staged.source = None;
         staged.name = Path::new(&staged.name)
             .with_extension("png")
             .to_string_lossy()
@@ -421,14 +482,15 @@ pub fn stage_file_verbatim(path: &Path) -> Result<StagedAttachment, String> {
     Ok(StagedAttachment::from_image(
         ensure_extension(&name, format),
         Image::from_bytes(format, bytes),
-    ))
+    )
+    .from_path(path))
 }
 
 /// Stage any other regular file as opaque bytes.
 fn stage_plain_file(path: &Path) -> Result<StagedAttachment, String> {
     let name = file_name(path, "file");
     let bytes = read_regular_file(path, &name)?;
-    Ok(StagedAttachment::from_file(&name, bytes))
+    Ok(StagedAttachment::from_file(&name, bytes).from_path(path))
 }
 
 /// Stage an image pasted from the clipboard. A BMP (what Windows puts there for
@@ -501,6 +563,7 @@ pub(crate) fn shrink_for_cloud(files: Vec<StagedAttachment>) -> Vec<StagedAttach
                         file.name = with_image_extension(&file.name, smaller.format);
                     }
                     file.content = AttachmentContent::Image(Arc::new(smaller));
+                    file.source = None;
                 }
                 file
             })

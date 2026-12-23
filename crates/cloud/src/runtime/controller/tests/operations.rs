@@ -104,7 +104,11 @@ async fn a_record_alone_does_not_let_the_controller_begin_a_backup() {
     for _ in 0..4 {
         lab.controller_turn().await;
     }
-    let late = lab.w.runtime.begin_recovery("ws-bob", clock(), true).await;
+    let late = lab
+        .w
+        .runtime
+        .begin_recovery_by("ws-bob", clock(), true)
+        .await;
     assert!(late.unwrap().is_none());
     assert_eq!(lab.everything().await, before, "two act on this computer");
     lab.close().await;

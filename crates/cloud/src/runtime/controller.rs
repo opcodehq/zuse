@@ -187,7 +187,7 @@ impl RuntimeControl {
             Hand::Continue => self.continue_operation(adapters, turn, clock).await,
             Hand::Capture => {
                 if self
-                    .begin_recovery(turn.computer(), clock(), true)
+                    .begin_recovery_by(turn.computer(), clock(), true)
                     .await?
                     .is_none()
                 {
