@@ -912,7 +912,7 @@ const LOADING_MESSAGES: [&str; 4] = [
     "Checking the result…",
 ];
 const STATUS_REFRESH_MS: i64 = 90_000;
-pub(super) use crate::intern_chat::{ACCESS_CHANGED, TRY_AGAIN, TaskEnd, refusal_text};
+pub(super) use crate::intern_chat::{TaskEnd, refusal_text};
 /// The task command a Slack request is sent as: stable, so it is admitted
 /// once however often this pass runs.
 pub(super) fn request_command(e: &Event) -> String {

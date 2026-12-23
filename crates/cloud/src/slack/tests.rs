@@ -2606,7 +2606,7 @@ fn slack_failures_read_as_what_to_do_never_as_codes() {
     // what the apps tell their sender, not to try again.
     let outdated = refusal_text("server_command_admission_update_required");
     assert!(outdated.contains("Start a new thread"), "{outdated}");
-    assert_ne!(outdated, super::worker::TRY_AGAIN);
+    assert_ne!(outdated, crate::intern_chat::TRY_AGAIN);
 }
 
 /// A reply in an Intern's thread that mentions someone else and not Zuse is
