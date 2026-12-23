@@ -756,7 +756,16 @@ async fn a_crash_before_the_reply_reached_disk_still_auto_resumes() {
 
 struct UsageLimitedHarness {
     requests: RequestLog,
-    reset: Option<i64>,
+    /// How long after the limit is reported it resets.
+    reset_in: Option<Duration>,
+    clock: Arc<Mutex<LimitClock>>,
+}
+/// The harness's own times: the reset it reported with the limit, and when
+/// the continuation reached it.
+#[derive(Default)]
+struct LimitClock {
+    resets_at: Option<i64>,
+    resumed_at: Option<i64>,
 }
 #[async_trait]
 impl Harness for UsageLimitedHarness {
@@ -785,6 +794,11 @@ impl Harness for UsageLimitedHarness {
     ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
         let first = self.requests.lock().unwrap().is_empty();
         if !first {
+            self.clock
+                .lock()
+                .unwrap()
+                .resumed_at
+                .get_or_insert_with(|| chrono::Utc::now().timestamp_millis());
             return RecordingHarness {
                 requests: self.requests.clone(),
                 session_id: "limited-session".into(),
@@ -794,6 +808,12 @@ impl Harness for UsageLimitedHarness {
             .await;
         }
         self.requests.lock().unwrap().push(request.clone());
+        // Counted from here, not from the start of the test: a reset that has
+        // already passed when the limit is recorded schedules nothing.
+        let resets_at = self
+            .reset_in
+            .map(|after| chrono::Utc::now().timestamp_millis() + after.as_millis() as i64);
+        self.clock.lock().unwrap().resets_at = resets_at;
         Ok(futures::stream::iter(vec![
             Ok(AgentEvent::SessionStarted {
                 harness: HarnessId::Mock,
@@ -803,9 +823,7 @@ impl Harness for UsageLimitedHarness {
                 session_id: "limited-session".into(),
                 assistant_message_id: "limited-assistant".into(),
             }),
-            Ok(AgentEvent::UsageLimit {
-                resets_at: self.reset,
-            }),
+            Ok(AgentEvent::UsageLimit { resets_at }),
             Ok(AgentEvent::Done {
                 status: DoneStatus::Errored,
                 result: None,
@@ -819,11 +837,17 @@ impl Harness for UsageLimitedHarness {
 fn assemble_usage_limited(
     dir: &std::path::Path,
     requests: RequestLog,
-    reset: Option<i64>,
-) -> EngineCore {
+    reset_in: Option<Duration>,
+) -> (EngineCore, Arc<Mutex<LimitClock>>) {
     let registry = HarnessRegistry::new();
-    registry.register(Arc::new(UsageLimitedHarness { requests, reset }));
-    EngineCore::assemble(dir, Arc::new(registry), HarnessId::Mock, None).unwrap()
+    let clock: Arc<Mutex<LimitClock>> = Default::default();
+    registry.register(Arc::new(UsageLimitedHarness {
+        requests,
+        reset_in,
+        clock: clock.clone(),
+    }));
+    let core = EngineCore::assemble(dir, Arc::new(registry), HarnessId::Mock, None).unwrap();
+    (core, clock)
 }
 async fn wait_usage_limit(core: &EngineCore) {
     wait_for(
@@ -840,11 +864,8 @@ async fn wait_usage_limit(core: &EngineCore) {
 async fn usage_limit_stop_cancels_its_schedule() {
     let tmp = tempfile::tempdir().unwrap();
     let requests: RequestLog = Default::default();
-    let core = assemble_usage_limited(
-        tmp.path(),
-        requests.clone(),
-        Some(chrono::Utc::now().timestamp_millis() + 60_000),
-    );
+    let (core, _) =
+        assemble_usage_limited(tmp.path(), requests.clone(), Some(Duration::from_secs(60)));
     pre_title(&core);
     core.sessions.set_usage_resume(None, true).unwrap();
     queue_run(&core, "stop this", "/tmp", "limited-user");
@@ -859,20 +880,25 @@ async fn usage_limit_stop_cancels_its_schedule() {
 async fn usage_limit_auto_resume_waits_for_reset_and_dispatches_once() {
     let tmp = tempfile::tempdir().unwrap();
     let requests: RequestLog = Default::default();
-    let reset = chrono::Utc::now().timestamp_millis() + 2000;
-    let core = assemble_usage_limited(tmp.path(), requests.clone(), Some(reset));
+    let (core, clock) =
+        assemble_usage_limited(tmp.path(), requests.clone(), Some(Duration::from_secs(2)));
     pre_title(&core);
     queue_run(&core, "finish the task", "/tmp", "limited-user");
     wait_usage_limit(&core).await;
     core.sessions.set_usage_resume(Some(CHAT), true).unwrap();
-    assert_eq!(requests.lock().unwrap().len(), 1);
-    assert!(chrono::Utc::now().timestamp_millis() < reset);
     wait_for(
         || requests.lock().unwrap().len() == 2,
         "scheduled usage continuation",
     )
     .await;
-    assert!(chrono::Utc::now().timestamp_millis() >= reset);
+    // Both times are the harness's own. Comparing the test's clock with a
+    // reset fixed before the engine was even assembled fails whenever the
+    // steps before the limit take longer than the reset is away.
+    let (reset, resumed) = {
+        let clock = clock.lock().unwrap();
+        (clock.resets_at.unwrap(), clock.resumed_at.unwrap())
+    };
+    assert!(resumed >= reset, "continued {} ms early", reset - resumed);
     assert_eq!(
         requests.lock().unwrap()[1].resume.as_deref(),
         Some("limited-session")
