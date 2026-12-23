@@ -92,9 +92,13 @@ fn stale_sign_in_folders_are_swept_and_others_are_left_alone() {
     let stale = parent.path().join(format!("{SIGN_IN_SCRATCH_PREFIX}old"));
     std::fs::create_dir(&stale).unwrap();
     std::fs::write(stale.join("antigravity-oauth-token"), TOKEN).unwrap();
+    // Two hours old, not "older than now": a wall clock set back a little
+    // makes a folder from this instant one from the future.
+    let old = std::time::SystemTime::now() - Duration::from_secs(2 * 3600);
+    std::fs::File::open(&stale).unwrap().set_modified(old).unwrap();
     let unrelated = parent.path().join("zuse-auth-socket");
     std::fs::create_dir(&unrelated).unwrap();
-    sweep_sign_in_scratch(parent.path(), Duration::ZERO);
+    sweep_sign_in_scratch(parent.path(), Duration::from_secs(3600));
     assert!(!stale.exists());
     assert!(unrelated.exists());
     // A folder in use (younger than the limit) survives.
