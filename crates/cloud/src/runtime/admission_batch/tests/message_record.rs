@@ -878,6 +878,13 @@ pub(super) async fn lease(
     f: &Fixture,
     now: i64,
 ) -> Vec<zuse_protocol::cloud_commands::RuntimeLease> {
+    asked(f, now).await.unwrap()
+}
+/// The computer asks for what waits for it; the server may refuse.
+async fn asked(
+    f: &Fixture,
+    now: i64,
+) -> Result<Vec<zuse_protocol::cloud_commands::RuntimeLease>, ApiError> {
     let request = zuse_protocol::cloud_commands::LeaseRequest {
         complete_swap_token: None,
         control_only: false,
@@ -887,11 +894,10 @@ pub(super) async fn lease(
         after_revision: None,
         settings_after: None,
     };
-    f.control
+    Ok(f.control
         .command_lease(WS, "runtime-fixture", &request, now)
-        .await
-        .unwrap()
-        .leases
+        .await?
+        .leases)
 }
 pub(super) async fn progress(
     f: &Fixture,
@@ -1059,6 +1065,87 @@ async fn a_restarted_computer_keeps_the_messages_it_had() {
     assert!(lease(&f, f.now + 7).await.is_empty());
     assert_eq!(attempt(&f, "run:old").await["state"], "outcome-unknown");
     let old = record(&f, "m:run:old").await;
+    assert_eq!((old.state, old.attempt), (w::MessageState::Accepted, 2));
+    f.close().await;
+}
+
+/// A computer killed with a command it took and never answered for starts
+/// again, keeps the command and says that it starts it before it asks for
+/// more. Its lease is still answered: the command is handed to it once more
+/// for its answer, and what is sent next reaches it.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_restarted_computer_that_reports_a_kept_command_first_still_gets_its_lease() {
+    let f = idle().await;
+    restarted(&f, 1, true).await;
+    send(&f, run("run:kept", &[]), f.now).await.unwrap();
+    let first = lease(&f, f.now).await;
+    assert_eq!(first.len(), 1);
+
+    restarted(&f, 2, true).await;
+    progress(&f, "run:kept", 1, E::Starting, None, f.now + 1)
+        .await
+        .unwrap();
+    let again = asked(&f, f.now + 2)
+        .await
+        .expect("the lease is answered after the computer reported the command it kept");
+    assert_eq!(again.len(), 1, "handed to the computer that keeps it");
+    assert_eq!(again[0].command.command_id, "run:kept");
+    assert_eq!(again[0].runtime_generation, 2);
+    assert_ne!(again[0].lease_token, first[0].lease_token);
+    assert_eq!(attempt(&f, "run:kept").await["state"], "starting");
+    let ack = zuse_protocol::cloud_commands::RuntimeAcknowledgment {
+        command_id: "run:kept".into(),
+        lease_token: again[0].lease_token.clone(),
+        fingerprint: again[0].command.fingerprint.clone(),
+        state: zuse_protocol::cloud_commands::AcknowledgmentState::Applied,
+        category: None,
+        result_iv: None,
+        result_ciphertext: None,
+    };
+    f.control
+        .command_ack(WS, "runtime-fixture", &ack, f.now + 2)
+        .await
+        .unwrap();
+    // Answered for, it is not handed out a third time.
+    assert!(asked(&f, f.now + 2).await.unwrap().is_empty());
+    progress(&f, "run:kept", 2, E::Running, None, f.now + 3)
+        .await
+        .unwrap();
+    progress(&f, "run:kept", 3, E::Completed, None, f.now + 4)
+        .await
+        .unwrap();
+    let done = record(&f, "m:run:kept").await;
+    assert_eq!((done.state, done.attempt), (w::MessageState::Finished, 1));
+
+    // The same, and the kept command is over before the computer asks: it
+    // is not handed out again, and the next message is.
+    send(&f, run("run:ended", &[]), f.now + 5).await.unwrap();
+    assert_eq!(lease(&f, f.now + 5).await.len(), 1);
+    restarted(&f, 3, true).await;
+    for (revision, state) in [(1, E::Starting), (2, E::Running), (3, E::Completed)] {
+        progress(&f, "run:ended", revision, state, None, f.now + 6)
+            .await
+            .unwrap();
+    }
+    assert!(asked(&f, f.now + 7).await.unwrap().is_empty());
+    send(&f, run("run:next", &[]), f.now + 8).await.unwrap();
+    let next = asked(&f, f.now + 8).await.unwrap();
+    assert_eq!(next.len(), 1, "the next message reaches the computer");
+    assert_eq!(next[0].command.command_id, "run:next");
+
+    // A runtime from before computers kept their messages: the report of
+    // what it had is the one thing refused, its lease is answered, and the
+    // message waits to run again as its next attempt.
+    restarted(&f, 4, false).await;
+    let stale = progress(&f, "run:next", 1, E::Starting, None, f.now + 9).await;
+    assert_eq!(
+        stale.unwrap_err().code,
+        "cloud_task_progress_runtime_fenced"
+    );
+    asked(&f, f.now + 9).await.unwrap();
+    assert_eq!(attempt(&f, "run:next").await["state"], "outcome-unknown");
+    let old = record(&f, "m:run:next").await;
     assert_eq!((old.state, old.attempt), (w::MessageState::Accepted, 2));
     f.close().await;
 }

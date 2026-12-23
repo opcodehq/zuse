@@ -1762,8 +1762,7 @@ case!(
         let reply = deliver(world).await?;
         expect(
             world,
-            receipt(&reply) == Some(MessageState::Held)
-                && state(world, &steer) == Some(S::Waiting),
+            receipt(&reply) == Some(MessageState::Held) && state(world, &steer) == Some(S::Waiting),
             &format!(
                 "the steer with a file to be accepted and held until the turn ends; the answer was {}, the record is {:?}",
                 said(&reply),
@@ -1777,5 +1776,202 @@ case!(
             state(world, &steer) == Some(S::Finished),
             "the steer with a file to run as the next turn and finish",
         )?;
+    }
+);
+
+/// A released app's request that is no message, and the server's answer.
+async fn old_app(
+    world: &mut World<'_>,
+    command: &str,
+    action: Value,
+) -> Result<Result<Value, String>, String> {
+    world
+        .step(Step::OldApp {
+            command: command.into(),
+            action,
+        })
+        .await?;
+    Ok(world.old_app.clone().unwrap())
+}
+
+async fn reads_paused(world: &World<'_>) -> Result<bool, String> {
+    server::paused(&world.servers[0], &world.db.ids).await
+}
+
+// A person pauses the queue (a released app's request). The read says so,
+// nothing that waits is sent when the turn ends, and the next message a
+// person sends ends the pause: everything runs, in order.
+case!(
+    paused_queue_sends_nothing_until_a_person_sends,
+    old = false,
+    |world| {
+        launch_done(world).await?;
+        let m1 = send(world, 0, false).await?;
+        bring(world, &m1, Phase::Running).await?;
+        let m2 = send(world, 1, false).await?;
+        expect(world, !reads_paused(world).await?, "a queue that is not paused to read so")?;
+        let said = old_app(world, "pause-1", json!({"type":"pause-queue","paused":true})).await?;
+        expect(
+            world,
+            said.is_ok() && reads_paused(world).await?,
+            &format!("the pause to be taken and the read to say paused; the answer was {said:?}"),
+        )?;
+        bring(world, &m1, Phase::Ended).await?;
+        world.step(Step::Drain(0)).await?;
+        world.step(Step::Lease).await?;
+        expect(
+            world,
+            state(world, &m2) == Some(S::Waiting),
+            &format!(
+                "M2 to wait while the queue is paused; it is {:?}",
+                state(world, &m2)
+            ),
+        )?;
+        let m3 = send(world, 0, false).await?;
+        expect(
+            world,
+            !reads_paused(world).await?,
+            "a message a person sends to end the pause",
+        )?;
+        bring(world, &m2, Phase::Ended).await?;
+        bring(world, &m3, Phase::Ended).await?;
+        expect(
+            world,
+            state(world, &m2) == Some(S::Finished) && state(world, &m3) == Some(S::Finished),
+            "M2, then M3, to run once the pause ended",
+        )?;
+    }
+);
+
+// A released app holds a waiting message open for editing. A person on a
+// new app edits it: that act wins at once, and the released app's finish is
+// refused by the lease it no longer has.
+case!(
+    act_of_a_new_app_ends_a_released_apps_edit,
+    old = false,
+    |world| {
+        launch_done(world).await?;
+        let m1 = send(world, 0, false).await?;
+        bring(world, &m1, Phase::Running).await?;
+        let m2 = send(world, 1, false).await?;
+        let revision = world.last.messages[&m2].row["revision"].clone();
+        let begun = old_app(
+            world,
+            "begin-edit-1",
+            json!({"type":"begin-edit","queueId":m2,"revision":revision,
+                "editorDeviceId":"old-device","editorInstanceId":"old-instance"}),
+        )
+        .await?;
+        let lease = begun
+            .as_ref()
+            .ok()
+            .and_then(|answer| answer.to_string().split("\"leaseId\":\"").nth(1).map(str::to_owned))
+            .and_then(|rest| rest.split('"').next().map(str::to_owned));
+        expect(
+            world,
+            lease.is_some() && world.last.messages[&m2].row["edit_lease_hash"].is_string(),
+            &format!("the released app to hold the edit; the answer was {begun:?}"),
+        )?;
+        let reply = press(world, 0, &m2, 3).await?;
+        expect(
+            world,
+            receipt(&reply).is_some() && world.last.messages[&m2].row["edit_lease_hash"].is_null(),
+            &format!(
+                "the new app's edit to be taken and to end the released app's edit; the answer was {}",
+                said(&reply)
+            ),
+        )?;
+        let edited = world.model.known[&m2].text.clone();
+        expect(
+            world,
+            edited.contains("(edit"),
+            &format!("M2 to carry the new app's text; the model has {edited:?}"),
+        )?;
+        let revision = world.last.messages[&m2].row["revision"].clone();
+        let finish = old_app(
+            world,
+            "finish-edit-1",
+            json!({"type":"edit","queueId":m2,"revision":revision,"leaseId":lease,
+                "input":{"text":"the released app's text"}}),
+        )
+        .await?;
+        expect(
+            world,
+            finish.is_err(),
+            &format!("the released app's finish to be refused; the answer was {finish:?}"),
+        )?;
+        bring(world, &m1, Phase::Ended).await?;
+        let command = bring(world, &m2, Phase::Ended).await?;
+        expect(
+            world,
+            world.computer.journal[&command].text == edited,
+            &format!(
+                "M2 to run with the new app's text; it ran with {:?}",
+                world.computer.journal[&command].text
+            ),
+        )?;
+    }
+);
+
+// An older app queued a message under a queue id of its own. An act that
+// names the queue id reaches that message.
+case!(
+    act_names_a_message_by_its_queue_id,
+    old = false,
+    |world| {
+        launch_done(world).await?;
+        let m1 = send(world, 0, false).await?;
+        bring(world, &m1, Phase::Running).await?;
+        let m2 = send(world, 1, false).await?;
+        world
+            .step(Step::Compose {
+                client: 0,
+                file: false,
+                plan: false,
+                queue: true,
+            })
+            .await?;
+        let m3 = world.clients[0].outbox.last().unwrap().id.clone();
+        world.step(Step::Send { client: 0 }).await?;
+        if let Some(Packet::Submit { shape, .. }) = world.requests.last_mut() {
+            *shape = server::OWN_QUEUE_ID;
+        }
+        deliver(world).await?;
+        let queue = format!("q:{m3}");
+        expect(
+            world,
+            state(world, &m3) == Some(S::Waiting) && world.last.messages[&m3].row["queue_id"] == queue.as_str(),
+            &format!(
+                "M3 to wait under its own queue id; it is {:?}, queue id {}",
+                state(world, &m3),
+                world.last.messages.get(&m3).map_or(Value::Null, |seen| seen.row["queue_id"].clone())
+            ),
+        )?;
+        // Move it to the head of the line, naming it by its queue id.
+        world
+            .step(Step::Press {
+                client: 0,
+                id: m3.clone(),
+                verb: 2,
+            })
+            .await?;
+        if let Some(Packet::Act { message, .. }) = world.requests.last_mut() {
+            *message = queue.clone();
+        }
+        let reply = deliver(world).await?;
+        expect(
+            world,
+            receipt(&reply).is_some()
+                && world.last.messages[&m3].position < world.last.messages[&m2].position,
+            &format!(
+                "the move that names the queue id to be taken; the answer was {}, M3 is at {}, M2 at {}",
+                said(&reply),
+                world.last.messages[&m3].position,
+                world.last.messages[&m2].position
+            ),
+        )?;
+        bring(world, &m1, Phase::Ended).await?;
+        bring(world, &m3, Phase::Ended).await?;
+        bring(world, &m2, Phase::Ended).await?;
     }
 );
