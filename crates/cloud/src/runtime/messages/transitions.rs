@@ -22,15 +22,15 @@ pub(in crate::runtime) struct Row<'a> {
 }
 
 /// A message that waits, last in its conversation's queue, and its revision.
-/// One a person removed and queues again takes over its own row, as its next
-/// attempt when it had been sent before. `None` when it already waits or was
-/// sent, or its queue id is another message's.
+/// One that left with its conversation and came back takes over its own row.
+/// `None` when it already waits, was sent or was cancelled, or its queue id is
+/// another message's.
 pub(in crate::runtime) async fn waiting_tx(
     conn: &mut sqlx::PgConnection,
     row: &Row<'_>,
 ) -> Result<Option<i64>, ApiError> {
     const LAST: &str = "(SELECT COALESCE(MAX(position),0)+1 FROM zuse_rust_task_command_queue WHERE workspace_id=$1 AND session_id=$2)";
-    let again: Option<i64> = sqlx::query_scalar(&format!("UPDATE zuse_rust_task_command_queue q SET state='queued',claimed_command_id=NULL,queue_id=$3,actor_id=$5,actor=$6,revision=revision+1,position={LAST},hold_for_turn_end=$7,ciphertext=$8,origin=$9,retry_cause=NULL,held_reason=NULL,wake_owed=false,wake_spent=false,cancelled_at=NULL,edit_lease_hash=NULL,edit_actor_id=NULL,edit_device_id=NULL,edit_instance_id=NULL,edit_expires_at=NULL,created_at=$10,updated_at=$10 WHERE workspace_id=$1 AND session_id=$2 AND message_id=$4 AND state='deleted' AND NOT EXISTS(SELECT 1 FROM zuse_rust_task_command_queue other WHERE other.workspace_id=$1 AND other.session_id=$2 AND other.queue_id=$3 AND other.message_id<>$4) RETURNING revision::bigint"))
+    let again: Option<i64> = sqlx::query_scalar(&format!("UPDATE zuse_rust_task_command_queue q SET state='queued',claimed_command_id=NULL,queue_id=$3,actor_id=$5,actor=$6,revision=revision+1,position={LAST},hold_for_turn_end=$7,ciphertext=$8,origin=$9,retry_cause=NULL,held_reason=NULL,wake_owed=false,wake_spent=false,cancelled_at=NULL,edit_lease_hash=NULL,edit_actor_id=NULL,edit_device_id=NULL,edit_instance_id=NULL,edit_expires_at=NULL,created_at=$10,updated_at=$10 WHERE workspace_id=$1 AND session_id=$2 AND message_id=$4 AND state='deleted' AND cancelled_at IS NULL AND NOT EXISTS(SELECT 1 FROM zuse_rust_task_command_queue other WHERE other.workspace_id=$1 AND other.session_id=$2 AND other.queue_id=$3 AND other.message_id<>$4) RETURNING revision::bigint"))
         .bind(row.workspace).bind(row.session).bind(row.queue_id).bind(row.message_id).bind(row.actor_id).bind(&row.actor)
         .bind(row.hold_for_turn_end).bind(&row.ciphertext).bind(row.origin).bind(row.now).fetch_optional(&mut *conn).await?;
     if again.is_some() {
@@ -42,15 +42,16 @@ pub(in crate::runtime) async fn waiting_tx(
     Ok((added.rows_affected() == 1).then_some(1))
 }
 
-/// A message sealed as `command` the moment it was accepted. One a person
-/// removed and sends again takes over its own row, so the conversation never
-/// has two under one id. False when it already waits or was sent.
+/// A message sealed as `command` the moment it was accepted. One that left
+/// with its conversation and came back takes over its own row, so the
+/// conversation never has two under one id. False when it already waits, was
+/// sent or was cancelled.
 pub(in crate::runtime) async fn sent_at_once_tx(
     conn: &mut sqlx::PgConnection,
     row: &Row<'_>,
     command: &str,
 ) -> Result<bool, ApiError> {
-    let added = sqlx::query("INSERT INTO zuse_rust_task_command_queue AS q(workspace_id,session_id,queue_id,message_id,actor_id,actor,revision,position,state,claimed_command_id,hold_for_turn_end,ciphertext,origin,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,1,0,'claimed',$7,false,$8,$9,$10,$10) ON CONFLICT(workspace_id,session_id,message_id) DO UPDATE SET state='claimed',claimed_command_id=EXCLUDED.claimed_command_id,queue_id=EXCLUDED.queue_id,ciphertext=EXCLUDED.ciphertext,actor_id=EXCLUDED.actor_id,actor=EXCLUDED.actor,origin=EXCLUDED.origin,revision=q.revision+1,retry_cause=NULL,held_reason=NULL,wake_owed=false,wake_spent=false,cancelled_at=NULL,edit_lease_hash=NULL,edit_actor_id=NULL,edit_device_id=NULL,edit_instance_id=NULL,edit_expires_at=NULL,updated_at=EXCLUDED.updated_at WHERE q.state='deleted'")
+    let added = sqlx::query("INSERT INTO zuse_rust_task_command_queue AS q(workspace_id,session_id,queue_id,message_id,actor_id,actor,revision,position,state,claimed_command_id,hold_for_turn_end,ciphertext,origin,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,1,0,'claimed',$7,false,$8,$9,$10,$10) ON CONFLICT(workspace_id,session_id,message_id) DO UPDATE SET state='claimed',claimed_command_id=EXCLUDED.claimed_command_id,queue_id=EXCLUDED.queue_id,ciphertext=EXCLUDED.ciphertext,actor_id=EXCLUDED.actor_id,actor=EXCLUDED.actor,origin=EXCLUDED.origin,revision=q.revision+1,retry_cause=NULL,held_reason=NULL,wake_owed=false,wake_spent=false,cancelled_at=NULL,edit_lease_hash=NULL,edit_actor_id=NULL,edit_device_id=NULL,edit_instance_id=NULL,edit_expires_at=NULL,updated_at=EXCLUDED.updated_at WHERE q.state='deleted' AND q.cancelled_at IS NULL")
         .bind(row.workspace).bind(row.session).bind(row.queue_id).bind(row.message_id).bind(row.actor_id).bind(&row.actor)
         .bind(command).bind(&row.ciphertext).bind(row.origin).bind(row.now).execute(conn).await?;
     Ok(added.rows_affected() == 1)
@@ -182,6 +183,23 @@ pub(in crate::runtime) async fn remove_tx(
     let removed = sqlx::query("UPDATE zuse_rust_task_command_queue SET state='deleted',cancelled_at=$4,held_reason=NULL,revision=revision+1,edit_lease_hash=NULL,edit_actor_id=NULL,edit_device_id=NULL,edit_instance_id=NULL,edit_expires_at=NULL,updated_at=$4 WHERE workspace_id=$1 AND session_id=$2 AND queue_id=$3 AND state='queued'")
         .bind(workspace).bind(session).bind(queue_id).bind(now).execute(conn).await?;
     Ok(removed.rows_affected() == 1)
+}
+
+/// A cancel for an id this conversation has never seen: the id is remembered
+/// as cancelled, so the message can never run when it arrives after all. It
+/// says nothing (an empty sealed input) and no read shows it unless asked for
+/// by its id. False when the conversation has the id.
+pub(in crate::runtime) async fn tombstone_tx(
+    conn: &mut sqlx::PgConnection,
+    workspace: &str,
+    session: &str,
+    message: &str,
+    actor: &str,
+    now: i64,
+) -> Result<bool, ApiError> {
+    let added = sqlx::query("INSERT INTO zuse_rust_task_command_queue(workspace_id,session_id,queue_id,message_id,actor_id,revision,position,state,hold_for_turn_end,ciphertext,cancelled_at,created_at,updated_at) VALUES($1,$2,$3,$3,$4,1,0,'deleted',false,'',$5,$5,$5) ON CONFLICT DO NOTHING")
+        .bind(workspace).bind(session).bind(message).bind(actor).bind(now).execute(conn).await?;
+    Ok(added.rows_affected() == 1)
 }
 
 /// Which sealed attempts to cancel before a computer leased them.

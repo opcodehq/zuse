@@ -32,7 +32,7 @@ fn writes(sql: &str) -> Vec<(&'static str, String)> {
                         .split(['(', ','])
                         .any(|column| column.trim() == "state")
                     {
-                        let state = ["'queued'", "'claimed'"]
+                        let state = ["'queued'", "'claimed'", "'deleted'"]
                             .into_iter()
                             .find(|s| rest.contains(s));
                         found.push((
@@ -172,7 +172,11 @@ fn each_message_transition_has_exactly_one_writer() {
             &["LAUNCH", "sent_at_once_tx", "sent_tx"],
         ),
         ("queue", "carried", &["carry_tx"]),
-        ("queue", "deleted", &["carried_away_tx", "remove_tx"]),
+        (
+            "queue",
+            "deleted",
+            &["carried_away_tx", "remove_tx", "tombstone_tx"],
+        ),
         ("execution", "queued", &["LAUNCH", "attempt_tx"]),
         ("execution", "cancelled", &["cancel_tx"]),
         // The computer's answer and its reports carry the state they name.

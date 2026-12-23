@@ -624,13 +624,9 @@ impl RuntimeControl {
             );
             if let Some(messages) = messages {
                 result["messages"] = json!(messages);
-                result["messageRecordVersion"] =
-                    json!(zuse_protocol::messages::MESSAGE_RECORD_VERSION);
             }
             if let Some(settings) = settings {
                 result["conversationSettings"] = json!(settings);
-                result["conversationSettingsVersion"] =
-                    json!(zuse_protocol::messages::CONVERSATION_SETTINGS_VERSION);
             }
             result["registeredConversations"] = json!(conversations);
             result["queuePaused"] = json!(queue_paused);

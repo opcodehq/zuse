@@ -1,6 +1,6 @@
 use super::*;
 use std::path::{Component, Path};
-pub(super) fn id(value: &str) -> bool {
+pub(in crate::runtime) fn id(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 512
         && value

@@ -1,5 +1,7 @@
 //! Authenticated API command plane. No handler acquires a runtime connection.
 use super::*;
+use axum::extract::rejection::QueryRejection;
+use zuse_protocol::messages::{Act, ReadQuery, Receipt, Records, Submit};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -113,32 +115,105 @@ pub(super) async fn settings(
             .await?,
     ))
 }
-pub(super) async fn pick_settings(
+/// A refusal is a reply whose body says so; anything else keeps the body
+/// every other route answers with, which a sender reads as no answer.
+pub(super) struct NotTaken(Response);
+impl IntoResponse for NotTaken {
+    fn into_response(self) -> Response {
+        self.0
+    }
+}
+fn not_taken(message: Option<&str>) -> impl FnOnce(ApiError) -> NotTaken + '_ {
+    move |error| NotTaken(crate::runtime::messages::refusal::reply(error, message))
+}
+/// What every sender reads as malformed, never as a reason to send again.
+fn malformed<T>(body: Result<Json<T>, JsonRejection>) -> Result<T, ApiError> {
+    body.map(|Json(body)| body)
+        .map_err(|_| ApiError::bad_request(crate::runtime::messages::refusal::MALFORMED))
+}
+fn after_message(state: &AppState, id: &str, session: &str, receipt: &Receipt) {
+    if receipt.held_reason.as_deref() == Some(zuse_protocol::messages::held::COMPUTER_UPDATING) {
+        // It waits until the update commits: ask the runtime to poll now.
+        state.gateway.nudge_runtime_update(id);
+    }
+    if let Some(control) = &state.runtime {
+        control.dispatch_task_drain(id, Some(session));
+    }
+}
+/// `POST …/conversations/{session}/messages`.
+pub(super) async fn message_submit(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path((id, session)): Path<(String, String)>,
-    Json(pick): Json<zuse_protocol::messages::SettingsPick>,
-) -> Result<Json<zuse_protocol::messages::SettingsView>, ApiError> {
-    let access = state.access(&headers, AccessKind::Content).await?;
-    let now = chrono::Utc::now().timestamp_millis();
-    Ok(Json(
-        runtime(&state)?
-            .pick_settings(&id, &access, &session, &pick, now)
-            .await?,
-    ))
+    body: Result<Json<Submit>, JsonRejection>,
+) -> Result<Json<Receipt>, NotTaken> {
+    let access = state
+        .access(&headers, AccessKind::Content)
+        .await
+        .map_err(not_taken(None))?;
+    let submit = malformed(body).map_err(not_taken(None))?;
+    let message = submit.message_id.clone();
+    let receipt = runtime(&state)
+        .map_err(not_taken(Some(&message)))?
+        .message_submit(
+            &id,
+            &access,
+            &session,
+            submit,
+            chrono::Utc::now().timestamp_millis(),
+        )
+        .await
+        .map_err(not_taken(Some(&message)))?;
+    after_message(&state, &id, &session, &receipt);
+    Ok(Json(receipt))
 }
-/// A pick an earlier app made on the computer itself.
-pub(super) async fn computer_pick(
+/// `POST …/conversations/{session}/messages/{message}/act`.
+pub(super) async fn message_act(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Path(id): Path<String>,
-    Json(report): Json<zuse_protocol::messages::ComputerPick>,
-) -> Result<Json<zuse_protocol::messages::SettingsView>, ApiError> {
-    let now = chrono::Utc::now().timestamp_millis();
+    Path((id, session, message)): Path<(String, String, String)>,
+    body: Result<Json<Act>, JsonRejection>,
+) -> Result<Json<Receipt>, NotTaken> {
+    let access = state
+        .access(&headers, AccessKind::Content)
+        .await
+        .map_err(not_taken(None))?;
+    let act = malformed(body).map_err(not_taken(Some(&message)))?;
+    let receipt = runtime(&state)
+        .map_err(not_taken(Some(&message)))?
+        .message_act(
+            &id,
+            &access,
+            &session,
+            &message,
+            &act,
+            chrono::Utc::now().timestamp_millis(),
+        )
+        .await
+        .map_err(not_taken(Some(&message)))?;
+    after_message(&state, &id, &session, &receipt);
+    Ok(Json(receipt))
+}
+/// `GET …/conversations/{session}/messages?since=&ids=&limit=`.
+pub(super) async fn message_records(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((id, session)): Path<(String, String)>,
+    query: Result<Query<ReadQuery>, QueryRejection>,
+) -> Result<Json<Records>, NotTaken> {
+    let access = state
+        .access(&headers, AccessKind::Content)
+        .await
+        .map_err(not_taken(None))?;
+    let Query(query) = query
+        .map_err(|_| ApiError::bad_request(crate::runtime::messages::refusal::MALFORMED))
+        .map_err(not_taken(None))?;
     Ok(Json(
-        runtime(&state)?
-            .runtime_pick_settings(&id, runtime_bearer(&headers)?, &report, now)
-            .await?,
+        runtime(&state)
+            .map_err(not_taken(None))?
+            .message_records(&id, &access, &session, &query)
+            .await
+            .map_err(not_taken(None))?,
     ))
 }
 pub(super) async fn progress(

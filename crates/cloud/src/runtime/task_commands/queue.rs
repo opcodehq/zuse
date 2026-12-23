@@ -283,7 +283,7 @@ impl QueueStore for PgQueue<'_, '_> {
             },
         )
         .await?;
-        self.added = added.ok_or_else(|| error("cloud_task_queue_identity_conflict"))?;
+        self.added = added.ok_or_else(|| error(crate::runtime::messages::ID_TAKEN))?;
         if !row.input.attachments.is_empty() {
             // Held until this message is sent or removed.
             self.control

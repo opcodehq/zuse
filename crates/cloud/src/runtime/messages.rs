@@ -18,10 +18,14 @@ use super::*;
 use zuse_protocol::cloud_task_commands as wire;
 
 mod accept;
+mod act;
 pub(in crate::runtime) mod held;
+mod legacy;
 mod parts;
 mod promote;
 mod read;
+mod reference;
+pub mod refusal;
 mod retry;
 mod settings;
 mod state;
@@ -29,8 +33,11 @@ pub(in crate::runtime) mod transitions;
 #[cfg(test)]
 mod writers_lint;
 
-pub(in crate::runtime) use accept::{Accepted, input_of, is_message, named};
+pub(in crate::runtime) use accept::{Accepted, is_message, named};
 pub use accept::{NewMessage, Origin};
+pub(in crate::runtime) use legacy::input_of;
+pub use reference::reference;
+pub(in crate::runtime) use refusal::ID_TAKEN;
 pub(in crate::runtime) use parts::{Part, Parts};
 pub const MIGRATION: &str = concat!(
     include_str!("../../migrations/0116_message_record.sql"),
