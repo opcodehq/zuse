@@ -232,9 +232,7 @@ pub(super) struct Model {
 pub(super) fn may_wake(origin: Option<&str>) -> bool {
     matches!(
         origin,
-        Some(
-            "app" | "chat" | "launch" | "own-thread" | "report" | "automation" | "pull-request"
-        )
+        Some("app" | "chat" | "launch" | "own-thread" | "report" | "automation" | "pull-request")
     )
 }
 

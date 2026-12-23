@@ -1383,7 +1383,10 @@ case!(
         expect(
             world,
             receipt(&reply) == Some(MessageState::Cancelled),
-            &format!("the waiting message to be cancelled; the answer was {}", said(&reply)),
+            &format!(
+                "the waiting message to be cancelled; the answer was {}",
+                said(&reply)
+            ),
         )?;
         world.step(Step::Sweep(0)).await?;
         world.step(Step::Sweep(0)).await?;

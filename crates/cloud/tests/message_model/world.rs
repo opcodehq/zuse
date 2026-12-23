@@ -959,8 +959,7 @@ impl<'a> World<'a> {
                 // Not a fault of this step: an armed one is for the computer's
                 // calls and the file worker.
                 let armed = self.fault.lock().unwrap().take();
-                let reply =
-                    server::agent(&self.servers[0], &ids, &id, &text, report, now).await;
+                let reply = server::agent(&self.servers[0], &ids, &id, &text, report, now).await;
                 *self.fault.lock().unwrap() = armed;
                 let heard = match &reply {
                     Reply::Receipt(_) => "receipt",
