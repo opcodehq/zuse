@@ -119,7 +119,7 @@ struct World {
     controller: Controller,
     machine: Arc<Box1>,
 }
-const TABLES: &str = "CREATE TABLE zuse_rust_task_command_execution(workspace_id text NOT NULL,command_id text NOT NULL,session_id text NOT NULL DEFAULT 's',state text NOT NULL,updated_at bigint NOT NULL,runtime_generation bigint,error_code text,unknown_reviewed boolean NOT NULL DEFAULT false,PRIMARY KEY(workspace_id,command_id)); CREATE TABLE zuse_rust_runtime_updates(workspace_id text PRIMARY KEY,target_sha256 text NOT NULL,update_id text NOT NULL DEFAULT 'update-1'); CREATE TABLE zuse_rust_update_swaps(workspace_id text PRIMARY KEY,token text NOT NULL,expires_at bigint NOT NULL)";
+const TABLES: &str = "CREATE TABLE zuse_rust_task_command_execution(workspace_id text NOT NULL,command_id text NOT NULL,session_id text NOT NULL DEFAULT 's',state text NOT NULL,updated_at bigint NOT NULL,runtime_generation bigint,error_code text,unknown_reviewed boolean NOT NULL DEFAULT false,notice_open boolean NOT NULL DEFAULT false,finished_at bigint,PRIMARY KEY(workspace_id,command_id)); CREATE TABLE zuse_rust_runtime_updates(workspace_id text PRIMARY KEY,target_sha256 text NOT NULL,update_id text NOT NULL DEFAULT 'update-1'); CREATE TABLE zuse_rust_update_swaps(workspace_id text PRIMARY KEY,token text NOT NULL,expires_at bigint NOT NULL)";
 impl World {
     /// A computer that works on a base whose supervisor speaks the contract,
     /// and whose last message was `quiet` ago.
