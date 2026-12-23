@@ -199,7 +199,7 @@ class CloudOutboxTests {
         // Once: as the server's own, with nothing beside it that asks to be checked or sent again.
         assertEquals(listOf("Hi"), model.recordedMessages.map { it.text })
         assertTrue(model.pending.isEmpty() && model.refusedMessages.isEmpty())
-        assertEquals("", model.draft)
+        assertEquals("saved=${saved()}", "", model.draft)
     }
 
     @Test

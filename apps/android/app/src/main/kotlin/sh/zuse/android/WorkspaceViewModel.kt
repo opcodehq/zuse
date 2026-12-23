@@ -2555,8 +2555,21 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         }
         try {
             val archive =
-                if (source is Source.Cloud) sendToCloud(session, text.trim(), refs, sent)
-                else {
+                if (source is Source.Cloud) {
+                    // Out of the composer before it is saved: whatever the outbox gives back comes after.
+                    draft = ""
+                    attachments.removeAll(refs.toSet())
+                    try {
+                        sendToCloud(session, text.trim(), refs, sent)
+                    } catch (failure: Throwable) {
+                        // Nothing was saved: the composer has it again.
+                        if (current == sessionGeneration && draftRevision == submittedInputs.draftRevision) {
+                            draft = text
+                            attachments.addAll(0, refs)
+                        }
+                        throw failure
+                    }
+                } else {
                     // Written while the agent works, it waits in the chat's queue for the turn to end.
                     val item =
                         PendingMessage(
@@ -2572,7 +2585,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
                 }
             if (current != sessionGeneration) return@action
             if (draftRevision == submittedInputs.draftRevision) draft = ""
-            savedDraftRevision = archive.draftRevision
+            savedDraftRevision = maxOf(savedDraftRevision, archive.draftRevision)
             attachments.removeAll(refs.toSet())
             pending.clear()
             pending.addAll(archive.pending)
