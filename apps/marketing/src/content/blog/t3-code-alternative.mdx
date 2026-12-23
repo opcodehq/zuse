@@ -78,16 +78,18 @@ The difference from T3 Code is **Zuse Cloud**. A cloud chat runs on a computer Z
 Where Zuse is weaker than T3 Code, honestly:
 
 - **Cloud is narrower.** Cloud chats sign in with a Codex, Claude or Grok account only, and work on GitHub repositories you connect ([cloud setup](https://docs.zuse.sh/how-to/cloud-start-chat)). T3 Code drives more agents and more forges.
-- **Remote access is newer.** Zuse can pair devices over Wi-Fi or Tailscale, or link a computer to your account with `zuse link` so your signed-in devices reach it from any network ([account access](https://docs.zuse.sh/remote/hosted-access)). The in-app Zuse Relay route is still listed as coming soon ([remote access](https://docs.zuse.sh/remote)). T3 Connect is more mature.
+- **Remote access is newer.** Zuse can pair devices over Wi-Fi or Tailscale, or link a computer to your account with `zuse link` so your signed-in devices reach it from any network ([account access](https://docs.zuse.sh/remote/hosted-access)). [Built-in Tailscale and Nearby Pairing](/features/zero-config-remote-access-built-in-tailscale) covers how that remote access works. The in-app Zuse Relay route is still listed as coming soon ([remote access](https://docs.zuse.sh/remote)). T3 Connect is more mature.
 - **Android availability differs.** Zuse is available for [iPhone and iPad on the App Store](https://apps.apple.com/app/id6810182019), and its Android app is in testing. T3 Code's apps are in both stores. See [Zuse's phone setup](https://docs.zuse.sh/mobile/connect) to connect to your computer.
 - **License.** AGPL-3.0 is stricter than MIT if you plan to fork and host a modified version.
 - **Community.** T3 Code's community is far larger.
 
-### Synara and other T3 Code forks
+## T3 Code forks
 
-Because `t3code` is MIT licensed, there are thousands of GitHub forks and a few maintained T3 Code forks shipped as their own apps. Under T3 Code's [trademark policy](https://github.com/pingdotgg/t3code/blob/main/TRADEMARK.md), public forks must drop the T3 name and logos and clearly state that they are unofficial.
+Yes, you can fork T3 Code: its source code is published under the [MIT License](https://github.com/pingdotgg/t3code/blob/main/LICENSE), which lets anyone copy, modify and redistribute it. Most GitHub forks of `t3code` are personal copies, and a few maintained T3 Code forks ship as their own apps. Under T3 Code's [trademark policy](https://github.com/pingdotgg/t3code/blob/main/TRADEMARK.md), public forks must drop the T3 name and logos and clearly state that they are unofficial.
 
 [Synara](https://www.trysynara.com) is the most prominent T3 Code fork. It is MIT-licensed and, by its own [comparison page](https://www.trysynara.com/compare/t3-code), "began as a fork of T3 Code." The same page says to choose Synara if you want "a Kanban board, Inbox and split views" or its Computer Use, Hubs, Studio or Debug modes, and that T3 Code may suit you better for web, iOS or Android. Synara runs ten agents, including Claude Code, Codex, Cursor, OpenCode, Antigravity, Grok Build and Devin CLI. Local use is free with no account; Synara Alto ($9.99/month or $79.99/year) adds remote access and an iPhone/iPad beta ([pricing](https://www.trysynara.com/pricing)). Pick it if you like T3 Code's model but want a richer desktop. It has no hosted machines either. See our [Synara alternative guide](/blog/synara-alternative).
+
+Two other free desktop apps in the same space, [Paradev](/blog/paradev-vs-zuse) and [Parallel Code](/blog/parallel-code-vs-zuse), are not T3 Code forks; each has its own comparison with Zuse. If you mainly want a free way to run Codex, see [free Codex alternatives](/blog/free-codex-alternatives).
 
 ### Orca: chat or raw terminal, remote servers, SSH
 
