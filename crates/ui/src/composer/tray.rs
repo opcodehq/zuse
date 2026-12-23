@@ -4063,16 +4063,17 @@ mod tests {
                 .unwrap(),
             ]);
         });
-        // Without a command row (an Intern's own first turn) and with a
-        // stale running one (an end event the server never got).
-        for rows in [
+        // Without a record (an Intern's own first turn) and with a stale
+        // started one (a change the server never got).
+        for records in [
             serde_json::json!([]),
-            serde_json::json!([{"commandId":"turn","messageId":"turn-message",
-                "text":"Introduce yourself","executionState":"running","createdAt":1}]),
+            serde_json::json!([{"messageId":"turn-message","sessionId":"session",
+                "state":"started","attempt":1,"revision":1,"acceptedAt":1,
+                "input":{"text":"Introduce yourself"}}]),
         ] {
             composer.update(cx, |c, cx| {
-                c.apply_cloud_admissions(&rows, cx);
-                assert!(!c.run_live(cx), "the errored turn is over: {rows}");
+                c.set_cloud_records(serde_json::from_value(records.clone()).unwrap());
+                assert!(!c.run_live(cx), "the errored turn is over: {records}");
                 let (_, error) = c.provider_rows(&Theme::default(), cx);
                 let error = error.expect("the turn's error is on screen");
                 assert_eq!(error.id().as_ref(), "tray-provider-error");

@@ -73,6 +73,13 @@ impl State {
                 .any(|row| row.state == RowState::Sending && row.submit.intent != Intent::Queue)
             || self.acting
     }
+    pub(super) fn records(&self) -> &[MessageRecord] {
+        &self.records
+    }
+    #[cfg(test)]
+    pub(super) fn set_records(&mut self, records: Vec<MessageRecord>) {
+        self.records = records;
+    }
     #[cfg(test)]
     pub(super) fn count(&self) -> usize {
         self.handing.len() + self.rows.len()
@@ -580,6 +587,8 @@ impl Composer {
             .and_then(|route| route.conversation(&chat));
         let sending = &mut self.cloud.sending;
         if sending.watch.as_ref().map(|(of, _)| of) == conversation.as_ref() {
+            // The chat may only now be the one selected.
+            self.show_waiting(&chat, cx);
             return;
         }
         sending.watch = None;
@@ -652,21 +661,10 @@ impl Composer {
             if listed(&self.cloud.sending.rows, id) {
                 continue;
             }
-            let queued = row.submit.intent == Intent::Queue;
-            if row.state != RowState::Sending {
-                // A draft has it: here it is no message any more.
-                if self.cloud.sending.elsewhere.remove(id) {
-                    self.unshow(&chat, id, cx);
-                }
-            } else if queued {
-                // Saved: the row stays until the server's queue lists it.
-                self.state.update(cx, |state, _| {
-                    state.set_optimistic_queued(
-                        &chat,
-                        id,
-                        crate::state::OptimisticState::Saved(chrono::Utc::now().timestamp_millis()),
-                    );
-                });
+            // A draft has it: here it is no message any more. One the server
+            // took stays as it is shown until its record says what it does.
+            if row.state != RowState::Sending && self.cloud.sending.elsewhere.remove(id) {
+                self.unshow(&chat, id, cx);
             }
         }
         for row in self.cloud.sending.rows.clone() {
@@ -681,24 +679,8 @@ impl Composer {
                 self.take_back(route.clone(), row, cx);
             }
         }
-        // The server names each waiting row's revision: Send next and Steer
-        // act on it.
-        let waiting: Vec<_> = self
-            .cloud
-            .sending
-            .records
-            .iter()
-            .filter(|record| record.position.is_some())
-            .map(|record| {
-                let id = record.queue_id.as_ref().unwrap_or(&record.message_id);
-                (id.clone(), record.revision)
-            })
-            .collect();
-        self.state.update(cx, |state, _| {
-            for (id, revision) in waiting {
-                state.remember_queued_revision(&chat, &id, revision);
-            }
-        });
+        // The queue lists what the records say waits.
+        self.show_waiting(&chat, cx);
         if let Some(admitted) = &self.cloud.admitted_native {
             let recorded = |record: &MessageRecord| record.message_id == *admitted;
             if self.cloud.sending.records.iter().any(recorded) {
@@ -910,12 +892,6 @@ impl Composer {
                 )
                 .glyph(crate::icons::CLOUD),
         )
-    }
-    /// The server's record of the waiting message the queue lists as `id`.
-    pub(crate) fn cloud_queue_record(&self, id: &str) -> Option<&MessageRecord> {
-        let records = self.cloud.sending.records.iter();
-        let mut waiting = records.filter(|record| record.position.is_some());
-        waiting.find(|record| record.queue_id.as_deref().unwrap_or(&record.message_id) == id)
     }
     /// A sent message whose files are still going up: how far they are.
     pub(in crate::composer) fn cloud_uploading_row(&self) -> Option<TrayPill> {

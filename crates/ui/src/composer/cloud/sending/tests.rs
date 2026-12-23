@@ -515,12 +515,12 @@ fn a_queued_cloud_message_is_in_the_queue_at_once(cx: &mut gpui::TestAppContext)
         if sent {
             chat.take(&request, cx);
             assert_eq!(chat.queued(cx), ["and also this"]);
-            assert!(matches!(
-                chat.state.read_with(cx, |state, _| state
+            // Shown by this app until the server's records know it.
+            assert!(chat.state.read_with(cx, |state, _| {
+                state
                     .optimistic_queued(&message.submit.message_id)
-                    .map(|row| row.state.clone())),
-                Some(crate::state::OptimisticState::Saved(_))
-            ));
+                    .is_some()
+            }));
         } else {
             chat.refuse(&request, "cloud_plan_required", cx);
             assert!(chat.queued(cx).is_empty());

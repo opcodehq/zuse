@@ -512,12 +512,8 @@ impl Composer {
         let waiting = self.state.read(cx).chat_delivery_degraded(&chat_id);
         let paused = self.state.read(cx).selected_queue_paused();
         // The server holds a cloud queue for a reason the rows can't show
-        // (an earlier message needs Retry or Discard, the computer sleeps).
-        let held = self
-            .state
-            .read(cx)
-            .selected_cloud_queue_error()
-            .and_then(zuse_engine::cloud::task_commands::queue_hold_message);
+        // (the workspace can't run, the computer sleeps).
+        let held = self.cloud_queue_hold();
         let header = div()
             .px(px(12.0))
             .py(px(6.0))
@@ -632,13 +628,9 @@ impl Composer {
         let being_edited = editing.as_deref() == Some(item.id.as_str());
         let being_removed = self.queue_removing.contains(&item.id);
         let delivery_blocked = item.delivery_gate.is_some();
-        // A cloud message this app just queued: inert until the server has it.
-        let optimistic = self
-            .state
-            .read(cx)
-            .optimistic_queued(&item.id)
-            .map(|row| row.state.clone());
-        let sending = optimistic == Some(crate::state::OptimisticState::Sending);
+        // A cloud message this app just queued: inert until the server's
+        // records have it.
+        let sending = self.state.read(cx).optimistic_queued(&item.id).is_some();
         let interaction_blocked = delivery_blocked || being_removed || sending;
         let (text, chips) = match &item.delivery_gate {
             Some(QueueDeliveryGate::Editing {
@@ -1445,7 +1437,6 @@ impl Composer {
         let params = serde_json::json!({
             "chatId": chat_id,
             "id": id,
-            "revision":self.state.read(cx).cloud_queue_revisions.get(&(chat_id.clone(),id.clone())),
             "targetDeviceId": host_device_id,
         });
         cx.spawn(async move |this, cx| {
@@ -1615,7 +1606,7 @@ impl Composer {
         {
             return;
         }
-        if self.is_native_cloud() {
+        if self.queue_goes_to_server(cx) {
             return self.begin_cloud_queue_edit(id, cx);
         }
         let Some(engine) = self.state.read(cx).engine().cloned() else {
@@ -1651,7 +1642,6 @@ impl Composer {
         let params = serde_json::json!({
             "chatId": chat_id,
             "id": id,
-            "revision":self.state.read(cx).cloud_queue_revisions.get(&(chat_id.clone(),id.clone())),
             "editorDeviceId": owner_device_id,
             "editorInstanceId": instance_id,
             "targetDeviceId": host_device_id,
@@ -1770,7 +1760,6 @@ impl Composer {
                         composer.editing_queued = Some(id.clone());
                         composer.queue_edit_lease_id = Some(lease_id.to_string());
                         composer.queue_edit_base_text_hash = Some(base_text_hash.to_string());
-                        composer.queue_edit_revision=reply["revision"].as_i64();
                         composer.queue_edit_chat_id = Some(chat_id.clone());
                         composer.queue_edit_host_device_id = Some(host_device_id.clone());
                         composer.swap_in_queued_draft(
@@ -1953,7 +1942,7 @@ impl Composer {
             self.remove_queued(id, cx);
         } else if empty {
             self.finish_queue_edit("discard", None, cx);
-        } else if self.is_native_cloud() {
+        } else if self.queue_edit_record.is_some() {
             self.save_cloud_queue_edit(text, cx);
         } else {
             self.finish_queue_edit("commit", Some(text), cx);
@@ -2036,7 +2025,6 @@ impl Composer {
             "action": action,
             "text": text,
             "expectedTextHash": expected,
-            "revision":self.queue_edit_revision,
             "targetDeviceId": host_device_id,
         });
         self.queue_edit_finishing = true;
@@ -2409,15 +2397,12 @@ impl Composer {
             });
         }
         let mut params = params;
-        if let Some(queue_id) = params["id"].as_str() {
-            if let Some(revision) = self
-                .state
-                .read(cx)
-                .cloud_queue_revisions
-                .get(&(chat_id.clone(), queue_id.to_owned()))
-            {
-                params["revision"] = serde_json::json!(revision);
-            }
+        // A cloud chat's verb names the revision its record was read at.
+        if let Some(record) = params["id"]
+            .as_str()
+            .and_then(|id| self.cloud_queue_record(id))
+        {
+            params["revision"] = serde_json::json!(record.revision);
         }
         if let Some(object) = params.as_object_mut() {
             object.insert("chatId".into(), serde_json::Value::String(chat_id.clone()));
@@ -2532,13 +2517,7 @@ impl Composer {
                 &chat_id,
                 zuse_protocol::capabilities::MESSAGE_QUEUE_ACTIONS_V1,
             );
-        let sending = matches!(
-            self.state
-                .read(cx)
-                .optimistic_queued(&item.id)
-                .map(|row| &row.state),
-            Some(crate::state::OptimisticState::Sending)
-        );
+        let sending = self.state.read(cx).optimistic_queued(&item.id).is_some();
         available_queue_primary_action(
             item.delivery_gate.is_some() || self.queue_removing.contains(&item.id) || sending,
             host_supports_actions
@@ -2567,10 +2546,7 @@ impl Composer {
                 }
             })
             .collect();
-        let held = state
-            .selected_cloud_queue_error()
-            .and_then(zuse_engine::cloud::task_commands::queue_hold_message)
-            .map(|held| held.to_string());
+        let held = self.cloud_queue_hold().map(str::to_owned);
         (rows, held)
     }
 

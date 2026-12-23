@@ -1,0 +1,376 @@
+//! A cloud chat's waiting messages: its queue list, read from the server's
+//! records alone.
+//!
+//! ```text
+//! records with a position ─▶ the queue's rows, in the order they will be sent
+//!   id        queueId, or messageId
+//!   text      input.text          files   input's, as the chat names them
+//!   revision  what Edit, Move, Send next and Steer name
+//! this device's queued sends the records don't know yet ─▶ after them
+//! ```
+use super::*;
+use zuse_doc::QueuedMessage;
+use zuse_protocol::chat_queue::QueueDeliveryGate;
+use zuse_protocol::messages::{MessageRecord, held};
+
+/// The id the queue lists a waiting record under.
+pub(in crate::composer) fn queue_id(record: &MessageRecord) -> &str {
+    record.queue_id.as_deref().unwrap_or(&record.message_id)
+}
+
+/// The records that wait, in the order they will be sent.
+pub(in crate::composer) fn waiting(records: &[MessageRecord]) -> Vec<&MessageRecord> {
+    let mut waiting: Vec<_> = records
+        .iter()
+        .filter(|record| record.position.is_some())
+        .collect();
+    waiting.sort_by_key(|record| (record.position, record.accepted_at));
+    waiting
+}
+
+/// A waiting record as the queue's row.
+fn row(record: &MessageRecord) -> QueuedMessage {
+    let input = &record.input;
+    // Files a server holds by their reference, files on the computer by
+    // their path there.
+    let held = input.attachments.iter();
+    let mut attachments: Vec<String> = held
+        .filter_map(|asset| zuse_engine::cloud::task_commands::asset_ref(asset).ok())
+        .collect();
+    attachments.extend(input.computer_files.iter().cloned());
+    // An app from before edits were one act holds it while it edits.
+    let editing = record.held_reason.as_deref() == Some(held::BEING_EDITED);
+    QueuedMessage {
+        id: queue_id(record).to_owned(),
+        text: input.text.clone(),
+        attachments,
+        hold_for_turn_end: true,
+        issued_by: String::new(),
+        issued_at: record.accepted_at,
+        edited_at: None,
+        delivery_gate: editing.then(|| QueueDeliveryGate::Editing {
+            lease_id: String::new(),
+            owner_device_id: "another device".into(),
+            owner_instance_id: String::new(),
+            acquired_at_ms: 0,
+            expires_at_ms: 0,
+            base_text_hash: String::new(),
+        }),
+    }
+}
+
+/// What the queue's header says while the server holds the first waiting
+/// message for a reason its rows can't show.
+fn hold_wording(reason: &str) -> Option<&'static str> {
+    Some(match reason {
+        held::PLAN_OR_CREDITS_NEEDED => "Waiting: this workspace needs a paid plan",
+        held::COMPUTER_ASLEEP => "Waiting: sends when the computer wakes",
+        _ => return None,
+    })
+}
+
+impl Composer {
+    /// The server's records of the chat in front: every message that is not
+    /// over and the newest finished ones.
+    pub(crate) fn cloud_records(&self) -> &[MessageRecord] {
+        self.cloud.sending.records()
+    }
+
+    /// The records as a read of them would leave them.
+    #[cfg(test)]
+    pub(crate) fn set_cloud_records(&mut self, records: Vec<MessageRecord>) {
+        self.cloud.sending.set_records(records);
+    }
+
+    /// The server's record of the waiting message the queue lists as `id`.
+    pub(crate) fn cloud_queue_record(&self, id: &str) -> Option<&MessageRecord> {
+        let records = self.cloud_records().iter();
+        let mut waiting = records.filter(|record| record.position.is_some());
+        waiting.find(|record| queue_id(record) == id)
+    }
+
+    /// Why the server holds the queue's first message, for the queue's
+    /// header.
+    pub(crate) fn cloud_queue_hold(&self) -> Option<&'static str> {
+        let first = waiting(self.cloud_records()).into_iter().next()?;
+        hold_wording(first.held_reason.as_deref()?)
+    }
+
+    /// Show what the records say waits in `chat`, the conversation they were
+    /// read for. Stop holds the queue while a waiting message says so.
+    pub(in crate::composer) fn show_waiting(&self, chat: &str, cx: &mut Context<Self>) {
+        let records = self.cloud_records();
+        let waiting = waiting(records);
+        let rows: Vec<_> = waiting.iter().map(|record| row(record)).collect();
+        let sends: HashMap<String, String> = waiting
+            .iter()
+            .map(|record| (queue_id(record).to_owned(), record.message_id.clone()))
+            .collect();
+        let paused = waiting
+            .iter()
+            .any(|record| record.held_reason.as_deref() == Some(held::PAUSED_BY_PERSON));
+        let recorded: HashSet<&str> = records
+            .iter()
+            .map(|record| record.message_id.as_str())
+            .collect();
+        self.state.update(cx, |state, cx| {
+            let before = (state.queue.clone(), state.selected_queue_paused());
+            state.set_queue_paused(chat, paused);
+            state.apply_cloud_queue(chat, rows, sends, |message| recorded.contains(message));
+            if before != (state.queue.clone(), state.selected_queue_paused()) {
+                cx.notify();
+            }
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use zuse_protocol::messages::MessageState;
+
+    fn record(id: &str, state: MessageState) -> MessageRecord {
+        serde_json::from_value(json!({
+            "messageId": id, "sessionId": "session", "state": state, "attempt": 1,
+            "revision": 1, "acceptedAt": 1, "input": {"text": id},
+        }))
+        .expect("a record")
+    }
+    fn held_at(id: &str, position: i64, reason: &str) -> MessageRecord {
+        MessageRecord {
+            position: Some(position),
+            held_reason: Some(reason.into()),
+            ..record(id, MessageState::Held)
+        }
+    }
+
+    /// The queue lists exactly the records that wait, by their position:
+    /// never by when they were accepted, never one that runs or is over.
+    #[test]
+    fn the_queue_is_the_waiting_records_by_position() {
+        let mut moved_up = held_at("typed-last", 1, held::TURN_RUNNING);
+        moved_up.accepted_at = 9;
+        moved_up.revision = 7;
+        let mut older_app = held_at("message-older", 2, held::EARLIER_MESSAGE);
+        older_app.queue_id = Some("queue-older".into());
+        older_app.input.computer_files = vec!["/data/uploads/1-notes.txt".into()];
+        let records = vec![
+            record("running", MessageState::Started),
+            held_at("typed-first", 3, held::EARLIER_MESSAGE),
+            record("done", MessageState::Finished),
+            older_app,
+            moved_up,
+        ];
+        let rows: Vec<_> = waiting(&records).into_iter().map(row).collect();
+        let ids: Vec<_> = rows.iter().map(|row| row.id.as_str()).collect();
+        assert_eq!(ids, ["typed-last", "queue-older", "typed-first"]);
+        assert_eq!(rows[0].text, "typed-last");
+        assert_eq!(rows[1].attachments, ["/data/uploads/1-notes.txt"]);
+        assert!(rows.iter().all(|row| row.delivery_gate.is_none()));
+        // One an older app is editing can't be acted on meanwhile.
+        let editing = row(&held_at("edited", 1, held::BEING_EDITED));
+        assert!(editing.delivery_gate.is_some());
+    }
+
+    use super::super::test_chat::Chat;
+
+    /// A record as the server sends it: `position` only while it waits.
+    fn sent(id: &str, state: &str, position: Option<i64>, revision: i64) -> Value {
+        let mut record = json!({"messageId":id,"sessionId":"session","state":state,"attempt":1,
+            "revision":revision,"acceptedAt":revision,"input":{"text":id}});
+        if let Some(position) = position {
+            record["position"] = json!(position);
+            record["heldReason"] = json!(held::TURN_RUNNING);
+        }
+        record
+    }
+    fn asked_of_a_queue(chat: &mut Chat, cx: &mut gpui::TestAppContext) -> Vec<Value> {
+        let queue = [methods::WATCH_QUEUE, methods::CLOUD_RPC];
+        std::iter::from_fn(|| chat.next(cx))
+            .filter(|asked| queue.iter().any(|method| asked["method"] == *method))
+            .collect()
+    }
+
+    /// A cloud chat's queue is what its records say waits, in their order,
+    /// and nothing else is read for it. A message that stops waiting leaves
+    /// by its record alone.
+    #[gpui::test]
+    fn a_cloud_chats_queue_is_its_waiting_records(cx: &mut gpui::TestAppContext) {
+        let mut chat = Chat::new(cx);
+        chat.records = vec![
+            sent("running", "started", None, 1),
+            sent("typed first", "held", Some(2), 4),
+            sent("typed last", "held", Some(1), 9),
+        ];
+        chat.say(cx);
+        assert_eq!(chat.queued(cx), ["typed last", "typed first"]);
+        chat.records[2] = sent("typed last", "started", None, 10);
+        chat.say(cx);
+        assert_eq!(chat.queued(cx), ["typed first"]);
+        chat.records[1] = sent("typed first", "cancelled", None, 11);
+        chat.say(cx);
+        assert!(chat.queued(cx).is_empty());
+        assert_eq!(asked_of_a_queue(&mut chat, cx), Vec::<Value>::new());
+    }
+
+    /// A message queued here shows at once and stays, inert, until the
+    /// records know it; from then on its record alone says whether it waits.
+    #[gpui::test]
+    fn a_message_queued_here_shows_until_its_record_says_what_it_does(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        for ran_at_once in [false, true] {
+            let mut chat = Chat::new(cx);
+            chat.records = vec![sent("earlier", "held", Some(1), 2)];
+            chat.say(cx);
+            // Other settings than the running turn's: it can only wait.
+            chat.composer.update(cx, |c, cx| {
+                c.pickers.update(cx, |p, cx| {
+                    p.change_cloud_task_model_for_test("another-model", cx)
+                });
+            });
+            chat.send("and this", true, cx);
+            assert_eq!(chat.queued(cx), ["earlier", "and this"]);
+            let (request, message) = chat.handed_over(cx);
+            let id = message.submit.message_id.clone();
+            // The server took it; no read of the records has it yet.
+            chat.take(&request, cx);
+            assert_eq!(chat.queued(cx), ["earlier", "and this"]);
+            let inert = |chat: &Chat, cx: &mut gpui::TestAppContext| {
+                chat.state
+                    .read_with(cx, |state, _| state.optimistic_queued(&id).is_some())
+            };
+            assert!(inert(&chat, cx));
+            let mut record = sent(&id, "held", Some(2), 3);
+            record["input"]["text"] = json!("and this");
+            if ran_at_once {
+                record = sent(&id, "started", None, 3);
+            }
+            chat.records.push(record);
+            chat.say(cx);
+            assert!(!inert(&chat, cx));
+            let waits: &[&str] = if ran_at_once {
+                &["earlier"]
+            } else {
+                &["earlier", "and this"]
+            };
+            assert_eq!(chat.queued(cx), waits);
+        }
+    }
+
+    /// Send next, Move and Edit name the revision of the record the row was
+    /// read from: the newest one, never one kept from an earlier read.
+    #[gpui::test]
+    fn a_queue_verb_names_the_revision_of_its_record(cx: &mut gpui::TestAppContext) {
+        let mut chat = Chat::new(cx);
+        chat.state.update(cx, |state, _| {
+            state.chats = vec![
+                serde_json::from_value(json!({"id":"session","deviceId":"cloud:task",
+                    "archived":false,"cwd":".","createdAt":"2026-12-01T00:00:00Z",
+                    "config":{"harness":"codex","model":"gpt-6.1-sol","reasoning":null,
+                        "modelOptions":{},"sandbox":"danger-full-access"}}))
+                .unwrap(),
+            ];
+        });
+        chat.records = vec![
+            sent("first", "held", Some(1), 4),
+            sent("second", "held", Some(2), 5),
+        ];
+        chat.say(cx);
+        chat.records[0] = sent("first", "held", Some(1), 7);
+        chat.say(cx);
+        chat.composer.read_with(cx, |c, _| {
+            assert_eq!(c.cloud_queue_record("first").unwrap().revision, 7);
+            assert!(c.cloud_queue_record("running").is_none());
+        });
+        let receipt = |revision: i64| {
+            let receipt =
+                json!({"messageId":"first","state":"held","attempt":1,"revision":revision});
+            json!({ "receipt": receipt })
+        };
+        chat.composer
+            .update(cx, |c, cx| c.send_queued_now("first".into(), cx));
+        let act = chat.asked(methods::ACT_ON_MESSAGE, cx);
+        assert_eq!(act["params"]["messageId"], "first");
+        assert_eq!(
+            act["params"]["act"],
+            json!({"verb":"send-now","revision":7})
+        );
+        chat.answer(&act, receipt(8), cx);
+        chat.composer.update(cx, |c, cx| c.move_queued(1, 0, cx));
+        let act = chat.asked(methods::ACT_ON_MESSAGE, cx);
+        assert_eq!(act["params"]["messageId"], "second");
+        assert_eq!(
+            act["params"]["act"],
+            json!({"verb":"move","toIndex":0,"revision":5})
+        );
+        chat.answer(&act, receipt(9), cx);
+        // An edit starts from the record and takes no lease.
+        chat.records = vec![sent("first", "held", Some(1), 12)];
+        chat.say(cx);
+        chat.composer
+            .update(cx, |c, cx| c.begin_queue_edit("first".into(), cx));
+        while chat.next(cx).is_some() {}
+        chat.composer.update(cx, |c, cx| {
+            assert_eq!(c.editing_queued.as_deref(), Some("first"));
+            assert_eq!(c.input.read(cx).text(), "first");
+            c.input
+                .update(cx, |input, cx| input.set_text("first, edited", cx));
+            assert!(c.commit_queue_edit(cx));
+        });
+        let asked: Vec<Value> = std::iter::from_fn(|| chat.next(cx)).collect();
+        let [act] = &asked[..] else {
+            panic!("one act and no lease: {asked:?}");
+        };
+        assert_eq!(act["method"], methods::ACT_ON_MESSAGE);
+        assert_eq!(act["params"]["act"]["verb"], "edit");
+        assert_eq!(act["params"]["act"]["revision"], 12);
+        assert_eq!(act["params"]["act"]["content"]["text"], "first, edited");
+    }
+
+    /// Stop holds the queue while a waiting message says a person paused
+    /// it, and the header names a hold the rows can't show.
+    #[gpui::test]
+    fn the_queue_says_why_the_server_holds_it(cx: &mut gpui::TestAppContext) {
+        let mut chat = Chat::new(cx);
+        let paused = |chat: &Chat, cx: &mut gpui::TestAppContext| {
+            chat.state
+                .read_with(cx, |state, _| state.selected_queue_paused())
+        };
+        let hold = |chat: &Chat, cx: &mut gpui::TestAppContext| {
+            chat.composer.read_with(cx, |c, _| c.cloud_queue_hold())
+        };
+        chat.records = vec![
+            sent("first", "held", Some(1), 1),
+            sent("second", "held", Some(2), 2),
+        ];
+        chat.say(cx);
+        assert!(!paused(&chat, cx));
+        assert_eq!(hold(&chat, cx), None);
+        chat.records[0]["heldReason"] = json!(held::PAUSED_BY_PERSON);
+        chat.say(cx);
+        assert!(paused(&chat, cx));
+        chat.records[0]["heldReason"] = json!(held::COMPUTER_ASLEEP);
+        chat.records[1]["heldReason"] = json!(held::EARLIER_MESSAGE);
+        chat.say(cx);
+        assert!(!paused(&chat, cx));
+        assert_eq!(
+            hold(&chat, cx),
+            Some("Waiting: sends when the computer wakes")
+        );
+        // Only the first message's reason is the queue's.
+        chat.records[0]["heldReason"] = json!(held::TURN_RUNNING);
+        chat.records[1]["heldReason"] = json!(held::COMPUTER_ASLEEP);
+        chat.say(cx);
+        assert_eq!(hold(&chat, cx), None);
+    }
+
+    #[test]
+    fn only_a_hold_the_rows_cannot_show_is_named_in_the_header() {
+        assert!(hold_wording(held::COMPUTER_ASLEEP).is_some());
+        assert!(hold_wording(held::PLAN_OR_CREDITS_NEEDED).is_some());
+        for everyday in [held::TURN_RUNNING, held::EARLIER_MESSAGE, "a-new-reason"] {
+            assert_eq!(hold_wording(everyday), None);
+        }
+    }
+}

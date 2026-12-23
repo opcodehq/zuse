@@ -173,8 +173,7 @@ impl RpcService for Controller {
                 RpcReply::value(&value)
             }
             // The computer records the first message under its own id and
-            // replies; the launch command row still reads running (a missed
-            // end event).
+            // replies.
             methods::CLOUD_HISTORY
                 if self.new_chat
                     && admit_provisioning()
@@ -226,12 +225,24 @@ impl RpcService for Controller {
                 RpcReply::value(&self.seed)
             }
             methods::CLOUD_WORKSPACE => RpcReply::value(&self.seed["workspace"]),
-            // `FIXTURE_QUEUE=1`: three messages wait behind the running turn.
-            methods::CLOUD_RPC if queued() && _params["method"] == methods::WATCH_QUEUE => {
-                let id = _params["requestId"].clone();
-                let rows = queue_rows();
+            // The server's records of the chat in front. `FIXTURE_QUEUE=1`:
+            // three messages wait behind the running turn. A new chat: its
+            // first message, accepted while its computer starts and started
+            // once it is ready (the record misses that the turn ended).
+            methods::OUTBOX_WATCH => {
+                let records = if self.new_chat && admit() {
+                    let started = !admit_provisioning()
+                        || self.ready.load(std::sync::atomic::Ordering::SeqCst);
+                    json!([{"messageId":"admitted-first","sessionId":"admitted-session",
+                        "state":if started { "started" } else { "accepted" },"attempt":1,"revision":1,
+                        "acceptedAt":1793361600000_i64,"input":{"text":"Fix the flaky sync test"}}])
+                } else if queued() {
+                    waiting_records()
+                } else {
+                    json!([])
+                };
                 Ok(RpcReply::Stream(Box::pin(
-                    stream::once(async move { json!({"id":id,"item":{"sessionId":"fixture-session","items":rows,"paused":false}}) })
+                    stream::once(async move { json!({"sending":[],"records":records}) })
                         .chain(stream::pending()),
                 )))
             }
@@ -612,11 +623,14 @@ fn computer_seed() -> Value {
 }
 
 /// Three messages queued behind the running turn, in server order.
-fn queue_rows() -> Value {
+fn waiting_records() -> Value {
     json!(["Then update the setup docs", "yo", "Also check the cache key"]
         .iter()
         .enumerate()
-        .map(|(ix, text)| json!({"id":format!("queued-{ix}"),"messageId":format!("queued-message-{ix}"),"revision":1,"position":ix+1,"text":text,"attachments":[],"holdForTurnEnd":true,"issuedBy":"cloud-authority","issuedAt":1793361700000_i64 + ix as i64}))
+        .map(|(ix, text)| json!({"messageId":format!("queued-message-{ix}"),"sessionId":"fixture-session",
+            "state":"held","heldReason":if ix == 0 { "turn-running" } else { "earlier-message" },
+            "attempt":1,"revision":1,"position":ix+1,"acceptedAt":1793361700000_i64 + ix as i64,
+            "input":{"text":text}}))
         .collect::<Vec<_>>())
 }
 fn queued() -> bool {
@@ -699,7 +713,6 @@ fn provisioning_history() -> Value {
     history["workspace"] = admitted_workspace();
     history["head"]["transcript"]["reset"] = json!([]);
     history["head"]["cursor"]["version"] = json!(1);
-    history["commandAdmissions"][0]["executionState"] = json!("admitted");
     history
 }
 fn admitted_history() -> Value {
@@ -714,7 +727,6 @@ fn admitted_history() -> Value {
         {"id":"runtime-reply","role":"assistant","parts":[{"id":"runtime-reply-text","kind":"text","text":"The sync test raced the file watcher. It now waits for the watcher's ready signal before writing, and passed 50 runs in a row."}],"createdAt":1793361607000_i64,"deviceId":"cloud:admitted-computer","status":"complete","durationMs":7000}
     ]);
     json!({"apiOrigin":"https://fixture-api.example.test","accountId":"fixture-owner","workspace":workspace,"commandDeliveryMode":"server-admitted-v2","commandAdmissionVersion":2,"taskCommandCanEdit":true,
-        "commandAdmissions":[{"commandId":"launch:admitted-computer","messageId":"admitted-first","text":"Fix the flaky sync test","executionState":"running","createdAt":1793361600000_i64}],
         "head":{"schemaVersion":1,"payloadFormat":"zuse-transcript-v1","workspaceId":"admitted-computer","sessionId":"admitted-session","runtimeGeneration":1,"cursor":{"epoch":"fixture-checkpoint","version":4},"chat":chat,"conversations":[chat],"transcript":{"reset":messages},"queue":[],"queuePaused":false,"olderMessageSequence":null}})
 }
 fn admitted_workspace() -> Value {

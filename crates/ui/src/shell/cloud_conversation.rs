@@ -580,26 +580,16 @@ impl CloudConversation {
             return None;
         }
         let state = self.state.read(cx);
-        let launch = self
-            .composer
-            .read(cx)
-            .cloud_admissions()
-            .as_array()
-            .and_then(|rows| {
-                rows.iter()
-                    .find(|row| row["commandId"] == format!("launch:{}", self.target.workspace))
-            });
+        let launch = activity::first_message(self.composer.read(cx).cloud_records());
         // Before the first history receipt, this newly admitted session's first
         // canonical user is its launch message. Never credit an older assistant.
-        let initial_id = launch
-            .and_then(|row| row["messageId"].as_str())
-            .or_else(|| {
-                state
-                    .transcript
-                    .iter()
-                    .find(|entry| entry.role == zuse_model::MessageRole::User)
-                    .map(|entry| entry.id.as_str())
-            });
+        let initial_id = launch.map(|record| record.message_id.as_str()).or_else(|| {
+            state
+                .transcript
+                .iter()
+                .find(|entry| entry.role == zuse_model::MessageRole::User)
+                .map(|entry| entry.id.as_str())
+        });
         // The computer may record the first message under its own id: a reply
         // to the transcript's first user message counts as well.
         let first_user = state
@@ -612,13 +602,7 @@ impl CloudConversation {
             .flatten()
             .any(|id| zuse_viewport::cloud_response_started(&state.transcript, id));
         let initial = !response_started
-            && (self.first_message.is_some()
-                || launch.is_some_and(|row| {
-                    matches!(
-                        row["executionState"].as_str(),
-                        Some("queued" | "accepted" | "admitted")
-                    )
-                }));
+            && (self.first_message.is_some() || launch.is_some_and(activity::not_delivered));
         activity::preparation(&self.computer.metadata, initial)
     }
     /// What this conversation reports for its chat's sidebar row and tab:
@@ -678,10 +662,12 @@ impl CloudConversation {
     /// composer's status line. (The working line reads the turn activity.)
     /// Every setter ignores unchanged values, so this is safe on each frame.
     fn sync_progress(&mut self, cx: &mut Context<Self>) {
+        let state = self.state.read(cx);
         let pending = activity::pending_initial_prompt(
             self.first_message.as_deref(),
-            self.composer.read(cx).cloud_admissions(),
-            &self.state.read(cx).transcript,
+            self.composer.read(cx).cloud_records(),
+            &state.transcript,
+            state.pending_echoes(),
         );
         let echo = self.launch_echo_id();
         let session = self.state.read(cx).selected_chat.clone();
@@ -1490,9 +1476,6 @@ impl CloudConversation {
         if decoded.as_ref().is_ok_and(|head| self.history.stale(head)) {
             return;
         }
-        self.composer.update(cx, |composer, cx| {
-            composer.apply_cloud_admissions(&value, cx);
-        });
         self.apply_computer_metadata(&value["workspace"], cx);
         let Ok(head) = decoded else {
             self.error = Some(
@@ -3087,7 +3070,6 @@ mod tests {
                     if cached {
                         value["provisional"] = json!(true);
                         value["workspace"] = json!({"state":"ready"});
-                        value["commandAdmissions"] = json!([{"id":"cached-admission"}]);
                         value["head"]["chat"]["config"] = json!({"harness":"grok","model":"grok-4.7","sandbox":"danger-full-access","modelOptions":{}});
                     }
                     Ok(zuse_rpc::RpcReply::Value(value))
@@ -3390,7 +3372,6 @@ mod tests {
                     "cached head should paint while fresh API is held"
                 );
                 assert!(view.state.read(cx).transcript_baseline("session").is_none());
-                assert!(view.composer.read(cx).cloud_admissions().is_null());
                 assert_eq!(view.config["model"], "gpt-6.1-sol");
                 assert_eq!(view.computer.metadata["state"], "paused");
                 assert!(view.state.read(cx).engine().is_none());

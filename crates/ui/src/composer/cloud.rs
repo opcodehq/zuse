@@ -8,6 +8,7 @@ mod runtime_update;
 mod sending;
 #[cfg(test)]
 pub(crate) mod test_chat;
+mod waiting;
 /// Shown when a message is sent before the server has recorded its new
 /// conversation; cleared once it has.
 const STILL_OPENING: &str =
@@ -49,9 +50,6 @@ pub(super) struct Launch {
     /// The computer stopped because this person's GitHub isn't linked: its
     /// status line explains and offers Link GitHub.
     status_link_github: bool,
-    /// The server's command records for the bound chat, as its history
-    /// last delivered them: what the chat's turn activity reads.
-    admissions: Value,
     /// Why a parked launch failed, shown when its tab is in front again.
     pub(super) failure: Option<SharedString>,
     /// When the new chat's first message was sent.
@@ -296,7 +294,6 @@ impl Composer {
         self.cloud.sending = Default::default();
         self.cloud.native = None;
         self.cloud.admitted_native = None;
-        self.cloud.admissions = Value::Null;
         self.pickers
             .update(cx, |pickers, cx| pickers.clear_cloud_task_binding(cx));
         self.input.update(cx, |input, cx| input.set_text("", cx));
@@ -346,7 +343,7 @@ impl Composer {
             task.wake = sleeping;
         }
     }
-    /// Put a queued message in the queue before the server confirms it.
+    /// Put a queued message in the queue before the server's records know it.
     fn show_optimistic_queued(
         &mut self,
         session: &str,
@@ -367,7 +364,6 @@ impl Composer {
                 delivery_gate: None,
             },
             message_id: id.to_owned(),
-            state: crate::state::OptimisticState::Sending,
         };
         let session = session.to_owned();
         self.state.update(cx, |state, cx| {
@@ -497,7 +493,7 @@ impl Composer {
         }
     }
     /// The selected chat's turn activity. A cloud chat's reads its sends,
-    /// the server's command records and the computer's live session;
+    /// the server's message records and the computer's live session;
     /// `computer_starting` (its computer starts under an unanswered message,
     /// which only its conversation knows) shapes the line, never the turn.
     /// Any other chat's reads its session row and the send in flight.
@@ -529,13 +525,9 @@ impl Composer {
             local,
             outbox: self.cloud_activity(),
             refused: false,
-            admissions: &self.cloud.admissions,
+            records: self.cloud_records(),
             transcript: &state.transcript,
         })
-    }
-    /// The server's command records for the bound chat.
-    pub(crate) fn cloud_admissions(&self) -> &Value {
-        &self.cloud.admissions
     }
     /// The one status line above the composer while a cloud computer starts:
     /// a new chat's launch, then the conversation's computer stage. A spinner
@@ -745,26 +737,6 @@ impl Composer {
                 .is_some_and(|message| zuse_viewport::cloud_response_started(messages, message))
         };
         if started {
-            self.cloud.admitted_native = None;
-            cx.notify();
-        }
-    }
-
-    /// The server's records arrived with the chat's history.
-    pub(crate) fn apply_cloud_admissions(&mut self, history: &Value, cx: &mut Context<Self>) {
-        let admissions = &history["commandAdmissions"];
-        if self.cloud.admissions != *admissions {
-            self.cloud.admissions = admissions.clone();
-            cx.notify();
-        }
-        let Some(pending) = self.cloud.admitted_native.as_ref() else {
-            return;
-        };
-        // The authoritative command row takes over even when it is queued.
-        if admissions
-            .as_array()
-            .is_some_and(|rows| rows.iter().any(|row| row["messageId"] == pending.as_str()))
-        {
             self.cloud.admitted_native = None;
             cx.notify();
         }

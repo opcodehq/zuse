@@ -1,9 +1,20 @@
-//! The cloud adapter: a cloud chat's outbox, the server's command records
+//! The cloud adapter: a cloud chat's outbox, the server's message records
 //! and the computer's live session, read as one [`TurnActivity`].
-//! Presentation follows durable command facts, never elapsed guesses.
+//! Presentation follows what the records say, never elapsed guesses.
+//!
+//! ```text
+//! record            the agent's side says
+//! delivered         Starting agent turn…   (busy)
+//! started           Agent working…         (busy)
+//! started, waiting  Agent needs your input
+//! accepted          Waiting for agent…     (busy)
+//! with a position   nothing: it waits in the queue
+//! held              nothing: the queue or the composer's row says why
+//! any ended state   nothing: one that ended badly has its own row
+//! ```
 use gpui::SharedString;
-use serde_json::Value;
 use zuse_model::SessionMessageEntry;
+use zuse_protocol::messages::{MessageRecord, MessageState};
 
 use super::{Line, Local, Turn, TurnActivity};
 use crate::state::Indicator;
@@ -32,8 +43,8 @@ pub(crate) struct Facts<'a> {
     /// A message its computer refused is back in the draft, whose tray says
     /// why.
     pub refused: bool,
-    /// The server's command records for the chat.
-    pub admissions: &'a Value,
+    /// The server's message records for the chat.
+    pub records: &'a [MessageRecord],
     pub transcript: &'a [SessionMessageEntry],
 }
 
@@ -41,7 +52,7 @@ pub(crate) struct Facts<'a> {
 /// and the latest message has no answer yet. It only shapes the line.
 pub(crate) fn activity(facts: &Facts, computer_starting: bool) -> TurnActivity {
     let local = facts.local.activity();
-    let command = command(facts.admissions, facts.transcript);
+    let command = command(facts.records, facts.transcript);
     let turn = if local.turn == Turn::Running || command.as_ref().is_some_and(|c| c.busy) {
         Turn::Running
     } else if local.turn == Turn::AwaitingInput
@@ -69,15 +80,13 @@ pub(crate) fn activity(facts: &Facts, computer_starting: bool) -> TurnActivity {
 }
 
 /// What the agent's side reports for the newest message: a send in flight
-/// first, then whichever record knows the turn runs (the server's command
-/// row can trail the live session, and the other way round), else the
-/// first that says anything. The composer's status line shows it when it
-/// is not busy: a refused message's record never is one, its draft's tray
-/// says why.
+/// first, then whichever record knows the turn runs (the server's record
+/// can trail the live session, and the other way round), else the first
+/// that says anything.
 pub(crate) fn agent(facts: &Facts) -> Option<Report> {
     let report = strongest([
         outbox(facts),
-        command(facts.admissions, facts.transcript),
+        command(facts.records, facts.transcript),
         session(facts.local.indicator),
     ]);
     report.filter(|report| !facts.refused || report.busy)
@@ -119,55 +128,33 @@ fn stage(agent: Option<&Report>, computer_starting: bool) -> Option<SharedString
         .map(|agent| agent.label.clone().into())
 }
 
+/// What the server's records say the agent does about the newest message.
 pub(crate) fn command(
-    rows: &Value,
+    records: &[MessageRecord],
     messages: &[zuse_model::SessionMessageEntry],
 ) -> Option<Report> {
-    let rows = rows.as_array()?;
-    // A held queue is not inference. These are execution records, not queue items.
-    // A message with an unknown outcome is not progress either: the composer
-    // shows it with Retry and Dismiss instead.
+    use MessageState::{Accepted, Delivered, Started};
+    // A message with a position waits in the queue: that is not inference.
     // A turn the transcript shows finished is over, whatever an older read
-    // of its command row still says (a missed end event, an app restart).
-    let eligible = |row: &&Value| {
-        row["messageId"].as_str().is_some_and(|id| {
-            !id.is_empty()
-                && !turn_ended(messages, id, row["text"].as_str())
-                && (matches!(
-                    row["executionState"].as_str(),
-                    Some("running" | "waiting-input")
-                ) || !zuse_viewport::cloud_response_started(messages, id))
-        }) && row["text"].is_string()
+    // of its record still says (a missed change, an app restart).
+    let eligible = |record: &&MessageRecord| {
+        let id = record.message_id.as_str();
+        record.position.is_none()
+            && !turn_ended(messages, id, Some(&record.input.text))
+            && (record.state == Started || !zuse_viewport::cloud_response_started(messages, id))
     };
-    let active = |row: &&Value| {
-        matches!(
-            row["executionState"].as_str(),
-            Some("starting" | "running" | "waiting-input")
-        )
+    let newest = |states: &[MessageState]| {
+        records
+            .iter()
+            .filter(eligible)
+            .filter(|record| states.contains(&record.state))
+            .max_by_key(|record| record.accepted_at)
     };
-    let Some(row) = rows
-        .iter()
-        .filter(eligible)
-        .filter(active)
-        .max_by_key(|row| row["createdAt"].as_i64().unwrap_or_default())
-        .or_else(|| {
-            rows.iter()
-                .filter(eligible)
-                .filter(|row| {
-                    matches!(
-                        row["executionState"].as_str(),
-                        Some("admitted" | "accepted" | "queued")
-                    )
-                })
-                .max_by_key(|row| row["createdAt"].as_i64().unwrap_or_default())
-        })
-    else {
-        return refused(rows, messages);
-    };
-    let (label, busy) = match row["executionState"].as_str()? {
-        "starting" => ("Starting agent turn…", true),
-        "running" => (WORKING, true),
-        "waiting-input" => (NEEDS_INPUT, false),
+    let record = newest(&[Delivered, Started]).or_else(|| newest(&[Accepted]))?;
+    let (label, busy) = match record.state {
+        Delivered => ("Starting agent turn…", true),
+        Started if record.waiting_for_person => (NEEDS_INPUT, false),
+        Started => (WORKING, true),
         _ => ("Waiting for agent…", true),
     };
     Some(Report {
@@ -222,37 +209,12 @@ pub(crate) fn turn_ended(
             )
         })
 }
-/// The newest message failed for a known reason before it ran (the computer
-/// refused it): say why until another message is sent. A refusal older than
-/// the latest turn in the transcript is stale, whether or not that turn's
-/// command row was among the rows read, and is never shown again.
-fn refused(rows: &[Value], messages: &[zuse_model::SessionMessageEntry]) -> Option<Report> {
-    let newest = rows
-        .iter()
-        .filter(|row| row["messageId"].as_str().is_some_and(|id| !id.is_empty()))
-        .max_by_key(|row| row["createdAt"].as_i64().unwrap_or_default())?;
-    if newest["executionState"] != "failed" {
-        return None;
-    }
-    let refused_at = newest["createdAt"].as_i64().unwrap_or_default();
-    if messages
-        .iter()
-        .any(|entry| entry.created_at > refused_at || newest["messageId"] == entry.id.as_str())
-    {
-        return None;
-    }
-    let label = zuse_engine::cloud::task_commands::refusal_message(newest["errorCode"].as_str()?)?;
-    Some(Report {
-        label: label.into(),
-        busy: false,
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
     use zuse_model::{MessagePart, MessageRole, MessageStatus};
+    use zuse_protocol::messages::held;
 
     fn message(
         id: &str,
@@ -275,23 +237,48 @@ mod tests {
         }
     }
 
-    fn facts<'a>(admissions: &'a Value, transcript: &'a [SessionMessageEntry]) -> Facts<'a> {
+    /// The server's record of message `id`, accepted at `at`.
+    fn record(id: &str, text: &str, state: MessageState, at: i64) -> MessageRecord {
+        serde_json::from_value(json!({
+            "messageId": id, "sessionId": "session", "state": state, "attempt": 1,
+            "revision": at, "acceptedAt": at, "input": {"text": text},
+        }))
+        .expect("a record")
+    }
+    fn waiting(id: &str, reason: &str, position: i64) -> MessageRecord {
+        MessageRecord {
+            held_reason: Some(reason.into()),
+            position: Some(position),
+            ..record(id, id, MessageState::Held, position)
+        }
+    }
+
+    fn facts<'a>(records: &'a [MessageRecord], transcript: &'a [SessionMessageEntry]) -> Facts<'a> {
         Facts {
             local: Local::default(),
             outbox: None,
             refused: false,
-            admissions,
+            records,
             transcript,
         }
     }
+    fn said(records: &[MessageRecord]) -> Option<(String, bool)> {
+        command(records, &[]).map(|report| (report.label, report.busy))
+    }
 
     /// The owner's "you are stuck?" report (#415): a message still on its way
-    /// says so, whatever an older read of a command row claims, and a lost
-    /// earlier message never holds the one after it.
+    /// says so, whatever became of the one before it, and a lost earlier
+    /// message never holds the one after it.
     #[test]
     fn a_message_behind_a_lost_one_is_on_its_way_like_any_other() {
-        let stale = json!([{"commandId":"earlier","messageId":"earlier-message",
-            "text":"what was the issue?","executionState":"outcome-unknown","createdAt":1}]);
+        let mut lost = record(
+            "earlier-message",
+            "what was the issue?",
+            MessageState::Interrupted,
+            1,
+        );
+        lost.notice_open = true;
+        let stale = [lost.clone()];
         let mut chat = facts(&stale, &[]);
         chat.outbox = Some("Sending message…");
         assert_eq!(
@@ -301,42 +288,91 @@ mod tests {
                 turn: Turn::Sending,
             }
         );
-        let next = json!([
-            {"commandId":"earlier","executionState":"outcome-unknown","unknownReviewed":false,
-                "messageId":"earlier-message","text":"what was the issue?","createdAt":1},
-            {"commandId":"next","executionState":"queued","messageId":"next-message",
-                "text":"you are stuck?","createdAt":2}]);
+        let next = [
+            lost,
+            record("next-message", "you are stuck?", MessageState::Accepted, 2),
+        ];
         assert_eq!(
             activity(&facts(&next, &[]), false).line,
             Line::Stage("Waiting for agent…".into())
         );
     }
 
-    /// #587: a message its computer refused is back in the draft. The line
-    /// under the chat points there and the status line keeps quiet; an agent
-    /// still working keeps its Stop.
+    /// The working line follows the record's state: delivered, started,
+    /// waiting for a person, and nothing once it is over, however it ended.
     #[test]
-    fn a_refused_message_points_at_the_draft_without_ending_a_turn() {
-        let refused = json!([{"commandId":"refused","messageId":"refused-message",
-            "text":"twenty files","executionState":"failed",
-            "errorCode":"cloud_task_upload_limit","createdAt":1}]);
-        let mut chat = facts(&refused, &[]);
-        assert!(agent(&chat).is_some_and(|report| !report.busy));
-        chat.refused = true;
-        assert_eq!(activity(&chat, false).line, Line::Refused);
-        assert_eq!(agent(&chat), None);
-        let running = json!([{"commandId":"launch:task","messageId":"admitted",
-            "text":"compare features","executionState":"running","createdAt":1}]);
-        let mut busy = facts(&running, &[]);
-        busy.refused = true;
+    fn activity_follows_the_records_state() {
+        let one = |state| [record("message", "test", state, 1)];
+        for over in [
+            MessageState::Finished,
+            MessageState::Failed,
+            MessageState::Cancelled,
+            MessageState::Interrupted,
+            MessageState::Other,
+        ] {
+            assert_eq!(said(&one(over)), None, "{over:?}");
+            assert_eq!(
+                activity(&facts(&one(over), &[]), false),
+                TurnActivity::default()
+            );
+        }
         assert_eq!(
-            activity(&busy, false),
+            said(&one(MessageState::Accepted)),
+            Some(("Waiting for agent…".into(), true))
+        );
+        assert_eq!(
+            said(&one(MessageState::Delivered)),
+            Some(("Starting agent turn…".into(), true))
+        );
+        assert_eq!(
+            said(&one(MessageState::Started)),
+            Some((WORKING.into(), true))
+        );
+        assert_eq!(
+            activity(&facts(&one(MessageState::Started), &[]), false),
             TurnActivity {
-                line: Line::Refused,
+                line: Line::Stage(WORKING.into()),
                 turn: Turn::Running,
             }
         );
-        assert!(agent(&busy).is_some_and(|report| report.busy));
+        // The turn that runs wins over a message accepted after it.
+        let both = [
+            record("run", "run", MessageState::Started, 1),
+            record("next", "next", MessageState::Accepted, 2),
+        ];
+        assert_eq!(said(&both), Some((WORKING.into(), true)));
+    }
+
+    /// A message the server holds is waiting, not working: the queue lists
+    /// it or the composer's row says why, and the turn it waits behind is
+    /// the one that shows.
+    #[test]
+    fn a_held_message_is_never_a_running_turn() {
+        for reason in [
+            held::TURN_RUNNING,
+            held::EARLIER_MESSAGE,
+            held::COMPUTER_ASLEEP,
+            held::PAUSED_BY_PERSON,
+            "a-reason-from-a-newer-server",
+        ] {
+            let held = [waiting("held", reason, 1)];
+            assert_eq!(said(&held), None, "{reason}");
+            assert_eq!(activity(&facts(&held, &[]), false), TurnActivity::default());
+        }
+        // Held with no place in the queue (its computer updates its agent).
+        let mut sealed = waiting("sealed", held::AGENT_UPDATING, 1);
+        sealed.position = None;
+        assert_eq!(said(&[sealed]), None);
+        // Next in line with nothing in its way: still the queue's.
+        let mut next = waiting("next", held::TURN_RUNNING, 1);
+        next.state = MessageState::Accepted;
+        next.held_reason = None;
+        assert_eq!(said(&[next]), None);
+        let behind = [
+            record("run", "run", MessageState::Started, 1),
+            waiting("queued", held::TURN_RUNNING, 2),
+        ];
+        assert_eq!(said(&behind), Some((WORKING.into(), true)));
     }
 
     /// 90558712: a turn split across reply segments keeps running until its
@@ -344,8 +380,12 @@ mod tests {
     /// session attached and working, its own word and timer take the line.
     #[test]
     fn a_turn_runs_until_its_newest_reply_segment_ends() {
-        let rows = json!([{"commandId":"launch:task","messageId":"admitted",
-            "text":"compare features","executionState":"running","createdAt":1}]);
+        let records = [record(
+            "admitted",
+            "compare features",
+            MessageState::Started,
+            1,
+        )];
         let mut transcript = vec![
             message("runtime-user", MessageRole::User, "compare features", None),
             message(
@@ -361,15 +401,20 @@ mod tests {
                 Some(MessageStatus::Streaming),
             ),
         ];
+        assert!(!turn_ended(
+            &transcript,
+            "admitted",
+            Some("compare features")
+        ));
         assert_eq!(
-            activity(&facts(&rows, &transcript), false),
+            activity(&facts(&records, &transcript), false),
             TurnActivity {
                 line: Line::Stage(WORKING.into()),
                 turn: Turn::Running,
             }
         );
         let started = chrono::Utc::now();
-        let mut live = facts(&rows, &transcript);
+        let mut live = facts(&records, &transcript);
         live.local.indicator = Indicator::Working;
         live.local.turn_started = Some(started);
         assert_eq!(
@@ -380,8 +425,13 @@ mod tests {
             }
         );
         transcript[2].status = Some(MessageStatus::Complete);
+        assert!(turn_ended(
+            &transcript,
+            "admitted",
+            Some("compare features")
+        ));
         assert_eq!(
-            activity(&facts(&rows, &transcript), false),
+            activity(&facts(&records, &transcript), false),
             TurnActivity::default()
         );
     }
@@ -390,9 +440,10 @@ mod tests {
     /// session, holds the turn like a local chat's: the composer queues.
     #[test]
     fn a_turn_waiting_on_the_user_holds_the_composer_by_either_record() {
-        let rows = json!([{"commandId":"c","messageId":"ask","text":"which one?",
-            "executionState":"waiting-input","createdAt":1}]);
-        let by_record = activity(&facts(&rows, &[]), false);
+        let mut ask = record("ask", "which one?", MessageState::Started, 1);
+        ask.waiting_for_person = true;
+        let records = [ask];
+        let by_record = activity(&facts(&records, &[]), false);
         assert_eq!(
             by_record,
             TurnActivity {
@@ -401,7 +452,11 @@ mod tests {
             }
         );
         assert!(by_record.running());
-        let mut by_session = facts(&Value::Null, &[]);
+        assert_eq!(
+            agent(&facts(&records, &[])).map(|report| (report.label, report.busy)),
+            Some((NEEDS_INPUT.into(), false))
+        );
+        let mut by_session = facts(&[], &[]);
         by_session.local.indicator = Indicator::AwaitingInput;
         assert_eq!(activity(&by_session, false), by_record);
         assert_eq!(
@@ -410,160 +465,61 @@ mod tests {
         );
     }
 
+    /// A completed turn shows no working line, also when its record still
+    /// reads started (the change was missed, or the app restarted), under
+    /// the message's own id or the one its computer recorded it under.
     #[test]
-    fn command_activity_follows_execution_states() {
-        for terminal in [
-            "completed",
-            "failed",
-            "cancelled",
-            "rejected",
-            "outcome-unknown",
-        ] {
-            assert!(
-                command(&json!([{"executionState":terminal,"messageId":"message","text":"test"}]))
-                    .is_none()
-            );
-        }
-        assert_eq!(
-            command(&json!([{"executionState":"queued","messageId":"message","text":"test"}]))
-                .unwrap()
-                .label,
-            "Waiting for agent…"
-        );
-        assert_eq!(
-            command(&json!([{"executionState":"running","messageId":"message","text":"test"}]))
-                .unwrap()
-                .label,
-            "Agent working…"
-        );
-        assert!(
-            command(&json!([{"executionState":"running","messageId":null}])).is_none(),
-            "control rows are not inference"
-        );
-        assert_eq!(command(&json!([{"executionState":"queued","messageId":"q","text":"queued","createdAt":2},{"executionState":"running","messageId":"r","text":"run","createdAt":1}])).unwrap().label,"Agent working…");
-    }
-    fn command(rows: &Value) -> Option<Report> {
-        super::command(rows, &[])
-    }
-    /// A completed turn shows no working line, also when its command row
-    /// still reads running (the end event was missed, or the app restarted
-    /// and refreshed history).
-    #[test]
-    fn a_finished_turn_shows_no_working_line_even_with_a_stale_running_row() {
-        let entry = |id: &str, role, text: &str, status| zuse_model::SessionMessageEntry {
-            id: id.into(),
-            role,
-            parts: vec![zuse_model::MessagePart::Text {
-                id: format!("text:{id}"),
-                text: text.into(),
-            }],
-            created_at: 1,
-            device_id: String::new(),
-            status,
-            continuation_of: None,
-            duration_ms: None,
-        };
-        let rows = json!([{"commandId":"c1","messageId":"ask","text":"do you have access?",
-            "executionState":"running","createdAt":1}]);
+    fn a_finished_turn_shows_no_working_line_even_with_a_stale_started_record() {
+        let records = [record(
+            "ask",
+            "do you have access?",
+            MessageState::Started,
+            1,
+        )];
         let mut messages = vec![
-            entry(
-                "ask",
-                zuse_model::MessageRole::User,
-                "do you have access?",
-                None,
-            ),
-            entry(
+            message("ask", MessageRole::User, "do you have access?", None),
+            message(
                 "reply",
-                zuse_model::MessageRole::Assistant,
+                MessageRole::Assistant,
                 "I'll check",
-                Some(zuse_model::MessageStatus::Streaming),
-            ),
-        ];
-        assert_eq!(
-            super::command(&rows, &messages).unwrap().label,
-            "Agent working…",
-            "a streaming turn is still working"
-        );
-        messages[1].status = Some(zuse_model::MessageStatus::Complete);
-        assert!(
-            super::command(&rows, &messages).is_none(),
-            "completed turn: no working line"
-        );
-        // The same, with the message recorded under the computer's own id.
-        messages[0].id = "runtime-id".into();
-        assert!(super::command(&rows, &messages).is_none());
-    }
-    /// A long turn the runtime splits into several assistant entries (text,
-    /// a finished segment, then a command still running in the next one)
-    /// keeps working until its newest entry finishes.
-    #[test]
-    fn an_earlier_finished_segment_does_not_end_a_running_turn() {
-        use zuse_model::{MessagePart, MessageRole, MessageStatus, SessionMessageEntry};
-        let entry = |id: &str, role, parts: Vec<MessagePart>, status| SessionMessageEntry {
-            id: id.into(),
-            role,
-            parts,
-            created_at: 1,
-            device_id: String::new(),
-            status,
-            continuation_of: None,
-            duration_ms: None,
-        };
-        let text = |id: &str, text: &str| MessagePart::Text {
-            id: format!("text:{id}"),
-            text: text.into(),
-        };
-        let rows = json!([{"commandId":"launch:task","messageId":"admitted","text":"compare features",
-            "executionState":"running","createdAt":1}]);
-        let mut messages = vec![
-            entry(
-                "runtime-user",
-                MessageRole::User,
-                vec![text("u", "compare features")],
-                None,
-            ),
-            entry(
-                "segment-1",
-                MessageRole::Assistant,
-                vec![text("a", "I'll inspect the app first.")],
-                Some(MessageStatus::Complete),
-            ),
-            entry(
-                "segment-2",
-                MessageRole::Assistant,
-                vec![text("b", "Running the build now.")],
                 Some(MessageStatus::Streaming),
             ),
         ];
-        assert!(!turn_ended(&messages, "admitted", Some("compare features")));
         assert_eq!(
-            super::command(&rows, &messages).map(|activity| (activity.label, activity.busy)),
-            Some(("Agent working…".into(), true)),
-            "the turn's newest entry still streams"
+            command(&records, &messages).map(|report| report.label),
+            Some(WORKING.into()),
+            "a streaming turn is still working"
         );
-        messages[2].status = Some(MessageStatus::Complete);
-        assert!(turn_ended(&messages, "admitted", Some("compare features")));
-        assert!(super::command(&rows, &messages).is_none());
+        messages[1].status = Some(MessageStatus::Complete);
+        assert!(command(&records, &messages).is_none());
+        messages[0].id = "runtime-id".into();
+        assert!(command(&records, &messages).is_none());
     }
-    fn entry(id: &str, role: &str, created_at: i64) -> zuse_model::SessionMessageEntry {
-        serde_json::from_value(json!({"id":id,"role":role,"parts":[{"kind":"text","id":format!("text:{id}"),"text":"done"}],
-            "createdAt":created_at,"deviceId":"fixture"}))
-        .expect("valid message")
-    }
+
+    /// #587: a message its computer refused is back in the draft. The line
+    /// under the chat points there and the status line keeps quiet; an agent
+    /// still working keeps its Stop.
     #[test]
-    fn a_refusal_older_than_the_latest_turn_in_the_transcript_is_not_shown() {
-        let refused = json!([{"executionState":"failed","errorCode":"cloud_command_upload_missing","messageId":"refused","text":"see file","createdAt":2}]);
-        // The transcript only holds turns from before the refusal: it shows.
-        let before = vec![entry("old", "user", 1), entry("reply", "assistant", 1)];
-        assert!(super::command(&refused, &before).is_some());
-        // A later turn ran (its command row may not be among the rows read):
-        // the refusal is stale and never shown again.
-        let after = vec![entry("old", "user", 1), entry("later", "user", 3)];
-        assert!(super::command(&refused, &after).is_none());
-        let answered = vec![entry("old", "user", 1), entry("reply", "assistant", 5)];
-        assert!(super::command(&refused, &answered).is_none());
-        // The refused message itself reaching the transcript means it ran.
-        let itself = vec![entry("refused", "user", 1)];
-        assert!(super::command(&refused, &itself).is_none());
+    fn a_refused_message_points_at_the_draft_without_ending_a_turn() {
+        let mut chat = facts(&[], &[]);
+        chat.refused = true;
+        assert_eq!(activity(&chat, false).line, Line::Refused);
+        assert_eq!(agent(&chat), None);
+        let running = [record(
+            "admitted",
+            "compare features",
+            MessageState::Started,
+            1,
+        )];
+        let mut busy = facts(&running, &[]);
+        busy.refused = true;
+        assert_eq!(
+            activity(&busy, false),
+            TurnActivity {
+                line: Line::Refused,
+                turn: Turn::Running,
+            }
+        );
+        assert!(agent(&busy).is_some_and(|report| report.busy));
     }
 }

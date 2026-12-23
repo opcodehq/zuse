@@ -82,23 +82,6 @@ fn action_files(action: &wire::Action) -> usize {
     }
 }
 
-/// What a message that failed for a known refusal reason (its execution's
-/// `errorCode`) means for the user. `None` for failures with no such reason.
-pub fn refusal_message(code: &str) -> Option<&'static str> {
-    super::task_rejection(code)
-}
-
-/// What the queue header says while the server holds a conversation's
-/// queued messages (its `queueError`). `None` for anything else.
-pub fn queue_hold_message(code: &str) -> Option<&'static str> {
-    Some(match code {
-        "workspace_plan_required" => "Waiting: this workspace needs a paid plan",
-        wire::QUEUE_REVIEW_REQUIRED => "Waiting: retry or discard the earlier message",
-        wire::QUEUE_COMPUTER_ASLEEP => "Waiting: sends when the computer wakes",
-        _ => return None,
-    })
-}
-
 pub const ASSET_PREFIX: &str = "cloud-asset://";
 pub fn asset_ref(asset: &Asset) -> Result<String> {
     let encoded = URL_SAFE_NO_PAD.encode(serde_json::to_vec(asset)?);
