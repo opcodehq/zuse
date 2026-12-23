@@ -76,6 +76,11 @@ export function readHistory(page: unknown): { records: MessageRecord[] | null; s
     settingsKept,
   };
 }
+/** A reply that names none of these says nothing of messages or settings: what an earlier one said still holds. */
+export const saysNothing = (page: unknown) => {
+  const row = object(page) ?? {};
+  return ["commandAdmissions", "registeredConversations", "queuePaused", "messageRecordVersion", "conversationSettingsVersion"].every(field => row[field] === undefined || row[field] === null);
+};
 
 // ---- requests
 

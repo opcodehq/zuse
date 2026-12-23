@@ -1,6 +1,6 @@
 // Sends, acts on and follows the messages of one cloud conversation. The app hands a message over once and shows what
 // `view` says; versions, retries, command ids and lost replies stay in here (internal-docs/foundation/one-message-pipeline.md).
-import { actRequest, messageRequest, readHistory, readReceipt, type Input, type Intent, type MessageRecord, type Refusal, type Request, type SettingsPick, type SettingsView, type Verb } from "./contract";
+import { actRequest, messageRequest, readHistory, readReceipt, saysNothing, type Input, type Intent, type MessageRecord, type Refusal, type Request, type RunSelection, type SettingsPick, type SettingsView, type Verb } from "./contract";
 import { isSteer, lostCommands, olderRecords, olderRequest, reviewRequest, steerQueued, type OlderRecord } from "./older";
 
 // crates/protocol/src/message_budget.rs
@@ -32,6 +32,8 @@ export interface Port {
   now(): number;
   wait(ms: number): Promise<void>;
   id(): string;
+  /** What the conversation runs with now, for a message whose server doesn't say. */
+  selection(): RunSelection | null;
   load(): Outgoing[];
   save(messages: Outgoing[]): void;
   /** A refused message leaves the conversation; its text goes back to the person. */
@@ -79,6 +81,8 @@ export class Conversation {
   private taken = new Map<string, { record: MessageRecord; read: number }>();
   /** Commands of an older server that were retried or dismissed here; a read from before can't bring them back. */
   private settled = new Set<string>();
+  /** Commands of an older server reviewed only so the next message could run: nobody has dealt with them yet. */
+  private superseded = new Set<string>();
   /** What was sent from here, so an older server's Retry repeats its files. */
   private sent = new Map<string, Input>();
   /** The unconfirmed pick each message was written with. */
@@ -115,9 +119,10 @@ export class Conversation {
   private async read() {
     const mine = ++this.reads;
     const page = await this.port.history();
+    if (saysNothing(page)) return;
     const { records, settings, settingsKept } = readHistory(page);
     this.recordsKept = records !== null;
-    this.records = records ?? olderRecords(page, this.sessionId, this.settled);
+    this.records = records ?? olderRecords(page, this.sessionId, this.settled, this.superseded);
     this.settingsKept = settingsKept;
     if (!settingsKept) this.settings = null;
     else if (settings && settings.revision >= (this.settings?.revision ?? 0)) this.settings = settings;
@@ -238,13 +243,19 @@ export class Conversation {
   }
   /** A chat is never blocked by a message that got lost: an older server is told it was seen. */
   private async reviewLost() {
-    for (const command of lostCommands(await this.port.history())) await this.port.command(reviewRequest(this.sessionId, command));
+    for (const command of lostCommands(await this.port.history())) {
+      await this.port.command(reviewRequest(this.sessionId, command));
+      this.superseded.add(command);
+    }
   }
 
   // ---- act
 
-  /** Retry, dismiss, remove, edit, move, send now or join the running turn. Rejects with the words to show. */
-  async act(messageId: string, verb: Verb): Promise<void> {
+  /**
+   * Retry, dismiss, remove, edit, move, send now or join the running turn. Rejects with the words to show. Returns the
+   * text of a dismissed message that no chat keeps, unless it was answered: it goes back to the person.
+   */
+  async act(messageId: string, verb: Verb): Promise<string | null> {
     const record = this.view().records.find(item => item.messageId === messageId);
     if (!record) throw new Error("This message is no longer available.");
     if (!this.recordsKept) return this.actOlder(record as OlderRecord, verb);
@@ -260,15 +271,21 @@ export class Conversation {
     } finally {
       await this.refresh().catch(() => {});
     }
+    return null;
   }
-  private async actOlder(record: OlderRecord, verb: Verb) {
+  private async actOlder(record: OlderRecord, verb: Verb): Promise<string | null> {
     if (verb.verb !== "retry" && verb.verb !== "dismiss") throw new Error("This message can't be changed any more.");
-    if (record.state === "interrupted") await this.insist(reviewRequest(this.sessionId, record.commandId));
+    const input = { ...(this.sent.get(record.messageId) ?? record.input) };
+    // Asked before the review: after it nothing holds the message any more.
+    if (verb.verb === "retry" && !(input.runSelection ??= this.port.selection() ?? undefined)) throw new Error("Choose a model for this chat first.");
+    const lost = record.state === "interrupted" && !record.superseded;
+    if (lost) await this.insist(reviewRequest(this.sessionId, record.commandId));
     this.settled.add(record.commandId);
     this.records = this.records.map(item => (item === record ? { ...item, noticeOpen: false, canRetry: false } : item));
     this.changed();
     // Such a server has no attempts: the message goes again as a new one.
-    if (verb.verb === "retry") this.send(this.sent.get(record.messageId) ?? record.input, "run");
+    if (verb.verb === "retry") this.send(input, "run");
+    return verb.verb === "dismiss" && lost ? record.input.text : null;
   }
 
   // ---- settings

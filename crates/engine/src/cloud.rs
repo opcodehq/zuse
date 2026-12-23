@@ -3240,6 +3240,9 @@ impl CloudApi {
                         }
                     }
                 }
+                // What the server says of the conversation's messages and settings goes with the reply, whichever shape its
+                // history takes below.
+                let mut kept = Value::Null;
                 if let Ok(saved) = saved_result {
                     #[cfg(not(target_arch = "wasm32"))]
                     if saved["cacheProjection"].is_object() && saved["source"] != "runtime" {
@@ -3291,6 +3294,7 @@ impl CloudApi {
                             break 'history reply;
                         }
                     }
+                    kept = saved;
                 }
                 let mut head: Head = history
                     .head(&token, id, session)
@@ -3319,6 +3323,7 @@ impl CloudApi {
                     head.older_message_sequence = page.older_message_sequence;
                     let mut reply = history_base_reply(&account, &workspace, &command_metadata);
                     reply["head"] = serde_json::to_value(head)?;
+                    carry_history(&mut reply, &kept);
                     reply["historyPage"] = json!(true);
                     reply["requestedBefore"] = json!(before);
                     break 'history reply;
@@ -3326,6 +3331,7 @@ impl CloudApi {
                 if params["incremental"] == true {
                     let mut reply = history_base_reply(&account, &workspace, &command_metadata);
                     reply["head"] = serde_json::to_value(head)?;
+                    carry_history(&mut reply, &kept);
                     break 'history reply;
                 }
                 // Fully materialize saved pages for the existing transcript renderer, without opening an execution channel.
@@ -3357,6 +3363,7 @@ impl CloudApi {
                 head.older_message_sequence = None;
                 let mut reply = history_base_reply(&account, &workspace, &command_metadata);
                 reply["head"] = serde_json::to_value(head)?;
+                carry_history(&mut reply, &kept);
                 reply
             }
             CLEANUP_MIRROR => {

@@ -174,7 +174,10 @@ function DeliveryRow() {
       return;
     }
     setBusy(true);
-    act(id, item.messageId, { verb }).catch((error: Error) => fail(id, error.message)).finally(() => setBusy(false));
+    act(id, item.messageId, { verb }).then(text => {
+      // Answered or running, it is in the chat already.
+      if (text !== null && item.retry) { restoreMessage(id, item.messageId, text); focusComposer(); }
+    }).catch((error: Error) => fail(id, error.message)).finally(() => setBusy(false));
   };
   return (
     <Show when={row()}>
