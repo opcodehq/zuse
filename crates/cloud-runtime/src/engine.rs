@@ -158,7 +158,7 @@ impl crate::mailbox::Executor for EngineExecutor {
         call: &zuse_protocol::intern_relay::Call,
         _fingerprint: &str,
     ) -> Result<zuse_protocol::intern_relay::Reply> {
-        let mut rpc = self.core.rpc_service();
+        let mut rpc: Arc<dyn zuse_rpc::RpcService> = self.core.rpc_service();
         if let Some(context) = &self.task_context {
             rpc = context.sends_picks_on(rpc, self.core.clone());
         }

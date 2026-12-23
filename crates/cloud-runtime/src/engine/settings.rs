@@ -46,7 +46,8 @@ impl SettingsRpc {
             methods::MUTATE if params["op"] == "setChatConfig" => {
                 params["chatId"].as_str().map(str::to_owned).into_iter().collect()
             }
-            _ if methods::canonical(method) == zuse_protocol::control::INTERN_COMMAND => self
+            _ if methods::current_name(method).unwrap_or(method)
+                == zuse_protocol::control::INTERN_COMMAND => self
                 .core
                 .interns
                 .list()
