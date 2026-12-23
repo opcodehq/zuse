@@ -33,6 +33,12 @@ usage-usage_dashboard_loading_usage_2 = Nutzung wird geladen…
 
 usage-usage_dashboard_updating = Aktualisierung…
 
+usage-usage_dashboard_budgets = Budgets
+
+usage-usage_dashboard_budgets_estimated = Aus Tokens zu veröffentlichten Preisen geschätzt. Nutzung über ein Abo zählt zu denselben Preisen, auch wenn das Abo sie nicht abrechnet.
+
+usage-usage_dashboard_budgets_partial = Modelle ohne bekannten Preis werden nicht mitgezählt.
+
 usage-usage_dashboard_plan_limits = Plangrenzen
 
 usage-usage_dashboard_live_provider_allowance = Zulage für Live-Anbieter

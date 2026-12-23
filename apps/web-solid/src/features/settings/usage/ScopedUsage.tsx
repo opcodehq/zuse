@@ -6,6 +6,7 @@ import { state } from "@/core/store";
 import { internsEnabled } from "@/core/experiments";
 import { openChat } from "@/core/view";
 import { readCloudTarget } from "@/features/connection/cloud";
+import { BudgetUsage } from "@/features/budgets/Usage";
 import { DitherMeter } from "@/features/plugins-cloud/cloud/Dither";
 import { Chart } from "./Chart";
 import { DitherStack } from "./DitherStack";
@@ -333,6 +334,7 @@ export function CloudUsage(props: { days: number; range: { since: string; until:
               <div class="us-card us-metric"><div class="us-metric-head"><span>Machine time</span></div><div class="us-metric-value">{value().compute ? `${value().compute!.minutes.toLocaleString()} min` : "—"}</div><div class="us-metric-hint">{value().compute ? `${new Date(value().compute!.periodStart).toLocaleDateString(undefined, { month: "short", day: "numeric" })} – ${new Date(value().compute!.periodEnd).toLocaleDateString(undefined, { month: "short", day: "numeric" })}` : "This billing period"}</div></div>
             </div>
           </section>
+          <Show when={!crumbs().length}><BudgetUsage /></Show>
           <section class="us-frame" aria-labelledby="cloud-usage-breakdown">
             <div class="us-frame-head">
               <h2 id="cloud-usage-breakdown">Breakdown <span class="au-count">{breakdown().length}</span></h2>

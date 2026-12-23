@@ -49,6 +49,15 @@ usage-usage_dashboard_loading_usage_2 = Loading usage…
 # Source key: usage:usage_dashboard_updating
 usage-usage_dashboard_updating = Updating…
 
+# Source key: usage:usage_dashboard_budgets
+usage-usage_dashboard_budgets = Budgets
+
+# Source key: usage:usage_dashboard_budgets_estimated
+usage-usage_dashboard_budgets_estimated = Estimated from tokens at published prices. Use on a subscription counts at the same prices, although your plan doesn't bill it.
+
+# Source key: usage:usage_dashboard_budgets_partial
+usage-usage_dashboard_budgets_partial = Models without a known price aren't counted.
+
 # Source key: usage:usage_dashboard_plan_limits
 usage-usage_dashboard_plan_limits = Plan limits
 

@@ -33,6 +33,12 @@ usage-usage_dashboard_loading_usage_2 = 사용량 로드 중…
 
 usage-usage_dashboard_updating = 업데이트 중…
 
+usage-usage_dashboard_budgets = 예산
+
+usage-usage_dashboard_budgets_estimated = 토큰 수와 공개 가격으로 추정한 값입니다. 구독으로 사용한 양도 같은 가격으로 계산하지만 요금제에서 청구되지는 않습니다.
+
+usage-usage_dashboard_budgets_partial = 가격을 알 수 없는 모델은 포함되지 않습니다.
+
 usage-usage_dashboard_plan_limits = 계획 한도
 
 usage-usage_dashboard_live_provider_allowance = 라이브 제공자 수당

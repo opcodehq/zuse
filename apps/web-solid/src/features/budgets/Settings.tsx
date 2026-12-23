@@ -106,7 +106,7 @@ function Meter(props: { row: BudgetRow }) {
   return (
     <span class="ws-meter">
       <span>{typeof limit() === "number" ? `${spent(props.row.spentMicros)} / ${amount(limit()!)}` : spent(props.row.spentMicros)}</span>
-      <Show when={typeof limit() === "number"} fallback={<small>No budget</small>}>
+      <Show when={typeof limit() === "number"}>
         <span class="ws-bar" data-full={reached(props.row) ? "true" : undefined}><span style={{ width: `${fraction(props.row) * 100}%` }} /></span>
       </Show>
     </span>

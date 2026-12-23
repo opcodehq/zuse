@@ -33,6 +33,12 @@ usage-usage_dashboard_loading_usage_2 = 正在加载用量…
 
 usage-usage_dashboard_updating = 正在更新…
 
+usage-usage_dashboard_budgets = 预算
+
+usage-usage_dashboard_budgets_estimated = 根据令牌数和公开价格估算。订阅内的使用按相同价格计入，但订阅不会为此收费。
+
+usage-usage_dashboard_budgets_partial = 没有已知价格的模型不计入。
+
 usage-usage_dashboard_plan_limits = 套餐限额
 
 usage-usage_dashboard_live_provider_allowance = 提供商实时额度

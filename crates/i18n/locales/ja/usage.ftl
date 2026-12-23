@@ -33,6 +33,12 @@ usage-usage_dashboard_loading_usage_2 = 使用方法を読み込み中…
 
 usage-usage_dashboard_updating = 更新中…
 
+usage-usage_dashboard_budgets = 予算
+
+usage-usage_dashboard_budgets_estimated = トークン数と公開価格から見積もっています。サブスクリプションでの利用も同じ価格で計算しますが、プランから請求されることはありません。
+
+usage-usage_dashboard_budgets_partial = 価格が不明なモデルは含まれません。
+
 usage-usage_dashboard_plan_limits = プランの制限
 
 usage-usage_dashboard_live_provider_allowance = ライブプロバイダーの手当

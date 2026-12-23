@@ -33,6 +33,12 @@ usage-usage_dashboard_loading_usage_2 = 正在載入用量…
 
 usage-usage_dashboard_updating = 正在更新…
 
+usage-usage_dashboard_budgets = 預算
+
+usage-usage_dashboard_budgets_estimated = 根據權杖數和公開價格估算。訂閱內的使用按相同價格計入，但訂閱不會為此收費。
+
+usage-usage_dashboard_budgets_partial = 沒有已知價格的模型不計入。
+
 usage-usage_dashboard_plan_limits = 方案限額
 
 usage-usage_dashboard_live_provider_allowance = 提供商即時額度

@@ -33,6 +33,12 @@ usage-usage_dashboard_loading_usage_2 = Chargement de l'utilisation…
 
 usage-usage_dashboard_updating = Mise à jour…
 
+usage-usage_dashboard_budgets = Budgets
+
+usage-usage_dashboard_budgets_estimated = Estimation d’après les jetons, aux prix publiés. L’utilisation d’un abonnement compte aux mêmes prix, même si votre abonnement ne la facture pas.
+
+usage-usage_dashboard_budgets_partial = Les modèles sans prix connu ne sont pas comptés.
+
 usage-usage_dashboard_plan_limits = Limites du régime
 
 usage-usage_dashboard_live_provider_allowance = Allocation de prestataire en direct
