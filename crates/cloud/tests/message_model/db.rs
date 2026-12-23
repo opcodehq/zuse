@@ -219,7 +219,10 @@ impl Db {
                 )
                 .unwrap(),
             )
-            .with_transcript_objects(objects),
+            .with_transcript_objects(objects)
+            // The workers that act on computers by themselves (the forced
+            // sleep) only touch accounts they are told to.
+            .with_creation_accounts(vec![self.ids.owner.clone()]),
         )
     }
 

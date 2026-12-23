@@ -191,15 +191,17 @@ pub(super) fn act_answered(
                     act.verb, receipt.message_id
                 ));
             }
-            if let Some(now) = after.messages.get(message) {
-                if i64::from(receipt.attempt) != now.attempt
-                    || !shown(now.state).contains(&receipt.state)
-                {
-                    return Err(format!(
-                        "acts: {:?} of {message} was answered {:?} attempt {}; the record is {:?} attempt {}",
-                        act.verb, receipt.state, receipt.attempt, now.state, now.attempt
-                    ));
-                }
+            // The receipt is the message as it is now, also for a repeat.
+            // Today a repeat is answered with what the first one was told.
+            if let Some(now) = after.messages.get(message)
+                && !gaps::open(Gap::ActsRepeatable)
+                && (i64::from(receipt.attempt) != now.attempt
+                    || !shown(now.state).contains(&receipt.state))
+            {
+                return Err(format!(
+                    "acts: {:?} of {message} was answered {:?} attempt {}; the record is {:?} attempt {}",
+                    act.verb, receipt.state, receipt.attempt, now.state, now.attempt
+                ));
             }
             if cancel && !gaps::open(Gap::CancelReceipt) {
                 let cancelled = receipt.state == MessageState::Cancelled;

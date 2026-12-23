@@ -543,31 +543,33 @@ impl<'a> World<'a> {
         act: &Act,
         reply: &Reply,
     ) -> Result<(), String> {
-        if !matches!(reply, Reply::Receipt(_)) {
-            return Ok(());
-        }
         let Some(seen) = after.messages.get(message) else {
             return Ok(());
         };
+        // An act that was not answered may have been taken all the same; a
+        // refused one changed nothing.
+        let refused = matches!(reply, Reply::Refused(_));
+        let waited = self.last.messages.get(message).map(|was| was.state) == Some(S::Waiting);
         match &act.verb {
             Verb::Edit { content } => {
                 let stored =
                     server::stored_input(&self.servers[0], self.ids(), &after.workspace, &seen.row)
                         .map(|input| input.text);
                 let known = self.model.known.get_mut(message).unwrap();
-                if stored.as_deref() == Some(content.text.as_str()) {
-                    if seen.state != S::Waiting
-                        && self.last.messages.get(message).map(|was| was.state) != Some(S::Waiting)
-                    {
+                if stored.as_deref() == Some(known.text.as_str()) || seen.state == S::Cancelled {
+                    // Unchanged, or the edit was applied before (a repeat).
+                } else if stored.as_deref() == Some(content.text.as_str()) {
+                    if refused {
+                        return Err(format!("acts: a refused edit changed {message}"));
+                    }
+                    if !waited {
                         return Err(format!(
                             "acts: an edit changed {message}, which was {:?}: only a waiting message is edited",
-                            seen.state
+                            self.last.messages.get(message).map(|was| was.state)
                         ));
                     }
                     known.text = content.text.clone();
-                } else if stored.as_deref() != Some(known.text.as_str())
-                    && seen.state != S::Cancelled
-                {
+                } else {
                     return Err(format!(
                         "acts: after an edit {message} says {stored:?}: neither what it said ({:?}) nor the edit ({:?})",
                         known.text, content.text
@@ -594,15 +596,18 @@ impl<'a> World<'a> {
                     // It no longer applied, or it moved to where it was.
                     return Ok(());
                 }
-                let mut moved = waiting.clone();
-                moved.retain(|id| id != message);
-                if seen.state != S::Waiting
-                    || self.last.messages.get(message).map(|was| was.state) != Some(S::Waiting)
-                {
+                if refused {
+                    return Err(format!(
+                        "acts: a refused move of {message} reordered the waiting messages to {stored:?}"
+                    ));
+                }
+                if seen.state != S::Waiting || !waited {
                     return Err(format!(
                         "acts: a move of {message}, which was not waiting, reordered the waiting messages to {stored:?}"
                     ));
                 }
+                let mut moved = waiting.clone();
+                moved.retain(|id| id != message);
                 moved.insert((*to_index).min(moved.len()), message.to_owned());
                 if stored != moved {
                     return Err(format!(
