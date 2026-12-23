@@ -28,6 +28,7 @@ impl Render for QueueDrag {
 impl WorkspaceView {
     pub(super) fn queue_view(&self, cx: &mut Context<Self>) -> AnyElement {
         let blocked = self.queue_action_blocked();
+        let acts = self.queue_acts();
         column()
             .id("composer-queue-items")
             .w_full()
@@ -43,7 +44,7 @@ impl WorkspaceView {
             .border_b_0()
             .border_color(rgb(0x30312b))
             .bg(rgb(0x1c1d19))
-            .when(self.cloud_server_commands(), |view| {
+            .when(self.cloud_conversation(), |view| {
                 view.child(
                     row()
                         .w_full()
@@ -58,22 +59,24 @@ impl WorkspaceView {
                             })
                             .text_size(px(11.)),
                         )
-                        .child(
-                            control(
-                                "cloud-queue-pause",
-                                if self.queue_paused {
-                                    "Resume queue"
-                                } else {
-                                    "Pause queue"
-                                },
+                        .when(acts, |view| {
+                            view.child(
+                                control(
+                                    "cloud-queue-pause",
+                                    if self.queue_paused {
+                                        "Resume queue"
+                                    } else {
+                                        "Pause queue"
+                                    },
+                                )
+                                .when(blocked, |view| view.opacity(0.35))
+                                .when(!blocked, |view| {
+                                    view.on_click(cx.listener(|this, _, _, cx| {
+                                        this.pause_cloud_queue(!this.queue_paused, cx)
+                                    }))
+                                }),
                             )
-                            .when(blocked, |view| view.opacity(0.35))
-                            .when(!blocked, |view| {
-                                view.on_click(cx.listener(|this, _, _, cx| {
-                                    this.pause_cloud_queue(!this.queue_paused, cx)
-                                }))
-                            }),
-                        ),
+                        }),
                 )
             })
             .children(self.queue.iter().enumerate().map(|(i, item)| {
@@ -179,62 +182,71 @@ impl WorkspaceView {
                                 ),
                         )
                     })
-                    .child(
-                        icon_button(
-                            ("edit-queued", i),
-                            "pen",
-                            crate::localization::text("chat-queue_chip_edit_queued_message", cx),
-                        )
-                        .size(px(24.))
-                        .when(!edit_enabled, |view| view.opacity(0.35))
-                        .when(edit_enabled, |view| {
-                            view.on_click(cx.listener(move |this, _, _, cx| {
-                                this.begin_queue_edit(edit.clone(), cx)
-                            }))
-                        }),
-                    )
-                    .when_some(primary, |view, action| {
-                        view.child(
-                            icon_button(("queued-primary", i), "queue-send", action.tooltip())
-                                .size(px(24.))
-                                .aria_label(action.label())
-                                .aria_description(action.tooltip())
-                                .tip(action.tooltip())
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.queue_action(action.action(), &send, None, cx)
-                                })),
-                        )
-                    })
-                    .when(primary.is_none(), |view| {
+                    // Somebody who may only read sees the row and none of its buttons.
+                    .when(acts, |view| {
                         view.child(
                             icon_button(
-                                ("queued-primary", i),
-                                "queue-send",
-                                "Waiting for queue confirmation",
+                                ("edit-queued", i),
+                                "pen",
+                                crate::localization::text(
+                                    "chat-queue_chip_edit_queued_message",
+                                    cx,
+                                ),
                             )
                             .size(px(24.))
-                            .opacity(0.35),
+                            .when(!edit_enabled, |view| view.opacity(0.35))
+                            .when(edit_enabled, |view| {
+                                view.on_click(cx.listener(move |this, _, _, cx| {
+                                    this.begin_queue_edit(edit.clone(), cx)
+                                }))
+                            }),
+                        )
+                        .when_some(primary, |view, action| {
+                            view.child(
+                                icon_button(("queued-primary", i), "queue-send", action.tooltip())
+                                    .size(px(24.))
+                                    .aria_label(action.label())
+                                    .aria_description(action.tooltip())
+                                    .tip(action.tooltip())
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.queue_action(action.action(), &send, None, cx)
+                                    })),
+                            )
+                        })
+                        .when(primary.is_none(), |view| {
+                            view.child(
+                                icon_button(
+                                    ("queued-primary", i),
+                                    "queue-send",
+                                    "Waiting for queue confirmation",
+                                )
+                                .size(px(24.))
+                                .opacity(0.35),
+                            )
+                        })
+                        .child(
+                            icon_button(
+                                ("remove-queued", i),
+                                "queue-close",
+                                crate::localization::text(
+                                    "chat-queue_chip_remove_queued_message",
+                                    cx,
+                                ),
+                            )
+                            .size(px(24.))
+                            .when(blocked || !details.allows(QueueAction::Remove), |view| {
+                                view.opacity(0.35)
+                            })
+                            .when(
+                                !blocked && details.allows(QueueAction::Remove),
+                                |view| {
+                                    view.on_click(cx.listener(move |this, _, _, cx| {
+                                        this.queue_action(QueueAction::Remove, &remove, None, cx)
+                                    }))
+                                },
+                            ),
                         )
                     })
-                    .child(
-                        icon_button(
-                            ("remove-queued", i),
-                            "queue-close",
-                            crate::localization::text("chat-queue_chip_remove_queued_message", cx),
-                        )
-                        .size(px(24.))
-                        .when(blocked || !details.allows(QueueAction::Remove), |view| {
-                            view.opacity(0.35)
-                        })
-                        .when(
-                            !blocked && details.allows(QueueAction::Remove),
-                            |view| {
-                                view.on_click(cx.listener(move |this, _, _, cx| {
-                                    this.queue_action(QueueAction::Remove, &remove, None, cx)
-                                }))
-                            },
-                        ),
-                    )
                     .when(move_enabled, |view| {
                         view.on_drop(cx.listener(move |this, payload: &QueueDrag, _, cx| {
                             this.move_queued_drop(payload, &destination, cx)

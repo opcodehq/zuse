@@ -2,7 +2,7 @@
 mod account_events;
 mod agent_caption;
 mod allocation_retry;
-mod commands;
+pub(crate) mod commands;
 mod computer_controls;
 mod computer_menu;
 mod creation;
@@ -523,8 +523,13 @@ impl WorkspaceView {
         }
         self.sync_cloud_navigation_catalog(cx);
     }
+    /// Connect because the person asked for the computer: a sleeping one
+    /// wakes. For somebody the server says may only read it, this attaches
+    /// to a computer that runs and never wakes one.
     fn connect_cloud(&mut self) {
-        self.connect_cloud_with_intent(true);
+        let target = self.cloud.target.as_ref();
+        let read_only = target.is_some_and(|target| target["taskCommandCanEdit"] == false);
+        self.connect_cloud_with_intent(!read_only);
     }
     fn connect_cloud_with_intent(&mut self, interactive_resume: bool) {
         if matches!(
@@ -2059,7 +2064,7 @@ impl WorkspaceView {
             view.providers = self.providers.clone();
             view.preferences = self.preferences.clone();
             view.connected = false;
-            if view.cloud_server_commands() && (new_child || !view.cloud_records_read()) {
+            if view.cloud_conversation() && (new_child || !view.cloud_records_read()) {
                 view.read_cloud_messages(cx);
             }
             if !view.draft_journal_ready && view.device_id.is_some() {

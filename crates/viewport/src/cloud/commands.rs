@@ -1,8 +1,30 @@
 //! API command availability is separate from a live execution connection.
+//!
+//! Two questions, asked apart: is the open chat a cloud conversation (its
+//! queue, activity and pending messages are the server's records, for
+//! everybody), and may this viewer send to it and act on its messages.
 use super::*;
+
+pub(crate) const READ_ONLY: &str = "You can read this conversation, but not send to it.";
+
 impl WorkspaceView {
-    pub(crate) fn cloud_server_commands(&self) -> bool {
+    /// The open chat is a conversation on a cloud computer. Whatever the
+    /// viewer may do, its messages are read from the server's records and
+    /// none of a paired device's queue calls is ever made for it.
+    pub(crate) fn cloud_conversation(&self) -> bool {
         self.cloud.guest
+    }
+    /// The server has said this viewer may only read the cloud conversation.
+    /// Nothing they press asks for its computer: somebody who cannot send
+    /// never wakes one. Until the server has said what they may do, nothing
+    /// is assumed, and the server refuses whoever may not.
+    pub(crate) fn cloud_read_only(&self) -> bool {
+        self.cloud_conversation() && self.cloud.guest_status["taskCommandCanEdit"] == false
+    }
+    /// This viewer may send to the cloud conversation and act on its
+    /// messages. Somebody who may not still reads everything.
+    pub(crate) fn cloud_server_commands(&self) -> bool {
+        self.cloud_conversation()
             && self.cloud.guest_status["commandDeliveryMode"] == "server-admitted-v2"
             && self.cloud.guest_status["commandAdmissionVersion"] == 2
             && self.cloud.guest_status["commandApiAuthorized"] == true

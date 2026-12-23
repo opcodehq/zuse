@@ -426,7 +426,7 @@ impl WorkspaceView {
                 |view| view.child(self.cloud_toolbar(cx)),
             )
             .when(
-                !self.queue.is_empty() || (self.queue_paused && self.cloud_server_commands()),
+                !self.queue.is_empty() || (self.queue_paused && self.cloud_conversation()),
                 |view| view.child(self.queue_view(cx)),
             )
             .when(self.queue_edit.is_some(), |view| {

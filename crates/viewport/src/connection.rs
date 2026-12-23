@@ -15,7 +15,12 @@ impl WorkspaceView {
             return false;
         }
         if self.cloud.cached {
-            let _ = self.requests.unbounded_send(json!({"ui":"resumeCloud"}));
+            if self.cloud_read_only() {
+                self.error = Some(crate::cloud::commands::READ_ONLY.into());
+                cx.notify();
+            } else {
+                let _ = self.requests.unbounded_send(json!({"ui":"resumeCloud"}));
+            }
             return false;
         }
         if self.cached_only {
@@ -336,7 +341,7 @@ impl WorkspaceView {
         }
         if let Some(chat) = self.selected.clone() {
             self.begin_transcript(cx);
-            self.queue_watch = (!self.cloud_server_commands()).then(|| {
+            self.queue_watch = (!self.cloud_conversation()).then(|| {
                 self.call(
                     methods::WATCH_QUEUE,
                     zuse_protocol::presentation::chat_request(&chat, json!({})),

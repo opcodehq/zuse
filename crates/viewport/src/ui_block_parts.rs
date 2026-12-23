@@ -177,7 +177,7 @@ impl WorkspaceView {
     /// [`Self::submit`] checks before a send, and returns the request id, or
     /// `None` when nothing went out.
     fn send_ui_block_reply(&mut self, text: String, cx: &mut Context<Self>) -> Option<u64> {
-        let cloud = self.cloud_server_commands();
+        let cloud = self.cloud_conversation();
         if (!cloud && !self.require_connection(cx)) || self.transcript_blocked() {
             return None;
         }
