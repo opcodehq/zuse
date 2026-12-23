@@ -140,6 +140,11 @@ export const CODES: Record<string, { class: string; retryable: boolean; text: st
     "retryable": false,
     "text": "The files of this message are no longer stored. Send it again with its files."
   },
+  "cloud_computer_recreate_required": {
+    "class": "person",
+    "retryable": false,
+    "text": "This computer is too old to bring back. Create a new computer to continue."
+  },
   "upload-failed": {
     "class": "transient",
     "retryable": true,

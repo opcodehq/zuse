@@ -84,6 +84,8 @@ export interface Records {
     deliveredAt?: number;
     startedAt?: number;
     finishedAt?: number;
+    origin: string;
+    intent: string;
     outcomeCode?: string;
     retryCause?: string;
     heldReason?: string;
@@ -107,4 +109,5 @@ export interface Records {
     changedAt?: number;
     fixed?: string[];
   };
+  paused?: Record<string, unknown>;
 }

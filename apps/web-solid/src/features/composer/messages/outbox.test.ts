@@ -34,7 +34,7 @@ function world(storage: { rows: Row[] } = { rows: [] }, server = { records: [] a
       if (known) return w.receipt(known);
       if (settings) server.settings = settings;
       const state = w.asleep ? { state: "held", heldReason: "computer-asleep" } : intent === "queue" ? { state: "held", heldReason: "turn-running", position: server.revision } : { state: "accepted" };
-      return w.receipt(w.put(messageId, { ...state, input: { ...content, runSelection: settings } }));
+      return w.receipt(w.put(messageId, { ...state, origin: "app", intent: intent === "queue" ? "queue" : "run", input: { ...content, runSelection: settings } }));
     },
   };
   const port: Port = {

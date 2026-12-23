@@ -22,6 +22,8 @@ export interface Row {
   bytes?: string;
   /** Answered with a refusal (its words) or a cancelled receipt (""): only handing the draft back is left. */
   back?: string;
+  /** The files a refusal says the cloud no longer has, by asset id. */
+  missing?: string[];
   /** The person removed it: once it is cancelled nothing goes back to the composer. */
   discard?: boolean;
 }
@@ -44,8 +46,8 @@ export interface Port {
   back(row: Row, why: string): void;
   changed(conversation: string): void;
 }
-export interface View { records: MessageRecord[]; sending: Row[]; settings: SettingsView | null; pick: SettingsPick | null }
-interface Chat { records: Map<string, MessageRecord>; revision: number | null; settings: SettingsView | null; pick: SettingsPick | null; reading: Promise<void> | null; again: boolean }
+export interface View { records: MessageRecord[]; sending: Row[]; settings: SettingsView | null; pick: SettingsPick | null; paused: boolean }
+interface Chat { records: Map<string, MessageRecord>; revision: number | null; settings: SettingsView | null; pick: SettingsPick | null; paused: boolean; reading: Promise<void> | null; again: boolean }
 
 export class Outbox {
   private chats = new Map<string, Chat>();
@@ -56,12 +58,12 @@ export class Outbox {
   }
   private chat(conversation: string): Chat {
     let chat = this.chats.get(conversation);
-    if (!chat) this.chats.set(conversation, chat = { records: new Map(), revision: null, settings: null, pick: null, reading: null, again: false });
+    if (!chat) this.chats.set(conversation, chat = { records: new Map(), revision: null, settings: null, pick: null, paused: false, reading: null, again: false });
     return chat;
   }
   view(conversation: string): View {
     const chat = this.chat(conversation);
-    return { records: [...chat.records.values()], sending: this.rows(conversation), settings: chat.settings, pick: chat.pick };
+    return { records: [...chat.records.values()], sending: this.rows(conversation), settings: chat.settings, pick: chat.pick, paused: chat.paused };
   }
   /** Whether this browser still holds the message. */
   sending(messageId: string) { return this.port.load().some(row => row.messageId === messageId); }
@@ -136,13 +138,13 @@ export class Outbox {
       return this.port.changed(row.conversation);
     }
     if ("reason" in answer || answer.state === "cancelled") {
-      const back = this.edit(row.messageId, { back: "reason" in answer ? refusalWords(answer) : "" });
+      const back = this.edit(row.messageId, "reason" in answer ? { back: refusalWords(answer), ...(answer.missing ? { missing: answer.missing } : {}) } : { back: "" });
       if (back) { chat.pick ??= row.pick; this.handBack(back); }
       return;
     }
     this.edit(row.messageId, null);
     // Until a read brings the record, the receipt and the row say all of it.
-    if (answer.revision > (chat.records.get(row.messageId)?.revision ?? -1)) chat.records.set(row.messageId, { ...answer, sessionId: row.conversation, waitingForPerson: false, noticeOpen: false, canRetry: false, acceptedAt: row.createdAt, input: { ...row.content, ...(row.settings ? { runSelection: row.settings } : {}) } as MessageRecord["input"] });
+    if (answer.revision > (chat.records.get(row.messageId)?.revision ?? -1)) chat.records.set(row.messageId, { ...answer, origin: "app", intent: row.intent === "queue" || (row.intent === "join-turn" && row.content.attachments.length) ? "queue" : "run", sessionId: row.conversation, waitingForPerson: false, noticeOpen: false, canRetry: false, acceptedAt: row.createdAt, input: { ...row.content, ...(row.settings ? { runSelection: row.settings } : {}) } as MessageRecord["input"] });
     // An accepted message's settings are the conversation's from then on.
     if (row.settings && chat.settings) chat.settings = { ...chat.settings, settings: row.settings as SettingsView["settings"] };
     this.port.changed(row.conversation);
@@ -167,6 +169,7 @@ export class Outbox {
           if (!page) return;
           for (const record of page.records) if (record.revision >= (chat.records.get(record.messageId)?.revision ?? -1)) chat.records.set(record.messageId, record);
           if (page.settings && page.settings.revision >= (chat.settings?.revision ?? 0)) chat.settings = page.settings;
+          chat.paused = !!page.paused;
           chat.revision = page.revision;
           chat.again ||= page.more;
           this.port.changed(conversation);
