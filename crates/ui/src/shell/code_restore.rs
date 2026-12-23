@@ -10,7 +10,8 @@ pub(super) struct CodeRestoreFlow {
     stage: Stage,
     /// The question is on screen. An Undo stays quiet until it needs one.
     shown: bool,
-    task: Option<Task<()>>,
+    /// Keeps the request running; dropping the flow drops its answer.
+    _task: Option<Task<()>>,
 }
 
 enum Stage {
@@ -118,7 +119,7 @@ impl ChatSurface {
             request,
             stage: Stage::Checking,
             shown,
-            task: Some(task),
+            _task: Some(task),
         });
         cx.notify();
     }
@@ -152,7 +153,7 @@ impl ChatSurface {
             request,
             stage: Stage::Failed(reason),
             shown: true,
-            task: None,
+            _task: None,
         });
         cx.notify();
     }
@@ -195,7 +196,7 @@ impl ChatSurface {
             request,
             stage: Stage::Restoring(preview),
             shown,
-            task: Some(task),
+            _task: Some(task),
         });
         cx.notify();
     }
