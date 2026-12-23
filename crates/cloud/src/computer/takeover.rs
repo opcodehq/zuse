@@ -65,6 +65,9 @@ pub(crate) struct Turn {
     pub doing: Doing,
     /// The workspace revision that was decided on.
     pub revision: i64,
+    /// It is under the controller. Without the marker the controller stays
+    /// away until the next look at the rollout has set it.
+    pub marked: bool,
 }
 impl Turn {
     pub fn computer(&self) -> &str {
@@ -182,7 +185,11 @@ pub(super) fn remembered(reading: &mut Reading, wanted: Presence, before: &Obser
     let presence = reading.record.desired.presence;
     let o = &mut reading.record.observed;
     o.unmet_since = before.unmet_since;
-    o.failure = before.failure;
+    // The first look after a takeover: what the older code gave up on stays
+    // given up, with a reason that is still in the rows.
+    let first = before.machine.is_none();
+    let given_up = o.failure.filter(|f| first && f.given_up);
+    o.failure = before.failure.or(given_up);
     o.in_progress = before.in_progress.clone();
     if o.failure
         .is_some_and(|f| f.given_up && asked_at.is_some_and(|at| at > f.at))
@@ -230,6 +237,7 @@ impl Controller {
             doing: reading.doing,
             record: reading.record,
             revision,
+            marked: controlled(&rows.workspace),
         }
     }
     /// Whether the lease is still held and the decision still stands, under

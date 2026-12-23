@@ -109,7 +109,10 @@ impl Inference {
             key: Zeroizing::new(key),
             models,
             accounts,
+            #[cfg(not(feature = "local-acceptance"))]
             endpoint: "https://api.experientiallabs.ai/v1/responses".into(),
+            #[cfg(feature = "local-acceptance")]
+            endpoint: crate::local_acceptance::fixture_url("/fixture-models/v1/responses")?,
             http: reqwest::Client::builder()
                 .redirect(reqwest::redirect::Policy::none())
                 .connect_timeout(Duration::from_secs(10))

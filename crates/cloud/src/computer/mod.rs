@@ -22,6 +22,8 @@ mod holds;
 mod legacy;
 mod policy;
 mod record;
+#[cfg(test)]
+mod replay_tests;
 mod rollout;
 #[cfg(test)]
 mod rows_tests;

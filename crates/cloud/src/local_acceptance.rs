@@ -5,7 +5,7 @@ use std::{env, net::SocketAddr, sync::Arc};
 
 mod computer;
 mod release;
-pub use release::verify_registration;
+pub use release::{release_key, verify_registration};
 
 pub fn loopback_http(url: &Url) -> bool {
     url.scheme() == "http"
@@ -23,6 +23,13 @@ pub fn directory_origin() -> Result<Url> {
         "Local directory requires a loopback origin"
     );
     Ok(url)
+}
+
+/// Where the stack's fixtures stand in for a hosted service: `path` on the
+/// directory origin. Every outside call of the local API goes through one of
+/// these, never to the real service.
+pub fn fixture_url(path: &str) -> Result<String> {
+    Ok(directory_origin()?.join(path)?.into())
 }
 
 fn validate_database(name: &str, raw: &str) -> Result<()> {
