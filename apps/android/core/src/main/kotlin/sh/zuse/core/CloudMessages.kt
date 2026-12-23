@@ -211,7 +211,7 @@ data class MessageRecord(
 
     /** What it says under its bubble while only a person can let it go on: the reason, its code and reference. */
     val personNotice: String?
-        get() = null
+        get() = detail.takeIf { state == State.Held && waitText != null }
 
     /** What to say when it waits for a person. */
     val waitText: String?
