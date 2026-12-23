@@ -23,6 +23,12 @@ impl Composer {
         Some(format!("{title}: {}", tray::send_failure_detail(message)))
     }
 
+    /// The failed turn the tray offers to retry: its message as shown.
+    pub(crate) fn gate_failed_turn(&self, cx: &App) -> Option<String> {
+        let (_, message) = tray::latest_transcript_error(&self.state.read(cx).transcript)?;
+        (!self.run_live(cx)).then_some(message)
+    }
+
     /// Attach `paths` as the paperclip and a drop do.
     pub(crate) fn gate_attach(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
         self.add_paths(paths, cx);

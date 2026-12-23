@@ -498,6 +498,7 @@ fn worker_thread(gate: &mut Gate, id: &str) -> Result<(), String> {
     // Click the thread's row until its conversation opens with content.
     let mut last_open = Instant::now() - Duration::from_secs(60);
     let mut seen_running = false;
+    let mut last_side = String::new();
     let opened = gate.wait(
         "the thread's transcript is visible while it runs",
         Duration::from_secs(420),
@@ -512,7 +513,16 @@ fn worker_thread(gate: &mut Gate, id: &str) -> Result<(), String> {
             }
             // It opens beside the Intern's chat, which stays in front.
             let screen = gate.screen();
-            let Some(side) = gate.side_thread() else {
+            let side = gate.side_thread();
+            // When it opened, filled and finished, for a failure to be read.
+            let now = side
+                .as_ref()
+                .map_or("nothing beside the chat".into(), SideThread::brief);
+            if last_side != now {
+                gate.note(format!("beside the chat: {now}"));
+                last_side = now;
+            }
+            let Some(side) = side else {
                 return Err(format!("no thread beside the chat; {}", screen.brief()));
             };
             if !screen.intern {
@@ -574,6 +584,9 @@ const TEAM_WATCH: Duration = Duration::from_secs(120);
 
 /// Flow 8: a team computer's chat stays connected, quietly, for two minutes.
 pub(super) fn team_chat_stays_connected(gate: &mut Gate) -> Result<(), String> {
+    if target().team_chat {
+        super::team_intern::switch_to_team(gate)?;
+    }
     let state = gate.state.clone();
     let organization = gate
         .cx

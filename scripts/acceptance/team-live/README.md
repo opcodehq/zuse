@@ -33,6 +33,45 @@ The billing check simulates checkout plus signed subscription and invoice delive
 
 At the end of a metering run, leave the launcher running and run `python3 scripts/acceptance/team-live/launch.py --settle`. The fixture reports elapsed guest process time at the moment of sampling. The real billing worker settles that time using a simulated end of day for this database. Reports with an unknown guest exit are incomplete. Use a fresh database for another metering scenario on the same UTC day because the worker deduplicates settled machine windows.
 
+## The desktop gate's flows on this stack
+
+`scripts/fast-flows.sh [flows]` builds the stack and the gate's tests, starts the stack, seeds Alice (a plan, a connected agent, a Cloud project and the fixture chat app, personally; a plan, an agent and a project in the team) and runs the desktop release gate's flows against it, one test per flow, with a result and a wall time each. The `Fast flows` workflow runs all of them on every pull request.
+
+The flows are the staging gate's own code (`crates/ui/src/shell/release_gate`). What differs between the two targets is described by `Target` there: `flows.py` writes the local one. Flows 18-21 need the fault switches in `faults.py` or the scripted model, which only this stack has:
+
+| Flow | Switch | What it covers |
+| --- | --- | --- |
+| 18 | `fault kill-runtime <workspace>` | The runtime is killed mid-turn and its supervisor brings it back. The kill waits `ZUSE_FAULT_KILL_AFTER` seconds (default 3); an earlier one hits KILL-13 in `internal-docs/reliability` |
+| 19 | `fault model error`, `stall`, `keepalive` | A credit model fails or goes silent. Once: it is asked again, unseen. Twice: the turn ends saying so and Retry gets the reply |
+| 20 | none | An image sent to a text-only model |
+| 21 | `fault drop-connection <seconds>` | `link.py`, a proxy in front of the API, cuts only the desktop's connections mid-turn (Linux) |
+
+Splitting the flows up:
+
+```sh
+scripts/fast-flows.sh                            # every flow, one after the other
+scripts/fast-flows.sh 2 7 15-disk                # these flows
+ZUSE_FAST_FLOWS_STACKS=4 scripts/fast-flows.sh   # over four stacks on this machine
+scripts/fast-flows.sh --part 1/3                 # the first of three shares
+```
+
+With several stacks, stack `i` (from 0) has its own ports (18540 + 100 × i), database (`zuse_team_live_stack<i>`) and state folder (`stack-<i>`); they share the PostgreSQL server and the binaries. On Linux the API itself listens on the stack's first port plus 2, behind `link.py`. Four stacks on a four-CPU runner made flow 7 fail and most others at least twice as slow, so CI uses three runners with two stacks each.
+
+A number followed by `-disk` runs that flow on computers that sleep without their memory. `flows.py` lists the product defects a flow is known to hit here (`KNOWN_FAILURES`): those rows read **known failure** with a reference, and the run fails if such a flow fails elsewhere or starts to pass.
+
+**A pass here is a script-level check. Never report it as "verified".** What this stack covers and what only staging does:
+
+| Runs here | Only on staging |
+| --- | --- |
+| The real desktop shell and engine, headless, signed in with sync off | The real app on screen, driven by a person, with screenshots |
+| The real API, workers and database migrations | The deployed server, its proxy and its configuration |
+| The real cloud runtime under the real supervisor, as local processes; sleep freezes or stops them | Real provider machines: allocation, sleep, wake and their timing |
+| Runtime restart after a kill; the desktop's connection dropping mid-turn | Base images, and in-place runtime updates on a real computer |
+| A scripted agent CLI and scripted credit models, with stalls and errors on demand | Real agent CLIs, real model providers and real model behaviour |
+| Signed chat-app events against a fixture chat app | Real Slack |
+
+Waits on a silent model are divided by `ZUSE_LOCAL_MODEL_WAIT_DIVISOR` (default 20) in builds with `local-acceptance`, so a stall shows in seconds.
+
 ## Native Linux desktop
 
 Start the same loopback stack with `launch.py --api-only` or use the running team stack. Use a checkout with the native Linux build dependencies in [Development](../../../internal-docs/development.md), Xvfb, ImageMagick and Python Xlib.
