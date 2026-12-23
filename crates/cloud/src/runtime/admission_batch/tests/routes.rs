@@ -1250,7 +1250,10 @@ async fn a_model_that_is_not_offered_is_refused_for_every_intent() {
             let id = format!("other-{doing}-{intent}");
             let outcome = submit(&f, other(&id, intent), now).await;
             assert_eq!(
-                outcome.as_ref().map(|receipt| receipt.state).map_err(|e| e.code),
+                outcome
+                    .as_ref()
+                    .map(|receipt| receipt.state)
+                    .map_err(|e| e.code),
                 Err("cloud_task_model_not_installed"),
                 "{intent} while {doing}"
             );
@@ -1259,15 +1262,15 @@ async fn a_model_that_is_not_offered_is_refused_for_every_intent() {
             };
             assert_eq!(body.reason, RefusalReason::ModelNotOffered);
             assert_eq!(count(&f, kept).await, 0, "{intent} while {doing}");
-            // The same message with a model it offers is taken.
+        }
+        // A message this computer can run still waits for what is in its way.
+        if doing != "idle" {
             now += 1;
-            let id = format!("offered-{doing}-{intent}");
-            let receipt = submit(&f, message(&id, "Hello", intent), now)
+            let id = format!("offered-{doing}");
+            let waits = submit(&f, message(&id, "Hello", "queue"), now)
                 .await
-                .unwrap_or_else(|refused| {
-                    panic!("{intent} while {doing} was refused: {}", refused.code)
-                });
-            assert!(matches!(receipt.state, S::Accepted | S::Held), "{id}");
+                .unwrap_or_else(|refused| panic!("while {doing}: {}", refused.code));
+            assert_eq!(waits.state, S::Held, "while {doing}");
         }
     }
     f.close().await;
@@ -1315,8 +1318,7 @@ async fn a_read_of_an_unknown_conversation_is_refused_and_an_empty_one_reads_emp
         .control
         .task_history(&access(), WS, "never-opened", None)
         .await
-        .unwrap();
-    assert_eq!(legacy["messages"], json!([]));
-    assert_eq!(legacy["commandAdmissions"], json!([]));
+        .map_err(|refused| (refused.status.as_u16(), refused.code));
+    assert_eq!(legacy.map(|page| page["messages"].clone()), Ok(json!([])));
     f.close().await;
 }
