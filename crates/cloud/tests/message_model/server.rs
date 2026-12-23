@@ -537,7 +537,12 @@ pub(super) async fn report(
         storage_incarnation_id: ids.disk.clone(),
         revision: report.revision,
         state: report.state,
-        turn_id: None,
+        // A turn that runs names itself: a message can join it by that name.
+        turn_id: (!matches!(
+            report.state,
+            wire::ExecutionState::Queued | wire::ExecutionState::Starting
+        ))
+        .then(|| format!("turn-of-{}", report.command)),
         error_code: report.code.map(str::to_owned),
         acted: report.acted,
     };
@@ -547,7 +552,31 @@ pub(super) async fn report(
         .map_err(|error| error.code.to_owned())
 }
 
-/// The computer says that a turn it started itself is running.
+/// The computer tells the server of a turn it started itself, before its
+/// first report about it.
+pub(super) async fn self_started(
+    control: &RuntimeControl,
+    ids: &db::Ids,
+    turn: &computer::Turn,
+    now: i64,
+) -> Result<Value, String> {
+    let told = messages::SelfStarted {
+        command_id: turn.command.clone(),
+        session_id: ids.session.clone(),
+        message_id: turn.seen_as.clone(),
+        automation_id: "nightly".into(),
+        text: turn.text.clone(),
+        fingerprint: turn.fingerprint.clone(),
+        storage_incarnation_id: ids.disk.clone(),
+    };
+    control
+        .self_started_turn(&ids.workspace, &ids.credential, &told, now)
+        .await
+        .map_err(|error| error.code.to_owned())
+}
+
+/// The computer of a runtime from before that says only that a turn it
+/// started itself is running.
 pub(super) async fn activity(control: &RuntimeControl, ids: &db::Ids, now: i64) -> String {
     match control
         .runtime_activity(&ids.workspace, &ids.credential, now)

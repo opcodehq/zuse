@@ -265,36 +265,93 @@ case!(flow_18_runtime_killed_mid_turn, old = false, |world| {
     )?;
 });
 
-// Flow 18b: killed before the first tool call. M1 runs again by itself,
-// ahead of M2, at most three times; then it shows Retry.
+/// The computer dies and does not come back: the server gives up on it and
+/// puts it to sleep.
+async fn lose(world: &mut World<'_>) -> Result<(), String> {
+    world.step(Step::Kill).await?;
+    world.step(Step::Tick(db::CREDENTIAL_MS + 181_000)).await?;
+    world.step(Step::Backstop(0)).await?;
+    if machine(world) == Machine::Pausing {
+        world.step(Step::PauseDone).await?;
+    }
+    Ok(())
+}
+
+/// The server starts the sleeping computer for what waits, and it comes up.
+async fn woken(world: &mut World<'_>) -> Result<(), String> {
+    for _ in 0..3 {
+        world.step(Step::Drain(0)).await?;
+        if machine(world) == Machine::Waking {
+            world.step(Step::WakeDone { ok: true }).await?;
+        }
+    }
+    Ok(())
+}
+
+// Flow 18b: the computer is lost before M1's turn started on it. M1 runs
+// again by itself, once, ahead of M2. (Plan amendment: only an attempt that
+// never started runs again by itself.)
 case!(flow_18b_killed_before_it_acted, old = false, |world| {
+    launch_done(world).await?;
+    let m1 = send(world, 0, false).await?;
+    bring(world, &m1, Phase::Starting).await?;
+    let m2 = send(world, 1, false).await?;
+    lose(world).await?;
+    expect(
+        world,
+        attempt(world, &m1) == 2,
+        &format!(
+            "M1 to run again by itself (attempt 2): its turn never started; it is {:?}, attempt {}",
+            state(world, &m1),
+            attempt(world, &m1)
+        ),
+    )?;
+    woken(world).await?;
+    expect(
+        world,
+        state(world, &m2) == Some(S::Waiting),
+        "M2 to keep waiting behind M1",
+    )?;
+    bring(world, &m1, Phase::Ended).await?;
+    expect(
+        world,
+        state(world, &m1) == Some(S::Finished) && attempt(world, &m1) == 2,
+        "M1 to finish as attempt 2",
+    )?;
+    bring(world, &m2, Phase::Ended).await?;
+    expect(
+        world,
+        state(world, &m2) == Some(S::Finished),
+        "M2 to finish",
+    )?;
+});
+
+// The turn started, made no tool call, and its runtime was killed. A started
+// turn is never run again by itself: M1 shows Retry, the conversation is
+// idle, M2 runs.
+case!(flow_18c_killed_after_it_started, old = false, |world| {
     launch_done(world).await?;
     let m1 = send(world, 0, false).await?;
     bring(world, &m1, Phase::Running).await?;
     let m2 = send(world, 1, false).await?;
-    for retry in 1..=3 {
-        kill_and_restart(world).await?;
-        expect(
-            world,
-            attempt(world, &m1) == retry + 1,
-            &format!("M1 to run again by itself (attempt {})", retry + 1),
-        )?;
-        expect(
-            world,
-            state(world, &m2) == Some(S::Waiting),
-            "M2 to keep waiting behind M1",
-        )?;
-        bring(world, &m1, Phase::Running).await?;
-    }
     kill_and_restart(world).await?;
-    expect(world, attempt(world, &m1) == 4, "no fourth automatic retry")?;
     expect(
         world,
-        state(world, &m1) == Some(S::Interrupted),
-        "M1 to end interrupted",
+        state(world, &m1) == Some(S::Interrupted) && attempt(world, &m1) == 1,
+        &format!(
+            "M1 to end interrupted on attempt 1; it is {:?}, attempt {}",
+            state(world, &m1),
+            attempt(world, &m1)
+        ),
     )?;
     expect(world, world.last.messages[&m1].notice, "M1 to show Retry")?;
     bring(world, &m2, Phase::Ended).await?;
+    expect(
+        world,
+        state(world, &m2) == Some(S::Finished),
+        "M2 to finish",
+    )?;
+    expect(world, !world.last.busy(), "the conversation to be idle")?;
 });
 
 // Flow 18 on a runtime without `acted`: absent means acted, so M1 ends at
@@ -659,29 +716,25 @@ case!(bug_killed_runtime_leaves_chat_busy, old = false, |world| {
             state(world, &m1)
         ),
     )?;
-    // It had not acted: it runs again by itself, on a computer started for it.
-    for _ in 0..3 {
-        world.step(Step::Drain(0)).await?;
-        if machine(world) == Machine::Waking {
-            world.step(Step::WakeDone { ok: true }).await?;
-        }
-    }
-    bring(world, &m1, Phase::Ended).await?;
+    // It had started: it is not run again by itself and shows Retry. The
+    // next message starts the computer and runs.
     expect(
         world,
-        state(world, &m1) == Some(S::Finished) && attempt(world, &m1) == 2,
+        attempt(world, &m1) == 1 && world.last.messages[&m1].notice,
         &format!(
-            "M1 to finish as attempt 2; it is {:?}, attempt {}",
+            "M1 to stay on attempt 1 and show Retry; it is {:?}, attempt {}",
             state(world, &m1),
             attempt(world, &m1)
         ),
     )?;
+    woken(world).await?;
     bring(world, &m2, Phase::Ended).await?;
     expect(
         world,
         state(world, &m2) == Some(S::Finished),
         "M2 to finish",
     )?;
+    expect(world, !world.last.busy(), "the conversation to be idle")?;
 });
 
 // A turn waits for an answer; its computer is archived while asleep and
@@ -1187,14 +1240,14 @@ case!(
     |world| {
         launch_done(world).await?;
         let m1 = send(world, 0, false).await?;
-        bring(world, &m1, Phase::Running).await?;
+        bring(world, &m1, Phase::Starting).await?;
         let m2 = send(world, 1, false).await?;
         let m3 = send(world, 0, false).await?;
-        kill_and_restart(world).await?;
+        lose(world).await?;
         expect(
             world,
-            attempt(world, &m1) == 2 && state(world, &m1) == Some(S::Waiting),
-            "M1 to wait to run again by itself: it had not acted",
+            attempt(world, &m1) == 2,
+            "M1 to run again by itself: its turn had not started",
         )?;
         let reply = press(world, 0, &m3, 3).await?;
         expect(
@@ -1205,7 +1258,7 @@ case!(
                 said(&reply)
             ),
         )?;
-        world.step(Step::Drain(0)).await?;
+        woken(world).await?;
         expect(
             world,
             state(world, &m1) != Some(S::Waiting)
@@ -1230,14 +1283,14 @@ case!(
     |world| {
         launch_done(world).await?;
         let m1 = send(world, 0, false).await?;
-        bring(world, &m1, Phase::Running).await?;
+        bring(world, &m1, Phase::Starting).await?;
         let m2 = send(world, 1, false).await?;
         let m3 = send(world, 0, false).await?;
-        kill_and_restart(world).await?;
+        lose(world).await?;
         expect(
             world,
-            attempt(world, &m1) == 2 && state(world, &m1) == Some(S::Waiting),
-            "M1 to wait to run again by itself: it had not acted",
+            attempt(world, &m1) == 2,
+            "M1 to run again by itself: its turn had not started",
         )?;
         world
             .step(Step::Move {
@@ -1255,7 +1308,7 @@ case!(
                 said(&reply)
             ),
         )?;
-        world.step(Step::Drain(0)).await?;
+        woken(world).await?;
         expect(
             world,
             state(world, &m1) != Some(S::Waiting) && state(world, &m2) == Some(S::Waiting),
@@ -1511,6 +1564,9 @@ case!(
         let row = world.clients[1].row(&steer);
         row.intent = Intent::JoinTurn;
         row.frozen.as_mut().unwrap().intent = Intent::JoinTurn;
+        // What it carries becomes the conversation's, not its own: it joins
+        // a turn that keeps the settings it runs with.
+        world.model.known.get_mut(&steer).unwrap().plan = None;
         world.step(Step::Send { client: 1 }).await?;
         let reply = deliver(world).await?;
         let stands = world.last.messages.get(&steer);
@@ -1523,6 +1579,18 @@ case!(
                 said(&reply),
                 stands.map(|seen| seen.state),
                 stands.and_then(|seen| seen.held.clone())
+            ),
+        )?;
+        world.step(Step::Lease).await?;
+        let joined = command(world, &steer)?;
+        world.step(Step::Ack(joined)).await?;
+        reports(world).await?;
+        expect(
+            world,
+            state(world, &steer) == Some(S::Finished),
+            &format!(
+                "the steer to be done once the computer handed it to the turn; it is {:?}",
+                state(world, &steer)
             ),
         )?;
         bring(world, &m1, Phase::Ended).await?;
@@ -1542,6 +1610,7 @@ case!(
             .as_mut()
             .unwrap()
             .settings = None;
+        world.model.known.get_mut(&next).unwrap().plan = None;
         world.step(Step::Send { client: 0 }).await?;
         deliver(world).await?;
         let command = bring(world, &next, Phase::Running).await?;
@@ -1554,5 +1623,159 @@ case!(
             ),
         )?;
         bring(world, &next, Phase::Ended).await?;
+    }
+);
+
+// The computer starts a turn itself (a project automation). The server keeps
+// its record once it is told, told again it is the same turn, it is never
+// handed back to the computer, a person's message keeps its turn behind it,
+// and when the computer dies under it nobody runs it again.
+case!(
+    turn_the_computer_started_itself_is_recorded_once_and_never_sent_back,
+    old = false,
+    |world| {
+        launch_done(world).await?;
+        world.step(Step::OwnStart).await?;
+        let own = "own-1".to_owned();
+        expect(
+            world,
+            state(world, &own).is_none(),
+            "no record of the turn before the server is told of it",
+        )?;
+        world.step(Step::OwnTell("own:1".into())).await?;
+        expect(
+            world,
+            state(world, &own) == Some(S::Delivered),
+            &format!(
+                "the turn's record, delivered and not yet running; it is {:?}",
+                state(world, &own)
+            ),
+        )?;
+        world.step(Step::OwnTell("own:1".into())).await?;
+        reports(world).await?;
+        world.step(Step::Run("own:1".into())).await?;
+        reports(world).await?;
+        expect(
+            world,
+            state(world, &own) == Some(S::Started),
+            &format!(
+                "the turn to read as running; it is {:?}",
+                state(world, &own)
+            ),
+        )?;
+        let m1 = send(world, 0, false).await?;
+        world.step(Step::Lease).await?;
+        expect(
+            world,
+            !world.computer.journal.values().any(|turn| {
+                !turn.own && turn.phase >= Phase::Starting && turn.phase < Phase::Ended
+            }),
+            "no other turn to start while the computer's own turn runs",
+        )?;
+        kill_and_restart(world).await?;
+        reports(world).await?;
+        world.step(Step::Drain(0)).await?;
+        expect(
+            world,
+            state(world, &own) == Some(S::Interrupted) && attempt(world, &own) == 1,
+            &format!(
+                "the lost turn to end as interrupted, attempt 1; it is {:?}, attempt {}",
+                state(world, &own),
+                attempt(world, &own)
+            ),
+        )?;
+        bring(world, &m1, Phase::Ended).await?;
+        expect(
+            world,
+            state(world, &m1) == Some(S::Finished),
+            "the person's message to run once the turn is over",
+        )?;
+        expect(
+            world,
+            attempt(world, &own) == 1,
+            "the computer's own turn never to be run again by the server",
+        )?;
+    }
+);
+
+// A message waits for a sleeping computer. The resume finds the computer
+// archived and restores it onto a new disk: the message runs there, once.
+case!(
+    computer_restored_while_it_wakes_runs_the_waiting_message,
+    old = false,
+    |world| {
+        launch_done(world).await?;
+        world.step(Step::Sleep).await?;
+        let m1 = send(world, 0, false).await?;
+        world.step(Step::Drain(0)).await?;
+        expect(
+            world,
+            machine(world) == Machine::Waking,
+            &format!(
+                "the server to start the sleeping computer for M1; the computer is {:?}",
+                machine(world)
+            ),
+        )?;
+        world.step(Step::WakeRestored).await?;
+        bring(world, &m1, Phase::Ended).await?;
+        expect(
+            world,
+            state(world, &m1) == Some(S::Finished) && attempt(world, &m1) == 1,
+            &format!(
+                "M1 to finish as attempt 1 on the restored computer; it is {:?}, attempt {}",
+                state(world, &m1),
+                attempt(world, &m1)
+            ),
+        )?;
+    }
+);
+
+// A message for the running turn that carries a file. Until every runtime
+// can stage a steer's files it is accepted and runs as the next turn: not
+// joined, not refused.
+case!(
+    steer_with_a_file_runs_as_the_next_turn,
+    old = false,
+    |world| {
+        launch_done(world).await?;
+        let m1 = send(world, 0, false).await?;
+        bring(world, &m1, Phase::Running).await?;
+        world
+            .step(Step::Compose {
+                client: 1,
+                file: true,
+                plan: false,
+                queue: false,
+            })
+            .await?;
+        let steer = world.clients[1].outbox.last().unwrap().id.clone();
+        world
+            .step(Step::Upload {
+                client: 1,
+                commit: true,
+            })
+            .await?;
+        let row = world.clients[1].row(&steer);
+        row.intent = Intent::JoinTurn;
+        row.frozen.as_mut().unwrap().intent = Intent::JoinTurn;
+        world.step(Step::Send { client: 1 }).await?;
+        let reply = deliver(world).await?;
+        expect(
+            world,
+            receipt(&reply) == Some(MessageState::Held)
+                && state(world, &steer) == Some(S::Waiting),
+            &format!(
+                "the steer with a file to be accepted and held until the turn ends; the answer was {}, the record is {:?}",
+                said(&reply),
+                state(world, &steer)
+            ),
+        )?;
+        bring(world, &m1, Phase::Ended).await?;
+        bring(world, &steer, Phase::Ended).await?;
+        expect(
+            world,
+            state(world, &steer) == Some(S::Finished),
+            "the steer with a file to run as the next turn and finish",
+        )?;
     }
 );

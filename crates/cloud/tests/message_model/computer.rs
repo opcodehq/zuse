@@ -46,6 +46,12 @@ pub(super) struct Turn {
     /// It wrote down that it is about to act and reports so. It acts only
     /// once the server took that report: what it did is never unknown there.
     pub intends: bool,
+    /// The computer started it itself (a project automation): the server
+    /// sent no command for it.
+    pub own: bool,
+    /// The server has its record. Always so for a turn the server sent; for
+    /// one the computer started, once the server took what it was told.
+    pub told: bool,
 }
 
 #[derive(Clone)]
@@ -112,7 +118,12 @@ impl Computer {
                     .as_str()
                     .unwrap_or_default()
                     .to_owned(),
-                text: request["prompt"].as_str().unwrap_or_default().to_owned(),
+                // A message that joins a running turn carries only its text.
+                text: request["prompt"]
+                    .as_str()
+                    .or(opened["payload"]["prompt"].as_str())
+                    .unwrap_or_default()
+                    .to_owned(),
                 sandbox: request["sandbox"].clone(),
                 // Plan mode off is sent by leaving the field out.
                 plan: Value::Bool(request["plan"] == true),
@@ -122,8 +133,48 @@ impl Computer {
                 revision: 0,
                 asking: None,
                 intends: false,
+                own: false,
+                told: true,
             },
         );
+    }
+
+    /// A project automation starts a turn here. It runs at once: nobody
+    /// sent it. The server is told of it before the first report about it.
+    /// Returns its command.
+    pub(super) fn start_own(&mut self, number: u32, message: &str, text: &str) -> String {
+        let command = format!("own:{number}");
+        self.journal.insert(
+            command.clone(),
+            Turn {
+                command: command.clone(),
+                order: i64::MAX - 1_000 + i64::from(number),
+                fingerprint: "self-started".into(),
+                token: String::new(),
+                seen_as: message.into(),
+                text: text.into(),
+                sandbox: Value::Null,
+                plan: Value::Bool(false),
+                cut_off: false,
+                phase: Phase::Admitted,
+                acked: true,
+                revision: 0,
+                asking: None,
+                intends: false,
+                own: true,
+                told: false,
+            },
+        );
+        self.advance(&command, Phase::Starting, None);
+        command
+    }
+
+    /// A leased message joins the turn that runs: it is taken, handed to
+    /// that turn, and done.
+    pub(super) fn join(&mut self, command: &str) {
+        self.advance(command, Phase::Admitted, None);
+        self.advance(command, Phase::Starting, None);
+        self.advance(command, Phase::Ended, None);
     }
 
     /// Turns in `phase`, oldest lease first.
@@ -261,16 +312,11 @@ impl Computer {
                 Phase::Acted if !self.old && self.journal[&command].asking.is_some() => {
                     said.push(format!("{command}: carried, still asking"));
                 }
-                Phase::Running | Phase::Acted => {
-                    self.append(
-                        &command,
-                        E::OutcomeUnknown,
-                        Some("runtime-process-lost"),
-                        // One that meant to act may have.
-                        Some(phase == Phase::Acted || self.journal[&command].intends),
-                    );
-                    self.journal.get_mut(&command).unwrap().phase = Phase::Ended;
-                    said.push(format!("{command}: lost while running"));
+                Phase::Running | Phase::Acted => self.lost(&command, &mut said),
+                // A turn of its own that had not run yet died with the
+                // process too: nobody will hand it out again.
+                Phase::Admitted | Phase::Starting if self.journal[&command].own => {
+                    self.lost(&command, &mut said)
                 }
                 Phase::Admitted | Phase::Starting if self.old => {
                     // It gave up what it had; the server ends it by the
@@ -292,6 +338,22 @@ impl Computer {
             self.outbox.clear();
         }
         said
+    }
+
+    /// The process died under a turn that had begun: all it can say is that
+    /// the outcome is unknown.
+    fn lost(&mut self, command: &str, said: &mut Vec<String>) {
+        let turn = &self.journal[command];
+        // One that meant to act may have.
+        let acted = turn.phase == Phase::Acted || turn.intends;
+        self.append(
+            command,
+            E::OutcomeUnknown,
+            Some("runtime-process-lost"),
+            Some(acted),
+        );
+        self.journal.get_mut(command).unwrap().phase = Phase::Ended;
+        said.push(format!("{command}: lost while it ran"));
     }
 
     /// The server answered the head report.

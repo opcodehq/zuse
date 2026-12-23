@@ -215,6 +215,8 @@ pub(super) struct Did {
     pub cancel: Option<String>,
     /// A move of this message was taken, or may have been.
     pub moved: Option<String>,
+    /// The computer told the server of this turn it started itself.
+    pub own: Option<String>,
 }
 
 #[derive(Default)]
@@ -302,9 +304,11 @@ impl Model {
         cause: Option<&str>,
         ran: bool,
     ) -> bool {
+        // Amended: only an attempt that never started on the computer.
+        // Whatever it said of `acted` cannot make a started turn run again.
         let lost = cause.is_some_and(|cause| LOST.contains(&cause));
-        let did_nothing = gaps::open(Gap::RetryRule) || !ran || !self.acted(id, attempt);
-        lost && did_nothing && self.automatic_retries(id, attempt) < 3
+        let never_started = gaps::open(Gap::RetryRule) || !ran;
+        lost && never_started && self.automatic_retries(id, attempt) < 3
     }
 
     /// The same rule read as a duty: a turn the plan says runs again by
@@ -323,7 +327,8 @@ impl Model {
             .get(id)
             .is_some_and(|known| known.acted.contains(&attempt) || known.told.contains(&attempt));
         cause.is_some_and(|cause| LOST.contains(&cause))
-            && (!ran || !acted)
+            && !ran
+            && !acted
             && self.automatic_retries(id, attempt) < 3
     }
 
@@ -371,6 +376,23 @@ impl Model {
                 ));
             };
             let Some(was) = before.messages.get(id) else {
+                if did.own.as_deref() == Some(id.as_str()) {
+                    // The one record that does not come through accept.
+                    if now.origin.as_deref() != Some("self-started")
+                        || now.state != S::Delivered
+                        || now.attempt != 1
+                    {
+                        return Err(format!(
+                            "I10: the turn {id} the computer started itself is recorded as {:?}, attempt {}, origin {:?}",
+                            now.state, now.attempt, now.origin
+                        ));
+                    }
+                    if !self.order.contains(id) {
+                        self.order.push(id.clone());
+                    }
+                    events.push(format!("self_started message={id} attempt=1"));
+                    continue;
+                }
                 match submitted {
                     Some((_, "receipt")) => {}
                     Some((_, "refused")) => {
@@ -421,6 +443,12 @@ impl Model {
                     now.state
                 ));
             }
+            if now.attempt == was.attempt + 1 && now.origin.as_deref() == Some("self-started") {
+                return Err(format!(
+                    "I4: {id}, a turn the computer started itself, runs again as attempt {}: only its computer starts it again",
+                    now.attempt
+                ));
+            }
             if now.attempt == was.attempt + 1 {
                 let person = did.retry.as_deref() == Some(id.as_str());
                 let revived = was.state == S::Cancelled;
@@ -441,7 +469,7 @@ impl Model {
                     {
                         let known = &self.known[id];
                         return Err(format!(
-                            "I4: {id} runs again by itself as attempt {} (was {:?}, cause {:?}, ran={}, acted={}, automatic retries before={}); the rule allows it only for a turn lost before it acted, three times",
+                            "I4: {id} runs again by itself as attempt {} (was {:?}, cause {:?}, ran={}, acted={}, automatic retries before={}); the rule allows it only for an attempt lost before it started on the computer, three times",
                             now.attempt,
                             was.state,
                             cause,
@@ -556,7 +584,14 @@ impl Model {
                 let asked = known.retries_asked > 0;
                 let revived = known.cancelled && gaps::open(Gap::CancelReceipt);
                 let ahead = match (waits.attempt > 1, left.attempt > 1) {
-                    (true, true) => accepted(other) < accepted(id) && !gaps::open(Gap::RetryOrder),
+                    // Among those that run again: accept order, unless a
+                    // person moved one of them.
+                    (true, true) => {
+                        accepted(other) < accepted(id)
+                            && !self.known[id].moved
+                            && !known.moved
+                            && !gaps::open(Gap::RetryOrder)
+                    }
                     (true, false) => {
                         // A person who moved either of them chose the order.
                         !self.known[id].moved
