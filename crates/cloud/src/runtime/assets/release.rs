@@ -45,7 +45,9 @@ impl RuntimeControl {
         } else {
             FETCHES
         };
-        format!("h.delivered_at IS NULL AND ((h.kind='queue' AND EXISTS(SELECT 1 FROM zuse_rust_task_command_queue q WHERE q.workspace_id=h.workspace_id AND q.session_id=h.session_id AND q.queue_id=h.holder AND q.state IN ('queued','carried'))) OR (h.kind='command' AND EXISTS(SELECT 1 FROM zuse_rust_task_command_execution e WHERE e.workspace_id=h.workspace_id AND e.command_id=h.holder AND {command})))")
+        format!(
+            "h.delivered_at IS NULL AND ((h.kind='queue' AND EXISTS(SELECT 1 FROM zuse_rust_task_command_queue q WHERE q.workspace_id=h.workspace_id AND q.session_id=h.session_id AND q.queue_id=h.holder AND q.state IN ('queued','carried'))) OR (h.kind='command' AND EXISTS(SELECT 1 FROM zuse_rust_task_command_execution e WHERE e.workspace_id=h.workspace_id AND e.command_id=h.holder AND {command})))"
+        )
     }
 
     /// Whether every one of these files can still be fetched. It stays so for

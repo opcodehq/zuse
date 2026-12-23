@@ -900,25 +900,15 @@ async fn each_part_can_be_turned_off_without_another_release() {
     assert!(page["messages"].is_null() && page["messageRecordVersion"].is_null());
     assert!(page["commandAdmissions"].is_array());
 
-    // A computer that lost its runtime is not told that it keeps anything:
-    // what it had is interrupted, and with retries off a person asks again.
-    off(&mut f, &[Part::Redelivery, Part::Retries]);
-    restarted(&f, 1, true).await;
-    send(&f, run("run:cut", &[]), f.now).await.unwrap();
-    execute(&f.control, "run:cut", &[], f.now).await;
-    restarted(&f, 2, true).await;
-    assert!(lease(&f, f.now + 1).await.is_empty());
-    let cut = record(&f, "m:run:cut").await;
-    assert_eq!(cut.state, w::MessageState::Interrupted);
-    assert!(cut.notice_open && !cut.can_retry);
-
     // Only a queued message wakes the computer without asking for it.
     off(&mut f, &[Part::QueuedWakes]);
     sleep(&f, "pause", "paused").await;
     send(&f, run("run:quiet", &[]), f.now + 2).await.unwrap();
     drain(&f, f.now + 31_000).await;
     assert_eq!(wakes(&f).await, 0);
-    send(&f, queue("loud", "Now"), f.now + 32_000).await.unwrap();
+    send(&f, queue("loud", "Now"), f.now + 32_000)
+        .await
+        .unwrap();
     assert_eq!(wakes(&f).await, 1);
 
     // A computer that can't wake keeps the message, one that needs somebody
@@ -929,8 +919,14 @@ async fn each_part_can_be_turned_off_without_another_release() {
     request.wake = w::WakePolicy::ExplicitResume;
     let kept = send(&f, request, f.now + 33_000).await.unwrap();
     assert_eq!(kept["wake"]["state"], "held");
-    sqlx::query("UPDATE api_cloud_workspaces SET request_config=request_config||$2 WHERE workspace_id=$1")
-        .bind(WS).bind(json!({"rustRuntimeRepair":{"phase":"attention-required"}})).execute(&f.pool).await.unwrap();
+    sqlx::query(
+        "UPDATE api_cloud_workspaces SET request_config=request_config||$2 WHERE workspace_id=$1",
+    )
+    .bind(WS)
+    .bind(json!({"rustRuntimeRepair":{"phase":"attention-required"}}))
+    .execute(&f.pool)
+    .await
+    .unwrap();
     for request in [run("run:off", &[]), queue("m:run:off", "Now")] {
         assert_eq!(
             send(&f, request, f.now + 34_000).await.unwrap_err().code,
@@ -939,6 +935,20 @@ async fn each_part_can_be_turned_off_without_another_release() {
     }
     assert_eq!(attempt(&f, "run:off").await, Value::Null);
     assert_eq!(count(&f, "SELECT count(*) FROM zuse_rust_task_command_queue WHERE workspace_id=$1 AND message_id='m:run:off'").await, 0);
+    f.close().await;
+
+    // A computer that lost its runtime is not told that it keeps anything:
+    // what it had is interrupted, and with retries off a person asks again.
+    let mut f = idle().await;
+    off(&mut f, &[Part::Redelivery, Part::Retries]);
+    restarted(&f, 1, true).await;
+    send(&f, run("run:cut", &[]), f.now).await.unwrap();
+    execute(&f.control, "run:cut", &[], f.now).await;
+    restarted(&f, 2, true).await;
+    assert!(lease(&f, f.now + 1).await.is_empty());
+    let cut = record(&f, "m:run:cut").await;
+    assert_eq!(cut.state, w::MessageState::Interrupted);
+    assert!(cut.notice_open && !cut.can_retry);
     f.close().await;
 }
 
@@ -1558,7 +1568,10 @@ async fn an_interrupted_message_with_files_runs_again_with_them() {
         .unwrap();
     drain(&f, f.now + 2).await;
     let again = sealed(&f, "m:run:file:2").await;
-    assert_eq!(again["attachments"][0]["assetId"], file["assetId"]);
+    assert_eq!(
+        again["runtimeBinding"]["attachments"][0]["assetId"],
+        file["assetId"]
+    );
     let states = [E::Starting, E::Running, E::Completed];
     execute(&f.control, "m:run:file:2", &states, f.now + 3).await;
     assert_eq!(kept(&file), 0, "nothing can ask for it any more");
@@ -1614,7 +1627,9 @@ async fn an_interrupted_message_with_files_runs_again_with_them() {
         input.attachments = vec![serde_json::from_value(file).unwrap()];
     }
     send(&f, waiting, f.now + 9).await.unwrap();
-    send(&f, queue("behind", "And this"), f.now + 9).await.unwrap();
+    send(&f, queue("behind", "And this"), f.now + 9)
+        .await
+        .unwrap();
     sqlx::query(gone).bind(WS).execute(&f.pool).await.unwrap();
     drain(&f, f.now + 10).await;
     drain(&f, f.now + 11).await;
@@ -1631,13 +1646,9 @@ async fn an_interrupted_message_with_files_runs_again_with_them() {
 #[ignore = "requires explicit isolated localhost PostgreSQL"]
 async fn a_launch_from_a_chat_app_is_the_chat_apps_to_retry() {
     for (origin, attempts) in [(json!({"origin":"chat"}), 1), (json!({}), 2)] {
-        let f = super::asset_release::fixture_as(
-            &[],
-            &access(),
-            json!({ "launchIntent": origin }),
-            "",
-        )
-        .await;
+        let f =
+            super::asset_release::fixture_as(&[], &access(), json!({ "launchIntent": origin }), "")
+                .await;
         restarted(&f, 1, true).await;
         execute(&f.control, &launch(), &[E::Starting, E::Running], f.now).await;
         let lost = Some("runtime-process-lost");
@@ -1679,10 +1690,18 @@ async fn a_forced_sleep_wakes_again_for_what_still_waits() {
         }
         // Its runtime never renewed its credential.
         let later = f.now + 3_600_000 + 600_000;
-        assert!(f.control.backstop_sleep_once(later).await.unwrap(), "{case}");
+        assert!(
+            f.control.backstop_sleep_once(later).await.unwrap(),
+            "{case}"
+        );
         // The pause completes.
-        sqlx::query("UPDATE zuse_rust_lifecycle_operations SET phase='paused' WHERE workspace_id=$1")
-            .bind(WS).execute(&f.pool).await.unwrap();
+        sqlx::query(
+            "UPDATE zuse_rust_lifecycle_operations SET phase='paused' WHERE workspace_id=$1",
+        )
+        .bind(WS)
+        .execute(&f.pool)
+        .await
+        .unwrap();
         let op: Value = sqlx::query_scalar("SELECT to_jsonb(operation_id) FROM zuse_rust_lifecycle_operations WHERE workspace_id=$1")
             .bind(WS).fetch_one(&f.pool).await.unwrap();
         sleep(&f, op.as_str().unwrap(), "paused").await;

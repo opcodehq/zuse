@@ -974,8 +974,14 @@ async fn direct_uploads_never_pass_file_bytes_through_the_server() {
         assert!(!row.contains("shot.txt"), "readable metadata in PostgreSQL");
     }
 
-    // Delivered: its parts leave object storage.
-    execute(&control, &launch, &[Starting, Running], now + 4).await;
+    // Done with: its parts leave object storage.
+    execute(
+        &control,
+        &launch,
+        &[Starting, Running, Completed],
+        now + 4,
+    )
+    .await;
     assert_eq!(
         state(&application, &committed["asset"]).await,
         ("released".into(), Some("delivered".into()))
