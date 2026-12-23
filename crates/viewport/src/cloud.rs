@@ -2,7 +2,7 @@
 mod account_events;
 mod agent_caption;
 mod allocation_retry;
-mod commands;
+pub(crate) mod commands;
 mod computer_controls;
 mod computer_menu;
 mod creation;

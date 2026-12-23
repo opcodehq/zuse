@@ -1434,7 +1434,8 @@ fn the_outer_view_attaches_without_waking_for_somebody_who_may_only_read(
         window
             .update(cx, |view, _, _| {
                 view.connected = true;
-                view.cloud.target = Some(json!({"workspaceId":"workspace","taskCommandCanEdit":may}));
+                view.cloud.target =
+                    Some(json!({"workspaceId":"workspace","taskCommandCanEdit":may}));
                 view.cloud.status = json!({"state":"paused"});
                 view.connect_cloud();
             })
