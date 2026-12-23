@@ -250,6 +250,18 @@ class Vault(context: Context) {
                 updateMetadata(conversation, change)
         }
 
+    /** Moves what the released app left waiting for [owner]'s cloud chats into the outbox, a chat a write. */
+    suspend fun carryPending(owner: String, organizationId: String?) = storage {
+        for (identity in indexUnsafe().toList()) {
+            val conversation = identity.removePrefix("archive:")
+            if (conversation == identity || !conversation.startsWith(owner)) continue
+            val carried = metadataUnsafe(conversation).carried(conversation, organizationId) ?: continue
+            val known = outboxUnsafe()
+            if (conversation !in known) writeUnsafe(OUTBOX, WireJson.encodeToString(known + conversation))
+            writeUnsafe(identity, WireJson.encodeToString(carried))
+        }
+    }
+
     private fun outboxUnsafe(): Set<String> =
         readUnsafe(OUTBOX)?.let { WireJson.decodeFromString<Set<String>>(it) }.orEmpty()
 

@@ -2589,7 +2589,10 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     private suspend fun startOutbox() {
-        if (signedIn) app.outbox.start("${account.identity}|workspace:")
+        if (!signedIn) return
+        val owner = "${account.identity}|workspace:"
+        vault.carryPending(owner, account.workspace.organizationId)
+        app.outbox.start(owner)
     }
 
     /** What the outbox did with a message of the open chat. */

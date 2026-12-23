@@ -305,3 +305,34 @@ class MessageOutbox(
         }
     }
 }
+
+/**
+ * What the released app kept as `pending` for the cloud chat [conversation], as outbox rows: each
+ * goes under the id it always had, so the server takes it once whether or not it arrived before.
+ * One that can't be sent as it is (its file never reached the computer) is a draft again. Null when
+ * there is nothing to carry.
+ */
+fun SessionMetadata.carried(conversation: String, organizationId: String?): SessionMetadata? {
+    val workspace = conversation.substringAfter("|workspace:", "").substringBefore("|")
+    if (workspace.isEmpty() || pending.isEmpty()) return null
+    var next = copy(pending = emptyList())
+    for (item in pending) {
+        val files = runCatching { item.files() }.getOrNull()
+        next =
+            when {
+                next.outbox.any { it.messageId == item.messageId } -> next
+                files == null ->
+                    next.copy(
+                        draft = listOf(next.draft, item.text).filter { it.isNotBlank() }.joinToString("\n\n"),
+                        draftRevision = next.draftRevision + 1,
+                        attachments = next.attachments + item.attachments.filterNot { it in next.attachments },
+                    )
+                else -> {
+                    val intent = if (item.followUp) CloudMessages.Intent.Queue else CloudMessages.Intent.Run
+                    val body = CloudMessages.submit(item.messageId, CloudMessages.content(item.text, files), null, intent)
+                    next.copy(outbox = next.outbox + OutboxRow(item.messageId, workspace, item.sessionId, body, item.text, item.attachments, organizationId = organizationId))
+                }
+            }
+    }
+    return next
+}
