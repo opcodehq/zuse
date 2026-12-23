@@ -362,7 +362,7 @@ impl At<'_> {
             return self.look(Subject::Machine, Millis::MAX, Because::NotKnown);
         };
         let step = match (machine, self.runtime()) {
-            (Machine::Absent, _) => return self.give_up(Cause::MachineMissing),
+            (Machine::Absent, _) => return self.work_is_gone(),
             // Its memory holds work that is not on disk as a clean stop.
             (Machine::Asleep | Machine::Standby, Some(Runtime::Parked)) => Step::Wake,
             (Machine::Asleep, _) => Step::Capture,
@@ -463,7 +463,18 @@ impl At<'_> {
                 because,
             ),
             // Its files were on the machine that is gone.
-            Storage::Enrolled => self.give_up(Cause::MachineMissing),
+            Storage::Enrolled => self.work_is_gone(),
+        }
+    }
+
+    /// No machine, and as far as we know no archive either. The report of a
+    /// capture can be lost, so our records are asked before this is said.
+    fn work_is_gone(&self) -> Decision {
+        match self.o.storage_at {
+            Some(at) if self.now - at <= deadlines::MACHINE_FRESH => {
+                self.give_up(Cause::MachineMissing)
+            }
+            _ => self.look(Subject::Records, Millis::MAX, Because::NotKnown),
         }
     }
 

@@ -250,6 +250,8 @@ Rules the simulation added, each with the run that found it:
 - **A machine the provider calls missing is looked for**, whatever is wanted. Before this rule its sleep was asked for every five minutes for ever (seed 1909).
 - **A delete sees a create through.** Before this rule a chat deleted while its machine was being created left that machine running (seed 933).
 - **A repair whose request got lost does not count as the one repair.** The limit on the whole way to serving still bounds it (seed 1346).
+- **An update that failed says nothing about the version that was put back.** Before this rule a late report could replace the working version by the one before it (seed 9033).
+- **Our records are asked before a computer's work is called gone.** Before this rule a lost capture report ended in giving up beside a verified archive (seed 71644).
 - **An archived computer keeps its sleeping machine until `keep_until`**, the present one day. The first version of this design had left that out.
 
 Rules, in order:

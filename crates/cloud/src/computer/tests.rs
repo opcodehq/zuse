@@ -864,6 +864,25 @@ fn a_failed_swap_says_nothing_about_the_version_that_was_put_back() {
     assert!(!matches!(story.next().step, Some(Step::Restore { .. })));
 }
 
+/// Found by the simulation (seed 71644): the machine was gone, the report of
+/// its capture had been lost, and the controller gave up beside the archive.
+#[test]
+fn a_lost_machine_is_rebuilt_from_an_archive_we_had_not_heard_of() {
+    let mut story = Story::asleep_after_an_update();
+    story.saw(Sighting::Machine(Machine::Absent));
+    assert_eq!(story.next().step, Some(Step::Look(Subject::Records)));
+    story.saw(Sighting::Storage(Storage::Captured));
+    let from = Source::Archive;
+    assert_eq!(story.next().step, Some(Step::Create { from }));
+
+    // Without an archive it says so.
+    let mut story = Story::asleep_after_an_update();
+    story.saw(Sighting::Machine(Machine::Absent));
+    story.saw(Sighting::Storage(Storage::Enrolled));
+    let cause = Cause::MachineMissing;
+    assert_eq!(story.next().step, Some(Step::GiveUp { cause }));
+}
+
 /// Found by the simulation (seed 933): deleted while its machine was being
 /// created. The older look said that there was none, and the new machine was
 /// left running.
