@@ -1354,7 +1354,12 @@ async fn a_file_goes_seven_days_after_its_upload_and_a_draft_naming_it_is_refuse
         assert_eq!(f.objects.keys(&key(gone)), 0);
     }
 
-    // The draft sent again after its file is gone: a refusal, and no record.
+    // The draft sent again after its file is gone: a refusal that names the
+    // file that is gone and not the one still held, and no record.
+    let held = upload_direct(&f.control, &f.objects, "held", b"still here", None, now + 7)
+        .await
+        .unwrap()["asset"]
+        .clone();
     for (message, file) in [("late", unsent), ("again", dropped)] {
         let refused = f
             .control
@@ -1362,12 +1367,15 @@ async fn a_file_goes_seven_days_after_its_upload_and_a_draft_naming_it_is_refuse
                 WS,
                 &access(),
                 SESSION,
-                with_files(message, "run", &[file]),
+                with_files(message, "run", &[&held, file]),
                 now + 7,
             )
             .await
             .unwrap_err();
-        let refusal = crate::runtime::messages::refusal::refusal_of(&refused, Some(message))
+        let refusal = f
+            .control
+            .refusal(WS, &refused, Some(message), &[key(&held), key(file)])
+            .await
             .unwrap_or_else(|| panic!("{} is not a refusal", refused.code));
         assert_eq!(
             refusal.reason,
@@ -1375,6 +1383,7 @@ async fn a_file_goes_seven_days_after_its_upload_and_a_draft_naming_it_is_refuse
             "{}",
             refused.code
         );
+        assert_eq!(refusal.missing, [key(file)], "{message}");
         let query = serde_json::from_value(json!({"ids":message})).unwrap();
         let read = f
             .control
