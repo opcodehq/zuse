@@ -2558,6 +2558,10 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
     fun sendsItself(item: PendingMessage): Boolean =
         item.rejected == null && (!item.attempted || (cloudTakesMessages && item.request != null))
 
+    /** Whether something can go now: a refused message holds the ones after it. */
+    private val outboxMoves: Boolean
+        get() = pending.firstOrNull { it.rejected != null || sendsItself(it) }?.let(::sendsItself) == true
+
     fun flushOutbox(retryId: String? = null) = action {
         val queued = pending.any(::sendsItself)
         if (!AIConsent.allowsFlush(retry = retryId != null, queued = queued)) return@action
@@ -3040,7 +3044,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
                 while (isActive && current == sessionGeneration) {
                     if (foreground && inputsReady && launches[sessionId] == null) {
                         val answered = refreshCloudQueue(sessionId, current)
-                        if (answered && cloudTakesMessages && pending.any(::sendsItself)) flushOutbox()
+                        if (answered && cloudTakesMessages && outboxMoves) flushOutbox()
                     }
                     val lively =
                         !inputsReady ||

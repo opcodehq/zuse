@@ -2089,6 +2089,10 @@ private struct CloudLaunch {
     message.rejected == nil
       && (message.delivery == .queued || (cloudTakesMessages && message.request != nil))
   }
+  /// Whether something can go now: a refused message holds the ones after it.
+  private var outboxMoves: Bool {
+    outbox.first { $0.rejected != nil || sendsItself($0) }.map(sendsItself) ?? false
+  }
   /// Sends what waits, in a task of its own: a reconnect or another chat being opened never stops a
   /// message on its way.
   func flushOutbox(retryID: String? = nil) async {
@@ -2192,9 +2196,11 @@ private struct CloudLaunch {
     do {
       if let workspaceID, let request {
         // Nothing here waits for the chat's computer.
-        try await cloud.deliver(workspaceID: workspaceID, request: request, arrived: { [weak self] in
-          await self?.arrived(message, generation: generation) ?? false
-        })
+        try await cloud.deliver(
+          workspaceID: workspaceID, request: request,
+          arrived: { [weak self] in
+            await self?.arrived(message, generation: generation) ?? false
+          })
       } else if let command, let client {
         try await deliver(
           command, chatID: session.id, commandID: "send-" + attempt.messageID,
@@ -3018,7 +3024,7 @@ private struct CloudLaunch {
         while !Task.isCancelled, generation == sessionGeneration {
           let online = await refreshCloudQueue(sessionID, generation: generation)
           // Not waited for: what the next read says may settle a message on its way.
-          if online, cloudTakesMessages, outbox.contains(where: sendsItself) {
+          if online, cloudTakesMessages, outboxMoves {
             Task { await flushOutbox() }
           }
           let lively =
