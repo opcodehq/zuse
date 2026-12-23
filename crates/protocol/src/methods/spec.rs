@@ -1055,6 +1055,22 @@ pub const METHODS: &[Method] = &[
     m(CLAIM_PULL_REQUEST).device(),
     m(RELEASE_PULL_REQUEST).device(),
     m(SET_PULL_REQUEST_POLICY).device(),
+    m(GET_PULL_REQUEST_STACK).device().read(),
+    m(START_STACKED_PULL_REQUEST)
+        .device()
+        .deadline(3 * 60)
+        .feature("stacked pull request started"),
+    m(RESTACK_PULL_REQUESTS)
+        .device()
+        .feature("pull request stack restacked"),
+    m(MERGE_PULL_REQUEST_STACK)
+        .device()
+        .feature("pull request stack merged"),
+    m(ADD_TO_MERGE_QUEUE)
+        .device()
+        .feature("merge queue joined"),
+    m(REMOVE_FROM_MERGE_QUEUE).device(),
+    m(WATCH_PULL_REQUEST_FLOWS).device().versioned_stream(),
     m(CLOUD_TASK_COMMAND)
         .route(Cloud)
         .cloud(Native)

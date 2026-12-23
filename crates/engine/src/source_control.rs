@@ -15,6 +15,8 @@ mod launcher;
 mod review_threads;
 #[path = "source_control_stack_merge.rs"]
 mod stack_merge;
+#[path = "pull_request_flows/mod.rs"]
+pub mod pull_request_flows;
 pub(crate) use create::NewPullRequest;
 pub use launcher::GitHubCommandLauncher;
 

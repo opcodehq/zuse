@@ -432,6 +432,34 @@
 .ws-check-mark[data-tone="failed"] { color: color-mix(in srgb, var(--danger) 85%, var(--text-faint)); }
 .ws-check-mark[data-tone="running"] { color: var(--text-muted); }
 .ws-check-skip { width: 8px; height: 1.5px; border-radius: 1px; background: var(--text-faint); }
+.ws-stack-label { padding: 0; }
+.ws-stack { display: flex; flex-direction: column; margin: 0 -8px; }
+.ws-stack-row {
+  position: relative; display: flex; align-items: center; gap: 8px; width: 100%; height: 28px; padding: 0 8px; border: 0; border-radius: var(--radius-sm);
+  background: none; color: var(--text); font: inherit; text-align: left;
+}
+/* The rail from each pull request down to the one it sits on, ending at the base branch. */
+.ws-stack-row:not(.ws-stack-base)::after { content: ""; position: absolute; left: 14px; top: 22px; width: 1px; height: 12px; background: var(--border); }
+button.ws-stack-row { cursor: pointer; }
+button.ws-stack-row:hover, button.ws-stack-row:focus-visible { background: color-mix(in srgb, var(--text) 4%, transparent); }
+button.ws-stack-row[aria-current] { background: color-mix(in srgb, var(--text) 7%, transparent); cursor: default; }
+.ws-stack-base { color: var(--text-muted); font-size: var(--text-xs); }
+.ws-stack-dot { width: 7px; height: 7px; border: 1px solid var(--text-faint); border-radius: 50%; }
+.ws-stack-start { display: flex; flex-direction: column; gap: 8px; }
+.ws-flow-status { flex: none; display: inline-flex; align-items: center; gap: 6px; color: var(--text-muted); font-size: var(--text-xs); white-space: nowrap; }
+.ws-flow-status[data-tone="success"] { color: var(--success); }
+.ws-flow-status[data-tone="danger"] { color: var(--danger); }
+.ws-flow-status[data-tone="warning"] { color: var(--warning); }
+.ws-flow-status[data-tone="merged"] { color: var(--status-merged); }
+.ws-flow-note { display: flex; align-items: center; gap: 8px; padding-top: 6px; color: var(--text-muted); font-size: var(--text-xs); line-height: 1.45; }
+.ws-flow-note[data-tone="danger"] { color: var(--danger); }
+.ws-queue { flex: none; max-height: 45%; overflow: auto; padding: 8px 0 4px; border-bottom: 1px solid var(--border); }
+.ws-queue-label { padding: 0 12px 2px; }
+.ws-queue-item { display: flex; align-items: center; padding-right: 8px; }
+.ws-queue-item .ws-pr-row { flex: 1; min-width: 0; padding-right: 8px; }
+.ws-queue-item[data-finished] .ws-pr-row-title { color: var(--text-muted); }
+.ws-queue-place { width: 14px; flex: none; text-align: center; color: var(--text-faint); font-size: var(--text-xs); font-variant-numeric: tabular-nums; }
+.ws-queue .ws-flow-note { padding: 4px 12px; }
 .ws-fb-list { display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; }
 .ws-fb + .ws-fb { border-top: 1px solid var(--border); }
 .ws-fb-row { display: flex; align-items: center; gap: 4px; padding-right: 6px; }

@@ -1,0 +1,64 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { queueStatus, repositoryQueue, stackActions, stackKey, stackNote, stackRows, type MergeQueueEntry, type PullRequestFlows, type PullRequestStack, type Restack } from "./pull-request-flows";
+
+const url = (number: number) => `https://github.com/acme/app/pull/${number}`;
+const stack = (behind: number[] = [], numbers = [3, 2, 1]): PullRequestStack => ({
+  repository: "acme/app",
+  base: "main",
+  mergeService: "zuse",
+  entries: numbers.map((number) => ({ number, title: `Part ${number}`, url: url(number), headRefName: `part-${number}`, baseRefName: "main", isDraft: false, ...(behind.includes(number) ? { needsRestack: `#${number - 1} below it changed` } : {}) })),
+});
+const entry = (number: number, state: MergeQueueEntry["state"], extra: Partial<MergeQueueEntry> = {}): MergeQueueEntry => ({
+  url: url(number), repository: "acme/app", number, title: `Part ${number}`, state, method: "squash", service: "zuse", stack: "s", addedAt: 1, updatedAt: number, ...extra,
+});
+const restack = (state: Restack["state"], steps: Restack["items"][number]["step"][], extra: Partial<Restack> = {}): Restack => ({
+  id: "r", repository: "acme/app", state, items: steps.map((step, i) => ({ number: i + 1, url: url(i + 1), step })), updatedAt: 10, ...extra,
+});
+const flows = (queue: MergeQueueEntry[] = [], restacks: Restack[] = []): PullRequestFlows => ({ queue, restacks });
+
+test("a stack says which part needs a restack and offers it", () => {
+  const value = stack([2]);
+  assert.deepEqual(stackRows(value, flows(), url(3)).map((row) => row.status?.label), [undefined, "Needs restack", undefined]);
+  assert.equal(stackNote(value, flows(), url(3))?.text, "#2 needs a restack: #1 below it changed.");
+  assert.deepEqual(stackActions(value, flows(), url(3)), { restack: true, merge: true, blocked: undefined });
+});
+
+test("a running restack shows each step and can't be started twice", () => {
+  const running = flows([], [restack("running", ["done", "rebasing", "waiting"])]);
+  assert.deepEqual(stackRows(stack([2, 3]), running, url(1)).map((row) => row.status?.label), ["Waiting", "Rebasing", "Restacked"]);
+  assert.deepEqual(stackActions(stack([2, 3]), running, url(1)), { restack: false, merge: false, blocked: undefined });
+  assert.equal(stackNote(stack([2]), running, url(1)), null);
+});
+
+test("a conflict names the chat resolving it", () => {
+  const stopped = flows([], [restack("conflict", ["done", "conflict", "skipped"], { message: "Handed over.", chatId: "c" })]);
+  assert.deepEqual(stackRows(stack([2, 3]), stopped, url(1)).map((row) => row.status?.label), ["Needs restack", "Conflict", undefined]);
+  assert.deepEqual(stackNote(stack([2, 3]), stopped, url(1)), { text: "Handed over.", tone: "danger", chatId: "c" });
+});
+
+test("merging a stack keeps the merged ones under the open ones", () => {
+  const merging = flows([entry(2, "waitingForChecks"), entry(3, "queued", { position: 2 }), entry(1, "merged")]);
+  const rows = stackRows(stack([], [3, 2]), merging, url(3));
+  assert.deepEqual(rows.map((row) => [row.number, row.state, row.status?.label]), [[3, "OPEN", "Queued, number 2"], [2, "OPEN", "Waiting for checks"], [1, "MERGED", "Merged"]]);
+  assert.equal(stackNote(stack([], [3, 2]), merging, url(3))?.text, "Merging from the bottom up. 1 of 3 merged.");
+  assert.equal(stackActions(stack([], [3, 2]), merging, url(3)).merge, false);
+});
+
+test("a stopped stack gives the reason of the first that couldn't merge", () => {
+  const stopped = flows([entry(3, "removed", { reason: "#2 below it left the queue without merging." }), entry(2, "removed", { reason: "build failed." }), entry(1, "merged")]);
+  assert.deepEqual(stackNote(stack([], [3, 2]), stopped, url(3)), { text: "Stopped at #2: build failed.", tone: "danger" });
+  assert.equal(stackActions(stack([], [3, 2]), stopped, url(3)).merge, true);
+});
+
+test("the queue belongs to one repository and carries its reasons", () => {
+  const value = flows([entry(1, "queued", { position: 1 }), entry(9, "queued", { repository: "acme/other" })]);
+  assert.deepEqual(repositoryQueue(value, "Acme/App").map((row) => row.number), [1]);
+  assert.deepEqual(queueStatus(entry(1, "removed", { reason: "It is a draft." })), { label: "Removed", tone: "danger", detail: "It is a draft." });
+});
+
+test("the stack is read again when something merged or a restack ended, not on every step", () => {
+  const before = stackKey(flows([entry(1, "updating"), entry(2, "queued")]), url(2));
+  assert.equal(stackKey(flows([entry(1, "waitingForChecks"), entry(2, "queued")]), url(2)), before);
+  assert.notEqual(stackKey(flows([entry(1, "merged"), entry(2, "queued")]), url(2)), before);
+});

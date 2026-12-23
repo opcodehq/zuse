@@ -24,6 +24,8 @@ import { PatchDiff } from "./PatchDiff";
 import { PullRequestReview } from "../reviews/PullRequestReview";
 import { Banner, DiffStat, Empty, PrStateIcon } from "./parts";
 import { errorText, linkedPrMetadataFor, linkedPullRequests, linkRoute, liveSubscribe, readErrorText, setWorkspace, workspace, type Target } from "./store";
+import { createFlowRequest, createFlows, createStack, MERGE_METHODS as METHODS, QueueLabel, QueueList, QueueRow, queueItems, StackSection, StartOnTop, type MergeMethod as Method } from "./PullRequestFlows";
+import { finished, queued } from "./pull-request-flows";
 import type { PullRequestEventAction, PullRequestPolicy } from "./types";
 import type { ChangeRequestCheck, ChangeRequestComment, ChangeRequestDetail, ChangeRequestListItem, ChangeRequestPage, ChangeRequestUpdate, SourceControlFrame } from "./types";
 import { copyText, plural, timeAgo } from "./util";
@@ -33,12 +35,6 @@ const FILTERS: { value: Filter; label: string }[] = [
   { value: "authored", label: "Mine" },
   { value: "reviewing", label: "Reviewing" },
   { value: "all", label: "All" },
-];
-type Method = "squash" | "merge" | "rebase";
-const METHODS: { value: Method; label: string }[] = [
-  { value: "squash", label: "Squash and merge" },
-  { value: "merge", label: "Create a merge commit" },
-  { value: "rebase", label: "Rebase and merge" },
 ];
 
 const openExternal = (url: string) => window.open(url, "_blank", "noopener,noreferrer");
@@ -92,6 +88,7 @@ export function PullRequest(props: { target: Target; active: boolean; url?: stri
 
 function LinkedPullRequestList(props: { target: Target; onOpen: (url: string) => void }) {
   const rows = () => linkedPullRequests(props.target.chatId, props.target.deviceId);
+  const flows = createFlows(() => props.target);
   return <>
     <div class="ws-pr-list ws-linked-pr-list" role="list" aria-label="Linked pull requests">
       <For each={rows()} fallback={<Empty icon="pull-request" title="No linked pull requests" detail="Pull requests linked to this conversation appear here." />}>
@@ -102,6 +99,7 @@ function LinkedPullRequestList(props: { target: Target; onOpen: (url: string) =>
             <PrStateIcon state={pr.state} draft={pr.isDraft} />
             <span class="ws-linked-pr-number">#{pr.number}</span>
             <span class="ws-linked-pr-title">{pr.title}</span>
+            <QueueLabel flows={flows()} url={pr.url} />
             <Show when={linkedPrMetadataFor(pr.url, props.target.deviceId)}>{detail => <DiffStat additions={detail().additions} deletions={detail().deletions} />}</Show>
           </button>
         </div>}
@@ -119,6 +117,7 @@ function PullRequestList(props: { target: Target; active: boolean; ownUrl: strin
   const [loading, setLoading] = createSignal(false);
   const [loaded, setLoaded] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
+  const flows = createFlows(() => props.target);
   let seq = 0;
   const connected = () => state.connection.kind === "connected";
   const cwd = () => (props.target.archived ? props.target.space?.path ?? props.target.cwd : props.target.cwd);
@@ -207,6 +206,7 @@ function PullRequestList(props: { target: Target; active: boolean; ownUrl: strin
         <Empty icon="pull-request" title="No GitHub repository" detail="This project has no GitHub remote, so it has no pull requests to show." />
       </Show>
       <Show when={repository()}>
+        <Show when={flows()}>{(value) => <QueueList target={props.target} repository={repository()!} flows={value()} onOpen={props.onOpen} />}</Show>
         <div class="ws-pr-list" role="list" aria-label="Pull requests">
           <For
             each={items()}
@@ -357,6 +357,12 @@ function PullRequestDetail(props: { target: Target; url: string; own: boolean; o
   // eslint-disable-next-line solid/reactivity
   const [comment, setComment] = createSignal(drafts.get(props.url) ?? "");
   const [posting, setPosting] = createSignal(false);
+  const [starting, setStarting] = createSignal(false);
+  const [refreshed, setRefreshed] = createSignal(0);
+  const flows = createFlows(() => props.target);
+  const stack = createStack(() => props.target, () => props.url, () => { const d = detail(); return d && `${d.state} ${d.headRefOid} ${d.baseRefName} ${refreshed()}`; }, flows);
+  const flow = createFlowRequest(() => props.target, setNotice);
+  const queueEntry = () => { const value = flows(); return value ? queued(value, props.url) : undefined; };
   const connected = () => state.connection.kind === "connected";
   let seq = 0;
 
@@ -527,6 +533,7 @@ function PullRequestDetail(props: { target: Target; url: string; own: boolean; o
       items.push(d.isDraft ? { label: "Mark ready for review", icon: "eye", onSelect: () => update({ kind: "markReady" }, "Marking ready") } : { label: "Convert to draft", icon: "git-state-draft", onSelect: () => update({ kind: "markDraft" }, "Converting to draft") });
       if (d.autoMergeRequest) items.push({ label: "Disable auto-merge", icon: "close", onSelect: () => update({ kind: "disableAutoMerge" }, "Disabling auto-merge") });
       else for (const m of METHODS) items.push({ label: `Auto-merge: ${m.label.toLowerCase()}`, icon: "clock-circle", onSelect: () => update({ kind: "enableAutoMerge", method: m.value }, "Enabling auto-merge") });
+      if (flows()) items.push({ label: "Start a pull request on top", icon: "git-branch", onSelect: () => setStarting(true) });
       items.push({ label: "", separator: true }, { label: "Close pull request", icon: "git-state-closed", danger: true, onSelect: () => update({ kind: "close" }, "Closing") });
     } else if (!merged()) items.push({ label: "Reopen pull request", icon: "git-state-open", onSelect: () => update({ kind: "reopen" }, "Reopening") });
     items.push({ label: "", separator: true }, { label: "Copy link", icon: "copy", onSelect: () => void copyText(d.url, "Link copied") }, { label: "Open on GitHub", icon: "arrow-up-right", onSelect: () => openExternal(d.url) });
@@ -550,9 +557,9 @@ function PullRequestDetail(props: { target: Target; url: string; own: boolean; o
           <span class="ws-muted ws-small">{updating()}…</span>
         </Show>
         <Show when={open() && detail()}>
-          {(d) => <MergeControl detail={d()} busy={!!updating()} onMerge={(method) => update({ kind: "merge", method }, "Merging")} onReady={() => update({ kind: "markReady" }, "Marking ready")} />}
+          {(d) => <MergeControl detail={d()} busy={!!updating() || flow.busy()} queue={flows() && (!queueEntry() || finished(queueEntry()!)) ? queueItems(stack()?.mergeService ?? "zuse", (method) => void flow.send(M.ADD_TO_MERGE_QUEUE, { url: d().url, method })) : []} onMerge={(method) => update({ kind: "merge", method }, "Merging")} onReady={() => update({ kind: "markReady" }, "Marking ready")} />}
         </Show>
-        <Show when={loading()} fallback={<IconButton icon="refresh" label="Refresh pull request" size="sm" iconSize={14} onClick={() => read()} />}>
+        <Show when={loading()} fallback={<IconButton icon="refresh" label="Refresh pull request" size="sm" iconSize={14} onClick={() => { read(); setRefreshed((n) => n + 1); }} />}>
           <span class="ws-icon-slot"><Spinner label="Loading pull request" /></span>
         </Show>
         <Show when={detail()}>
@@ -613,6 +620,9 @@ function PullRequestDetail(props: { target: Target; url: string; own: boolean; o
                     <Property icon="pull-request" label="Status">
                       <StatusText detail={d()} />
                     </Property>
+                    <Show when={queueEntry()}>
+                      {(entry) => <Property icon="clock-circle" label="Queue"><QueueRow entry={entry()} request={flow} /></Property>}
+                    </Show>
                     <Property icon="eye" label="Reviews">
                       <span class="ws-truncate">{reviewsText(d())}</span>
                     </Property>
@@ -639,6 +649,9 @@ function PullRequestDetail(props: { target: Target; url: string; own: boolean; o
                     </Show>
                   </dl>
                   <Description body={d().body} references={references()} chatId={props.target.chatId} />
+                  <Show when={flows() && (stack()?.entries.length ?? 0) + (queueEntry()?.stack ? 1 : 0) > 1 && stack()}>
+                    {(value) => <StackSection target={props.target} url={props.url} stack={value()} flows={flows()!} request={flow} onStart={() => setStarting(true)} />}
+                  </Show>
                   <Show when={d().statusCheckRollup.length}>
                     <ChecksSection checks={d().statusCheckRollup} />
                   </Show>
@@ -701,6 +714,9 @@ function PullRequestDetail(props: { target: Target; url: string; own: boolean; o
           </div>
         )}
       </Show>
+      <Show when={starting() && detail()}>
+        {(d) => <StartOnTop target={props.target} url={d().url} number={d().number} branch={d().headRefName} onClose={() => setStarting(false)} />}
+      </Show>
     </>
   );
 }
@@ -758,7 +774,7 @@ function StatusText(props: { detail: ChangeRequestDetail }) {
 }
 
 /** A quiet merge button that turns primary only once the pull request is ready to merge. */
-function MergeControl(props: { detail: ChangeRequestDetail; busy: boolean; onMerge: (method: Method) => void; onReady: () => void }) {
+function MergeControl(props: { detail: ChangeRequestDetail; busy: boolean; queue: MenuItem[]; onMerge: (method: Method) => void; onReady: () => void }) {
   const conflicted = () => props.detail.mergeable.toUpperCase() === "CONFLICTING";
   return (
     <div class="ws-pr-merge">
@@ -772,7 +788,7 @@ function MergeControl(props: { detail: ChangeRequestDetail; busy: boolean; onMer
               <Icon name="alt-arrow-down" size={12} />
             </button>
           )}
-          items={METHODS.map((m) => ({ label: m.label, onSelect: () => props.onMerge(m.value) }))}
+          items={[...METHODS.map((m) => ({ label: m.label, onSelect: () => props.onMerge(m.value) })), ...(props.queue.length ? [{ label: "", separator: true }, ...props.queue] : [])]}
         />
       </Show>
     </div>

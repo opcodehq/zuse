@@ -1,0 +1,401 @@
+//! The GitHub reads and writes that stacks and the merge queue need. Stacks
+//! follow GitHub's own model: `repos/…/stacks` lists a stack bottom first.
+use super::super::*;
+use serde_json::{Value, json};
+use zuse_protocol::{ChangeRequestDetail, ChangeRequestMergeMethod, ChangeRequestUpdate};
+
+type Result<T> = std::result::Result<T, ChangeRequestError>;
+
+/// How two branches relate, as GitHub sees them now.
+pub(super) struct Comparison {
+    /// Commits the base has and the head doesn't.
+    pub behind: u64,
+    /// Commits the head has and the base doesn't.
+    pub ahead: u64,
+    pub base_sha: String,
+}
+
+/// A pull request another one was based on.
+pub(super) struct Pull {
+    pub number: u64,
+    pub open: bool,
+    pub merged: bool,
+    pub base: String,
+    /// GitHub's stack number, when it is linked into one.
+    pub stack: Option<u64>,
+    pub default_branch: String,
+}
+
+#[derive(Default)]
+pub(super) struct GithubQueue {
+    pub enabled: bool,
+    pub entry: Option<(String, Option<usize>)>,
+    pub auto_merge: bool,
+    pub id: String,
+}
+
+fn encode(part: &str) -> String {
+    part.bytes()
+        .map(|b| match b {
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                (b as char).to_string()
+            }
+            b => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+fn pull(value: &Value) -> Option<Pull> {
+    Some(Pull {
+        number: value["number"].as_u64()?,
+        open: value["state"].as_str() == Some("open"),
+        merged: value["merged_at"].is_string(),
+        base: value["base"]["ref"].as_str()?.to_owned(),
+        stack: value["stack"]["number"].as_u64(),
+        default_branch: value["base"]["repo"]["default_branch"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned(),
+    })
+}
+
+impl GitHubCli {
+    async fn flow_get(&self, endpoint: String) -> Result<Value> {
+        match self
+            .stack_api(vec![endpoint], None, GITHUB_TIMEOUT)
+            .await?
+        {
+            (true, value) => Ok(value),
+            (false, _) => Err(ChangeRequestError::CommandFailed),
+        }
+    }
+
+    /// A write; `Ok(Some(reason))` when GitHub refused it.
+    async fn flow_write(
+        &self,
+        method: &str,
+        endpoint: String,
+        body: Value,
+    ) -> Result<Option<String>> {
+        let args = ["--method", method, &endpoint, "--input", "-"]
+            .map(str::to_owned)
+            .to_vec();
+        let (ok, value) = self.stack_api(args, Some(&body), GITHUB_TIMEOUT).await?;
+        Ok((!ok).then(|| github_refusal(value["message"].as_str().unwrap_or_default().as_bytes())))
+    }
+
+    /// What was read before a change, including which pull requests are open.
+    pub(super) async fn flow_forget(&self, repository: &str) {
+        self.invalidate_pr_cache().await;
+        self.repo_metadata_cache
+            .lock()
+            .await
+            .remove(&repository.to_ascii_lowercase());
+        self.invalidate_watches();
+    }
+
+    pub(super) async fn flow_detail(
+        &self,
+        url: &str,
+    ) -> std::result::Result<ChangeRequestDetail, ChangeRequestError> {
+        serde_json::from_value(self.uncached_summary(url).await?)
+            .map_err(|_| ChangeRequestError::Decode)
+    }
+
+    /// `base` is a branch, read at its current tip; `head` a branch or commit.
+    pub(super) async fn flow_compare(
+        &self,
+        repository: &str,
+        base: &str,
+        head: &str,
+    ) -> Result<Comparison> {
+        let value = self
+            .flow_get(format!(
+                "repos/{repository}/compare/{}...{}?per_page=1",
+                encode(base),
+                encode(head)
+            ))
+            .await?;
+        Ok(Comparison {
+            behind: value["behind_by"]
+                .as_u64()
+                .ok_or(ChangeRequestError::Decode)?,
+            ahead: value["ahead_by"]
+                .as_u64()
+                .ok_or(ChangeRequestError::Decode)?,
+            base_sha: value["base_commit"]["sha"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned(),
+        })
+    }
+
+    pub(super) async fn flow_pull(&self, repository: &str, number: u64) -> Result<Pull> {
+        let value = self
+            .flow_get(format!("repos/{repository}/pulls/{number}"))
+            .await?;
+        pull(&value).ok_or(ChangeRequestError::Decode)
+    }
+
+    /// The pull request that owns `branch`: an open one, else the newest.
+    pub(super) async fn flow_owner(&self, repository: &str, branch: &str) -> Result<Option<Pull>> {
+        let owner = repository.split('/').next().unwrap_or_default();
+        let value = self
+            .flow_get(format!(
+                "repos/{repository}/pulls?state=all&per_page=20&head={}:{}",
+                encode(owner),
+                encode(branch)
+            ))
+            .await?;
+        let mut pulls: Vec<_> = value
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(pull)
+            .collect();
+        pulls.sort_by_key(|pr| (pr.open, pr.number));
+        Ok(pulls.pop())
+    }
+
+    /// Whether other work lands on `branch`, so it outlives a pull request
+    /// opened from it (`develop` into `main`).
+    pub(super) async fn flow_long_lived(&self, repository: &str, branch: &str) -> Result<bool> {
+        let value = self
+            .flow_get(format!(
+                "repos/{repository}/pulls?state=closed&per_page=20&base={}",
+                encode(branch)
+            ))
+            .await?;
+        Ok(value
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(pull)
+            .any(|pr| pr.merged))
+    }
+
+    pub(super) async fn flow_set_base(
+        &self,
+        repository: &str,
+        number: u64,
+        base: &str,
+    ) -> Result<Option<String>> {
+        self.flow_write(
+            "PATCH",
+            format!("repos/{repository}/pulls/{number}"),
+            json!({ "base": base }),
+        )
+        .await
+    }
+
+    /// Link pull requests (bottom first) into a stack on GitHub, extending the
+    /// one the lower ones are already in. Repositories without stacks refuse.
+    pub(super) async fn flow_link(&self, repository: &str, numbers: &[u64]) -> Result<()> {
+        let mut stack = None;
+        for number in numbers {
+            if let Some(found) = self.flow_pull(repository, *number).await?.stack {
+                stack = Some(found);
+            }
+        }
+        let refused = match stack {
+            None => {
+                self.flow_write(
+                    "POST",
+                    format!("repos/{repository}/stacks"),
+                    json!({ "pull_requests": numbers }),
+                )
+                .await?
+            }
+            Some(stack) => {
+                let value = self
+                    .flow_get(format!("repos/{repository}/stacks/{stack}"))
+                    .await?;
+                let known: Vec<u64> = value["pull_requests"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|pr| pr["number"].as_u64())
+                    .collect();
+                let new: Vec<u64> = numbers
+                    .iter()
+                    .copied()
+                    .filter(|n| !known.contains(n))
+                    .collect();
+                if new.is_empty() {
+                    return Ok(());
+                }
+                self.flow_write(
+                    "POST",
+                    format!("repos/{repository}/stacks/{stack}/add"),
+                    json!({ "pull_requests": new }),
+                )
+                .await?
+            }
+        };
+        match refused {
+            None => Ok(()),
+            Some(_) => Err(ChangeRequestError::CommandFailed),
+        }
+    }
+
+    /// `gh` with its refusal as text, like the merge itself.
+    async fn flow_command(&self, args: Vec<String>) -> Result<Option<String>> {
+        let output = self
+            .runner
+            .run(ProcessRequest {
+                args,
+                ..github_request()
+            })
+            .await
+            .map_err(classify_run_error)?;
+        if output.success {
+            return Ok(None);
+        }
+        match classify_github_failure(&output.stderr) {
+            ChangeRequestError::CommandFailed => Ok(Some(github_refusal(&output.stderr))),
+            error => Err(error),
+        }
+    }
+
+    /// Bring a pull request up to date with its base on GitHub.
+    pub(super) async fn flow_update_branch(
+        &self,
+        url: &str,
+        rebase: bool,
+    ) -> Result<Option<String>> {
+        let mut args = vec!["pr".to_owned(), "update-branch".into(), url.to_owned()];
+        if rebase {
+            args.push("--rebase".into());
+        }
+        self.flow_command(args).await
+    }
+
+    pub(super) async fn flow_merge(
+        &self,
+        url: &str,
+        method: ChangeRequestMergeMethod,
+        head: &str,
+    ) -> Result<Option<String>> {
+        self.update_pull_request_at_head(url, ChangeRequestUpdate::Merge { method }, Some(head))
+            .await
+    }
+
+    /// GitHub's own merge queue for this pull request's base branch.
+    pub(super) async fn flow_queue(&self, url: &str) -> Result<GithubQueue> {
+        let (owner, name, number) =
+            parse_pr_url_parts(url).ok_or(ChangeRequestError::UnsupportedRepository)?;
+        let query = "query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { id isMergeQueueEnabled autoMergeRequest { enabledAt } mergeQueueEntry { state position } } } }";
+        let (ok, value) = self
+            .stack_api(
+                vec![
+                    "graphql".into(),
+                    "-f".into(),
+                    format!("query={query}"),
+                    "-f".into(),
+                    format!("owner={owner}"),
+                    "-f".into(),
+                    format!("name={name}"),
+                    "-F".into(),
+                    format!("number={number}"),
+                ],
+                None,
+                GITHUB_TIMEOUT,
+            )
+            .await?;
+        let pr = &value["data"]["repository"]["pullRequest"];
+        if !ok || !pr.is_object() {
+            return Err(ChangeRequestError::CommandFailed);
+        }
+        Ok(GithubQueue {
+            enabled: pr["isMergeQueueEnabled"].as_bool().unwrap_or(false),
+            entry: pr["mergeQueueEntry"]["state"].as_str().map(|state| {
+                (
+                    state.to_owned(),
+                    pr["mergeQueueEntry"]["position"]
+                        .as_u64()
+                        .map(|n| n as usize),
+                )
+            }),
+            auto_merge: pr["autoMergeRequest"].is_object(),
+            id: pr["id"].as_str().unwrap_or_default().to_owned(),
+        })
+    }
+
+    /// Hand a pull request to GitHub's queue: `gh` adds it when it is ready,
+    /// or has GitHub add it once its checks pass. The queue picks the method.
+    pub(super) async fn flow_enqueue(
+        &self,
+        url: &str,
+        method: ChangeRequestMergeMethod,
+        head: &str,
+    ) -> Result<Option<String>> {
+        let args = ["pr", "merge", url, "--match-head-commit", head]
+            .map(str::to_owned)
+            .to_vec();
+        let output = self
+            .runner
+            .run(ProcessRequest {
+                args,
+                ..github_request()
+            })
+            .await
+            .map_err(classify_run_error)?;
+        if output.success {
+            return Ok(None);
+        }
+        if stack_merge::needs_stack_merge(&output.stderr) {
+            return self.merge_stacked(url, method, Some(head)).await;
+        }
+        match classify_github_failure(&output.stderr) {
+            ChangeRequestError::CommandFailed => Ok(Some(github_refusal(&output.stderr))),
+            error => Err(error),
+        }
+    }
+
+    pub(super) async fn flow_dequeue(&self, url: &str) -> Result<Option<String>> {
+        let queue = self.flow_queue(url).await?;
+        if queue.entry.is_some() {
+            return self
+                .flow_command(vec![
+                    "api".into(),
+                    "graphql".into(),
+                    "-f".into(),
+                    "query=mutation($id: ID!) { dequeuePullRequest(input: { id: $id }) { clientMutationId } }".into(),
+                    "-f".into(),
+                    format!("id={}", queue.id),
+                ])
+                .await;
+        }
+        if queue.auto_merge {
+            return self
+                .update_pull_request(url, ChangeRequestUpdate::DisableAutoMerge)
+                .await;
+        }
+        Ok(None)
+    }
+
+    /// The remote of the checkout at `root` that is `repository`.
+    pub(super) async fn flow_remote(&self, root: &Path, repository: &str) -> Option<String> {
+        let resolver = ChangeRequestResolver::new().with_github(self.clone());
+        let remotes = resolver.inspector.git_optional(root, &["remote"]).await?;
+        for name in remotes.lines().filter(|name| !name.is_empty()) {
+            let Some(remote) = resolver
+                .inspector
+                .git_optional(root, &["config", "--get", &format!("remote.{name}.url")])
+                .await
+            else {
+                continue;
+            };
+            if let Some(slug) = resolver.github_slug(&remote).await
+                && (slug.eq_ignore_ascii_case(repository)
+                    || self
+                        .canonical_repository(&slug)
+                        .await
+                        .is_some_and(|name| name.eq_ignore_ascii_case(repository)))
+            {
+                return Some(name.to_owned());
+            }
+        }
+        None
+    }
+}
