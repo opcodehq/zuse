@@ -36,6 +36,8 @@ function project(name) {
   const dir = join(scratch, name);
   mkdirSync(join(dir, "src/payments"), { recursive: true });
   writeFileSync(join(dir, "src/payments/retry.ts"), "export async function charge(order: Order) {\n  return provider.charge(order);\n}\n");
+  // Different first commits, or the two would count as one project.
+  writeFileSync(join(dir, "README.md"), `# ${name}\n`);
   git(dir, "init", "-q", "-b", "main");
   git(dir, "remote", "add", "origin", `https://github.com/acme/${name}.git`);
   git(dir, "add", ".");
@@ -86,6 +88,8 @@ const server = createServer(async (request, response) => {
     return send(200, { data });
   }
   if (path === "/repos/acme/storefront/pulls/482") return send(200, { number: 482, state: "open", head: { sha: world.head, ref: branch }, base: { sha: base, ref: "main" } });
+  if (path === "/gh/pr-list") return send(200, world.head ? [{ number: 482, title: "Retry failed payments", url, state: "OPEN", baseRefName: "main", headRefName: branch, updatedAt: world.updated, isCrossRepository: false, headRepositoryOwner: { login: "acme" }, isDraft: false, reviewDecision: "" }] : []);
+  if (path === "/gh/repo-view") return send(200, { defaultBranchRef: { name: "main" } });
   if (path.endsWith("/check-runs")) return send(200, { total_count: 0, check_runs: [] });
   if (path.endsWith("/status")) return send(200, { state: "success", statuses: [] });
   // The agent's push and the reviewer's view of the pull request.
@@ -185,7 +189,8 @@ function agent() {
     const prompt = JSON.stringify(message.message.content);
     emit({ type: "system", subtype: "init", session_id: "fixture", model: "fixture", tools: [] });
     let reply = "Done.";
-    if (prompt.includes("Zuse Review found")) {
+    if (!existsSync("src/payments")) reply = "Retry failed payments"; // Naming the chat, outside the checkout.
+    else if (prompt.includes("Zuse Review found")) {
       await run("cat src/payments/retry.ts", "export async function charge(order: Order) { … }", 500);
       while (!existsSync(process.env.FIXTURE_FIX)) await wait(200);
       await commit(loop("  const key = order.id;\n", "      if (attempt === 3) throw error;\n"), "Reuse one key for every attempt");
@@ -203,18 +208,30 @@ function agent() {
     process.exit(0);
   });
 }
+/** `gh`, for the reads the engine still makes through it. First on PATH, so a real sign-in is never used. */
+async function gh() {
+  const args = process.argv.slice(2);
+  if (args[0] === "auth") return console.log(args[1] === "token" ? "fixture" : "Logged in to github.com account sam");
+  let body = "";
+  if (args.includes("--input")) for await (const chunk of process.stdin) body += chunk;
+  const path = args[0] === "api" && args.slice(1).find((arg) => !arg.startsWith("-") && arg !== "GET");
+  const response = await fetch(`${process.env.FIXTURE_ORIGIN}/${path || `gh/${args.slice(0, 2).join("-")}`}`, body ? { method: "POST", body } : {});
+  process.stdout.write(await response.text());
+  process.exitCode = response.ok ? 0 : 1;
+}
 const script = (path, body) => { writeFileSync(path, `#!${process.execPath}\n(${body})();\n`); chmodSync(path, 0o700); return path; };
 const reviewerPath = script(join(scratch, "zuse-review"), reviewer);
 const fixFile = join(scratch, "fix-now");
 const start = (assets, reviewerExecutable) => startEngine({
   assets,
   env: {
-    HOME: home, CODEX_HOME: join(home, ".codex"), GH_TOKEN: "fixture", GIT_TERMINAL_PROMPT: "0",
+    HOME: home, CODEX_HOME: join(home, ".codex"), GH_TOKEN: "fixture", GIT_TERMINAL_PROMPT: "0", RUST_LOG: process.env.RUST_LOG ?? "error",
     ZUSE_LOCAL_GITHUB_ORIGIN: origin, ZUSE_LOCAL_DIRECTORY_ORIGIN: origin, ZUSE_API_URL: origin, ZUSE_CLOUD_API_URL: origin, ZUSE_ALLOW_LOOPBACK_ACCOUNT_HTTP: "1",
     ZUSE_REVIEW_EXECUTABLE: reviewerExecutable, FIXTURE_ORIGIN: origin, FIXTURE_PLAN: q({ ...golden, repository: "acme/storefront", number: 482 }), FIXTURE_FIX: fixFile,
   },
   prepare: (profile) => {
     script(join(profile, "../bin/claude"), agent);
+    script(join(profile, "../bin/gh"), gh);
     mkdirSync(join(profile, "account"), { recursive: true });
     writeFileSync(join(profile, "account/session.json"), q({ refreshToken: "fixture", user: { id: "user_sam", email: "sam@example.test", name: "Sam" } }), { mode: 0o600 });
   },
@@ -230,6 +247,7 @@ const shot = async (name) => { await sleep(500); await page.screenshot(join(out,
 async function pressText(selector, label) {
   const find = `[...document.querySelectorAll(${q(selector)})].find((e) => e.textContent.trim().startsWith(${q(label)}))`;
   await page.waitFor(`!!(${find})`);
+  await sleep(300); // Let an entrance finish, so the click lands.
   await page.eval(`(${find}).scrollIntoView({ block: "nearest" }); (${find}).setAttribute("data-capture", ""); true`);
   await page.press("[data-capture]");
   await page.eval(`document.querySelectorAll("[data-capture]").forEach((e) => e.removeAttribute("data-capture")); true`);
@@ -253,22 +271,101 @@ async function open(executable) {
 }
 async function settings() {
   await page.key(",", "Comma", 188, 2);
-  await pressText("nav a, nav button, .st-nav button, .st-nav a, [role=tab]", "Pull requests");
+  await pressText(".st-nav .st-tab", "Pull requests");
   await page.waitFor(`document.body.textContent.includes("Zuse Review")`);
 }
+const toggle = async (label) => { await page.press(`.toggle[aria-label="${label}"], [role=switch][aria-label="${label}"]`); await page.waitFor(`document.querySelector('[role=switch][aria-label="${label}"]').getAttribute("aria-checked") === "true"`); };
+async function chooseProject(name) {
+  await pressText(".cmp-tray-chip", "No project");
+  await page.waitFor(`[...document.querySelectorAll(".cmp-menu-row")].some((e) => e.textContent.trim() === ${q(name)})`);
+  await page.eval(`[...document.querySelectorAll(".cmp-menu-row")].find((e) => e.textContent.trim() === ${q(name)}).click(); true`);
+  await page.waitFor(`window.__zuse.view.draftProjectPath?.endsWith(${q(`/${name}`)})`);
+}
+async function openPullRequest() {
+  await page.waitFor(`document.body.textContent.includes("I opened a pull request")`, 30000);
+  await page.press('[aria-label="Show panel"]');
+  await page.waitFor(`!!document.querySelector(".ws-strip-add")`);
+  await page.press(".ws-strip-add");
+  await pressText(".ws-add-menu-row", "Pull requests");
+  await pressText(".ws-pr-picker-row", "Retry failed payments");
+  await page.waitFor(`!!document.querySelector(".pr-review")`, 30000);
+  await page.eval(`document.querySelector(".pr-review").scrollIntoView({ block: "end" }); true`);
+}
+async function close() { await page?.close(); page = null; await engine?.close(); engine = null; }
 const double = { id: "double-charge", severity: "high", start: 2, end: 6, title: "A payment that times out can be charged twice", why: "The provider may have accepted the first attempt. Each retry is a new charge." };
 const lost = { id: "lost-error", severity: "medium", start: 5, end: 6, title: "The last error is lost", why: "After three failed attempts the function returns normally." };
 
 try {
+  // Off until someone turns it on; a repository can differ.
   await open(reviewerPath);
-  if (process.env.EXPLORE) { await import(process.env.EXPLORE).then((m) => m.default({ page, engine, shot, settings, send, pressText, world, sleep, requests, says })); }
+  await settings();
+  await toggle("Review new pull requests");
+  await page.waitFor(`document.querySelector('[aria-label="Review with"]')?.textContent.includes("sam@example.test")`);
+  await shot("settings-review-new-pull-requests");
+  await page.press('[aria-label="Review pull requests in acme/handbook"]');
+  await page.waitFor(`[...document.querySelectorAll("[role=option]")].some((e) => e.textContent.includes("Never review"))`);
+  await shot("settings-choose-for-one-repository");
+  await pressText("[role=option]", "Never review");
+  await page.waitFor(`document.querySelector('[aria-label="Review pull requests in acme/handbook"]').textContent.includes("Never review")`);
+  await pressText("button", "Back to app");
+
+  // The chat opens a pull request: a review starts by itself.
+  world.finds = [[double, lost]];
+  await chooseProject("storefront");
+  await send("Retry payments that time out");
+  await openPullRequest();
+  await says("started automatically");
+  await says("Reading src/payments/provider.ts");
+  await shot("review-started-automatically");
+  world.release = true;
+  await says("A payment that times out can be charged twice");
+  await says("2 open");
+  assert.equal((await engine.rpc("GetAutoReview", { url })).phase, "idle", "findings stay with the person while fixes are off");
+  await shot("findings-listed");
+
+  // Fixes on: the next push is reviewed, and what it finds goes to the chat.
+  await settings();
+  await toggle("Fix what the review finds");
+  await shot("settings-fix-what-the-review-finds");
+  await pressText("button", "Back to app");
+  world.finds = [[double, lost], []];
+  await send("Log each failed attempt too");
+  await says("fixing, round 1 of 3", 120000);
+  await page.waitFor(`document.querySelectorAll(".cmp-input").length && document.body.textContent.includes("Zuse Review found 2 review findings")`);
+  await shot("findings-being-fixed");
+  await otherTheme("findings-being-fixed-other-theme");
+  world.release = false;
+  writeFileSync(fixFile, "");
+  await says("started automatically", 120000);
+  await shot("the-fix-is-reviewed-again");
+  world.release = true;
+  await says("fixed in 1 round", 60000);
+  await shot("fixed");
+  const runs = await engine.rpc("ListCodeReviews");
+  assert.equal(runs.length, 3, "one review per commit");
+  assert.equal(new Set(runs.map((run) => run.head)).size, 3);
+  assert.ok(runs.every((run) => run.automatic && run.reviewUrl));
+  assert.deepEqual(page.errors, []);
+  await close();
+
+  // No reviewer on this computer: it says so where the setting and the result are.
+  Object.assign(world, { head: null, commits: [], reviews: [], threads: [], release: false });
+  git(storefront, "reset", "-q", "--hard", base);
+  await open(join(scratch, "missing-reviewer"));
+  await engine.rpc("SetReviewSettings", { autoReview: true });
+  await chooseProject("storefront");
+  await send("Retry payments that time out");
+  await openPullRequest();
+  await says("isn't installed");
+  await shot("reviewer-not-installed");
+  await settings();
+  await shot("settings-reviewer-not-installed");
 } catch (error) {
   await page?.screenshot(join(scratch, "../auto-review-failed.png")).catch(() => {});
   console.error(engine?.log().slice(-2000));
   throw error;
 } finally {
-  await page?.close();
-  await engine?.close();
+  await close();
   server.close();
   rmSync(scratch, { recursive: true, force: true });
   if (built) rmSync(built, { recursive: true, force: true });

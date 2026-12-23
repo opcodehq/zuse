@@ -76,7 +76,7 @@ export function PullRequests() {
       // The computer's own login is the active account when it is listed.
       ?? accounts().find((a) => !s.reviewAccountId && a.active && a.value.startsWith(`${s.reviewBackend}:`)))?.value;
   const models = (s: ReviewSettings) => [
-    { value: "", label: "Account default" },
+    { value: "default", label: "Account default" },
     ...(data.models[harnessOf(s.reviewBackend)] ?? []).map((m) => ({ value: m.id, label: m.label })),
   ];
   const reviewer = (backend: Backend, accountId: string | null, model: string | null) => change({ reviewer: { backend, accountId, model } });
@@ -129,7 +129,7 @@ export function PullRequests() {
                       />
                     </Row>
                     <Row title="Model">
-                      <Select label="Review model" width={240} value={s().reviewModel ?? ""} options={models(s())} onChange={(id) => void reviewer(s().reviewBackend, s().reviewAccountId, id || null)} />
+                      <Select label="Review model" width={240} value={s().reviewModel ?? "default"} options={models(s())} onChange={(id) => void reviewer(s().reviewBackend, s().reviewAccountId, id === "default" ? null : id)} />
                     </Row>
                     <Row title="Fix what the review finds" description="Sends findings back to the chat that opened the pull request, up to 3 times">
                       <Switch label="Fix what the review finds" checked={s().fixReviewFindings} onChange={(on) => void change({ fixReviewFindings: on })} />

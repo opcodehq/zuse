@@ -831,8 +831,7 @@ impl PullRequestLinks {
         chat: &str,
         mut tried: Option<&mut HashSet<(String, String)>>,
     ) -> Result<bool> {
-        let entries = self.inner.docs.chat_entries(chat)?;
-        let urls = crate::pr_watch::opened_pull_requests(&entries);
+        let urls = crate::pr_watch::turn_pull_requests(&self.inner.docs, chat)?;
         let mut failure = None;
         for url in &urls {
             let Some((repository, number)) = zuse_protocol::pull_request_links::parse_url(url)

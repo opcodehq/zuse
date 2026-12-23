@@ -601,7 +601,10 @@ impl PrWatches {
                     let id = watch_id(&record.status);
                     let now = service.inner.reviews.progress(
                         &record.status.url,
-                        service.inner.host.chat_turn_in_flight(&record.status.chat_id),
+                        service
+                            .inner
+                            .host
+                            .chat_turn_in_flight(&record.status.chat_id),
                     );
                     if now.is_some()
                         && progress.get(&id) != Some(&now)
@@ -768,10 +771,10 @@ impl PrWatches {
                 let Some(inner) = weak.upgrade() else { return };
                 let service = Self { inner };
                 for chat_id in completed {
-                    let Ok(entries) = service.inner.host.chat_entries(&chat_id) else {
+                    let Ok(mut opened) = turn_pull_requests(&service.inner.host, &chat_id) else {
                         continue;
                     };
-                    if let Some(url) = opened_pull_request(&entries)
+                    if let Some(url) = opened.pop()
                         && let Err(error) = service.adopt(&chat_id, &url, true)
                     {
                         tracing::debug!(%error, "opened pull request not watched");
@@ -1419,11 +1422,28 @@ fn follow_up_prompt(
     prompt
 }
 
-/// The pull request the latest turn opened with `gh pr create`, read from its
-/// resolved tool output.
-/// The pull request the latest turn opened last, if it opened any.
-pub(crate) fn opened_pull_request(entries: &[zuse_model::SessionMessageEntry]) -> Option<String> {
-    opened_pull_requests(entries).pop()
+/// [`opened_pull_requests`] of a chat on this device. Transcripts keep only a
+/// reference to a command's output, so the ones that matter are read back.
+pub(crate) fn turn_pull_requests(
+    host: &DocHost,
+    chat_id: &str,
+) -> Result<Vec<String>, EngineError> {
+    let mut entries = host.chat_entries(chat_id)?;
+    for part in entries.iter_mut().flat_map(|entry| &mut entry.parts) {
+        if let zuse_model::MessagePart::Tool {
+            call: zuse_protocol::ToolCall::Exec { command },
+            output: output @ None,
+            output_ref: Some(reference),
+            ..
+        } = part
+            && runs_pr_create(command)
+        {
+            *output = host
+                .read_local_tool_blob_page(reference, 0, 64 * 1024)?
+                .map(|page| page.text);
+        }
+    }
+    Ok(opened_pull_requests(&entries))
 }
 
 /// Every pull request the latest turn opened, each once, ordered by when it
@@ -1559,9 +1579,55 @@ mod tests {
                 "https://github.com/o/r/pull/2".to_owned(),
             ]
         );
+    }
+    /// What a finished turn really leaves behind: the output beside the
+    /// transcript, not in it.
+    #[tokio::test]
+    async fn an_opened_pull_request_is_found_in_the_saved_output() {
+        let (_temp, watches, _, _sessions) = service(false, true);
+        let host = &watches.inner.host;
+        let mut parts = Vec::new();
+        for event in [
+            zuse_protocol::AgentEvent::ToolCall {
+                id: "t1".into(),
+                call: zuse_protocol::ToolCall::Exec {
+                    command: "gh pr create --fill".into(),
+                },
+            },
+            zuse_protocol::AgentEvent::ToolResult {
+                id: "t1".into(),
+                is_error: false,
+                output: Some("https://github.com/o/r/pull/3\n".into()),
+                diff: None,
+            },
+        ] {
+            zuse_doc::fold_event_into_parts(&mut parts, &event);
+            if let Some(payload) = zuse_doc::sidecar_payload(&event) {
+                let (saved, _) = host.persist_tool_sidecar("chat", "e", &payload).unwrap();
+                let Some(zuse_model::MessagePart::Tool { output_ref, .. }) = parts.last_mut()
+                else {
+                    panic!("no tool part");
+                };
+                *output_ref = saved;
+            }
+        }
+        host.open("chat")
+            .unwrap()
+            .writer()
+            .push_message(&zuse_model::SessionMessageEntry {
+                id: "e".into(),
+                role: zuse_model::MessageRole::Assistant,
+                parts,
+                created_at: 0,
+                device_id: "d".into(),
+                status: None,
+                continuation_of: None,
+                duration_ms: None,
+            })
+            .unwrap();
         assert_eq!(
-            opened_pull_request(&entries).as_deref(),
-            Some("https://github.com/o/r/pull/2")
+            turn_pull_requests(host, "chat").unwrap(),
+            ["https://github.com/o/r/pull/3"]
         );
     }
 
