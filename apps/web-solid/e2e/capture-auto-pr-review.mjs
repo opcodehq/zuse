@@ -330,6 +330,7 @@ try {
   await says("started automatically");
   await says("Reading src/payments/provider.ts");
   await shot("review-started-automatically");
+  await sleep(16000); // A real review takes minutes; the pane reuses a read younger than 15 seconds.
   world.release = true;
   await says("A payment that times out can be charged twice");
   await says("2 open");
