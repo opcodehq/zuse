@@ -6,7 +6,7 @@ license.workspace = true
 publish.workspace = true
 
 [features]
-engine = ["dep:zuse-engine", "dep:zuse-doc", "dep:zuse-providers", "dep:loro", "dep:zuse-preview"]
+engine = ["dep:zuse-engine", "dep:zuse-doc", "dep:zuse-providers", "dep:loro", "dep:zuse-preview", "dep:zuse-message-trace"]
 local-acceptance = ["zuse-engine?/local-acceptance"]
 
 [dependencies]
@@ -14,7 +14,7 @@ axum.workspace = true
 futures.workspace = true
 tracing.workspace = true
 zuse-cloud-projection.workspace = true
-zuse-message-trace = { path = "../message-trace" }
+zuse-message-trace = { path = "../message-trace", optional = true }
 zuse-providers = { workspace = true, optional = true }
 zuse-engine = { workspace = true, optional = true }
 zuse-preview = { workspace = true, optional = true }

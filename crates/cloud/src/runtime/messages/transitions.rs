@@ -379,6 +379,11 @@ pub(in crate::runtime) async fn restarted_tx(
         let of = trace::Of::Command(command);
         trace::note_tx(&mut **tx, workspace, of, Event::Redelivered, None, now).await;
     }
+    // The ones it answered for are still its own.
+    for command in kept.iter().filter(|kept| !unanswered.contains(kept)) {
+        let (of, event) = (trace::Of::Command(command), Event::RuntimeRestarted);
+        trace::note_tx(&mut **tx, workspace, of, event, None, now).await;
+    }
     Ok(())
 }
 
