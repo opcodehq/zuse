@@ -3855,21 +3855,18 @@ for line in sys.stdin:
         let mut recovered = guest_command(&api, &directory, &checkout, None, &log)
             .spawn()
             .unwrap();
-        // An attempt lost before it started is run again by itself: the
-        // first is set aside as unknown, the second ends.
+        // The restarted runtime still holds the message it had taken and
+        // not started: it runs it, as the same attempt, and it ends once.
         api.wait_attempts(
             "mailbox-receipt-gap",
-            json!([
-                {"command":"mailbox-receipt-gap:1","state":"outcome-unknown","error":"runtime-process-lost","started":false},
-                {"command":"mailbox-receipt-gap:2","state":"completed","error":null,"started":false},
-            ]),
+            json!([{"command":"mailbox-receipt-gap:1","state":"completed","error":null,"started":false}]),
             &log,
         )
         .await;
         let record = api.record("mailbox-receipt-gap").await;
         assert_eq!(
             (record["state"].as_str(), record["attempt"].as_i64()),
-            (Some("finished"), Some(2)),
+            (Some("finished"), Some(1)),
             "{record}"
         );
         let connection = api.client().await;
@@ -3945,7 +3942,7 @@ for line in sys.stdin:
         // runtime is killed.
         let db_path = directory.join("orgs/ws-bob/user-bob/docs.sqlite3");
         let db = rusqlite_for_acceptance(&db_path);
-        db.execute_batch("CREATE TRIGGER hold_end BEFORE UPDATE OF state ON zuse_task_execution_progress WHEN NEW.state IN ('completed','failed','cancelled') BEGIN SELECT RAISE(IGNORE); END;").unwrap();
+        db.execute_batch("CREATE TRIGGER hold_end BEFORE UPDATE OF state ON zuse_task_execution_progress WHEN NEW.state IN ('completed','failed','cancelled') BEGIN SELECT RAISE(IGNORE); END; CREATE TRIGGER hold_report BEFORE INSERT ON zuse_task_execution_outbox WHEN NEW.body LIKE '%\"completed\"%' OR NEW.body LIKE '%\"failed\"%' OR NEW.body LIKE '%\"cancelled\"%' BEGIN SELECT RAISE(IGNORE); END;").unwrap();
         drop(db);
         api.send("session-bob", "died-mid-turn", "Started and never ended")
             .await;
@@ -3958,7 +3955,7 @@ for line in sys.stdin:
         child.start_kill().unwrap();
         child.wait().await.unwrap();
         let db = rusqlite_for_acceptance(&db_path);
-        db.execute_batch("DROP TRIGGER hold_end;").unwrap();
+        db.execute_batch("DROP TRIGGER hold_end; DROP TRIGGER hold_report;").unwrap();
         drop(db);
         let mut recovered = guest_command(&api, &directory, &checkout, None, &log)
             .spawn()
