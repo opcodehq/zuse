@@ -1969,9 +1969,9 @@ pub(crate) async fn computer_engine(
 
 #[cfg(test)]
 mod cached_tests {
-    use super::test_chat::{Chat, answered};
+    use super::test_chat::{Chat, answered, taken};
     use super::*;
-    use zuse_protocol::submit::OutgoingState;
+    use zuse_protocol::submit::{OutgoingState, Verb};
 
     #[gpui::test]
     fn cloud_messages_not_yet_sent_count_as_unsent_input(cx: &mut gpui::TestAppContext) {

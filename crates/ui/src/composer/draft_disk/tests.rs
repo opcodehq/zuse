@@ -342,6 +342,7 @@ fn a_draft_saved_by_the_previous_release_comes_back(cx: &mut TestAppContext) {
     launch(dir.path(), cx);
     let composer = open("work", Some("chat"), cx);
     write(&composer, "From before", cx);
+    rest(cx);
     drop(composer);
     cx.run_until_parked();
     let saved = draft_folders(&dir.path().join(DIRECTORY))[0].join(FILE);
