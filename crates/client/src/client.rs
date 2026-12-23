@@ -1185,7 +1185,7 @@ impl Client {
                             catalog::learn_labels(&list);
                             list
                         }
-                        None => catalog::fallback_models(harness),
+                        None => catalog::offered_fallback_models(harness),
                     },
                 }
             }

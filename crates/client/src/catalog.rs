@@ -287,6 +287,41 @@ pub fn fallback_models(harness: &str) -> Vec<ModelInfo> {
         ],
         "codex" => vec![
             model(
+                "gpt-6.3-astra",
+                "GPT-6.3-Astra",
+                "Our most capable and intuitive model.",
+                CODEX_ULTRA,
+                service_tier(),
+            ),
+            model(
+                "gpt-6.2-astra",
+                "GPT-6.2-Astra",
+                "Previous generation model for complex coding and professional work.",
+                CODEX_ULTRA,
+                service_tier(),
+            ),
+            model(
+                "gpt-6.2-sol",
+                "GPT-6.2-Sol",
+                "Fast, go-to model for coding and everyday work.",
+                CODEX_ULTRA,
+                service_tier(),
+            ),
+            model(
+                "gpt-6.1-terra",
+                "GPT-6.1 Terra",
+                "Efficient model that excels at visual understanding and computer use.",
+                CODEX_ULTRA,
+                service_tier(),
+            ),
+            model(
+                "gpt-6.1-sol",
+                "GPT-6.1-Sol",
+                "Previous generation model for coding and everyday work.",
+                CODEX_ULTRA,
+                service_tier(),
+            ),
+            model(
                 "gpt-6-astra",
                 "GPT-6-Astra",
                 "Our most capable model for complex, demanding work.",
@@ -356,30 +391,51 @@ pub fn fallback_models(harness: &str) -> Vec<ModelInfo> {
         // claude-code (mock shares it)
         _ => vec![
             model(
+                "claude-fable-5-2",
+                "Fable 5.2",
+                "Most intelligent model for building agents",
+                FULL_LADDER,
+                vec![context_window("400k")],
+            ),
+            model(
                 "claude-fable-5-1",
                 "Fable 5.1",
-                "Most intelligent model for building agents",
+                "Previous generation Fable",
                 FULL_LADDER,
                 vec![context_window("400k")],
             ),
             model(
                 "claude-fable-5",
                 "Fable 5",
-                "Previous generation Fable",
+                "Older generation Fable",
                 FULL_LADDER,
                 vec![context_window("400k")],
             ),
             model(
+                "claude-opus-5-6",
+                "Opus 5.6",
+                "Best for everyday, complex tasks",
+                FULL_LADDER,
+                vec![context_window("400k"), toggle("fastMode", "Fast Mode")],
+            ),
+            model(
+                "claude-opus-5-5",
+                "Opus 5.5",
+                "Previous generation Opus",
+                FULL_LADDER,
+                vec![context_window("400k"), toggle("fastMode", "Fast Mode")],
+            ),
+            model(
                 "claude-opus-5",
                 "Opus 5",
-                "Powerful model for complex work",
+                "Older generation Opus",
                 FULL_LADDER,
                 vec![context_window("400k"), toggle("fastMode", "Fast Mode")],
             ),
             model(
                 "claude-opus-4-8",
                 "Opus 4.8",
-                "Previous generation Opus",
+                "Older generation Opus",
                 FULL_LADDER,
                 vec![toggle("fastMode", "Fast Mode")],
             ),
@@ -391,9 +447,23 @@ pub fn fallback_models(harness: &str) -> Vec<ModelInfo> {
                 vec![toggle("fastMode", "Fast Mode")],
             ),
             model(
+                "claude-sonnet-5-6",
+                "Sonnet 5.6",
+                "Balanced speed and intelligence",
+                FULL_LADDER,
+                vec![context_window("400k")],
+            ),
+            model(
+                "claude-sonnet-5-5",
+                "Sonnet 5.5",
+                "Previous generation Sonnet",
+                FULL_LADDER,
+                vec![context_window("400k")],
+            ),
+            model(
                 "claude-sonnet-5",
                 "Sonnet 5",
-                "Balanced speed and intelligence",
+                "Older generation Sonnet",
                 CLAUDE_XHIGH,
                 vec![context_window("400k")],
             ),
@@ -406,6 +476,19 @@ pub fn fallback_models(harness: &str) -> Vec<ModelInfo> {
             ),
         ],
     }
+}
+
+/// [`fallback_models`] as a picker offers them: older models start off, and
+/// only the device's own list knows which ones the user turned on.
+pub fn offered_fallback_models(harness: &str) -> Vec<ModelInfo> {
+    let mut models = fallback_models(harness);
+    let Ok(id) = serde_json::from_value(harness.into()) else {
+        return models;
+    };
+    let ids: Vec<&str> = models.iter().map(|m| m.id.as_str()).collect();
+    let off = zuse_protocol::model_defaults::off_by_default(id, &ids);
+    models.retain(|m| !off.contains(&m.id));
+    models
 }
 
 /// pickers.rs — High when available, then Medium, then the first level.

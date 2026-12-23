@@ -591,15 +591,15 @@ impl HarnessRegistry {
         self.model_prefs.get()
     }
 
-    /// `models` as pickers should see them: the user's hidden models
-    /// removed and added IDs appended.
-    pub fn apply_model_prefs(
+    /// `models` as pickers should see them (hidden models removed and added
+    /// IDs appended), and the hidden ones.
+    pub fn split_model_prefs(
         &self,
         id: HarnessId,
         models: Vec<zuse_protocol::Model>,
-    ) -> Vec<zuse_protocol::Model> {
+    ) -> (Vec<zuse_protocol::Model>, Vec<zuse_protocol::Model>) {
         let Some(prefs) = self.model_prefs() else {
-            return models;
+            return (models, Vec::new());
         };
         let reasoning = self
             .descriptors()
@@ -607,7 +607,7 @@ impl HarnessRegistry {
             .find(|d| d.id == id)
             .map(|d| d.reasoning_levels)
             .unwrap_or_default();
-        prefs.apply(id, models, &reasoning)
+        prefs.split(id, models, &reasoning)
     }
 
     /// Register a slot resolved on first `resolve` (the factory result is
