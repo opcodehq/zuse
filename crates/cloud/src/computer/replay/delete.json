@@ -1,1 +1,221 @@
-{"start":0,"rows":{},"steps":[]}
+{
+  "rows": {
+    "commands": {},
+    "jobs": [],
+    "workspace": {
+      "account_id": "user-bob",
+      "base_ref": "main",
+      "branch": "feature-bob",
+      "build_id": "image",
+      "chat_id": "chat-bob",
+      "created_at": 1,
+      "desired_state": "ready",
+      "initial_session_id": "session-bob",
+      "last_activity_at": 1766399999918,
+      "managed_release_id": "base",
+      "next_action_at": 0,
+      "project_id": "project",
+      "provider": "boxd",
+      "provider_sandbox_id": "machine-bob",
+      "request_config": {
+        "commandDeliveryMode": "server-admitted-v2",
+        "gatewayEpoch": 1,
+        "managedReleaseId": "base",
+        "providerAuthMode": "broker-v1",
+        "runtimeBootstrapReceipt": {
+          "gatewayEpoch": 1,
+          "generation": 1,
+          "workspaceId": "ws-bob"
+        },
+        "runtimeCredentialExpiresAtMs": 1766400599918,
+        "runtimeCredentialKeyThumbprint": "key",
+        "runtimeGeneration": 1,
+        "runtimeRelease": {
+          "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "version": "1.0.0"
+        },
+        "runtimeRpcProtocol": "zuse-rpc-v1",
+        "runtimeSigningKeyThumbprint": "signing",
+        "rustCommandAdmissionVersion": 2,
+        "rustCommandMailboxEnabled": true,
+        "rustMemorySleepVersion": 1,
+        "rustRecreationVersion": 1,
+        "rustRuntimeRepairVersion": 1,
+        "rustRuntimeStorage": {
+          "format": "zuse-rust-engine-v1",
+          "storageIncarnationId": "disk"
+        },
+        "rustRuntimeSupervisorVersion": 1,
+        "rustStorageEnrollment": {
+          "capabilities": [
+            "rust-full-state-recovery-v1",
+            "rust-workspace-lifecycle-v1",
+            "rust-computer-recreation-v1",
+            "rust-session-commands-v1",
+            "rust-task-command-admission-v2"
+          ],
+          "credentialKeyThumbprint": "key",
+          "generation": 1,
+          "phase": "committed",
+          "signingKeyThumbprint": "signing",
+          "sourceSandboxId": "machine-bob",
+          "storageIncarnationId": "disk"
+        }
+      },
+      "revision": 1,
+      "runtime_state": "online",
+      "state": "ready",
+      "status_code": "ready",
+      "updated_at": 2,
+      "workspace_id": "ws-bob"
+    }
+  },
+  "start": 1766400000000,
+  "steps": [
+    {
+      "at": 21,
+      "change": {
+        "jobs": [
+          {
+            "attempts": 0,
+            "createdAt": 1766400000007,
+            "kind": "workspace-delete",
+            "state": "pending",
+            "updatedAt": 1766400000007
+          }
+        ],
+        "workspace": {
+          "desired_state": "deleted",
+          "request_config": {
+            "cloudMailboxLifecyclePending": {
+              "action": "delete",
+              "destructionFence": 1
+            },
+            "destructionFence": 1,
+            "gatewayEpoch": 2,
+            "runtimeGeneration": 2,
+            "rustDeleteOperation": {
+              "id": "id-1",
+              "phase": "providers"
+            }
+          },
+          "revision": 2,
+          "runtime_state": "offline",
+          "state": "deleting",
+          "status_code": "delete-pending",
+          "updated_at": 1766400000007
+        }
+      }
+    },
+    {
+      "at": 116,
+      "change": {
+        "jobs": [
+          {
+            "attempts": 0,
+            "createdAt": 1766400000007,
+            "kind": "workspace-delete",
+            "state": "pending",
+            "updatedAt": 1766400000087
+          }
+        ],
+        "workspace": {
+          "revision": 3,
+          "status_code": "delete-provider-cleanup",
+          "updated_at": 1766400000087
+        }
+      }
+    },
+    {
+      "at": 5494,
+      "change": {
+        "jobs": [
+          {
+            "attempts": 0,
+            "createdAt": 1766400000007,
+            "kind": "workspace-delete",
+            "state": "pending",
+            "updatedAt": 1766400005478
+          }
+        ],
+        "workspace": {
+          "request_config": {
+            "rustDeleteOperation": {
+              "phase": "objects"
+            }
+          },
+          "revision": 4,
+          "status_code": "delete-purging-data",
+          "updated_at": 1766400005478
+        }
+      }
+    },
+    {
+      "at": 10832,
+      "change": {
+        "jobs": [
+          {
+            "attempts": 0,
+            "createdAt": 1766400000007,
+            "kind": "workspace-delete",
+            "state": "pending",
+            "updatedAt": 1766400010820
+          }
+        ],
+        "workspace": {
+          "request_config": {
+            "rustDeleteOperation": {
+              "phase": "metadata"
+            }
+          },
+          "revision": 5,
+          "status_code": "delete-clearing-metadata"
+        }
+      }
+    },
+    {
+      "at": 16205,
+      "change": {
+        "jobs": [],
+        "workspace": {
+          "base_ref": "",
+          "branch": "",
+          "deleted_at": 1766400016171,
+          "deletion_tombstone_expires_at": 1768992016171,
+          "next_action_at": 9007199254740991,
+          "provider_sandbox_id": null,
+          "request_config": {
+            "cloudMailboxLifecycleDelivered": {
+              "action": "delete",
+              "destructionFence": 1
+            },
+            "cloudMailboxLifecyclePending": null,
+            "commandDeliveryMode": null,
+            "managedReleaseId": null,
+            "providerAuthMode": null,
+            "runtimeBootstrapReceipt": null,
+            "runtimeCredentialExpiresAtMs": null,
+            "runtimeCredentialKeyThumbprint": null,
+            "runtimeRelease": null,
+            "runtimeSigningKeyThumbprint": null,
+            "rustCommandAdmissionVersion": null,
+            "rustCommandMailboxEnabled": null,
+            "rustDeleteOperation": {
+              "phase": "deleted"
+            },
+            "rustMemorySleepVersion": null,
+            "rustRecreationVersion": null,
+            "rustRuntimeRepairVersion": null,
+            "rustRuntimeStorage": null,
+            "rustRuntimeSupervisorVersion": null,
+            "rustStorageEnrollment": null
+          },
+          "revision": 6,
+          "state": "deleted",
+          "status_code": "deleted",
+          "updated_at": 1766400016171
+        }
+      }
+    }
+  ]
+}

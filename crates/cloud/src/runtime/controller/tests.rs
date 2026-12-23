@@ -626,11 +626,16 @@ async fn a_rebuild_goes_on_under_whoever_runs_the_computer() {
         .apply_rollout(Switch::Off, clock())
         .await
         .unwrap();
-    let before = w.rows().await;
-    w.run("UPDATE zuse_rust_computer_recreations SET due_at=0")
-        .await;
+    // The backup fails here again and again, so its tries are what changes.
+    let tries = async || -> i64 {
+        sqlx::query_scalar("SELECT sum(attempts)::bigint FROM zuse_rust_jobs")
+            .fetch_one(&w.pool)
+            .await
+            .unwrap()
+    };
+    let before = tries().await;
     w.older_round().await;
-    assert_ne!(w.rows().await, before, "nobody goes on with it");
+    assert!(tries().await > before, "nobody goes on with it");
     w.close().await;
 }
 
