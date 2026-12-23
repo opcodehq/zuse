@@ -1438,8 +1438,9 @@ impl Composer {
             "targetDeviceId": host_device_id,
         });
         cx.spawn(async move |this, cx| {
+            let executor = cx.background_executor().clone();
             let result = route
-                .queue_verb(methods::REMOVE_QUEUED_MESSAGE, params)
+                .queue_verb(&executor, methods::REMOVE_QUEUED_MESSAGE, params)
                 .await;
             this.update(cx, |composer, cx| {
                 composer.queue_removing.remove(&id);

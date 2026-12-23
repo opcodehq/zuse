@@ -5,7 +5,6 @@ use serde_json::{Value, json};
 mod launch_upload;
 mod runtime_update;
 mod sending;
-pub(super) use sending::{Claim, Unconfirmed};
 #[cfg(test)]
 pub(crate) mod test_chat;
 /// Shown when a message is sent before the server has recorded its new
