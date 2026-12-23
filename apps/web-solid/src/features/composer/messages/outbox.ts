@@ -169,16 +169,22 @@ export class Outbox {
     })();
   }
 
-  /** Cancel, retry, dismiss, edit, move, send now or join the running turn. Rejects with the words to show. */
+  /**
+   * Cancel, retry, dismiss, edit, move, send now or join the running turn. Rejects with the words to show. A cancelled
+   * message is the person's draft again, whether the server ever had it or not.
+   */
   async act(conversation: string, messageId: string, verb: Verb, revision = this.chat(conversation).records.get(messageId)?.revision) {
     const bytes = JSON.stringify(actOf(verb, revision));
     const answer = await this.insist(() => this.port.act(conversation, messageId, bytes), () => true, readReceipt, 3);
-    void this.read(conversation);
+    if (answer && !("reason" in answer) && answer.state === "cancelled" && verb.verb === "cancel") {
+      const row = this.rows(conversation).find(item => item.messageId === messageId);
+      const record = this.chat(conversation).records.get(messageId);
+      if (row) this.answered(row, answer);
+      else if (record && record.state !== "cancelled") this.port.back({ messageId, conversation, createdAt: record.acceptedAt, content: record.input as Content, settings: null, intent: "run", draft: null, pick: null, files: [] }, "");
+    }
+    await this.read(conversation);
     if (!answer) throw new Error("Couldn't reach the cloud. Try again.");
     if ("reason" in answer) throw new Error(refusalWords(answer));
-    // Cancelled before the server ever had it: no read shows that, so the draft goes back here.
-    const row = this.rows(conversation).find(item => item.messageId === messageId);
-    if (row && answer.state === "cancelled") this.answered(row, answer);
   }
   /** Changes what the next message runs with. Nobody else sees it until that message is sent. */
   pick(conversation: string, pick: SettingsPick) {

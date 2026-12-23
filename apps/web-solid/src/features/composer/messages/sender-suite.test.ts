@@ -13,7 +13,7 @@ interface Scenario {
   name: string; killAtEachStep: boolean; timing: { attemptMs: number; backoffMs: number[] }; server: unknown[]; client: Step[];
   expect: { accepted?: string[]; cancelledUnseen?: string[]; states?: Record<string, string>; client?: Record<string, "record" | "draft" | "sending">; uploads?: Record<string, number>; uploadsAtMost?: Record<string, number>; requestsExactly?: Record<string, number>; requestsAtLeast?: Record<string, number> };
 }
-interface Log { accepted: { messageId: string; state: string }[]; cancelledUnseen: string[]; requests: { route: string }[]; uploads: Record<string, number>; violations: string[] }
+interface Log { accepted: { workspace: string; session: string; messageId: string; state: string }[]; cancelledUnseen: string[]; requests: { route: string }[]; uploads: Record<string, number>; violations: string[] }
 
 const folder = new URL("../../../../../../crates/protocol/fixtures/messages/sender-suite/", import.meta.url);
 const scenarios = readdirSync(folder).filter(name => name.endsWith(".json")).sort().map(name => JSON.parse(readFileSync(new URL(name, folder), "utf8")) as Scenario);
@@ -57,6 +57,9 @@ async function run(scenario: Scenario, killAfter: number | null) {
     const ask = async (method: string, conversation: string, rest: string, body?: string): Promise<Reply> => {
       if (!here.alive) return HANG;
       if (!online) throw new Error("offline");
+      // A page killed in the turn it asked in never got the request out.
+      await sleep(0);
+      if (!here.alive) return HANG;
       const [ws, session] = conversation.split("/");
       const reply = await fetch(`${base}/v1/cloud/workspaces/${ws}/conversations/${session}/messages${rest}`, { method, body, signal: here.stop.signal });
       return { status: reply.status, body: await reply.json().catch(() => null) };
@@ -128,8 +131,12 @@ async function run(scenario: Scenario, killAfter: number | null) {
   const label = (messageId: string) => [...ids].find(([, value]) => value.id === messageId)?.[0] ?? messageId;
   const client = (name: string) => { const { id } = ids.get(name)!; return sending().includes(id) ? "sending" : saved.drafts.has(id) ? "draft" : saved.rows.some(row => row.messageId === id) ? "handing back" : "record"; };
   const count = (seen: Log, route: string) => seen.requests.filter(request => request.route === route).length;
+  // Order is the contract's within a conversation (I5). Across conversations the lanes are independent, so which of
+  // two is accepted first is not the sender's to decide: there the same set is asked for.
+  const lane = (name: string) => ids.get(name)?.conversation ?? "";
+  const lanes = (labels: string[]) => [...labels].sort((a, b) => lane(a).localeCompare(lane(b))).join();
   const wrong = (seen: Log): string[] => [
-    ...(expect.accepted && JSON.stringify(seen.accepted.map(item => label(item.messageId))) !== JSON.stringify(expect.accepted) ? [`accepted ${seen.accepted.map(item => label(item.messageId))}`] : []),
+    ...(expect.accepted && lanes(seen.accepted.map(item => label(item.messageId))) !== lanes(expect.accepted) ? [`accepted ${seen.accepted.map(item => label(item.messageId))}`] : []),
     ...(expect.cancelledUnseen && JSON.stringify(seen.cancelledUnseen.map(label)) !== JSON.stringify(expect.cancelledUnseen) ? [`cancelledUnseen ${seen.cancelledUnseen.map(label)}`] : []),
     ...Object.entries(expect.states ?? {}).flatMap(([name, state]) => { const now = seen.accepted.find(item => item.messageId === ids.get(name)!.id)?.state; return now === state ? [] : [`${name} is ${now}`]; }),
     ...Object.entries(expect.client ?? {}).flatMap(([name, state]) => (client(name) === state ? [] : [`${name} is ${client(name)} here`])),

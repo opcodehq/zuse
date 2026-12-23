@@ -229,7 +229,7 @@ test("a queued message is edited, moved, sent now, cancelled, retried and dismis
     { verb: "send-now" }, { verb: "cancel" }, { verb: "retry" }, { verb: "dismiss" },
   ]);
   assert.deepEqual(w.view().records.map(record => [record.messageId, record.state, record.noticeOpen]), [["m1", "cancelled", false], ["m2", "failed", false]]);
-  assert.deepEqual(w.backs, [], "a message the server has is never a draft again by cancelling it");
+  assert.deepEqual(w.backs, [{ text: "One", why: "" }], "cancelled, its text is the person's draft again");
   w.refuse = { reason: "message-changed", code: "cloud_task_queue_changed" };
   await assert.rejects(w.box.act("s", "m2", { verb: "move", toIndex: 1 }), /changed meanwhile/);
 });
