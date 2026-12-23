@@ -202,11 +202,11 @@ public struct MessageRecord: Equatable, Sendable, Identifiable {
   }
   /// It waits in the queue: a queue row.
   public var inQueue: Bool { state == .held && queued }
-  /// Held for something only a person can clear. A pause and another device's edit are the
-  /// queue's own matters.
+  /// Held for anything but what passes by itself, so a reason this app has never heard of is
+  /// never hidden. A pause and another device's edit are the queue's own matters.
   public var needsPerson: Bool {
     guard state == .held, let heldReason else { return false }
-    return !MessageCodes.passing.contains(heldReason)
+    return !MessageCodes.waiting.contains(heldReason)
       && !["paused-by-person", "being-edited"].contains(heldReason)
   }
   /// Sent, and about to run or running: on its way into the transcript, its computer's wait

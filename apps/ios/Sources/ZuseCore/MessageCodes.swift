@@ -39,9 +39,10 @@ public enum MessageCodes {
     "no-answer": "The server has not answered yet. Still sending.",
     "signed-out": "You are signed out. Sign in to send this.",
   ]
-  /// The codes that pass by themselves; any other, known or not, takes a person.
-  public static let passing: Set<String> = [
-    "computer-asleep", "computer-waking", "computer-starting", "computer-updating", "agent-updating", "computer-restarting", "computer-recreating", "turn-running", "earlier-message", "moving-to-another-computer", "runtime-process-lost", "runtime-execution-replaced", "runtime_lost", "stalled", "harness_crash", "upload-failed", "upload-expired", "no-answer",
+  /// The codes of class `waiting`: what passes by itself. Any other held reason, known or
+  /// not, is shown with its code.
+  public static let waiting: Set<String> = [
+    "computer-asleep", "computer-waking", "computer-starting", "computer-updating", "agent-updating", "computer-restarting", "computer-recreating", "turn-running", "earlier-message", "moving-to-another-computer",
   ]
   public static func text(_ code: String) -> String { texts[code] ?? "Something went wrong" }
   /// What to quote when asking about a message: its code and its reference.

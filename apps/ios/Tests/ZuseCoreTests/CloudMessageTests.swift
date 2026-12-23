@@ -181,7 +181,7 @@ private func traceFixture(_ name: String) throws -> [JSONValue] {
   for code in codes {
     let name = try #require(code["code"].string)
     #expect(MessageCodes.texts[name] == code["text"].string, "\(name)")
-    #expect(MessageCodes.passing.contains(name) == code["retryable"].bool, "\(name)")
+    #expect(MessageCodes.waiting.contains(name) == (code["class"].string == "waiting"), "\(name)")
   }
   // A code nobody knows still says something, and is shown itself.
   #expect(MessageCodes.text("solar-flare") == "Something went wrong")
@@ -251,7 +251,15 @@ private func traceFixture(_ name: String) throws -> [JSONValue] {
       held("next-to-run", "turn-running", "run"),
       held("edited-elsewhere", "being-edited", "queue"),
       held("needs-credits", "plan-or-credits-needed", "run"),
+      held("new-to-this-app", "solar-flare", "run"),
+      held("computer-wakes", "computer-waking", "run"),
     ]))
+  // Whatever does not pass by itself is said, a reason nobody here has heard of included.
+  #expect(chat.held.map(\.messageID) == ["needs-credits", "new-to-this-app"])
+  #expect(
+    chat.record("new-to-this-app")?.waitText
+      == "Something went wrong (solar-flare) Reference: "
+      + CloudMessages.reference(of: "new-to-this-app"))
   // A queue row is what the server placed in the queue, whatever it is held for.
   #expect(
     Set(chat.queue.rows.map(\.messageID)) == ["waits-for-its-computer", "edited-elsewhere"])
