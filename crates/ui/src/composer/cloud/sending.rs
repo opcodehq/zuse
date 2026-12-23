@@ -407,6 +407,12 @@ impl Composer {
             })
             .detach();
         }
+        if message.intent == Intent::Run && self.is_native_cloud() {
+            // It will run: the chat opens its live view for the reply. The
+            // server wakes the computer for the message, not this.
+            self.cloud.admitted_native = Some(message.id.clone());
+            cx.emit(ComposerEvent::CloudForegroundAdmitted);
+        }
         cx.emit(ComposerEvent::CloudLaunchChanged);
     }
 
@@ -587,9 +593,6 @@ impl Composer {
                         crate::state::OptimisticState::Saved(chrono::Utc::now().timestamp_millis()),
                     );
                 });
-            } else if row.submit.intent == Intent::Run && self.is_native_cloud() {
-                self.cloud.admitted_native = Some(id.clone());
-                cx.emit(ComposerEvent::CloudForegroundAdmitted);
             }
         }
         for row in self.cloud.sending.rows.clone() {
