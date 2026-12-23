@@ -621,7 +621,7 @@ fn late_wake_and_bootstrap_results_keep_the_newer_attachment(cx: &mut TestAppCon
             fixture.controller.requests().is_empty(),
             "late completion opened stale requests"
         );
-        assert_frames(&fixture.state, cx, "current");
+        assert_frames(&fixture.state, cx, "current", true);
         fixture.state.read_with(cx, |state, _| {
             assert!(
                 state
