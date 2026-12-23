@@ -652,7 +652,7 @@ fn noisy_png(width: u32, height: u32) -> Vec<u8> {
 
 /// A large picture goes to a cloud computer scaled down, exactly as
 /// `shrink_for_cloud` makes it (the limits every cloud upload has had); a
-/// small file goes byte for byte. The draft keeps the original.
+/// small file goes byte for byte.
 #[gpui::test]
 fn a_large_picture_is_shrunk_before_it_is_uploaded(cx: &mut gpui::TestAppContext) {
     use crate::attachments::{CLOUD_IMAGE_MAX_EDGE, CLOUD_IMAGE_MAX_PIXELS, shrink_for_cloud};
@@ -678,10 +678,11 @@ fn a_large_picture_is_shrunk_before_it_is_uploaded(cx: &mut gpui::TestAppContext
     assert!(shrunk.width().max(shrunk.height()) <= CLOUD_IMAGE_MAX_EDGE);
     assert!(u64::from(shrunk.width()) * u64::from(shrunk.height()) <= CLOUD_IMAGE_MAX_PIXELS);
     assert_eq!(std::fs::read(&notes.path).unwrap(), b"hello");
-    // Refused: the draft has the picture as it was attached.
-    chat.refuse(&request, "cloud_plan_required", cx);
-    let back = chat.composer.read_with(cx, |c, _| c.staged().to_vec());
-    assert_eq!(back[0].bytes(), original);
+    // Shrinking what was already shrunk changes nothing: a message that
+    // comes back and is sent again uploads the very same bytes.
+    let again = crate::attachments::stage_png_bytes(picture.name.clone(), sent.clone());
+    assert_eq!(shrink_for_cloud(vec![again]).remove(0).bytes(), sent);
+    drop(request);
 }
 
 /// A file attached to a cloud chat starts uploading at once, with a ring on
