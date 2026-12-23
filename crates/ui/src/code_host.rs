@@ -49,9 +49,7 @@ pub(crate) fn face(url: &str, avatar: Option<String>) -> Option<String> {
 /// read by the engine itself, which words their failures for the reader.
 pub(crate) fn failure(url: &str, error: &RpcError) -> Cow<'static, str> {
     match error {
-        RpcError::Failed(message) if kind_of(url) != CodeHostKind::Github => {
-            message.clone().into()
-        }
+        RpcError::Failed(message) if kind_of(url) != CodeHostKind::Github => message.clone().into(),
         error => crate::pull_request_detail::failure_reason(error).into(),
     }
 }

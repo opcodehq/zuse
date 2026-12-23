@@ -1,11 +1,8 @@
 //! Durable engine-side pull request observation and bounded follow-up
 //! admission: failing CI, unresolved review feedback and merge conflicts send
 //! the conversation that owns the PR branch back to address them.
-use crate::{
-    DocHost, EngineError, WorkspaceHost,
-    source_control::GitHubCli,
-};
 use crate::code_hosts::{CodeHost, validated_url};
+use crate::{DocHost, EngineError, WorkspaceHost, source_control::GitHubCli};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
@@ -1465,15 +1462,16 @@ pub(crate) fn opened_pull_requests(entries: &[zuse_model::SessionMessageEntry]) 
 }
 
 fn runs_pr_create(command: &str) -> bool {
-    command
-        .split(['&', ';', '|', '\n'])
-        .any(|part| {
-            ["gh pr create", "glab mr create", "tea pr create", "tea pulls create"]
-                .iter()
-                .any(|create| {
-                    part.trim_start().starts_with(create) || part.contains(&format!(" {create}"))
-                })
-        })
+    command.split(['&', ';', '|', '\n']).any(|part| {
+        [
+            "gh pr create",
+            "glab mr create",
+            "tea pr create",
+            "tea pulls create",
+        ]
+        .iter()
+        .any(|create| part.trim_start().starts_with(create) || part.contains(&format!(" {create}")))
+    })
 }
 
 fn pull_request_url(text: &str) -> Option<String> {

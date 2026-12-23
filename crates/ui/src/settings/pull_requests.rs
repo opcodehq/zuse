@@ -103,8 +103,7 @@ impl PullRequestsPage {
         settings: PullRequestSettings,
         cx: &mut Context<Self>,
     ) -> Self {
-        let code_hosts =
-            cx.new(|cx| super::code_hosts::CodeHostsSection::new(state.clone(), cx));
+        let code_hosts = cx.new(|cx| super::code_hosts::CodeHostsSection::new(state.clone(), cx));
         let mut page = Self {
             state,
             code_hosts,

@@ -629,10 +629,6 @@ pub(super) fn render_description(
     output.into_any_element()
 }
 
-pub(super) fn avatar(login: &str, id: SharedString, size: f32, theme: &Theme) -> AnyElement {
-    avatar_with_url(login, None, id, size, theme)
-}
-
 pub(super) fn avatar_with_url(
     login: &str,
     avatar_url: Option<&str>,

@@ -643,12 +643,18 @@ impl PullRequestDetailPage {
                     let (title, about) = if mode == MergeMenu::WhenReady {
                         (
                             "Enable auto-merge",
-                            format!("Merges once checks pass and {}'s requirements are met.", host.name),
+                            format!(
+                                "Merges once checks pass and {}'s requirements are met.",
+                                host.name
+                            ),
                         )
                     } else {
                         (
                             "Force merge",
-                            format!("Asks {} to merge now. Branch protection still applies.", host.name),
+                            format!(
+                                "Asks {} to merge now. Branch protection still applies.",
+                                host.name
+                            ),
                         )
                     };
                     body.push(
@@ -960,12 +966,10 @@ impl PullRequestDetailPage {
                         crate::code_host::kind_of(&url).name()
                     )
                 }),
-                futures::future::Either::Right(_) => {
-                    Err(format!(
-                        "The update timed out. Check {} before trying again.",
-                        crate::code_host::kind_of(&url).name()
-                    ))
-                }
+                futures::future::Either::Right(_) => Err(format!(
+                    "The update timed out. Check {} before trying again.",
+                    crate::code_host::kind_of(&url).name()
+                )),
             };
             let accepted = result
                 .as_ref()
@@ -1736,6 +1740,7 @@ impl PullRequestDetailPage {
                 .child(text)
         };
         let avatars = |prefix: &'static str, people: Vec<(String, Option<String>)>| {
+            let page_url = self.url.clone();
             div()
                 .flex_none()
                 .flex()

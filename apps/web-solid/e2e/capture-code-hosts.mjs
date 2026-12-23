@@ -5,6 +5,7 @@ import { execFileSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { agentPath, writeComposerAgent } from "./composer-fixture.mjs";
 import { azure, bitbucket, gitea, gitlab, NEW_FILE, OLD_FILE, TOKEN } from "./fixtures/code-hosts.mjs";
 import { buildApp, openBrowser, startEngine } from "./harness.mjs";
 
@@ -64,9 +65,9 @@ let engine, page;
 try {
   engine = await startEngine({
     assets,
-    agent: { reply: "The total is now kept per cart, so rendering no longer sums every item again. The branch is pushed and its checks are running." },
     env: { HOME: home, XDG_DATA_HOME: join(home, "data"), PATH: `${tools}:/usr/bin:/bin:${process.env.PATH}`, ZUSE_BITBUCKET_API_URL: `${hosts.bitbucket.origin}/2.0`, GH_TOKEN: "", GITHUB_TOKEN: "" },
   });
+  writeComposerAgent(agentPath(engine.root));
   page = await openBrowser(engine.url);
   const q = JSON.stringify;
   const settle = () => new Promise((resolve) => setTimeout(resolve, 700));
@@ -139,7 +140,10 @@ try {
   const open = async (id) => {
     await page.press(`[data-chat-id="${id}"] .sb-row-open`);
     await page.waitFor(`window.__zuse.view.selectedChatId === ${q(id)}`);
+    // The panel slides between chats, and a press lands where a button was.
+    await settle();
     if (await page.eval(`!!document.querySelector('[aria-label="Show panel"]')`)) await press("Show panel");
+    await settle();
   };
   const panel = async (name) => {
     if (await page.eval(`!!document.querySelector('[role=tab][aria-label="${name}"]')`)) return press(name);
@@ -160,7 +164,7 @@ try {
   await page.eval(`document.querySelector(".cmp-root [contenteditable], .cmp-root textarea").focus()`);
   await page.type("The cart total is summed again on every render. Keep it until the cart changes.");
   await page.key("Enter");
-  await text("body", "its checks are running");
+  await text("body", "Fixture reply.");
   await request("gitlab", "!42");
   await text(".ws-pr-detail", "browser tests");
   await shot("06-gitlab-merge-request");
@@ -212,6 +216,7 @@ try {
   console.log("code hosts ok", shots);
 } catch (error) {
   await page?.screenshot(join(shots, "failed.png")).catch(() => {});
+  console.error(engine?.log(), await page?.eval(`JSON.stringify([window.__zuse.state.sessions, document.querySelector(".ws-git")?.innerText])`));
   throw error;
 } finally {
   await page?.close();

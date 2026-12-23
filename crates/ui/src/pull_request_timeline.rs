@@ -270,7 +270,10 @@ impl PullRequestDetailPage {
                                                     format!("pr-open-commit-{index}")
                                                 })
                                                 .role(gpui::Role::Link)
-                                                .aria_label(format!("Open commit on {}", crate::code_host::kind_of(&self.url).name()))
+                                                .aria_label(format!(
+                                                    "Open commit on {}",
+                                                    crate::code_host::kind_of(&self.url).name()
+                                                ))
                                                 .tab_index(0)
                                                 .size(px(20.0))
                                                 .flex_none()
@@ -278,7 +281,10 @@ impl PullRequestDetailPage {
                                                 .items_center()
                                                 .justify_center()
                                                 .cursor_pointer()
-                                                .tip(format!("Open commit on {}", crate::code_host::kind_of(&self.url).name()))
+                                                .tip(format!(
+                                                    "Open commit on {}",
+                                                    crate::code_host::kind_of(&self.url).name()
+                                                ))
                                                 .child(
                                                     crate::icons::icon(
                                                         crate::icons::ARROW_UP_RIGHT,
@@ -322,10 +328,17 @@ impl PullRequestDetailPage {
         if commits.len() >= 100 {
             let url = format!("{}/commits", self.url.trim_end_matches('/'));
             body = body.child(
-                action("pr-timeline-more", format!("View full history on {}", crate::code_host::kind_of(&self.url).name()), theme)
-                    .mt(px(12.0))
-                    .self_start()
-                    .on_click(move |_, _, cx| cx.open_url(&url)),
+                action(
+                    "pr-timeline-more",
+                    format!(
+                        "View full history on {}",
+                        crate::code_host::kind_of(&self.url).name()
+                    ),
+                    theme,
+                )
+                .mt(px(12.0))
+                .self_start()
+                .on_click(move |_, _, cx| cx.open_url(&url)),
             );
         }
         body

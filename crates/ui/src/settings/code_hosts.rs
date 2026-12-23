@@ -68,7 +68,11 @@ fn token_page(kind: CodeHostKind, typed: &str) -> Option<String> {
         CodeHostKind::Github => None,
         CodeHostKind::Gitlab => Some(format!(
             "{}/-/user_settings/personal_access_tokens?name=Zuse&scopes=api",
-            server(if typed.is_empty() { "gitlab.com" } else { typed })
+            server(if typed.is_empty() {
+                "gitlab.com"
+            } else {
+                typed
+            })
         )),
         CodeHostKind::Bitbucket => {
             Some("https://id.atlassian.com/manage-profile/security/api-tokens".into())

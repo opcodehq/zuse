@@ -3,10 +3,11 @@
 import { type CodeHostKind, hostIcon } from "@/core/code-hosts";
 import { onConnected, rpc } from "@/core/connection";
 import { M } from "@/core/methods";
+import { Icon } from "@/ui/Icon";
 import { createSignal, For, Show } from "solid-js";
 import { message } from "../data";
 import { t } from "../i18n";
-import { ActionButton, Card, ErrorStrip, Group, InlineSpinner, Mark, Meta, Row, SectionTitle, Select, SettingsDialog } from "../widgets";
+import { ActionButton, Card, ErrorStrip, Group, InlineSpinner, Meta, Row, SectionTitle, Select, SettingsDialog } from "../widgets";
 
 interface Connection {
   id: string;
@@ -106,7 +107,7 @@ export function CodeHosts() {
                 <For each={list()}>
                   {(row) => (
                     <Row
-                      title={<span class="st-host"><Mark name={hostIcon(row.kind)} />{row.name}</span>}
+                      title={<span class="st-host"><Icon name={hostIcon(row.kind)} size={16} />{row.name}</span>}
                       description={
                         <Meta
                           parts={[

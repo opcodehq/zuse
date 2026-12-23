@@ -71,3 +71,25 @@ Sidebar lookup failures are explicit frames: a previous PR and its successful ti
 ## Conversation PR list
 
 The right pane’s + menu offers Pull requests as a searchable picker, including when a PR tab is already open. Each choice opens its detail directly; native details remain separate tabs. Direct PR links still open details immediately. The full PR list remains available from the pane launcher with single-line rows and no extra header. Branch discovery remains a fallback for PRs not yet claimed. Local lists match the owning chat, while cloud lists match the workspace across its session tabs. PRs is offered without local Git detection and native opening skips the cloud computer wake flow; GitHub metadata uses the existing PR route and cached summary reads. Both clients limit background reads to four at a time, retain every loaded summary, and refresh on a sixty-second cadence without occupying foreground watch slots. Browser metadata is keyed by URL and execution device; remote chats read through their owning device, while cloud summaries do not wake their computer. Sidebar line counts use these PR summaries, never the checkout’s uncommitted diff, and sum distinct linked PRs once all counts are available.
+
+## Code hosts
+
+Pull requests work on GitHub, GitLab (gitlab.com and self-hosted), Bitbucket Cloud, Gitea and Forgejo, and Azure DevOps. The clients call the same RPC methods for all of them. The engine finds the host, reads or changes the request there and answers in the `ChangeRequest` shapes above, with a `host` (`CodeHostInfo`) that carries what the clients show and offer: name, "pull request" or "merge request", `#` or `!`, merge methods, and whether auto-merge, reopening and linking to a chat work there. Clients leave out what `host` doesn't list. A response without `host` is an older engine's, and means GitHub.
+
+**Where the code is.** `crates/engine/src/code_hosts.rs` holds the interface, `CodeHost`: find a branch's request, list, read, read threads and the diff, create, comment, update, and read failed job logs. `code_hosts/{gitlab,bitbucket,gitea,azure}.rs` implement it against each REST API, `github.rs` keeps GitHub on the `gh` paths it already used, `http.rs` sends requests, and `hosted.rs` adds the caching and head checks they share. Adding a host means a new module and a `CodeHostKind`.
+
+**Finding the host.** A remote on github.com, gitlab.com, bitbucket.org, codeberg.org or dev.azure.com (and the older visualstudio.com) names its host. Any other server is matched to a connected address, including one served under a path, then to the servers `glab` and `fj` are signed in to. A server found in neither isn't guessed at or contacted.
+
+**Signing in.** Settings → Pull requests → Code hosts lists the connections and connects a host with an access token. Sign-ins belong to the computer, as GitHub's does, never to an account or workspace. When a host's own command-line tool is signed in (`glab`, `az`, `fj`), its sign-in is read and used; a token entered in Zuse for the same server comes first. The engine checks a token with the host before saving it and saves nothing if the host refuses it. Tokens are kept in `code-hosts.json` (mode 0600) in the engine's device folder. No RPC response, log line or error contains one, and requests don't follow a redirect to another server.
+
+**Differences between hosts.**
+
+- GitLab: approvals come from the approvals API, and jobs from the merge request's newest pipeline, where a job that starts another pipeline shows that pipeline's result. A failed job that is allowed to fail doesn't block and says so. The merge menu follows the project's merge settings.
+- Bitbucket: no auto-merge and no reopening a declined request, so neither is offered.
+- Gitea and Forgejo: checks are commit statuses. Glob patterns in a branch's required checks aren't evaluated; the server still enforces them.
+- Azure DevOps: votes are the reviews, and policy evaluations and statuses are the checks.
+- Everywhere but GitHub: activity isn't delivered to a linked chat, the review from Zuse's GitHub App isn't offered, and accounts show initials instead of pictures. Transcript link chips recognise GitHub links only.
+
+Auto-fix works on every host. The watch reads failing jobs and their logs through the same interface where the host serves logs.
+
+**Checks.** `cargo test -p zuse-engine --lib code_hosts::` runs each host against a local HTTP server that answers in the shapes of its public API documentation: detection, creating, reading with checks and comments, merging, a refused token and rate limiting. `apps/web-solid/e2e/capture-code-hosts.mjs` drives the browser client against stand-in hosts, with a real Git push to the GitLab one. Neither contacts a real host.

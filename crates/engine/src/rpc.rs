@@ -98,13 +98,13 @@ use zuse_rpc::{
 use crate::agent_accounts::AgentAccounts;
 use crate::auth::Auth;
 use crate::change_requests::CheckoutChangeRequests;
+use crate::code_hosts::CodeHost;
 use crate::diff_sync::CheckoutDiffSync;
 use crate::doc_host::DocHost;
 use crate::project_actions::ProjectActionsStore;
 use crate::registry::HarnessRegistry;
 use crate::repos::{Repos, session_home_dir};
 use crate::sessions::SessionsEngine;
-use crate::code_hosts::CodeHost;
 use crate::source_control::{ChangeRequestError, GitHubCli};
 use crate::terminals::Terminals;
 use crate::uploads::Uploads;

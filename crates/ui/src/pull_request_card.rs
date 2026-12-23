@@ -2004,21 +2004,20 @@ pub fn composer_chips(
     let url = summary.url.clone();
     let device = (state.local_device_id.as_deref() != Some(chat.device_id.as_str()))
         .then(|| chat.device_id.clone());
-    let chip = retro_chip(theme, cx)
-        .id("composer-pr-chip")
-        .debug_selector(|| "composer-pr-chip".to_owned())
-        .cursor_pointer()
-        .hover(|style| style.bg(theme.element_active))
-        .on_click(move |_, window, cx| {
-            crate::pull_request_detail::open_on_device(&url, device.clone(), window, cx)
-        })
-        .child(pixel_light(tone))
-        .child(
-            div()
-                .text_color(theme.text)
-                .child(SharedString::from(crate::code_host::number(&summary.url, summary.number))),
-        )
-        .child(div().text_color(tone).child(label));
+    let chip =
+        retro_chip(theme, cx)
+            .id("composer-pr-chip")
+            .debug_selector(|| "composer-pr-chip".to_owned())
+            .cursor_pointer()
+            .hover(|style| style.bg(theme.element_active))
+            .on_click(move |_, window, cx| {
+                crate::pull_request_detail::open_on_device(&url, device.clone(), window, cx)
+            })
+            .child(pixel_light(tone))
+            .child(div().text_color(theme.text).child(SharedString::from(
+                crate::code_host::number(&summary.url, summary.number),
+            )))
+            .child(div().text_color(tone).child(label));
     Some(
         div()
             .w_full()

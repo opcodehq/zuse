@@ -249,7 +249,8 @@ pub(crate) fn pull_request_state_inline(
         "{} {} {}: {}",
         crate::code_host::capitalized(&model.noun),
         model.number,
-        model.state_label, model.title
+        model.state_label,
+        model.title
     );
     let url = summary.url;
     div()
@@ -290,11 +291,7 @@ pub(crate) fn pull_request_state_inline(
                 .flex_none()
                 .text_color(color),
         )
-        .child(
-            div()
-                .flex_none()
-                .child(model.number.clone()),
-        )
+        .child(div().flex_none().child(model.number.clone()))
         .into_any_element()
 }
 

@@ -488,7 +488,6 @@ impl GitControls {
             .child(text.to_owned())
             .when(self.pending.is_some(), |d| d.opacity(0.45))
     }
-    /// The one filled button a view offers.
     /// How the branch's code host names its pull requests.
     fn host(&self) -> zuse_protocol::code_hosts::CodeHostInfo {
         self.snapshot
@@ -496,6 +495,7 @@ impl GitControls {
             .and_then(|snapshot| snapshot.host.clone())
             .unwrap_or_else(|| zuse_protocol::code_hosts::CodeHostKind::Github.info())
     }
+    /// The one filled button a view offers.
     fn primary_button(&self, id: impl Into<ElementId>, text: &str) -> Stateful<Div> {
         self.button(id, text)
             .border_color(self.colors.text)

@@ -1132,7 +1132,14 @@ impl PullRequestDetailPage {
                     .map(|item| (item.number, item.title.clone()))
             })
             .map_or_else(
-                || (None, crate::code_host::capitalized(&crate::code_host::info(None, &self.url).noun)),
+                || {
+                    (
+                        None,
+                        crate::code_host::capitalized(
+                            &crate::code_host::info(None, &self.url).noun,
+                        ),
+                    )
+                },
                 |(number, title)| (Some(number), title),
             )
     }
@@ -1257,9 +1264,13 @@ impl PullRequestDetailPage {
             .gap(px(2.0))
             .children(self.link_control.clone())
             .child(
-                action("pr-open-github", crate::code_host::open_on(&self.url), &theme)
-                    .rounded_full()
-                    .on_click(move |_, _, cx| cx.open_url(&external_url)),
+                action(
+                    "pr-open-github",
+                    crate::code_host::open_on(&self.url),
+                    &theme,
+                )
+                .rounded_full()
+                .on_click(move |_, _, cx| cx.open_url(&external_url)),
             )
             .child(self.overflow_menu(star_url, copy_url, &theme, cx));
         div()
@@ -1277,7 +1288,9 @@ impl PullRequestDetailPage {
                     .aria_label(match number {
                         Some(number) => format!(
                             "{} {number}: {title}",
-                            crate::code_host::capitalized(&crate::code_host::info(None, &self.url).noun)
+                            crate::code_host::capitalized(
+                                &crate::code_host::info(None, &self.url).noun
+                            )
                         ),
                         None => title.clone(),
                     })
@@ -1461,17 +1474,24 @@ impl PullRequestDetailPage {
                             ),
                         )
                         .child(
-                            row("pr-edit-description", crate::icons::PEN, "Edit description".into())
-                                .on_click(cx.listener(|page, _, window, cx| {
-                                    page.begin_description_edit(window, cx)
-                                })),
+                            row(
+                                "pr-edit-description",
+                                crate::icons::PEN,
+                                "Edit description".into(),
+                            )
+                            .on_click(cx.listener(
+                                |page, _, window, cx| page.begin_description_edit(window, cx),
+                            )),
                         )
                         .child(
-                            row("pr-add-reviewers", crate::icons::EYE, "Add reviewers".into()).on_click(
-                                cx.listener(|page, _, window, cx| {
-                                    page.begin_reviewers_edit(window, cx)
-                                }),
-                            ),
+                            row(
+                                "pr-add-reviewers",
+                                crate::icons::EYE,
+                                "Add reviewers".into(),
+                            )
+                            .on_click(cx.listener(
+                                |page, _, window, cx| page.begin_reviewers_edit(window, cx),
+                            )),
                         )
                         .child(crate::popover::menu_separator())
                     })
@@ -1481,24 +1501,22 @@ impl PullRequestDetailPage {
                             crate::icons::PR_GITHUB,
                             crate::code_host::open_on(&self.url).into(),
                         )
-                        .on_click(
-                            cx.listener(move |page, _, _, cx| {
-                                page.more_open = false;
-                                cx.open_url(&open_url);
-                                cx.notify();
-                            }),
-                        ),
+                        .on_click(cx.listener(move |page, _, _, cx| {
+                            page.more_open = false;
+                            cx.open_url(&open_url);
+                            cx.notify();
+                        })),
                     )
                     .child(
-                        row("pr-copy-url", crate::icons::COPY, "Copy link".into()).on_click(cx.listener(
-                            move |page, _, _, cx| {
+                        row("pr-copy-url", crate::icons::COPY, "Copy link".into()).on_click(
+                            cx.listener(move |page, _, _, cx| {
                                 page.more_open = false;
                                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(
                                     copy_url.clone(),
                                 ));
                                 cx.notify();
-                            },
-                        )),
+                            }),
+                        ),
                     )
                     .when_some(branch, |el, branch| {
                         el.child(
@@ -1669,7 +1687,8 @@ impl PullRequestDetailPage {
                     .gap(px(8.0))
                     .child(super::pull_request_media::avatar_with_url(
                         &comment.author.login,
-                        crate::code_host::face(&self.url, comment.author.avatar_url.clone()).as_deref(),
+                        crate::code_host::face(&self.url, comment.author.avatar_url.clone())
+                            .as_deref(),
                         format!("pr-actor-{index}").into(),
                         avatar,
                         theme,
@@ -1712,8 +1731,12 @@ impl PullRequestDetailPage {
                     )
                     .when(!link.is_empty(), |el| {
                         el.child(
-                            action("pr-comment-open", crate::code_host::open_on(&self.url), theme)
-                                .on_click(move |_, _, cx| cx.open_url(&link)),
+                            action(
+                                "pr-comment-open",
+                                crate::code_host::open_on(&self.url),
+                                theme,
+                            )
+                            .on_click(move |_, _, cx| cx.open_url(&link)),
                         )
                     }),
             )
@@ -2516,6 +2539,7 @@ impl PullRequestDetailPage {
         }
         let detail = self.detail.as_ref().unwrap();
         let revisions = (detail.base_ref_oid.clone(), detail.head_ref_oid.clone());
+        let failed_url = self.url.clone();
         self.diff_task = Some(cx.spawn(async move |this, cx| {
             let result = read_request(
                 &engine,
@@ -2524,7 +2548,12 @@ impl PullRequestDetailPage {
                 cx.background_executor().clone(),
             )
             .await
-            .map_err(|error| format!("Couldn’t load the diff. {}", crate::code_host::failure(&failed_url, &error)))
+            .map_err(|error| {
+                format!(
+                    "Couldn’t load the diff. {}",
+                    crate::code_host::failure(&failed_url, &error)
+                )
+            })
             .and_then(|value| {
                 serde_json::from_value::<String>(value)
                     .map_err(|_| "The device returned an invalid diff.".to_owned())
@@ -2841,7 +2870,9 @@ impl PullRequestDetailPage {
                 })
                 .when(mode == EditMode::Reviewers, |el| {
                     el.child(field(
-                        if crate::code_host::kind_of(&self.url) == zuse_protocol::code_hosts::CodeHostKind::Github {
+                        if crate::code_host::kind_of(&self.url)
+                            == zuse_protocol::code_hosts::CodeHostKind::Github
+                        {
                             "GitHub usernames or team slugs"
                         } else {
                             "Usernames"

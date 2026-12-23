@@ -5,6 +5,7 @@
 ### Added
 
 - Claude Fable 5.2, Sonnet 5.6 and Sonnet 5.5.
+- Pull requests on GitLab, Bitbucket, Gitea, Forgejo and Azure DevOps. Connect one in Settings → Pull requests.
 
 ### Changed
 

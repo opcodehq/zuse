@@ -811,5 +811,6 @@ textarea.st-field { height: auto; min-height: 60px; padding: 6px 10px; resize: v
 /* Pull requests: a code host's mark beside its name, and the connect form. */
 .st-host { display: inline-flex; align-items: center; gap: 8px; }
 .st-host-error { color: var(--danger); }
-.st-host-form { display: flex; flex-direction: column; gap: 14px; }
+.st-host-form { display: flex; flex-direction: column; gap: 14px; margin-top: 16px; }
+.st-host-form :is(.st-error, .dialog-footer) { margin-top: 0; }
 .st-host-form .st-select { width: 100%; }

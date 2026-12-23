@@ -231,7 +231,8 @@ impl ChatSurface {
             {
                 Ok(value) => value["refusal"].as_str().map(str::to_owned),
                 Err(error) => Some(format!(
-                    "Couldn’t update the pull request. {}",
+                    "Couldn’t update the {}. {}",
+                    crate::code_host::info(None, &url).noun,
                     crate::code_host::failure(&url, &error)
                 )),
             };
@@ -574,7 +575,7 @@ impl ChatSurface {
                 }
             }))
             .child(icon(glyph).size(px(15.0)).text_color(theme.text_muted))
-            .child(div().flex_1().min_w_0().truncate().child(label))
+            .child(div().flex_1().min_w_0().truncate().child(label.into()))
             .children(meta)
     }
 
@@ -753,9 +754,8 @@ impl ChatSurface {
                         },
                     ));
                 }
-                card = card.child(popover::menu_separator());
-                card =
-                    card.child(if detail.auto_merge_request.is_some() {
+                if detail.auto_merge_request.is_some() {
+                    card = card.child(popover::menu_separator()).child(
                         item(
                             "pr-merge-auto-off",
                             icons::CLOSE,
@@ -765,10 +765,10 @@ impl ChatSurface {
                         )
                         .on_click(cx.listener(move |this, _, _, cx| {
                             update(this, Update::DisableAutoMerge, cx)
-                        }))
-                    } else if !host.auto_merge {
-                        div()
-                    } else {
+                        })),
+                    );
+                } else if host.auto_merge {
+                    card = card.child(popover::menu_separator()).child(
                         item(
                             "pr-merge-auto",
                             icons::GIT_MERGE,
@@ -784,8 +784,9 @@ impl ChatSurface {
                                 },
                                 cx,
                             )
-                        }))
-                    });
+                        })),
+                    );
+                }
             }
             PrSubmenu::Status => {
                 let to_draft = open && !detail.is_draft;
@@ -818,9 +819,22 @@ impl ChatSurface {
                                 update(this, Update::MarkReady, cx)
                             }))
                         }),
-                    )
-                    .children(if detail.state == "CLOSED" {
-                        host.reopen.then(|| {
+                    );
+                if detail.state != "CLOSED" {
+                    card = card.child(
+                        item(
+                            "pr-status-close",
+                            icons::PULL_REQUEST_CLOSED,
+                            "Close",
+                            true,
+                            None,
+                        )
+                        .on_click(
+                            cx.listener(move |this, _, _, cx| update(this, Update::Close, cx)),
+                        ),
+                    );
+                } else if host.reopen {
+                    card = card.child(
                         item(
                             "pr-status-reopen",
                             icons::PULL_REQUEST,
@@ -830,20 +844,9 @@ impl ChatSurface {
                         )
                         .on_click(
                             cx.listener(move |this, _, _, cx| update(this, Update::Reopen, cx)),
-                        )
-                        })
-                    } else {
-                        Some(item(
-                            "pr-status-close",
-                            icons::PULL_REQUEST_CLOSED,
-                            "Close",
-                            true,
-                            None,
-                        )
-                        .on_click(
-                            cx.listener(move |this, _, _, cx| update(this, Update::Close, cx)),
-                        ))
-                    });
+                        ),
+                    );
+                }
             }
         }
         card.into_any_element()
