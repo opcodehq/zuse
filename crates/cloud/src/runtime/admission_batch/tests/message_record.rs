@@ -998,9 +998,9 @@ pub(super) async fn sealed(f: &Fixture, command: &str) -> Value {
     serde_json::from_slice(&key.decrypt(&envelope).unwrap()).unwrap()
 }
 
-/// MSG-9: a computer that restarts on its disk keeps what it had. One it never
-/// answered for is handed out again, one it took is its own to settle, and the
-/// server ends neither.
+/// MSG-9: a computer that restarts on its disk keeps what it had not started.
+/// One it never answered for is handed out again, one it took is its own to
+/// settle, and the server ends neither.
 #[tokio::test]
 #[ignore = "requires explicit isolated localhost PostgreSQL"]
 async fn a_restarted_computer_keeps_the_messages_it_had() {
@@ -1047,15 +1047,13 @@ async fn a_restarted_computer_keeps_the_messages_it_had() {
     progress(&f, "run:leased", 2, E::Running, None, f.now + 3)
         .await
         .unwrap();
-    // A turn that runs is still its computer's to end, across a restart too.
-    restarted(&f, 4, true).await;
-    assert!(lease(&f, f.now + 4).await.is_empty());
-    assert_eq!(shown(&f, "m:run:leased").await.0, w::MessageState::Started);
-    progress(&f, "run:leased", 3, E::Completed, None, f.now + 5)
+    progress(&f, "run:leased", 3, E::Completed, None, f.now + 4)
         .await
         .unwrap();
     let done = record(&f, "m:run:leased").await;
     assert_eq!((done.state, done.attempt), (w::MessageState::Finished, 1));
+    // (A turn whose start was taken does not outlive its process:
+    // `a_runtime_that_restarts_after_its_start_was_taken_does_not_run_the_turn`.)
 
     // An older runtime after a rollback gave up what it had leased: that
     // attempt ends, and the message waits again (`flow_18_old_runtime`).
@@ -1147,6 +1145,248 @@ async fn a_restarted_computer_that_reports_a_kept_command_first_still_gets_its_l
     assert_eq!(attempt(&f, "run:next").await["state"], "outcome-unknown");
     let old = record(&f, "m:run:next").await;
     assert_eq!((old.state, old.attempt), (w::MessageState::Accepted, 2));
+    f.close().await;
+}
+
+/// The server took a turn's start and the runtime starts again before it
+/// launched the agent. A started attempt is never run again by itself: the
+/// new process is told the attempt is over, the message shows Retry on the
+/// same attempt, it is not handed out again, and what waits behind it runs.
+/// The same process asking again, its answer lost, is told to go on.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_runtime_that_restarts_after_its_start_was_taken_does_not_run_the_turn() {
+    let f = idle().await;
+    restarted(&f, 1, true).await;
+    send(&f, run("run:taken", &[]), f.now).await.unwrap();
+    starts(&f, "run:taken", f.now).await;
+    // It asks before it launches, and again when it did not hear the answer.
+    for _ in 0..2 {
+        let go = says(&f, "run:taken", 2, E::Running, None, Some(false), f.now + 1)
+            .await
+            .unwrap();
+        assert_eq!(go["state"], "running");
+        assert!(go["terminal"].is_null(), "the same process may launch");
+    }
+    send(&f, queue("m2", "And then this"), f.now + 2)
+        .await
+        .unwrap();
+
+    // Killed before the launch. The process that starts in its place asks
+    // for the start it finds, before it asks for anything else.
+    restarted(&f, 2, true).await;
+    let over = says(&f, "run:taken", 3, E::Running, None, Some(false), f.now + 3)
+        .await
+        .unwrap();
+    assert_eq!(over["terminal"], true, "it must not launch: {over}");
+    let taken = record(&f, "m:run:taken").await;
+    assert_eq!(
+        (taken.state, taken.attempt),
+        (w::MessageState::Interrupted, 1)
+    );
+    assert!(taken.notice_open && taken.can_retry, "it shows Retry");
+    assert_eq!(attempt(&f, "run:taken").await["state"], "outcome-unknown");
+
+    // Nothing hands it out again; the message behind it runs.
+    drain(&f, f.now + 4).await;
+    let states = [E::Starting, E::Running, E::Completed];
+    execute(&f.control, "m2:1", &states, f.now + 5).await;
+    assert_eq!(shown(&f, "m2").await.0, w::MessageState::Finished);
+    drain(&f, f.now + 6).await;
+    assert!(lease(&f, f.now + 6).await.is_empty());
+    let still = record(&f, "m:run:taken").await;
+    assert_eq!(
+        (still.state, still.attempt),
+        (w::MessageState::Interrupted, 1)
+    );
+
+    // The same when the new process asks for work first: the turn it would
+    // have confirmed is over by then.
+    send(&f, run("run:leased-first", &[]), f.now + 7)
+        .await
+        .unwrap();
+    runs_idle(&f, "run:leased-first", f.now + 7).await;
+    restarted(&f, 3, true).await;
+    assert!(lease(&f, f.now + 8).await.is_empty());
+    let over = says(
+        &f,
+        "run:leased-first",
+        3,
+        E::Running,
+        None,
+        Some(false),
+        f.now + 8,
+    )
+    .await
+    .unwrap();
+    assert_eq!(over["terminal"], true);
+    let first = record(&f, "m:run:leased-first").await;
+    assert_eq!(
+        (first.state, first.attempt),
+        (w::MessageState::Interrupted, 1)
+    );
+    assert!(first.notice_open && first.can_retry);
+    f.close().await;
+}
+
+/// The other side of the restart: a turn whose start the server never took
+/// runs exactly once after its computer started again. Carried by the new
+/// process it is the same attempt; given up by it, it is the next attempt,
+/// by itself, once; and a receipt from before the restart changes neither.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_runtime_that_restarts_before_its_start_was_taken_runs_the_turn_once() {
+    let f = idle().await;
+    restarted(&f, 1, true).await;
+    let lost = Some("runtime-process-lost");
+    let done = [E::Starting, E::Running, E::Completed];
+
+    // Carried: the new process asks for the start, and is told to go on.
+    send(&f, run("run:carried", &[]), f.now).await.unwrap();
+    starts(&f, "run:carried", f.now).await;
+    restarted(&f, 2, true).await;
+    let go = says(
+        &f,
+        "run:carried",
+        2,
+        E::Running,
+        None,
+        Some(false),
+        f.now + 1,
+    )
+    .await
+    .unwrap();
+    assert_eq!(go["state"], "running");
+    assert!(go["terminal"].is_null());
+    assert!(
+        lease(&f, f.now + 1).await.is_empty(),
+        "not handed out twice"
+    );
+    progress(&f, "run:carried", 3, E::Completed, None, f.now + 2)
+        .await
+        .unwrap();
+    let carried = record(&f, "m:run:carried").await;
+    assert_eq!(
+        (carried.state, carried.attempt),
+        (w::MessageState::Finished, 1)
+    );
+
+    // Given up: the new process says it lost it unlaunched, twice.
+    send(&f, run("run:given-up", &[]), f.now + 3).await.unwrap();
+    starts(&f, "run:given-up", f.now + 3).await;
+    restarted(&f, 3, true).await;
+    for _ in 0..2 {
+        says(
+            &f,
+            "run:given-up",
+            2,
+            E::OutcomeUnknown,
+            lost,
+            Some(false),
+            f.now + 4,
+        )
+        .await
+        .unwrap();
+    }
+    let again = record(&f, "m:run:given-up").await;
+    assert_eq!((again.state, again.attempt), (w::MessageState::Accepted, 2));
+    assert!(!again.notice_open && !again.can_retry, "never Retry");
+    drain(&f, f.now + 5).await;
+    execute(&f.control, "m:run:given-up:2", &done, f.now + 6).await;
+    drain(&f, f.now + 7).await;
+    assert!(lease(&f, f.now + 7).await.is_empty(), "never two");
+    let ran = record(&f, "m:run:given-up").await;
+    assert_eq!((ran.state, ran.attempt), (w::MessageState::Finished, 2));
+
+    // Taken and never answered for: the receipt of the old start is stale,
+    // and the command is handed to the new one, once, as the same attempt.
+    send(&f, run("run:unanswered", &[]), f.now + 8)
+        .await
+        .unwrap();
+    let old = lease(&f, f.now + 8).await;
+    assert_eq!(old.len(), 1);
+    restarted(&f, 4, true).await;
+    let receipt = zuse_protocol::cloud_commands::RuntimeAcknowledgment {
+        command_id: "run:unanswered".into(),
+        lease_token: old[0].lease_token.clone(),
+        fingerprint: old[0].command.fingerprint.clone(),
+        state: zuse_protocol::cloud_commands::AcknowledgmentState::OutcomeUnknown,
+        category: Some("runtime-process-lost-before-terminal-ack".into()),
+        result_iv: None,
+        result_ciphertext: None,
+    };
+    let stale = f
+        .control
+        .command_ack(WS, "runtime-fixture", &receipt, f.now + 9)
+        .await;
+    assert!(stale.is_err(), "a receipt of the old start is not taken");
+    execute(&f.control, "run:unanswered", &done, f.now + 10).await;
+    assert!(lease(&f, f.now + 11).await.is_empty());
+    let once = record(&f, "m:run:unanswered").await;
+    assert_eq!((once.state, once.attempt), (w::MessageState::Finished, 1));
+    f.close().await;
+}
+
+/// A computer that is there, took a command and never answers for it: the
+/// end of its lease ends nothing, and no report ever comes. The conversation
+/// is not busy for ever: the computer is put to sleep when it has been quiet
+/// for the longest a computer may be, the attempt ends with it, and the
+/// message, never started, runs again by itself, once.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_computer_that_never_answers_for_a_command_it_took_does_not_keep_the_conversation_busy() {
+    let mut f = idle().await;
+    std::sync::Arc::get_mut(&mut f.control)
+        .unwrap()
+        .creation_accounts = vec!["user-test".to_owned()].into();
+    restarted(&f, 1, true).await;
+    send(&f, run("run:silent", &[]), f.now).await.unwrap();
+    let taken = lease(&f, f.now).await;
+    assert_eq!(taken.len(), 1);
+    // Its lease ends: nothing is over, and nothing else is handed out.
+    let ended = taken[0].lease_deadline;
+    assert!(lease(&f, ended + 1).await.is_empty());
+    assert_eq!(attempt(&f, "run:silent").await["state"], "queued");
+    assert_eq!(record(&f, "m:run:silent").await.attempt, 1);
+
+    // The longest a quiet computer stays awake, its runtime alive throughout.
+    let later = f.now + f.control.max_quiet_awake_ms() + 3_600_000 + 600_000;
+    sqlx::query("UPDATE api_cloud_workspaces SET state='ready',runtime_state='online',request_config=jsonb_set(request_config,'{runtimeCredentialExpiresAtMs}',to_jsonb($2::bigint)) WHERE workspace_id=$1")
+        .bind(WS).bind(later + 60_000).execute(&f.pool).await.unwrap();
+    assert!(f.control.backstop_sleep_once(later).await.unwrap());
+    // The pause completes: what the computer still held is over with it.
+    let op: String = sqlx::query_scalar("SELECT operation_id FROM zuse_rust_lifecycle_operations WHERE workspace_id=$1 AND action='pause' ORDER BY created_at DESC LIMIT 1")
+        .bind(WS).fetch_one(&f.pool).await.unwrap();
+    sleep(&f, &op, "paused").await;
+    let mut tx = f.pool.begin().await.unwrap();
+    let woke = f
+        .control
+        .wake_when_paused_tx(&mut tx, WS, &op, later + 1)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let left = attempt(&f, "run:silent").await;
+    assert_eq!(
+        (&left["state"], &left["error_code"]),
+        (&json!("outcome-unknown"), &json!("runtime-process-lost"))
+    );
+    let again = record(&f, "m:run:silent").await;
+    assert_eq!(again.attempt, 2, "it runs again by itself");
+    assert!(!again.notice_open && !again.can_retry, "never Retry");
+    assert_eq!(stored(&f, "m:run:silent").await["state"], "queued");
+    assert_eq!(
+        count(&f, "SELECT count(*) FROM zuse_rust_task_command_execution WHERE workspace_id=$1 AND command_id='run:silent' AND state IN ('queued','starting','running','waiting-input')").await,
+        0,
+        "the attempt is not left open on the sleeping computer"
+    );
+    assert_eq!(
+        count(&f, "SELECT count(*) FROM zuse_rust_mailbox_commands WHERE workspace_id=$1 AND command_id='run:silent' AND state='outcome-unknown'").await,
+        1,
+        "its delivery is over too, and holds nothing back"
+    );
+    // The message wakes its computer, once.
+    assert!(woke);
+    assert_eq!(wakes(&f).await, 1);
     f.close().await;
 }
 
