@@ -71,7 +71,10 @@ impl WorkspaceView {
         }
         let mid_turn = supports && mode == "step-boundary";
         zuse_protocol::presentation::queue_primary_action(
-            self.queue_action_blocked() || !details.valid_id || details.blocked.is_some(),
+            self.queue_action_blocked()
+                || !details.valid_id
+                || details.blocked.is_some()
+                || item["sending"] == true,
             true,
             details.attachment_count > 0,
             mid_turn,

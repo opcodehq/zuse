@@ -5,6 +5,8 @@
 //! Send     saved in the draft journal with its bytes ─▶ SubmitMessage, the
 //!          same bytes until a receipt (it is a record now) or a refusal (it
 //!          is a draft again); a view loaded again goes on from the journal
+//! Take     a message with no answer yet: a cancel goes in its place, and a
+//! back     receipt that says cancelled returns the draft once
 //! Queue    ActOnMessage with the revision on screen: edit, move, send-now,
 //!          join-turn, cancel; retry and dismiss for one that ended badly
 //! Read     ReadMessages since the last revision ─▶ the queue list, the
@@ -71,6 +73,12 @@ impl Call {
         self.wait = backoff(self.tries);
     }
 }
+/// The person took the message back before it had an answer.
+struct Cancel {
+    call: Call,
+    /// Removed: no draft is kept of it.
+    discard: bool,
+}
 /// A message between its saved row and the server's answer.
 struct Sending {
     call: Call,
@@ -78,6 +86,26 @@ struct Sending {
     draft: Draft,
     submit: wire::Submit,
     at: i64,
+    /// Something of it left this device, or may have before a reload: from
+    /// then on only the server can say whether it runs.
+    attempted: bool,
+    cancel: Option<Cancel>,
+}
+impl Sending {
+    /// The call that goes on: the cancel, once the person took it back.
+    fn live(&mut self) -> &mut Call {
+        match &mut self.cancel {
+            Some(cancel) => &mut cancel.call,
+            None => &mut self.call,
+        }
+    }
+    fn has(&self, request: u64) -> bool {
+        let cancel = self.cancel.as_ref().and_then(|cancel| cancel.call.request);
+        self.call.request == Some(request) || cancel == Some(request)
+    }
+}
+fn cancel_params(session: &str, message: &str) -> Value {
+    json!({"sessionId":session,"messageId":message,"act":Act { verb: Verb::Cancel, revision: None }})
 }
 /// What an answered act still has to do here.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -488,8 +516,13 @@ impl WorkspaceView {
             draft,
             submit,
             at: now_ms(),
+            attempted: false,
+            cancel: None,
         });
         self.error = None;
+        if let Some(session) = self.cloud_session() {
+            self.open_cloud_records(&session);
+        }
         self.show_cloud_records();
         self.pump_cloud_messages(cx);
         true
@@ -503,7 +536,7 @@ impl WorkspaceView {
             let submit = serde_json::from_value::<wire::Submit>(saved["submit"].clone()).ok()?;
             Some((session, submit))
         });
-        let (Some(params), Some((session, submit))) = (saved, parsed) else {
+        let (Some(mut params), Some((session, submit))) = (saved, parsed) else {
             return Err(draft);
         };
         let sending = &mut self.cloud.messages.sending;
@@ -512,15 +545,120 @@ impl WorkspaceView {
             .any(|row| row.submit.message_id == submit.message_id)
         {
             draft.submit = Some(params.clone());
+            // Taken back before the reload: the cancel goes on, not the message.
+            let taken_back = params.as_object_mut().and_then(|saved| saved.remove("cancel"));
+            let cancel = taken_back.map(|kept| Cancel {
+                call: Call::new(
+                    methods::ACT_ON_MESSAGE,
+                    cancel_params(&session, &submit.message_id),
+                ),
+                discard: kept == "discard",
+            });
             sending.push(Sending {
                 call: Call::new(methods::SUBMIT_MESSAGE, params),
                 session,
                 draft,
                 submit,
                 at: now_ms(),
+                attempted: true,
+                cancel,
             });
         }
         Ok(())
+    }
+    /// Take back a message that has no answer yet. One that never left this
+    /// device is a draft again at once; for any other only the server can
+    /// say, so a cancel goes in its place until that has an answer.
+    /// `discard`: the person removed it, and no draft is kept.
+    pub(crate) fn cancel_cloud_sending(
+        &mut self,
+        message: &str,
+        discard: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let sending = &mut self.cloud.messages.sending;
+        let Some(index) = sending
+            .iter()
+            .position(|row| row.submit.message_id == message)
+        else {
+            return false;
+        };
+        let row = &mut sending[index];
+        if row.cancel.is_some() {
+            return true;
+        }
+        if row.attempted {
+            row.cancel = Some(Cancel {
+                call: Call::new(
+                    methods::ACT_ON_MESSAGE,
+                    cancel_params(&row.session, message),
+                ),
+                discard,
+            });
+            // Saved with the row: a view loaded now goes on with the cancel.
+            if let Some(saved) = &mut row.draft.submit {
+                saved["cancel"] = json!(if discard { "discard" } else { "draft" });
+            }
+            self.show_cloud_records();
+            self.pump_cloud_messages(cx);
+        } else {
+            let row = sending.remove(index);
+            self.cloud_message_returned(row, discard, None, cx);
+        }
+        self.persist_drafts(cx);
+        cx.notify();
+        true
+    }
+    /// The newest message of the open conversation that Stop takes back:
+    /// one that is not a turn yet.
+    fn cloud_take_back_target(&self) -> Option<String> {
+        if !self.cloud_server_commands() || self.is_working() {
+            return None;
+        }
+        let session = self.cloud_session()?;
+        let sending = self.cloud.messages.sending.iter().rev();
+        sending
+            .filter(|row| row.session == session && row.cancel.is_none())
+            .find(|row| row.submit.intent != Intent::Queue)
+            .map(|row| row.submit.message_id.clone())
+    }
+    pub(crate) fn cloud_can_take_back(&self) -> bool {
+        self.cloud_take_back_target().is_some()
+    }
+    /// Stop, while no turn runs: `true` when there was a message to take
+    /// back. Its text is a draft again once the server says it is cancelled.
+    pub(crate) fn take_back_cloud_message(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(message) = self.cloud_take_back_target() else {
+            return false;
+        };
+        self.cancel_cloud_sending(&message, false, cx)
+    }
+    /// A message that was being sent is no record and will not be one: its
+    /// text and files are a draft again, unless the person removed it.
+    fn cloud_message_returned(
+        &mut self,
+        row: Sending,
+        discard: bool,
+        why: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let cancel = row.cancel.and_then(|cancel| cancel.call.request);
+        for request in [row.call.request, cancel].into_iter().flatten() {
+            if self.pending.contains_key(&request) {
+                self.cancel(request);
+            }
+        }
+        if why.is_some() {
+            self.error = why;
+        }
+        self.show_cloud_records();
+        if !discard {
+            let mut draft = row.draft;
+            draft.message_id = None;
+            draft.submit = None;
+            draft.not_sent = true;
+            self.restore_failed_draft(draft, cx);
+        }
     }
     /// Whether a message with `selection` cannot join the running turn: the
     /// agent does not read mid-turn, or the turn runs with other settings.
@@ -574,6 +712,14 @@ impl WorkspaceView {
         let Some(message) = row["id"].as_str().map(str::to_owned) else {
             return;
         };
+        if row["sending"] == true {
+            // No answer yet, so nothing to move or send now: Remove takes
+            // it back for good.
+            if action == QueueAction::Remove {
+                self.cancel_cloud_sending(&message, true, cx);
+            }
+            return;
+        }
         let verb = match action {
             QueueAction::Move => {
                 let Some(to_index) = position else {
@@ -763,6 +909,18 @@ impl WorkspaceView {
                     row
                 })
                 .collect();
+            // Sent to wait and still without an answer: its row is here
+            // already, to be taken back.
+            for row in &self.cloud.messages.sending {
+                if row.session == session && row.submit.intent == Intent::Queue {
+                    let files = row.draft.attachments.iter();
+                    let files = files
+                        .filter_map(|file| file["path"].as_str())
+                        .collect::<Vec<_>>();
+                    self.queue.push(json!({"id":row.submit.message_id,"text":row.submit.content.text,"attachments":files,
+                        "sending":true,"takenBack":row.cancel.is_some()}));
+                }
+            }
         }
         let mut seen: std::collections::HashSet<String> =
             self.messages.iter().map(|m| m.id.clone()).collect();
@@ -851,12 +1009,11 @@ impl WorkspaceView {
     fn cloud_messages_tick(&mut self, cx: &mut Context<Self>) -> bool {
         let mut silent = Vec::new();
         let messages = &mut self.cloud.messages;
-        for call in messages
-            .sending
-            .iter_mut()
-            .map(|row| &mut row.call)
-            .chain(messages.acting.iter_mut().map(|row| &mut row.call))
-        {
+        let sending = messages.sending.iter_mut().flat_map(|row| {
+            let cancel = row.cancel.as_mut().map(|cancel| &mut cancel.call);
+            std::iter::once(&mut row.call).chain(cancel)
+        });
+        for call in sending.chain(messages.acting.iter_mut().map(|row| &mut row.call)) {
             if let Some(request) = call.request {
                 call.age += 1;
                 if call.age >= ATTEMPT_TICKS {
@@ -896,8 +1053,8 @@ impl WorkspaceView {
         }
         busy
     }
-    /// Send what is due: the first unanswered message of each conversation
-    /// (the next one waits for its answer) and every act.
+    /// Send what is due: the first unanswered message of each conversation,
+    /// or its cancel (the next one waits for the answer), and every act.
     pub(crate) fn pump_cloud_messages(&mut self, cx: &mut Context<Self>) {
         if !self.cloud_server_commands() {
             self.ensure_cloud_ticker(cx);
@@ -905,15 +1062,19 @@ impl WorkspaceView {
         }
         let mut conversations = std::collections::HashSet::new();
         for index in 0..self.cloud.messages.sending.len() {
-            let row = &self.cloud.messages.sending[index];
-            if !conversations.insert(row.session.clone())
-                || row.call.request.is_some()
-                || row.call.wait > 0
-            {
+            let row = &mut self.cloud.messages.sending[index];
+            if !conversations.insert(row.session.clone()) {
                 continue;
             }
-            let id = self.call(row.call.method, row.call.params.clone());
-            self.cloud.messages.sending[index].call.request = Some(id);
+            let call = row.live();
+            if call.request.is_some() || call.wait > 0 {
+                continue;
+            }
+            let (method, params) = (call.method, call.params.clone());
+            let id = self.call(method, params);
+            let row = &mut self.cloud.messages.sending[index];
+            row.live().request = Some(id);
+            row.attempted = true;
         }
         for index in 0..self.cloud.messages.acting.len() {
             let call = &self.cloud.messages.acting[index].call;
@@ -934,10 +1095,7 @@ impl WorkspaceView {
     ) -> bool {
         let messages = &self.cloud.messages;
         let read = messages.read == Some(id);
-        let send = messages
-            .sending
-            .iter()
-            .position(|row| row.call.request == Some(id));
+        let send = messages.sending.iter().position(|row| row.has(id));
         let act = messages
             .acting
             .iter()
@@ -958,26 +1116,39 @@ impl WorkspaceView {
                 None => self.cloud.messages.read_failed = true,
             }
         } else if let Some(index) = send {
-            if receipt.is_none() && refusal.is_none() {
-                // No answer: the same bytes go again.
-                self.cloud.messages.sending[index].call.no_answer();
+            let row = &mut self.cloud.messages.sending[index];
+            let taken_back = row.cancel.as_ref().map(|cancel| cancel.discard);
+            let late = taken_back.is_some() && row.call.request == Some(id);
+            let cancelled = receipt
+                .as_ref()
+                .is_some_and(|receipt| receipt.state == MessageState::Cancelled);
+            if (receipt.is_none() && refusal.is_none()) || (late && !cancelled && refusal.is_none())
+            {
+                // No answer: the same bytes go again. A message taken back
+                // that the server took all the same waits for what the
+                // server says to its cancel.
+                let call = if late { &mut row.call } else { row.live() };
+                call.no_answer();
             } else {
                 let row = self.cloud.messages.sending.remove(index);
-                match receipt.filter(|receipt| receipt.state != MessageState::Cancelled) {
-                    Some(receipt) => self.cloud_message_accepted(&row, &receipt),
+                match receipt.filter(|_| !cancelled) {
+                    Some(receipt) => {
+                        if taken_back.is_some() {
+                            self.error =
+                                Some("This message had already started, so it was not taken back.".into());
+                        }
+                        self.cloud_message_accepted(&row, &receipt)
+                    }
+                    // A refusal, or a receipt that says cancelled: the only
+                    // two ways a sent message is a draft again.
                     None => {
-                        // A refusal, or a receipt that says cancelled: the
-                        // only two ways a sent message is a draft again.
-                        self.error = Some(match &refusal {
-                            Some(refusal) => refusal_text(refusal, false),
-                            None => "This message was cancelled before it ran. Your draft is back in the composer.".into(),
-                        });
-                        let mut draft = row.draft;
-                        draft.message_id = None;
-                        draft.submit = None;
-                        draft.not_sent = true;
-                        self.show_cloud_records();
-                        self.restore_failed_draft(draft, cx);
+                        let why = match &refusal {
+                            Some(refusal) => Some(refusal_text(refusal, false)),
+                            None if taken_back.is_some() => None,
+                            None => Some("This message was cancelled before it ran. Your draft is back in the composer.".into()),
+                        };
+                        let discard = cancelled && taken_back == Some(true);
+                        self.cloud_message_returned(row, discard, why, cx);
                     }
                 }
                 self.persist_drafts(cx);

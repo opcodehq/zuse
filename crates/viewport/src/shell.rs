@@ -358,6 +358,8 @@ impl WorkspaceView {
         }
         let provider = self.composer_provider();
         let working = self.is_working();
+        // Stop also takes back a message that is not a turn yet.
+        let stoppable = working || self.cloud_can_take_back();
         let has_draft =
             !self.input.read(cx).value(cx).trim().is_empty() || !self.attachments.is_empty();
         let starting = self.cloud_startup_pending();
@@ -689,7 +691,7 @@ impl WorkspaceView {
                             .when_some(self.context_control(cx), |view, control| {
                                 view.child(control)
                             })
-                            .when(working && self.queue_edit.is_none(), |d| {
+                            .when(stoppable && self.queue_edit.is_none(), |d| {
                                 d.child(
                                     icon_button(
                                         "stop",
@@ -705,7 +707,7 @@ impl WorkspaceView {
                                     .on_click(cx.listener(|this, _, _, cx| this.interrupt(cx))),
                                 )
                             })
-                            .when((!working || has_draft) && self.queue_edit.is_none(), |d| {
+                            .when((!stoppable || has_draft) && self.queue_edit.is_none(), |d| {
                                 d.child(
                                     crate::styling::round_icon_action(
                                         "send",
