@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { contentOf, notice, onItsWay, queuedRecords, type Receipt, type Refusal, type RunSelection } from "./contract";
+import { codeWords, contentOf, notice, onItsWay, queuedRecords, type Receipt, type Refusal, type RunSelection } from "./contract";
 import { Outbox, TIMING, type Port, type Row } from "./outbox";
 
 const selection: RunSelection = { harness: "codex", model: "m", reasoning: "high", modelOptions: {}, sandbox: "workspace-write", plan: false };
@@ -20,7 +20,7 @@ function world(storage: { rows: Row[] } = { rows: [] }, server = { records: [] a
     submits: [] as string[], acts: [] as { messageId: string; bytes: string }[], reads: [] as (number | null)[], uploads: [] as string[], backs: [] as { text: string; why: string }[], handed: [] as Row[],
     /** What happens to the next submits: "lost" applies it and drops the reply. */
     faults: [] as ("lost" | "down" | "hang" | Refusal)[],
-    refuse: null as Refusal | null, back: () => {},
+    refuse: null as Refusal | null, gone: null as Refusal | null, back: () => {},
     receipt(record: Stored): Receipt { return { messageId: record.messageId, state: record.state as Receipt["state"], heldReason: record.heldReason as string | undefined, attempt: 1, revision: record.revision }; },
     put(messageId: string, change: Record<string, unknown>) {
       const old = server.records.find(item => item.messageId === messageId);
@@ -59,6 +59,7 @@ function world(storage: { rows: Row[] } = { rows: [] }, server = { records: [] a
     },
     read: async (_, since) => {
       w.reads.push(since);
+      if (w.gone) return no(w.gone);
       const changed = server.records.filter(item => item.revision > (since ?? -1)).sort((a, b) => a.revision - b.revision);
       const records = changed.slice(0, w.page);
       return ok({ records, revision: records.length < changed.length ? records.at(-1)!.revision : server.revision, more: records.length < changed.length, settings: { sessionId: "s", revision: server.revision, settings: server.settings, fixed: [] } });
@@ -314,4 +315,16 @@ test("a cancelled message's draft keeps the files the server holds: sending it u
   assert.deepEqual(w.uploads, ["f1"]);
   assert.deepEqual(JSON.parse(w.submits.at(-1)!).content.attachments, [{ assetId: "asset-f1" }]);
   assert.deepEqual(w.storage.rows, []);
+});
+
+test("a conversation the server does not know says so, with its code and reference, and never reads as empty", async () => {
+  const w = world();
+  w.gone = { reason: "conversation-unavailable", code: "cloud_task_session_not_registered", reference: "0123ABCD" };
+  await w.box.read("s");
+  assert.equal(w.view().unavailable, `${codeWords("conversation-unavailable")} Reference: 0123ABCD`);
+  assert.match(w.view().unavailable!, /\(conversation-unavailable\) Reference: 0123ABCD$/);
+  // Once the server knows it, the sentence goes.
+  w.gone = null;
+  await w.box.read("s");
+  assert.equal(w.view().unavailable, null);
 });

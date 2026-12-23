@@ -46,8 +46,8 @@ export interface Port {
   back(row: Row, why: string): void;
   changed(conversation: string): void;
 }
-export interface View { records: MessageRecord[]; sending: Row[]; settings: SettingsView | null; pick: SettingsPick | null; paused: boolean }
-interface Chat { records: Map<string, MessageRecord>; revision: number | null; settings: SettingsView | null; pick: SettingsPick | null; paused: boolean; reading: Promise<void> | null; again: boolean }
+export interface View { records: MessageRecord[]; sending: Row[]; settings: SettingsView | null; pick: SettingsPick | null; paused: boolean; /** The server refused the read: the words, code and reference to show instead of an empty conversation. */ unavailable: string | null }
+interface Chat { records: Map<string, MessageRecord>; revision: number | null; settings: SettingsView | null; pick: SettingsPick | null; paused: boolean; unavailable: string | null; reading: Promise<void> | null; again: boolean }
 
 export class Outbox {
   private chats = new Map<string, Chat>();
@@ -58,12 +58,12 @@ export class Outbox {
   }
   private chat(conversation: string): Chat {
     let chat = this.chats.get(conversation);
-    if (!chat) this.chats.set(conversation, chat = { records: new Map(), revision: null, settings: null, pick: null, paused: false, reading: null, again: false });
+    if (!chat) this.chats.set(conversation, chat = { records: new Map(), revision: null, settings: null, pick: null, paused: false, unavailable: null, reading: null, again: false });
     return chat;
   }
   view(conversation: string): View {
     const chat = this.chat(conversation);
-    return { records: [...chat.records.values()], sending: this.rows(conversation), settings: chat.settings, pick: chat.pick, paused: chat.paused };
+    return { records: [...chat.records.values()], sending: this.rows(conversation), settings: chat.settings, pick: chat.pick, paused: chat.paused, unavailable: chat.unavailable };
   }
   /** Whether this browser still holds the message. */
   sending(messageId: string) { return this.port.load().some(row => row.messageId === messageId); }
@@ -165,8 +165,15 @@ export class Outbox {
       try {
         do {
           chat.again = false;
-          const page = readRecords(await this.port.read(conversation, chat.revision));
-          if (!page) return;
+          const reply = await this.port.read(conversation, chat.revision);
+          const page = readRecords(reply);
+          if (!page) {
+            // A refused read is said: a conversation the server does not know must never look like an empty one.
+            const refusal = readRefusal(reply);
+            if (refusal) { chat.unavailable = `${refusalWords(refusal)}${refusal.reference ? ` Reference: ${refusal.reference}` : ""}`; this.port.changed(conversation); }
+            return;
+          }
+          chat.unavailable = null;
           for (const record of page.records) if (record.revision >= (chat.records.get(record.messageId)?.revision ?? -1)) chat.records.set(record.messageId, record);
           if (page.settings && page.settings.revision >= (chat.settings?.revision ?? 0)) chat.settings = page.settings;
           chat.paused = !!page.paused;

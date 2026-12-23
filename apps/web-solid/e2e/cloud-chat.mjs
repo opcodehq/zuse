@@ -259,6 +259,14 @@ try {
     await shot("15-reloaded");
     await refresh("chat.settle()");
   });
+  await step("a conversation the server does not know says so instead of looking empty", async () => {
+    await refresh("chat.settle(); chat.server.gone = { reason: 'conversation-unavailable', code: 'cloud_task_session_not_registered', reference: '0123ABCD' }");
+    await page.waitFor(has("(conversation-unavailable) Reference: 0123ABCD"));
+    await page.waitFor(`!!${button("Copy reference")}`);
+    await shot("15-unavailable");
+    await refresh("chat.server.gone = null");
+    await page.waitFor(`!${has("(conversation-unavailable)")}`);
+  });
   await step("a credits failure can be retried", async () => {
     await page.eval("chat.transcript({ reset: [{ id: 'u', role: 'user', parts: [{ kind: 'text', id: 't', text: 'Hi' }], createdAt: 1, deviceId: 'box' }, { id: 'e', role: 'assistant', parts: [{ kind: 'error', id: 'x', message: 'Zuse credits are temporarily unavailable. Try again.' }], createdAt: 2, deviceId: 'box', status: 'complete' }] })");
     await page.waitFor(has("Run failed"));
