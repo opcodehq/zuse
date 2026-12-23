@@ -1,0 +1,46 @@
+# Sender suite
+
+One set of scenarios for every sender of messages (desktop engine, web, iPhone, Android). A driver starts
+`fake-messages` (`cargo run -p zuse-protocol --bin fake-messages -- --port 0`, it prints
+`listening http://127.0.0.1:<port>`), runs each `*.json` here against its real outbox code and checks `expect`.
+The contract is `crates/protocol/src/messages.rs`; the wire examples are in `../*.json`.
+
+## A scenario
+
+| Field | Meaning |
+|---|---|
+| `timing` | The driver sets the outbox's attempt timeout to `attemptMs` and its resend delays to `backoffMs` (the last one repeats). |
+| `server` | Rules posted to `POST /__fake/script` as `{"rules": [...]}` before the first step (after `POST /__fake/reset`). |
+| `client` | Steps, in order. |
+| `expect` | Checked after the last step, polling for up to 10 s. |
+| `killAtEachStep` | The driver also runs the scenario once per step with `kill` + `restart` inserted after that step; `expect` is the same (I11). |
+
+Rules: `on` selects requests (`route` = `submit`, `act`, `read`, `upload`; optional `text` of the message, `verb`, upload `name`);
+`nth` picks which matching requests (1 = first; absent = all); `do` is one of `apply-then-drop`, `drop`, `duplicate`,
+`delay {ms}`, `status {status}`, `bare-404`, `garbage`, `refuse {reason}`, `hold {reason}`.
+
+Steps:
+
+| Step | The driver |
+|---|---|
+| `send {label, text, workspace?, session?, files?, intent?}` | hands the outbox a new message (defaults `ws-1`, `session-1`, `run`) and remembers `label` → the id the client minted. Each file is `bytes` bytes of anything, uploaded with `PUT /uploads/{name}`, which answers the `Asset` to put in `content.attachments`. |
+| `act {label, verb, text?, toIndex?, stale?}` | does what the person would: `cancel` on a message still in the outbox is the outbox's own cancel. `stale` = send a `revision` one lower than the record's. |
+| `kill` / `restart` | drops the client without any shutdown code / builds it again from what it saved. |
+| `offline` / `online` | makes every request fail before it leaves / lets them through. |
+| `open-workspace {workspace}` | switches the open computer, as the person does. |
+| `settle` | waits until no message sent so far is still in the outbox (each is a record or a draft). |
+| `wait-requests {route, count}` | waits until `GET /__fake/log` shows at least `count` requests on `route`. |
+| `advance {label, state}` | `POST /__fake/advance {workspace, session, messageId, state}`: the server moves the message on. |
+| `script {server}` | replaces the rules. |
+
+`expect`:
+
+- `accepted`: labels of `log.accepted`, in order (the server's accept order).
+- `cancelledUnseen`: labels the server remembers as cancelled without ever having had the message.
+- `states`: the server's state of a label.
+- `client`: every label is `record` (shown from the records read, nothing left in the outbox or the composer),
+  `draft` (its text and files are back in the composer of its conversation, nothing in the outbox) or `sending`.
+- `uploads` / `uploadsAtMost`: how often each file name was uploaded.
+- `requestsExactly` / `requestsAtLeast`: requests seen per route.
+- Always: `log.violations` is empty. The fake records one when a message is sent before the previous message of
+  its conversation had an answer, and when an id is sent again with different bytes.

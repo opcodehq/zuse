@@ -1,40 +1,34 @@
-//! The message contract: what an app needs to send a message, act on one and
-//! show it, wherever its conversation runs
-//! (internal-docs/foundation/one-message-pipeline.md).
+//! The message contract: how every app sends a message, acts on one and reads
+//! what became of it, wherever its conversation runs
+//! (`.context/foundation/SIMPLE-PLAN.md` section 2). All JSON is camelCase.
 //!
 //! ```text
-//! app ── Submission ─▶ engine ── message_request ─▶ server ─▶ SendReply
-//! app ── Verb ───────▶ engine ── act_request ─────▶ server ─▶ SendReply
-//! app ◀─ [Message] ── engine ◀─ history `messages` ─ server
+//! POST /v1/cloud/workspaces/{ws}/conversations/{session}/messages            Submit -> Receipt
+//! POST /v1/cloud/workspaces/{ws}/conversations/{session}/messages/{id}/act   Act    -> Receipt
+//! GET  /v1/cloud/workspaces/{ws}/conversations/{session}/messages?since=&ids=&limit=  -> Records
 //! ```
 //!
 //! What to rely on:
-//! - `message_id` is minted by the app once, before the first attempt, and is
-//!   the message's only identity. Sending it again is the same message.
-//! - An HTTP error with a code is a [`Refusal`] and final. No answer is not:
-//!   send the same request again.
-//! - Use [`Action::Retry`], [`Action::Dismiss`] and `joinTurn` only with a
-//!   server whose history carries `messageRecordVersion` of at least
-//!   [`MESSAGE_RECORD_VERSION`]. Settings need `conversationSettingsVersion`
-//!   of at least [`CONVERSATION_SETTINGS_VERSION`]. A server may stop sending
-//!   either at any time (a part turned off, a rollback): read them each time.
+//! - `messageId` is minted by the sender once, before the first attempt, and
+//!   is the message's only identity. Sending it again is the same message:
+//!   the answer is the stored [`Receipt`], whatever the bytes of the repeat.
+//! - **An answer** is `200` with a [`Receipt`], or a reply whose body parses
+//!   as a [`Refusal`] ([`answer_of`]). A refusal is final. Anything else (a
+//!   timeout, a 5xx, a 404 without that body, garbage) is no answer: send the
+//!   same bytes again.
+//! - After its receipt the message is the server's. A sender shows it from
+//!   [`Records`] and never turns it back into a draft, except after a receipt
+//!   with `state=cancelled` or a refusal.
+//! - A sender never sends message n+1 of a conversation before n has a
+//!   receipt or a refusal.
 //! - Every string set here can grow. Show an unknown held reason as waiting,
 //!   an unknown state as sent, an unknown refusal with its own code.
-use crate::cloud_task_commands::{Action, Input, Request, RunSelection, WakePolicy};
+use crate::cloud_assets::Asset;
+use crate::cloud_task_commands::{Input, RunSelection};
 use serde::{Deserialize, Serialize};
 
-/// `messageRecordVersion` in a history read that carries
-/// [`MessageRecord`]s as `messages`. A computer's own metadata carries it too,
-/// where it says that the server takes this module's requests: an app can ask
-/// before it sends, and before there is any history. Only the history read
-/// loses it when the server stops sending `messages`.
-pub const MESSAGE_RECORD_VERSION: u32 = 1;
-/// `conversationSettingsVersion` in a history read that carries a
-/// [`SettingsView`] as `conversationSettings`.
-pub const CONVERSATION_SETTINGS_VERSION: u32 = 1;
-/// `GET` answers a [`SettingsView`]; `POST` takes a [`SettingsPick`] and
-/// answers the view after it.
-pub fn settings_path<'a>(workspace: &'a str, session: &'a str) -> [&'a str; 7] {
+/// `POST` a [`Submit`]; `GET` answers [`Records`].
+pub fn messages_path<'a>(workspace: &'a str, session: &'a str) -> [&'a str; 7] {
     [
         "v1",
         "cloud",
@@ -42,8 +36,225 @@ pub fn settings_path<'a>(workspace: &'a str, session: &'a str) -> [&'a str; 7] {
         workspace,
         "conversations",
         session,
-        "settings",
+        "messages",
     ]
+}
+/// `POST` an [`Act`] on one message.
+pub fn act_path<'a>(workspace: &'a str, session: &'a str, message: &'a str) -> [&'a str; 9] {
+    [
+        "v1",
+        "cloud",
+        "workspaces",
+        workspace,
+        "conversations",
+        session,
+        "messages",
+        message,
+        "act",
+    ]
+}
+/// Most records one read answers.
+pub const MAX_READ: usize = 200;
+/// Finished records a read without `since` answers, besides every unfinished
+/// one.
+pub const RECENT_FINISHED: usize = 64;
+
+// ---------------------------------------------------------------- submit
+
+/// What the person asked for. The server and the computer decide when.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Intent {
+    #[default]
+    Run,
+    /// After the running turn.
+    Queue,
+    /// Into the running turn; a turn of its own when that is not possible.
+    JoinTurn,
+}
+/// What a message says. Files are already uploaded: references, never bytes.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Content {
+    pub text: String,
+    /// Files the server holds until the message is terminal.
+    #[serde(default)]
+    pub attachments: Vec<Asset>,
+    /// Files uploaded straight to the computer: their absolute paths there.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub computer_files: Vec<String>,
+    #[serde(default)]
+    pub file_refs: Vec<String>,
+    #[serde(default)]
+    pub skill_refs: Vec<String>,
+    #[serde(default)]
+    pub annotations: Vec<String>,
+    #[serde(default)]
+    pub as_goal: bool,
+}
+impl Content {
+    pub fn text(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            ..Self::default()
+        }
+    }
+    /// The stored form: the content with the settings it was sent with.
+    pub fn into_input(self, settings: Option<RunSelection>) -> Input {
+        Input {
+            run_selection: settings,
+            text: self.text,
+            attachments: self.attachments,
+            computer_files: self.computer_files,
+            file_refs: self.file_refs,
+            skill_refs: self.skill_refs,
+            annotations: self.annotations,
+            as_goal: self.as_goal,
+            source: None,
+        }
+    }
+    /// What a record's stored input said, without its settings.
+    pub fn of(input: &Input) -> Self {
+        Self {
+            text: input.text.clone(),
+            attachments: input.attachments.clone(),
+            computer_files: input.computer_files.clone(),
+            file_refs: input.file_refs.clone(),
+            skill_refs: input.skill_refs.clone(),
+            annotations: input.annotations.clone(),
+            as_goal: input.as_goal,
+        }
+    }
+}
+/// A message, sent once and then again as the same bytes until it has an
+/// answer. Its conversation is in the path.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Submit {
+    pub message_id: String,
+    pub content: Content,
+    /// What the composer showed. The message keeps them, and they become the
+    /// conversation's. Without them it runs on the conversation's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings: Option<RunSelection>,
+    #[serde(default)]
+    pub intent: Intent,
+}
+
+// ---------------------------------------------------------------- act
+
+/// What a person can do with a message. Every verb can be sent again: one
+/// that already took effect, or that no longer applies because the message
+/// moved on, answers the message's [`Receipt`] as it is now.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "verb", rename_all = "kebab-case")]
+pub enum Verb {
+    /// Always answered with a receipt. Not started yet: `cancelled`, and the
+    /// id never runs. An id the server has not seen is remembered as
+    /// cancelled, so a late copy of its submit answers `cancelled` too.
+    /// Started: the receipt says so and the record stands (stopping a
+    /// running turn is a control, not this).
+    Cancel,
+    /// Failed or interrupted: run it again under the same id, as its next
+    /// attempt.
+    Retry,
+    /// Failed or interrupted: stop showing it. Its files are released.
+    Dismiss,
+    /// Waiting: replace what it says. Needs [`Act::revision`].
+    Edit { content: Box<Content> },
+    /// Waiting: to this place among the waiting. Needs [`Act::revision`].
+    #[serde(rename_all = "camelCase")]
+    Move { to_index: usize },
+    /// Waiting: before everything else, stopping the running turn.
+    SendNow,
+    /// Waiting: into the running turn.
+    JoinTurn,
+}
+/// One act on the message named in the path.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Act {
+    #[serde(flatten)]
+    pub verb: Verb,
+    /// The record's `revision` the person saw. Required for `edit` and
+    /// `move`, which refuse with `message-changed` when the record changed
+    /// since (an edit to the content it already has answers its receipt).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<i64>,
+}
+
+// ---------------------------------------------------------------- answers
+
+/// What the server says about a message it was just given, and again for
+/// every repeat. Without its text: the sender has it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Receipt {
+    pub message_id: String,
+    pub state: MessageState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held_reason: Option<String>,
+    pub attempt: u32,
+    /// Where the computer's records stood when this was written: read
+    /// [`Records`] `since` any earlier revision to see the message.
+    pub revision: i64,
+    /// A short name for this message in logs and support: the first 8
+    /// characters of the Crockford base32 of the SHA-256 of `messageId`. A
+    /// sender can derive it too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference: Option<String>,
+}
+/// Why a message or act was not taken. There is no record of a refused
+/// message; the sender keeps the text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum RefusalReason {
+    /// Malformed, too large, or the queue is full.
+    Invalid,
+    NotAllowed,
+    /// Archived, moved away, or not a conversation of this computer.
+    ConversationUnavailable,
+    ModelNotOffered,
+    /// The agent this model runs on is not connected.
+    AgentNotConnected,
+    FileMissing,
+    PlanOrCreditsNeeded,
+    /// Acts only: the message changed since the revision the act names, or
+    /// the server has no such message. The next read says what it is now.
+    MessageChanged,
+    #[serde(other)]
+    Other,
+}
+/// The body of every refusal, whatever its 4xx status.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Refusal {
+    pub reason: RefusalReason,
+    /// The server's own code, for the log and the copied error text.
+    pub code: String,
+    /// As [`Receipt::reference`], when the refusal is about one message.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference: Option<String>,
+}
+/// What a reply to a [`Submit`] or an [`Act`] is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Answer {
+    Receipt(Receipt),
+    /// Final: nothing was taken.
+    Refused(Refusal),
+    /// Not an answer: send the same bytes again.
+    None,
+}
+/// The one reading of a reply, for every sender: `status` is the HTTP status
+/// (0 when there was none) and `body` what came with it.
+pub fn answer_of(status: u16, body: &[u8]) -> Answer {
+    if status == 200 {
+        return serde_json::from_slice(body).map_or(Answer::None, Answer::Receipt);
+    }
+    if !(400..500).contains(&status) {
+        return Answer::None;
+    }
+    serde_json::from_slice(body).map_or(Answer::None, Answer::Refused)
 }
 
 // ---------------------------------------------------------------- records
@@ -96,9 +307,10 @@ pub struct MessageRecord {
     /// show why. An automatic retry that is due keeps it false.
     #[serde(default)]
     pub notice_open: bool,
-    /// The server takes [`Action::Retry`] for it now.
+    /// The server takes [`Verb::Retry`] for it now.
     #[serde(default)]
     pub can_retry: bool,
+    /// The computer's record revision at this record's last change.
     pub revision: i64,
     /// Set only while it can be moved, edited, sent now or removed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -159,277 +371,44 @@ pub mod held {
     ];
 }
 
-// ---------------------------------------------------------------- refusals
+// ---------------------------------------------------------------- read
 
-/// Why a message or act was not taken. There is no record of a refused
-/// message; the app keeps the text.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum RefusalReason {
-    /// Malformed, too large, or the queue is full.
-    Invalid,
-    NotAllowed,
-    /// Archived, moved away, or not a conversation of this computer.
-    ConversationUnavailable,
-    ModelNotOffered,
-    /// The agent this model runs on is not connected.
-    AgentNotConnected,
-    FileMissing,
-    /// This id already names a different message.
-    SameIdDifferentContent,
-    PlanOrCreditsNeeded,
-    /// An act on a message that was sent, removed or changed meanwhile. The
-    /// next read says what it is now.
-    MessageChanged,
-    #[serde(other)]
-    Other,
-}
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// The query of a records read.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct Refusal {
-    pub reason: RefusalReason,
-    /// The server's own code, for the log and the copied error text.
-    pub code: String,
-}
-impl Refusal {
-    pub fn from_code(code: &str) -> Self {
-        Self {
-            reason: REFUSALS
-                .iter()
-                .find(|(known, _)| *known == code)
-                .map_or(RefusalReason::Other, |(_, reason)| *reason),
-            code: code.to_owned(),
-        }
-    }
-}
-/// The codes of today's server. A code that is missing is still a refusal.
-pub const REFUSALS: &[(&str, RefusalReason)] = {
-    use RefusalReason::*;
-    &[
-        ("cloud_task_input_invalid", Invalid),
-        ("cloud_task_input_too_large", Invalid),
-        ("cloud_task_command_too_large", Invalid),
-        ("cloud_task_command_identity_invalid", Invalid),
-        ("cloud_task_message_invalid", Invalid),
-        ("cloud_task_assets_too_large", Invalid),
-        ("cloud_task_queue_identity_invalid", Invalid),
-        ("cloud_task_queue_full", Invalid),
-        ("cloud_task_message_source_not_allowed", NotAllowed),
-        ("workspace_sharing_changed", NotAllowed),
-        ("agent_connection_personal_only", NotAllowed),
-        ("cloud_task_settings_fixed", NotAllowed),
-        ("cloud_task_session_not_registered", ConversationUnavailable),
-        ("cloud_workspace_unavailable", ConversationUnavailable),
-        (crate::cloud_handoff::IN_PROGRESS, ConversationUnavailable),
-        (crate::cloud_handoff::CHAT_MOVED, ConversationUnavailable),
-        ("cloud_task_model_not_installed", ModelNotOffered),
-        ("cloud_task_model_required", ModelNotOffered),
-        ("cloud_task_model_reasoning_invalid", ModelNotOffered),
-        ("cloud_task_model_option_invalid", ModelNotOffered),
-        ("cloud_task_agent_required", ModelNotOffered),
-        ("cloud_task_agent_not_installed", ModelNotOffered),
-        ("workspace_agent_switch_update_required", ModelNotOffered),
-        ("agent_connection_required", AgentNotConnected),
-        (
-            "workspace_model_connection_required_for_shared_edit",
-            AgentNotConnected,
-        ),
-        ("cloud_task_queue_identity_conflict", SameIdDifferentContent),
-        (
-            "cloud_task_command_idempotency_conflict",
-            SameIdDifferentContent,
-        ),
-        ("workspace_plan_required", PlanOrCreditsNeeded),
-        ("cloud_entitlement_required", PlanOrCreditsNeeded),
-        ("cloud_billing_hold", PlanOrCreditsNeeded),
-        ("cloud_billing_period_missing", PlanOrCreditsNeeded),
-        ("cloud_usage_hold", PlanOrCreditsNeeded),
-        ("cloud_usage_plan_required", PlanOrCreditsNeeded),
-        ("cloud_member_limit_reached", PlanOrCreditsNeeded),
-        ("workspace_machine_limit_reached", PlanOrCreditsNeeded),
-        ("workspace_agreement_expired", PlanOrCreditsNeeded),
-        ("cloud_task_queue_not_found", MessageChanged),
-        ("cloud_task_queue_already_claimed", MessageChanged),
-        ("cloud_task_queue_changed", MessageChanged),
-        ("cloud_task_queue_edit_locked", MessageChanged),
-        ("cloud_task_message_not_retryable", MessageChanged),
-    ]
-};
-
-// ---------------------------------------------------------------- send, act
-
-/// Where a conversation runs.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(tag = "on", rename_all = "kebab-case")]
-pub enum ConversationRef {
-    /// This device.
-    #[serde(rename_all = "camelCase")]
-    Local { chat_id: String },
-    /// Another of the person's devices.
-    #[serde(rename_all = "camelCase")]
-    Device { device_id: String, chat_id: String },
-    #[serde(rename_all = "camelCase")]
-    Cloud {
-        workspace_id: String,
-        session_id: String,
-    },
-}
-/// What the person asked for. The server and the computer decide when.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum Intent {
-    #[default]
-    Run,
-    /// After the running turn.
-    Queue,
-    /// Into the running turn; a turn of its own when that is not possible.
-    JoinTurn,
-}
-/// A message as an app hands it over, once. Files are already uploaded:
-/// references, never bytes.
-#[derive(Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Submission {
-    pub message_id: String,
-    pub conversation: ConversationRef,
-    /// `runSelection` is what the composer showed. Without it the message
-    /// runs on the conversation's settings.
-    pub input: Input,
-    #[serde(default)]
-    pub intent: Intent,
-}
-/// What a person can do with a message that exists.
-#[derive(Clone, Serialize, Deserialize)]
-#[serde(tag = "verb", rename_all = "kebab-case")]
-pub enum Verb {
-    /// Failed or interrupted: try it again under the same id.
-    Retry,
-    /// Failed or interrupted: stop showing it.
-    Dismiss,
-    /// Waiting: remove it. (Stopping a running turn is a control, not this.)
-    Remove,
-    Edit {
-        input: Box<Input>,
-    },
-    #[serde(rename_all = "camelCase")]
-    Move {
-        to_index: usize,
-    },
-    /// Waiting: before everything else, stopping the running turn.
-    SendNow,
-    /// Waiting: into the running turn.
-    JoinTurn,
-}
-/// What the server says about a message it was just given. Without its text:
-/// the app has it, and this is kept as a receipt.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct MessageReceipt {
-    pub message_id: String,
-    pub state: MessageState,
+pub struct ReadQuery {
+    /// Only records changed after this revision, oldest change first.
+    /// Without it: every unfinished record and the newest
+    /// [`RECENT_FINISHED`] finished ones, in the order they were accepted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub held_reason: Option<String>,
-    pub attempt: u32,
+    pub since: Option<i64>,
+    /// Only these message ids, comma separated; any age.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ids: Option<String>,
+    /// At most [`MAX_READ`], which is also the default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<usize>,
+}
+/// One read of a conversation's records.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Records {
+    pub records: Vec<MessageRecord>,
+    /// Every change up to this revision is in a read that asked `since` an
+    /// earlier one. One number per computer, shared with [`SettingsView`].
     pub revision: i64,
-}
-/// The part of a task command's answer an app of this contract reads. Without
-/// `message` the server is older: read `commandAdmissions` instead.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SendReply {
-    pub command_id: String,
-    pub durably_admitted: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub message: Option<MessageReceipt>,
-}
-/// A message as an app shows it: the server's record, or one only this device
-/// has so far.
-#[derive(Clone, Serialize, Deserialize)]
-#[serde(tag = "from", rename_all = "kebab-case")]
-pub enum Message {
-    Record {
-        record: Box<MessageRecord>,
-    },
-    /// Being sent, for as long as no answer came.
-    Sending {
-        submission: Box<Submission>,
-    },
-    /// Refused, or no answer within the budget. Retry sends the same id.
-    NotSent {
-        submission: Box<Submission>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        refusal: Option<Refusal>,
-    },
-}
-
-/// The one request a message is sent as, by every app.
-pub fn message_request(session: &str, message: &str, input: Input, intent: Intent) -> Request {
-    Request {
-        command_id: message.to_owned(),
-        session_id: session.to_owned(),
-        wake: WakePolicy::ExplicitResume,
-        action: Action::Queue {
-            queue_id: message.to_owned(),
-            message_id: message.to_owned(),
-            input,
-            hold_for_turn_end: intent == Intent::Queue,
-            join_turn: intent == Intent::JoinTurn,
-        },
-    }
-}
-/// The one request an act on `record` is sent as. `command` is minted once per
-/// click and kept while the request is sent again.
-pub fn act_request(command: &str, record: &MessageRecord, verb: Verb) -> Request {
-    let queue_id = record
-        .queue_id
-        .clone()
-        .unwrap_or_else(|| record.message_id.clone());
-    let revision = record.revision;
-    let message_id = record.message_id.clone();
-    let wakes = matches!(verb, Verb::Retry | Verb::SendNow);
-    let action = match verb {
-        Verb::Retry => Action::Retry { message_id },
-        Verb::Dismiss => Action::Dismiss { message_id },
-        Verb::Remove => Action::Delete {
-            queue_id,
-            revision,
-            lease_id: None,
-        },
-        Verb::Edit { input } => Action::Edit {
-            queue_id,
-            revision,
-            input: *input,
-            lease_id: None,
-        },
-        Verb::Move { to_index } => Action::Move {
-            queue_id,
-            revision,
-            to_index,
-        },
-        Verb::SendNow => Action::SendNow { queue_id, revision },
-        Verb::JoinTurn => Action::SteerNow {
-            explicit: true,
-            queue_id,
-            revision,
-            based_on: None,
-        },
-    };
-    Request {
-        command_id: command.to_owned(),
-        session_id: record.session_id.clone(),
-        wake: if wakes {
-            WakePolicy::ExplicitResume
-        } else {
-            WakePolicy::PreserveSleep
-        },
-        action,
-    }
+    /// More changed than fits: read again `since` this `revision`.
+    #[serde(default)]
+    pub more: bool,
+    pub settings: SettingsView,
 }
 
 // ---------------------------------------------------------------- settings
 
-/// What a conversation runs with, shared by everyone in it. The latest pick or
-/// send wins. A message keeps the settings it was sent with.
+/// What a conversation runs with, shared by everyone in it. They change only
+/// when a message that carries settings is accepted; a pick in a composer is
+/// that composer's until it sends. A message keeps the settings it was sent
+/// with.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SettingsView {
@@ -445,10 +424,27 @@ pub struct SettingsView {
     pub changed_by: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub changed_at: Option<i64>,
-    /// Fields of [`SettingsPick`] this conversation does not let anyone
-    /// change: `access` for an Intern.
+    /// Settings this conversation does not let anyone change: `access` for
+    /// an Intern.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fixed: Vec<String>,
+}
+// ------------------------------------------------- leaving with the old code
+// Not part of the contract. Everything below goes in this branch together
+// with the server and computer code that still names it.
+
+pub const MESSAGE_RECORD_VERSION: u32 = 1;
+pub const CONVERSATION_SETTINGS_VERSION: u32 = 1;
+pub fn settings_path<'a>(workspace: &'a str, session: &'a str) -> [&'a str; 7] {
+    [
+        "v1",
+        "cloud",
+        "workspaces",
+        workspace,
+        "conversations",
+        session,
+        "settings",
+    ]
 }
 /// An agent and model with everything that belongs to it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

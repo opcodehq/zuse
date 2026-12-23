@@ -1,0 +1,58 @@
+{
+  "name": "upload-fails-then-works",
+  "about": "An upload that fails is tried again; the message is sent after it, once.",
+  "invariants": [
+    "I1",
+    "I2"
+  ],
+  "killAtEachStep": true,
+  "timing": {
+    "attemptMs": 400,
+    "backoffMs": [
+      20,
+      40,
+      80
+    ]
+  },
+  "server": [
+    {
+      "on": {
+        "route": "upload",
+        "name": "shot.png"
+      },
+      "nth": [
+        1,
+        2
+      ],
+      "do": "status",
+      "status": 503
+    }
+  ],
+  "client": [
+    {
+      "step": "send",
+      "label": "a",
+      "text": "Message a",
+      "files": [
+        {
+          "name": "shot.png",
+          "bytes": 2048
+        }
+      ]
+    },
+    {
+      "step": "settle"
+    }
+  ],
+  "expect": {
+    "accepted": [
+      "a"
+    ],
+    "client": {
+      "a": "record"
+    },
+    "uploads": {
+      "shot.png": 1
+    }
+  }
+}

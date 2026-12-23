@@ -827,63 +827,6 @@ async fn sending_again_answers_only_the_person_who_sent_it() {
     f.close().await;
 }
 
-/// What the desktop's send module relies on (`zuse_protocol::messages`).
-#[tokio::test]
-#[ignore = "requires explicit isolated localhost PostgreSQL"]
-async fn a_reply_carries_its_message_and_acts_name_messages() {
-    use zuse_protocol::messages::{self as m, Intent, SendReply, Verb};
-    let f = idle().await;
-    let post = async |request: w::Request, at: i64| -> m::MessageReceipt {
-        let reply = send(&f, request, f.now + at).await.unwrap();
-        let reply: SendReply = serde_json::from_value(reply).unwrap();
-        assert!(reply.durably_admitted);
-        reply.message.unwrap()
-    };
-    let message = |id: &str, intent| {
-        m::message_request(SESSION, id, w::Input::text(format!("Do {id}")), intent)
-    };
-    // Nothing runs: a message for the running turn is the next turn.
-    let first = post(message("first", Intent::JoinTurn), 1).await;
-    assert_eq!(first.state, w::MessageState::Accepted);
-    assert_eq!(stored(&f, "first").await["claimed_command_id"], "first");
-    // The turn has not begun, so there is nothing to join yet.
-    let early = post(message("early", Intent::JoinTurn), 2).await;
-    assert_eq!(
-        (early.state, early.held_reason.as_deref()),
-        (w::MessageState::Held, Some(m::held::TURN_RUNNING))
-    );
-    // A person removes it, by what its record says.
-    let early = record(&f, "early").await;
-    assert_eq!(early.queue_id.as_deref(), Some("early"));
-    let gone = post(m::act_request("click-1", &early, Verb::Remove), 3).await;
-    assert_eq!(gone.state, w::MessageState::Cancelled);
-
-    // It fails: the notice stays until somebody dismisses it.
-    execute(&f.control, "first", &[E::Starting, E::Failed], f.now + 4).await;
-    let failed = record(&f, "first").await;
-    assert_eq!(failed.state, w::MessageState::Failed);
-    assert!(failed.notice_open);
-    for click in ["click-2", "click-3"] {
-        let seen = post(m::act_request(click, &failed, Verb::Dismiss), 5).await;
-        assert_eq!(seen.state, w::MessageState::Failed);
-        assert!(!record(&f, "first").await.notice_open);
-    }
-    let mut never = failed;
-    never.message_id = "never-sent".into();
-    assert_eq!(
-        send(
-            &f,
-            m::act_request("click-4", &never, Verb::Dismiss),
-            f.now + 6
-        )
-        .await
-        .unwrap_err()
-        .code,
-        "cloud_task_queue_not_found"
-    );
-    f.close().await;
-}
-
 /// `ZUSE_CLOUD_MESSAGES_OFF`: each part goes back to the behaviour before it.
 #[tokio::test]
 #[ignore = "requires explicit isolated localhost PostgreSQL"]
