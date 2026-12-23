@@ -1716,6 +1716,7 @@ impl EngineRpc {
                 .map(drop),
             MutateParams::DeleteSpace { space_id } => {
                 let deleted = self.workspace.delete_space(&space_id).map_err(failed)?;
+                self.forget_run_groups_of_space(&space_id);
                 // Best-effort teardown of live runs we host for the deleted chats
                 // (the doc rows are already tombstoned; a straggler run would only
                 // write into an orphaned session doc).
@@ -6044,6 +6045,9 @@ impl EngineRpc {
             }
             methods::RESOLVE_RUN_GROUP => {
                 RpcReply::value(&self.resolve_run_group(parse_params(params)?).await?)
+            }
+            methods::REOPEN_RUN_GROUP => {
+                RpcReply::value(&self.reopen_run_group(parse_params(params)?).await?)
             }
             methods::WATCH_RUN_GROUPS => Ok(RpcReply::Stream(watch_stream(
                 self.run_groups()?.subscribe(),

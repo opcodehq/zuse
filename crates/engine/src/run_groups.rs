@@ -69,6 +69,21 @@ struct Stored {
     /// A choice was made and its archiving has not finished.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     choosing: bool,
+    /// The chats the choice archived, which reopening the group restores.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    archived: Vec<String>,
+}
+
+impl Stored {
+    /// What clients see. After a choice they only need to know which chats
+    /// belonged together, not the prompt and answers.
+    fn published(&self) -> RunGroup {
+        let mut group = self.group.clone();
+        if !group.is_open() && !self.choosing {
+            group.prompt.clear();
+        }
+        group
+    }
 }
 
 type SessionMark = (
@@ -104,7 +119,7 @@ impl RunGroups {
             }),
             Err(_) => Vec::new(),
         };
-        let (updates, _) = watch::channel(state.iter().map(|s| s.group.clone()).collect());
+        let (updates, _) = watch::channel(state.iter().map(Stored::published).collect());
         Self {
             inner: Arc::new(Inner {
                 path,
@@ -128,6 +143,7 @@ impl RunGroups {
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
             return;
         };
+        self.drop_chatless();
         let task = runtime.spawn(follow(
             Arc::downgrade(&self.inner),
             self.inner.wake.clone(),
@@ -135,6 +151,22 @@ impl RunGroups {
         ));
         if let Some(old) = lock(&self.inner.task).replace(task) {
             old.abort();
+        }
+    }
+
+    /// Forget open groups whose chats are all gone.
+    fn drop_chatless(&self) {
+        let Ok(chats) = self.inner.workspace.read_chats() else {
+            return;
+        };
+        let gone = |s: &Stored| {
+            let known = |m: &RunGroupMember| chats.iter().any(|chat| chat.id == m.chat_id);
+            s.group.is_open() && s.launch.is_none() && !s.group.members.iter().any(known)
+        };
+        if lock(&self.inner.state).iter().any(gone)
+            && let Err(error) = self.inner.change(|state| state.retain(|s| !gone(s)))
+        {
+            tracing::warn!(%error, "run groups without chats not removed");
         }
     }
 
@@ -196,7 +228,7 @@ impl RunGroups {
         let group = RunGroup {
             id: request.group_id.clone(),
             space_id: space.id,
-            prompt: request.prompt.clone(),
+            prompt: request.prompt.chars().take(MESSAGE_LIMIT).collect(),
             base,
             state: RunGroupState::Open,
             winner: None,
@@ -226,6 +258,7 @@ impl RunGroups {
                 group,
                 launch: Some(request),
                 choosing: false,
+                archived: Vec::new(),
             });
             None
         })?;
@@ -242,8 +275,7 @@ impl RunGroups {
         self.group(&id).ok_or_else(|| other("The run was removed."))
     }
 
-    /// Record the choice and turn every candidate into a thread of its own.
-    /// Returns the group and the chats to archive.
+    /// Record the choice. Returns the group and the chats to archive.
     pub(crate) fn choose(
         &self,
         id: &str,
@@ -287,25 +319,86 @@ impl RunGroups {
         let group = group.group;
         let mut losers = Vec::new();
         for member in &group.members {
-            self.inner
-                .workspace
-                .set_chat_parent(&member.chat_id, None)?;
-            let open = self
-                .inner
-                .workspace
-                .chat(&member.chat_id)?
-                .is_some_and(|chat| !chat.archived);
-            if open && group.winner.as_deref() != Some(member.chat_id.as_str()) {
+            if group.winner.as_deref() != Some(member.chat_id.as_str())
+                && self.inner.live(&member.chat_id)?
+            {
                 losers.push(member.chat_id.clone());
             }
         }
+        self.inner.change(|state| {
+            if let Some(stored) = state.iter_mut().find(|s| s.group.id == id) {
+                for chat_id in &losers {
+                    if !stored.archived.contains(chat_id) {
+                        stored.archived.push(chat_id.clone());
+                    }
+                }
+            }
+        })?;
         Ok((group, losers))
+    }
+
+    /// The chats to restore before a chosen group can be compared again.
+    pub(crate) fn archived_by_choice(&self, id: &str) -> Result<Vec<String>, EngineError> {
+        let archived = lock(&self.inner.state)
+            .iter()
+            .find(|s| s.group.id == id)
+            .map(|s| s.archived.clone())
+            .ok_or_else(|| other("This run no longer exists."))?;
+        let mut restore = Vec::new();
+        for chat_id in archived {
+            if self
+                .inner
+                .workspace
+                .chat(&chat_id)?
+                .is_some_and(|chat| chat.archived)
+            {
+                restore.push(chat_id);
+            }
+        }
+        Ok(restore)
+    }
+
+    /// Take the choice back: the candidates can be compared again.
+    pub(crate) fn reopen(&self, id: &str) -> Result<RunGroup, EngineError> {
+        let group = self
+            .group(id)
+            .ok_or_else(|| other("This run no longer exists."))?;
+        if group.is_open() {
+            return Ok(group);
+        }
+        let lead = self.inner.live_lead(
+            group.members.iter().map(|m| m.chat_id.as_str()),
+            &group.lead,
+        )?;
+        for member in &group.members {
+            lock(&self.inner.read).remove(&member.chat_id);
+        }
+        self.inner.change(|state| {
+            if let Some(stored) = state.iter_mut().find(|s| s.group.id == id) {
+                stored.group.state = RunGroupState::Open;
+                stored.group.winner = None;
+                stored.group.lead = lead;
+                stored.archived.clear();
+            }
+        })?;
+        self.inner.wake.notify_one();
+        self.group(id)
+            .ok_or_else(|| other("This run no longer exists."))
+    }
+
+    /// The project was removed with all of its chats.
+    pub(crate) fn forget_space(&self, space_id: &str) -> Result<(), EngineError> {
+        self.inner
+            .change(|state| state.retain(|s| s.group.space_id != space_id))
     }
 
     pub(crate) fn chosen(&self, id: &str) -> Result<(), EngineError> {
         self.inner.change(|state| {
             if let Some(stored) = state.iter_mut().find(|s| s.group.id == id) {
                 stored.choosing = false;
+                for member in &mut stored.group.members {
+                    member.message = None;
+                }
             }
             let mut extra = state
                 .iter()
@@ -334,15 +427,14 @@ impl RunGroups {
             .map(|m| m.chat_id.clone())
             .filter(|id| id != chat_id)
             .collect();
-        let lead = if group.lead == chat_id {
-            rest.first().cloned()
-        } else {
-            Some(group.lead.clone())
+        let lead = match rest.first() {
+            None => None,
+            Some(first) if group.lead == chat_id => Some(
+                self.inner
+                    .live_lead(rest.iter().map(String::as_str), first)?,
+            ),
+            Some(_) => Some(group.lead.clone()),
         };
-        for id in &rest {
-            let parent = lead.as_deref().filter(|lead| lead != id);
-            self.inner.workspace.set_chat_parent(id, parent)?;
-        }
         self.inner.change(|state| {
             state.retain_mut(|stored| {
                 if stored.group.id != group.id {
@@ -393,13 +485,38 @@ impl Inner {
         let result = edit(&mut next);
         crate::archives::durable_json(&self.path, &next)?;
         *state = next;
-        let groups: Vec<_> = state.iter().map(|s| s.group.clone()).collect();
+        let groups: Vec<_> = state.iter().map(Stored::published).collect();
         self.updates.send_if_modified(|current| {
             let changed = *current != groups;
             *current = groups;
             changed
         });
         Ok(result)
+    }
+
+    /// Whether a chat exists and is not archived.
+    fn live(&self, chat_id: &str) -> Result<bool, EngineError> {
+        Ok(self
+            .workspace
+            .chat(chat_id)?
+            .is_some_and(|chat| !chat.archived))
+    }
+
+    /// The candidate to stand for the group: `current` while it is live, else
+    /// the first live one, so the group keeps its thread row.
+    fn live_lead<'a>(
+        &self,
+        members: impl Iterator<Item = &'a str>,
+        current: &str,
+    ) -> Result<String, EngineError> {
+        if !self.live(current)? {
+            for id in members {
+                if self.live(id)? {
+                    return Ok(id.to_owned());
+                }
+            }
+        }
+        Ok(current.to_owned())
     }
 
     fn change_member(&self, chat_id: &str, edit: impl FnOnce(&mut RunGroupMember)) {
@@ -434,16 +551,17 @@ impl Inner {
             .space(&group.space_id)?
             .ok_or_else(|| other("The project no longer exists."))?;
         for pick in &request.picks {
-            let lead = pick.chat_id == group.lead;
+            // Each is a thread of its own, so every agent works under the same
+            // rules; clients list the group as one row.
             let created = self.workspace.create_chat_with_parent(
                 &pick.chat_id,
                 Some(&space.id),
                 None,
                 Some(pick.config.clone()),
                 None,
-                (!lead).then(|| group.lead.clone()),
+                None,
             );
-            if lead {
+            if pick.chat_id == group.lead {
                 created?;
             } else if let Err(error) = created {
                 self.fail(&pick.chat_id, error.to_string());
@@ -516,6 +634,12 @@ impl Inner {
             }
         };
         if !outcome.status.is_settled() {
+            // After a restart no session says how a wordless turn ended; the
+            // saved result does.
+            if session.is_none() && member.status.is_settled() {
+                lock(&self.read).insert(chat_id.clone(), mark);
+                return false;
+            }
             // A launch failure has no command to wait for.
             return member.status != RunGroupStatus::Failed;
         }

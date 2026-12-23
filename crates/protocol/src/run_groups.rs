@@ -47,6 +47,13 @@ pub struct ResolveRunGroup {
     pub winner: Option<String>,
 }
 
+/// `ReopenRunGroup` params: undo a choice. The reply is the open `RunGroup`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReopenRunGroup {
+    pub group_id: String,
+}
+
 /// `ResolveRunGroup` reply. A candidate that could not be archived stays an
 /// ordinary open thread.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -86,8 +93,9 @@ pub struct RunGroup {
     pub state: RunGroupState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub winner: Option<String>,
-    /// The candidate whose chat stands for the group in thread lists. While
-    /// the group is open the other candidates are its child chats.
+    /// The candidate whose chat stands for the group in thread lists. Every
+    /// candidate is a thread of its own; lists leave the others out while the
+    /// group is open (`listed_under`).
     pub lead: String,
     pub members: Vec<RunGroupMember>,
     pub created_at: DateTime<Utc>,
@@ -108,6 +116,23 @@ pub fn open_group<'a>(groups: &'a [RunGroup], chat_id: &str) -> Option<&'a RunGr
     groups
         .iter()
         .find(|group| group.is_open() && group.member(chat_id).is_some())
+}
+
+/// The chat whose row stands for `chat_id` while its group is open, when that
+/// is another one.
+pub fn listed_under<'a>(groups: &'a [RunGroup], chat_id: &str) -> Option<&'a str> {
+    open_group(groups, chat_id)
+        .map(|group| group.lead.as_str())
+        .filter(|lead| *lead != chat_id)
+}
+
+/// The candidate `chat_id` was, after its group's choice: these share a title
+/// and are told apart by model.
+pub fn past_candidate<'a>(groups: &'a [RunGroup], chat_id: &str) -> Option<&'a RunGroupMember> {
+    groups
+        .iter()
+        .filter(|group| !group.is_open())
+        .find_map(|group| group.member(chat_id))
 }
 
 /// A group's candidates that still exist, in the order they were picked.

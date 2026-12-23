@@ -569,6 +569,8 @@ pub const START_RUN_GROUP: &str = "StartRunGroup";
 pub const WATCH_RUN_GROUPS: &str = "WatchRunGroups";
 /// Keep one candidate or none (`run_groups::ResolveRunGroup`) and archive the rest.
 pub const RESOLVE_RUN_GROUP: &str = "ResolveRunGroup";
+/// Take a choice back (`run_groups::ReopenRunGroup`): restore what it archived and compare again.
+pub const REOPEN_RUN_GROUP: &str = "ReopenRunGroup";
 /// Explicit controller admission; never a guest RPC fallback.
 pub const CLOUD_TASK_COMMAND: &str = "CloudTaskCommand";
 

@@ -1067,6 +1067,12 @@ pub const METHODS: &[Method] = &[
         .deadline(120)
         .activity()
         .feature("run group resolved"),
+    m(REOPEN_RUN_GROUP)
+        .device()
+        .guest_blocked()
+        .deadline(120)
+        .activity()
+        .feature("run group reopened"),
     m(CLOUD_TASK_COMMAND)
         .route(Cloud)
         .cloud(Native)

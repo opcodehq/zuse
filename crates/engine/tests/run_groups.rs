@@ -319,9 +319,10 @@ async fn every_model_gets_the_same_prompt_in_its_own_worktree_of_one_commit() {
         seen.iter()
             .all(|s| s.prompt == PROMPT && s.attachments == ["/tmp/notes.txt"])
     );
-    // One thread: the others hang under the first.
-    assert_eq!(rig.chat("one").parent_chat_id, None);
-    assert_eq!(rig.chat("two").parent_chat_id.as_deref(), Some("one"));
+    // Every candidate is a thread of its own, so all agents get the same tools.
+    for model in ["one", "two", "three"] {
+        assert!(rig.chat(model).is_top_level());
+    }
     // A retry after a lost reply finds the same group.
     assert_eq!(rig.start(&["one", "two", "three"]).await.id, "group");
     assert_eq!(rig.groups().len(), 1);
@@ -386,17 +387,18 @@ async fn keeping_one_archives_the_rest_and_a_loser_can_be_restored() {
     assert!(reply["notArchived"].is_null(), "{reply}");
     let winner = rig.chat("second");
     assert!(!winner.archived);
-    assert_eq!(winner.parent_chat_id, None, "it is the thread now");
     assert!(kept.join("second.txt").exists());
     for loser in ["first", "slow"] {
-        let chat = rig.chat(loser);
-        assert!(chat.archived, "{loser} is archived");
-        assert_eq!(chat.parent_chat_id, None);
+        assert!(rig.chat(loser).archived, "{loser} is archived");
     }
     assert!(!lost.exists(), "its worktree was removed");
     // The choice is final, and repeating it is harmless.
     assert!(rig.resolve(Some("second")).await.is_ok());
     assert!(rig.resolve(Some("first")).await.is_err());
+    // Clients keep only what tells the archived chats apart.
+    let past = &rig.groups()[0];
+    assert_eq!((past.prompt.as_str(), past.members.len()), ("", 3));
+    assert!(past.members.iter().all(|member| member.message.is_none()));
 
     rig.call(
         methods::MUTATE,
@@ -414,34 +416,109 @@ async fn keeping_one_archives_the_rest_and_a_loser_can_be_restored() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn archiving_or_deleting_the_thread_row_keeps_every_other_candidate_recoverable() {
+async fn a_choice_can_be_undone_and_made_again() {
     let rig = Rig::new().await;
     rig.start(&["one", "two", "three"]).await;
     for model in ["one", "two", "three"] {
         rig.wait_status(model, RunGroupStatus::Finished).await;
     }
-    let two = PathBuf::from(rig.chat("two").cwd.unwrap());
+    let cwd = |id: &str| PathBuf::from(rig.chat(id).cwd.unwrap());
+    let reopen = || rig.call(methods::REOPEN_RUN_GROUP, json!({"groupId": "group"}));
+    for winner in [Some("two"), None] {
+        rig.resolve(winner).await.unwrap();
+        assert!(rig.chat("one").archived && !cwd("one").exists());
+
+        reopen().await.unwrap();
+        let group = &rig.groups()[0];
+        assert!(group.is_open() && group.winner.is_none());
+        assert_eq!(group.prompt, PROMPT);
+        for model in ["one", "two", "three"] {
+            assert!(!rig.chat(model).archived);
+            assert!(cwd(model).join(format!("{model}.txt")).exists());
+            rig.wait("the answer to be compared again", |rig| {
+                rig.member(model).message.is_some()
+            })
+            .await;
+        }
+    }
+    rig.resolve(Some("three")).await.unwrap();
+    assert!(!rig.chat("three").archived && rig.chat("two").archived);
+    rig.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn archiving_the_thread_from_any_of_its_conversations_keeps_none() {
+    let rig = Rig::new().await;
+    rig.start(&["one", "two"]).await;
+    for model in ["one", "two"] {
+        rig.wait_status(model, RunGroupStatus::Finished).await;
+    }
+    let folders = ["one", "two"].map(|id| PathBuf::from(rig.chat(id).cwd.unwrap()));
     rig.call(
-        methods::MUTATE,
-        json!({"op": "forceDeleteChat", "chatId": "one"}),
+        methods::CREATE_THREAD_SESSION,
+        json!({"chatId": "aside", "threadId": "one"}),
     )
     .await
     .unwrap();
-    let group = &rig.groups()[0];
-    assert_eq!((group.lead.as_str(), group.members.len()), ("two", 2));
-    assert_eq!(rig.chat("two").parent_chat_id, None);
-    assert_eq!(rig.chat("three").parent_chat_id.as_deref(), Some("two"));
-    assert!(two.exists());
-
     rig.call(
         methods::MUTATE,
-        json!({"op": "setChatArchived", "chatId": "two", "archived": true}),
+        json!({"op": "setChatArchived", "chatId": "aside", "archived": true}),
     )
     .await
     .unwrap();
     assert_eq!(rig.groups()[0].state, RunGroupState::Closed);
+    for (id, folder) in ["one", "two"].into_iter().zip(&folders) {
+        assert!(rig.chat(id).archived);
+        assert!(!folder.exists(), "{id}'s worktree was removed");
+    }
+    rig.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn deleting_candidates_leaves_a_live_one_as_the_thread_row() {
+    let rig = Rig::new().await;
+    rig.start(&["one", "two", "three", "four"]).await;
+    for model in ["one", "two", "three", "four"] {
+        rig.wait_status(model, RunGroupStatus::Finished).await;
+    }
+    let cwd = |id: &str| PathBuf::from(rig.chat(id).cwd.unwrap());
+    let (first, three, last) = (cwd("one"), cwd("three"), cwd("four"));
+    let delete = |id: &'static str| {
+        rig.call(
+            methods::MUTATE,
+            json!({"op": "forceDeleteChat", "chatId": id}),
+        )
+    };
+    let archive = |id: &'static str| {
+        rig.call(
+            methods::MUTATE,
+            json!({"op": "setChatArchived", "chatId": id, "archived": true}),
+        )
+    };
+    delete("four").await.unwrap();
+    assert!(!last.exists(), "its worktree goes with it");
+    assert_eq!(rig.groups()[0].lead, "one");
+    // Archiving one candidate leaves the others to compare.
+    archive("two").await.unwrap();
+    assert!(rig.groups()[0].is_open());
+    delete("one").await.unwrap();
+    assert!(!first.exists());
+    let group = &rig.groups()[0];
+    assert_eq!((group.lead.as_str(), group.members.len()), ("three", 2));
+    assert!(three.exists());
+
+    archive("three").await.unwrap();
+    assert_eq!(rig.groups()[0].state, RunGroupState::Closed);
     assert!(rig.chat("two").archived && rig.chat("three").archived);
-    assert!(!two.exists());
+    assert!(!three.exists());
+
+    rig.call(
+        methods::MUTATE,
+        json!({"op": "deleteSpace", "spaceId": SPACE}),
+    )
+    .await
+    .unwrap();
+    assert!(rig.groups().is_empty(), "removing the project forgets it");
     rig.core.shutdown().await;
 }
 

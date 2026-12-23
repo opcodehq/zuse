@@ -3,7 +3,8 @@
 use super::*;
 use crate::run_groups::RunGroups;
 use zuse_protocol::run_groups::{
-    ResolveRunGroup, RunGroup, RunGroupArchiveFailure, RunGroupResolved, StartRunGroup,
+    ReopenRunGroup, ResolveRunGroup, RunGroup, RunGroupArchiveFailure, RunGroupResolved,
+    StartRunGroup,
 };
 
 fn failed(error: crate::EngineError) -> RpcError {
@@ -72,12 +73,36 @@ impl EngineRpc {
         })
     }
 
+    /// Undo a choice: restore what it archived and open the group again.
+    pub(super) async fn reopen_run_group(
+        &self,
+        request: ReopenRunGroup,
+    ) -> Result<RunGroup, RpcError> {
+        let this = self.clone();
+        tokio::spawn(async move {
+            let groups = this.run_groups()?;
+            // A choice still archiving finishes first.
+            let _choosing = groups.choosing().await;
+            let archived = groups
+                .archived_by_choice(&request.group_id)
+                .map_err(failed)?;
+            for chat_id in archived {
+                this.archive_chat(&chat_id, false).await?;
+            }
+            groups.reopen(&request.group_id).map_err(failed)
+        })
+        .await
+        .map_err(|error| RpcError::Failed(format!("Undo interrupted: {error}")))?
+    }
+
     /// Archiving the thread that stands for an open group keeps none of it.
+    /// Any conversation of that thread archives the whole thread.
     pub(super) async fn close_run_group_of(&self, chat_id: &str) -> Result<(), RpcError> {
-        let Some(group) = self
-            .run_groups
-            .as_ref()
-            .and_then(|groups| groups.led_by(chat_id))
+        let Some(groups) = &self.run_groups else {
+            return Ok(());
+        };
+        let chat = self.workspace.chat(chat_id).map_err(failed)?;
+        let Some(group) = groups.led_by(chat.as_ref().map_or(chat_id, |chat| chat.thread_id()))
         else {
             return Ok(());
         };
@@ -87,6 +112,14 @@ impl EngineRpc {
         })
         .await
         .map(drop)
+    }
+
+    pub(super) fn forget_run_groups_of_space(&self, space_id: &str) {
+        if let Some(groups) = &self.run_groups
+            && let Err(error) = groups.forget_space(space_id)
+        {
+            tracing::warn!(%error, "run groups of a removed project not removed");
+        }
     }
 
     pub(super) fn forget_run_candidate(&self, chat_id: &str) -> Result<(), RpcError> {
