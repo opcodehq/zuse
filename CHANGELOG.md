@@ -11,6 +11,10 @@
 - The model picker lists the current Claude and GPT models. Older ones are off, and you can turn them on in Settings → Providers → Models. Chats already on one keep working.
 - OpenCode hides Claude, GPT and other paid models unless you have an OpenCode subscription. You can turn them on in the same place.
 
+### Fixed
+
+- Pull requests in a GitHub stack can be merged from Zuse. If others below it are still open, Zuse names them instead of merging them too.
+
 ## 0.29.4 - 2026-12-23
 
 ### Added
