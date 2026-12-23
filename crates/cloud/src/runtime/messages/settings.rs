@@ -380,7 +380,9 @@ mod tests {
 
     #[test]
     fn only_its_own_interns_conversations_have_fixed_access() {
-        let row = json!({"request_config":{"zapperId":"release"}});
+        let row = json!({"request_config":{
+            "computerPurpose":zuse_protocol::interns::COMPUTER_PURPOSE,
+            zuse_protocol::interns::LAUNCH_KEY:{"zapperId":"release"}}});
         let first = zuse_protocol::interns::first_coordinator_chat("release");
         assert!(with_intern(&row, &first));
         let replaced = format!("{}12", first.strip_suffix('0').unwrap());

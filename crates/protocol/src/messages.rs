@@ -214,6 +214,7 @@ pub const REFUSALS: &[(&str, RefusalReason)] = {
         ("cloud_task_message_source_not_allowed", NotAllowed),
         ("workspace_sharing_changed", NotAllowed),
         ("agent_connection_personal_only", NotAllowed),
+        ("cloud_task_settings_fixed", NotAllowed),
         ("cloud_task_session_not_registered", ConversationUnavailable),
         ("cloud_workspace_unavailable", ConversationUnavailable),
         (crate::cloud_handoff::IN_PROGRESS, ConversationUnavailable),
@@ -224,6 +225,7 @@ pub const REFUSALS: &[(&str, RefusalReason)] = {
         ("cloud_task_model_option_invalid", ModelNotOffered),
         ("cloud_task_agent_required", ModelNotOffered),
         ("cloud_task_agent_not_installed", ModelNotOffered),
+        ("workspace_agent_switch_update_required", ModelNotOffered),
         ("agent_connection_required", AgentNotConnected),
         (
             "workspace_model_connection_required_for_shared_edit",
@@ -488,4 +490,28 @@ impl SettingsPick {
 pub struct ComputerPick {
     pub session_id: String,
     pub pick: SettingsPick,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_changed_chat_config_is_a_pick_of_what_changed() {
+        let before: crate::ChatConfig = serde_json::from_value(
+            serde_json::json!({"harness":"codex","model":"a","reasoning":null,"sandbox":"auto"}),
+        )
+        .unwrap();
+        assert!(SettingsPick::between(&before, &before).is_empty());
+        let mut after = before.clone();
+        after.plan = true;
+        assert_eq!(
+            serde_json::json!(SettingsPick::between(&before, &after)),
+            serde_json::json!({"plan":true})
+        );
+        after.model = Some("b".into());
+        let pick = SettingsPick::between(&before, &after);
+        assert_eq!(pick.model.unwrap().model, "b");
+        assert_eq!(pick.access, None);
+    }
 }
