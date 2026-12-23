@@ -5,9 +5,12 @@
 //! message is already admitted (it waits for its runtime) and the wake only
 //! decides how the computer gets to a runtime that can take it.
 use super::*;
-/// Workspace config key: a send arrived while this pause was in flight, so
-/// the computer wakes as soon as the pause completes.
-pub(super) const WAKE_AFTER_PAUSE: &str = "rustWakeAfterPause";
+/// Workspace config key: the lifecycle's note that a wake was asked for while
+/// this pause was in flight. The wake rule (`messages/wake.rs`) does not need
+/// it: it looks at what waits when the pause completes. It stays for an
+/// answer sent meanwhile, and because the computer controller reads it
+/// (`computer/legacy.rs`).
+const WAKE_AFTER_PAUSE: &str = "rustWakeAfterPause";
 impl RuntimeControl {
     /// Caller retains control-owner SHARE and workspace command lock and has
     /// checked fresh actor/sharing authority before admitting this command.
@@ -168,11 +171,12 @@ impl RuntimeControl {
             .await?;
         Ok(json!({"state":"waking","operationId":operation}))
     }
-    /// A send arrived while `pause` was in flight: now that it completed,
-    /// wake the computer for that message. Runs in the transaction that
-    /// completed the pause. Never fails the pause: a wake that can't start
-    /// leaves the message queued and the drain asks again.
-    pub(in crate::runtime) async fn wake_after_pause_tx(
+    /// `pause` completed, in this transaction. Messages that came while it ran
+    /// wake the computer by the one rule (`messages/wake.rs`). An answer that
+    /// came meanwhile is not a message: it left [`WAKE_AFTER_PAUSE`], and gets
+    /// its wake here. Never fails the pause: a wake that can't start leaves
+    /// what waits waiting, and the drain asks the rule again.
+    pub(in crate::runtime) async fn wake_when_paused_tx(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         id: &str,
@@ -185,38 +189,41 @@ impl RuntimeControl {
         .bind(id)
         .fetch_one(&mut **tx)
         .await?;
+        let wake = self.evaluate_tx(tx, &row, now).await?;
+        if wake.started() {
+            return Ok(true);
+        }
         let intent = &row["request_config"][WAKE_AFTER_PAUSE];
-        if intent["pauseOperationId"] != pause
-            || row["state"] != "paused"
-            || row["desired_state"] != "paused"
-            || deleted(&row)
-        {
+        if intent.is_null() {
             return Ok(false);
         }
-        let key = intent["commandKey"]
-            .as_str()
-            .unwrap_or("task-wake:after-pause")
-            .to_owned();
-        let mut attempt = sqlx::Acquire::begin(&mut **tx).await?;
-        match self.start_task_wake_tx(&mut attempt, &row, &key, now).await {
-            Ok(_) => {
-                crate::runtime::messages::transitions::woken_tx(&mut *attempt, id).await?;
-                attempt.commit().await?;
-                Ok(true)
-            }
-            Err(error) => {
-                attempt.rollback().await?;
-                tracing::warn!(workspace = %id, code = error.code, "Computer paused with a message waiting; its wake is asked for again");
-                sqlx::query("UPDATE api_cloud_workspaces SET request_config=request_config-$2::text WHERE workspace_id=$1")
-                    .bind(id).bind(WAKE_AFTER_PAUSE).execute(&mut **tx).await?;
-                if self
-                    .message_parts
-                    .on(crate::runtime::messages::Part::QueuedWakes)
-                {
-                    crate::runtime::messages::transitions::wakes_owed_tx(&mut **tx, id).await?;
+        let mut woke = false;
+        if wake == crate::runtime::messages::wake::Wake::NotWanted
+            && intent["pauseOperationId"] == pause
+            && row["state"] == "paused"
+            && row["desired_state"] == "paused"
+            && !deleted(&row)
+        {
+            let key = intent["commandKey"]
+                .as_str()
+                .unwrap_or("task-wake:after-pause")
+                .to_owned();
+            let mut attempt = sqlx::Acquire::begin(&mut **tx).await?;
+            match self.start_task_wake_tx(&mut attempt, &row, &key, now).await {
+                Ok(_) => {
+                    attempt.commit().await?;
+                    woke = true;
                 }
-                Ok(false)
+                Err(error) => {
+                    attempt.rollback().await?;
+                    tracing::warn!(workspace = %id, code = error.code, "Computer paused with an answer waiting; it could not wake");
+                }
             }
         }
+        if !woke {
+            sqlx::query("UPDATE api_cloud_workspaces SET request_config=request_config-$2::text WHERE workspace_id=$1")
+                .bind(id).bind(WAKE_AFTER_PAUSE).execute(&mut **tx).await?;
+        }
+        Ok(woke)
     }
 }

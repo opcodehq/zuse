@@ -118,7 +118,7 @@ impl RuntimeControl {
                 .bind(owner).bind(&session).bind(id).bind(now).execute(&mut *tx).await?;
         }
         let release = self
-            .settle_command_assets_tx(&mut tx, id, command, false, now)
+            .settle_command_assets_tx(&mut tx, id, command, now)
             .await?;
         crate::runtime::mailbox::lane_freed_tx(&mut tx, id, &session).await?;
         self.enqueue_task_drain_tx(&mut tx, &row, &session, now)

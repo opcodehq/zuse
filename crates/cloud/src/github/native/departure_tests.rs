@@ -132,9 +132,10 @@ async fn departure_closes_gateway_and_rejects_queued_author(
     // the nested Slack sender, which the lease check once read as no member
     // and rejected as revoked on its first lease.
     control
-        .command_enqueue_slack("task", &member, envelope("slack-request"), now())
+        .command_enqueue("task", &member, envelope("slack-request"), now())
         .await
         .unwrap();
+    sent_from_slack(pool, &member, "slack-request").await;
     let slack = control
         .command_lease("task", "runtime-fixture", &lease_request, now())
         .await
@@ -174,9 +175,10 @@ async fn departure_closes_gateway_and_rejects_queued_author(
         .await
         .unwrap();
     control
-        .command_enqueue_slack("task", &member, envelope("slack-pending-departure"), now())
+        .command_enqueue("task", &member, envelope("slack-pending-departure"), now())
         .await
         .unwrap();
+    sent_from_slack(pool, &member, "slack-pending-departure").await;
     control
         .command_enqueue("task", &admin, envelope("admin-survives"), now())
         .await
@@ -439,4 +441,19 @@ async fn departure_closes_gateway_and_rejects_queued_author(
         .await
         .unwrap();
     sqlx::query("UPDATE api_cloud_workspaces SET request_config=$1,state='starting' WHERE workspace_id='task'").bind(original_config).execute(pool).await.unwrap();
+}
+
+/// A member's command as the server seals one that came from Slack: the
+/// nested Slack sender as its actor.
+async fn sent_from_slack(pool: &PgPool, member: &crate::access::Access, command: &str) {
+    let actor = zuse_protocol::cloud_commands::CommandActor::Slack {
+        member: member.command_principal(),
+    }
+    .to_value();
+    sqlx::query("UPDATE zuse_rust_mailbox_commands SET envelope=jsonb_set(envelope,'{actor}',$2) WHERE workspace_id='task' AND command_id=$1")
+        .bind(command)
+        .bind(actor)
+        .execute(pool)
+        .await
+        .unwrap();
 }

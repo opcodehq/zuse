@@ -1,7 +1,8 @@
 //! An Intern's worker threads run on their own cloud computers. When one
 //! finishes a turn, the server posts a short report into the Intern's
 //! coordinator chat, attributed to the worker. Posting it is an ordinary
-//! command admission, so it wakes the coordinator's computer if it sleeps.
+//! message from another conversation: it never starts the coordinator's
+//! computer (`messages/wake.rs`), and waits there when that sleeps.
 //! The Intern then reads the worker's reply from the worker's conversation.
 //!
 //! [`ThreadLink`] is the server's one view of a thread: every route that
@@ -260,7 +261,7 @@ impl RuntimeControl {
             command: id.clone(),
             id: format!("{id}-message"),
             input: wire::Input::text(text),
-            origin: super::messages::Origin::Thread,
+            origin: super::messages::Origin::Report,
         };
         let result = match Self::computer_access(&row) {
             Ok(access) => match self.accept_message(&parent, &access, message, now).await {

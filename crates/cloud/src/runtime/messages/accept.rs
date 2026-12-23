@@ -1,10 +1,9 @@
 //! The one way a message gets in. Desktop, web, phones, chat apps, pull
-//! request activity and threads all end in [`RuntimeControl::accept_tx`]: it
+//! request activity, threads and a new computer's first message all end in [`RuntimeControl::accept_tx`]: it
 //! answers the sender's own mistakes at once, and keeps everything else, sent
 //! now or held with a reason. A computer that cannot take the message, or
 //! cannot be woken, is never a refusal.
 use super::*;
-use std::borrow::Cow;
 use zuse_protocol::cloud_task_commands::Input;
 use zuse_protocol::session_commands::SessionCommandPayload as Payload;
 
@@ -17,10 +16,17 @@ pub enum Origin {
     /// A chat app the server reads. The only origin whose message may carry
     /// that app's label; clients may never set one.
     Chat,
-    /// Another conversation: a worker thread's report, or an agent on another
-    /// computer.
+    /// An agent on another computer that is not this conversation's Intern.
     Thread,
+    /// An Intern to one of its own worker threads.
+    OwnThread,
+    /// A worker thread's report to the Intern that asked for the work.
+    Report,
     PullRequest,
+    /// The first message of a new computer.
+    Launch,
+    /// An automation a person set up.
+    Automation,
 }
 impl Origin {
     pub(in crate::runtime) fn as_str(self) -> &'static str {
@@ -28,7 +34,11 @@ impl Origin {
             Self::App => "app",
             Self::Chat => "chat",
             Self::Thread => "thread",
+            Self::OwnThread => "own-thread",
+            Self::Report => "report",
             Self::PullRequest => "pull-request",
+            Self::Launch => "launch",
+            Self::Automation => "automation",
         }
     }
 }
@@ -86,7 +96,8 @@ pub(in crate::runtime) fn named(action: &wire::Action) -> Option<&str> {
 }
 
 impl RuntimeControl {
-    /// Accept a message from anywhere on the server. It wakes the computer.
+    /// Accept a message from anywhere on the server. Whether it wakes the
+    /// computer is its origin's (`wake.rs`).
     pub async fn accept_message(
         &self,
         workspace: &str,
@@ -97,7 +108,7 @@ impl RuntimeControl {
         let request = wire::Request {
             command_id: message.command.clone(),
             session_id: message.session,
-            wake: wire::WakePolicy::ExplicitResume,
+            wake: Default::default(),
             action: wire::Action::Queue {
                 queue_id: message.command,
                 message_id: message.id,
@@ -122,38 +133,59 @@ impl RuntimeControl {
         origin: Origin,
         now: i64,
     ) -> Result<Accepted, ApiError> {
-        if let Some(existing) = self.accepted_before_tx(tx, row, sender, request).await? {
+        self.accept_labelled_tx(tx, row, sender, request, origin, None, now)
+            .await
+    }
+
+    /// [`Self::accept_tx`] for the message a chat app started a computer
+    /// with. Sealed at once, it keeps that app's label (`source`) where its
+    /// computer reads one, as a waiting chat message does.
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::runtime) async fn accept_labelled_tx(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        row: &Value,
+        sender: &crate::access::Access,
+        request: &wire::Request,
+        origin: Origin,
+        source: Option<&zuse_protocol::slack::MessageSource>,
+        now: i64,
+    ) -> Result<Accepted, ApiError> {
+        if source.is_some() && origin != Origin::Chat {
+            return Err(ApiError::bad_request(
+                "cloud_task_message_source_not_allowed",
+            ));
+        }
+        if let Some(existing) = self.accepted_before_tx(tx, row, request).await? {
             return Ok(existing);
         }
         let mut held = self.not_now_tx(tx, row, &request.session_id).await?;
-        let mut waking = false;
         if held.is_none() && matches!(request.action, wire::Action::Submit { .. }) {
             // A savepoint: a computer that can't take it, or can't wake,
             // leaves nothing behind but the waiting message below.
             let mut attempt = sqlx::Acquire::begin(&mut **tx).await?;
             match self
-                .send_at_once_tx(&mut attempt, row, sender, request, origin, now)
+                .send_at_once_tx(&mut attempt, row, sender, request, origin, source, now)
                 .await
             {
-                Ok(acceptance) => {
+                Ok(Some(acceptance)) => {
                     attempt.commit().await?;
                     return Ok(Accepted {
                         acceptance,
                         held: None,
                     });
                 }
+                // Its computer stays asleep: the wake below is the one that
+                // counts, for the message that waits.
+                Ok(None) => attempt.rollback().await?,
                 Err(refused) if held::holds_a_new_message(refused.code) => {
                     attempt.rollback().await?;
-                    waking = held::wake_failed(refused.code);
                     held = Some(refused.code);
                 }
                 Err(refused) => return Err(refused),
             }
         }
-        if let Some(code) = held {
-            self.may_hold(row, &request.action, code, waking)?;
-        }
-        let waiting = waiting_form(request)?;
+        let waiting = legacy::waiting_form(request)?;
         let mut acceptance = self
             .task_queue_action_tx(tx, row, sender, &waiting, origin, now)
             .await?
@@ -163,18 +195,6 @@ impl RuntimeControl {
         {
             self.record_settings_tx(tx, row, sender, &request.session_id, selection, now)
                 .await?;
-        }
-        if origin == Origin::Thread
-            && request.wake != wire::WakePolicy::ExplicitResume
-            && let Some(message) = named(&request.action)
-        {
-            transitions::wakes_nobody_tx(
-                &mut **tx,
-                required(row, "workspace_id")?,
-                &request.session_id,
-                message,
-            )
-            .await?;
         }
         if held.is_none()
             && let Some(acceptance) = self
@@ -194,37 +214,14 @@ impl RuntimeControl {
                 held: None,
             });
         }
-        if !matches!(
-            held,
-            Some(zuse_protocol::cloud_runtime_updates::RECREATING | held::RECOVERY_REQUIRED)
-        ) {
-            let explicit = request.wake == wire::WakePolicy::ExplicitResume;
-            match self
-                .wake_for_message_tx(tx, row, sender, request, origin, now)
-                .await
-            {
-                Ok(Some(wake)) => acceptance["wake"] = wake,
-                Ok(None) => {}
-                // The person asked for the computer and is there to be told.
-                Err(refused) if explicit && !held::holds_a_new_message(refused.code) => {
-                    return Err(refused);
-                }
-                Err(refused) => {
-                    self.may_hold(row, &request.action, refused.code, true)?;
-                    tracing::warn!(workspace = %row["workspace_id"], code = refused.code, "Message waits: its computer could not wake");
-                    if let Some(message) = named(&request.action) {
-                        transitions::wake_owed_tx(
-                            &mut **tx,
-                            required(row, "workspace_id")?,
-                            &request.session_id,
-                            message,
-                        )
-                        .await?;
-                    }
-                    acceptance["wake"] = json!({"state":"held","reason":refused.code});
-                    held = Some(refused.code);
-                }
-            }
+        // The message waits: the wake rule decides whether its computer
+        // starts for it, and says why when it does not.
+        let wake = self.evaluate_tx(tx, row, now).await?;
+        if let Some(reply) = wake.reply() {
+            acceptance["wake"] = reply;
+        }
+        if let Some(code) = wake.held() {
+            held = Some(code);
         }
         let accepted = Accepted { acceptance, held };
         let Some(code) = held else {
@@ -264,55 +261,6 @@ impl RuntimeControl {
             .then_some(held::OPENING))
     }
 
-    /// With holds turned off, what waits is what the server before this one
-    /// kept: any message whose computer could not wake (`waking`) or still has
-    /// to register a new Intern's conversation, and one sent to run at once
-    /// while its computer updates or comes back.
-    fn may_hold(
-        &self,
-        row: &Value,
-        action: &wire::Action,
-        code: &'static str,
-        waking: bool,
-    ) -> Result<(), ApiError> {
-        use zuse_protocol::cloud_runtime_updates as updates;
-        if self.message_parts.on(Part::Holds) {
-            return Ok(());
-        }
-        let run = matches!(
-            action,
-            wire::Action::Submit {
-                payload: Payload::Run { .. },
-                ..
-            }
-        );
-        let click = matches!(
-            action,
-            wire::Action::SendNow { .. } | wire::Action::SteerNow { .. }
-        );
-        let queued = matches!(action, wire::Action::Queue { .. });
-        let kept = match code {
-            held::OPENING => run || queued || click,
-            _ if waking => run || queued || click,
-            updates::RECREATING
-            | updates::RESTARTING
-            | updates::RUNTIME_UPDATING
-            | updates::RUNTIME_UPDATE_UNAVAILABLE
-            | updates::CODEX_UPDATING => run,
-            _ => false,
-        };
-        if kept {
-            return Ok(());
-        }
-        Err(error(match code {
-            held::RECOVERY_REQUIRED if super::super::lifecycle::valid_memory_recovery(row) => {
-                "codex_memory_transport_recovery_required"
-            }
-            held::RECOVERY_REQUIRED | updates::RESTARTING => "runtime_repair_attention_required",
-            code => code,
-        }))
-    }
-
     /// Send now, or join the running turn with, a message that already waits.
     /// When the computer is what stops it, the message goes on waiting.
     pub(in crate::runtime) async fn send_waiting_tx(
@@ -325,26 +273,22 @@ impl RuntimeControl {
         now: i64,
     ) -> Result<Accepted, ApiError> {
         let mut held = self.not_now_tx(tx, row, &request.session_id).await?;
-        if let Some(code) = held {
-            self.may_hold(row, &request.action, code, false)?;
-        }
         if held.is_none() {
             let mut attempt = sqlx::Acquire::begin(&mut **tx).await?;
             match self
                 .send_waiting_now_tx(&mut attempt, row, sender, request, origin, now)
                 .await
             {
-                Ok(acceptance) => {
+                Ok(Some(acceptance)) => {
                     attempt.commit().await?;
                     return Ok(Accepted {
                         acceptance,
                         held: None,
                     });
                 }
+                Ok(None) => attempt.rollback().await?,
                 Err(refused) if held::holds_a_new_message(refused.code) => {
                     attempt.rollback().await?;
-                    let waking = held::wake_failed(refused.code);
-                    self.may_hold(row, &request.action, refused.code, waking)?;
                     held = Some(refused.code);
                 }
                 Err(refused) => return Err(refused),
@@ -368,14 +312,11 @@ impl RuntimeControl {
         if current != *revision {
             return Err(error("cloud_task_queue_changed"));
         }
-        if row["desired_state"] == "paused" {
-            transitions::wake_owed_tx(
-                &mut **tx,
-                required(row, "workspace_id")?,
-                &request.session_id,
-                &message,
-            )
-            .await?;
+        // It goes on waiting: the wake rule is asked for it like for any
+        // message that waits.
+        let wake = self.evaluate_tx(tx, row, now).await?;
+        if let Some(code) = wake.held() {
+            held = Some(code);
         }
         transitions::hold_first_tx(
             &mut **tx,
@@ -385,10 +326,11 @@ impl RuntimeControl {
             now,
         )
         .await?;
-        Ok(Accepted {
-            acceptance: json!({"id":queue_id,"messageId":message,"revision":revision,"state":"queued","waitingFor":held.map(held::queue_error),"queuedItemId":queue_id}),
-            held,
-        })
+        let mut acceptance = json!({"id":queue_id,"messageId":message,"revision":revision,"state":"queued","waitingFor":held.map(held::queue_error),"queuedItemId":queue_id});
+        if let Some(reply) = wake.reply() {
+            acceptance["wake"] = reply;
+        }
+        Ok(Accepted { acceptance, held })
     }
 
     /// A message meant for the running turn, just accepted as a waiting one,
@@ -416,7 +358,7 @@ impl RuntimeControl {
         let join = wire::Request {
             command_id: request.command_id.clone(),
             session_id: request.session_id.clone(),
-            wake: request.wake,
+            wake: Default::default(),
             action: wire::Action::SteerNow {
                 explicit: true,
                 queue_id: queue_id.clone(),
@@ -429,9 +371,13 @@ impl RuntimeControl {
             .send_waiting_now_tx(&mut attempt, row, sender, &join, origin, now)
             .await
         {
-            Ok(acceptance) => {
+            Ok(Some(acceptance)) => {
                 attempt.commit().await?;
                 Ok(Some(acceptance))
+            }
+            Ok(None) => {
+                attempt.rollback().await?;
+                Ok(None)
             }
             Err(refused)
                 if refused.code.starts_with("cloud_task_steer_")
@@ -444,9 +390,11 @@ impl RuntimeControl {
         }
     }
 
-    /// Seal a waiting message for its computer and wake it. Both or neither: a
-    /// message sealed for a computer that could not wake would have nobody to
-    /// wake it again, while a waiting one has the drain.
+    /// Seal a waiting message for its computer, which the wake rule starts
+    /// when it sleeps. Both or neither: a message sealed for a computer that
+    /// stays asleep would have nobody to ask for its wake again, while a
+    /// waiting one has the drain. `None` when the computer stays asleep; the
+    /// caller's savepoint undoes the seal.
     async fn send_waiting_now_tx(
         &self,
         tx: &mut Transaction<'_, Postgres>,
@@ -455,101 +403,82 @@ impl RuntimeControl {
         request: &wire::Request,
         origin: Origin,
         now: i64,
-    ) -> Result<Value, ApiError> {
-        let mut acceptance = self
+    ) -> Result<Option<Value>, ApiError> {
+        let acceptance = self
             .task_queue_action_tx(tx, row, sender, request, origin, now)
             .await?
             .ok_or_else(|| error("cloud_task_queue_delivery_update_required"))?;
-        if let Some(wake) = self
-            .wake_for_message_tx(tx, row, sender, request, origin, now)
-            .await?
-        {
-            acceptance["wake"] = wake;
+        self.woken_tx(tx, row, acceptance, now).await
+    }
+
+    /// Ask the wake rule for a message just sealed, and add what it says to
+    /// the acceptance. `None` when its computer stays asleep.
+    async fn woken_tx(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        row: &Value,
+        mut acceptance: Value,
+        now: i64,
+    ) -> Result<Option<Value>, ApiError> {
+        let wake = self.evaluate_tx(tx, row, now).await?;
+        if wake.kept_asleep() {
+            return Ok(None);
         }
-        Ok(acceptance)
+        if let Some(reply) = wake.reply() {
+            acceptance["wake"] = reply;
+        }
+        Ok(Some(acceptance))
     }
 
     /// The message this conversation already has under the request's message
-    /// id, when it is the same message sent again (a lost reply, resent under
-    /// a new command or in another shape). The same id with different content is refused. One a
-    /// person removed is not in the way: sending it again is a new decision.
+    /// id. Sending an id again is the same message, whatever the bytes of the
+    /// repeat and whoever sends it: where it is now is the answer. One that
+    /// was cancelled stays cancelled, also when the cancel came first. `None`
+    /// when the id is new here.
     pub(in crate::runtime) async fn accepted_before_tx(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         row: &Value,
-        sender: &crate::access::Access,
         request: &wire::Request,
     ) -> Result<Option<Accepted>, ApiError> {
-        let (wire::Action::Queue { message_id, .. } | wire::Action::Submit { message_id, .. }) =
-            &request.action
-        else {
-            return Ok(None);
+        let (message_id, queue_id) = match &request.action {
+            wire::Action::Queue {
+                message_id,
+                queue_id,
+                ..
+            } => (message_id, queue_id),
+            wire::Action::Submit { message_id, .. } => (message_id, message_id),
+            _ => return Ok(None),
         };
-        let stored: Option<Value> = sqlx::query_scalar("SELECT to_jsonb(q) FROM zuse_rust_task_command_queue q WHERE workspace_id=$1 AND session_id=$2 AND message_id=$3 AND state<>'deleted' FOR UPDATE")
-            .bind(required(row, "workspace_id")?).bind(&request.session_id).bind(message_id).fetch_optional(&mut **tx).await?;
-        let conflict = || error("cloud_task_queue_identity_conflict");
-        let input = input_of(&request.action)?;
-        let same = |kept: &Input| {
-            kept.text == input.text
-                && json!(kept.attachments) == json!(input.attachments)
-                && kept.computer_files == input.computer_files
-        };
-        let Some(stored) = stored else {
-            // Sent at once by a server that kept no row for it.
-            let sent: Option<(Value, Option<String>)> = sqlx::query_as("SELECT to_jsonb(e),a.actor_id FROM zuse_rust_task_command_execution e LEFT JOIN zuse_rust_task_command_actions a ON a.workspace_id=e.workspace_id AND a.command_id=e.command_id WHERE e.workspace_id=$1 AND e.session_id=$2 AND e.message_id=$3 AND NOT EXISTS(SELECT 1 FROM zuse_rust_task_command_queue q WHERE q.workspace_id=e.workspace_id AND q.session_id=e.session_id AND q.message_id=e.message_id) ORDER BY e.created_at DESC LIMIT 1")
-                .bind(required(row, "workspace_id")?).bind(&request.session_id).bind(message_id).fetch_optional(&mut **tx).await?;
-            let Some((sent, actor)) = sent else {
-                return Ok(None);
-            };
-            // What it kept has the text and server-held files, not the paths
-            // of files that were uploaded to the computer.
-            let kept = self.open_presentation(
-                required(row, "account_id")?,
-                required(row, "workspace_id")?,
-                &request.session_id,
-                &sent,
-            )?;
-            if kept.text != input.text
-                || json!(kept.attachments) != json!(input.attachments)
-                || actor.as_deref() != Some(sender.actor.account_id.as_str())
-            {
-                return Err(conflict());
+        let id = required(row, "workspace_id")?;
+        // One that left with its conversation is not in the way.
+        let stored: Option<Value> = sqlx::query_scalar("SELECT to_jsonb(q) FROM zuse_rust_task_command_queue q WHERE workspace_id=$1 AND session_id=$2 AND (message_id=$3 OR queue_id=$4) AND (state<>'deleted' OR cancelled_at IS NOT NULL) ORDER BY (message_id=$3) DESC LIMIT 1 FOR UPDATE")
+            .bind(id).bind(&request.session_id).bind(message_id).bind(queue_id).fetch_optional(&mut **tx).await?;
+        if let Some(stored) = stored {
+            if stored["message_id"] != message_id.as_str() {
+                return Err(error(ID_TAKEN));
             }
             return Ok(Some(Accepted {
-                acceptance: json!({
-                    "id":message_id,"messageId":message_id,"revision":1,
-                    "state":"accepted","executionCommandId":sent["command_id"],
-                }),
+                acceptance: legacy::repeat(&stored),
                 held: None,
             }));
-        };
-        // Edited since: what it says now is the person's last word.
-        let edited = stored["claimed_command_id"].is_null() && stored["revision"] != 1;
-        let same = edited || same(&self.open_queue_input(row, &request.session_id, &stored)?);
-        if !same || stored["actor_id"] != sender.actor.account_id.as_str() {
-            return Err(conflict());
         }
-        let mut acceptance = json!({
-            "id":stored["queue_id"],"messageId":message_id,"revision":stored["revision"],
-        });
-        if let Some(command) = stored["claimed_command_id"].as_str() {
-            acceptance["state"] = json!("accepted");
-            acceptance["executionCommandId"] = json!(command);
-        } else {
-            acceptance["state"] = json!("queued");
-            acceptance["queuedItemId"] = stored["queue_id"].clone();
-            if let Some(code) = stored["held_reason"].as_str() {
-                acceptance["waitingFor"] = json!(held::queue_error(code));
-            }
-        }
-        Ok(Some(Accepted {
-            acceptance,
+        // Sent at once by a server that kept no row for it.
+        let sent: Option<String> = sqlx::query_scalar("SELECT e.command_id FROM zuse_rust_task_command_execution e WHERE e.workspace_id=$1 AND e.session_id=$2 AND e.message_id=$3 AND NOT EXISTS(SELECT 1 FROM zuse_rust_task_command_queue q WHERE q.workspace_id=e.workspace_id AND q.session_id=e.session_id AND q.message_id=e.message_id) ORDER BY e.created_at DESC LIMIT 1")
+            .bind(id).bind(&request.session_id).bind(message_id).fetch_optional(&mut **tx).await?;
+        Ok(sent.map(|command| Accepted {
+            acceptance: json!({
+                "id":message_id,"messageId":message_id,"revision":1,
+                "state":"accepted","executionCommandId":command,
+            }),
             held: None,
         }))
     }
 
-    /// Seal the message for its computer, keep its record, and wake the
-    /// computer when asked. All of it or nothing.
+    /// Seal the message for its computer and keep its record; the wake rule
+    /// starts a computer that sleeps. `None` when the computer stays asleep;
+    /// the caller's savepoint leaves nothing of this behind.
+    #[allow(clippy::too_many_arguments)]
     async fn send_at_once_tx(
         &self,
         tx: &mut Transaction<'_, Postgres>,
@@ -557,8 +486,9 @@ impl RuntimeControl {
         sender: &crate::access::Access,
         request: &wire::Request,
         origin: Origin,
+        source: Option<&zuse_protocol::slack::MessageSource>,
         now: i64,
-    ) -> Result<Value, ApiError> {
+    ) -> Result<Option<Value>, ApiError> {
         let wire::Action::Submit {
             message_id,
             payload,
@@ -568,8 +498,8 @@ impl RuntimeControl {
         else {
             return Err(error("cloud_task_queue_delivery_update_required"));
         };
-        let mut acceptance = self
-            .task_seal_submit_tx(
+        let acceptance = self
+            .task_seal_queued_tx(
                 tx,
                 row,
                 sender,
@@ -579,10 +509,12 @@ impl RuntimeControl {
                 payload,
                 attachments,
                 based_on.clone(),
+                source,
+                false,
                 now,
             )
             .await?;
-        let input = input_of(&request.action)?;
+        let input = legacy::input_of(&request.action)?;
         if let Some(selection) = &input.run_selection {
             self.record_settings_tx(tx, row, sender, &request.session_id, selection, now)
                 .await?;
@@ -603,15 +535,9 @@ impl RuntimeControl {
             now,
         };
         if !transitions::sent_at_once_tx(&mut **tx, &message, &request.command_id).await? {
-            return Err(error("cloud_task_queue_identity_conflict"));
+            return Err(error(ID_TAKEN));
         }
-        if let Some(wake) = self
-            .wake_for_message_tx(tx, row, sender, request, origin, now)
-            .await?
-        {
-            acceptance["wake"] = wake;
-        }
-        Ok(acceptance)
+        self.woken_tx(tx, row, acceptance, now).await
     }
 
     pub(in crate::runtime) fn seal_message(
@@ -632,130 +558,4 @@ impl RuntimeControl {
                 "cloud_task_command_encryption_failed",
             ))
     }
-
-    /// The one wake a message asks for: always when its sender asked, and for
-    /// any message to a sleeping computer. An agent on another computer is the
-    /// exception: only an Intern may wake its own threads, and it asks. The
-    /// wake checks the plan and credits before it starts anything. An error
-    /// leaves nothing behind.
-    pub(super) async fn wake_for_message_tx(
-        &self,
-        tx: &mut Transaction<'_, Postgres>,
-        row: &Value,
-        sender: &crate::access::Access,
-        request: &wire::Request,
-        origin: Origin,
-        now: i64,
-    ) -> Result<Option<Value>, ApiError> {
-        let asleep = row["desired_state"] == "paused"
-            && origin != Origin::Thread
-            && (self.message_parts.on(Part::QueuedWakes)
-                || matches!(request.action, wire::Action::Queue { .. }));
-        if request.wake != wire::WakePolicy::ExplicitResume && !asleep {
-            return Ok(None);
-        }
-        self.wake_tx(tx, row, sender, &request.command_id, now)
-            .await
-            .map(Some)
-    }
-
-    /// One wake, in a savepoint: an error leaves the transaction usable and
-    /// nothing of the wake behind.
-    pub(super) async fn wake_tx(
-        &self,
-        tx: &mut Transaction<'_, Postgres>,
-        row: &Value,
-        sender: &crate::access::Access,
-        key: &str,
-        now: i64,
-    ) -> Result<Value, ApiError> {
-        let mut attempt = sqlx::Acquire::begin(&mut **tx).await?;
-        match self
-            .task_command_wake_tx(&mut attempt, row, &sender.actor.account_id, key, now)
-            .await
-        {
-            Ok(wake) => {
-                let id = required(row, "workspace_id")?;
-                if wake["state"] == "waking" {
-                    transitions::woken_tx(&mut *attempt, id).await?;
-                } else {
-                    transitions::wake_settled_tx(&mut *attempt, id).await?;
-                }
-                attempt.commit().await?;
-                Ok(wake)
-            }
-            Err(refused) => {
-                attempt.rollback().await?;
-                // Not enough plan, credits or access is an answer. Anything
-                // else nobody listed only means the computer can't start now.
-                if refused.status == axum::http::StatusCode::FORBIDDEN || held::listed(refused.code)
-                {
-                    return Err(refused);
-                }
-                tracing::warn!(workspace = %row["workspace_id"], code = refused.code, "Computer could not wake");
-                Err(error("cloud_lifecycle_transition_unavailable"))
-            }
-        }
-    }
-}
-
-/// Everything a message was sent with, whichever request carried it.
-pub(in crate::runtime) fn input_of(action: &wire::Action) -> Result<Input, ApiError> {
-    match action {
-        wire::Action::Queue { input, .. } => Ok(input.clone()),
-        wire::Action::Submit {
-            payload: Payload::Run { request: run, .. },
-            attachments,
-            ..
-        } => Ok(Input {
-            run_selection: Some(wire::RunSelection {
-                harness: run
-                    .harness
-                    .ok_or_else(|| error("cloud_task_agent_required"))?,
-                model: run
-                    .model
-                    .clone()
-                    .ok_or_else(|| error("cloud_task_model_required"))?,
-                reasoning: run.reasoning,
-                model_options: run.model_options.clone(),
-                sandbox: run.sandbox,
-                // A run request names no payer; its harness and model decide
-                // it when it is sent.
-                payer: None,
-                plan: Some(run.plan),
-            }),
-            attachments: attachments.clone(),
-            computer_files: run.attachments.clone(),
-            ..Input::text(run.prompt.clone())
-        }),
-        wire::Action::Submit {
-            payload: Payload::Steer { prompt, .. },
-            ..
-        } => Ok(Input::text(prompt.clone())),
-        _ => Err(error("cloud_task_queue_delivery_update_required")),
-    }
-}
-
-/// The request as a waiting message. One that asked for a turn takes its
-/// message id as its queue id, so the sent bubble becomes its queued row. A
-/// message meant for the running turn becomes the next turn: the computer
-/// that ran it is not there.
-fn waiting_form(request: &wire::Request) -> Result<Cow<'_, wire::Request>, ApiError> {
-    let wire::Action::Submit { message_id, .. } = &request.action else {
-        return Ok(Cow::Borrowed(request));
-    };
-    let input = input_of(&request.action)?;
-    super::super::task_commands::validation::input(&input)?;
-    Ok(Cow::Owned(wire::Request {
-        command_id: request.command_id.clone(),
-        session_id: request.session_id.clone(),
-        action: wire::Action::Queue {
-            queue_id: message_id.clone(),
-            message_id: message_id.clone(),
-            input,
-            hold_for_turn_end: true,
-            join_turn: false,
-        },
-        wake: request.wake,
-    }))
 }

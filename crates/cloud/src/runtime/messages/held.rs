@@ -113,6 +113,13 @@ pub(super) fn wake_failed(code: &str) -> bool {
     code == "cloud_transcript_store_unavailable" || code.starts_with("cloud_lifecycle_")
 }
 
+/// Whether `code` says that the plan, credits or the sender's access are
+/// missing: only a person ends that.
+pub(super) fn needs_a_person(code: &str) -> bool {
+    HELD.iter()
+        .any(|(listed, reason, _)| *listed == code && [PLAN, ACCESS].contains(reason))
+}
+
 /// Whether anything here explains `code`, now or while a message waits.
 pub(super) fn listed(code: &str) -> bool {
     HELD.iter().any(|(listed, ..)| *listed == code)
