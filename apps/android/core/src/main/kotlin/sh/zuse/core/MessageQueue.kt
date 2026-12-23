@@ -19,6 +19,8 @@ data class MessageQueue(val rows: List<Row> = emptyList(), val paused: Boolean =
         val revision: Long,
         /** What it needs a person for, when it does. */
         val waitText: String? = null,
+        /** Its files as the composer holds them, when they can come back with its text. */
+        val attachments: List<kotlinx.serialization.json.JsonElement> = emptyList(),
     )
 
     companion object {

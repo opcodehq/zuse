@@ -406,9 +406,9 @@ private fun QueuedRow(workspace: WorkspaceViewModel, row: MessageQueue.Row) {
         Row(
             Modifier.weight(1f)
                 .fillMaxHeight()
-                // Its files can't come back into the composer.
+                // Only with every file of it: a local computer's queue doesn't say which they are.
                 .clickable(
-                    enabled = online && !busy && !row.editing && row.files == 0,
+                    enabled = online && !busy && !row.editing && row.files == row.attachments.size,
                     onClickLabel = "Edit in the composer",
                 ) {
                     workspace.rewrite(row)

@@ -140,12 +140,21 @@ class MessageOutbox(
 
     /**
      * Takes back a message the server already has, saved first like a message: once the server says
-     * it is cancelled its text is a draft again, or with [discard] it is gone, however often the app
-     * died meanwhile.
+     * it is cancelled its text and files are a draft again, or with [discard] it is gone, however
+     * often the app died meanwhile.
      */
-    suspend fun takeBack(conversation: String, messageId: String, workspaceId: String, sessionId: String, text: String, organizationId: String?, discard: Boolean = false) {
+    suspend fun takeBack(
+        conversation: String,
+        messageId: String,
+        workspaceId: String,
+        sessionId: String,
+        text: String,
+        organizationId: String?,
+        discard: Boolean = false,
+        attachments: List<JsonElement> = emptyList(),
+    ) {
         store.remember(conversation)
-        val row = OutboxRow(messageId, workspaceId, sessionId, "", text, organizationId = organizationId, cancelling = true, discard = discard)
+        val row = OutboxRow(messageId, workspaceId, sessionId, "", text, attachments, organizationId = organizationId, cancelling = true, discard = discard)
         val saved = store.update(conversation) { held -> if (held.outbox.any { it.messageId == row.messageId }) held else held.copy(outbox = held.outbox + row) }
         log("outbox ${row.messageId} cancelling")
         changes.tryEmit(OutboxEvent.Changed(conversation, saved))

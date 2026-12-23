@@ -49,10 +49,10 @@ object CloudMessages {
     }
 
     /** What a message carries. */
-    fun content(text: String, files: List<String> = emptyList()): JsonObject =
+    fun content(text: String, files: List<String> = emptyList(), assets: List<JsonElement> = emptyList()): JsonObject =
         obj(
-            "text" to (if (text.isBlank() && files.isNotEmpty()) "Please review the attached files." else text).json(),
-            "attachments" to JsonArray(emptyList()),
+            "text" to (if (text.isBlank() && (files.isNotEmpty() || assets.isNotEmpty())) "Please review the attached files." else text).json(),
+            "attachments" to JsonArray(assets),
             "computerFiles" to files.takeIf { it.isNotEmpty() }?.let { JsonArray(it.map(String::json)) },
             "fileRefs" to JsonArray(emptyList()),
             "skillRefs" to JsonArray(emptyList()),
@@ -175,8 +175,12 @@ data class MessageRecord(
     val queueId: String?,
     val acceptedAt: Long,
     val text: String,
-    val files: Int,
+    /** Its files as the composer holds them: what a draft made of it again is sent with. */
+    val attachments: List<JsonElement>,
 ) {
+    val files: Int
+        get() = attachments.size
+
     enum class State(val raw: String) {
         Accepted("accepted"),
         Held("held"),
@@ -274,7 +278,9 @@ data class MessageRecord(
                 queueId = value.text("queueId"),
                 acceptedAt = value.long("acceptedAt") ?: 0,
                 text = MessageQueue.written(input.text("text").orEmpty()),
-                files = input.array("attachments").size + input.array("computerFiles").size,
+                attachments =
+                    input.array("computerFiles").mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.map { obj("path" to it.json(), "name" to it.substringAfterLast('/').json()) } +
+                        input.array("attachments").map { obj("asset" to it, "name" to it.text("originalName").orEmpty().json()) },
             )
         }
     }
@@ -356,6 +362,7 @@ data class CloudConversation(
                         it.heldReason == "being-edited",
                         it.revision,
                         it.waitText?.let { _ -> it.detail },
+                        it.attachments,
                     )
                 },
                 waiting.any { it.heldReason == "paused-by-person" },

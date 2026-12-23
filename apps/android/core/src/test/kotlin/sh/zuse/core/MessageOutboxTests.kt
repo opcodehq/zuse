@@ -266,11 +266,13 @@ class MessageOutboxTests {
         server.accepted += "m1"
         server.script += listOf("lose", "drop")
         server.down = true
-        outbox.takeBack(key, "m1", "w", "s", "Text of m1", null)
+        val file = obj("path" to "/home/zuse/uploads/shot.png".json(), "name" to "shot.png".json())
+        outbox.takeBack(key, "m1", "w", "s", "Text of m1", null, attachments = listOf(file))
         assertEquals(listOf(true), rows().map { it.cancelling }, "saved before the server answers")
         server.down = false
         until("is given back") { rows().isEmpty() }
         assertEquals("Text of m1", draft())
+        assertEquals(listOf<JsonElement>(file), store.read(key).attachments, "its files come back with its text")
         assertTrue(server.asked.none { it.startsWith("POST") })
         // Removed, not taken back to edit: cancelled, it is gone and the composer is left alone.
         server.states["m0"] = "held"

@@ -2560,11 +2560,13 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
     private suspend fun cloudRow(session: Session, text: String, refs: List<JsonElement>): OutboxRow {
         val chat = (source as Source.Cloud).chat
         val messageId = uuid()
-        val files = PendingMessage("", messageId, session.id, text, attachments = refs).files()
+        // A file another device sent with the message this draft was is the server's already.
+        val assets = refs.mapNotNull { (it as? JsonObject)?.get("asset") }
+        val files = PendingMessage("", messageId, session.id, text, attachments = refs.filter { (it as? JsonObject)?.get("asset") == null }).files()
         val body =
             CloudMessages.submit(
                 messageId,
-                CloudMessages.content(text, files),
+                CloudMessages.content(text, files, assets),
                 cloudSettings(session),
                 if (activeTurnId != null) CloudMessages.Intent.Queue else CloudMessages.Intent.Run,
             )
@@ -3112,8 +3114,8 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         val current = sessionGeneration
         val session = selectedSession ?: return@action
         (source as? Source.Cloud)?.chat?.let { chat ->
-            // Saved first: once the server says it is cancelled, the outbox gives its text back.
-            app.outbox.takeBack(archiveKey(session), row.messageId, chat.workspaceId, session.id, row.text, account.workspace.organizationId)
+            // Saved first: once the server says it is cancelled, the outbox gives its text and files back.
+            app.outbox.takeBack(archiveKey(session), row.messageId, chat.workspaceId, session.id, row.text, account.workspace.organizationId, attachments = row.attachments)
             focusComposer = true
             return@action
         }

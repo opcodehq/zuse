@@ -213,6 +213,22 @@ class CloudMessageTests {
     private fun page(text: String) = CloudRecords.parse(json(text))
 
     @Test
+    fun `a record keeps its files as a draft of it is sent with them again`() {
+        val wire = fixture("records").values.flatMap { it.array("records") }.first { it.text("messageId") == "removed" }
+        val asset = wire.field("input").array("attachments").single()
+        val record = MessageRecord.parse(wire)!!
+        assertEquals(listOf<JsonElement>(obj("asset" to asset, "name" to "shot.png".json())), record.attachments)
+        // Sent again, the server's file is named as the server gave it, and nothing is uploaded.
+        assertEquals(listOf(asset), CloudMessages.content("Again", assets = listOf(asset)).array("attachments"))
+        val own =
+            MessageRecord.parse(
+                WireJson.parseToJsonElement("""{"messageId":"m","state":"held","heldReason":"turn-running","input":{"text":"Look","computerFiles":["/home/zuse/uploads/a b.png"]}}""")
+            )!!
+        assertEquals(listOf<JsonElement>(obj("path" to "/home/zuse/uploads/a b.png".json(), "name" to "a b.png".json())), own.attachments)
+        assertEquals(own.attachments, CloudConversation().merged(CloudRecords.parse(WireJson.parseToJsonElement("""{"records":[{"messageId":"m","state":"held","heldReason":"turn-running","input":{"text":"Look","computerFiles":["/home/zuse/uploads/a b.png"]}}],"revision":1,"more":false}"""))).queue.rows.single().attachments)
+    }
+
+    @Test
     fun `records come read by read, each changing only what it names`() {
         var known =
             CloudConversation()
