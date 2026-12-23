@@ -585,19 +585,7 @@ impl WorkspaceView {
         let Some(session) = self.cloud_session() else {
             return;
         };
-        if self.cloud.messages.session.as_deref() != Some(session.as_str()) {
-            if let Some(id) = self.cloud.messages.read.take() {
-                self.cancel(id);
-            }
-            self.clear_cloud_record_overlay();
-            let messages = &mut self.cloud.messages;
-            messages.session = Some(session.clone());
-            messages.records.clear();
-            messages.revision = None;
-            messages.settings = None;
-            messages.read_again = false;
-            messages.read_failed = false;
-        }
+        self.open_cloud_records(&session);
         if self.cloud.messages.read.is_some() {
             self.cloud.messages.read_again = true;
             return;
@@ -613,6 +601,23 @@ impl WorkspaceView {
         messages.read_again = false;
         messages.poll = POLL_TICKS;
         self.ensure_cloud_ticker(cx);
+    }
+    /// The records kept are those of `session`: another conversation's go.
+    fn open_cloud_records(&mut self, session: &str) {
+        if self.cloud.messages.session.as_deref() == Some(session) {
+            return;
+        }
+        if let Some(id) = self.cloud.messages.read.take() {
+            self.cancel(id);
+        }
+        self.clear_cloud_record_overlay();
+        let messages = &mut self.cloud.messages;
+        messages.session = Some(session.to_owned());
+        messages.records.clear();
+        messages.revision = None;
+        messages.settings = None;
+        messages.read_again = false;
+        messages.read_failed = false;
     }
     fn receive_cloud_records(&mut self, value: &Value, cx: &mut Context<Self>) {
         let Ok(read) = serde_json::from_value::<Records>(value.clone()) else {
@@ -926,6 +931,9 @@ impl WorkspaceView {
     /// The server has the message. Until the next read shows its record, it
     /// is shown from its receipt and the bytes that were sent.
     fn cloud_message_accepted(&mut self, row: &Sending, receipt: &Receipt) {
+        if self.cloud_session().as_deref() == Some(row.session.as_str()) {
+            self.open_cloud_records(&row.session);
+        }
         if row.submit.intent != Intent::Queue
             && self.cloud.messages.session.as_deref() == Some(row.session.as_str())
             && !self
