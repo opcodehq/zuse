@@ -330,6 +330,10 @@ import ZuseCore
     XCTAssertEqual(Set(cloud.submits).count, 1)
     XCTAssertTrue(cloud.submits[0].contains("/home/zuse/uploads/notes.txt"), "with its file")
     XCTAssertTrue(cloud.submits[0].contains(#""intent":"queue""#), "as a follow-up")
+    // With the reasoning it was sent with, not the chat's current "low".
+    let body = try JSONDecoder().decode(JSONValue.self, from: Data(cloud.submits[0].utf8))
+    XCTAssertEqual(body["settings"]["reasoning"].string, "high")
+    XCTAssertEqual(body["settings"]["model"].string, "opus")
   }
 
   func testARefusalLooksDifferentFromUncertainty() async throws {

@@ -1772,7 +1772,7 @@ private struct CloudLaunch {
           throw ClientError("Reconnect to restore this chat's local storage.")
         }
         if case .cloud(let workspaceID) = source {
-          try await archive.adoptPending(session.id, workspaceID: workspaceID)
+          _ = await adoptPending(session.id, in: workspaceID, archive: archive)
         }
         let record = try await archive.load(session.id)
         guard generation == sessionGeneration, !Task.isCancelled else { return }
@@ -2343,13 +2343,29 @@ private struct CloudLaunch {
   private func adoptPending(_ stops: Int) async {
     for chat in cloudChats {
       for sessionID in Set([chat.initialSessionId, chat.sessionID])
-      where outboxStops == stops && adopted.insert(chat.workspaceId + "/" + sessionID).inserted {
+      where outboxStops == stops && !adopted.contains(chat.workspaceId + "/" + sessionID) {
         guard let archive = try? makeArchive(for: .cloud(chat.workspaceId), existing: true),
-          (try? await archive.adoptPending(sessionID, workspaceID: chat.workspaceId)) == true
+          await adoptPending(sessionID, in: chat.workspaceId, archive: archive)
         else { continue }
-        await (try? await messageOutbox(chat.workspaceId, archive: archive))?.start()
+        adopted.insert(chat.workspaceId + "/" + sessionID)
       }
     }
+  }
+  /// False while something is still to be carried over: the chat's settings could not be read.
+  private func adoptPending(_ sessionID: String, in workspaceID: String, archive: ArchiveStore)
+    async -> Bool
+  {
+    guard let pending = try? await archive.load(sessionID).pending else { return false }
+    if pending.isEmpty { return true }
+    guard
+      let read = try? await cloud.records(
+        workspaceID: workspaceID, sessionID: sessionID, since: nil),
+      (try? await archive.adoptPending(
+        sessionID, workspaceID: workspaceID, settings: CloudSettings(read["settings"])?.settings))
+        == true
+    else { return false }
+    await (try? await messageOutbox(workspaceID, archive: archive))?.start()
+    return true
   }
   /// Ends every sender: the account is leaving this device, or (in a test) the app is.
   func stopOutboxes() async {

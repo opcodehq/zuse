@@ -15,7 +15,7 @@
         "skillRefs": [],
         "annotations": []
       },
-      "modelOptions": { "reasoning": "high" },
+      "modelOptions": { "reasoning": "high", "effort": "max" },
       "createdAt": 788184000.5,
       "delivery": "uncertain",
       "followUp": true

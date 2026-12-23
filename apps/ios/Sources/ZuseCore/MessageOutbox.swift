@@ -137,10 +137,12 @@ extension ArchiveStore {
     try save(record, sessionID: row.sessionID)
   }
   /// Messages an earlier version of the app left in a cloud chat go out under the ids they had.
+  /// That version kept only a message's model options; the rest of what it runs with (agent,
+  /// model, access, plan) was never stored with it and is `settings`, the chat's own now.
   /// True when there were any.
-  @discardableResult public func adoptPending(_ sessionID: String, workspaceID: String) throws
-    -> Bool
-  {
+  @discardableResult public func adoptPending(
+    _ sessionID: String, workspaceID: String, settings: JSONValue?
+  ) throws -> Bool {
     var record = try load(sessionID)
     guard !record.pending.isEmpty else { return false }
     try index(sessionID, has: true)
@@ -148,7 +150,7 @@ extension ArchiveStore {
       try? OutboxRow(
         workspaceID: workspaceID, sessionID: sessionID,
         text: message.input?["text"].string ?? message.text,
-        attachments: message.input?["attachments"].array ?? [],
+        attachments: message.input?["attachments"].array ?? [], settings: settings,
         followUp: message.followUp == true, messageID: message.messageID)
     }
     record.outbox = (record.outbox ?? []) + rows
@@ -227,11 +229,14 @@ public actor MessageOutbox {
     guard !stopped else { return }
     for sessionID in (try? await store.outboxSessions()) ?? [] { kick(sessionID) }
   }
-  /// Ends every lane, as signing out or the app's own end does. What is saved stays saved.
-  public func stop() {
+  /// Ends every lane, as signing out or the app's own end does, and returns once none of them
+  /// can send anything more. What is saved stays saved.
+  public func stop() async {
     stopped = true
-    for lane in lanes.values { lane.cancel() }
+    let ending = Array(lanes.values)
     lanes = [:]
+    for lane in ending { lane.cancel() }
+    for lane in ending { await lane.value }
   }
   /// Takes a message back: the server is asked to cancel it, so that a copy still on its way
   /// never runs. Once the server says `cancelled` it is gone, or with `toEdit` a draft again.
@@ -277,6 +282,8 @@ public actor MessageOutbox {
         if kicked.contains(sessionID) { continue }
         break
       }
+      // Stopped while the rows were read: nothing more goes out.
+      guard !stopped, !Task.isCancelled else { break }
       if await attempt(row) {
         misses = 0
       } else {

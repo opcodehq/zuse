@@ -224,6 +224,42 @@ private struct Bench {
   #expect(saved.draft == "Hi" && saved.outbox?.isEmpty == true)
 }
 
+@Test func aMessageTakenBackWhileItsSubmitIsOutIsStillCancelled() async throws {
+  let bench = try Bench()
+  let answered = Gate()
+  let fake = bench.fake
+  // The server takes the submit at once; its receipt reaches the app only later.
+  let outbox = bench.outbox { method, path, body in
+    let reply = fake.handle(method, path, body)
+    if method == "POST", !path.hasSuffix("/act") {
+      for _ in 0..<2_000 where !answered.isSet { try? await Task.sleep(for: .milliseconds(2)) }
+    }
+    return reply
+  }
+  try await outbox.send(try bench.row("m1"))
+  try await bench.until("the server has it") { fake.accepted == ["m1"] }
+  try await outbox.cancel("m1", sessionID: "s", text: "Hi", toEdit: true)
+  answered.set()
+  try await bench.quiet()
+  // The late receipt did not take the row, and the cancel with it, away.
+  let saved = try await bench.store.load("s")
+  #expect(fake.cancelsAsked == 1)
+  #expect(saved.draft == "Hi" && saved.outbox?.isEmpty == true)
+}
+
+@Test func aMessageTakenBackJustAfterItsReceiptStillAsksTheServer() async throws {
+  let bench = try Bench()
+  let outbox = bench.outbox()
+  try await outbox.send(try bench.row("m1"))
+  try await bench.quiet()
+  #expect(try await bench.rows().isEmpty && bench.fake.accepted == ["m1"])
+  // No row is left on this device; the cancel is saved and sent all the same.
+  try await outbox.cancel("m1", sessionID: "s", text: "Hi")
+  try await bench.quiet()
+  let saved = try await bench.store.load("s")
+  #expect(bench.fake.cancelsAsked == 1 && saved.draft == "" && saved.outbox?.isEmpty == true)
+}
+
 @Test func removingAMessageThatAlreadyStartedLeavesItWithTheServer() async throws {
   let bench = try Bench()
   bench.fake.started = true
@@ -297,9 +333,20 @@ private struct Bench {
   let file = fixtures.appendingPathComponent("released-0.29.4-cloud-session.json")
   let released = try JSONDecoder().decode(SessionArchive.self, from: Data(contentsOf: file))
   try await bench.store.save(released, sessionID: "s")
-  #expect(try await bench.store.adoptPending("s", workspaceID: "w"))
-  #expect(try await !bench.store.adoptPending("s", workspaceID: "w"))
+  // The chat runs with low reasoning now; the message was sent with high.
+  let chat: JSONValue = .object([
+    "harness": .string("claude-code"), "model": .string("opus"), "reasoning": .string("low"),
+    "sandbox": .string("workspace-write"), "plan": .bool(false),
+    "modelOptions": .object(["speed": .string("fast")]),
+  ])
+  #expect(released.pending.first?.modelOptions == ["reasoning": "high", "effort": "max"])
+  #expect(try await bench.store.adoptPending("s", workspaceID: "w", settings: chat))
+  #expect(try await !bench.store.adoptPending("s", workspaceID: "w", settings: chat))
   let row = try #require(try await bench.rows().first)
+  let frozen = try JSONDecoder().decode(JSONValue.self, from: Data(row.body.utf8))["settings"]
+  #expect(frozen["reasoning"].string == "high", "the message's own, not the chat's")
+  #expect(frozen["modelOptions"] == .object(["speed": .string("fast"), "effort": .string("max")]))
+  #expect(frozen["harness"].string == "claude-code" && frozen["model"].string == "opus")
   #expect(row.messageID == "1B9D6BCD-BBFD-4B2D-9B5D-AB8DFBBD4BED" && row.followUp)
   #expect(row.text == "Sent by the released app" && row.attachments.count == 1)
   await bench.outbox().start()
