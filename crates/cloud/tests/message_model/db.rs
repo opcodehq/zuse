@@ -106,7 +106,14 @@ impl Db {
             .connect(&url)
             .await
             .unwrap();
-        let schema = format!("message_model_{tag}");
+        // A name is cut at 63 characters: long tags get a digest so two
+        // tests never share a schema.
+        let digest = Sha256::digest(tag.as_bytes());
+        let short: String = tag.chars().take(36).collect();
+        let schema = format!(
+            "message_model_{short}_{:02x}{:02x}{:02x}",
+            digest[0], digest[1], digest[2]
+        );
         sqlx::raw_sql(&format!(
             "SELECT pg_advisory_lock({SCHEMA_LOCK}); DROP SCHEMA IF EXISTS {schema} CASCADE; CREATE SCHEMA {schema}; SELECT pg_advisory_unlock({SCHEMA_LOCK});"
         ))
