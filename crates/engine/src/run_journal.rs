@@ -29,7 +29,7 @@ pub(crate) struct UpdateRestart {
 }
 
 /// A turn waiting for the user's answer, carried across an in-place runtime
-/// update. The update restarts the process, which ends the agent that asked;
+/// update or a shutdown. The process stops, which ends the agent that asked;
 /// the question stays open in the transcript and its answer resumes the
 /// conversation as the same message's next turn.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -37,8 +37,11 @@ pub(crate) struct CarriedQuestion {
     /// The message whose turn asked: the resumed turn reports under it.
     pub message_id: String,
     pub request: RunRequest,
-    /// The open questions' request ids. Only an answer to one of them resumes.
+    /// The open questions' request ids. The answer to the last one resumes.
     pub request_ids: Vec<String>,
+    /// The answers given so far, as the resumed turn's prompt says them.
+    #[serde(default)]
+    pub answered: Vec<String>,
     pub saved_at: i64,
 }
 
@@ -153,9 +156,37 @@ impl RunJournal {
         }
     }
 
+    /// Record the answer to one carried question, at most once. The caller
+    /// that gets no open `request_ids` back took the last one: the record is
+    /// gone and that caller alone resumes the turn.
+    pub(crate) fn answer_carried_question(
+        &self,
+        chat_id: &str,
+        request_id: &str,
+        answer: String,
+    ) -> Result<Option<CarriedQuestion>, JournalError> {
+        let _one_at_a_time = self.lock();
+        let Some(mut carried) = self.carried_question(chat_id) else {
+            return Ok(None);
+        };
+        let open = carried.request_ids.len();
+        carried.request_ids.retain(|id| id != request_id);
+        if carried.request_ids.len() == open {
+            return Ok(None);
+        }
+        carried.answered.push(answer);
+        if carried.request_ids.is_empty() {
+            std::fs::remove_file(self.carried_question_path(chat_id))?;
+        } else {
+            self.save_carried_question(chat_id, &carried)?;
+        }
+        Ok(Some(carried))
+    }
+
     /// Remove the chat's carried question. `true` only for the one caller
     /// that removed it, so an answer resumes the turn at most once.
     pub(crate) fn clear_carried_question(&self, chat_id: &str) -> bool {
+        let _one_at_a_time = self.lock();
         std::fs::remove_file(self.carried_question_path(chat_id)).is_ok()
     }
 
