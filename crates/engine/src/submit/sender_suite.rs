@@ -18,7 +18,14 @@ impl Fake {
     fn start() -> Self {
         let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
         let mut child = Command::new(cargo)
-            .args(["run", "--quiet", "-p", "zuse-protocol", "--bin", "fake-messages"])
+            .args([
+                "run",
+                "--quiet",
+                "-p",
+                "zuse-protocol",
+                "--bin",
+                "fake-messages",
+            ])
             .args(["--", "--port", "0"])
             .stdout(Stdio::piped())
             .spawn()
@@ -86,7 +93,8 @@ impl Wire {
         reply.json().await.unwrap_or(Value::Null)
     }
     async fn log(&self) -> Value {
-        self.fake(reqwest::Method::GET, "/__fake/log", Value::Null).await
+        self.fake(reqwest::Method::GET, "/__fake/log", Value::Null)
+            .await
     }
 }
 #[async_trait]
@@ -98,7 +106,9 @@ impl Server for Wire {
     }
     async fn act(&self, to: &Conversation, message: &str, body: &str) -> Answer {
         let url = format!("{}/{message}/act", self.messages(to));
-        let (status, reply) = self.exchange(self.http.post(url).body(body.to_owned())).await;
+        let (status, reply) = self
+            .exchange(self.http.post(url).body(body.to_owned()))
+            .await;
         answer_of(status, &reply)
     }
     async fn read(&self, to: &Conversation, query: &ReadQuery) -> Option<Records> {
@@ -121,9 +131,8 @@ impl Server for Wire {
         _: &str,
         file: &LocalFile,
     ) -> Result<Placed, UploadFailed> {
-        let bytes = std::fs::read(&file.path).map_err(|_| {
-            UploadFailed::Refused(zuse_protocol::methods::outbox::FILE_UNREADABLE)
-        })?;
+        let bytes = std::fs::read(&file.path)
+            .map_err(|_| UploadFailed::Refused(zuse_protocol::methods::outbox::FILE_UNREADABLE))?;
         let url = format!("{}/uploads/{}", self.origin, file.name);
         let (status, reply) = self.exchange(self.http.put(url).body(bytes)).await;
         match serde_json::from_slice(&reply) {
@@ -243,7 +252,8 @@ impl Client {
     }
     async fn row(&self, sent: &Sent) -> Option<Row> {
         let rows = self.rows(&sent.to).await;
-        rows.into_iter().find(|row| row.submit.message_id == sent.id)
+        rows.into_iter()
+            .find(|row| row.submit.message_id == sent.id)
     }
     /// What an open composer does with a row that came back: save its text
     /// and files as the draft, then say so.
@@ -282,7 +292,9 @@ impl Client {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         });
-        settled.await.expect("every message became a record or a draft");
+        settled
+            .await
+            .expect("every message became a record or a draft");
     }
 
     async fn step(&mut self, step: &Value) {
@@ -390,7 +402,8 @@ impl Client {
                         tokio::time::sleep(Duration::from_millis(10)).await;
                     }
                 });
-                seen.await.unwrap_or_else(|_| panic!("{count} {route} requests"));
+                seen.await
+                    .unwrap_or_else(|_| panic!("{count} {route} requests"));
             }
             "advance" => {
                 let sent = self.sent(&text("label").unwrap());
@@ -567,10 +580,14 @@ async fn the_outbox_passes_every_sender_suite_scenario() {
     let mut scenarios: Vec<Scenario> = std::fs::read_dir(directory)
         .unwrap()
         .map(|entry| entry.unwrap().path())
-        .filter(|path| path.extension().is_some_and(|extension| extension == "json"))
+        .filter(|path| {
+            path.extension()
+                .is_some_and(|extension| extension == "json")
+        })
         .map(|path| {
             let text = std::fs::read_to_string(&path).unwrap();
-            serde_json::from_str(&text).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+            serde_json::from_str(&text)
+                .unwrap_or_else(|error| panic!("{}: {error}", path.display()))
         })
         .collect();
     scenarios.sort_by(|a, b| a.name.cmp(&b.name));

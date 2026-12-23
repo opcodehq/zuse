@@ -1238,7 +1238,6 @@ impl Composer {
         })
     }
 
-
     /// A quiet note while a cloud draft holds just what fit after files were
     /// left out at its limit; it goes once the draft's files change.
     pub(super) fn attachment_limit_row(&self, cx: &App) -> Option<TrayPill> {

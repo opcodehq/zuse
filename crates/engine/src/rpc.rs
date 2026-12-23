@@ -1126,7 +1126,10 @@ impl EngineRpc {
             RpcError::Capability(methods::MESSAGE_NO_ANSWER.into())
         })?;
         let target = zuse_protocol::AttentionTarget::CloudWorkspace {
-            workspace_id: params["workspaceId"].as_str().unwrap_or_default().to_owned(),
+            workspace_id: params["workspaceId"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned(),
         };
         // Cancelling a message this device still holds is the outbox's.
         // `discard`: the person removed it, so it returns to no draft.
@@ -1136,9 +1139,7 @@ impl EngineRpc {
                 crate::cloud::messages::conversation(&params),
                 params["messageId"].as_str(),
             )
-            && self
-                .outbox()?
-                .cancel(&to, id, params["discard"] == true)
+            && self.outbox()?.cancel(&to, id, params["discard"] == true)
         {
             return RpcReply::value(&serde_json::json!({ "outbox": true }));
         }
@@ -3666,9 +3667,7 @@ impl EngineRpc {
         }
         if matches!(
             method,
-            methods::OUTBOX_SEND
-                | methods::OUTBOX_WATCH
-                | methods::OUTBOX_ACK
+            methods::OUTBOX_SEND | methods::OUTBOX_WATCH | methods::OUTBOX_ACK
         ) {
             return self.submit(method, params).await;
         }

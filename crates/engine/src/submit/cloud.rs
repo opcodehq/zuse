@@ -42,7 +42,11 @@ impl Server for Cloud {
         answer_of(status, &reply)
     }
     async fn read(&self, to: &Conversation, query: &ReadQuery) -> Option<Records> {
-        let records = self.api.as_ref()?.read_messages(&self.auth, to, query).await?;
+        let records = self
+            .api
+            .as_ref()?
+            .read_messages(&self.auth, to, query)
+            .await?;
         serde_json::from_value(records).ok()
     }
     async fn upload(

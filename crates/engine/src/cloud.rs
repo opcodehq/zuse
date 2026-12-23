@@ -11,10 +11,10 @@ pub mod handoff;
 pub mod hosted;
 pub mod identity;
 mod intern_relay;
-pub(crate) mod messages;
 pub mod launch;
 #[cfg(unix)]
 pub mod local_terminal;
+pub(crate) mod messages;
 #[cfg(unix)]
 pub mod mirror;
 pub mod poof_proxy;
@@ -310,7 +310,6 @@ impl TaskRejection {
         ))
     }
 }
-
 
 /// What a rejected cloud message or attachment means for the user.
 fn task_rejection(code: &str) -> Option<&'static str> {
@@ -3189,7 +3188,8 @@ impl CloudApi {
                             reply["cursor"] = saved["cursor"].clone();
                             reply["sessionId"] = json!(session);
                             reply["commandAdmissions"] = saved["commandAdmissions"].clone();
-                            reply["registeredConversations"] = saved["registeredConversations"].clone();
+                            reply["registeredConversations"] =
+                                saved["registeredConversations"].clone();
                             reply["queuePaused"] = saved["queuePaused"].clone();
                             break 'history reply;
                         } else if let Some(mut head) = reauthorized.filter(|head| {
@@ -3207,7 +3207,8 @@ impl CloudApi {
                             reply["head"] = serde_json::to_value(head)?;
                             reply["source"] = json!("postgres");
                             reply["commandAdmissions"] = saved["commandAdmissions"].clone();
-                            reply["registeredConversations"] = saved["registeredConversations"].clone();
+                            reply["registeredConversations"] =
+                                saved["registeredConversations"].clone();
                             reply["queuePaused"] = saved["queuePaused"].clone();
                             reply["historyPage"] = json!(false);
                             reply["requestedBefore"] = Value::Null;
@@ -3294,7 +3295,8 @@ impl CloudApi {
                             reply["head"] = serde_json::to_value(head)?;
                             reply["source"] = json!("postgres");
                             reply["commandAdmissions"] = saved["commandAdmissions"].clone();
-                            reply["registeredConversations"] = saved["registeredConversations"].clone();
+                            reply["registeredConversations"] =
+                                saved["registeredConversations"].clone();
                             reply["queuePaused"] = saved["queuePaused"].clone();
                             reply["historyPage"] = json!(before.is_some());
                             reply["requestedBefore"] = json!(before);

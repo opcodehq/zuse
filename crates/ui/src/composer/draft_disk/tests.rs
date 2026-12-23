@@ -350,7 +350,10 @@ fn a_refused_message_is_let_go_only_once_its_draft_is_saved(cx: &mut TestAppCont
     chat.rows = vec![refused.clone()];
     chat.say(cx);
     let ack = chat.asked(methods::OUTBOX_ACK, cx);
-    assert_eq!(ack["params"]["messageId"], request["params"]["submit"]["messageId"]);
+    assert_eq!(
+        ack["params"]["messageId"],
+        request["params"]["submit"]["messageId"]
+    );
     let saved = draft_folders(&dir.path().join(DIRECTORY));
     let record = std::fs::read_to_string(saved[0].join(FILE)).unwrap();
     assert!(record.contains("Ship it"));

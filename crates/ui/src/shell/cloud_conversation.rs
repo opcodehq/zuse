@@ -2620,7 +2620,10 @@ mod tests {
             let requests = service.requests.lock().unwrap();
             assert_eq!(requests.len(), 1);
             assert_eq!(
-                (&requests[0]["submit"]["content"]["text"], &requests[0]["submit"]["intent"]),
+                (
+                    &requests[0]["submit"]["content"]["text"],
+                    &requests[0]["submit"]["intent"]
+                ),
                 (&json!("Continue retained work"), &json!("run")),
                 "Send hands the message over despite blocked transport"
             );

@@ -170,15 +170,15 @@ impl Composer {
         // Updating, whoever started it: where it is.
         let step = self.cloud.update_step?;
         Some(
-                TrayPill::new("cloud-computer-updating", UPDATING)
-                    .subtitle(step)
-                    .icon_element(crate::loaders::mini_mono_spinner(
-                        "cloud-computer-updating-spinner",
-                        2.,
-                        theme.text_muted,
-                        cx.entity_id(),
-                        cx,
-                    )),
+            TrayPill::new("cloud-computer-updating", UPDATING)
+                .subtitle(step)
+                .icon_element(crate::loaders::mini_mono_spinner(
+                    "cloud-computer-updating-spinner",
+                    2.,
+                    theme.text_muted,
+                    cx.entity_id(),
+                    cx,
+                )),
         )
     }
 }

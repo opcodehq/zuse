@@ -12,7 +12,12 @@ fn handed(chat: &mut Chat, cx: &mut gpui::TestAppContext) -> Vec<String> {
     let mut texts = Vec::new();
     while let Some(request) = chat.next(cx) {
         if request["method"] == methods::OUTBOX_SEND {
-            texts.push(request["params"]["submit"]["content"]["text"].as_str().unwrap().to_owned());
+            texts.push(
+                request["params"]["submit"]["content"]["text"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned(),
+            );
             chat.saved(&request, cx);
         }
     }
@@ -57,7 +62,10 @@ fn an_unanswered_message_stays_in_the_chat_and_never_returns_to_the_draft(
         let mut shown: Vec<_> = chat.echoed(cx).into_iter().map(|(_, text)| text).collect();
         shown.extend(chat.queued(cx));
         assert_eq!(shown, ["Look at this"]);
-        assert!(handed(&mut chat, cx).is_empty(), "one message, one hand-over");
+        assert!(
+            handed(&mut chat, cx).is_empty(),
+            "one message, one hand-over"
+        );
         // The same after the chat was closed and opened again.
         chat.reopen(cx);
         chat.say(cx);
@@ -105,7 +113,10 @@ fn retry_is_the_same_message(cx: &mut gpui::TestAppContext) {
     let receipt = json!({"messageId":"m1","state":"accepted","attempt":2,"revision":7});
     chat.answer(&act, json!({ "receipt": receipt }), cx);
     chat.composer.update(cx, |c, _| {
-        assert!(c.cloud_notice().is_none(), "an older read can't bring it back");
+        assert!(
+            c.cloud_notice().is_none(),
+            "an older read can't bring it back"
+        );
     });
     assert!(handed(&mut chat, cx).is_empty());
     // Its next failure is news.
@@ -123,7 +134,10 @@ fn a_message_is_there_when_its_chat_opens_again(cx: &mut gpui::TestAppContext) {
         "sessionId":"session"},"submit":{"messageId":"old","content":{"text":"Before the restart"},
         "intent":"run"}});
     let mut chat = Chat::new(cx);
-    assert_eq!(chat.earlier["params"]["conversation"]["workspaceId"], "task");
+    assert_eq!(
+        chat.earlier["params"]["conversation"]["workspaceId"],
+        "task"
+    );
     chat.rows = vec![taken(&send)];
     chat.say(cx);
     let shown = [("old".to_owned(), "Before the restart".to_owned())];
@@ -145,14 +159,19 @@ fn a_message_is_there_when_its_chat_opens_again(cx: &mut gpui::TestAppContext) {
     assert_eq!(chat.draft(cx), "Before the restart");
     // The chat is read once.
     chat.composer.update(cx, |c, cx| c.watch_outbox(cx));
-    assert!(std::iter::from_fn(|| chat.next(cx)).all(|asked| asked["method"] != methods::OUTBOX_WATCH));
+    assert!(
+        std::iter::from_fn(|| chat.next(cx)).all(|asked| asked["method"] != methods::OUTBOX_WATCH)
+    );
 }
 
 /// A message that comes back brings its files: the engine kept them.
 #[gpui::test]
 fn a_message_that_comes_back_keeps_its_files(cx: &mut gpui::TestAppContext) {
     let folder = tempfile::tempdir().unwrap();
-    let (table, shot) = (folder.path().join("0-sales.csv"), folder.path().join("1-shot.png"));
+    let (table, shot) = (
+        folder.path().join("0-sales.csv"),
+        folder.path().join("1-shot.png"),
+    );
     std::fs::write(&table, b"a,b\n1,2\n").unwrap();
     std::fs::write(&shot, b"not really a picture").unwrap();
     let send = json!({"conversation":{"accountId":"owner","workspaceId":"task",
@@ -169,7 +188,13 @@ fn a_message_that_comes_back_keeps_its_files(cx: &mut gpui::TestAppContext) {
         let files: Vec<_> = c
             .staged()
             .iter()
-            .map(|file| (file.name.as_str(), file.bytes().to_vec(), file.source.is_some()))
+            .map(|file| {
+                (
+                    file.name.as_str(),
+                    file.bytes().to_vec(),
+                    file.source.is_some(),
+                )
+            })
             .collect();
         assert_eq!(
             files,
@@ -180,7 +205,10 @@ fn a_message_that_comes_back_keeps_its_files(cx: &mut gpui::TestAppContext) {
         );
     });
     let failure = chat.failure(cx).unwrap();
-    assert!(failure.contains("gone.txt") && failure.contains("again"), "{failure}");
+    assert!(
+        failure.contains("gone.txt") && failure.contains("again"),
+        "{failure}"
+    );
     chat.asked(methods::OUTBOX_ACK, cx);
 }
 
@@ -202,7 +230,10 @@ fn a_message_takes_its_files_to_the_engine(cx: &mut gpui::TestAppContext) {
     assert_eq!(file.name, "notes.txt");
     assert_eq!(std::fs::read(&file.path).unwrap(), b"hello");
     chat.saved(&request, cx);
-    assert!(!std::path::Path::new(&file.path).exists(), "the engine has its own copy");
+    assert!(
+        !std::path::Path::new(&file.path).exists(),
+        "the engine has its own copy"
+    );
     assert!(chat.composer.read_with(cx, |c, _| c.staged().is_empty()));
 }
 
@@ -254,7 +285,8 @@ fn two_composers_on_one_chat_return_a_message_once(cx: &mut gpui::TestAppContext
     chat.rows = vec![refused(&send, "cloud_plan_required")];
     chat.say(cx);
     chat.stream(&other, json!({"sending": chat.rows, "records": []}), cx);
-    let drafts = [&first, &second].map(|c| c.read_with(cx, |c, cx| c.input.read(cx).text().to_owned()));
+    let drafts =
+        [&first, &second].map(|c| c.read_with(cx, |c, cx| c.input.read(cx).text().to_owned()));
     assert_eq!(drafts, ["Seen twice".to_owned(), String::new()]);
     let ack = chat.asked(methods::OUTBOX_ACK, cx);
     chat.answer(&ack, json!({}), cx);
@@ -294,7 +326,11 @@ fn a_pick_goes_with_the_next_message_and_nowhere_else(cx: &mut gpui::TestAppCont
     });
     assert!(chat.next(cx).is_none(), "a pick asks nobody");
     chat.send("Keep this queued draft", true, cx);
-    assert_eq!(chat.draft(cx), "", "a queued message leaves the draft at once");
+    assert_eq!(
+        chat.draft(cx),
+        "",
+        "a queued message leaves the draft at once"
+    );
     let (_, message) = chat.handed_over(cx);
     assert_eq!(message.submit.intent, Intent::Queue);
     assert_eq!(message.submit.content.text, "Keep this queued draft");
@@ -323,7 +359,11 @@ fn a_message_looks_the_same_in_a_local_and_a_cloud_chat(cx: &mut gpui::TestAppCo
             methods::QUEUE_COMMAND
         };
         let open = |cx: &mut gpui::TestAppContext| {
-            if cloud { Chat::new(cx) } else { Chat::local(cx) }
+            if cloud {
+                Chat::new(cx)
+            } else {
+                Chat::local(cx)
+            }
         };
         let mut chat = open(cx);
         chat.send("Look at this", false, cx);
@@ -449,7 +489,8 @@ fn annotations_stay_with_their_own_message(cx: &mut gpui::TestAppContext) {
     });
     chat.answer(&request, taken(&request["params"]), cx);
     assert_eq!(handed(&mut chat, cx), [prompt("Second", &second)]);
-    chat.rows.insert(0, refused(&request["params"], "cloud_plan_required"));
+    chat.rows
+        .insert(0, refused(&request["params"], "cloud_plan_required"));
     chat.say(cx);
     assert_eq!(chat.draft(cx), "First\n\nThird");
     assert!(staged_notes(&chat, cx).contains(&first.body));
@@ -500,7 +541,10 @@ fn a_sleeping_cloud_task_sends_with_the_access_mode_just_picked(cx: &mut gpui::T
         // Its configuration lives on the sleeping computer.
         assert!(c.state.read(cx).configuration_blocked());
         c.set_cloud_task_sleeping(true);
-        assert!(!c.send_blocked(cx), "the task's own saved settings are enough");
+        assert!(
+            !c.send_blocked(cx),
+            "the task's own saved settings are enough"
+        );
         assert!(c.set_cloud_task_permission(SandboxLevel::DangerFullAccess, cx));
     });
     chat.send("Go ahead", false, cx);
@@ -515,7 +559,10 @@ fn a_sleeping_cloud_task_sends_with_the_access_mode_just_picked(cx: &mut gpui::T
     });
     chat.take(&request, cx);
     chat.send("And then", false, cx);
-    assert_eq!(sandbox(&chat.handed_over(cx).1), SandboxLevel::WorkspaceWrite);
+    assert_eq!(
+        sandbox(&chat.handed_over(cx).1),
+        SandboxLevel::WorkspaceWrite
+    );
 }
 
 /// Remove on a queued message that is still on its way is a cancel that
@@ -555,5 +602,7 @@ fn a_removed_queued_message_never_returns_to_the_draft(cx: &mut gpui::TestAppCon
     chat.say(cx);
     assert_eq!(chat.draft(cx), "");
     assert_eq!(chat.failure(cx), None);
-    assert!(std::iter::from_fn(|| chat.next(cx)).all(|asked| asked["method"] != methods::OUTBOX_ACK));
+    assert!(
+        std::iter::from_fn(|| chat.next(cx)).all(|asked| asked["method"] != methods::OUTBOX_ACK)
+    );
 }

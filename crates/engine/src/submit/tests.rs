@@ -75,7 +75,10 @@ impl Server for Fake {
     async fn submit(&self, _: &Conversation, body: &str) -> Answer {
         let message: Message = serde_json::from_str(body).unwrap();
         let id = message.message_id;
-        self.sent.lock().unwrap().push((id.clone(), body.to_owned()));
+        self.sent
+            .lock()
+            .unwrap()
+            .push((id.clone(), body.to_owned()));
         if self.silent.load(std::sync::atomic::Ordering::SeqCst) {
             return Answer::None;
         }
@@ -212,7 +215,12 @@ async fn kill(submit: Submit) {
     }
 }
 async fn rows(submit: &Submit, session: &str) -> Vec<Row> {
-    submit.watch(&conversation(session)).next().await.unwrap().sending
+    submit
+        .watch(&conversation(session))
+        .next()
+        .await
+        .unwrap()
+        .sending
 }
 /// Wait until the conversation's rows are as `wanted` says.
 async fn until(submit: &Submit, session: &str, wanted: impl Fn(&[Row]) -> bool) -> Vec<Row> {
@@ -237,7 +245,9 @@ fn state(rows: &[Row], id: &str) -> Option<RowState> {
 #[tokio::test(start_paused = true)]
 async fn an_unanswered_message_never_becomes_a_draft_or_another_message() {
     let server = Fake::new(vec![]);
-    server.silent.store(true, std::sync::atomic::Ordering::SeqCst);
+    server
+        .silent
+        .store(true, std::sync::atomic::Ordering::SeqCst);
     let device = Device::new();
     let submit = device.start(server.clone());
     submit.send(message("m1")).await.unwrap();
@@ -259,7 +269,9 @@ async fn an_unanswered_message_never_becomes_a_draft_or_another_message() {
         );
     }
     assert!(server.sent().len() > 1_000);
-    server.silent.store(false, std::sync::atomic::Ordering::SeqCst);
+    server
+        .silent
+        .store(false, std::sync::atomic::Ordering::SeqCst);
     let sent = server.sent.lock().unwrap().clone();
     assert!(sent.iter().all(|attempt| attempt == &sent[0]), "same bytes");
     assert_eq!(sent[0].0, "m1");
@@ -288,7 +300,13 @@ async fn a_quit_at_any_step_ends_with_exactly_one_record() {
     let steps: [(&str, Vec<Next>, bool, usize, usize); 4] = [
         ("before anything was sent", vec![], false, 0, 0),
         ("while its file uploads", vec![], true, 1, 0),
-        ("while the request is on its way", vec![Next::Hang], false, 1, 1),
+        (
+            "while the request is on its way",
+            vec![Next::Hang],
+            false,
+            1,
+            1,
+        ),
         (
             "after the server took it, before its answer",
             vec![Next::TakenUnanswered, Next::Hang],
@@ -320,7 +338,10 @@ async fn a_quit_at_any_step_ends_with_exactly_one_record() {
         let sent = server.sent.lock().unwrap().clone();
         assert!(sent.iter().all(|attempt| attempt == &sent[0]), "{step}");
         let body: Message = serde_json::from_str(&sent[0].1).unwrap();
-        assert_eq!(body.content.attachments[0].original_name, "shot.png", "{step}");
+        assert_eq!(
+            body.content.attachments[0].original_name, "shot.png",
+            "{step}"
+        );
         // The upload that was cut off may happen once more; no other does.
         let uploaded = server.uploads.lock().unwrap().len();
         assert!(
@@ -338,7 +359,12 @@ async fn a_quit_at_any_step_ends_with_exactly_one_record() {
 /// order they were sent, each only after the one before it was answered.
 #[tokio::test]
 async fn messages_of_a_conversation_arrive_in_the_order_they_were_sent() {
-    let server = Fake::new(vec![Next::Lost, Next::Lost, Next::TakenUnanswered, Next::Lost]);
+    let server = Fake::new(vec![
+        Next::Lost,
+        Next::Lost,
+        Next::TakenUnanswered,
+        Next::Lost,
+    ]);
     let device = Device::new();
     let submit = device.start(server.clone());
     for id in ["a", "b", "c"] {
@@ -459,12 +485,17 @@ async fn a_file_that_is_not_answered_for_is_uploaded_again_and_a_refused_one_end
     until(&submit, "s1", |rows| rows.is_empty()).await;
     assert_eq!(*server.uploads.lock().unwrap(), ["a.txt", "a.txt"]);
 
-    let refused = Some(UploadFailed::Refused(zuse_protocol::methods::outbox::FILE_TOO_LARGE));
+    let refused = Some(UploadFailed::Refused(
+        zuse_protocol::methods::outbox::FILE_TOO_LARGE,
+    ));
     server.upload_script.lock().unwrap().push_back(refused);
     let mut send = message("m2");
     send.files = vec![device.file("b.txt", b"b")];
     submit.send(send).await.unwrap();
-    let rows = until(&submit, "s1", |rows| state(rows, "m2") != Some(RowState::Sending)).await;
+    let rows = until(&submit, "s1", |rows| {
+        state(rows, "m2") != Some(RowState::Sending)
+    })
+    .await;
     let RowState::Refused { refusal } = &rows[0].state else {
         panic!("{:?}", rows[0].state)
     };
@@ -487,7 +518,10 @@ async fn a_cancel_asks_the_server_once_the_message_may_have_left() {
     send.files = vec![device.file("a.txt", b"a")];
     submit.send(send).await.unwrap();
     assert!(submit.cancel(&to, "m1", false));
-    let rows = until(&submit, "s1", |rows| state(rows, "m1") == Some(RowState::Cancelled)).await;
+    let rows = until(&submit, "s1", |rows| {
+        state(rows, "m1") == Some(RowState::Cancelled)
+    })
+    .await;
     assert!(Path::new(&rows[0].files[0].path).exists());
     assert!(server.acts.lock().unwrap().is_empty() && server.sent().is_empty());
 
@@ -499,7 +533,10 @@ async fn a_cancel_asks_the_server_once_the_message_may_have_left() {
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
     assert!(submit.cancel(&to, "m2", false));
-    until(&submit, "s1", |rows| state(rows, "m2") == Some(RowState::Cancelled)).await;
+    until(&submit, "s1", |rows| {
+        state(rows, "m2") == Some(RowState::Cancelled)
+    })
+    .await;
     assert_eq!(*server.acts.lock().unwrap(), ["m2"]);
     assert!(server.accepted().is_empty());
 
@@ -557,7 +594,10 @@ fn records_merge_by_id_and_keep_only_the_newest_finished() {
     first.push(record(101, "held"));
     held.take(read(first, 101));
     assert_eq!(held.records.len(), RECENT_FINISHED + 1);
-    assert_eq!(held.records[0].message_id, format!("m{}", 101 - RECENT_FINISHED));
+    assert_eq!(
+        held.records[0].message_id,
+        format!("m{}", 101 - RECENT_FINISHED)
+    );
     held.take(read(vec![record(101, "started")], 102));
     assert_eq!(held.records.len(), RECENT_FINISHED + 1);
     assert_eq!(held.records.last().unwrap().state, MessageState::Started);

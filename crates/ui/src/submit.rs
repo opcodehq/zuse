@@ -281,11 +281,9 @@ impl Route {
                 .call_scoped(methods::ACT_ON_MESSAGE, params.clone())
                 .await;
             match reply {
-                Err(
-                    RpcError::Closed
-                    | RpcError::Transport(_)
-                    | RpcError::Capability(_),
-                ) if tries < ACT_TRIES => {
+                Err(RpcError::Closed | RpcError::Transport(_) | RpcError::Capability(_))
+                    if tries < ACT_TRIES =>
+                {
                     tries += 1;
                     executor.timer(ASK_AGAIN).await;
                 }
@@ -392,7 +390,9 @@ impl Route {
             verb,
             revision: params["revision"].as_i64(),
         };
-        let acted = self.act(executor, &text("chatId"), &text("id"), act).await?;
+        let acted = self
+            .act(executor, &text("chatId"), &text("id"), act)
+            .await?;
         let mut reply = json!({ done: true });
         if let Acted::Receipt(receipt) = acted {
             reply["revision"] = json!(receipt.revision);

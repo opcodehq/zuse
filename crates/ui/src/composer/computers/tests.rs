@@ -286,7 +286,10 @@ fn an_admitted_send_claims_its_computer_after_and_a_rejected_one_never_does(
         .unwrap();
     assert_eq!(claim["params"]["workspaceId"], "task");
     assert_eq!(claim["params"]["chatId"], "session");
-    assert_eq!(claim["params"]["commandId"], command["params"]["submit"]["messageId"]);
+    assert_eq!(
+        claim["params"]["commandId"],
+        command["params"]["submit"]["messageId"]
+    );
     composer.read_with(cx, |c, _| {
         assert!(
             c.failure.is_none(),
@@ -549,10 +552,7 @@ fn a_message_to_a_sleeping_cloud_intern_shows_and_goes_to_the_server_at_once(
     assert_eq!(sent[0]["submit"]["content"]["text"], "yoo");
     assert_eq!(sent[0]["submit"]["intent"], "run");
     assert_eq!(sent[0]["conversation"]["sessionId"], "session");
-    assert_eq!(
-        sent[0]["conversation"]["workspaceId"],
-        "seo-computer"
-    );
+    assert_eq!(sent[0]["conversation"]["workspaceId"], "seo-computer");
     let message = sent[0]["submit"]["messageId"].as_str().unwrap().to_owned();
     state.read_with(cx, |s, _| {
         assert!(

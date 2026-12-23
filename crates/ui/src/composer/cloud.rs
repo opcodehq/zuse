@@ -270,8 +270,9 @@ impl Composer {
         if self.native_cloud_target().is_none() {
             return;
         }
-        self.pickers
-            .update(cx, |pickers, cx| pickers.observe_cloud_settings(None, chat, cx));
+        self.pickers.update(cx, |pickers, cx| {
+            pickers.observe_cloud_settings(None, chat, cx)
+        });
     }
     pub(crate) fn clear_cloud_task(&mut self, cx: &mut Context<Self>) {
         self.cloud.runtime = Default::default();

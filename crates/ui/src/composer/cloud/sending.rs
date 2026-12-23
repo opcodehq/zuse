@@ -64,9 +64,10 @@ impl State {
     }
     pub(super) fn sending(&self) -> bool {
         self.handing.iter().any(|(_, queued)| !queued)
-            || self.rows.iter().any(|row| {
-                row.state == RowState::Sending && row.submit.intent != Intent::Queue
-            })
+            || self
+                .rows
+                .iter()
+                .any(|row| row.state == RowState::Sending && row.submit.intent != Intent::Queue)
             || self.acting
     }
     #[cfg(test)]
@@ -330,7 +331,10 @@ impl Composer {
         let files = queued.then(|| files.collect());
         self.show(&message.chat, &message.id, &take.prompt(), files, cx);
         self.failure = None;
-        self.cloud.sending.handing.push((message.id.clone(), queued));
+        self.cloud
+            .sending
+            .handing
+            .push((message.id.clone(), queued));
         let (saved, next) = oneshot::channel::<()>();
         let earlier = self.cloud.sending.last.replace(next);
         let origin = self.origin();
@@ -563,9 +567,7 @@ impl Composer {
         let before = std::mem::replace(&mut sending.rows, watched.sending);
         sending.records = watched.records;
         let listed = |rows: &[Row], id: &str| rows.iter().any(|row| row.submit.message_id == id);
-        sending
-            .handing
-            .retain(|(id, _)| !listed(&sending.rows, id));
+        sending.handing.retain(|(id, _)| !listed(&sending.rows, id));
         if let Some(view) = &watched.settings {
             let observed = crate::cloud_settings::read(view, &sending.records);
             self.pickers.update(cx, |pickers, cx| {
@@ -753,7 +755,8 @@ impl Composer {
     }
     #[cfg(all(test, feature = "release-gate"))]
     pub(in crate::composer) fn cloud_outcome_title(&self) -> Option<&'static str> {
-        self.cloud_notice().map(|record| notice_wording(record).title)
+        self.cloud_notice()
+            .map(|record| notice_wording(record).title)
     }
     /// A message that failed, or that its computer lost part way, once
     /// nothing will retry it by itself: why, with Retry and Dismiss. It
@@ -852,9 +855,8 @@ fn notice_wording(record: &MessageRecord) -> Wording {
         .outcome_code
         .as_ref()
         .and_then(|code| serde_json::from_value(json!(code)).ok());
-    class
-        .and_then(FailureClass::wording)
-        .unwrap_or(match (record.state == MessageState::Interrupted, record.can_retry) {
+    class.and_then(FailureClass::wording).unwrap_or(
+        match (record.state == MessageState::Interrupted, record.can_retry) {
             (true, false) => Wording {
                 title: "Couldn't confirm this message",
                 next: "It may have run. Check its reply.",
@@ -867,7 +869,8 @@ fn notice_wording(record: &MessageRecord) -> Wording {
                 title: "Message didn't go through",
                 next: "The computer couldn't run it. Send it as a new message.",
             },
-        })
+        },
+    )
 }
 
 #[cfg(test)]
