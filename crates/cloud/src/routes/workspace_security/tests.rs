@@ -704,12 +704,21 @@ async fn required_sso_stops_other_sign_ins_but_never_the_owner_or_local_work() {
         200
     );
 
-    // Repeated refusals and owner visits are one entry each.
+    // Repeated refusals and owner visits are one entry each: one refusal for
+    // the member, one for the admin and one for the owner asking for content.
+    let refusals: Vec<String> = sqlx::query_scalar(
+        "SELECT DISTINCT actor_id FROM zuse_workspace_audit_events WHERE action='signin.refused'",
+    )
+    .fetch_all(&f.pool)
+    .await
+    .unwrap();
+    assert_eq!(refusals.len(), 3, "{refusals:?}");
     let mut actions = f.actions().await;
     actions.sort();
     assert_eq!(
         actions,
         [
+            "signin.refused",
             "signin.refused",
             "signin.refused",
             "sso.join.update",

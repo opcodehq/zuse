@@ -135,7 +135,6 @@ try {
   await fixture("sso/publish", { domain: "example.test" });
   await eli.press("Verify");
   await eli.has("Not set up yet");
-  await eli.shot("04-domain-verified");
 
   // The setup pages are the directory's own; the stand-in answers with a link that goes nowhere.
   await eli.press("Configure");
@@ -143,12 +142,12 @@ try {
   await fixture("sso/connect", { organization: ORG });
   await eli.back();
   await eli.has("Okta (SAML) · Active");
-  await eli.shot("05-identity-provider-active");
+  await eli.shot("04-identity-provider-active");
 
   // Eli tries it first, then requires it.
   await eli.press("Require single sign-on");
   await eli.has("Require single sign-on?");
-  await eli.shot("06-require-sso-warning");
+  await eli.shot("05-require-sso-warning");
   await eli.signInThroughProvider();
   await eli.back();
   await eli.page.waitFor(`!document.body.innerText.includes("You're not signed in with single sign-on yourself")`, 30_000);
@@ -159,18 +158,18 @@ try {
   await eli.has("Owners can always open these settings.");
   await eli.press("Let people on your domains join");
   await eli.page.waitFor(`!!document.querySelector('[aria-label^="Role for people who join"]')`);
-  await eli.shot("07-sso-required");
+  await eli.shot("06-sso-required");
 
   // A developer on the domain has to sign in again.
   const dana = await person("dana");
   await settings(dana);
   await dana.has("Team Live requires single sign-on");
-  await dana.shot("08-member-must-sign-in");
+  await dana.shot("07-member-must-sign-in");
   await dana.signInThroughProvider();
   await dana.page.waitFor(`document.querySelector('.ws-head h2')?.textContent === "Team Live"`, 60_000);
   await dana.has("Owners and admins manage who's in this workspace");
   assert.equal(await dana.page.eval(`!!${dana.security}`), false, "a developer never sees Security");
-  await dana.shot("09-non-admin-page");
+  await dana.shot("08-non-admin-page");
 
   // Someone new on the domain joins without an invitation.
   const fay = await person("fay", { browser: false });
@@ -192,7 +191,7 @@ try {
     await alice.press("Back to workspace settings"); await alice.press("View", alice.security); await sleep(1500);
     return alice.page.eval(`document.body.innerText.includes("mallory@example.test") && document.body.innerText.includes("macOS")`);
   }, 90_000);
-  await alice.shot("10-audit-log");
+  await alice.shot("09-audit-log");
 
   const choose = async (label, choice) => {
     await alice.page.press(`[aria-label^="${label}:"]`);
@@ -207,13 +206,13 @@ try {
   await choose("Activity", "Single sign-on");
   await choose("Person", "Eli");
   await alice.has("Eli");
-  await alice.shot("11-audit-log-filtered");
+  await alice.shot("10-audit-log-filtered");
   const downloads = join(state, "downloads");
   mkdirSync(downloads);
   await alice.page.call("Page.setDownloadBehavior", { behavior: "allow", downloadPath: downloads });
   await alice.press("Export CSV");
   await alice.has("Exported");
-  await alice.shot("12-audit-log-exported");
+  await alice.shot("11-audit-log-exported");
   const file = await until("the CSV", () => readdirSync(downloads).find(name => name.endsWith(".csv")));
   const csv = readFileSync(join(downloads, file), "utf8").trim().split("\n");
   assert.match(file, /^team-live-audit-log-\d{4}-\d{2}-\d{2}\.csv$/);
@@ -223,7 +222,7 @@ try {
 
   await alice.press("Back to workspace settings");
   await alice.has("Owners can always open these settings.");
-  await alice.shot("13-security-dark", "dark");
+  await alice.shot("12-security-dark", "dark");
   for (const { name, page } of open) assert.deepEqual((page?.errors ?? []).filter(text => !/Failed to load resource/.test(text)), [], name);
 } catch (error) {
   const last = open.at(-1);
