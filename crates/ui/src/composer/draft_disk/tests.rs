@@ -334,6 +334,86 @@ fn a_new_draft_leaves_the_message_still_uploading_on_disk(cx: &mut TestAppContex
     assert_eq!(staged(&chat.composer, cx).len(), 1);
 }
 
+/// The engine keeps a refused message until its text is on disk as a draft,
+/// so a crash at any point leaves it in one of the two.
+#[gpui::test]
+fn a_refused_message_is_dropped_only_once_its_draft_is_saved(cx: &mut TestAppContext) {
+    use super::super::cloud::test_chat::answered;
+    use zuse_protocol::{methods, submit::OutgoingState};
+    let dir = tempfile::tempdir().unwrap();
+    launch(dir.path(), cx);
+    let mut chat = open_cloud(cx);
+    chat.send("Ship it", false, cx);
+    let request = chat.asked(methods::SUBMIT_MESSAGE, cx);
+    let refused = OutgoingState::Refused {
+        reason: "No room.".into(),
+    };
+    let refused = answered(&request["params"], refused);
+    chat.answer(&request, refused.clone(), cx);
+    let act = chat.asked(methods::ACT_ON_MESSAGE, cx);
+    assert_eq!(act["params"]["verb"], "dismiss");
+    let saved = draft_folders(&dir.path().join(DIRECTORY));
+    let record = std::fs::read_to_string(saved[0].join(FILE)).unwrap();
+    assert!(record.contains("Ship it"));
+
+    // It crashed before the engine forgot the message: one copy, not two.
+    launch(dir.path(), cx);
+    let mut chat = open_cloud(cx);
+    let earlier = chat.earlier.clone();
+    let mut refused = refused;
+    // (Another run of the app: this one's claim on the message is over.)
+    refused["submission"]["id"] = "another-run".into();
+    chat.stream(&earlier, serde_json::json!([refused]), cx);
+    chat.wait(Duration::from_secs(2), cx);
+    assert_eq!(chat.draft(cx), "Ship it");
+    let act = chat.asked(methods::ACT_ON_MESSAGE, cx);
+    assert_eq!(act["params"]["verb"], "dismiss");
+}
+
+/// Switching the workspace closes the chat. What was on its way is there
+/// when it opens again, wherever it was.
+#[gpui::test]
+fn a_chat_closed_in_the_middle_of_a_send_loses_nothing(cx: &mut TestAppContext) {
+    use super::super::cloud::test_chat::answered;
+    use serde_json::json;
+    use zuse_protocol::{methods, submit::OutgoingState};
+    // Its files still upload: it was never sent, so it is the draft again.
+    let dir = tempfile::tempdir().unwrap();
+    launch(dir.path(), cx);
+    let mut chat = open_cloud(cx);
+    let picture = attachments::stage_png_bytes("pasted.png".into(), b"only here".to_vec());
+    attach(&chat.composer, picture, cx);
+    chat.send("Ship it", false, cx);
+    chat.settle(cx);
+    let left = chat.reopen(cx);
+    chat.stream(&left, json!([]), cx);
+    assert_eq!(chat.draft(cx), "Ship it");
+    assert_eq!(staged(&chat.composer, cx)[0].bytes(), b"only here");
+
+    // Handed over: it is the engine's, and refused while nobody looked.
+    let dir = tempfile::tempdir().unwrap();
+    launch(dir.path(), cx);
+    let mut chat = open_cloud(cx);
+    chat.send("Ship that", false, cx);
+    let request = chat.asked(methods::SUBMIT_MESSAGE, cx);
+    let sending = answered(&request["params"], OutgoingState::Sending);
+    chat.answer(&request, sending.clone(), cx);
+    let old = chat.asked(methods::WATCH_MESSAGES, cx);
+    let left = chat.reopen(cx);
+    let refused = OutgoingState::Refused {
+        reason: "No room.".into(),
+    };
+    let refused = answered(&request["params"], refused);
+    chat.stream(&old, json!([refused.clone()]), cx);
+    assert_eq!(chat.draft(cx), "");
+    chat.stream(&left, json!([refused]), cx);
+    chat.wait(Duration::from_secs(2), cx);
+    assert_eq!(chat.draft(cx), "Ship that");
+    assert_eq!(records(dir.path()), 1);
+    let act = chat.asked(methods::ACT_ON_MESSAGE, cx);
+    assert_eq!(act["params"]["verb"], "dismiss");
+}
+
 /// 0.29.4 kept a cloud chat's whole settings with its draft. Its text and
 /// files still come back.
 #[gpui::test]

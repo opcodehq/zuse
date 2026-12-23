@@ -2248,7 +2248,7 @@ mod cached_tests {
         let chat = Chat::new(cx);
         let watch = chat.earlier.clone();
         let refused = answered(
-            &json!({"id":"old","conversation":{"chatId":"session"},"text":"Plot this",
+            &json!({"id":"old-files","conversation":{"chatId":"session"},"text":"Plot this",
                 "intent":"run","files":[{"path":"/data/uploads/a/sales.csv"}]}),
             OutgoingState::Refused {
                 reason: "No plan.".into(),
