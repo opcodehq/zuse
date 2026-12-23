@@ -302,8 +302,8 @@ import ZuseCore
           workspaceID: message.workspace, sessionID: message.session, messageID: message.id)
         let record = wire.json(
           "GET",
-          CloudMessages.recordsPath(
-            workspaceID: message.workspace, sessionID: message.session, ids: [message.id])
+          CloudMessages.path(workspaceID: message.workspace, sessionID: message.session)
+            + "?ids=" + message.id
         )["records"].array.first
         let revision = (record?["revision"].int ?? 0) - (step["stale"].bool ? 1 : 0)
         _ = wire.json(
@@ -380,9 +380,18 @@ import ZuseCore
       return [:]
     }
     if expect["accepted"] != .null {
+      // Chats are sent independently, so which of two chats' messages the server took first is
+      // nobody's to promise: the order is held within each chat, and the messages as a set.
+      func chats(_ labels: [String]) -> [String: [String]] {
+        Dictionary(grouping: labels) { label in
+          sent[label].map { $0.workspace + "/" + $0.session } ?? "?"
+        }
+      }
       let accepted = named(log["accepted"].array)
       let wanted = expect["accepted"].array.compactMap(\.string)
-      if accepted != wanted { wrong.append("accepted \(accepted), expected \(wanted)") }
+      if chats(accepted) != chats(wanted) {
+        wrong.append("accepted \(accepted), expected \(wanted)")
+      }
     }
     if expect["cancelledUnseen"] != .null {
       let unseen = named(log["cancelledUnseen"].array)

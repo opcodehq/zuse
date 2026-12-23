@@ -271,7 +271,7 @@ private struct Bench {
   }
 }
 
-@Test func whatTheServerAlreadyHasIsNotSentAgainAtLaunch() async throws {
+@Test func whatTheServerAlreadyHasIsAskedForAgainAtLaunchAndTakenOnce() async throws {
   let bench = try Bench()
   // Accepted, and the app died before the receipt.
   let row = try bench.row("m1")
@@ -280,13 +280,11 @@ private struct Bench {
   let outbox = bench.outbox()
   await outbox.start()
   try await bench.quiet()
-  #expect(bench.fake.accepted == ["m1"] && bench.fake.submits.count == 1)
-  // A read of the open chat settles rows the same way.
-  try await bench.store.send(try bench.row("m2"))
-  let record = try #require(MessageRecord(.object(["messageId": .string("m2"), "state": .string("cancelled")])))
-  await outbox.reconcile(sessionID: "s", records: [record])
+  // Only the message's own answer takes its row away: the same bytes again, taken once.
+  #expect(bench.fake.accepted == ["m1"] && bench.fake.submits.count == 2)
+  #expect(Set(bench.fake.submits.map(\.body)).count == 1)
   let saved = try await bench.store.load("s")
-  #expect(saved.outbox?.isEmpty == true && saved.draft == "Hi")
+  #expect(saved.outbox?.isEmpty == true && saved.draft == "")
 }
 
 @Test func messagesOfAnEarlierVersionGoOutUnderTheirOwnIds() async throws {

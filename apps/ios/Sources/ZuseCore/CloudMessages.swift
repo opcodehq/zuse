@@ -44,15 +44,11 @@ public enum CloudMessages {
   public static func actPath(workspaceID: String, sessionID: String, messageID: String) -> String {
     path(workspaceID: workspaceID, sessionID: sessionID) + "/\(segment(messageID))/act"
   }
-  /// Records changed after `since`, or those named; with neither, all that matter now.
-  public static func recordsPath(
-    workspaceID: String, sessionID: String, since: Int? = nil, ids: [String] = []
-  ) -> String {
-    var query: [String] = []
-    if let since { query.append("since=\(since)") }
-    if !ids.isEmpty { query.append("ids=" + ids.map(segment).joined(separator: ",")) }
-    let path = path(workspaceID: workspaceID, sessionID: sessionID)
-    return query.isEmpty ? path : path + "?" + query.joined(separator: "&")
+  /// Records changed after `since`; without it, all that matter now.
+  public static func recordsPath(workspaceID: String, sessionID: String, since: Int? = nil)
+    -> String
+  {
+    path(workspaceID: workspaceID, sessionID: sessionID) + (since.map { "?since=\($0)" } ?? "")
   }
   /// Where a message's files are on the chat's computer.
   public static func files(_ attachments: [JSONValue]) throws -> [String] {

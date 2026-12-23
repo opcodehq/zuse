@@ -3132,7 +3132,6 @@ private struct CloudLaunch {
       more = fresh.merge(read) && fresh.revision != since
       show(fresh, of: sessionID)
     }
-    await outboxes[workspaceID]?.reconcile(sessionID: sessionID, records: conversation.records)
   }
   private func showQueue(_ fresh: MessageQueue) {
     if fresh != queue { queue = fresh }

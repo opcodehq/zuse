@@ -79,10 +79,6 @@ private func entries(_ fixture: JSONValue) -> [(name: String, value: JSONValue)]
   #expect(
     CloudMessages.recordsPath(workspaceID: "ws-1", sessionID: "session-1", since: 41)
       == requests["read-since"]["path"].string)
-  #expect(
-    CloudMessages.recordsPath(
-      workspaceID: "ws-1", sessionID: "session-1", ids: ["message-1", "message-2"])
-      == "/v1/cloud/workspaces/ws-1/conversations/session-1/messages?ids=message-1,message-2")
 }
 
 @Test func aMessageIsTheSameBytesEveryTimeItIsBuilt() throws {
@@ -231,9 +227,6 @@ private func traceFixture(_ name: String) throws -> [JSONValue] {
   #expect(chat.queue.rows.isEmpty && chat.records.count == 2 && chat.settings?.revision == 41)
   // Nothing in a read is required.
   #expect(!chat.merge(.null) && !chat.merge(json("{}")) && chat.records.count == 2)
-  #expect(
-    CloudMessages.recordsPath(workspaceID: "w", sessionID: "s", since: 5, ids: ["a", "b-1"])
-      == "/v1/cloud/workspaces/w/conversations/s/messages?since=5&ids=a,b-1")
 }
 
 @Test func whatAMessageWaitsForDecidesWhereItShows() {

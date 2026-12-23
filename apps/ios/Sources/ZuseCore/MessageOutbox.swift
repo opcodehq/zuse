@@ -168,7 +168,8 @@ extension ArchiveStore {
 }
 
 /// Sends a cloud workspace's messages: each row's own bytes, again and again, until the server
-/// answers with a receipt or a refusal. One lane per chat keeps their order. Nothing here belongs
+/// answers with a receipt or a refusal: only its own answer takes a row away, never a read, so
+/// the next message never goes before it. One lane per chat keeps their order. Nothing here belongs
 /// to a view, a connection or the chat that happens to be open; only `stop` ends it.
 public actor MessageOutbox {
   public enum Event: Sendable, Equatable {
@@ -220,7 +221,7 @@ public actor MessageOutbox {
   /// Picks up every chat with rows: at launch, and whenever the app is in front again.
   public func start() async {
     guard !stopped else { return }
-    for sessionID in (try? await store.outboxSessions()) ?? [] { kick(sessionID, launch: true) }
+    for sessionID in (try? await store.outboxSessions()) ?? [] { kick(sessionID) }
   }
   /// Ends every lane, as signing out or the app's own end does. What is saved stays saved.
   public func stop() {
@@ -247,30 +248,17 @@ public actor MessageOutbox {
     try await store.settleOutbox(messageID, sessionID: sessionID)
     await notify(.changed(sessionID: sessionID))
   }
-  /// A row whose message the server has a record of is the server's.
-  public func reconcile(sessionID: String, records: [MessageRecord]) async {
-    guard let rows = try? await store.outbox(sessionID) else { return }
-    for row in rows where row.refusal == nil {
-      guard let record = records.first(where: { $0.messageID == row.messageID }),
-        // A cancel is the server's to answer, not a read's.
-        row.cancelling == nil || record.state == .cancelled
-      else { continue }
-      await settle(row, cancelled: record.state == .cancelled)
-    }
-  }
   /// The chat's rows, and which of them have gone unanswered so far.
   public func rows(_ sessionID: String) async -> (rows: [OutboxRow], unanswered: Set<String>) {
     ((try? await store.outbox(sessionID)) ?? [], unanswered)
   }
 
-  private func kick(_ sessionID: String, launch: Bool = false) {
+  private func kick(_ sessionID: String) {
     kicked.insert(sessionID)
     guard !stopped, lanes[sessionID] == nil else { return }
-    lanes[sessionID] = Task { await run(sessionID, launch: launch) }
+    lanes[sessionID] = Task { await run(sessionID) }
   }
-  private func run(_ sessionID: String, launch: Bool) async {
-    // Rows from an earlier launch may be the server's already.
-    if launch { await readFirst(sessionID) }
+  private func run(_ sessionID: String) async {
     var misses = 0
     while !stopped, !Task.isCancelled {
       kicked.remove(sessionID)
@@ -291,19 +279,6 @@ public actor MessageOutbox {
       }
     }
     if !stopped { lanes[sessionID] = nil }
-  }
-  /// What the server has already need not be sent again.
-  private func readFirst(_ sessionID: String) async {
-    let ids = ((try? await store.outbox(sessionID)) ?? []).filter { $0.refusal == nil }.map(\.id)
-    guard !ids.isEmpty,
-      let reply = await transport(
-        "GET",
-        CloudMessages.recordsPath(workspaceID: workspaceID, sessionID: sessionID, ids: ids), nil),
-      reply.status == 200, let read = try? JSONDecoder().decode(JSONValue.self, from: reply.body),
-      !stopped
-    else { return }
-    await reconcile(
-      sessionID: sessionID, records: read["records"].array.compactMap(MessageRecord.init))
   }
   /// True once the server answered for the row.
   private func attempt(_ row: OutboxRow) async -> Bool {
