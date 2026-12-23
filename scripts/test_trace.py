@@ -252,6 +252,39 @@ class Reads(unittest.TestCase):
             self.assertNotIn(word, sent["script"].replace("2>&1", "").replace("2>/dev/null", ""))
 
 
+class Source(unittest.TestCase):
+    """Which log a container is read from is decided once, by how the
+    container logs now. After a rollback from the host journal to json-file
+    the journal still holds old lines; they must not hide the current ones."""
+
+    def read(self, driver):
+        import os
+        import stat
+        import tempfile
+        with tempfile.TemporaryDirectory() as folder:
+            stubs = {
+                "docker": '#!/bin/sh\nif [ "$1" = inspect ]; then echo "%s"; else echo "2026-12-23T11:05:00.000000000Z 2026-12-23T11:05:00.000000Z  INFO zuse: from-docker workspace=%s"; fi\n' % (driver, WS),
+                "journalctl": '#!/bin/sh\necho "2026-12-23T11:04:00.000000Z  INFO zuse: from-journal workspace=%s"\n' % WS,
+            }
+            for name, body in stubs.items():
+                path = pathlib.Path(folder) / name
+                path.write_text(body)
+                path.chmod(path.stat().st_mode | stat.S_IEXEC)
+            before = os.environ["PATH"]
+            os.environ["PATH"] = folder + os.pathsep + before
+            try:
+                found = trace.Server("staging", "local", None, None).logs(at("2026-12-23T11:00:00Z"), at("2026-12-23T11:10:00Z"), {WS}, None, 100)
+            finally:
+                os.environ["PATH"] = before
+        return sorted({line.split("zuse: ")[1].split()[0] for lines in found.values() for line in lines})
+
+    def test_a_container_on_json_file_is_read_from_docker_even_when_the_journal_has_old_lines(self):
+        self.assertEqual(self.read("json-file"), ["from-docker"])
+
+    def test_a_container_on_the_journal_is_read_from_the_journal(self):
+        self.assertEqual(self.read("journald"), ["from-journal"])
+
+
 class Stored(unittest.TestCase):
     def test_records_become_entries_and_widen_the_search(self):
         rows = {

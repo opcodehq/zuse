@@ -137,6 +137,106 @@
    "forbidden": [
     "sid%3Dabc123"
    ]
+  },
+  {
+   "name": "unquoted text",
+   "line": "turn start text=hello world this is private model=x",
+   "forbidden": [
+    "hello",
+    "world this is private"
+   ]
+  },
+  {
+   "name": "unquoted passphrase",
+   "line": "login password=my pass phrase here",
+   "forbidden": [
+    "my pass",
+    "phrase here"
+   ]
+  },
+  {
+   "name": "authorization token scheme",
+   "line": "Authorization: Token abcdef1234567890",
+   "forbidden": [
+    "abcdef1234567890"
+   ]
+  },
+  {
+   "name": "authorization other scheme",
+   "line": "request failed authorization=Negotiate YIIabc123 trailing",
+   "forbidden": [
+    "YIIabc123",
+    "trailing"
+   ]
+  },
+  {
+   "name": "labelled path",
+   "line": "open failed path=/home/zuse/work/acme-merger-plan.docx",
+   "forbidden": [
+    "acme-merger-plan",
+    "/home/zuse/work"
+   ]
+  },
+  {
+   "name": "labelled name",
+   "line": "upload name=\"Quarterly layoffs.xlsx\" size=3",
+   "forbidden": [
+    "Quarterly",
+    "layoffs"
+   ]
+  },
+  {
+   "name": "file in url path",
+   "line": "GET https://files.example.com/u/42/acme-merger-plan.docx",
+   "forbidden": [
+    "acme-merger-plan",
+    "/u/42"
+   ]
+  },
+  {
+   "name": "quoted free text",
+   "line": "user said: \"please fire the whole team\"",
+   "forbidden": [
+    "please fire",
+    "whole team"
+   ]
+  },
+  {
+   "name": "parenthesised text",
+   "line": "(message)=(delete everything now)",
+   "forbidden": [
+    "delete everything"
+   ]
+  },
+  {
+   "name": "short secret by name",
+   "line": "CLOUD_DATA_ENCRYPTION_KEY=0123456789abcdef0123456789abcdef",
+   "forbidden": [
+    "0123456789abcdef"
+   ]
+  },
+  {
+   "name": "short api key",
+   "line": "key=AIzaSyA1234567890abcdefghijklmnopqrstuv",
+   "forbidden": [
+    "AIzaSyA"
+   ]
+  },
+  {
+   "name": "unlabelled file",
+   "line": "could not read salary-2026.xlsx today",
+   "forbidden": [
+    "salary-2026"
+   ]
+  },
+  {
+   "name": "unlabelled path",
+   "line": "reading /Users/sam/Documents/offer letter.pdf failed",
+   "forbidden": [
+    "/Users/sam",
+    "offer",
+    "letter.pdf"
+   ]
   }
  ],
  "kept": [
@@ -147,6 +247,9 @@
   "code=\"cloud_task_command_not_found\" status=404 duration_ms=739",
   "route=/v1/cloud/workspaces/{id}/task-commands/queue",
   "operation=\"d02a119a-e2bd-4566-9814-05d692bdabd1\" machine=20d87c16-1551-4c80-8171-ae14832815f1",
-  "https://api.example.com/v1/cloud/workspaces"
+  "https://api.example.com",
+  "error=\"connection refused (os error 111)\" status=503",
+  "reason=\"workspace generation changed\" code=4101",
+  "panicked at crates/engine/src/submit/mod.rs:285"
  ]
 }
