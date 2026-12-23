@@ -129,6 +129,9 @@ pub(super) enum Step {
     /// A resume in flight finds the computer archived and restores it: it
     /// comes up on a new disk.
     WakeRestored,
+    /// Nothing happens for the longest a computer may stay awake: its
+    /// runtime is there and says nothing of what it took.
+    Quiet,
     /// A request of a released app that is no message: pause, or an edit
     /// lease.
     OldApp {
@@ -185,6 +188,8 @@ pub(super) struct World<'a> {
     owns: u32,
     /// Times it told the server again of one the server already has.
     retold: u32,
+    /// Times the computer sat silent past the quiet limit.
+    quiets: u32,
     /// Acts pressed so far: each has its own identity.
     pressed: u32,
     /// The clock passed the age at which today's server deletes a file.
@@ -258,6 +263,7 @@ impl<'a> World<'a> {
             lease_refused: None,
             owns: 0,
             retold: 0,
+            quiets: 0,
             pressed: 0,
             expired: false,
             disk: None,
@@ -507,6 +513,9 @@ impl<'a> World<'a> {
             steps.push((1, Step::Sweep(server)));
             if !self.computer.alive && machine == Machine::Up {
                 steps.push((3, Step::Backstop(server)));
+            } else if machine == Machine::Up {
+                // A computer that is there can be quiet for too long too.
+                steps.push((1, Step::Backstop(server)));
             }
         }
         if self.computer.alive && machine == Machine::Up {
@@ -624,6 +633,9 @@ impl<'a> World<'a> {
             if self.replaces < 2 {
                 steps.push((1, Step::WakeRestored));
             }
+        }
+        if self.computer.alive && machine == Machine::Up && self.quiets < 1 {
+            steps.push((1, Step::Quiet));
         }
         steps.push((3, Step::Tick(1_000)));
         steps.push((3, Step::Tick(31_000)));
@@ -1692,6 +1704,18 @@ impl<'a> World<'a> {
                         );
                     }
                 }
+            }
+            Step::Quiet => {
+                self.quiets += 1;
+                let ms = server::quiet_limit(&self.servers[0]);
+                self.clock += ms;
+                if self.computer.alive && self.machine() == Machine::Up {
+                    lifecycle::renew(self.db, self.clock).await;
+                }
+                self.say(
+                    "clock",
+                    format!("+{ms}ms: the computer is there and says nothing"),
+                );
             }
             Step::Tick(ms) => {
                 self.clock += ms;
