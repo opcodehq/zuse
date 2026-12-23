@@ -139,7 +139,7 @@ try {
   // 5. An issue gets assigned; the chat starts on its own.
   await page.eval(`(document.querySelector('[aria-label="Close dialog"]')?.click(), true)`);
   issue("jira", "WEB-142").mine = true;
-  await until(async () => (await engine.rpc("automation.runs", { automationId: (await row("Start on My Jira Issues")).id })).some((run) => run.status === "completed"), "the Jira run", 150);
+  await until(async () => (await engine.rpc("automation.runs", { id: (await row("Start on My Jira Issues")).id, limit: 50 })).some((run) => run.status === "completed"), "the Jira run", 150);
   await until(() => issue("jira", "WEB-142").status === "In Review", "the pull request to be reported", 150);
   await press("Automations");
   await press("More actions");
@@ -160,7 +160,7 @@ try {
   assert.equal(written.length, 2, JSON.stringify(written));
   assert.match(written[0].body, /zuse:\/\/open\/chat\//);
   assert.match(written[1].body, /pull\/318/);
-  assert.equal((await engine.rpc("automation.runs", { automationId: (await row("Start on My Jira Issues")).id })).length, 1);
+  assert.equal((await engine.rpc("automation.runs", { id: (await row("Start on My Jira Issues")).id, limit: 50 })).length, 1);
 
   // 7. The same from Linear.
   await press("Automations");
@@ -171,7 +171,7 @@ try {
   assert.equal(await problem("Start on My Linear Issues"), null);
   issue("linear", "APP-57").mine = true;
   await until(() => issue("linear", "APP-57").comments.some((entry) => /pull\/319/.test(entry.body)), "the Linear comments", 180);
-  const [run] = await engine.rpc("automation.runs", { automationId: (await row("Start on My Linear Issues")).id });
+  const [run] = await engine.rpc("automation.runs", { id: (await row("Start on My Linear Issues")).id, limit: 50 });
   assert.equal(run.source, "linear");
   await page.eval(`([...document.querySelectorAll('.sb-row')].find(e => e.textContent.includes("APP-57")).click(), true)`);
   await page.waitFor(has("The cart icon now updates"), 30000);

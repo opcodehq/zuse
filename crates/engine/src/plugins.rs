@@ -555,12 +555,7 @@ impl Plugins {
         let hosted = async {
             self.client(&credential.subject)
                 .await?
-                .tools_in_tenant(
-                    &tenant,
-                    request,
-                    true,
-                    &self.account.session_cancellation(),
-                )
+                .tools_in_tenant(&tenant, request, true, &self.account.session_cancellation())
                 .await
         };
         match request {

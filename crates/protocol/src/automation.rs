@@ -17,7 +17,15 @@ pub const ISSUE: &str = "automation.issue";
 pub fn handles(method: &str) -> bool {
     matches!(
         method,
-        LIST | GET | SAVE | DELETE | RUN | RUNS | CANCEL | DISPATCH | CAPABILITIES | TEMPLATES
+        LIST | GET
+            | SAVE
+            | DELETE
+            | RUN
+            | RUNS
+            | CANCEL
+            | DISPATCH
+            | CAPABILITIES
+            | TEMPLATES
             | ISSUE
     )
 }

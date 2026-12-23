@@ -217,15 +217,31 @@ fn issue_triggers_match_their_tracker_event_project_label_and_status() {
     let web = ("project", "WEB");
     assert!(hit(&issue_event("jira", "assigned", &[web])));
     assert!(!hit(&issue_event("linear", "assigned", &[web])));
-    assert!(!hit(&issue_event("jira", "assigned", &[("project", "OPS")])));
+    assert!(!hit(&issue_event(
+        "jira",
+        "assigned",
+        &[("project", "OPS")]
+    )));
     assert!(hit(&issue_event(
         "jira",
         "labeled",
         &[web, ("labels", "bug\nagent")]
     )));
-    assert!(!hit(&issue_event("jira", "labeled", &[web, ("labels", "agents")])));
-    assert!(hit(&issue_event("jira", "status", &[web, ("status", "to do")])));
-    assert!(!hit(&issue_event("jira", "status", &[web, ("status", "Done")])));
+    assert!(!hit(&issue_event(
+        "jira",
+        "labeled",
+        &[web, ("labels", "agents")]
+    )));
+    assert!(hit(&issue_event(
+        "jira",
+        "status",
+        &[web, ("status", "to do")]
+    )));
+    assert!(!hit(&issue_event(
+        "jira",
+        "status",
+        &[web, ("status", "Done")]
+    )));
     assert!(!hit(&issue_event("jira", "created", &[web])));
 }
 #[test]

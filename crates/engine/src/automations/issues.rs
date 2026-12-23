@@ -193,7 +193,11 @@ fn identity(issue: &TrackedIssue) -> String {
 /// The chat title of a run an issue started.
 pub(super) fn chat_title(event: &AutomationDispatch) -> Option<String> {
     IssueTracker::from_source(&event.source)?;
-    let title = format!("{} {}", event.context.get("key")?, event.context.get("title")?);
+    let title = format!(
+        "{} {}",
+        event.context.get("key")?,
+        event.context.get("title")?
+    );
     Some(zuse_automations::bounded_text(&title, 200))
 }
 fn triggers(config: &AutomationConfig) -> Vec<AutomationTrigger> {

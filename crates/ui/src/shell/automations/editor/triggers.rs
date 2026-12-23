@@ -469,10 +469,12 @@ impl Shell {
         let draft = &editor.triggers[index];
         let waits = |event: &str| rules.events.iter().any(|e| e == event);
         let input = |label: &'static str, input: &Entity<ComposerInput>| {
-            div()
-                .flex_1()
-                .min_w_0()
-                .child(c::field(theme, label, c::input_frame(theme, input, false), None))
+            div().flex_1().min_w_0().child(c::field(
+                theme,
+                label,
+                c::input_frame(theme, input, false),
+                None,
+            ))
         };
         let missing = f::issue_error(rules).filter(|_| !rules.events.is_empty());
         div()
@@ -494,7 +496,9 @@ impl Shell {
                 )
             })
             .when(editor.attempted, |el| {
-                el.when_some(missing, |el, text| el.child(c::field_error(theme, text.into())))
+                el.when_some(missing, |el, text| {
+                    el.child(c::field_error(theme, text.into()))
+                })
             })
             .child(
                 div()

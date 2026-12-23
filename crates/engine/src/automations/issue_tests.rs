@@ -7,9 +7,7 @@ use crate::{EngineCore, EngineProfile, HarnessRegistry, issue_tracker::IssueTool
 use axum::{Json, Router, extract::State as Shared, http::StatusCode, routing::post};
 use serde_json::{Value, json};
 use zuse_plugins::{PluginClient, PluginCredential, PluginCredentials, PluginError};
-use zuse_protocol::{
-    AgentEvent, ChatConfig, HarnessId, plugins::PluginToolRequest,
-};
+use zuse_protocol::{AgentEvent, ChatConfig, HarnessId, plugins::PluginToolRequest};
 use zuse_providers::mock::MockHarness;
 
 #[derive(Clone)]
@@ -47,15 +45,20 @@ fn with<T>(fake: &Fake, change: impl FnOnce(&mut Account) -> T) -> T {
 
 fn schema(tool: &str) -> Value {
     let names: &[&str] = match tool {
-        "searchJiraIssuesUsingJql" => {
-            &["cloudId", "jql", "maxResults", "nextPageToken", "fields"]
-        }
+        "searchJiraIssuesUsingJql" => &["cloudId", "jql", "maxResults", "nextPageToken", "fields"],
         "getJiraIssue" => &["cloudId", "issueIdOrKey", "fields"],
         "addCommentToJiraIssue" => &["cloudId", "issueIdOrKey", "commentBody"],
         "getTransitionsForJiraIssue" => &["cloudId", "issueIdOrKey"],
         "transitionJiraIssue" => &["cloudId", "issueIdOrKey"],
         "list_issues" => &[
-            "assignee", "label", "state", "team", "updatedAt", "limit", "cursor", "orderBy",
+            "assignee",
+            "label",
+            "state",
+            "team",
+            "updatedAt",
+            "limit",
+            "cursor",
+            "orderBy",
         ],
         "get_issue" => &["id"],
         "list_comments" => &["issueId"],
@@ -94,7 +97,11 @@ fn linear_json(issue: &Issue) -> Value {
     json!({"id":issue.key,"title":issue.title,"description":"It breaks","status":issue.status,"labels":issue.labels,
         "url":format!("https://linear.app/acme/issue/{}", issue.key),"attachments":[{"title":"Trace","url":"https://example.com/trace"}]})
 }
-fn answer(account: &mut Account, tool: &str, arguments: &Value) -> std::result::Result<Value, String> {
+fn answer(
+    account: &mut Account,
+    tool: &str,
+    arguments: &Value,
+) -> std::result::Result<Value, String> {
     let of = |name: &str| arguments[name].as_str().unwrap_or_default().to_owned();
     fn find<'a>(all: &'a mut [Issue], key: &str) -> std::result::Result<&'a mut Issue, String> {
         all.iter_mut()

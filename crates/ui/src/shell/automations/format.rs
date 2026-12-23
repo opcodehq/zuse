@@ -159,9 +159,7 @@ pub(super) fn new_issue_trigger(event: &str) -> IssueTrigger {
 }
 
 /// What an issue trigger still needs before the host accepts it.
-pub(super) fn issue_error(
-    rules: &IssueTrigger,
-) -> Option<&'static str> {
+pub(super) fn issue_error(rules: &IssueTrigger) -> Option<&'static str> {
     let waits = |event: &str| rules.events.iter().any(|e| e == event);
     if rules.events.is_empty() {
         Some("Choose at least one event.")
@@ -687,7 +685,10 @@ pub(super) fn status(record: &a::Automation) -> String {
 
 /// The issue tracker whose account keeps a row that is on from working.
 pub(super) fn connect_target(record: &a::Automation) -> Option<&'static str> {
-    let problem = record.problem.as_deref().filter(|_| record.config.enabled)?;
+    let problem = record
+        .problem
+        .as_deref()
+        .filter(|_| record.config.enabled)?;
     [IssueTracker::Linear, IssueTracker::Jira]
         .into_iter()
         .map(IssueTracker::name)
@@ -784,8 +785,7 @@ mod status_tests {
                 "agent":{"harness":"codex","model":null,"reasoning":null,"modelOptions":{},"sandbox":"workspace-write"}}
         }))
         .unwrap();
-        record.problem =
-            Some("Jira isn't connected. Ask for it in a chat to connect it.".into());
+        record.problem = Some("Jira isn't connected. Ask for it in a chat to connect it.".into());
         assert_eq!(status(&record), "Needs attention");
         assert_eq!(connect_target(&record), Some("Jira"));
         record.config.enabled = false;

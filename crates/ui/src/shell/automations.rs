@@ -1357,29 +1357,31 @@ impl Shell {
                     })),
                 )
             })
-            .when(connect.is_none(), |el| el.child(
-                div()
-                    .id(SharedString::from(format!(
-                        "automation-status-{}",
-                        record.id
-                    )))
-                    .when_some(note, |el, note| {
-                        el.tooltip(crate::settings::widgets::text_tooltip(note))
-                    })
-                    .flex_none()
-                    .w(px(128.0))
-                    .truncate()
-                    .text_right()
-                    .text_size(controls::xxs())
-                    .text_color(if record.needs_approval {
-                        theme.text
-                    } else if paused {
-                        theme.danger
-                    } else {
-                        theme.text_muted
-                    })
-                    .child(status),
-            ))
+            .when(connect.is_none(), |el| {
+                el.child(
+                    div()
+                        .id(SharedString::from(format!(
+                            "automation-status-{}",
+                            record.id
+                        )))
+                        .when_some(note, |el, note| {
+                            el.tooltip(crate::settings::widgets::text_tooltip(note))
+                        })
+                        .flex_none()
+                        .w(px(128.0))
+                        .truncate()
+                        .text_right()
+                        .text_size(controls::xxs())
+                        .text_color(if record.needs_approval {
+                            theme.text
+                        } else if paused {
+                            theme.danger
+                        } else {
+                            theme.text_muted
+                        })
+                        .child(status),
+                )
+            })
             .child(
                 controls::switch(
                     theme,

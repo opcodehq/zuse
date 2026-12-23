@@ -104,9 +104,8 @@ fn unwrap(value: Value) -> std::result::Result<Value, String> {
     if value["structuredContent"].is_object() {
         return Ok(value["structuredContent"].clone());
     }
-    let parse = |text: &str| {
-        serde_json::from_str(text).unwrap_or_else(|_| Value::String(text.to_owned()))
-    };
+    let parse =
+        |text: &str| serde_json::from_str(text).unwrap_or_else(|_| Value::String(text.to_owned()));
     if value["content"].is_array() {
         return Ok(parse(&texts.join("\n")));
     }
@@ -138,9 +137,14 @@ fn properties(value: &Value, depth: usize) -> Option<Map<String, Value>> {
 }
 fn unauthorized(text: &str) -> bool {
     let text = text.to_lowercase();
-    ["unauthorized", "401", "invalid_token", "authentication required"]
-        .iter()
-        .any(|sign| text.contains(sign))
+    [
+        "unauthorized",
+        "401",
+        "invalid_token",
+        "authentication required",
+    ]
+    .iter()
+    .any(|sign| text.contains(sign))
 }
 
 impl Tracker {
@@ -159,9 +163,7 @@ impl Tracker {
             let of = |key: &str| row[key].as_str().unwrap_or_default().to_owned();
             let (id, label, connection) = (of("pluginId"), of("label"), of("connectionId"));
             if connection.is_empty()
-                || !ids
-                    .iter()
-                    .any(|name| id == *name || plain(&label) == *name)
+                || !ids.iter().any(|name| id == *name || plain(&label) == *name)
             {
                 continue;
             }
@@ -206,10 +208,16 @@ impl Tracker {
     }
     async fn read_sites(&self) -> Result<Vec<Site>> {
         let value = self
-            .call(&["getAccessibleAtlassianResources"], "list its sites", vec![])
+            .call(
+                &["getAccessibleAtlassianResources"],
+                "list its sites",
+                vec![],
+            )
             .await?;
         let mut sites: Vec<Site> = Vec::new();
-        for row in rows(&value, |row| row["id"].is_string() && row["url"].is_string()) {
+        for row in rows(&value, |row| {
+            row["id"].is_string() && row["url"].is_string()
+        }) {
             let id = row["id"].as_str().unwrap_or_default();
             if !sites.iter().any(|site| site.id == id) {
                 sites.push(Site {
@@ -228,7 +236,9 @@ impl Tracker {
         Ok(sites)
     }
     fn address(&self, names: &[&str]) -> Option<&String> {
-        names.iter().find_map(|name| self.addresses.get(&plain(name)))
+        names
+            .iter()
+            .find_map(|name| self.addresses.get(&plain(name)))
     }
     async fn schema(&self, address: &str) -> Result<Option<Map<String, Value>>> {
         let known = self
@@ -323,7 +333,12 @@ impl Tracker {
         let list = |values: &[String]| {
             values
                 .iter()
-                .map(|v| format!("\"{}\"", v.trim().replace('\\', "\\\\").replace('"', "\\\"")))
+                .map(|v| {
+                    format!(
+                        "\"{}\"",
+                        v.trim().replace('\\', "\\\\").replace('"', "\\\"")
+                    )
+                })
                 .collect::<Vec<_>>()
                 .join(", ")
         };
@@ -366,12 +381,12 @@ impl Tracker {
                 let value = self
                     .call(&["searchJiraIssuesUsingJql"], "search issues", arguments)
                     .await?;
-                let rows = rows(&value, |row| row["key"].is_string() && row["fields"].is_object());
+                let rows = rows(&value, |row| {
+                    row["key"].is_string() && row["fields"].is_object()
+                });
                 let full = rows.len() >= PAGE;
-                all.issues.extend(
-                    rows.into_iter()
-                        .filter_map(|row| jira_issue(row, site)),
-                );
+                all.issues
+                    .extend(rows.into_iter().filter_map(|row| jira_issue(row, site)));
                 match field(&value, &["nextPageToken"], 3) {
                     Some(next) if number < MAX_PAGES && next.is_string() => {
                         page = Some(next.clone())
@@ -429,7 +444,9 @@ impl Tracker {
                 let value = self
                     .call(&["list_issues"], "search issues", arguments)
                     .await?;
-                let rows = rows(&value, |row| linear_key(row).is_some() && row["title"].is_string());
+                let rows = rows(&value, |row| {
+                    linear_key(row).is_some() && row["title"].is_string()
+                });
                 let full = rows.len() >= PAGE;
                 all.issues.extend(
                     rows.into_iter()
