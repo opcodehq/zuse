@@ -76,14 +76,39 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
     /** Follow-ups waiting for the agent to finish its turn, as the chat's computer keeps them. */
     var queue by mutableStateOf(MessageQueue())
         private set
-    /** The open cloud chat's messages and settings, as the server last said. */
+    /** The open cloud chat's messages and settings, as the server's records last said. */
     private var conversation by mutableStateOf<CloudConversation?>(null)
+    /** The open cloud chat's transcript as the server keeps it, until its computer answers. */
     private var cloudRead: CloudRead? = null
     private var cloudJob: Job? = null
 
     /** The cloud takes the open chat's messages itself, whether or not its computer is there. */
     val cloudTakesMessages: Boolean
-        get() = source is Source.Cloud && conversation?.records != null
+        get() = source is Source.Cloud
+
+    /** The open cloud chat's messages on their way to the server, and those it refused. */
+    private val outboxRows = mutableStateListOf<OutboxRow>()
+
+    private fun shownIds(): HashSet<String> {
+        val shown = HashSet<String>()
+        messages.takeLast(500).forEach { row ->
+            shown.add(row.id)
+            row.content.text("_entryId")?.let(shown::add)
+        }
+        return shown
+    }
+
+    /** Sent from here and not answered yet: shown once, until the server or the transcript has it. */
+    val sendingMessages: List<OutboxRow>
+        get() {
+            if (outboxRows.none { it.refusal == null }) return emptyList()
+            val shown = shownIds()
+            return outboxRows.filter { it.refusal == null && it.messageId !in shown && conversation?.has(it.messageId) != true }
+        }
+
+    /** What the server refused: back in the composer, with why. */
+    val refusedMessages: List<OutboxRow>
+        get() = outboxRows.filter { it.refusal != null }
 
     /**
      * What the server has for the chat's computer and the transcript doesn't show yet, from here or
@@ -91,13 +116,9 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
      */
     val recordedMessages: List<MessageRecord>
         get() {
-            val records = conversation?.records?.filter { it.onItsWay }.orEmpty()
+            val records = conversation?.records.orEmpty().filter { it.onItsWay }
             if (records.isEmpty() || launchMessage != null) return emptyList()
-            val shown = pending.mapTo(HashSet()) { it.messageId }
-            messages.takeLast(500).forEach { row ->
-                shown.add(row.id)
-                row.content.text("_entryId")?.let(shown::add)
-            }
+            val shown = shownIds()
             return records.filter { it.messageId !in shown }
         }
 
@@ -107,8 +128,6 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
 
     /** Queued messages being steered, sent or removed. */
     val actingOnQueue = mutableStateListOf<String>()
-    /** Cloud chats whose runtime only takes commands through the cloud API. */
-    private val admittedWorkspaces = HashSet<String>()
     val branches = mutableStateListOf<Branch>()
     val patches = mutableStateListOf<Patch>()
     val pending = mutableStateListOf<PendingMessage>()
@@ -256,6 +275,8 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
     private var diffJob: Job? = null
     private var inputJob: Job? = null
     private var draftRevision = 0L
+    /** The saved draft's revision when this last read or wrote it: what the outbox gave back since is newer. */
+    private var savedDraftRevision = 0L
     private var formRevision = 0L
     private var flushRequested = false
     private val requestedRetries = HashSet<String>()
@@ -304,6 +325,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
     private val sessionModelOptions = mutableStateMapOf<String, Map<String, String>>()
 
     init {
+        viewModelScope.launch { app.outbox.events.collect(::outboxChanged) }
         action {
             vault.read("devices")?.let {
                 devices.addAll(WireJson.decodeFromString<List<SavedDevice>>(it))
@@ -325,6 +347,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
             }
             account.hydrate()
             signedIn = account.signedIn
+            startOutbox()
             // Records from before the vault kept an index join it, so deleting the account can
             // tell them apart.
             if (vault.hasUnindexed()) runCatching { vault.adopt(accountLegacyRecords()) }
@@ -370,6 +393,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
             action {
                 account.callback(uri)
                 signedIn = account.signedIn
+                startOutbox()
                 refreshCloud()
             }
         else pairingLink = uri.toString()
@@ -484,6 +508,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
     fun signOut() = action { clearAccount() }
 
     private suspend fun clearAccount() {
+        app.outbox.stop()
         if (source is Source.Cloud || source is Source.Computer) disconnect()
         val identity = account.identity
         // The account's chats as kept on this phone, as iPhone erases its archives on signing out.
@@ -1888,6 +1913,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
                     allConnections.forEach { it.close() }
                 }
         } else {
+            action { startOutbox() }
             backgroundJob?.cancel()
             backgroundJob = null
             allConnections.forEach {
@@ -1973,6 +1999,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         messages.clear()
         rowIndices.clear()
         pending.clear()
+        outboxRows.clear()
         attachments.clear()
         respondedUi.clear()
         uiDrafts.clear()
@@ -2234,6 +2261,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
             rowIndices.clear()
             draft = ""
             pending.clear()
+            outboxRows.clear()
             attachments.clear()
             respondedUi.clear()
             uiDrafts.clear()
@@ -2248,6 +2276,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
                         draft = metadata.draft
                         draftRevision = metadata.draftRevision
                     }
+                    savedDraftRevision = metadata.draftRevision
                     if (!same || metadata.formRevision > formRevision) {
                         uiDrafts.clear()
                         uiDrafts.putAll(metadata.uiDrafts)
@@ -2255,6 +2284,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
                     }
                     pending.clear()
                     pending.addAll(metadata.pending)
+                    showOutbox(metadata.outbox)
                     attachments.clear()
                     attachments.addAll(metadata.attachments)
                     respondedUi.clear()
@@ -2520,31 +2550,33 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         inputJob?.cancel()
         draftRevision++
         val submittedInputs = inputsSnapshot().copy(draft = "")
+        val sent: (SessionMetadata) -> SessionMetadata = {
+            it.copy(attachments = it.attachments.filterNot { ref -> ref in refs }).withInputs(submittedInputs)
+        }
         try {
-            // Written while the agent works, it waits in the chat's queue for the turn to end.
-            val item =
-                PendingMessage(
-                    uuid(),
-                    uuid(),
-                    session.id,
-                    text.trim(),
-                    attachments = refs,
-                    followUp = activeTurnId != null && rpc?.canonical != false,
-                    modelOptions = selectedModelOptions.ifEmpty { null },
-                )
             val archive =
-                vault.updateMetadata(key) {
-                    it.copy(
-                            attachments = it.attachments.filterNot { ref -> ref in refs },
-                            pending = it.pending + item,
+                if (source is Source.Cloud) sendToCloud(session, text.trim(), refs, sent)
+                else {
+                    // Written while the agent works, it waits in the chat's queue for the turn to end.
+                    val item =
+                        PendingMessage(
+                            uuid(),
+                            uuid(),
+                            session.id,
+                            text.trim(),
+                            attachments = refs,
+                            followUp = activeTurnId != null && rpc?.canonical != false,
+                            modelOptions = selectedModelOptions.ifEmpty { null },
                         )
-                        .withInputs(submittedInputs)
+                    vault.updateMetadata(key) { sent(it.copy(pending = it.pending + item)) }
                 }
             if (current != sessionGeneration) return@action
             if (draftRevision == submittedInputs.draftRevision) draft = ""
+            savedDraftRevision = archive.draftRevision
             attachments.removeAll(refs.toSet())
             pending.clear()
             pending.addAll(archive.pending)
+            showOutbox(archive.outbox)
         } finally {
             if (current == sessionGeneration) sending = false
         }
@@ -2552,25 +2584,93 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     /**
-     * Whether a message goes out by itself: the server knows it by its id, so the very request it
-     * was first asked with is safe to repeat.
+     * Hands a cloud chat's message to the outbox, which saves it first and sends it until the server
+     * answers, whatever is on screen. What it runs with is fixed here: the request is built once.
      */
-    fun sendsItself(item: PendingMessage): Boolean =
-        item.rejected == null && (!item.attempted || (cloudTakesMessages && item.request != null))
+    private suspend fun sendToCloud(
+        session: Session,
+        text: String,
+        refs: List<JsonElement>,
+        alongside: (SessionMetadata) -> SessionMetadata,
+    ): SessionMetadata {
+        val chat = (source as Source.Cloud).chat
+        val messageId = uuid()
+        val files = PendingMessage("", messageId, session.id, text, attachments = refs).files()
+        val body =
+            CloudMessages.submit(
+                messageId,
+                CloudMessages.content(text, files),
+                cloudSettings(session),
+                if (activeTurnId != null) CloudMessages.Intent.Queue else CloudMessages.Intent.Run,
+            )
+        val row =
+            OutboxRow(
+                messageId,
+                chat.workspaceId,
+                session.id,
+                body,
+                text,
+                refs,
+                System.currentTimeMillis(),
+                account.workspace.organizationId,
+            )
+        return app.outbox.send(archiveKey(session), row, alongside)
+    }
 
-    /** Whether something can go now: a refused message holds the ones after it. */
-    private val outboxMoves: Boolean
-        get() = pending.firstOrNull { it.rejected != null || sendsItself(it) }?.let(::sendsItself) == true
+    private fun showOutbox(fresh: List<OutboxRow>) {
+        if (outboxRows.toList() == fresh) return
+        outboxRows.clear()
+        outboxRows.addAll(fresh)
+    }
 
+    private suspend fun startOutbox() {
+        if (signedIn) app.outbox.start("${account.identity}|workspace:")
+    }
+
+    /** What the outbox did with a message of the open chat. */
+    private fun outboxChanged(event: OutboxEvent) {
+        val session = selectedSession ?: return
+        if (source !is Source.Cloud || event.conversation != archiveKey(session)) return
+        when (event) {
+            is OutboxEvent.Changed -> showOutbox(event.saved.outbox)
+            is OutboxEvent.GivenBack -> {
+                showOutbox(event.saved.outbox)
+                // Already read with the chat, when it was opened since.
+                if (event.saved.draftRevision <= savedDraftRevision) return
+                val given = event.row
+                if (given.text.isNotEmpty()) draft = if (draft.isBlank()) given.text else given.text + "\n\n" + draft
+                attachments.addAll(0, given.attachments.filterNot { it in attachments })
+                draftRevision = maxOf(draftRevision, event.saved.draftRevision) + 1
+                savedDraftRevision = event.saved.draftRevision
+                scheduleInputs()
+            }
+            is OutboxEvent.Answered -> followCloud(session.id, sessionGeneration)
+        }
+    }
+
+    /** Takes back a message the server hasn't answered for: the server is asked to cancel it. */
+    fun removeSending(messageId: String) = action {
+        val session = selectedSession ?: return@action
+        app.outbox.cancel(archiveKey(session), messageId)
+    }
+
+    /** Stops saying that a message was refused. */
+    fun dismissRefused(messageId: String) = action {
+        val session = selectedSession ?: return@action
+        app.outbox.dismiss(archiveKey(session), messageId)
+    }
+
+    /** Sends what waits for a computer this phone reaches directly. A cloud chat's go by the outbox. */
     fun flushOutbox(retryId: String? = null) = action {
-        val queued = pending.any(::sendsItself)
+        if (source is Source.Cloud) return@action
+        val queued = pending.any { !it.attempted && it.rejected == null }
         if (!AIConsent.allowsFlush(retry = retryId != null, queued = queued)) return@action
         if (retryId != null) requestedRetries.add(retryId)
         if (sending) {
             flushRequested = true
             return@action
         }
-        if (!canDeliver) return@action
+        if (!synced) return@action
         val session = selectedSession ?: return@action
         val key = archiveKey(session)
         val current = sessionGeneration
@@ -2579,79 +2679,36 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
             do {
                 flushRequested = false
                 val queued = vault.readMetadata(key).pending
-                if (current != sessionGeneration || !canDeliver) break
+                if (current != sessionGeneration || !synced) break
                 pending.clear()
                 pending.addAll(queued)
                 for (item in queued) {
-                    if (current != sessionGeneration || !canDeliver) break
+                    if (current != sessionGeneration || !synced) break
                     val retry = requestedRetries.remove(item.id)
                     // A refused message holds the queue so later messages cannot overtake it.
                     if (item.rejected != null && !retry) break
-                    if (!retry && !sendsItself(item)) continue
-                    val workspaceId = (source as? Source.Cloud)?.chat?.workspaceId
-                    val client = rpc
-                    // Everything that can fail without the message having left comes before it is
-                    // marked as attempted.
-                    val request: JsonObject?
+                    if (!retry && item.attempted) continue
+                    // The connection is read before the message is marked as attempted: without one
+                    // it certainly wasn't sent.
+                    val client = rpc ?: break
+                    // Everything that can fail without the message having left comes before that too.
                     var command: JsonObject? = null
                     try {
-                        request =
-                            item.request
-                                ?: if (workspaceId != null && cloudTakesMessages && !item.attempted)
-                                    item.cloudRequest(cloudSettings(session))
-                                else null
-                        if (request == null) {
-                            if (!synced || client == null) {
-                                // It went through its computer, which alone knows it by its id.
-                                if (retry) error = "This can be sent again once the chat’s computer is connected."
-                                break
-                            }
-                            if (client.canonical)
-                                command =
-                                    CanonicalWorkspace(client)
-                                        .runCommand(
-                                            item,
-                                            cloudChoices.takeIf { source is Source.Cloud },
-                                            addedTo(session),
-                                        )
-                        }
+                        if (client.canonical) command = CanonicalWorkspace(client).runCommand(item)
                     } catch (failure: Exception) {
                         if (failure is CancellationException || RequestOutcome.uncertain(failure)) throw failure
                         keepRefused(key, item, failure, current)
                         break
                     }
                     if (current != sessionGeneration) break
-                    showPending(
-                        updatePending(key, item.id) { it.copy(attempted = true, rejected = null, request = request) },
-                        current,
-                    )
+                    showPending(updatePending(key, item.id) { it.copy(attempted = true, rejected = null) }, current)
                     try {
-                        if (workspaceId != null && request != null) {
-                            // Nothing here waits for the chat's computer.
-                            cloud.deliver(workspaceId, request) {
-                                current == sessionGeneration && conversation?.has(item.messageId) == true
-                            }
-                        } else if (command != null)
-                            deliver(
-                                command,
-                                session.id,
-                                "send-${item.messageId}",
-                                CanonicalWorkspace(client!!),
-                                queued = item.followUp,
-                                admitting = { body -> updatePending(key, item.id) { it.copy(request = body) } },
-                            )
-                        else client!!.call("messages.send", item.payload)
-                    } catch (_: CloudSendFailure.Offline) {
-                        // It goes by itself once there is a connection. An attempt before this one
-                        // may have arrived.
-                        showPending(updatePending(key, item.id) { it.copy(attempted = item.attempted) }, current)
-                        flushRequested = false
-                        break
-                    } catch (_: CloudSendFailure.NoAnswer) {
-                        // Its row says so, and the next read of the chat settles it or sends it again.
-                        showPending(vault.readMetadata(key).pending, current)
-                        flushRequested = false
-                        break
+                        val workspace = CanonicalWorkspace(client)
+                        when {
+                            command == null -> client.call("messages.send", item.payload)
+                            item.followUp -> workspace.queueMessage(session.id, command)
+                            else -> workspace.queue(session.id, command)
+                        }
                     } catch (failure: Exception) {
                         if (failure is CancellationException || RequestOutcome.uncertain(failure))
                             throw failure
@@ -2667,13 +2724,8 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
                         }
                     if (current != sessionGeneration) continue
                     showPending(updated.pending, current)
-                    if (workspaceId != null && request != null) {
-                        conversation = conversation?.accepted(item)
-                        conversation?.takeIf { it.records != null }?.let { queue = it.queue }
-                        followCloud(session.id, current)
-                    } else if (item.followUp) refreshCloudQueue(session.id, current)
                 }
-            } while (flushRequested && current == sessionGeneration && canDeliver)
+            } while (flushRequested && current == sessionGeneration && synced)
         } finally {
             if (current == sessionGeneration) sending = false
         }
@@ -2697,7 +2749,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
     private suspend fun keepRefused(key: String, item: PendingMessage, failure: Exception, current: UUID) =
         showPending(
             updatePending(key, item.id) {
-                it.copy(attempted = false, request = null, rejected = failure.message ?: "The message was not sent.")
+                it.copy(attempted = false, rejected = failure.message ?: "The message was not sent.")
             },
             current,
         )
@@ -2713,20 +2765,29 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         val item = PendingMessage(uuid(), uuid(), session.id, text)
         formRevision++
         val submittedInputs = inputsSnapshot().copy(uiDrafts = uiDrafts.toMap() - message.id)
+        val key = archiveKey(session)
         val updated =
-            vault.updateMetadata(archiveKey(session)) { record ->
-                if (record.responses.containsKey(message.id)) record
+            if (source is Source.Cloud) {
+                if (vault.readMetadata(key).responses.containsKey(message.id)) vault.readMetadata(key)
                 else
-                    record
-                        .copy(
-                            pending = record.pending + item,
-                            responses = record.responses + (message.id to item.id),
-                        )
-                        .withInputs(submittedInputs)
-            }
+                    sendToCloud(session, text, emptyList()) {
+                        it.copy(responses = it.responses + (message.id to item.id)).withInputs(submittedInputs)
+                    }
+            } else
+                vault.updateMetadata(key) { record ->
+                    if (record.responses.containsKey(message.id)) record
+                    else
+                        record
+                            .copy(
+                                pending = record.pending + item,
+                                responses = record.responses + (message.id to item.id),
+                            )
+                            .withInputs(submittedInputs)
+                }
         if (current == sessionGeneration) {
             pending.clear()
             pending.addAll(updated.pending)
+            showOutbox(updated.outbox)
             respondedUi.clear()
             respondedUi.addAll(updated.responses.keys)
             uiDrafts.remove(message.id)
@@ -2737,30 +2798,9 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
     fun removePending(id: String) = action {
         if (sending) return@action
         val session = selectedSession ?: return@action
-        val key = archiveKey(session)
         val current = sessionGeneration
-        val item = pending.firstOrNull { it.id == id } ?: return@action
-        val workspaceId = (source as? Source.Cloud)?.chat?.workspaceId
-        if (item.attempted && workspaceId != null) {
-            // It may have arrived: then it is the server's to remove, not this phone's to forget.
-            if (!refreshCloudQueue(session.id, current)) {
-                if (current == sessionGeneration)
-                    error = "Couldn’t check whether this message was sent. Try again."
-                return@action
-            }
-            if (current != sessionGeneration) return@action
-            val record = conversation?.records?.firstOrNull { it.messageId == item.messageId }
-            if (record != null) {
-                if (record.wait == null) error = "This message was already sent."
-                else {
-                    cloud.deliver(workspaceId, CloudMessages.act(CloudMessages.Verb.Remove, record, uuid()))
-                    if (current == sessionGeneration) refreshCloudQueue(session.id, current)
-                }
-                return@action
-            }
-        }
         val updated =
-            vault.updateMetadata(key) {
+            vault.updateMetadata(archiveKey(session)) {
                 it.copy(pending = it.pending.filterNot { p -> p.id == id })
             }
         if (current == sessionGeneration) {
@@ -2793,7 +2833,6 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
                     .pick(CloudChatChoices.Field.Model, model, session.id, config.text("model").orEmpty())
             }
             selectedSession = selectedSession?.copy(providerId = agent, model = model)
-            savePick(config, session.id)
             return
         }
         val client = rpc ?: return
@@ -2862,7 +2901,6 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
                     config.text("sandbox").orEmpty(),
                 )
             }
-            savePick(config, session.id)
             return@action
         }
         val client = rpc?.takeIf { it.canonical && connected } ?: return@action
@@ -2918,52 +2956,15 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     /**
-     * Sends one session command. A cloud chat whose runtime only takes server-admitted commands gets
-     * it through the cloud API instead; the first refusal switches that workspace over. A [queued]
-     * run waits for the agent to finish its turn. [admitting] is told the request the cloud gets.
+     * Sends one session command that isn't a message. A cloud chat's goes through the cloud API,
+     * which admits it and hands it to the computer.
      */
-    private suspend fun deliver(
-        command: JsonElement,
-        chatId: String,
-        commandId: String,
-        workspace: CanonicalWorkspace,
-        queued: Boolean = false,
-        admitting: suspend (JsonObject) -> Unit = {},
-    ) {
+    private suspend fun deliver(command: JsonElement, chatId: String, commandId: String, workspace: CanonicalWorkspace) {
         val cloudWorkspace = (source as? Source.Cloud)?.chat?.workspaceId
-        if (cloudWorkspace != null && cloudWorkspace in admittedWorkspaces) {
-            admit(command, chatId, commandId, cloudWorkspace, queued, admitting)
-            return
-        }
-        try {
-            if (queued) workspace.queueMessage(chatId, command) else workspace.queue(chatId, command)
-        } catch (failure: Exception) {
-            if (failure is CancellationException || cloudWorkspace == null) throw failure
-            if (!CloudTaskCommands.requiresAdmission(failure)) throw failure
-            admittedWorkspaces.add(cloudWorkspace)
-            admit(command, chatId, commandId, cloudWorkspace, queued, admitting)
-        }
+        if (cloudWorkspace != null)
+            cloud.submitTaskCommand(cloudWorkspace, CloudTaskCommands.request(commandId, chatId, command))
+        else workspace.queue(chatId, command)
     }
-
-    private suspend fun admit(
-        command: JsonElement,
-        chatId: String,
-        commandId: String,
-        workspaceId: String,
-        queued: Boolean,
-        admitting: suspend (JsonObject) -> Unit,
-    ) {
-        val body =
-            if (queued) CloudTaskCommands.queue(commandId, chatId, command)
-            else CloudTaskCommands.request(commandId, chatId, command)
-        // Kept first: only the very same request is safe to send again.
-        admitting(body)
-        cloud.deliver(workspaceId, body)
-    }
-
-    /** Whether a message can leave now: its computer is there, or the cloud takes it. */
-    private val canDeliver: Boolean
-        get() = synced || cloudTakesMessages
 
     private fun forgetConversation() {
         cloudJob?.cancel()
@@ -2988,41 +2989,11 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
             null
         }
 
-    /**
-     * Saves what was picked for everyone in the chat, where the server keeps its settings. The pick
-     * stays on this phone either way until the chat runs with it: the next message carries it.
-     */
-    private suspend fun savePick(config: JsonElement, chat: String) {
-        val workspaceId = (source as? Source.Cloud)?.chat?.workspaceId ?: return
-        if (conversation?.settingsKept != true) return
-        val current = sessionGeneration
-        val pick = CloudMessages.pick(config, cloudChoices.applied(config, chat))
-        if (pick.isEmpty()) return
-        try {
-            val view = cloud.pickSettings(workspaceId, chat, pick) ?: return
-            if (current == sessionGeneration) conversation?.let { show(it.with(view), chat) }
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (failure: Exception) {
-            val refused = CloudSendFailure.of(failure) as? CloudSendFailure.Refused ?: return
-            if (current != sessionGeneration) return
-            updateCloudChoices { it.forget(chat) }
-            selectedSession =
-                selectedSession?.let {
-                    it.copy(
-                        providerId = config.text("harness") ?: it.providerId,
-                        model = config.text("model") ?: it.model,
-                    )
-                }
-            error = refused.message
-        }
-    }
-
     /** Takes in what the server says of the open chat's messages and settings. */
     private fun show(fresh: CloudConversation, chat: String) {
         val before = conversation?.settings
         if (fresh != conversation) conversation = fresh
-        if (fresh.records != null && fresh.queue != queue) queue = fresh.queue
+        if (fresh.queue != queue) queue = fresh.queue
         val config = fresh.settings?.takeIf { it != before }?.settings ?: return
         updateCloudChoices { it.settle(chat, config) }
         val next = cloudChoices.applied(config, chat)
@@ -3043,15 +3014,14 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
             viewModelScope.launch {
                 while (isActive && current == sessionGeneration) {
                     if (foreground && inputsReady && launches[sessionId] == null) {
-                        val answered = refreshCloudQueue(sessionId, current)
-                        if (answered && cloudTakesMessages && outboxMoves) flushOutbox()
+                        refreshCloudQueue(sessionId, current)
                     }
                     val lively =
                         !inputsReady ||
                             launches[sessionId] != null ||
                             activeTurnId != null ||
                             queue.rows.isNotEmpty() ||
-                            pending.isNotEmpty() ||
+                            outboxRows.isNotEmpty() ||
                             recordedMessages.isNotEmpty()
                     delay(if (!inputsReady) 100 else if (lively) 3_000 else 15_000)
                 }
@@ -3066,11 +3036,11 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         actingOnQueue.add(notice.messageId)
         try {
             val verb = if (retry) CloudMessages.Verb.Retry else CloudMessages.Verb.Dismiss
-            cloud.deliver(workspaceId, CloudMessages.act(verb, notice, uuid()))
+            cloud.act(workspaceId, selectedSession?.id ?: return@action, notice.messageId, verb)
         } finally {
             if (current == sessionGeneration) {
                 actingOnQueue.remove(notice.messageId)
-                followCloud(notice.sessionId, current)
+                selectedSession?.let { followCloud(it.id, current) }
             }
         }
     }
@@ -3094,58 +3064,51 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    /** A message the server has is the server's to show: whatever happened to its answer, it arrived. */
-    private suspend fun settlePending(fresh: CloudConversation, current: UUID) {
-        if (pending.none { fresh.has(it.messageId) }) return
-        val key = selectedSession?.let(::archiveKey) ?: return
-        val kept =
-            vault.updateMetadata(key) {
-                it.copy(pending = it.pending.filterNot { old -> fresh.has(old.messageId) })
-            }
-        showPending(kept.pending, current)
-    }
-
-    /** Reads the open chat from the cloud; true when it answered. */
+    /**
+     * Reads the open chat from the cloud: what changed of its records since the last read, and, until
+     * its computer answers, its transcript. True when the records were read.
+     */
     private suspend fun refreshCloudQueue(sessionId: String, current: UUID): Boolean {
         val workspaceId = (source as? Source.Cloud)?.chat?.workspaceId ?: return false
+        val key = selectedSession?.takeIf { it.id == sessionId }?.let(::archiveKey) ?: return false
         fun open() = current == sessionGeneration && selectedSession?.id == sessionId
         val answered =
             try {
-                val last = cloudRead
-                val read = cloud.conversation(workspaceId, sessionId, last)
-                if (!open()) return false
-                settlePending(read.state, current)
-                if (!open()) return false
-                cloudRead = read
-                show(read.state.after(conversation), sessionId)
-                // Once the computer answers, its transcript takes over.
-                if (!synced && read.messages.isNotEmpty() && read.messages !== last?.messages) {
-                    val key = selectedSession?.let(::archiveKey) ?: return true
-                    val merged = CloudHistory.merge(vault.readHistory(key), read.messages)
+                var known = conversation ?: CloudConversation()
+                do {
+                    val since = known.revision
+                    val page = cloud.records(workspaceId, sessionId, since)
                     if (!open()) return false
-                    if (!synced) {
-                        transcript.restore(merged)
-                        rebuildRows()
-                    }
-                }
+                    // A message the server has is the server's to show; a cancelled one is a draft again.
+                    app.outbox.reconcile(key, page.records)
+                    if (!open()) return false
+                    known = known.merged(page)
+                } while (page.more && known.revision != since)
+                show(known, sessionId)
                 true
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
                 false
             }
-        // A server without message records has its queue on a page of its own.
-        if (cloudTakesMessages) return answered
-        val fresh =
-            try {
-                cloud.messageQueue(workspaceId, sessionId)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                return answered
+        // Once the computer answers, its transcript takes over.
+        if (synced) return answered
+        try {
+            val last = cloudRead
+            val read = cloud.history(workspaceId, sessionId, last)
+            if (!open()) return answered
+            cloudRead = read
+            if (!synced && read.messages.isNotEmpty() && read.messages !== last?.messages) {
+                val merged = CloudHistory.merge(vault.readHistory(key), read.messages)
+                if (open() && !synced) {
+                    transcript.restore(merged)
+                    rebuildRows()
+                }
             }
-        if (open() && fresh != queue) queue = fresh
-        return true
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {}
+        return answered
     }
 
     /** Steers, sends or removes a waiting message; true once it has left the queue. */
@@ -3158,18 +3121,16 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
             val workspaceId = (source as? Source.Cloud)?.chat?.workspaceId
             if (workspaceId == null)
                 return CanonicalWorkspace(rpc ?: return false).act(action, row, session.id)
-            val record = conversation?.records?.firstOrNull { it.messageId == row.messageId }
-            if (record != null) {
-                val verb =
-                    when (action) {
-                        QueueAction.Steer -> CloudMessages.Verb.JoinTurn
-                        QueueAction.Send -> CloudMessages.Verb.SendNow
-                        QueueAction.Remove -> CloudMessages.Verb.Remove
-                    }
-                cloud.deliver(workspaceId, CloudMessages.act(verb, record, uuid()))
-            } else cloud.submitTaskCommand(workspaceId, CloudTaskCommands.act(action, row, uuid(), session.id))
+            val verb =
+                when (action) {
+                    QueueAction.Steer -> CloudMessages.Verb.JoinTurn
+                    QueueAction.Send -> CloudMessages.Verb.SendNow
+                    QueueAction.Remove -> CloudMessages.Verb.Cancel
+                }
+            val receipt = cloud.act(workspaceId, session.id, row.messageId, verb)
             if (current == sessionGeneration) queue = queue.copy(rows = queue.rows.filterNot { it.id == row.id })
-            return true
+            // A message that had started by then stands: it wasn't removed.
+            return action != QueueAction.Remove || receipt.state == MessageRecord.State.Cancelled
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {

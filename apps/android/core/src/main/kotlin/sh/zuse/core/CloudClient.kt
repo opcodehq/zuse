@@ -23,13 +23,14 @@ class CloudClient(
     /** The organization whose workspace cloud requests act in; null means the personal workspace. */
     val organizationId: String? = organizationId?.takeIf { it.isNotEmpty() }
 
-    suspend fun request(
+    /** One request to this cloud, with who asks and in which workspace. */
+    private suspend fun prepared(
         path: String,
-        method: String = "GET",
-        body: JsonElement? = null,
+        method: String,
+        body: String?,
         proof: ((String, String, String?) -> String)? = null,
         deviceToken: String? = null,
-    ): JsonElement {
+    ): Request {
         val base = baseUrl.toHttpUrl()
         val localHttp = allowLoopbackHttp && base.scheme == "http" &&
             (base.host == "127.0.0.1" || base.host == "::1")
@@ -40,25 +41,53 @@ class CloudClient(
         val url = base.resolve(path) ?: throw ClientException("Invalid cloud address.")
         require(url.host == base.host && url.port == base.port && url.scheme == base.scheme)
         val credential = deviceToken ?: token()
+        val builder =
+            Request.Builder()
+                .url(url)
+                .header(
+                    "Authorization",
+                    "${if (deviceToken == null) "Bearer" else "DPoP"} $credential",
+                )
+        // Cloud routes act in the scope header's workspace (personal when absent); personal
+        // computer and device routes refuse an organization scope.
+        if (organizationId != null && deviceToken == null && url.encodedPath.startsWith("/v1/cloud/"))
+            builder.header("x-zuse-workspace", "organization:$organizationId")
+        if (proof != null) builder.header("DPoP", proof(method, url.toString(), deviceToken))
+        builder.method(
+            method,
+            if (method == "GET" || method == "HEAD" || (method == "DELETE" && body == null)) null
+            else (body ?: "{}").toRequestBody("application/json".toMediaType()),
+        )
+        return builder.build()
+    }
+
+    /**
+     * One request of the message routes, sent as the very bytes of [body]: the reply whatever its
+     * status, or null when nothing answered within 20 seconds.
+     */
+    suspend fun answer(method: String, path: String, body: String? = null): CloudAnswer? {
+        val request = prepared(path, method, body)
         return withContext(Dispatchers.IO) {
-            val builder =
-                Request.Builder()
-                    .url(url)
-                    .header(
-                        "Authorization",
-                        "${if (deviceToken == null) "Bearer" else "DPoP"} $credential",
-                    )
-            // Cloud routes act in the scope header's workspace (personal when absent); personal
-            // computer and device routes refuse an organization scope.
-            if (organizationId != null && deviceToken == null && url.encodedPath.startsWith("/v1/cloud/"))
-                builder.header("x-zuse-workspace", "organization:$organizationId")
-            if (proof != null) builder.header("DPoP", proof(method, url.toString(), deviceToken))
-            builder.method(
-                method,
-                if (method == "GET" || method == "HEAD" || (method == "DELETE" && body == null)) null
-                else (body ?: obj()).toString().toRequestBody("application/json".toMediaType()),
-            )
-            http.newCall(builder.build()).execute().use { response ->
+            try {
+                val call = http.newCall(request)
+                call.timeout().timeout(20, java.util.concurrent.TimeUnit.SECONDS)
+                call.execute().use { CloudAnswer(it.code, it.body?.string().orEmpty()) }
+            } catch (_: java.io.IOException) {
+                null
+            }
+        }
+    }
+
+    suspend fun request(
+        path: String,
+        method: String = "GET",
+        body: JsonElement? = null,
+        proof: ((String, String, String?) -> String)? = null,
+        deviceToken: String? = null,
+    ): JsonElement {
+        val request = prepared(path, method, body?.toString(), proof, deviceToken)
+        return withContext(Dispatchers.IO) {
+            http.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) {
                     val detail =
                         runCatching { WireJson.parseToJsonElement(response.body?.string().orEmpty()) }

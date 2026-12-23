@@ -24,8 +24,9 @@ import org.robolectric.annotation.Config
 import sh.zuse.core.*
 
 /**
- * What the open cloud chat does with messages this phone still holds, against a cloud API on this
- * device; needs `-PdeploymentProfile=staging`. Its computer is asleep throughout.
+ * What the app does with a cloud chat's messages, through its view model, against the three message
+ * routes answered on this device; needs `-PdeploymentProfile=staging`. The chat's computer is asleep
+ * throughout. The shared sender suite's driver (`fake-messages` in place of [api]) belongs here too.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
@@ -34,27 +35,58 @@ class CloudOutboxTests {
         get() = ApplicationProvider.getApplicationContext<ZuseApplication>()
 
     private val server = MockWebServer()
-    private val sent = CopyOnWriteArrayList<JsonObject>()
-    @Volatile private var records = "[]"
-    /** Whether the cloud takes messages; otherwise it is out of order. */
+    /** Every submit as it arrived, byte for byte. */
+    private val bodies = CopyOnWriteArrayList<String>()
+    /** Every id the server accepted, once each, in order. */
+    private val accepted = CopyOnWriteArrayList<String>()
+    private val acts = CopyOnWriteArrayList<String>()
+    private val states = java.util.concurrent.ConcurrentHashMap<String, String>()
+    private val texts = java.util.concurrent.ConcurrentHashMap<String, String>()
+    /** Whether the cloud answers messages; otherwise it is out of order. */
     @Volatile private var takes = true
-    @Volatile private var reads = true
+    /** It takes a message and loses the reply. */
+    @Volatile private var drops = false
+    @Volatile private var refusal: String? = null
+    @Volatile private var settings = "null"
+    /** What a history read still carries from before; nothing may come of it. */
+    private val stale = """{"messageId":"m9","sessionId":"s","state":"held","heldReason":"turn-running","queueId":"m9","revision":4,"acceptedAt":1,"input":{"text":"stale"}}"""
 
-    private fun record(id: String, state: String, more: String = "") =
-        """{"messageId":"$id","sessionId":"s","state":"$state","queueId":"$id","revision":4,"acceptedAt":1,"input":{"text":"$id"}$more}"""
+    private fun record(id: String): String {
+        val state = states[id]
+        val held = if (state == "held") ""","heldReason":"turn-running"""" else ""
+        return """{"messageId":"$id","sessionId":"s","state":"$state"$held,"queueId":"$id","revision":4,"acceptedAt":1,"input":{"text":${texts[id].orEmpty().json()}}}"""
+    }
 
     private val api =
         object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 val path = request.requestUrl!!.encodedPath
-                if (path.endsWith("/task-history") && reads)
+                val out = MockResponse().setResponseCode(503).setBody("{}")
+                if (path.endsWith("/task-history"))
                     return MockResponse()
-                        .setBody("""{"source":"admission","queuePaused":false,"messageRecordVersion":1,"messages":$records}""")
-                if (path.endsWith("/task-commands") || path.endsWith("/commands")) {
-                    val body = WireJson.parseToJsonElement(request.body.readUtf8()) as JsonObject
-                    sent += body
-                    if (!takes) return MockResponse().setResponseCode(503).setBody("{}")
-                    return MockResponse().setBody("""{"durablyAdmitted":true,"commandId":${body["commandId"]}}""")
+                        .setBody("""{"source":"admission","queuePaused":false,"messageRecordVersion":1,"messages":[$stale]}""")
+                if (path.endsWith("/conversations/s/messages") && request.method == "GET")
+                    return MockResponse()
+                        .setBody("""{"records":[${states.keys.sorted().joinToString(",", transform = ::record)}],"revision":7,"more":false,"settings":$settings}""")
+                if (path.endsWith("/conversations/s/messages")) {
+                    val sent = request.body.readUtf8()
+                    bodies += sent
+                    if (!takes) return out
+                    refusal?.let { return MockResponse().setResponseCode(402).setBody("""{"reason":"$it","code":"refused_for_test"}""") }
+                    val body = WireJson.parseToJsonElement(sent)
+                    val id = body.text("messageId")!!
+                    texts[id] = body.field("content").text("text").orEmpty()
+                    if (states.putIfAbsent(id, "accepted") == null) accepted += id
+                    if (drops) return out
+                    return MockResponse().setBody("""{"messageId":"$id","state":"${states[id]}","attempt":1,"revision":7}""")
+                }
+                if (path.endsWith("/act")) {
+                    val id = path.removeSuffix("/act").substringAfterLast("/")
+                    val verb = WireJson.parseToJsonElement(request.body.readUtf8()).field("verb").text("type")
+                    acts += "$verb $id"
+                    if (!takes) return out
+                    if (verb == "cancel" && states[id] != "started") states[id] = "cancelled"
+                    return MockResponse().setBody("""{"messageId":"$id","state":"${states[id]}","attempt":1,"revision":8}""")
                 }
                 return MockResponse().setResponseCode(404).setBody("{}")
             }
@@ -74,7 +106,11 @@ class CloudOutboxTests {
         AIConsent.allowed = true
     }
 
-    @After fun stop() = server.shutdown()
+    @After
+    fun stop() {
+        app.outbox.stop()
+        server.shutdown()
+    }
 
     private fun until(what: String, condition: () -> Boolean) {
         repeat(1_500) {
@@ -82,7 +118,7 @@ class CloudOutboxTests {
             if (condition()) return
             Thread.sleep(4)
         }
-        fail("$what; error=${model.error}, pending=${model.pending.toList()}, sent=$sent")
+        fail("$what; error=${model.error}, draft=${model.draft}, sending=${model.sendingMessages}, refused=${model.refusedMessages}, bodies=${bodies.size}, accepted=$accepted, acts=$acts")
     }
 
     /** The vault's lock may wait for something on the main thread, so that keeps going meanwhile. */
@@ -95,90 +131,174 @@ class CloudOutboxTests {
         return runBlocking { answer.await() }
     }
 
-    private fun saved() = vault { readMetadata(key).pending }
+    private fun saved() = vault { readMetadata(key) }
 
-    private fun open(vararg pending: PendingMessage) {
-        vault { updateMetadata(key) { it.copy(pending = pending.toList()) } }
+    private fun open() {
         model = WorkspaceViewModel(app)
         until("signs in") { model.signedIn }
         model.openCloud(chat)
-        until("opens") { model.inputsReady && model.cloudTakesMessages }
+        until("opens") { model.inputsReady }
         // The lists of this cloud answer nothing, which isn't what is tested.
         model.error = null
     }
 
-    private fun message(id: String) = PendingMessage("p-$id", id, "s", id)
+    private fun send(text: String) {
+        model.updateDraft(text)
+        model.send()
+        until("saves it") { saved().outbox.isNotEmpty() || bodies.isNotEmpty() }
+    }
 
-    private fun attempted(id: String) = message(id).let { it.copy(attempted = true, request = it.cloudRequest(null)) }
-
-    @Test
-    fun aMessageTheServerHasLeavesTheOutbox() {
-        records = "[${record("m1", "held", ""","heldReason":"turn-running"""")}]"
-        open(attempted("m1"))
-        until("shows the queue") { model.queue.rows.map { it.id } == listOf("m1") }
-        until("forgets its copy") { model.pending.isEmpty() && saved().isEmpty() }
-        assertTrue(sent.isEmpty())
+    /** The app dies where it is; what it saved is all the next one has. */
+    private fun kill() {
+        app.outbox.stop()
+        model.setForeground(false)
     }
 
     @Test
-    fun aMessageThatNeverLandedGoesAgainByItselfAsTheSameRequest() {
-        val lost = attempted("m1")
-        open(lost)
-        until("sends it") { sent.isNotEmpty() }
-        assertEquals(listOf(lost.request), sent.toList())
-        until("keeps nothing") { saved().isEmpty() }
-    }
-
-    @Test
-    fun anUnansweredMessageKeepsTryingWithoutAnAlert() {
+    fun chatSwitchDuringSendDoesNotCancelIt() {
         takes = false
-        open(message("m1"))
-        until("gives up a round of attempts and starts another") { sent.size > 13 }
-        assertEquals(1, sent.toSet().size)
-        // Its row says so. (The lists of this cloud answer nothing, which is another matter.)
-        assertNotEquals("Couldn’t reach the cloud. Try again.", model.error)
-        records = "[${record("m1", "accepted")}]"
-        until("learns that one landed") { model.pending.isEmpty() && model.recordedMessages.size == 1 }
-        assertTrue(saved().isEmpty())
-    }
-
-    @Test
-    fun removingAMessageThatLandedStopsItOnTheServer() {
-        // It went out through the computer, so there is no request to repeat.
-        open(message("m1").copy(attempted = true))
-        records = "[${record("m1", "held", ""","heldReason":"turn-running"""")}]"
-        model.removePending("p-m1")
-        until("removes it there") { sent.any { it.field("action").text("type") == "delete" } }
-        assertEquals("m1", sent.last().field("action").text("queueId"))
-        until("and here") { saved().isEmpty() }
-    }
-
-    @Test
-    fun aMessageIsKeptWhenNobodyCanSayWhetherItLanded() {
-        open(message("m1").copy(attempted = true))
-        reads = false
-        model.removePending("p-m1")
-        until("says so") { model.error?.contains("Couldn’t check") == true }
-        assertEquals(1, saved().size)
-    }
-
-    @Test
-    fun aMessageWithAFileTheComputerDoesNotHaveSaysSoWhileItSleeps() {
-        open(message("m1").copy(attachments = listOf(obj("path" to "photo.png".json()))))
-        until("says why") { model.pending.singleOrNull()?.rejected != null }
-        assertFalse(model.pending.single().attempted)
-        assertTrue(sent.isEmpty())
-    }
-
-    @Test
-    fun switchingChatsDoesNotStopASend() {
-        takes = false
-        open(message("m1"))
-        until("is trying") { sent.isNotEmpty() }
+        open()
+        send("Hi")
+        until("is trying") { bodies.size > 1 }
         model.selectSession(Session("other", "p", "Other", providerId = "", model = ""))
+        until("the other chat is open") { model.selectedSession?.id == "other" && model.inputsReady }
         takes = true
-        until("sends it") { saved().isEmpty() }
-        assertEquals(1, sent.toSet().size)
+        until("sends it") { accepted.size == 1 && saved().outbox.isEmpty() }
+        assertEquals(1, bodies.toSet().size)
+        assertEquals("", saved().draft)
+    }
+
+    @Test
+    fun reconnectDuringSendDoesNotCancelIt() {
+        takes = false
+        open()
+        send("Hi")
+        until("is trying") { bodies.size > 1 }
+        // Everything the screen holds open goes, and comes back.
+        model.setForeground(false)
+        model.setForeground(true)
+        model.reconnect()
+        takes = true
+        until("sends it") { accepted.size == 1 && saved().outbox.isEmpty() }
+        assertEquals(1, bodies.toSet().size)
+    }
+
+    @Test
+    fun killedMidSendThenReopenedSendsOnceAndShowsOnce() {
+        drops = true
+        open()
+        send("Hi")
+        until("lands unanswered") { accepted.size == 1 }
+        assertEquals(1, saved().outbox.size)
+        kill()
+        drops = false
+        open()
+        until("settles it") { saved().outbox.isEmpty() && model.sendingMessages.isEmpty() && model.recordedMessages.size == 1 }
+        assertEquals(1, accepted.size)
+        assertEquals(1, bodies.toSet().size)
+        // Once: as the server's own, with nothing beside it that asks to be checked or sent again.
+        assertEquals(listOf("Hi"), model.recordedMessages.map { it.text })
+        assertTrue(model.pending.isEmpty() && model.refusedMessages.isEmpty())
+        assertEquals("", model.draft)
+    }
+
+    @Test
+    fun killedBeforeItLandedThenReopenedSendsItByItself() {
+        takes = false
+        open()
+        send("Hi")
+        until("is trying") { bodies.isNotEmpty() }
+        kill()
+        takes = true
+        model = WorkspaceViewModel(app)
+        // Nobody opens the chat: the message goes all the same.
+        until("sends it") { accepted.size == 1 && saved().outbox.isEmpty() }
+        assertEquals(1, bodies.toSet().size)
+    }
+
+    @Test
+    fun removeOnAnUnconfirmedMessageGoesThroughTheServerCancel() {
+        drops = true
+        open()
+        send("Hi")
+        until("lands unanswered") { accepted.size == 1 }
+        val id = accepted.single()
+        model.removeSending(id)
+        until("asks the server") { "cancel $id" in acts }
+        until("is a draft again") { model.draft == "Hi" && saved().outbox.isEmpty() }
+        assertEquals("cancelled", states[id])
+        assertEquals("Hi", saved().draft)
+        assertTrue(model.sendingMessages.isEmpty())
+    }
+
+    @Test
+    fun aRefusalLooksDifferentFromUncertainty() {
+        refusal = "plan-or-credits-needed"
+        open()
+        send("Hi")
+        until("says why") { model.refusedMessages.singleOrNull()?.notSent == "Not sent · Needs a paid plan or credits" }
+        until("is a draft again") { model.draft == "Hi" }
+        assertTrue(model.sendingMessages.isEmpty() && accepted.isEmpty())
+        val asked = bodies.size
+        // Uncertainty is nothing of the kind: it is on its way, and stays out of the composer.
+        refusal = null
+        takes = false
+        model.send()
+        until("is trying") { bodies.size > asked + 1 }
+        assertTrue(model.refusedMessages.isEmpty())
+        assertEquals(listOf("Hi"), model.sendingMessages.map { it.text })
+        assertEquals("", model.draft)
+        assertNull(model.error)
+        takes = true
+        until("sends it") { accepted.size == 1 && saved().outbox.isEmpty() }
+    }
+
+    @Test
+    fun settingsAreFixedAtSend() {
+        settings = """{"settings":{"harness":"claude-code","model":"opus","sandbox":"workspace-write","modelOptions":{}},"revision":3,"fixed":[]}"""
+        open()
+        until("knows the chat's settings") { model.selectedSession?.model == "opus" }
+        takes = false
+        send("Hi")
+        until("is trying") { bodies.isNotEmpty() }
+        model.changeModel("claude-code", "haiku")
+        until("shows the pick") { model.selectedSession?.model == "haiku" }
+        val before = bodies.size
+        until("tries again") { bodies.size > before + 1 }
+        takes = true
+        until("sends it") { accepted.size == 1 && saved().outbox.isEmpty() }
+        assertEquals(1, bodies.toSet().size)
+        assertEquals("opus", WireJson.parseToJsonElement(bodies.first()).field("settings").text("model"))
+        // The pick is this phone's until a message carries it: the next one does.
+        send("Again")
+        until("sends the next") { accepted.size == 2 }
+        assertEquals("haiku", WireJson.parseToJsonElement(bodies.last()).field("settings").text("model"))
+    }
+
+    @Test
+    fun recordsComeFromTheRecordsReadNotHistory() {
+        states["m1"] = "held"
+        texts["m1"] = "Later"
+        open()
+        until("shows the queue") { model.queue.rows.map { it.id } == listOf("m1") }
+        assertEquals(listOf("Later"), model.queue.rows.map { it.text })
+        states["m2"] = "interrupted"
+        until("reads on") { model.queue.rows.size == 1 && model.recordedMessages.isEmpty() }
+        assertFalse(model.queue.rows.any { it.messageId == "m9" })
+    }
+
+    @Test
+    fun aFileTheComputerDoesNotHaveSaysSoAtSendWhileItSleeps() {
+        open()
+        model.attachments.add(obj("path" to "photo.png".json()))
+        model.updateDraft("Look")
+        model.send()
+        until("says why") { model.error?.contains("Upload this attachment") == true }
+        // Nothing was sent or lost: it is all still in the composer.
+        assertEquals("Look", model.draft)
+        assertEquals(1, model.attachments.size)
+        assertTrue(bodies.isEmpty() && saved().outbox.isEmpty())
+        until("can send again") { !model.sending }
     }
 }
 

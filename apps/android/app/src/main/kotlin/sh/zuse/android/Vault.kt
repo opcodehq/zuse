@@ -234,7 +234,27 @@ class Vault(context: Context) {
         writeUnsafe("history:$identity", WireJson.encodeToString(messages))
     }
 
+    /** Where cloud messages on their way are kept: each chat's rows beside its draft. */
+    val outbox =
+        object : OutboxStore {
+            override suspend fun conversations(): Set<String> = storage { outboxUnsafe() }
+
+            override suspend fun remember(conversation: String) = storage {
+                val known = outboxUnsafe()
+                if (conversation !in known) writeUnsafe(OUTBOX, WireJson.encodeToString(known + conversation))
+            }
+
+            override suspend fun read(conversation: String) = readMetadata(conversation)
+
+            override suspend fun update(conversation: String, change: (SessionMetadata) -> SessionMetadata) =
+                updateMetadata(conversation, change)
+        }
+
+    private fun outboxUnsafe(): Set<String> =
+        readUnsafe(OUTBOX)?.let { WireJson.decodeFromString<Set<String>>(it) }.orEmpty()
+
     private companion object {
         const val INDEX = "vault-index"
+        const val OUTBOX = "outbox-conversations"
     }
 }

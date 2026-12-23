@@ -1338,6 +1338,20 @@ private fun LiveConversation(workspace: WorkspaceViewModel, session: Session) {
                     ) { item ->
                         PendingRow(workspace, item)
                     }
+                    items(
+                        workspace.refusedMessages.asReversed(),
+                        key = { "refused:${it.messageId}" },
+                        contentType = { "refused" },
+                    ) { row ->
+                        RefusedRow(workspace, row)
+                    }
+                    items(
+                        workspace.sendingMessages.asReversed(),
+                        key = { "sending:${it.messageId}" },
+                        contentType = { "sending" },
+                    ) { row ->
+                        SendingRow(workspace, row)
+                    }
                     if (workspace.selectedSession?.id == session.id) {
                         workspace.messageNotice?.let { notice ->
                             item("message-notice") { MessageNotice(workspace, notice) }
@@ -1734,14 +1748,52 @@ private fun MessageNotice(workspace: WorkspaceViewModel, notice: MessageRecord) 
     }
 }
 
-/** A message waiting on this phone: queued, refused (certainly not sent), or unconfirmed. */
+/**
+ * A cloud chat's message on its way to the server: it shows as sent. Only when the server takes its
+ * time does it say so, and offer to take the message back.
+ */
+@Composable
+private fun SendingRow(workspace: WorkspaceViewModel, row: OutboxRow) {
+    val slow by
+        produceState(System.currentTimeMillis() - row.createdAt > 5_000, row.messageId) {
+            delay((5_000 - (System.currentTimeMillis() - row.createdAt)).coerceAtLeast(0))
+            value = true
+        }
+    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
+        LaunchMessage(row.text.ifBlank { "Attached files" })
+        if (row.cancelling || slow)
+            Text(
+                if (row.cancelling) "Removing…" else "Not delivered yet. Trying again…",
+                Modifier.padding(top = 4.dp, end = 4.dp),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        if (slow && !row.cancelling)
+            JoinedButtons(Modifier.padding(top = 6.dp)) {
+                JoinedButton("Remove", Joined.Alone, { workspace.removeSending(row.messageId) })
+            }
+    }
+}
+
+/** A message the server refused: its text is back in the composer, and this says why. */
+@Composable
+private fun RefusedRow(workspace: WorkspaceViewModel, row: OutboxRow) {
+    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
+        Text(
+            row.notSent.orEmpty(),
+            Modifier.padding(top = 4.dp, end = 4.dp),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.error,
+        )
+        JoinedButtons(Modifier.padding(top = 6.dp)) {
+            JoinedButton("Dismiss", Joined.Alone, { workspace.dismissRefused(row.messageId) })
+        }
+    }
+}
+
+/** A message waiting on this phone for its computer: queued, refused (certainly not sent), or unconfirmed. */
 @Composable
 private fun PendingRow(workspace: WorkspaceViewModel, item: PendingMessage) {
-    // On its way to a cloud that takes every message: there is nothing to say or decide.
-    if (workspace.cloudTakesMessages && workspace.sending && item.rejected == null) {
-        LaunchMessage(item.text.ifBlank { "Attached files" })
-        return
-    }
     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
         Surface(
             color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = .6f),
@@ -1759,7 +1811,6 @@ private fun PendingRow(workspace: WorkspaceViewModel, item: PendingMessage) {
         Text(
             when {
                 rejected != null -> "Not sent · $rejected"
-                item.attempted && workspace.sendsItself(item) -> "Not delivered yet. Trying again…"
                 item.attempted -> "Delivery unconfirmed. Check the reply before sending again."
                 item.followUp -> "Waiting to queue for after this turn"
                 else -> "Waiting to send"
@@ -1771,7 +1822,7 @@ private fun PendingRow(workspace: WorkspaceViewModel, item: PendingMessage) {
                 else MaterialTheme.colorScheme.onSurfaceVariant,
         )
         JoinedButtons(Modifier.padding(top = 6.dp)) {
-            val retries = !workspace.sendsItself(item)
+            val retries = rejected != null || item.attempted
             JoinedButton(
                 "Remove",
                 if (retries) Joined.Start else Joined.Alone,
@@ -1784,7 +1835,7 @@ private fun PendingRow(workspace: WorkspaceViewModel, item: PendingMessage) {
                     Joined.End,
                     { workspace.flushOutbox(item.id) },
                     tone = ButtonTone.Primary,
-                    enabled = (workspace.synced || workspace.cloudTakesMessages) && !workspace.sending,
+                    enabled = workspace.synced && !workspace.sending,
                 )
         }
     }
