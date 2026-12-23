@@ -2,8 +2,9 @@
 //! ([`zuse_protocol::messages`]).
 //!
 //! ```text
-//! Send     saved in the draft journal ─▶ SubmitMessage, the same bytes until
-//!          a receipt (it is a record now) or a refusal (it is a draft again)
+//! Send     saved in the draft journal with its bytes ─▶ SubmitMessage, the
+//!          same bytes until a receipt (it is a record now) or a refusal (it
+//!          is a draft again); a view loaded again goes on from the journal
 //! Queue    ActOnMessage with the revision on screen: edit, move, send-now,
 //!          join-turn, cancel; retry and dismiss for one that ended badly
 //! Read     ReadMessages since the last revision ─▶ the queue list, the
@@ -462,24 +463,25 @@ impl WorkspaceView {
             self.selected_intern().is_some(),
         );
         let message = uuid::Uuid::new_v4().to_string();
+        let submit = wire::Submit {
+            message_id: message.clone(),
+            content,
+            settings: Some(selection),
+            intent,
+        };
+        let params = json!({"sessionId":session,"submit":submit});
         let draft = Draft {
             text,
             attachments,
             key: self.draft_key(),
             chat_id: Some(session.clone()),
-            message_id: Some(message.clone()),
+            message_id: Some(message),
             host_id: self.draft_host(),
             not_sent: false,
+            submit: Some(params.clone()),
         };
-        let submit = wire::Submit {
-            message_id: message,
-            content,
-            settings: Some(selection),
-            intent,
-        };
-        // The row is saved before anything is sent.
+        // The row is saved, with its bytes, before anything is sent.
         self.persist_outgoing_draft(draft.clone(), cx);
-        let params = json!({"sessionId":session,"submit":submit});
         self.cloud.messages.sending.push(Sending {
             call: Call::new(methods::SUBMIT_MESSAGE, params),
             session,
@@ -491,6 +493,34 @@ impl WorkspaceView {
         self.show_cloud_records();
         self.pump_cloud_messages(cx);
         true
+    }
+    /// A journal row a view before this one was sending: this view goes on
+    /// with the same bytes. `Err`: the row is a draft, and is given back.
+    pub(crate) fn resume_cloud_message(&mut self, mut draft: Draft) -> Result<(), Draft> {
+        let saved = draft.submit.take().filter(|_| self.cloud.guest);
+        let parsed = saved.as_ref().and_then(|saved| {
+            let session = saved["sessionId"].as_str()?.to_owned();
+            let submit = serde_json::from_value::<wire::Submit>(saved["submit"].clone()).ok()?;
+            Some((session, submit))
+        });
+        let (Some(params), Some((session, submit))) = (saved, parsed) else {
+            return Err(draft);
+        };
+        let sending = &mut self.cloud.messages.sending;
+        if !sending
+            .iter()
+            .any(|row| row.submit.message_id == submit.message_id)
+        {
+            draft.submit = Some(params.clone());
+            sending.push(Sending {
+                call: Call::new(methods::SUBMIT_MESSAGE, params),
+                session,
+                draft,
+                submit,
+                at: now_ms(),
+            });
+        }
+        Ok(())
     }
     /// Whether a message with `selection` cannot join the running turn: the
     /// agent does not read mid-turn, or the turn runs with other settings.
@@ -944,6 +974,7 @@ impl WorkspaceView {
                         });
                         let mut draft = row.draft;
                         draft.message_id = None;
+                        draft.submit = None;
                         draft.not_sent = true;
                         self.show_cloud_records();
                         self.restore_failed_draft(draft, cx);

@@ -2441,6 +2441,7 @@ impl WorkspaceView {
             message_id: None,
             host_id: self.draft_host(),
             not_sent: false,
+            submit: None,
         };
         self.drafts.remove(&draft.key);
         if self.is_working() {

@@ -425,7 +425,7 @@ mod tests {
             view.receive(json!({"id":first,"item":{"reset":[],"contextUsage":{"tokens":12,"window":100}}}), cx);
             view.error = Some("Unrelated upload failure".into());
             view.input.update(cx, |input, cx| input.set_value("Keep my draft".into(), cx));
-            view.uncertain_drafts.push(Draft { text: "confirmed".into(), attachments: vec![], key: "chat".into(), chat_id: Some("chat".into()), host_id: Some("host".into()), message_id: Some("outgoing".into()), not_sent: false });
+            view.uncertain_drafts.push(Draft { text: "confirmed".into(), attachments: vec![], key: "chat".into(), chat_id: Some("chat".into()), host_id: Some("host".into()), message_id: Some("outgoing".into()), not_sent: false, submit: None });
             view.receive(json!({"id":first,"item":{"upsert":[{"after":null,"entry":entry()}],"count":99,"contextUsage":{"tokens":99,"window":100}}}), cx);
             assert!(view.messages.is_empty());
             assert_eq!(view.uncertain_drafts.len(), 1);
