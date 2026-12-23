@@ -134,7 +134,10 @@ impl Pickers {
                     self.pick_config(pick, cx).ok_or_else(|| {
                         let name = model_name(&pick.model);
                         crate::localization::message(cx, |l| {
-                            zuse_i18n::messages::native::run_group_model_unavailable(l, name.as_str())
+                            zuse_i18n::messages::native::run_group_model_unavailable(
+                                l,
+                                name.as_str(),
+                            )
                         })
                     })
                 })
