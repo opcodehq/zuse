@@ -65,8 +65,6 @@ impl Chat {
         let target = self
             .composer
             .read_with(cx, |c, _| c.native_cloud_target().cloned().unwrap());
-        // Its drafts go by its cloud computer once it is bound to it.
-        self.state.update(cx, |state, _| state.draft_home = None);
         self.composer = cx.new(|cx| Composer::new(self.state.clone(), cx));
         // The chat's own state went with its view.
         self.state.update(cx, |state, _| {
@@ -79,7 +77,6 @@ impl Chat {
                 state.remove_echo("session", &id);
             }
         });
-        self.settle(cx);
         self.composer.update(cx, |c, cx| {
             let config = json!({"agent":"codex","model":"gpt-6.1-sol",
                 "runtimeMode":"full-access","queueRunSelectionVersion":1});
