@@ -1,0 +1,152 @@
+{
+ "removed": [
+  {
+   "name": "url query",
+   "line": "GET https://bucket.example.com/a/b.png?X-Amz-Signature=abcdef0123456789&X-Amz-Credential=AKIAABCDEFGHIJKLMNOP",
+   "forbidden": [
+    "abcdef0123456789",
+    "X-Amz",
+    "AKIAABCDEFGHIJKLMNOP"
+   ]
+  },
+  {
+   "name": "bearer",
+   "line": "Authorization: Bearer abc.def-ghi_jkl1234567890",
+   "forbidden": [
+    "abc.def-ghi_jkl1234567890"
+   ]
+  },
+  {
+   "name": "jwt",
+   "line": "token rejected eyJhbGciOiJFUzI1NiJ9.eyJzdWIiOiJ1c2VyIn0.c2lnbmF0dXJl for x",
+   "forbidden": [
+    "eyJhbGciOiJFUzI1NiJ9",
+    "c2lnbmF0dXJl"
+   ]
+  },
+  {
+   "name": "database url",
+   "line": "connect failed postgresql://zuse:hunter2pass@db.example.com:5432/postgres",
+   "forbidden": [
+    "hunter2pass",
+    "db.example.com"
+   ]
+  },
+  {
+   "name": "url credentials",
+   "line": "clone https://x-access-token:s3cr3tvalue@github.com/a/b.git",
+   "forbidden": [
+    "s3cr3tvalue"
+   ]
+  },
+  {
+   "name": "field token",
+   "line": "refresh failed access_token=\"tok_live_value_123\" attempt=2",
+   "forbidden": [
+    "tok_live_value_123"
+   ]
+  },
+  {
+   "name": "field password",
+   "line": "login password=hunter2 user=1",
+   "forbidden": [
+    "hunter2"
+   ]
+  },
+  {
+   "name": "json secret",
+   "line": "{\"clientSecret\":\"shhh-very-secret\",\"n\":1}",
+   "forbidden": [
+    "shhh-very-secret"
+   ]
+  },
+  {
+   "name": "provider key",
+   "line": "using key sk-abcdefghijklmnopqrstuvwx for call",
+   "forbidden": [
+    "sk-abcdefghijklmnopqrstuvwx"
+   ]
+  },
+  {
+   "name": "git token",
+   "line": "push with ghp_abcdefghijklmnopqrstuvwxyz0123456789 failed",
+   "forbidden": [
+    "ghp_abcdefghijklmnopqrstuvwxyz0123456789"
+   ]
+  },
+  {
+   "name": "chat token",
+   "line": "post failed xoxb-1234567890-abcdefghij",
+   "forbidden": [
+    "xoxb-1234567890-abcdefghij"
+   ]
+  },
+  {
+   "name": "opaque",
+   "line": "lease 9f8e7d6c5b4a39281706f5e4d3c2b1a09f8e7d6c5b4a3928AbCdEf held",
+   "forbidden": [
+    "9f8e7d6c5b4a39281706f5e4d3c2b1a0"
+   ]
+  },
+  {
+   "name": "unnamed hex",
+   "line": "boot value=9f8e7d6c5b4a39281706f5e4d3c2b1a09f8e7d6c5b4a39281706f5e4d3c2b1a0",
+   "forbidden": [
+    "9f8e7d6c5b4a3928"
+   ]
+  },
+  {
+   "name": "message text",
+   "line": "turn start prompt=\"please delete the prod database\" model=x",
+   "forbidden": [
+    "please delete",
+    "prod database"
+   ]
+  },
+  {
+   "name": "message text json",
+   "line": "{\"text\":\"my private note\",\"size\":15}",
+   "forbidden": [
+    "my private note"
+   ]
+  },
+  {
+   "name": "file name",
+   "line": "upload failed file_name=\"salary-2026.xlsx\" size=10",
+   "forbidden": [
+    "salary-2026.xlsx"
+   ]
+  },
+  {
+   "name": "email",
+   "line": "member invited swaraj@example.com to team",
+   "forbidden": [
+    "swaraj@example.com"
+   ]
+  },
+  {
+   "name": "private key",
+   "line": "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXk\n-----END OPENSSH PRIVATE KEY-----",
+   "forbidden": [
+    "b3BlbnNzaC1rZXk"
+   ]
+  },
+  {
+   "name": "cookie",
+   "line": "request cookie=sid%3Dabc123 status=401",
+   "forbidden": [
+    "sid%3Dabc123"
+   ]
+  }
+ ],
+ "kept": [
+  "workspace=workspace_c0d2ac8a9b5d4572acfa2808905a08e1",
+  "command=queue:423254a34f8fd47220776bc8f798030faa8740a462ce6fb79b41052d3912ecba",
+  "message=cloud-slack-8969db88766342567a1e9dc8ef14929a340bd18767c2c366607513ec14159447-message",
+  "running_sha256=4e726ed29f8e7d6c5b4a39281706f5e4d3c2b1a09f8e7d6c5b4a39281706f5e4",
+  "code=\"cloud_task_command_not_found\" status=404 duration_ms=739",
+  "route=/v1/cloud/workspaces/{id}/task-commands/queue",
+  "operation=\"d02a119a-e2bd-4566-9814-05d692bdabd1\" machine=20d87c16-1551-4c80-8171-ae14832815f1",
+  "https://api.example.com/v1/cloud/workspaces"
+ ]
+}
