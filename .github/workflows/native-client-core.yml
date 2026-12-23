@@ -27,6 +27,19 @@ on:
       - crates/protocol/fixtures/messages/**
       - .github/workflows/native-client-core.yml
   workflow_dispatch:
+    inputs:
+      mac:
+        description: Run the Mac model tests
+        type: boolean
+        default: true
+      full:
+        description: Also run the full Apple SDK and RPC integration build
+        type: boolean
+        default: false
+      suite_repeats:
+        description: How many times the Mac model job runs the whole sender suite
+        type: string
+        default: '1'
 
 concurrency:
   group: native-client-core-${{ github.ref }}
@@ -40,8 +53,15 @@ jobs:
     # Needs the Swift toolchain in GitHub's Ubuntu image.
     runs-on: ubuntu-24.04
     timeout-minutes: 4
+    env:
+      ZUSE_CONTRACT_DIR: ${{ github.workspace }}/.context/contract
     steps:
       - uses: actions/checkout@v4
+      - name: The published message contract and the shared code table
+        uses: actions/checkout@v4
+        with:
+          ref: refs/tags/simple-contract-3
+          path: .context/contract
       - run: bash apps/ios/scripts/test-portable.sh
 
   apple-builds:
@@ -62,24 +82,62 @@ jobs:
           swiftc -frontend -parse -target arm64-apple-ios18.0 apps/ios/App/*.swift
 
   android:
-    # Builds the Android app and runs its unit tests. The cloud API of the staging profile is
-    # this machine, where the tests answer for it. Runs on main keep the Gradle cache that
-    # every branch reads, so a branch's first run does not download everything from Maven
-    # Central, which answers 429 at times.
+    # The cloud API of the staging profile is this machine: the tests answer for it, the sender
+    # suite with the contract's own fake-messages.
     runs-on: ubuntu-24.04
     timeout-minutes: 40
+    env:
+      ZUSE_CONTRACT: ${{ github.workspace }}/.context/contract/crates/protocol/fixtures/messages
+      ZUSE_TRACE: ${{ github.workspace }}/.context/contract/crates/message-trace/fixtures
+      ZUSE_FAKE_MESSAGES: ${{ github.workspace }}/.context/contract/target/debug/fake-messages
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '21'
-      # Written on main, and read by every branch when it has none of its own.
+      # Written from branches too: without it every run of a branch downloads every dependency
+      # again, and Maven Central answers 429 at times (seen as a failed :app:testDebugUnitTest).
       - uses: gradle/actions/setup-gradle@v4
-      - name: Android unit tests and the app itself
+        with:
+          cache-read-only: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: The published message contract and the shared code table
+        uses: actions/checkout@v4
+        with:
+          ref: refs/tags/simple-contract-3
+          path: .context/contract
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: .context/contract
+          shared-key: fake-messages
+      - name: Build fake-messages from the contract tag
+        working-directory: .context/contract
+        run: cargo build --locked -p zuse-protocol --bin fake-messages
+      # The test runtime (200 MB) is otherwise downloaded from Maven Central on every run, which
+      # answers 429 at times.
+      - uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: robolectric-android-all-15-12650502-i7
+      # Asked for here, with patience, so that a refusal is a failed download and not twenty failed
+      # tests (run 51432406607: "Failed to fetch maven artifact" in every view model test).
+      - name: The test runtime, unless the cache had it
+        run: |
+          version=15-robolectric-12650502-i7
+          dir="$HOME/.m2/repository/org/robolectric/android-all-instrumented/$version"
+          mkdir -p "$dir"
+          for kind in pom jar; do
+            file="android-all-instrumented-$version.$kind"
+            [ -s "$dir/$file" ] || curl --fail --silent --show-error --location \
+              --retry 8 --retry-all-errors --retry-delay 45 --output "$dir/$file" \
+              "https://repo.maven.apache.org/maven2/org/robolectric/android-all-instrumented/$version/$file"
+          done
+      - name: Android core, view model and sender suite tests, and the app itself
         working-directory: apps/android
         shell: bash
-        # Only a refused download is asked for again; a failed test ends the job at once.
+        # Only a refused download is asked for again (run 51414822178: Maven Central answered 429
+        # for a test dependency, so no test had started). A failed test ends the job at once.
         run: |
           for attempt in 1 2 3 4 5; do
             ./gradlew --console=plain -PdeploymentProfile=staging \
@@ -91,9 +149,69 @@ jobs:
           done
           exit 1
 
+  apple-changes:
+    # The Mac job is long: it runs only for changes it can say something about.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    outputs:
+      ios: ${{ steps.diff.outputs.ios }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: diff
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          EVENT: ${{ github.event_name }}
+          MAC: ${{ inputs.mac }}
+        run: |
+          ios=true
+          if [ "$EVENT" = workflow_dispatch ]; then
+            ios="$MAC"
+          elif git cat-file -e "$BASE^{commit}" 2>/dev/null &&
+            git diff --quiet "$BASE...HEAD" -- apps/ios .github/workflows/native-client-core.yml; then
+            ios=false
+          fi
+          echo "ios=$ios" >> "$GITHUB_OUTPUT"
+
+  apple-model:
+    # The app's own model (WorkspaceModel) against a cloud that answers from the tests.
+    needs: apple-changes
+    if: needs.apple-changes.outputs.ios == 'true'
+    runs-on: macos-26-intel
+    timeout-minutes: ${{ (inputs.suite_repeats || '1') != '1' && 120 || 60 }}
+    env:
+      ZUSE_CONTRACT_DIR: ${{ github.workspace }}/.context/contract
+      TEST_RUNNER_ZUSE_CONTRACT_DIR: ${{ github.workspace }}/.context/contract
+      TEST_RUNNER_ZUSE_SENDER_SUITE_REPEATS: ${{ inputs.suite_repeats || '1' }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: The published message contract and the shared code table
+        uses: actions/checkout@v4
+        with:
+          ref: refs/tags/simple-contract-3
+          path: .context/contract
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: native-client-apple
+      - name: Build the encrypted pairing bridge
+        run: python3 apps/ios/scripts/build-pairing-apple.py
+      # Fetched and built before the tests, so that a refused download is a failed step of its own
+      # and not a failed sender suite (run 51440200526: connection reset inside the suite's setup).
+      - name: Build fake-messages from the contract tag
+        run: bash apps/ios/scripts/fake-messages.sh
+      - name: Test the Mac client's model
+        run: >-
+          xcodebuild -project apps/ios/Zuse.xcodeproj -scheme ZuseMac
+          -destination 'platform=macOS' -derivedDataPath apps/ios/DerivedData
+          -only-testing:ZuseMacModelTests -test-timeouts-enabled YES
+          -default-test-execution-time-allowance 300
+          -maximum-test-execution-time-allowance 3600 CODE_SIGNING_ALLOWED=NO test
+
   apple-integration:
     # Full SDK and RPC integration validation is opt-in through Run workflow.
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && inputs.full
     runs-on: macos-26-intel
     timeout-minutes: 75
     steps:
@@ -117,11 +235,6 @@ jobs:
           xcodebuild -project apps/ios/Zuse.xcodeproj -scheme ZuseMac
           -destination 'platform=macOS' -derivedDataPath apps/ios/DerivedData
           CODE_SIGNING_ALLOWED=NO build
-      - name: Test the Mac client's model
-        run: >-
-          xcodebuild -project apps/ios/Zuse.xcodeproj -scheme ZuseMac
-          -destination 'platform=macOS' -derivedDataPath apps/ios/DerivedData
-          -only-testing:ZuseMacModelTests CODE_SIGNING_ALLOWED=NO test
       - name: Build the iPhone and iPad client
         run: >-
           xcodebuild -project apps/ios/Zuse.xcodeproj -scheme Zuse
