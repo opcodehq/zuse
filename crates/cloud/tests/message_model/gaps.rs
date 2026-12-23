@@ -84,11 +84,6 @@ pub(super) const PENDING: &[(&str, &str, &str)] = &[
         "to join the running turn",
     ),
     (
-        "command_reported_before_it_is_handed_out_again_does_not_stop_the_lease",
-        "finding 14 (every lease is refused after a restarted computer reports a kept command first)",
-        "the lease to be answered",
-    ),
-    (
         "gap_wake_is_tried_three_times_then_asks_for_attention",
         "finding 12 (a sealed message is not woken again after its computer's start failed)",
         "wake 2 for M1",

@@ -472,18 +472,25 @@ impl RuntimeControl {
                     {
                         continue;
                     }
-                    self.task_lease_dispatch_tx(
-                        &mut tx,
-                        id,
-                        &command_id,
-                        &token,
-                        deadline,
-                        generation,
-                        sandbox,
-                        &request.storage_incarnation_id,
-                        now,
-                    )
-                    .await?;
+                    let bound = self
+                        .task_lease_dispatch_tx(
+                            &mut tx,
+                            id,
+                            &command_id,
+                            &token,
+                            deadline,
+                            generation,
+                            sandbox,
+                            &request.storage_incarnation_id,
+                            now,
+                        )
+                        .await?;
+                    if !bound {
+                        // Its attempt is another computer's: this one is not
+                        // given it, and is given everything else.
+                        tracing::warn!(command = %command_id, "Command not leased: its attempt is bound elsewhere");
+                        continue;
+                    }
                 } else {
                     let revision = next_revision(&mut tx, id).await?;
                     sqlx::query("UPDATE zuse_rust_mailbox_commands SET state='leased',ever_leased=true,lease_token=$3,lease_deadline=$4,runtime_generation=$5,provider_sandbox_id=$6,storage_incarnation_id=$7,revision=$8,updated_at=$9 WHERE workspace_id=$1 AND command_id=$2")
