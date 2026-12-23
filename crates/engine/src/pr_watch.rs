@@ -1371,14 +1371,8 @@ pub(crate) fn opened_pull_requests(entries: &[zuse_model::SessionMessageEntry]) 
         .iter()
         .rposition(|entry| entry.role == zuse_model::MessageRole::User)
         .map_or(0, |index| index + 1);
-    pull_requests_in(&entries[turn..])
-}
-
-/// Every pull request these entries opened, as [`opened_pull_requests`] reads
-/// one turn.
-pub(crate) fn pull_requests_in(entries: &[zuse_model::SessionMessageEntry]) -> Vec<String> {
     let mut urls: Vec<String> = Vec::new();
-    for url in entries
+    for url in entries[turn..]
         .iter()
         .flat_map(|entry| &entry.parts)
         .filter_map(|part| match part {
@@ -1398,13 +1392,13 @@ pub(crate) fn pull_requests_in(entries: &[zuse_model::SessionMessageEntry]) -> V
     urls
 }
 
-fn runs_pr_create(command: &str) -> bool {
+pub(crate) fn runs_pr_create(command: &str) -> bool {
     command
         .split(['&', ';', '|', '\n'])
         .any(|part| part.trim_start().starts_with("gh pr create") || part.contains(" gh pr create"))
 }
 
-fn pull_request_url(text: &str) -> Option<String> {
+pub(crate) fn pull_request_url(text: &str) -> Option<String> {
     text.split(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>' | '(' | ')'))
         .map(|word| word.trim_end_matches(['.', ',', ';', ':', '`']))
         .find_map(|word| validated_pull_request_url(word).ok())

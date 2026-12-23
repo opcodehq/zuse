@@ -1700,6 +1700,54 @@ impl SessionsEngine {
         Ok(completion)
     }
 
+    /// Pull requests opened with `gh pr create` since an automation's message,
+    /// up to the next automation's, oldest first. The journal is the only place
+    /// that keeps what a command printed. `None` before the message arrived.
+    pub(crate) fn pull_requests_since(
+        &self,
+        chat_id: &str,
+        message_id: &str,
+    ) -> Result<Option<Vec<String>>, EngineError> {
+        let mut printed = std::collections::HashMap::new();
+        let mut urls: Vec<String> = vec![];
+        for event in self.inner.journal.events_rev(chat_id)? {
+            match event?.1 {
+                AgentEvent::ToolResult {
+                    id,
+                    output: Some(output),
+                    is_error: false,
+                    ..
+                } => {
+                    if let Some(url) = crate::pr_watch::pull_request_url(&output) {
+                        printed.insert(id, url);
+                    }
+                }
+                AgentEvent::ToolCall {
+                    id,
+                    call: zuse_protocol::ToolCall::Exec { command },
+                } if crate::pr_watch::runs_pr_create(&command) => {
+                    if let Some(url) = printed.remove(&id)
+                        && !urls.contains(&url)
+                    {
+                        urls.push(url);
+                    }
+                }
+                AgentEvent::DeliveryAcknowledged { message_id: id } if id == message_id => {
+                    urls.reverse();
+                    return Ok(Some(urls));
+                }
+                AgentEvent::DeliveryAcknowledged { message_id: id }
+                    if id.starts_with("automation-message:") =>
+                {
+                    urls.clear();
+                    printed.clear();
+                }
+                _ => {}
+            }
+        }
+        Ok(None)
+    }
+
     /// Subscribe to a chat's live event stream: returns the journal replay after
     /// `after_seq` plus a live receiver. Subscribe-then-replay ordering means overlap
     /// (dedupe by seq) rather than gaps.

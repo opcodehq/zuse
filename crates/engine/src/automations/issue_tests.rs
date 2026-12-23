@@ -411,8 +411,7 @@ impl Setup {
         self.look().await;
         run
     }
-    /// Look again until the tracker holds what a run owes it. The transcript
-    /// a pull request is read from is written just after the run ends.
+    /// Look again until the tracker holds what a run owes it.
     async fn until(&self, done: impl Fn(&Account) -> bool) {
         for _ in 0..200 {
             if with(&self.fake, |a| done(a)) {
