@@ -117,7 +117,8 @@ try {
 
   await page.waitFor(`!!document.querySelector('[data-chat-id="chat-1"] .sb-row-open')`, 60000);
   await page.eval(`document.querySelector('[data-chat-id="chat-1"] .sb-row-open').click()`);
-  await page.waitFor(`document.querySelector('[aria-label^="Permission mode"]') && document.querySelector('.cmp-input')`, 60000);
+  await page.waitFor(`document.querySelector('[aria-label^="Permission mode"]') && document.querySelector('.cmp-input') && document.querySelector('.cmp-root').innerText.includes('Local model')`, 60000);
+  await pause(1000);
 
   if (status.unavailable) {
     await access();
