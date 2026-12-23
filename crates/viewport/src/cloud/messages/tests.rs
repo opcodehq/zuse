@@ -1482,10 +1482,9 @@ fn the_outer_view_passes_the_three_calls_through_named_with_the_conversation(
     // does an error (no answer).
     window
         .update(cx, |view, _, cx| {
-            assert!(view.receive_cloud(
-                &json!({"id":opening[0]["id"],"ok":records(3, vec![])}),
-                cx
-            ));
+            assert!(
+                view.receive_cloud(&json!({"id":opening[0]["id"],"ok":records(3, vec![])}), cx)
+            );
             assert!(view.receive_cloud(
                 &json!({"id":passed[1]["id"],"err":"cloud_message_no_answer"}),
                 cx
