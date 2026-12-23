@@ -1055,6 +1055,13 @@ pub const METHODS: &[Method] = &[
     m(CLAIM_PULL_REQUEST).device(),
     m(RELEASE_PULL_REQUEST).device(),
     m(SET_PULL_REQUEST_POLICY).device(),
+    m(SUBMIT_MESSAGE).hosted().guest_blocked(),
+    m(ACT_ON_MESSAGE).hosted().guest_blocked(),
+    m(READ_MESSAGES).read().hosted(),
+    m(OUTBOX_SEND).guest_blocked(),
+    m(OUTBOX_WATCH).stream().read(),
+    m(OUTBOX_ACK).guest_blocked(),
+    m(OUTBOX_PREPARE).stream().guest_blocked(),
     m(CLOUD_TASK_COMMAND)
         .route(Cloud)
         .cloud(Native)

@@ -565,6 +565,31 @@ pub const RELEASE_PULL_REQUEST: &str = "ReleasePullRequest";
 pub const SET_PULL_REQUEST_POLICY: &str = "SetPullRequestPolicy";
 /// Explicit controller admission; never a guest RPC fallback.
 pub const CLOUD_TASK_COMMAND: &str = "CloudTaskCommand";
+/// The server's message routes, passed through and never kept
+/// (`crates/engine/src/cloud/messages.rs`). Every call names its conversation:
+/// `{expectedAccountId, expectedOrganizationId?, workspaceId, sessionId}`.
+/// Any error is no answer: send the same call again.
+///
+/// `{…, submit: Submit}` → `{receipt: Receipt}` or `{refusal: Refusal}`.
+pub const SUBMIT_MESSAGE: &str = "SubmitMessage";
+/// `{…, messageId, act: Act}` → `{receipt: Receipt}` or `{refusal: Refusal}`.
+pub const ACT_ON_MESSAGE: &str = "ActOnMessage";
+/// `{…, since?, ids?: [messageId], limit?: 1..=200}` → `Records`.
+pub const READ_MESSAGES: &str = "ReadMessages";
+/// The error of a message call the server did not answer.
+pub const MESSAGE_NO_ANSWER: &str = "cloud_message_no_answer";
+
+/// Save a message for a cloud conversation on this device and send it until
+/// the server answers ([`outbox::Send`] → [`outbox::Row`]). Desktop only.
+pub const OUTBOX_SEND: &str = "OutboxSend";
+/// A conversation's unsent messages, records and settings, now and on every
+/// change ([`outbox::Watch`] → stream of [`outbox::Watched`]).
+pub const OUTBOX_WATCH: &str = "OutboxWatch";
+/// A refused or cancelled message is saved in a draft ([`outbox::Ack`]).
+pub const OUTBOX_ACK: &str = "OutboxAck";
+/// Upload a draft's file ahead of its message ([`outbox::Prepare`] → stream
+/// of [`outbox::Prepared`]).
+pub const OUTBOX_PREPARE: &str = "OutboxPrepare";
 
 /// Scoped API-owned workspace asset transfer; does not acquire execution.
 pub const CLOUD_TASK_ASSET: &str = "CloudTaskAsset";
