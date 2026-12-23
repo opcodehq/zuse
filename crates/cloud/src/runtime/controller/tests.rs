@@ -619,7 +619,7 @@ async fn a_rebuild_goes_on_under_whoever_runs_the_computer() {
         "asleep before its backup: {:#}",
         w.why().await
     );
-    assert_eq!(phase().await, "archiving");
+    assert_eq!(phase().await, "capturing");
     w.controller
         .apply_rollout(Switch::Off, clock())
         .await
