@@ -1,0 +1,301 @@
+---
+title: "如何并行运行多个 Claude Code 智能体，以及多少个算太多"
+seoTitle: "如何并行运行多个 Claude Code 智能体"
+description: "用 Git worktree、tmux、agent view、子智能体或云端会话并行运行 Claude Code 智能体。解决端口冲突、.env 文件、用量限制和审查问题。"
+date: "2026-12-09"
+category: "Guide"
+related: ["git-worktrees-for-every-chat", "clean-up-agent-worktrees", "parallel-agents-without-collisions"]
+timeToRead: "约 14 分钟"
+authorName: "Zuse 团队"
+authorRole: "产品与工程"
+authorAvatar: "/app-icon.png"
+labels:
+  [
+    { name: "Claude Code", hex: "#D97757" },
+    { name: "工作流", hex: "#38BDF8" },
+  ]
+faq:
+  - q: "如何在同一个仓库上运行多个 Claude Code 实例？"
+    a: "给每个实例一个自己的 git worktree。为每个任务在单独的终端里运行 claude --worktree <name>，每个会话都会在 .claude/worktrees/ 下拥有自己的文件夹和自己的分支，这样会话之间就不会编辑同一批文件。"
+  - q: "我可以同时运行多少个 Claude Code 智能体？"
+    a: "会话数量没有硬性上限，但你套餐的用量限制、你的机器以及你的审查能力都是真实的限制。Anthropic 自己的课程建议从两三个会话开始；对大多数人来说，两三个范围明确的任务比六个任务能合并更多成果。"
+  - q: "并行的 Claude Code 会话会更快用完我的额度吗？"
+    a: "会。每个会话都从你 Pro 或 Max 套餐相同的五小时限制和每周限制中消耗，并与 claude.ai 共享。Anthropic 的 agent view 文档指出，并行运行十个智能体消耗额度的速度大约是运行一个的十倍。"
+  - q: "为什么我的并行智能体总是抢 3000 端口？"
+    a: "worktree 隔离的是文件，不是进程。同一个应用的每个检出目录都会在相同的默认端口上启动开发服务器。给每个 worktree 设置自己的 PORT 值，例如根据 worktree 名称生成，并告诉 Claude 使用它。"
+  - q: "为什么 Claude Code worktree 里缺少我的 .env 文件？"
+    a: "worktree 是全新的检出，像 .env 这样被 gitignore 的文件不在其中。在仓库根目录的 .worktreeinclude 中只列出本地测试所需的被忽略文件。使用虚拟值或仅供测试的值，不要用生产环境的密钥。Claude Code 会把匹配的文件复制到它创建的 worktree 中。"
+  - q: "我应该用智能体团队，还是独立的 worktree 会话？"
+    a: "当你想亲自引导和审查每个任务时，使用独立的 worktree 会话。智能体团队是实验性功能，消耗的 token 明显更多，而且不会把队友放进各自的 worktree，所以它们适合调研、审查以及按文件清晰划分的工作。"
+  - q: "我可以在云端并行运行 Claude Code 智能体吗？"
+    a: "可以。每条 claude --cloud \"task\" 命令都会在 Anthropic 的基础设施上启动自己的云端会话，适用于 Pro、Max、Ultra 和 Team 套餐。云端虚拟机不另外收费，但这些会话共享你套餐的用量限制。"
+  - q: "并行运行 Claude Code 需要单独的应用吗？"
+    a: "不需要。终端、worktree 和 tmux 就够了，Claude Code 也自带 agent view 和支持并行会话的桌面应用。当你还在同一个仓库上运行其他智能体，或希望在一个地方拥有统一的审查流程和按 worktree 的设置时，像 Zuse 这样的工作区应用会有帮助。"
+---
+
+**简短回答：** 给每个 Claude Code 会话一个自己的 git worktree，这样就不会有两个智能体编辑同一批文件。最简单的做法是为每个任务在单独的终端里运行 `claude --worktree <name>`。Claude Code 还有内置选项：用于后台会话的 agent view（`claude --bg`、`claude agents`）、单个会话内的子智能体和 `/batch`、实验性的智能体团队，以及用 `claude --cloud` 启动的云端会话。桌面应用，包括 Claude 自家的应用和 [Zuse](/zh-Hans)，把同样的思路放进了图形界面。无论你选哪种，问题都一样：用量限制会按智能体数量消耗，开发服务器会争抢端口和数据库，`.env` 文件不会跟着你进入 worktree，而你会在审查环节成为瓶颈。对大多数人来说，两三个范围明确的智能体比六个能交付更多成果。
+
+我们是 Zuse 的开发者，所以请把本文当作厂商写的指南。Claude Code 的细节链接到 Anthropic 位于 [code.claude.com](https://code.claude.com/docs/en/agents) 的文档及其帮助中心，核对日期为 2026 年 12 月 9 日。Claude Code 每周都在变化；如果这里的某个参数不起作用，请运行 `claude update` 并查看链接的页面。
+
+本文是整套工作流的操作手册。关于 worktree 在磁盘上如何工作，以及 Claude Code、Codex 和 Zuse 各自如何创建它们，请参阅[让每个对话都有自己的 Git worktree](/zh-Hans/blog/git-worktrees-for-every-chat)。关于事后如何清理它们，请参阅[清理智能体 worktree](/blog/clean-up-agent-worktrees)。
+
+## 并行运行 Claude Code 的方式
+
+Anthropic 的[并行运行智能体](https://code.claude.com/docs/en/agents)页面列出了子智能体、agent view、智能体团队、动态工作流和项目，并以 worktree 作为底层的隔离层。实际使用中，人们会从这些方式中选择：
+
+| 方式 | 启动方法 | 运行位置 | 隔离 | 最适合 |
+| --- | --- | --- | --- | --- |
+| 终端 + worktree | `claude -w <name>`，每个终端一个 | 你的机器 | 每个会话一个 worktree 和分支 | 2 到 4 个你亲自引导的任务 |
+| tmux | `claude -w <name> --tmux`，或一个脚本 | 你的机器 | 同上 | 想要单个窗口的终端用户 |
+| Agent view | `claude --bg "task"`，然后 `claude agents` | 你的机器，后台运行 | 在编辑前移入自己的 worktree | 交出去之后再回来查看的任务 |
+| 子智能体和 `/batch` | 让 Claude 去做，或在智能体文件中设置 `isolation: worktree` | 单个会话内部 | 每个子智能体可选一个 worktree | 辅助任务和大规模机械式改动 |
+| 智能体团队 | `CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS=1`，然后要求创建队友 | 你的机器 | 没有 worktree；按文件划分 | 调研、审查、相互竞争的假设 |
+| 云端会话 | `claude --cloud "task"` 或 claude.ai/code | Anthropic 的虚拟机 | 每个会话一台全新虚拟机和一个分支 | 希望在你合上笔记本电脑后继续的工作 |
+| 桌面应用 | Claude 桌面应用、Zuse 等 | 你的机器（部分还提供云端） | 每个会话或对话一个 worktree | 希望在图形界面中查看状态、diff 和设置的人 |
+
+### 多个终端和 worktree
+
+这是基础做法，对很多人来说已经够用。在仓库根目录下：
+
+```bash
+claude --worktree fix-login      # terminal 1
+claude --worktree csv-export     # terminal 2
+```
+
+每个会话都在 `.claude/worktrees/<name>/` 中启动，位于新分支 `worktree-<name>` 上，该分支从你远程仓库的默认分支分出，除非你把 `worktree.baseRef` 设为 `"head"`（[worktree 文档](https://code.claude.com/docs/en/worktrees)）。把 `.claude/worktrees/` 加入 `.gitignore`。当会话以 `--worktree` 运行时，Claude Code 会阻止针对你主检出目录的编辑和 git 命令，这样思路混乱的智能体就无法跑回主检出目录。要从某个拉取请求分出分支，传入 `claude -w "#1234"`。
+
+退出时，Claude Code 会移除未命名会话中干净的 worktree，并对有改动的情况先询问。更多相关内容以及文件夹结构，请参阅 [worktree 那篇文章](/zh-Hans/blog/git-worktrees-for-every-chat)。
+
+### tmux
+
+`claude -w <name> --tmux` 会为 worktree 创建一个 tmux 会话，在可用时使用 iTerm2 窗格（[CLI 参考](https://code.claude.com/docs/en/cli-reference)）。worktree 文档中有一个注意事项：同时使用 `--worktree` **和** `--tmux` 启动的会话，不受阻止编辑主检出目录的隔离检查保护。如果你两者都想要，就自己打开 tmux 窗口：
+
+```bash
+#!/usr/bin/env bash
+# agents.sh: one tmux window per task, each an isolated Claude Code session
+# usage: ./agents.sh fix-login csv-export
+set -euo pipefail
+repo=$(git rev-parse --show-toplevel)
+session="agents-$(basename "$repo")"
+tmux new-session -d -s "$session" -c "$repo" -n shell
+for name in "$@"; do
+  tmux new-window -t "$session" -c "$repo" -n "$name" "claude --worktree $name"
+done
+tmux attach -t "$session"
+```
+
+### Agent view 和后台会话
+
+Agent view 是 Claude Code 自带的并行工作仪表盘，目前处于研究预览阶段（[agent view 文档](https://code.claude.com/docs/en/agent-view)）：
+
+```bash
+claude --bg --name flaky-test "investigate the flaky SettingsChangeDetector test"
+claude --bg --name csv-export "add CSV export to the reports page"
+claude agents          # one screen: working, needs input, done
+claude attach <id>     # step into one
+```
+
+在后台会话编辑文件之前，Claude 会把它移入 `.claude/worktrees/` 下它自己的 worktree。如果你在一个已打开的对话中用 `/bg` 把会话推到后台，它会继续在原来的位置编辑，所以新工作请改用 `--bg` 启动。会话在你的机器上运行，如果机器关机就会停止。当一个以 worktree 隔离的后台会话完成时，它可以提交、推送自己的分支并打开一个草稿拉取请求；文档说它会在任务需要时打开一个，而你的任务或仓库中的 Git 说明优先级更高。如果你希望每次都有草稿 PR，请在提示词中要求。
+
+### 子智能体、`/batch` 和智能体团队
+
+这些方式是在单个 Claude Code 会话内部运行并行工作，而不是作为你自己启动的多个会话。
+
+- **子智能体**在自己的上下文中完成辅助任务，并返回一份摘要。在自定义子智能体的 frontmatter 中加入 `isolation: worktree`，或让 Claude “use worktrees for your agents”，每个子智能体就会有自己的检出目录（[worktree 文档](https://code.claude.com/docs/en/worktrees#isolate-subagents-with-worktrees)）。我们较早的一篇关于[子智能体委派](/blog/sub-agent-delegation)的笔记介绍了如何为此使用更便宜的模型。
+- **`/batch`** 让 Claude 把一个大型改动拆分给 5 到 30 个以 worktree 隔离的子智能体（[并行概览](https://code.claude.com/docs/en/agents)）。适合迁移和机械式重构。
+- **智能体团队**是实验性功能，默认关闭。一个主导会话会生成共享任务列表并相互通信的队友（[智能体团队文档](https://code.claude.com/docs/en/agent-teams)）。Anthropic 建议从 3 到 5 个队友开始，并先从调研和审查入手，而不是并行实现。队友不会被隔离在 worktree 中，所以“两个队友编辑同一个文件会导致覆盖”。费用页面指出，当队友在计划模式下运行时，团队消耗的 token 大约是标准会话的 7 倍（[费用](https://code.claude.com/docs/en/costs#manage-agent-team-costs)）。
+
+### 云端会话
+
+`claude --cloud "Fix the flaky test in auth.spec.ts"` 会在 Anthropic 的基础设施上启动一个会话；用三个任务运行三次，你就会得到三个同时运行的会话（[云端文档](https://code.claude.com/docs/en/claude-code-on-the-web)）。你也可以从 claude.ai/code 或 Claude 应用启动它们。云端会话在 Pro、Max、Ultra 和 Team 套餐上可用，虚拟机不另外收费，并且与 GitHub 仓库配合效果最好。`claude --teleport` 可以把云端会话拉回你的终端。每个会话都有自己的虚拟机，所以端口和数据库不会冲突，但每个分支仍然要由你自己审查。
+
+### 桌面应用
+
+Claude 的桌面应用通过 **Cmd+N** / **Ctrl+N** 运行并行会话，并提供一个默认关闭的 **Worktree** 开关；它可以在 macOS 和 Windows 上运行，Linux 版处于 Beta 阶段（[桌面文档](https://code.claude.com/docs/en/desktop)）。它的预览功能可以通过 `.claude/launch.json` 中的 `autoPort` 为每个会话的开发服务器选择一个空闲端口。第三方工作区应用，包括 Zuse，在同一个 CLI 外面包了一层，提供各自的 worktree、审查和状态功能。我们在[文末附近](#zuse-的定位)介绍 Zuse 的做法。
+
+## 人们实际遇到的问题
+
+我们阅读了关于并排运行智能体的 Claude Code GitHub issue、Hacker News 讨论帖和社区帖子。同样的抱怨一再出现。
+
+### 你的用量限制会按智能体数量消耗
+
+这是 Pro 套餐上的第一个意外。Pro 和 Max 有五小时会话限制和每周限制，在 claude.ai 和 Claude Code 之间共享（[Anthropic 帮助中心](https://support.claude.com/en/articles/11145838-using-claude-code-with-your-pro-or-max-plan)）。并行会话不会获得各自的额度。Anthropic 的文档对此说得很直白：
+
+- Agent view：后台会话“consume your subscription usage the same as interactive sessions, so running ten agents in parallel uses quota roughly ten times as fast as running one”（消耗订阅用量的方式与交互式会话相同，因此并行运行十个智能体消耗额度的速度大约是运行一个的十倍）（[agent view 限制](https://code.claude.com/docs/en/agent-view#limitations)）。
+- 云端：“Running multiple tasks in parallel consumes more rate limits proportionately”（并行运行多个任务会按比例消耗更多速率限制）（[云端限制](https://code.claude.com/docs/en/claude-code-on-the-web#limitations)）。
+
+在今天的 [Anthropic 价格页](https://claude.com/pricing)上，Pro 每月 $20（1 倍），Max 为 $100（Pro 用量的 5 倍），Ultra 为 $200（Pro 每周用量的 10 倍，已验证账号没有五小时限制）。[Hacker News](https://news.ycombinator.com/item?id=47185671) 上一个常见的反馈是，$20 的套餐撑不满一个完整工作日，而更高层级可以应付多个并行会话。也有用户报告，在仍未达到上限的情况下，开着几个会话就会遇到速率限制错误（[issue #46037](https://github.com/anthropics/claude-code/issues/46037)）。
+
+有帮助的做法：
+
+- 运行 `/usage` 查看是什么在消耗你的套餐。它会把最近的用量归因到子智能体、插件和 MCP 服务器，并提出调整建议（[费用](https://code.claude.com/docs/en/costs#plan-usage-breakdown)）。
+- 常规会话用 Sonnet，把 Opus 留给最难的那个。每个会话用 `/model` 设置。
+- 在不相关的任务之间用 `/clear`。长会话每一轮都会重发全部历史记录。
+- 关闭空闲的后台会话和队友。它们在停止之前会一直消耗。
+- 如果一个智能体做真正的工作，另一个只是跑测试或搜索，就把后者换成使用较小模型的子智能体，而不是一个完整会话。
+
+### 开发服务器争抢端口
+
+worktree 隔离的是文件，不是进程。一个 Next.js 应用的三个检出目录都想要 3000 端口。智能体会让情况更糟，因为它们会自己启动服务器：[issue #34385](https://github.com/anthropics/claude-code/issues/34385) 的报告者描述会话“grabbing ports back from each other, killing processes, and in some cases entering infinite restart loops”（互相抢回端口、杀掉进程，有时还陷入无限重启循环）。这个请求和它的重新提交（[#81277](https://github.com/anthropics/claude-code/issues/81277)）都被以不予计划关闭，所以在 CLI 中这仍然需要你自己解决。（桌面应用预览功能的 `autoPort` 设置是例外。）
+
+解决办法是每个 worktree 一个端口，事先选定并通过环境变量传入。下面的 shell 函数就是这样做的，后面几节会在它的基础上展开。
+
+### 数据库、Docker 和其他共享状态
+
+两个智能体对同一个本地 Postgres 数据库运行迁移，即使在不同的 worktree 中，也会破坏对方的测试。Redis、仓库外共享的 SQLite 文件，或者都占用相同容器名和主机端口的 Docker Compose 栈，情况也一样。
+
+- 给每个 worktree 自己的数据库名：`createdb app_fix_login`，以及对应的 `DATABASE_URL`。
+- 为每个 worktree 设置 `COMPOSE_PROJECT_NAME`，让 Compose 创建独立的容器和卷，并在 `compose.yaml` 中把主机端口参数化（`"${DB_PORT:-5432}:5432"`）。
+- 对于 SQLite，把文件放在 worktree 内，而不是共享路径中。
+- 用合成的测试记录为每个 worktree 的数据库填充数据，而不是使用生产数据。
+
+### 缺少 `.env` 和其他被忽略的文件
+
+新的 worktree 只包含被跟踪的文件。`.env`、`.env.local`、本地证书和密钥配置都不在其中，智能体第一次运行就会失败，或者更糟，回退到默认值并访问了错误的服务。Claude Code 会把与仓库根目录 `.worktreeinclude` 文件匹配的被 gitignore 文件复制到它创建的每个 worktree 中，包括子智能体和桌面应用的 worktree（[文档](https://code.claude.com/docs/en/worktrees#copy-gitignored-files-into-worktrees)）：
+
+```text
+# .worktreeinclude (dummy or development-only values)
+.env.test.local
+```
+
+`WorktreeCreate` hook 会取代这一行为，所以请在 hook 中只复制预期的测试配置。worktree 被移除时，对被忽略文件的改动可能会消失。
+
+### `node_modules` 和磁盘空间
+
+worktree 共享 git 历史，但不共享依赖或构建产物。一个大型 JavaScript 应用的五个 worktree 可能意味着五份 `node_modules` 和五个 `.next` 文件夹。全新的 worktree 也没有安装依赖，这就是智能体第一次运行 `npm test` 会失败的原因。
+
+- 使用带共享内容寻址存储的包管理器（pnpm、Bun、带全局缓存的 Yarn），这样安装速度快，而且大多是硬链接。
+- 在设置步骤中安装，而不是交给智能体去做，这样每次都以相同方式完成。
+- 当天就移除已合并的 worktree（[清理流程](/blog/clean-up-agent-worktrees)）。
+- 也要留意内存。在 16 GB 的笔记本电脑上，每个会话加上它的开发服务器和测试运行器都会累加起来。
+
+### 一个完成所有这些设置的 shell 函数
+
+把下面这段放进 `~/.bashrc` 或 `~/.zshrc`，用于一个可随意丢弃的开发项目。它会从 `origin/main` 创建一个 worktree，在存在时只复制 `.env.test.local`，预留一个端口，并用一个独立的测试数据库启动 Claude。那个文件里只放测试值，如有需要，配置你的应用去加载它。把 `pgport` 设为你可随意丢弃的本地 Postgres 实例，不要指向生产环境的隧道。
+
+```bash
+agent() {
+  local name="$1"; shift
+  local root dir ports port db pghost pgport sum
+  root=$(git rev-parse --show-toplevel) || return 1
+  dir="$root/../$(basename "$root")-$name"
+
+  git -C "$root" fetch origin main --quiet || return 1
+  git -C "$root" worktree add --no-track -b "agent/$name" "$dir" origin/main || return 1
+
+  # Copy only the dedicated test config, not your general .env files.
+  if [ -f "$root/.env.test.local" ]; then
+    cp "$root/.env.test.local" "$dir/.env.test.local" || return 1
+  fi
+
+  # Reserve a port in 3100-3999. mkdir is atomic, so two tasks started at
+  # the same moment can't claim the same port. Free it when the task is done.
+  ports="$(git -C "$root" rev-parse --path-format=absolute --git-common-dir)/agent-ports"
+  mkdir -p "$ports"
+  sum=$(printf '%s' "$name" | cksum | cut -d' ' -f1)
+  port=$(( 3100 + sum % 900 ))
+  while :; do
+    if mkdir "$ports/$port" 2>/dev/null; then
+      lsof -iTCP:"$port" -sTCP:LISTEN >/dev/null 2>&1 || break
+      rmdir "$ports/$port"
+    fi
+    port=$(( port < 3999 ? port + 1 : 3100 ))
+  done
+  printf '%s\n' "$name" > "$ports/$port/task"
+
+  # One database per task. The checksum suffix keeps fix-login and fix_login
+  # apart, and createdb fails instead of silently reusing a database.
+  db="app_$(printf '%s' "$name" | tr -c 'a-zA-Z0-9' '_' | cut -c1-40)_$sum"
+  pghost=127.0.0.1; pgport=5432  # Disposable local Postgres only.
+  createdb -h "$pghost" -p "$pgport" "$db" || {
+    echo "createdb $db failed; check your local test instance or pick another task name" >&2
+    return 1
+  }
+
+  (cd "$dir" && pnpm install --frozen-lockfile) || return 1
+  echo "$name: $dir  PORT=$port  DB=$db"
+
+  (cd "$dir" && PORT="$port" DATABASE_URL="postgres://$pghost:$pgport/$db" \
+    COMPOSE_PROJECT_NAME="app-$name" claude "$@")
+}
+```
+
+用法：`agent fix-login "Fix the redirect loop after login. Tests in src/auth only."`
+
+Claude 运行的命令会继承 `PORT`、`DATABASE_URL` 和 `COMPOSE_PROJECT_NAME`。Next.js 和许多 Node 服务器会自己读取 `PORT`；Vite 不会，所以请在 `CLAUDE.md` 中加一行，例如“Start dev servers on `$PORT` (`vite --port $PORT`). Never kill processes you didn't start.”这些 worktree 位于 `.claude/worktrees/` 之外，所以 Claude Code 退出时的清理不会移除它们；请使用[清理流程](/blog/clean-up-agent-worktrees)，然后用 `rm -r "$(git rev-parse --path-format=absolute --git-common-dir)/agent-ports/<port>"` 释放端口，并只删除该任务可丢弃的数据库，使用相同的明确本地主机和端口。如果你更喜欢 `claude --worktree`，同样的步骤可以放进一个 `.worktreeinclude` 加上一个在新文件夹中运行的设置脚本。
+
+### 合并冲突，以及 git 看不到的冲突
+
+worktree 防止智能体在工作时互相覆盖。合并时它们什么也做不了。两个都改动了 `routes.ts` 或 lockfile 的智能体会发生冲突，而两个各自对共享 API 做出正确改动的智能体，可能各自通过了自己的测试，合在一起却会出问题。Product Hunt 上一个关于[运行 3 到 4 个会话](https://www.producthunt.com/p/vibecoding/running-3-4-claude-code-codex-sessions-at-once-what-breaks-first-for-you)的讨论帖提到了一个更隐蔽的版本：一个智能体“rebuilt a helper that already existed two files away under a different name”（用另一个名字重新实现了一个两个文件之外已经存在的辅助函数）。
+
+- 一次合并一个分支，把下一个分支 rebase 到新的 main 上，每次之后都重新运行完整测试套件。
+- 让共享文件（lockfile、路由表、schema、生成的代码）在每一轮中只由一个任务负责。
+- 在并行工作基于它展开之前，先在一个会话中确定任何共享接口。
+- 我们的[无冲突的并行智能体](/blog/parallel-agents-without-collisions)文章介绍了指定一个整合负责人的做法。
+
+### 审查才是真正的瓶颈
+
+智能体产出 diff 的速度比你阅读的速度快。Anthropic 自己关于并行会话的课程直接指出：“The practical ceiling is how many streams one person can review properly”（实际的上限是一个人能认真审查多少条工作流）（[Claude academy](https://academy.claude.com/courses/ai-native-sdlc-playbook/parallel-sessions-and-subagents)）。超过这个点，你要么合并没读过的代码，要么让已完成的分支在 main 继续前进时逐渐过时。
+
+- 让每个智能体在结束时提交一份简短报告：改动的文件、运行的命令、测试结果、待解决的问题。
+- 优先选择 diff 较小的小任务。三个 150 行的 PR 比一个 900 行的 PR 审查起来更快。
+- 给智能体一种检查自己工作的方式（测试、类型检查、截图），这样你审查的是证据，而不只是代码。参阅[审查证据](/blog/review-the-evidence)。
+
+### 知道哪个智能体在等你
+
+社区讨论中最常见的抱怨不是代码质量，而是不知道哪个终端卡在权限提示上，有时一卡就是“10+ minutes”（10 多分钟）（[Product Hunt 讨论帖](https://www.producthunt.com/p/vibecoding/running-3-4-claude-code-codex-sessions-at-once-what-breaks-first-for-you)）。普通的 tmux 不会给出任何提示。可选方案：
+
+- `claude agents` 显示哪些后台会话需要输入，agent view 可以发送通知（[agent view 文档](https://code.claude.com/docs/en/agent-view)）。
+- [`Notification` hook](https://code.claude.com/docs/en/hooks) 可以在会话等待时提醒你。
+- 在权限设置中预先批准常规命令（测试、lint、构建），这样只有风险操作才会弹出提示。
+- 集中检查。每两分钟看一遍每个智能体，正是并行工作变成不断被打断的原因。
+
+## 同时运行多少个 Claude Code 智能体
+
+会话数量没有硬性上限。真正重要的限制是你的套餐、你的机器和你的注意力，而注意力通常最先耗尽。
+
+| 智能体数量 | 实际情况 | 适合谁 |
+| --- | --- | --- |
+| 1 个 + 子智能体 | 一个任务，调研和测试交给子智能体 | Pro 套餐、不熟悉的代码库、有风险的改动 |
+| 2 到 3 个 | 一个你盯着的难题，一两个范围明确的辅助任务 | 大多数人。Anthropic 的课程称这是“a sensible starting point”（合理的起点） |
+| 4 到 6 个 | 多个小型独立任务，集中审查 | Max 或更高层级、良好的测试、清晰的任务列表 |
+| 10 个以上 | 一队小型任务，大多无人值守运行 | 拥有强大 CI、合并队列和为此设计的审查流程的团队 |
+
+确实有人运行多得多的智能体；一篇 [HN Show 帖子](https://news.ycombinator.com/item?id=47219382)描述峰值时大约有 16 个智能体，并由合并队列对它们的分支做 rebase。当任务很小、测试可信，并且有你之外的东西能发现回归时，这行得通。没有这些条件，多出来的智能体大多只会产出审查了一半的分支。
+
+一个有用的判断标准：如果一个已完成的分支经常要等你审查超过一天，说明你运行的智能体太多了。减少一个。
+
+## 如何拆分工作，让智能体不重叠
+
+目标是让任务触及不同的文件，并且可以单独审查。
+
+1. **先在一个会话中规划。** 用计划模式列出步骤，以及每个步骤涉及哪些文件。共享文件的任务在一个会话中依次运行。
+2. **按归属拆分，而不是按角色。** “负责 `src/billing/retry.ts` 及其测试；不要编辑传输层”是可以检查的。“帮忙做后端”则不是。
+3. **适合并行的组合：** 一个 bug 修复加文档；一个功能加一个不相关的稳定模块的测试；实现加一次只读审查；同一个问题的两种相互竞争的方案，分别放在不同分支上。
+4. **保持串行：** schema 和数据模型改动、依赖升级、格式化工具或 codemod 运行，以及任何改变共享接口的操作。
+5. **写明交付约定。** 在每段提示词末尾说明要报告什么、不要做什么：
+
+> Fix the redirect loop after login. Only edit files under src/auth and its tests. Use $PORT for the dev server. Run the auth tests and the type check. Report changed files, test output, and anything you weren't sure about. Don't merge or push to main.
+
+## Zuse 的定位
+
+Zuse 是一款开源（[AGPL-3.0](https://github.com/opcodehq/zuse)）的桌面应用，适用于 macOS、Windows 和 Linux，运行你已经安装的智能体 CLI，包括你安装的 `claude`，使用你自己的 Claude 套餐（[Claude Code 服务商文档](https://docs.zuse.sh/providers/claude-code)）。本地使用在 Beta 期间免费。
+
+它为这套工作流做的事：
+
+- **每个对话一个 worktree。** 在发送第一条消息前，在工作区标签上选择 **Worktree**，对话就会在 `~/.zuse/worktrees/` 下获得自己的检出目录，位于 `zuse/...` 分支上，并从刚 fetch 的远程默认分支开始（[worktree](https://docs.zuse.sh/projects/worktrees)）。
+- **每个项目一个设置操作。** 一个保存的项目操作可以在每次创建 worktree 时自动运行，并设置 `ZUSE_PROJECT_ROOT` 和 `ZUSE_WORKTREE_PATH`，这样上面的测试配置、安装和端口步骤就可以放在一个脚本里（[项目操作](https://docs.zuse.sh/projects/scripts)）。Zuse 不会自己把 `.env` 复制到新的 worktree 中，也不会替你分配端口；这些由你的设置脚本完成。
+- **按对话审查。** 每个对话的 Changes 视图显示它的 diff，归档已合并的对话会在保存检查点后移除它的 worktree（[清理文章](/blog/clean-up-agent-worktrees)）。
+- **同一仓库上的其他智能体。** Codex、Cursor、OpenCode、Grok 等在同类对话中运行，使用相同的审查流程（[服务商](https://docs.zuse.sh/providers)）。
+- **可选的云端计算机**，价格公开在[价格页](/zh-Hans/pricing)上，适合你希望会话在别处继续运行的情况。
+
+只用 Claude Code 更合适的情况：如果你只用 Claude Code，`claude -w`、agent view 和 Claude 桌面应用已经覆盖了隔离、后台工作和状态查看，而智能体团队、`/batch` 和把云端会话拉回终端这类功能是 Claude Code 独有的。Zuse 也不会改变你的 Claude 用量限制；这些仍然取决于你的套餐。
+
+## 结论
+
+- **刚开始接触，使用 Pro：** 一个主会话加子智能体，或者最多两个 worktree 会话。留意 `/usage`。
+- **习惯在终端里工作：** 每个任务用 `claude --worktree`，用 `.worktreeinclude` 放入仅供测试的配置，再用 `agent` 函数或 tmux 脚本处理端口和数据库。
+- **想交出去之后再回来查看：** `claude --bg` 和 `claude agents`，或者如果需要在你合上笔记本电脑后运行，用 `claude --cloud`。
+- **大规模机械式改动：** 在考虑智能体团队之前，先用 `/batch`。
+- **同一仓库上有多个智能体和厂商，或者你想在一个界面中完成设置和审查：** 试试 [Zuse](/zh-Hans)。
+- **所有人：** 两三个你能真正审查的智能体，胜过六个你审查不过来的。

@@ -1,0 +1,249 @@
+---
+title: "開源 AI 程式設計代理編排工具：17 款並行執行代理的工具對比"
+seoTitle: "開源 AI 程式設計代理編排工具（2026）"
+description: "所有仍在維護、可並行執行 Claude Code、Codex 等代理的開源工具：桌面應用程式、終端工具、看板和 OpenHands，附授權條款、隔離方式和最近釋出日期。更新日期：2026 年 12 月 10 日。"
+date: "2026-12-10"
+category: "Guide"
+related: ["run-multiple-claude-code-agents-in-parallel", "claude-squad-alternative", "conductor-alternative"]
+timeToRead: "約 17 分鐘"
+authorName: "Zuse 團隊"
+authorRole: "產品與工程"
+authorAvatar: "/app-icon.png"
+labels: [{ name: "對比", hex: "#c9f34e" }]
+faq:
+  - q: "什麼是 AI 程式設計代理編排工具？"
+    a: "一種能同時啟動多個程式設計代理（例如 Claude Code 和 Codex），給每個代理一份自己的隔離儲存庫副本（通常是 Git worktree，有時是容器或虛擬機），並顯示哪些代理正在工作、等待或已完成的工具，方便你審查並合併它們的分支。"
+  - q: "並行執行多個 AI 程式設計代理，最好的開源工具是什麼？"
+    a: "如果想要一款適用於 macOS、Windows 和 Linux 的免費桌面應用程式，選 T3 Code 或 Orca（均為 MIT）。如果你還想要價格公開的託管雲端電腦，選 Zuse（AGPL-3.0）。如果你想留在終端裡，選 herdr（Apache-2.0）。如果你想要看板，選 Nimbalyst。"
+  - q: "哪些開源代理編排工具能在 Windows 上原生執行？"
+    a: "Zuse、T3 Code、Orca、Emdash Classic、Paseo、Nimbalyst、Synara 和 Orchestrator.inc 提供 Windows 桌面版本，herdr 有原生 Windows 安裝程式。Claude Squad 和 Agent Deck 需要 WSL，Paradev 沒有 Windows 版本，Parallel Code 在 Windows 上只能從原始碼建置。"
+  - q: "代理編排工具能避免合併衝突嗎？"
+    a: "不能。worktree 能防止代理在工作時互相覆蓋，但兩個改動了同一檔案的分支在合併時仍然會衝突。少數工具會在之後提供幫助：Orchestrator.inc 會把合併衝突發回負責該分支的代理，workmux 和 agent-worktree 有會順帶清理 worktree 的合併命令。"
+  - q: "這些工具中有沒有會鎖定檔案，讓兩個代理無法編輯同一個檔案的？"
+    a: "本列表中沒有工具使用檔案鎖。它們改為給每個代理自己的檢出目錄，從而在代理執行期間避開這個問題。如果你把多個代理放進同一個檢出目錄，例如 Claude Code 代理團隊，Anthropic 的文件警告說，兩個隊友編輯同一個檔案會導致覆蓋。"
+  - q: "我應該用 worktree、容器還是虛擬機來隔離代理？"
+    a: "對大多數程式碼改動來說 worktree 就夠了，這裡的每個工具預設都使用它。當代理需要各自的埠、資料庫或服務，或者你想讓它們在沙箱中與你的檔案隔開時，可以使用容器（Parallel Code、Agent Deck、OpenHands）或單獨的機器（Zuse Cloud、Orca 的雲端虛擬機選項、Paradev 雲端工作區）。"
+  - q: "Conductor 是開源的嗎？"
+    a: "不是。Conductor 是一款閉源的 Mac 應用程式，自 2026 年 11 月起歸 Meta 所有。Capy 以及 Claude 和 ChatGPT 桌面應用程式也都是閉源的，所以它們不在本列表中。"
+  - q: "哪些工具能在我合上筆電後讓代理繼續執行？"
+    a: "託管選項：Zuse Cloud（首週 $1，之後每月 $20）、Paradev Team 和 Ultra 方案、Orchestrator.inc 的雲端工作區，以及處於早期體驗階段的 cmux Pro。自託管選項：在一台保持開機的機器上執行 Paseo 常駐程式、zuse serve、Orca 伺服器或 OpenHands。"
+  - q: "Vibe Kanban 還在維護嗎？"
+    a: "在，由社群維護。開發它的公司 Bloop 於 2026 年 4 月關閉，但釋出仍在繼續，最近一次是 2026 年 12 月 5 日的 0.1.48。它的看板現在需要你自己託管的伺服器。"
+  - q: "OpenHands 是並行代理編排工具嗎？"
+    a: "部分是。它目前的儲存庫提供 Agent Canvas，一個自託管的控制中心，可以在本機、Docker 或虛擬機中執行 OpenHands 代理，或 Claude Code、Codex、Gemini CLI 等 ACP 代理，並支援定時任務和 webhook。它更適合無人值守的自動化，而不是手動引導五個分支。"
+  - q: "我到底需要編排工具嗎？"
+    a: "不一定。對於兩三個 Claude Code 會話，在不同終端裡執行 claude --worktree 就可以，而 Worktrunk 這類 worktree CLI 能讓任何代理的 Git 操作變得簡單。當你混用多種代理、不知道哪個在等待，或希望每個任務都有 diff 審查和設定指令碼時，工具才開始體現價值。"
+---
+
+**簡短回答：** 如果想要一款適用於 macOS、Windows 和 Linux 的免費桌面應用程式，從 **T3 Code** 或 **Orca**（均為 MIT）開始。它們都會讓 Claude Code、Codex 等代理 CLI 在每個任務各自的 Git worktree 中執行，Orca 還能在 SSH 主機上，或在你自己的雲服務商的雲端虛擬機上執行 worktree。如果你還想要價格公開的託管雲端電腦，選 [Zuse](/zh-Hant)（AGPL-3.0）；如果需要按任務分配埠和 Docker 沙箱，選 **Parallel Code**（MIT，macOS 和 Linux）；如果你希望由一個主導代理拆分工作，並把 CI 失敗發回對應的工作代理，選 **Orchestrator.inc**（Apache-2.0）。在終端裡，**herdr**（Apache-2.0）是最強的選項，**workmux** 適合已經離不開 tmux 的人，而 **Claude Squad** 仍然是最簡單的。如果想要任務看板，用 **Nimbalyst** 或由社群維護的 **Vibe Kanban**。**OpenHands** 是另一類工具：一個自託管平台，讓代理按計劃在 Docker 或虛擬機中執行。這些工具都不能解決合併衝突或審查負擔。它們只是讓代理不進入彼此的檢出目錄，僅此而已。
+
+我們是 Zuse 的開發者，所以請把本文當作廠商寫的指南，並自行點開連結核實。下文每個授權條款都是從專案的 LICENSE 檔案中讀取的，每個釋出日期都來自其 GitHub releases 頁面，核對日期為 2026 年 12 月 10 日。閉源工具是有意排除的：Conductor、Capy 以及 Claude 和 ChatGPT 桌面應用程式都能並行執行代理，但你無法閱讀或建置它們的原始碼。更新日期：2026 年 12 月 10 日。
+
+## 入選標準
+
+[awesome-agent-orchestrators](https://github.com/andyrewlee/awesome-agent-orchestrators) 列表目前已經有遠超 200 個條目，其中大多數是週末專案。要進入本文，一個工具必須：
+
+- 在其 LICENSE 檔案中有 OSI 認可的授權條款（我們會註明唯一的部分例外 cmux），
+- 以某種形式的隔離同時執行多個程式設計代理，
+- 在最近兩個月內有釋出，或者有穩定的提交記錄並在沒有釋出時給出說明，
+- 驅動人們已經在用的代理 CLI，而不只是它自己的代理。
+
+這樣剩下四類工具。**桌面應用程式**用圖形介面包裝代理 CLI，提供 diff、終端和每個任務一個 worktree。**終端工具**在 tmux 或它們自己的多路複用器中做同樣的事。**看板**把工作組織成會啟動代理的卡片。**自主平台**在沙箱中無人值守地執行代理，由定時任務或 webhook 觸發。
+
+## 對比表
+
+核對日期：2026 年 12 月 10 日。“最近釋出”指最新的穩定版（非預釋出）GitHub release。“Windows”指原生版本，而不是 WSL。
+
+| 工具 | 型別 | 授權條款 | 平台 | 隔離 | 遠端或雲端 | 最近釋出 |
+| --- | --- | --- | --- | --- | --- | --- |
+| T3 Code | 桌面、網頁、行動版 | MIT | macOS、Windows、Linux、iOS、Android | 每個執行緒一個 worktree | 區域網、Tailscale、T3 Connect | v0.1.15，2026 年 12 月 8 日 |
+| Orca | 桌面、行動版 | MIT | macOS、Windows、Linux、iOS、Android | Worktree；每個 worktree 可選雲端虛擬機 | SSH、Orca 伺服器、你自己的雲服務商 | v1.4.304，2026 年 12 月 10 日 |
+| Zuse | 桌面 | AGPL-3.0 | macOS、Windows x64、Linux x64/ARM64 | 每個對話一個 worktree；每個雲端對話一台全新雲端電腦 | `zuse serve`、Zuse Cloud，$1 起 | v0.27.19，2026 年 12 月 9 日 |
+| Emdash Classic | 桌面 | Apache-2.0 | macOS、Windows、Linux x64/ARM64 | 每個任務一個 worktree | SSH | v1.2.18，2026 年 12 月 9 日 |
+| Paseo | 常駐程式 + 桌面、網頁、行動版 | Apache-2.0 | macOS、Windows、Linux、iOS、Android | 每個代理一個 worktree（可選） | 自託管常駐程式、加密中繼 | v0.20.3，2026 年 12 月 9 日 |
+| Paradev | 桌面、行動版 | MIT | macOS、Linux（實驗性） | 每個任務一個 worktree；付費方案提供雲端機器 | 付費遠端和雲端 | v2.0.16，2026 年 12 月 8 日 |
+| Parallel Code | 桌面 | MIT | macOS、Linux | Worktree；每個專案可選 Docker；每個任務一段埠 | 透過 Wi-Fi 或 Tailscale 用手機存取 | v6.0.1，2026 年 12 月 7 日 |
+| Orchestrator.inc | 桌面、行動版 | Apache-2.0 | macOS、Windows、Linux、iPhone、Android | 每個工作代理一個 worktree | Linux 虛擬機主機（實驗性）、託管雲端 | v0.15.10，2026 年 12 月 6 日 |
+| Synara | 桌面 | MIT | macOS、Windows x64、Linux x64 | 託管 worktree 或本機檢出 | 付費遠端存取 | v1.8.1，2026 年 12 月 7 日 |
+| Nimbalyst | 桌面 + 看板 | MIT | macOS、Windows、Linux、iOS | 每個會話可選 worktree | 行動版配套應用程式 | v0.85.2，2026 年 12 月 7 日 |
+| Vibe Kanban | 看板（透過 npx 啟動網頁介面） | Apache-2.0 | macOS、Windows、Linux | 每個工作區一個 worktree | 僅自託管伺服器 | 0.1.48，2026 年 12 月 5 日 |
+| herdr | 終端多路複用器 | Apache-2.0 | macOS、Linux、Windows | 透過 `herdr worktree create` 建立 worktree | SSH 機器 | v0.9.5，2026 年 10 月 14 日（預覽版 12 月 5 日） |
+| workmux | 終端（tmux、Zellij、kitty、WezTerm） | MIT | macOS、Linux | 每個任務一個 worktree + 視窗 | 無 | v0.1.286，2026 年 12 月 1 日 |
+| Agent Deck | 終端（tmux） | MIT | macOS、Linux、WSL | Worktree 或 Docker 沙箱 | 遠端機器、網頁介面 | v1.16.44，2026 年 12 月 6 日 |
+| Claude Squad | 終端（tmux） | AGPL-3.0 | macOS、Linux、WSL | 每個會話一個 worktree | 無 | v1.0.20，2026 年 8 月 20 日 |
+| cmux | macOS 終端應用程式 | GPL-3.0-or-later（伺服器部分 BUSL-1.1） | macOS | 無內建隔離 | SSH；cmux Pro 早期體驗中的雲端虛擬機 | v0.65.2.2，2026 年 10 月 27 日（此後有每夜建置） |
+| OpenHands | 自主平台 | MIT | macOS、Linux、Windows（瀏覽器介面） | 無、Docker 或虛擬機後端 | 自託管伺服器、OpenHands Cloud | v1.51.0，2026 年 12 月 8 日 |
+
+## 桌面應用程式
+
+這些適合大多數人：你可以在代理之間點選切換，在真正的檢視器中閱讀 diff，並在有東西等待時收到提示。它們都會啟動你已經安裝、並用自己的方案登入的代理 CLI。
+
+### T3 Code
+
+[T3 Code](https://github.com/pingdotgg/t3code)（MIT）有適用於 macOS、Windows 和 Linux 的桌面應用程式、一個網頁客戶端，以及 iOS 和 Android 應用程式。它驅動 Claude Code、Codex、Cursor、OpenCode、Grok Build、Antigravity、Kiro、Pi、Muse Code 以及任何 ACP 代理。每個執行緒都可以在自己的 worktree 中工作，支援 diff 審查，並能一鍵提交、推送和建立拉取要求。遠端存取可以透過你的本機網路、Tailscale 或 T3 Connect。最新穩定版是 v0.1.15（12 月 8 日），大多數日子都有每夜建置。
+
+- **適合誰：** 想要一款在任何作業系統上都能用的免費多代理應用程式，並且需要真正的手機應用程式的人。
+- **短板：** 它仍是 0.1.x 版本，變化很快，而且沒有託管機器，所以你的電腦必須保持開機。我們的 [T3 Code 替代品指南](/zh-Hant/blog/t3-code-alternative)有更深入的介紹。
+
+### Orca
+
+[Orca](https://github.com/stablyai/orca)（MIT）可在 macOS、Windows 和 Linux 上執行，並有 iOS 和 Android 應用程式，會在代理需要你時提醒你。它可以執行“any CLI agent”（任何 CLI 代理），其 README 列出了 20 多個，從 Claude Code 和 Codex 到 Amp、Goose 和 Devin。你可以在聊天介面和代理的原始終端之間切換對話，當某個命令只能在 TUI 中使用時，這很有幫助。它的[執行方式](https://orca.dev/docs/ways-to-run)頁面列出了 worktree 可以存在的四個位置：你的桌面、SSH 主機、遠端 Orca 伺服器，或根據儲存庫中的配方啟動的雲端虛擬機。最後一個選項位於 Settings → Experimental 下，Orca 明確表示它“does not sell managed VPS hosting”（不銷售託管 VPS）：你需要自帶 Vercel Sandbox、Fly、Modal、SSH 機器或本機 Docker，並向該服務商付費。
+
+- **適合誰：** 想在一個地方同時擁有圖形介面和真正終端的人，以及已經有雲端帳號可供接入的團隊。
+- **短板：** 它一天釋出好幾個版本，功能面已經擴充套件了很多（機器人、設計模式、自動化、computer use）。如果你想要一個小巧穩定的工具，這種節奏有利有弊。
+
+### Zuse
+
+[Zuse](/zh-Hant) 是我們的應用程式：[AGPL-3.0](https://github.com/opcodehq/zuse)，適用於 macOS（Apple silicon 和 Intel）、Windows x64 以及 Linux x64 和 ARM64（[安裝](https://docs.zuse.sh/start/install)）。它執行十二種內建代理，包括 Claude Code、Codex、Cursor、OpenCode、Grok、Devin、Kiro 和 Antigravity，加上它自己的 Zuse 代理和任何 ACP 代理（[服務商](https://docs.zuse.sh/providers)）。在傳送第一條訊息前選擇 **Worktree**，對話就會在 `~/.zuse/worktrees/` 下獲得自己的檢出目錄，位於 `zuse/...` 分支上，並且可以在建立 worktree 時自動執行一個專案操作，用於複製 `.env`、安裝依賴和設定埠（[worktree](https://docs.zuse.sh/projects/worktrees)、[專案操作](https://docs.zuse.sh/projects/scripts)）。代理還可以透過 Zuse 的 MCP 工具（例如 `create_chats` 和 `wait_for_turn`）自己把一個計劃拆分成多個對話（[編排](https://docs.zuse.sh/composer/orchestration)）。
+
+遠端工作有兩條路線。`zuse serve` 在你自己擁有的家庭伺服器或虛擬機上執行引擎和瀏覽器客戶端（[zuse serve](https://docs.zuse.sh/serve)）。Zuse Cloud 讓對話在由 Zuse 託管的全新雲端電腦上執行，這樣每個雲端對話都有自己的機器、埠和資料庫：首週 $1，之後每月 $20，Cloud Max 每月 $50，Zuse 從不對模型 token 收費（[價格](/zh-Hant/pricing)、[雲端設定](https://docs.zuse.sh/how-to/cloud-start-chat)）。本機使用在 Beta 期間免費。
+
+- **適合誰：** 在同一個儲存庫上執行多家廠商代理，並希望可以選擇價格一目瞭然的託管機器的人。
+- **短板：** 沒有任務看板，沒有本機容器沙箱，Zuse 也不會替你選擇埠（由你的設定操作完成）。它不是終端介面，所以你看到的是 Zuse 的時間線，而不是每個代理自己的 TUI。iPhone 和 Android 客戶端已存在於原始碼中，但尚未包含在桌面版本中（[行動版文件](https://docs.zuse.sh/mobile)）。社群規模比 T3 Code 或 Orca 小。
+
+### Emdash Classic
+
+[Emdash Classic](https://github.com/generalaction/emdash)（Apache-2.0）可在 x64 和 ARM64 的 macOS、Windows 和 Linux 上執行。它能識別 Claude Code、Codex、Cursor、OpenCode、Amp、Devin、Qwen Code、Droid 和 GitHub Copilot，讓每個代理在本機或透過 SSH 在你自己的機器上的獨立 worktree 中執行，並讓你在應用程式中審查 diff、檢視 CI 和合併。它可以直接把來自 Linear、GitHub、Jira、GitLab、Asana 等多個追蹤工具的 issue 發給代理。狀態儲存在本機 SQLite 中，遙測可以關閉。
+
+- **適合誰：** 在 Linear 或 Jira 中做規劃的團隊，以及需要 Amp、Droid 或 Qwen Code 的人。
+- **短板：** 名字已經說明了一切。[emdash.com](https://emdash.com) 表示“new development has moved to Emdash 2.0”（新的開發已經轉向 Emdash 2.0），並且沒有把這個團隊平台描述為開源。Classic 仍會收到修復，但不要指望大的新功能。
+
+### Paseo
+
+[Paseo](https://github.com/getpaseo/paseo) 採用 Apache-2.0。GitHub 顯示“NOASSERTION”，只是因為 LICENSE 檔案開頭有一段說明，指出第三方元件保留各自的授權條款。一個常駐程式負責執行代理（Claude Code、Codex、Copilot、OpenCode、Pi、Antigravity、Muse Code，以及 Cursor、Gemini CLI 等），桌面應用程式、網頁應用程式、CLI 以及原生 iOS 和 Android 應用程式都連線到它。每個代理都可以有自己的 worktree，代理還能跨服務商建立 worktree 並啟動其他代理。常駐程式也可以在伺服器上或 Docker 中以無介面方式執行，透過可選的端到端加密中繼或你自己的 Tailscale 或 VPN 存取。沒有遙測，也不強制登入。
+
+- **適合誰：** 擁有家庭伺服器或 VPS，想要一個代理主機和多個客戶端的人。
+- **短板：** 沒有託管機器。“始終線上”意味著你要讓一台機器保持開機。
+
+### Paradev（原名 Superset）
+
+[Paradev](https://github.com/ParadevAI/Paradev)（MIT）為每個任務提供自己的 worktree、分支和終端，執行十幾種 CLI 代理，並提供 CLI、SDK 和 MCP 伺服器，讓其他代理可以驅動它。它的 README 對侷限異常坦誠：“Changes can still conflict when merged, and worktrees do not sandbox processes.”（合併時改動仍可能衝突，而且 worktree 不會對行程做沙箱隔離。）雲端工作區在 Team（每使用者每月 $60）和 Ultra 方案上為每個工作區提供自己的機器（[價格](https://paradev.com/pricing)）。
+
+- **適合誰：** 希望從開源應用程式的同一廠商那裡獲得帶雲端工作區的付費方案的 Mac 團隊。
+- **短板：** 只有 macOS 和一個實驗性的 Linux AppImage。Windows“not yet available”（尚不可用）。
+
+### Parallel Code
+
+[Parallel Code](https://github.com/johannesjo/parallel-code)（MIT）執行 Claude Code、Codex、OpenCode、Copilot CLI、Antigravity 或任何終端代理，每個任務位於一個分支和 worktree 中，並連結 `node_modules` 等被忽略的資料夾。一個看板把任務分為 Needs you、Stopped、Working 和 In pull request。根據它的[功能文件](https://github.com/johannesjo/parallel-code/blob/main/docs/features.md)，有兩項功能解決了其他工具留給你自己處理的問題：每個任務都有一段從 20000 開始的 10 個埠，以 `PARALLEL_CODE_PORT` 暴露；而 `.parallel-code/Dockerfile` 會讓任務在容器中執行。它還有行內審查評論、可選的第二個模型審查、`KANBAN.md` 專案計劃，以及透過 Wi-Fi 或 Tailscale 存取的手機介面。無需帳號，沒有付費層級。
+
+- **適合誰：** 在 macOS 或 Linux 上經常遇到埠衝突，並且想要不自己搭建就能用上 Docker 沙箱的人。
+- **短板：** 只有 macOS 和 Linux 安裝程式；在 Windows 上需要透過 Git Bash 從原始碼建置。它的 README 說它“not for agents that keep working in the cloud while your laptop is off”（不適合在你的筆電關機後仍在雲端繼續工作的代理）。
+
+### Orchestrator.inc
+
+[Orchestrator.inc](https://github.com/OrchestratorInc/agent-orchestrator)（Apache-2.0，儲存庫為 `agent-orchestrator`）是這裡自動化程度最高的桌面應用程式。你告訴專案的主代理要建置什麼，它會規劃工作，並為每一部分在各自的 worktree 中啟動一個工作代理；失敗的檢查、審查評論和合併衝突會發回負責該分支的工作代理，直到 PR 被批准。它可在 macOS、Windows 和 Linux 上執行，並有 iPhone 和 Android 應用程式，列出了 40 多個代理，還提供實驗性的自託管 Linux 虛擬機主機以及託管雲端工作區（README 沒有給出價格）。
+
+- **適合誰：** 希望代理自己跟進 CI 和審查回饋，並且有足夠可信的測試來支撐這種做法的人。
+- **短板：** 工作代理、對話和審查者的支援因代理而異，所以請檢視它針對你所用代理的支援矩陣。用量遙測（包括你的 GitHub 使用者名稱）預設開啟，直到你在 Settings → General → Privacy 中關閉它。
+
+### Synara
+
+[Synara](https://github.com/Emanuele-web04/synara)（MIT）提供 Windows x64、macOS（Intel 和 Apple silicon）和 Linux x64 版本。它執行 Codex、Claude Code、Cursor、Antigravity、Grok Build、Droid、OpenCode、Pi 和 Devin，可以在本機檢出或託管 worktree 中工作，並且可以把任務交給另一個服務商而不丟失專案上下文。遠端存取是付費部分（Alto，每月 $9.99，見其[價格頁](https://www.trysynara.com/pricing)）。README 稱它是“early-stage software”（早期階段的軟體），所以要做好介面變化的準備。參閱我們的 [Synara 替代品](/blog/synara-alternative)文章。
+
+## 看板
+
+### Nimbalyst
+
+[Nimbalyst](https://github.com/nimbalyst/nimbalyst)（MIT，原名 Crystal）在 macOS、Windows 和 Linux 上免費，並有行動版配套應用程式。它執行 Claude Code 和 Codex，OpenCode 和 Copilot 處於 alpha 階段。會話排列在看板上，任何會話都可以選擇使用自己的 worktree，用於計劃和 bug 的任務追蹤以 markdown 形式儲存在你的儲存庫中，代理可以讀取和更新它們。它還有用於 markdown、原型圖和圖表的視覺化編輯器。
+
+- **適合誰：** 用文件做規劃，並希望有一個代理也會使用的看板的人。
+- **短板：** 在桌面應用程式中，它支援的代理列表最短。
+
+### Vibe Kanban（社群版）
+
+[Vibe Kanban](https://github.com/BloopAI/vibe-kanban)（Apache-2.0）仍可在任何桌面作業系統上用 `npx vibe-kanban` 執行，支援 10 多個代理和 ACP 登錄檔，每個工作區一個 worktree。開發它的公司 Bloop 於 2026 年 4 月[關閉](https://www.vibekanban.com/blog/shutdown)。社群釋出在 9 月恢復，0.1.48（12 月 5 日）主要是安全修復。從 0.1.47 起，看板、issue 和遠端存取需要[你自己託管的伺服器](https://www.vibekanban.com/docs/self-hosting/overview)。
+
+- **適合誰：** 使用本機工作區的現有使用者。
+- **短板：** 進度取決於志願者，而且看板不再是零配置。我們的 [Vibe Kanban 替代品](/blog/vibe-kanban-alternative)文章介紹了 fork 和遷移。
+
+## 終端工具
+
+如果你透過 SSH 工作並且從不離開鍵盤，其中某一個可能仍然是正確答案。我們在 [Claude Squad 替代品](/blog/claude-squad-alternative)中對它們做了更深入的比較。
+
+### herdr
+
+[herdr](https://github.com/herdrdev/herdr)（Apache-2.0）是一個單一的 Rust 二進位檔案，當你關閉客戶端或 SSH 斷開時，它會讓代理終端在後台伺服器中繼續執行。每個窗格都會標記為工作中、阻塞或空閒，儲存的 SSH 機器會顯示在同一個代理列表中，代理還可以透過它的 CLI 和 socket API 驅動 herdr，建立窗格並相互等待。`herdr worktree create` 會建立一個 worktree，並把它作為工作區開啟。它可以安裝在 macOS、Linux 和原生 Windows 上。
+
+- **適合誰：** 在多台機器上執行代理的終端使用者。
+- **短板：** 最後一個穩定版是 10 月 14 日的 v0.9.5，此後有預覽建置（最新為 12 月 5 日）。它負責終端，不負責審查：diff 和合併要靠你和 Git。
+
+### workmux
+
+[workmux](https://github.com/raine/workmux)（MIT）用一條命令建立一個 worktree 和對應的 tmux 視窗，可以在建立時複製配置檔案、軟連結依賴並執行安裝，而 `workmux merge` 會合併分支並移除 worktree、視窗和本機分支。它還支援 Zellij、kitty 和 WezTerm，並有一個顯示所有代理的儀表板。v0.1.286 於 12 月 1 日釋出。
+
+- **適合誰：** 已經有一套喜歡的 tmux 配置，並希望把 worktree 的瑣事交給工具處理的人。
+- **短板：** 它自稱“giga opinionated”（極其有主見），而且沒有關於 Windows 的文件。
+
+### Agent Deck
+
+[Agent Deck](https://github.com/asheshgoplani/agent-deck)（MIT）用一個終端介面管理 Claude Code、Codex、Gemini CLI、Antigravity CLI、OpenCode 等，顯示哪些在工作、等待或已完成。它還提供 worktree、Docker 沙箱選項、費用儀表板、遠端機器和網頁介面。v1.16.44 於 12 月 6 日釋出。
+
+- **適合誰：** 想要更多代理、容器和費用檢視的 Claude Squad 使用者。
+- **短板：** 基於 tmux 建置，在 Windows 上只能在 WSL 中執行。
+
+### Claude Squad
+
+[Claude Squad](https://github.com/smtg-ai/claude-squad)（AGPL-3.0）在各自獨立的 tmux 會話中執行 Claude Code、Codex、Gemini、Aider、OpenCode 和 Amp，每個會話都在自己的 worktree 中。按 `n` 新建會話，按 `Enter` 接入，按 `Tab` 檢視它的 diff。它是這裡最輕量的工具。
+
+- **適合誰：** 想要儘可能小的工具的 macOS 和 Linux 使用者。
+- **短板：** 釋出緩慢（8 月 20 日釋出 v1.0.20；最後一次提交在 11 月 13 日），而且原生 Windows 會話無法啟動，所以請使用 WSL。
+
+### cmux
+
+[cmux](https://github.com/manaflow-ai/cmux) 是一款基於 libghostty 建置的原生 macOS 終端。當代理需要你時，窗格會出現藍色邊框，側邊欄顯示每個工作區的分支、PR、監聽埠和最新通知，`cmux ssh` 會在遠端機器上開啟一個工作區。應用程式採用 GPL-3.0-or-later，但其伺服器程式碼（`web/` 和中繼 worker）採用 Business Source License 1.1，用於生產或自託管時需要商業授權條款。付費的 cmux Pro 方案包含雲端虛擬機的早期體驗。
+
+- **適合誰：** 想要一個能告訴自己哪個代理在等待的快速終端的 Mac 使用者。
+- **短板：** 僅支援 macOS，而且它自稱“a primitive, not a solution”（一個基礎元件，而不是解決方案）：它的 README 沒有描述建立 worktree，所以請搭配 `claude --worktree` 或 Worktrunk 使用。最後一個穩定版是 v0.65.2.2（10 月 27 日），此後有每夜建置。
+
+## 自主平台
+
+### OpenHands
+
+[OpenHands](https://github.com/OpenHands/OpenHands)（MIT）與上面所有工具都不屬於同一類別。它的儲存庫現在提供 Agent Canvas，一個自託管的控制中心，可以在本機、Docker、虛擬機或 OpenHands Cloud 上執行 OpenHands 代理，或 Claude Code、Codex、Gemini CLI、Pi、OpenCode 等 ACP 代理。自動化可以按計劃或由 webhook 事件執行，並連線 Slack、GitHub、Linear 等服務。v1.51.0 於 12 月 8 日釋出。
+
+- **適合誰：** 希望代理在一台保持執行的伺服器上無人值守地完成重複性工作（依賴升級、issue 分類、報告）的團隊。
+- **短板：** 設定比桌面應用程式多，而且 README 警告說，快速的無沙箱安裝會讓代理“full access to your filesystem”（完全存取你的檔案系統）。請使用 Docker 選項。如果要手動引導幾個分支，桌面應用程式更合適。我們在 [OpenHands vs Zuse](/blog/openhands-vs-zuse) 中將它與 Zuse 做了比較。
+
+## 也檢查過的工具
+
+- **[Worktrunk](https://github.com/max-sixty/worktrunk)**（MIT 或 Apache-2.0，12 月 8 日釋出 v0.84.0）和 **[agent-worktree](https://github.com/nekocode/agent-worktree)**（MIT，12 月 3 日釋出 npm 0.14.1）是 worktree CLI，不是編排工具。Worktrunk 中的 `wt switch -c -x claude feat` 會建立一個 worktree 並在其中啟動 Claude；agent-worktree 的 `wt run -i -- claude` 會在代理退出時清理或提供合併選項。如果你完全不想用應用程式，它們是不錯的選擇。
+- **[dmux](https://github.com/standardagents/dmux)**（MIT）把 tmux 窗格與 worktree 配對，但它最後一次釋出和最後一次推送都在 2026 年 8 月 16 日。
+- **[Container Use](https://github.com/dagger/container-use)**（Apache-2.0）給每個代理一個容器，但它最後一次釋出是 2025 年 8 月的 v0.4.2。
+- **[CCManager](https://github.com/kbwo/ccmanager)**（MIT，10 月 27 日釋出 v4.4.11）是面向多種代理 CLI 的會話管理員。
+- **Crystal** 已棄用，由 Nimbalyst 取代。
+
+有一篇常被引用的彙整文章（codeagentswarm.com）我們無法讀取，因為它阻止了自動存取。
+
+## 如何選擇
+
+1. **決定代理在哪裡執行。** 只用筆電：任何桌面應用程式或終端工具。你自己擁有、保持開機的機器：Paseo、`zuse serve`、Orca 伺服器、透過 SSH 使用的 herdr，或 OpenHands。你付費的託管機器：Zuse Cloud、Paradev Team、Orchestrator.inc 的雲端，或在你自己的服務商帳號上執行的 Orca 雲端虛擬機。
+2. **檢查你的作業系統。** 在原生 Windows 上，排除 Claude Squad、Agent Deck、Paradev、Parallel Code 和 cmux。
+3. **檢查你的代理。** 對於 Amp、Droid、Qwen Code 或 Aider，Orchestrator.inc 和 Orca 列出了其中大多數，Emdash Classic 覆蓋前三個，而 Orca、Parallel Code 和終端工具可以在終端中執行任何 CLI 代理。渲染自己聊天檢視的應用程式（Zuse、T3 Code、Synara）只支援它們整合的代理。
+4. **決定你需要多少隔離。** worktree 只隔離檔案。如果你的應用程式需要每個任務有自己的埠、資料庫或服務，優先考慮 Parallel Code（埠段、Docker）、Agent Deck（Docker），或每個任務一台機器的工具。
+5. **決定你想要多少自動化。** 自己引導每個分支：T3 Code、Orca、Zuse、Emdash Classic。讓主導代理拆分工作並跟進 CI：Orchestrator.inc，或 Zuse 和 Paseo 中由代理建立的對話。完全無人值守：OpenHands。
+6. **檢查維護情況。** 在這個類別中，最近一個月內有釋出是正常的。Claude Squad、herdr（穩定版）和 cmux（穩定版）較慢；Vibe Kanban 和 Emdash Classic 處於維護模式。
+7. **在全面遷移之前，用你的設定指令碼、hooks 和測試跑一個真實任務。** 這些工具的差異在這裡體現得最明顯。
+
+## 編排工具解決不了的問題
+
+上面每個工具都能防止代理編輯同一個檢出目錄。並行工作的難點發生在這之外，而 [Hugging Face 論壇上詢問 3 到 5 個代理該用哪個工具的討論帖](https://discuss.huggingface.co/t/what-s-the-best-tool-for-running-multiple-coding-agents-in-parallel/180694)主要討論的就是這些：worktree 之外的共享狀態、代理對無法編譯的程式碼報告成功，以及長時間執行中目標偏移。我們的操作手冊[如何並行執行多個 Claude Code 代理](/zh-Hant/blog/run-multiple-claude-code-agents-in-parallel)詳細介紹了解決辦法。簡要版本：
+
+- **合併衝突。** worktree 把衝突推遲到合併時。兩個都改動了 `routes.ts` 或 lockfile 的代理會發生衝突，而兩個各自對共享 API 做出正確改動的代理，可能各自透過了自己的測試，合在一起卻會出問題。一次合併一個分支，rebase 下一個，重新執行完整測試套件。Orchestrator.inc 把衝突發回負責的工作代理有所幫助，但它不能替代最後那次執行。
+- **沒有檔案鎖。** 這些工具都不會鎖定檔案。按檢出目錄隔離是替代方案，所以不要把兩個會編輯檔案的代理放進同一個 worktree。Claude Code 的代理團隊共享一個檢出目錄，Anthropic 的文件警告說，“two teammates editing the same file leads to overwrites”（兩個隊友編輯同一個檔案會導致覆蓋）。
+- **埠、資料庫和服務。** 同一個應用程式的三個檢出目錄都想要 3000 埠和同一個 Postgres 資料庫。Paradev 的 README 說得很明白：“worktrees do not sandbox processes.”（worktree 不會對行程做沙箱隔離。）在設定指令碼中為每個任務使用一個埠和資料庫名，或者使用帶容器或每個任務一台機器的工具。
+- **缺少 `.env` 和依賴。** 新的 worktree 只包含被追蹤的檔案。這裡的每個桌面應用程式都有某種形式的設定指令碼；請使用它。
+- **審查。** 代理產出 diff 的速度比你閱讀的速度快。兩三個你真正審查的代理，通常比六個你只是掃一眼的代理能交付更多成果。讓每個代理提交一份簡短報告：改動的檔案、執行的命令、測試輸出、待解決的問題。
+- **用量限制。** 每個代理都從同一個 Claude 或 ChatGPT 方案中消耗。十個代理消耗額度的速度大約是一個的十倍。
+
+## 結論
+
+- **任何作業系統上的免費桌面應用程式：** T3 Code 或 Orca。
+- **多家廠商的代理，加上可選的、價格公開的託管機器：** Zuse。
+- **埠衝突和 Docker 沙箱，在 macOS 或 Linux 上：** Parallel Code。
+- **由主導代理拆分工作並跟進 CI：** Orchestrator.inc。
+- **一個主機、多個客戶端，執行在你自己擁有的硬體上：** Paseo。
+- **在 Linear 或 Jira 中做規劃，或使用 Amp 或 Droid：** Emdash Classic。
+- **看板：** Nimbalyst，或者如果你已經在用，Vibe Kanban。
+- **終端：** herdr；如果你離不開 tmux，workmux；想要最小的工具，Claude Squad。
+- **伺服器上無人值守的代理：** OpenHands。
+- **只是兩個 Claude Code 會話，別無其他：** 在兩個終端裡執行 `claude --worktree`。你可能根本不需要這些工具。

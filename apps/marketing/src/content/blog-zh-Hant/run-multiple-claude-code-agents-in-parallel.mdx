@@ -1,0 +1,301 @@
+---
+title: "如何並行執行多個 Claude Code 代理，以及多少個算太多"
+seoTitle: "如何並行執行多個 Claude Code 代理"
+description: "用 Git worktree、tmux、agent view、子代理或雲端會話並行執行 Claude Code 代理。解決埠衝突、.env 檔案、用量限制和審查問題。"
+date: "2026-12-09"
+category: "Guide"
+related: ["git-worktrees-for-every-chat", "clean-up-agent-worktrees", "parallel-agents-without-collisions"]
+timeToRead: "約 14 分鐘"
+authorName: "Zuse 團隊"
+authorRole: "產品與工程"
+authorAvatar: "/app-icon.png"
+labels:
+  [
+    { name: "Claude Code", hex: "#D97757" },
+    { name: "工作流", hex: "#38BDF8" },
+  ]
+faq:
+  - q: "如何在同一個儲存庫上執行多個 Claude Code 執行個體？"
+    a: "給每個執行個體一個自己的 git worktree。為每個任務在單獨的終端裡執行 claude --worktree <name>，每個會話都會在 .claude/worktrees/ 下擁有自己的資料夾和自己的分支，這樣會話之間就不會編輯同一批檔案。"
+  - q: "我可以同時執行多少個 Claude Code 代理？"
+    a: "會話數量沒有硬性上限，但你方案的用量限制、你的機器以及你的審查能力都是真實的限制。Anthropic 自己的課程建議從兩三個會話開始；對大多數人來說，兩三個範圍明確的任務比六個任務能合併更多成果。"
+  - q: "並行的 Claude Code 會話會更快用完我的額度嗎？"
+    a: "會。每個會話都從你 Pro 或 Max 方案相同的五小時限制和每週限制中消耗，並與 claude.ai 共享。Anthropic 的 agent view 文件指出，並行執行十個代理消耗額度的速度大約是執行一個的十倍。"
+  - q: "為什麼我的並行代理總是搶 3000 埠？"
+    a: "worktree 隔離的是檔案，不是行程。同一個應用程式的每個檢出目錄都會在相同的預設埠上啟動開發伺服器。給每個 worktree 設定自己的 PORT 值，例如根據 worktree 名稱生成，並告訴 Claude 使用它。"
+  - q: "為什麼 Claude Code worktree 裡缺少我的 .env 檔案？"
+    a: "worktree 是全新的檢出，像 .env 這樣被 gitignore 的檔案不在其中。在儲存庫根目錄的 .worktreeinclude 中只列出本機測試所需的被忽略檔案。使用虛擬值或僅供測試的值，不要用生產環境的金鑰。Claude Code 會把匹配的檔案複製到它建立的 worktree 中。"
+  - q: "我應該用代理團隊，還是獨立的 worktree 會話？"
+    a: "當你想親自引導和審查每個任務時，使用獨立的 worktree 會話。代理團隊是實驗性功能，消耗的 token 明顯更多，而且不會把隊友放進各自的 worktree，所以它們適合調研、審查以及按檔案清晰劃分的工作。"
+  - q: "我可以在雲端並行執行 Claude Code 代理嗎？"
+    a: "可以。每條 claude --cloud \"task\" 命令都會在 Anthropic 的基礎設施上啟動自己的雲端會話，適用於 Pro、Max、Ultra 和 Team 方案。雲端虛擬機不另外收費，但這些會話共享你方案的用量限制。"
+  - q: "並行執行 Claude Code 需要單獨的應用程式嗎？"
+    a: "不需要。終端、worktree 和 tmux 就夠了，Claude Code 也自帶 agent view 和支援並行會話的桌面應用程式。當你還在同一個儲存庫上執行其他代理，或希望在一個地方擁有統一的審查流程和按 worktree 的設定時，像 Zuse 這樣的工作區應用程式會有幫助。"
+---
+
+**簡短回答：** 給每個 Claude Code 會話一個自己的 git worktree，這樣就不會有兩個代理編輯同一批檔案。最簡單的做法是為每個任務在單獨的終端裡執行 `claude --worktree <name>`。Claude Code 還有內建選項：用於後台會話的 agent view（`claude --bg`、`claude agents`）、單個會話內的子代理和 `/batch`、實驗性的代理團隊，以及用 `claude --cloud` 啟動的雲端會話。桌面應用程式，包括 Claude 自家的應用程式和 [Zuse](/zh-Hant)，把同樣的思路放進了圖形介面。無論你選哪種，問題都一樣：用量限制會按代理數量消耗，開發伺服器會爭搶埠和資料庫，`.env` 檔案不會跟著你進入 worktree，而你會在審查環節成為瓶頸。對大多數人來說，兩三個範圍明確的代理比六個能交付更多成果。
+
+我們是 Zuse 的開發者，所以請把本文當作廠商寫的指南。Claude Code 的細節連結到 Anthropic 位於 [code.claude.com](https://code.claude.com/docs/en/agents) 的文件及其幫助中心，核對日期為 2026 年 12 月 9 日。Claude Code 每週都在變化；如果這裡的某個參數不起作用，請執行 `claude update` 並檢視連結的頁面。
+
+本文是整套工作流的操作手冊。關於 worktree 在磁碟上如何工作，以及 Claude Code、Codex 和 Zuse 各自如何建立它們，請參閱[讓每個對話都有自己的 Git worktree](/zh-Hant/blog/git-worktrees-for-every-chat)。關於事後如何清理它們，請參閱[清理代理 worktree](/blog/clean-up-agent-worktrees)。
+
+## 並行執行 Claude Code 的方式
+
+Anthropic 的[並行執行代理](https://code.claude.com/docs/en/agents)頁面列出了子代理、agent view、代理團隊、動態工作流和專案，並以 worktree 作為底層的隔離層。實際使用中，人們會從這些方式中選擇：
+
+| 方式 | 啟動方法 | 執行位置 | 隔離 | 最適合 |
+| --- | --- | --- | --- | --- |
+| 終端 + worktree | `claude -w <name>`，每個終端一個 | 你的機器 | 每個會話一個 worktree 和分支 | 2 到 4 個你親自引導的任務 |
+| tmux | `claude -w <name> --tmux`，或一個指令碼 | 你的機器 | 同上 | 想要單個視窗的終端使用者 |
+| Agent view | `claude --bg "task"`，然後 `claude agents` | 你的機器，後台執行 | 在編輯前移入自己的 worktree | 交出去之後再回來檢視的任務 |
+| 子代理和 `/batch` | 讓 Claude 去做，或在代理檔案中設定 `isolation: worktree` | 單個會話內部 | 每個子代理可選一個 worktree | 輔助任務和大規模機械式改動 |
+| 代理團隊 | `CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS=1`，然後要求建立隊友 | 你的機器 | 沒有 worktree；按檔案劃分 | 調研、審查、相互競爭的假設 |
+| 雲端會話 | `claude --cloud "task"` 或 claude.ai/code | Anthropic 的虛擬機 | 每個會話一台全新虛擬機和一個分支 | 希望在你合上筆電後繼續的工作 |
+| 桌面應用程式 | Claude 桌面應用程式、Zuse 等 | 你的機器（部分還提供雲端） | 每個會話或對話一個 worktree | 希望在圖形介面中檢視狀態、diff 和設定的人 |
+
+### 多個終端和 worktree
+
+這是基礎做法，對很多人來說已經夠用。在儲存庫根目錄下：
+
+```bash
+claude --worktree fix-login      # terminal 1
+claude --worktree csv-export     # terminal 2
+```
+
+每個會話都在 `.claude/worktrees/<name>/` 中啟動，位於新分支 `worktree-<name>` 上，該分支從你遠端儲存庫的預設分支分出，除非你把 `worktree.baseRef` 設為 `"head"`（[worktree 文件](https://code.claude.com/docs/en/worktrees)）。把 `.claude/worktrees/` 加入 `.gitignore`。當會話以 `--worktree` 執行時，Claude Code 會阻止針對你主檢出目錄的編輯和 git 命令，這樣思路混亂的代理就無法跑回主檢出目錄。要從某個拉取要求分出分支，傳入 `claude -w "#1234"`。
+
+退出時，Claude Code 會移除未命名會話中乾淨的 worktree，並對有改動的情況先詢問。更多相關內容以及資料夾結構，請參閱 [worktree 那篇文章](/zh-Hant/blog/git-worktrees-for-every-chat)。
+
+### tmux
+
+`claude -w <name> --tmux` 會為 worktree 建立一個 tmux 會話，在可用時使用 iTerm2 窗格（[CLI 參考](https://code.claude.com/docs/en/cli-reference)）。worktree 文件中有一個注意事項：同時使用 `--worktree` **和** `--tmux` 啟動的會話，不受阻止編輯主檢出目錄的隔離檢查保護。如果你兩者都想要，就自己開啟 tmux 視窗：
+
+```bash
+#!/usr/bin/env bash
+# agents.sh: one tmux window per task, each an isolated Claude Code session
+# usage: ./agents.sh fix-login csv-export
+set -euo pipefail
+repo=$(git rev-parse --show-toplevel)
+session="agents-$(basename "$repo")"
+tmux new-session -d -s "$session" -c "$repo" -n shell
+for name in "$@"; do
+  tmux new-window -t "$session" -c "$repo" -n "$name" "claude --worktree $name"
+done
+tmux attach -t "$session"
+```
+
+### Agent view 和後台會話
+
+Agent view 是 Claude Code 自帶的並行工作儀表板，目前處於研究預覽階段（[agent view 文件](https://code.claude.com/docs/en/agent-view)）：
+
+```bash
+claude --bg --name flaky-test "investigate the flaky SettingsChangeDetector test"
+claude --bg --name csv-export "add CSV export to the reports page"
+claude agents          # one screen: working, needs input, done
+claude attach <id>     # step into one
+```
+
+在後台會話編輯檔案之前，Claude 會把它移入 `.claude/worktrees/` 下它自己的 worktree。如果你在一個已開啟的對話中用 `/bg` 把會話推到後台，它會繼續在原來的位置編輯，所以新工作請改用 `--bg` 啟動。會話在你的機器上執行，如果機器關機就會停止。當一個以 worktree 隔離的後台會話完成時，它可以提交、推送自己的分支並開啟一個草稿拉取要求；文件說它會在任務需要時開啟一個，而你的任務或儲存庫中的 Git 說明優先順序更高。如果你希望每次都有草稿 PR，請在提示詞中要求。
+
+### 子代理、`/batch` 和代理團隊
+
+這些方式是在單個 Claude Code 會話內部執行並行工作，而不是作為你自己啟動的多個會話。
+
+- **子代理**在自己的上下文中完成輔助任務，並返回一份摘要。在自訂子代理的 frontmatter 中加入 `isolation: worktree`，或讓 Claude “use worktrees for your agents”，每個子代理就會有自己的檢出目錄（[worktree 文件](https://code.claude.com/docs/en/worktrees#isolate-subagents-with-worktrees)）。我們較早的一篇關於[子代理委派](/blog/sub-agent-delegation)的筆記介紹了如何為此使用更便宜的模型。
+- **`/batch`** 讓 Claude 把一個大型改動拆分給 5 到 30 個以 worktree 隔離的子代理（[並行概覽](https://code.claude.com/docs/en/agents)）。適合遷移和機械式重構。
+- **代理團隊**是實驗性功能，預設關閉。一個主導會話會生成共享任務列表並相互通訊的隊友（[代理團隊文件](https://code.claude.com/docs/en/agent-teams)）。Anthropic 建議從 3 到 5 個隊友開始，並先從調研和審查入手，而不是並行實現。隊友不會被隔離在 worktree 中，所以“兩個隊友編輯同一個檔案會導致覆蓋”。費用頁面指出，當隊友在計劃模式下執行時，團隊消耗的 token 大約是標準會話的 7 倍（[費用](https://code.claude.com/docs/en/costs#manage-agent-team-costs)）。
+
+### 雲端會話
+
+`claude --cloud "Fix the flaky test in auth.spec.ts"` 會在 Anthropic 的基礎設施上啟動一個會話；用三個任務執行三次，你就會得到三個同時執行的會話（[雲端文件](https://code.claude.com/docs/en/claude-code-on-the-web)）。你也可以從 claude.ai/code 或 Claude 應用程式啟動它們。雲端會話在 Pro、Max、Ultra 和 Team 方案上可用，虛擬機不另外收費，並且與 GitHub 儲存庫配合效果最好。`claude --teleport` 可以把雲端會話拉回你的終端。每個會話都有自己的虛擬機，所以埠和資料庫不會衝突，但每個分支仍然要由你自己審查。
+
+### 桌面應用程式
+
+Claude 的桌面應用程式透過 **Cmd+N** / **Ctrl+N** 執行並行會話，並提供一個預設關閉的 **Worktree** 開關；它可以在 macOS 和 Windows 上執行，Linux 版處於 Beta 階段（[桌面文件](https://code.claude.com/docs/en/desktop)）。它的預覽功能可以透過 `.claude/launch.json` 中的 `autoPort` 為每個會話的開發伺服器選擇一個空閒埠。第三方工作區應用程式，包括 Zuse，在同一個 CLI 外面包了一層，提供各自的 worktree、審查和狀態功能。我們在[文末附近](#zuse-的定位)介紹 Zuse 的做法。
+
+## 人們實際遇到的問題
+
+我們閱讀了關於並排執行代理的 Claude Code GitHub issue、Hacker News 討論帖和社群帖子。同樣的抱怨一再出現。
+
+### 你的用量限制會按代理數量消耗
+
+這是 Pro 方案上的第一個意外。Pro 和 Max 有五小時會話限制和每週限制，在 claude.ai 和 Claude Code 之間共享（[Anthropic 幫助中心](https://support.claude.com/en/articles/11145838-using-claude-code-with-your-pro-or-max-plan)）。並行會話不會獲得各自的額度。Anthropic 的文件對此說得很直白：
+
+- Agent view：後台會話“consume your subscription usage the same as interactive sessions, so running ten agents in parallel uses quota roughly ten times as fast as running one”（消耗訂閱用量的方式與互動式會話相同，因此並行執行十個代理消耗額度的速度大約是執行一個的十倍）（[agent view 限制](https://code.claude.com/docs/en/agent-view#limitations)）。
+- 雲端：“Running multiple tasks in parallel consumes more rate limits proportionately”（並行執行多個任務會按比例消耗更多速率限制）（[雲端限制](https://code.claude.com/docs/en/claude-code-on-the-web#limitations)）。
+
+在今天的 [Anthropic 價格頁](https://claude.com/pricing)上，Pro 每月 $20（1 倍），Max 為 $100（Pro 用量的 5 倍），Ultra 為 $200（Pro 每週用量的 10 倍，已驗證帳號沒有五小時限制）。[Hacker News](https://news.ycombinator.com/item?id=47185671) 上一個常見的回饋是，$20 的方案撐不滿一個完整工作日，而更高層級可以應付多個並行會話。也有使用者報告，在仍未達到上限的情況下，開著幾個會話就會遇到速率限制錯誤（[issue #46037](https://github.com/anthropics/claude-code/issues/46037)）。
+
+有幫助的做法：
+
+- 執行 `/usage` 檢視是什麼在消耗你的方案。它會把最近的用量歸因到子代理、外掛和 MCP 伺服器，並提出調整建議（[費用](https://code.claude.com/docs/en/costs#plan-usage-breakdown)）。
+- 常規會話用 Sonnet，把 Opus 留給最難的那個。每個會話用 `/model` 設定。
+- 在不相關的任務之間用 `/clear`。長會話每一輪都會重發全部歷史記錄。
+- 關閉空閒的後台會話和隊友。它們在停止之前會一直消耗。
+- 如果一個代理做真正的工作，另一個只是跑測試或搜尋，就把後者換成使用較小模型的子代理，而不是一個完整會話。
+
+### 開發伺服器爭搶埠
+
+worktree 隔離的是檔案，不是行程。一個 Next.js 應用程式的三個檢出目錄都想要 3000 埠。代理會讓情況更糟，因為它們會自己啟動伺服器：[issue #34385](https://github.com/anthropics/claude-code/issues/34385) 的報告者描述會話“grabbing ports back from each other, killing processes, and in some cases entering infinite restart loops”（互相搶回埠、殺掉行程，有時還陷入無限重啟迴圈）。這個請求和它的重新提交（[#81277](https://github.com/anthropics/claude-code/issues/81277)）都被以不予計劃關閉，所以在 CLI 中這仍然需要你自己解決。（桌面應用程式預覽功能的 `autoPort` 設定是例外。）
+
+解決辦法是每個 worktree 一個埠，事先選定並透過環境變數傳入。下面的 shell 函式就是這樣做的，後面幾節會在它的基礎上展開。
+
+### 資料庫、Docker 和其他共享狀態
+
+兩個代理對同一個本機 Postgres 資料庫執行遷移，即使在不同的 worktree 中，也會破壞對方的測試。Redis、儲存庫外共享的 SQLite 檔案，或者都佔用相同容器名和主機埠的 Docker Compose 堆疊，情況也一樣。
+
+- 給每個 worktree 自己的資料庫名：`createdb app_fix_login`，以及對應的 `DATABASE_URL`。
+- 為每個 worktree 設定 `COMPOSE_PROJECT_NAME`，讓 Compose 建立獨立的容器和磁碟區，並在 `compose.yaml` 中把主機埠參數化（`"${DB_PORT:-5432}:5432"`）。
+- 對於 SQLite，把檔案放在 worktree 內，而不是共享路徑中。
+- 用合成的測試記錄為每個 worktree 的資料庫填充資料，而不是使用生產資料。
+
+### 缺少 `.env` 和其他被忽略的檔案
+
+新的 worktree 只包含被追蹤的檔案。`.env`、`.env.local`、本機證書和金鑰配置都不在其中，代理第一次執行就會失敗，或者更糟，回退到預設值並存取了錯誤的服務。Claude Code 會把與儲存庫根目錄 `.worktreeinclude` 檔案匹配的被 gitignore 檔案複製到它建立的每個 worktree 中，包括子代理和桌面應用程式的 worktree（[文件](https://code.claude.com/docs/en/worktrees#copy-gitignored-files-into-worktrees)）：
+
+```text
+# .worktreeinclude (dummy or development-only values)
+.env.test.local
+```
+
+`WorktreeCreate` hook 會取代這一行為，所以請在 hook 中只複製預期的測試配置。worktree 被移除時，對被忽略檔案的改動可能會消失。
+
+### `node_modules` 和磁碟空間
+
+worktree 共享 git 歷史，但不共享依賴或建置產物。一個大型 JavaScript 應用程式的五個 worktree 可能意味著五份 `node_modules` 和五個 `.next` 資料夾。全新的 worktree 也沒有安裝依賴，這就是代理第一次執行 `npm test` 會失敗的原因。
+
+- 使用帶共享內容定址儲存的套件管理員（pnpm、Bun、帶全域快取的 Yarn），這樣安裝速度快，而且大多是硬連結。
+- 在設定步驟中安裝，而不是交給代理去做，這樣每次都以相同方式完成。
+- 當天就移除已合併的 worktree（[清理流程](/blog/clean-up-agent-worktrees)）。
+- 也要留意記憶體。在 16 GB 的筆電上，每個會話加上它的開發伺服器和測試執行器都會累加起來。
+
+### 一個完成所有這些設定的 shell 函式
+
+把下面這段放進 `~/.bashrc` 或 `~/.zshrc`，用於一個可隨意丟棄的開發專案。它會從 `origin/main` 建立一個 worktree，在存在時只複製 `.env.test.local`，預留一個埠，並用一個獨立的測試資料庫啟動 Claude。那個檔案裡只放測試值，如有需要，配置你的應用程式去載入它。把 `pgport` 設為你可隨意丟棄的本機 Postgres 執行個體，不要指向生產環境的隧道。
+
+```bash
+agent() {
+  local name="$1"; shift
+  local root dir ports port db pghost pgport sum
+  root=$(git rev-parse --show-toplevel) || return 1
+  dir="$root/../$(basename "$root")-$name"
+
+  git -C "$root" fetch origin main --quiet || return 1
+  git -C "$root" worktree add --no-track -b "agent/$name" "$dir" origin/main || return 1
+
+  # Copy only the dedicated test config, not your general .env files.
+  if [ -f "$root/.env.test.local" ]; then
+    cp "$root/.env.test.local" "$dir/.env.test.local" || return 1
+  fi
+
+  # Reserve a port in 3100-3999. mkdir is atomic, so two tasks started at
+  # the same moment can't claim the same port. Free it when the task is done.
+  ports="$(git -C "$root" rev-parse --path-format=absolute --git-common-dir)/agent-ports"
+  mkdir -p "$ports"
+  sum=$(printf '%s' "$name" | cksum | cut -d' ' -f1)
+  port=$(( 3100 + sum % 900 ))
+  while :; do
+    if mkdir "$ports/$port" 2>/dev/null; then
+      lsof -iTCP:"$port" -sTCP:LISTEN >/dev/null 2>&1 || break
+      rmdir "$ports/$port"
+    fi
+    port=$(( port < 3999 ? port + 1 : 3100 ))
+  done
+  printf '%s\n' "$name" > "$ports/$port/task"
+
+  # One database per task. The checksum suffix keeps fix-login and fix_login
+  # apart, and createdb fails instead of silently reusing a database.
+  db="app_$(printf '%s' "$name" | tr -c 'a-zA-Z0-9' '_' | cut -c1-40)_$sum"
+  pghost=127.0.0.1; pgport=5432  # Disposable local Postgres only.
+  createdb -h "$pghost" -p "$pgport" "$db" || {
+    echo "createdb $db failed; check your local test instance or pick another task name" >&2
+    return 1
+  }
+
+  (cd "$dir" && pnpm install --frozen-lockfile) || return 1
+  echo "$name: $dir  PORT=$port  DB=$db"
+
+  (cd "$dir" && PORT="$port" DATABASE_URL="postgres://$pghost:$pgport/$db" \
+    COMPOSE_PROJECT_NAME="app-$name" claude "$@")
+}
+```
+
+用法：`agent fix-login "Fix the redirect loop after login. Tests in src/auth only."`
+
+Claude 執行的命令會繼承 `PORT`、`DATABASE_URL` 和 `COMPOSE_PROJECT_NAME`。Next.js 和許多 Node 伺服器會自己讀取 `PORT`；Vite 不會，所以請在 `CLAUDE.md` 中加一行，例如“Start dev servers on `$PORT` (`vite --port $PORT`). Never kill processes you didn't start.”這些 worktree 位於 `.claude/worktrees/` 之外，所以 Claude Code 退出時的清理不會移除它們；請使用[清理流程](/blog/clean-up-agent-worktrees)，然後用 `rm -r "$(git rev-parse --path-format=absolute --git-common-dir)/agent-ports/<port>"` 釋放埠，並只刪除該任務可丟棄的資料庫，使用相同的明確本機主機和埠。如果你更喜歡 `claude --worktree`，同樣的步驟可以放進一個 `.worktreeinclude` 加上一個在新資料夾中執行的設定指令碼。
+
+### 合併衝突，以及 git 看不到的衝突
+
+worktree 防止代理在工作時互相覆蓋。合併時它們什麼也做不了。兩個都改動了 `routes.ts` 或 lockfile 的代理會發生衝突，而兩個各自對共享 API 做出正確改動的代理，可能各自透過了自己的測試，合在一起卻會出問題。Product Hunt 上一個關於[執行 3 到 4 個會話](https://www.producthunt.com/p/vibecoding/running-3-4-claude-code-codex-sessions-at-once-what-breaks-first-for-you)的討論帖提到了一個更隱蔽的版本：一個代理“rebuilt a helper that already existed two files away under a different name”（用另一個名字重新實現了一個兩個檔案之外已經存在的輔助函式）。
+
+- 一次合併一個分支，把下一個分支 rebase 到新的 main 上，每次之後都重新執行完整測試套件。
+- 讓共享檔案（lockfile、路由表、schema、生成的程式碼）在每一輪中只由一個任務負責。
+- 在並行工作基於它展開之前，先在一個會話中確定任何共享介面。
+- 我們的[無衝突的並行代理](/blog/parallel-agents-without-collisions)文章介紹了指定一個整合負責人的做法。
+
+### 審查才是真正的瓶頸
+
+代理產出 diff 的速度比你閱讀的速度快。Anthropic 自己關於並行會話的課程直接指出：“The practical ceiling is how many streams one person can review properly”（實際的上限是一個人能認真審查多少條工作流）（[Claude academy](https://academy.claude.com/courses/ai-native-sdlc-playbook/parallel-sessions-and-subagents)）。超過這個點，你要麼合併沒讀過的程式碼，要麼讓已完成的分支在 main 繼續前進時逐漸過時。
+
+- 讓每個代理在結束時提交一份簡短報告：改動的檔案、執行的命令、測試結果、待解決的問題。
+- 優先選擇 diff 較小的小任務。三個 150 行的 PR 比一個 900 行的 PR 審查起來更快。
+- 給代理一種檢查自己工作的方式（測試、型別檢查、截圖），這樣你審查的是證據，而不只是程式碼。參閱[審查證據](/blog/review-the-evidence)。
+
+### 知道哪個代理在等你
+
+社群討論中最常見的抱怨不是程式碼品質，而是不知道哪個終端卡在權限提示上，有時一卡就是“10+ minutes”（10 多分鐘）（[Product Hunt 討論帖](https://www.producthunt.com/p/vibecoding/running-3-4-claude-code-codex-sessions-at-once-what-breaks-first-for-you)）。普通的 tmux 不會給出任何提示。可選方案：
+
+- `claude agents` 顯示哪些後台會話需要輸入，agent view 可以傳送通知（[agent view 文件](https://code.claude.com/docs/en/agent-view)）。
+- [`Notification` hook](https://code.claude.com/docs/en/hooks) 可以在會話等待時提醒你。
+- 在權限設定中預先批准常規命令（測試、lint、建置），這樣只有風險操作才會彈出提示。
+- 集中檢查。每兩分鐘看一遍每個代理，正是並行工作變成不斷被打斷的原因。
+
+## 同時執行多少個 Claude Code 代理
+
+會話數量沒有硬性上限。真正重要的限制是你的方案、你的機器和你的注意力，而注意力通常最先耗盡。
+
+| 代理數量 | 實際情況 | 適合誰 |
+| --- | --- | --- |
+| 1 個 + 子代理 | 一個任務，調研和測試交給子代理 | Pro 方案、不熟悉的程式碼庫、有風險的改動 |
+| 2 到 3 個 | 一個你盯著的難題，一兩個範圍明確的輔助任務 | 大多數人。Anthropic 的課程稱這是“a sensible starting point”（合理的起點） |
+| 4 到 6 個 | 多個小型獨立任務，集中審查 | Max 或更高層級、良好的測試、清晰的任務列表 |
+| 10 個以上 | 一隊小型任務，大多無人值守執行 | 擁有強大 CI、合併佇列和為此設計的審查流程的團隊 |
+
+確實有人執行多得多的代理；一篇 [HN Show 帖子](https://news.ycombinator.com/item?id=47219382)描述峰值時大約有 16 個代理，並由合併佇列對它們的分支做 rebase。當任務很小、測試可信，並且有你之外的東西能發現迴歸時，這行得通。沒有這些條件，多出來的代理大多只會產出審查了一半的分支。
+
+一個有用的判斷標準：如果一個已完成的分支經常要等你審查超過一天，說明你執行的代理太多了。減少一個。
+
+## 如何拆分工作，讓代理不重疊
+
+目標是讓任務觸及不同的檔案，並且可以單獨審查。
+
+1. **先在一個會話中規劃。** 用計劃模式列出步驟，以及每個步驟涉及哪些檔案。共享檔案的任務在一個會話中依次執行。
+2. **按歸屬拆分，而不是按角色。** “負責 `src/billing/retry.ts` 及其測試；不要編輯傳輸層”是可以檢查的。“幫忙做後端”則不是。
+3. **適合並行的組合：** 一個 bug 修復加文件；一個功能加一個不相關的穩定模組的測試；實現加一次只讀審查；同一個問題的兩種相互競爭的方案，分別放在不同分支上。
+4. **保持循序進行：** schema 和資料模型改動、依賴升級、格式化工具或 codemod 執行，以及任何改變共享介面的操作。
+5. **寫明交付約定。** 在每段提示詞末尾說明要報告什麼、不要做什麼：
+
+> Fix the redirect loop after login. Only edit files under src/auth and its tests. Use $PORT for the dev server. Run the auth tests and the type check. Report changed files, test output, and anything you weren't sure about. Don't merge or push to main.
+
+## Zuse 的定位
+
+Zuse 是一款開源（[AGPL-3.0](https://github.com/opcodehq/zuse)）的桌面應用程式，適用於 macOS、Windows 和 Linux，執行你已經安裝的代理 CLI，包括你安裝的 `claude`，使用你自己的 Claude 方案（[Claude Code 服務商文件](https://docs.zuse.sh/providers/claude-code)）。本機使用在 Beta 期間免費。
+
+它為這套工作流做的事：
+
+- **每個對話一個 worktree。** 在傳送第一條訊息前，在工作區標籤上選擇 **Worktree**，對話就會在 `~/.zuse/worktrees/` 下獲得自己的檢出目錄，位於 `zuse/...` 分支上，並從剛 fetch 的遠端預設分支開始（[worktree](https://docs.zuse.sh/projects/worktrees)）。
+- **每個專案一個設定操作。** 一個儲存的專案操作可以在每次建立 worktree 時自動執行，並設定 `ZUSE_PROJECT_ROOT` 和 `ZUSE_WORKTREE_PATH`，這樣上面的測試配置、安裝和埠步驟就可以放在一個腳本裡（[專案操作](https://docs.zuse.sh/projects/scripts)）。Zuse 不會自己把 `.env` 複製到新的 worktree 中，也不會替你分配埠；這些由你的設定指令碼完成。
+- **按對話審查。** 每個對話的 Changes 檢視顯示它的 diff，歸檔已合併的對話會在儲存檢查點後移除它的 worktree（[清理文章](/blog/clean-up-agent-worktrees)）。
+- **同一儲存庫上的其他代理。** Codex、Cursor、OpenCode、Grok 等在同類對話中執行，使用相同的審查流程（[服務商](https://docs.zuse.sh/providers)）。
+- **可選的雲端電腦**，價格公開在[價格頁](/zh-Hant/pricing)上，適合你希望會話在別處繼續執行的情況。
+
+只用 Claude Code 更合適的情況：如果你只用 Claude Code，`claude -w`、agent view 和 Claude 桌面應用程式已經覆蓋了隔離、後台工作和狀態檢視，而代理團隊、`/batch` 和把雲端會話拉回終端這類功能是 Claude Code 獨有的。Zuse 也不會改變你的 Claude 用量限制；這些仍然取決於你的方案。
+
+## 結論
+
+- **剛開始接觸，使用 Pro：** 一個主會話加子代理，或者最多兩個 worktree 會話。留意 `/usage`。
+- **習慣在終端裡工作：** 每個任務用 `claude --worktree`，用 `.worktreeinclude` 放入僅供測試的配置，再用 `agent` 函式或 tmux 指令碼處理埠和資料庫。
+- **想交出去之後再回來檢視：** `claude --bg` 和 `claude agents`，或者如果需要在你合上筆電後執行，用 `claude --cloud`。
+- **大規模機械式改動：** 在考慮代理團隊之前，先用 `/batch`。
+- **同一儲存庫上有多個代理和廠商，或者你想在一個介面中完成設定和審查：** 試試 [Zuse](/zh-Hant)。
+- **所有人：** 兩三個你能真正審查的代理，勝過六個你審查不過來的。
