@@ -8,11 +8,12 @@
 //! must not change anything.
 use super::*;
 use crate::providers::MachineState;
+use sqlx::Row as _;
 use std::{
     collections::{BTreeMap, VecDeque},
     sync::atomic::AtomicI64,
 };
-use zuse_protocol::cloud_lifecycle::RuntimeRequest;
+use zuse_protocol::cloud_lifecycle::{Action, RuntimeRequest};
 
 /// The replayed time all recordings start at.
 const BASE: i64 = 1_766_400_000_000;
@@ -836,7 +837,7 @@ impl Story {
             Self::Archive => {
                 lab.w
                     .runtime
-                    .lifecycle_action("ws-bob", &bob(), lifecycle::Action::Archive, None, clock())
+                    .lifecycle_action("ws-bob", &bob(), Action::Archive, None, clock())
                     .await
                     .unwrap();
                 lab.frame().await;

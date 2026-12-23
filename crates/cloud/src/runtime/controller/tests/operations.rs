@@ -3,6 +3,7 @@ use super::{
     recording::{Lab, Story, Who},
     *,
 };
+use zuse_protocol::cloud_lifecycle::Action;
 
 /// The controller takes every operation to the same end as the older code,
 /// with the same calls to the machine, while the older workers try to take
@@ -126,7 +127,7 @@ async fn a_backup_that_stopped_is_left_for_a_person() {
     lab.sleep().await;
     lab.w
         .runtime
-        .lifecycle_action("ws-bob", &bob(), lifecycle::Action::Archive, None, clock())
+        .lifecycle_action("ws-bob", &bob(), Action::Archive, None, clock())
         .await
         .unwrap();
     lab.pass(25 * HOUR).await;
