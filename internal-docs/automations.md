@@ -25,7 +25,16 @@ Suggest open an ordinary new chat in the project: Describe prefills "Create an a
 
 Settings the PR exposed but this contract does not store are omitted: MCP server
 selection, metadata/agent drafts, child sessions, run-as, network access and the
-cloud fallback switch; spend limit reads "Unavailable in this environment."
+cloud fallback switch.
+
+**Spend limit** (`AutomationConfig.spendLimit`, `crates/engine/src/automations/spend.rs`)
+caps the estimated cost of one run and of one UTC day of runs. While a run works, its
+chat's spend is read every few seconds. Reaching either amount stops the run, records it
+as failed with what it spent (`spentMicros`) and the limit it reached, and turns the
+automation off with `pausedReason`. Turning it on again, or raising the limit first,
+resumes it. The estimate is the one budgets use, so a run can pass its limit by the
+requests already in flight. Cloud runs can't have one: they follow the workspace's
+budgets (`workspace-billing.md`).
 
 The original 16 templates are included, plus Better Stack alert triage. Templates
 are starting points: select the actual Slack channel and bot IDs, GitHub repository,

@@ -43,6 +43,50 @@ When a member reaches their limit they can't start or resume cloud computers
 runtime worker pauses only their computers. Everyone else keeps working. Changing
 the limits recomputes every member's hold at once. Totals reset each billing period.
 
+## Budgets
+
+A budget is money, not minutes. There are three levels, all off until someone sets one:
+
+- the workspace's month;
+- a member's month inside it;
+- one Intern's day, or one automation's run and day (`interns.md`, `automations.md`).
+
+Whoever sets a workspace or member budget (owners, admins and billing members) chooses
+what happens when it is used up: notify, or pause. The arithmetic is shared by the
+engine and the cloud API (`crates/protocol/src/budget.rs`). A level that pauses caps the
+ones below it at what it has left. A notify-only level never holds anyone back.
+
+Spend is an estimate: tokens at each model's published price, plus settled cloud usage.
+Use on a subscription counts at the same prices, although the subscription doesn't bill
+it, and the clients say so. Models without a known price aren't counted and the Usage
+page says that too. Only chats in Zuse count, not other sessions of the same agent.
+Months and days are UTC.
+
+At 80% and at 100% each level raises one notice. Its ID is made from the month, level,
+amount and threshold, so a dismissed one stays gone on every restart and a raised
+budget starts over. A paused notice stays until work can start again.
+
+When a budget pauses, turns already running finish and nothing is reserved for them, so
+spend can pass the budget by what they use. New turns don't start:
+
+- on a computer the message waits in the chat's queue and is sent by itself once the
+  budget is raised, removed or the month ends (`crates/engine/src/budgets.rs`);
+- in the cloud, turn admission refuses with `workspace_budget_reached` or
+  `member_budget_reached` (`crates/cloud/src/billing/budgets.rs`). The check is on the
+  server, so a client can't skip it.
+
+A shared workspace keeps its budgets in the cloud (migration
+`0120_workspace_budgets.sql`). Each computer reports its own month's estimate while a
+budget is set and enforces the last budgets it read, also offline. A report can rise
+but not fall. It is the member's own computer reporting, so local spend is a guide
+rather than a bill. Without a shared workspace the budget covers this computer and
+lives in `budgets-v1.json` in the profile. With no budget set nothing is measured,
+reported or shown.
+
+API: `GET`/`POST /v1/cloud/budgets` (RPC `Budgets`, `WatchBudgets`, `BudgetsUpdate` on a
+computer; `CloudBudgets`, `CloudBudgetsUpdate` for clients without one), with an
+expected revision, and `POST /v1/cloud/budgets/local-spend`.
+
 ## Custom agreements
 
 Custom deals are private plans assigned to one workspace. The price and the included

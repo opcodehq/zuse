@@ -97,6 +97,12 @@ After three failed scheduled runs in a row the automation is turned off with
 `pausedReason`, shown on its row, and an Intern gets one event saying so. This
 applies to every scheduled automation, not only an Intern's.
 
+The owner can limit what an automation spends a run and a day
+(`InternAutomationAction::SetSpendLimit`, see `automations.md`) and what the Intern
+spends a day with everything it does (`InternBudgetUpdate`). At the daily limit its
+running turns finish and new ones wait until the next UTC day or a higher limit. An
+Intern can't set either; an edit it makes keeps the owner's limit.
+
 ### Check-ins
 
 `onlyWhenNew` on a schedule makes it a check-in. Before waking the Intern the

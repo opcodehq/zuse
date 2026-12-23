@@ -20,6 +20,11 @@ _Avoid_: Personal connection
 
 **Shared connection**: An API key or plugin that a workspace's admins set up for every member to use.
 
+**Budget**: An optional monthly amount for a workspace or one member, or a daily amount for an Intern, measured in estimated cost. Whoever sets it chooses whether reaching it only notifies or pauses new work.
+_Avoid_: Quota, member limit (that is machine minutes)
+
+**Spend limit**: The estimated cost one run, or one day of runs, of an automation may reach before it stops and the automation turns off.
+
 **Local agent login**: A coding agent's own sign-in on one computer (for example Claude Code or Codex). It belongs to the computer, not to an account or workspace.
 
 ## Computers and conversations

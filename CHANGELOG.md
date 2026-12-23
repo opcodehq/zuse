@@ -5,6 +5,7 @@
 ### Added
 
 - Claude Fable 5.2, Sonnet 5.6 and Sonnet 5.5.
+- Monthly budgets for a workspace, its members or your own computer, and spend limits for Interns and automations. Choose to be notified or to pause new work. Nothing changes until you set one.
 
 ### Changed
 

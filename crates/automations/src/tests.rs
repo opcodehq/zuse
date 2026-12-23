@@ -170,6 +170,41 @@ fn legacy_read_only_automation_keeps_plan_mode_on_upgrade() {
 }
 
 #[test]
+fn a_spend_limit_is_an_amount_for_runs_on_this_computer() {
+    let limit = |per_run_micros, per_day_micros| {
+        Some(AutomationSpendLimit {
+            per_run_micros,
+            per_day_micros,
+        })
+    };
+    let mut c = config(AutomationTrigger::Manual {});
+    assert!(
+        serde_json::to_value(&c)
+            .unwrap()
+            .get("spendLimit")
+            .is_none()
+    );
+    c.spend_limit = limit(Some(2_000_000), None);
+    validate_config(&c).unwrap();
+    for wrong in [limit(Some(0), None), limit(None, Some(-1))] {
+        c.spend_limit = wrong;
+        assert!(validate_config(&c).is_err());
+    }
+    c.spend_limit = limit(None, Some(6_000_000));
+    validate_config(&c).unwrap();
+    c.cloud_machine = Some(AutomationCloudMachine {
+        project_id: "project".into(),
+        provider_id: "boxd".into(),
+        base_ref: "main".into(),
+    });
+    assert!(
+        validate_config(&c)
+            .unwrap_err()
+            .contains("workspace's budgets")
+    );
+}
+
+#[test]
 fn intern_action_requires_a_single_stable_destination() {
     let mut c = config(AutomationTrigger::Manual {});
     assert!(serde_json::to_value(&c).unwrap().get("zapperId").is_none());

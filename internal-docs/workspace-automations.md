@@ -7,6 +7,10 @@ machine time from the workspace plan. A workspace owner or admin can disable a
 teammate's automation from Settings. The creator can edit the definition and read
 its run history.
 
+A run starts a cloud turn, so the workspace's and its creator's budgets
+(`workspace-billing.md`) apply to it. An automation's own spend limit covers runs on a
+computer only.
+
 Install the optional definitions table with the managed schema installer.
 
 ```sh
