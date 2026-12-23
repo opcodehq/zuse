@@ -70,6 +70,16 @@ class MessageOutboxTests {
 
         override suspend fun update(conversation: String, change: (SessionMetadata) -> SessionMetadata) =
             lock.withLock { change(saved[conversation] ?: SessionMetadata()).also { saved[conversation] = it } }
+
+        /** This store as a process that can die has it: once [dead], it writes nothing more. */
+        fun of(dead: () -> Boolean): OutboxStore =
+            object : OutboxStore by this {
+                override suspend fun update(conversation: String, change: (SessionMetadata) -> SessionMetadata) =
+                    lock.withLock {
+                        if (dead()) throw CancellationException("killed")
+                        change(saved[conversation] ?: SessionMetadata()).also { saved[conversation] = it }
+                    }
+            }
     }
 
     private val server = Server()
@@ -255,15 +265,19 @@ class MessageOutboxTests {
         server.states["m1"] = "held"
         server.accepted += "m1"
         server.script += listOf("lose", "drop")
+        server.down = true
         outbox.takeBack(key, "m1", "w", "s", "Text of m1", null)
-        assertEquals(listOf(true), rows().map { it.cancelling }, "saved before the server is asked")
+        assertEquals(listOf(true), rows().map { it.cancelling }, "saved before the server answers")
+        server.down = false
         until("is given back") { rows().isEmpty() }
         assertEquals("Text of m1", draft())
         assertTrue(server.asked.none { it.startsWith("POST") })
         // Removed, not taken back to edit: cancelled, it is gone and the composer is left alone.
         server.states["m0"] = "held"
+        server.down = true
         outbox.takeBack(key, "m0", "w", "s", "Text of m0", null, discard = true)
-        assertEquals(listOf(true), rows().map { it.discard }, "which of the two is saved before the server is asked")
+        assertEquals(listOf(true), rows().map { it.discard }, "which of the two is saved before the server answers")
+        server.down = false
         until("is removed") { rows().isEmpty() }
         assertEquals("cancelled", server.states["m0"])
         assertEquals("Text of m1", draft())
@@ -309,28 +323,85 @@ class MessageOutboxTests {
         )
     }
 
-    /** Runs [script] with the app killed at request [at]: before it left (`false`) or after it arrived. */
+    @Test
+    fun `a request cancelled under the outbox is one without an answer, not the end of sending`() = runBlocking {
+        val calls = java.util.concurrent.atomic.AtomicInteger()
+        val outbox =
+            MessageOutbox(
+                store,
+                { _, method, path, body ->
+                    if (calls.incrementAndGet() == 1) throw CancellationException("the sign-in it waited for was cancelled")
+                    server.answer(method, path, body)
+                },
+                pause = { delay(1) },
+            )
+        outbox.send(key, row("m1"))
+        until("is answered") { rows().isEmpty() }
+        // And a stop followed by a start leaves one lane, not two.
+        server.down = true
+        outbox.send(key, row("m2"))
+        until("is asking") { server.asked.size > 2 }
+        outbox.stop()
+        outbox.start("account")
+        server.down = false
+        until("is answered") { rows().isEmpty() }
+        assertEquals(listOf("m1", "m2"), server.accepted.toList())
+    }
+
+    /**
+     * An app that can die. Dead is dead: from that instant it asks the server nothing and writes
+     * nothing, as a dead process doesn't. Stopping an outbox is not that: a send that was already
+     * on its way still goes out. (Seen as a message accepted where a refusal was scripted: the
+     * request of an app only stopped took the scripted answer meant for the app started after it.)
+     */
+    private inner class App(private val before: (App.(String, String, String?) -> Unit)? = null) {
+        val dead = java.util.concurrent.atomic.AtomicBoolean()
+        val outbox =
+            MessageOutbox(
+                store.of(dead::get),
+                { _, method, path, body ->
+                    synchronized(dead) {
+                        if (dead.get()) throw CancellationException("killed")
+                        before?.invoke(this, method, path, body)
+                        server.answer(method, path, body)
+                    }
+                },
+                pause = { delay(1) },
+            )
+
+        /** Only from inside a request: it dies there, and the request has no answer. */
+        fun dieHere(): Nothing {
+            dead.set(true)
+            outbox.stop()
+            throw CancellationException("killed")
+        }
+
+        fun kill() {
+            synchronized(dead) { dead.set(true) }
+            outbox.stop()
+        }
+    }
+
+    /** Runs [act] with the app killed at request [at]: before it left (`false`) or after it arrived. */
     private suspend fun killedAt(at: Int, arrived: Boolean, act: suspend (MessageOutbox) -> Unit): Boolean {
         val count = java.util.concurrent.atomic.AtomicInteger()
-        val killed = java.util.concurrent.atomic.AtomicBoolean()
-        lateinit var first: MessageOutbox
-        first =
-            outbox { _, method, path, body ->
-                // A dead app asks nothing.
-                if (killed.get()) throw CancellationException("killed")
+        val first =
+            App { method, path, body ->
                 if (count.incrementAndGet() == at) {
                     if (arrived) server.answer(method, path, body)
-                    killed.set(true)
-                    first.stop()
-                    throw CancellationException("killed")
+                    dieHere()
                 }
-                server.answer(method, path, body)
             }
-        act(first)
-        withTimeoutOrNull(2_000) { while (!killed.get() && store.read(key).outbox.any { it.refusal == null }) delay(2) }
-        killed.set(true)
-        first.stop()
-        return killed.get()
+        try {
+            act(first.outbox)
+        } catch (killed: CancellationException) {
+            // It died under the person's hands.
+            if (!first.dead.get()) throw killed
+        }
+        withTimeoutOrNull(2_000) { while (!first.dead.get() && store.read(key).outbox.any { it.refusal == null }) delay(2) }
+        val inTime = first.dead.get()
+        first.kill()
+        return inTime
     }
 
     @Test
@@ -340,13 +411,13 @@ class MessageOutboxTests {
             store.update(key) { SessionMetadata() }
             server.script += listOf("503", "lose")
             killedAt(at, arrived) { it.send(key, row("m1")) }
-            val again = outbox()
-            again.start("account")
+            val again = App()
+            again.outbox.start("account")
             until("is settled at=$at arrived=$arrived") { rows().isEmpty() }
             assertEquals(listOf("m1"), server.accepted.toList(), "at=$at arrived=$arrived")
             assertEquals(1, server.bodies.toSet().size)
             assertEquals("", draft())
-            again.stop()
+            again.kill()
         }
     }
 
@@ -357,24 +428,28 @@ class MessageOutboxTests {
             store.update(key) { SessionMetadata() }
             server.script += listOf("503", "refuse:not-allowed", "refuse:not-allowed")
             killedAt(at, arrived) { it.send(key, row("m1")) }
-            var again = outbox()
-            again.start("account")
-            until("is refused at=$at") { rows().none { it.refusal == null } }
-            again.stop()
+            var again = App()
+            again.outbox.start("account")
+            until("is refused at=$at") { rows().any { it.refusal != null } }
+            again.kill()
             assertEquals("Text of m1", draft(), "at=$at arrived=$arrived asked=${server.asked} script=${server.script}")
             assertTrue(server.records.isEmpty())
 
             server.asked.clear(); server.script.clear()
             store.update(key) { SessionMetadata() }
             server.script += listOf("drop")
+            var tapped = false
             killedAt(at + 1, arrived) {
                 it.send(key, row("m2"))
                 it.cancel(key, "m2")
+                tapped = true
             }
-            again = outbox()
-            again.start("account")
+            again = App()
+            // Dead before the tap was saved: the person taps in the app that came back.
+            if (!tapped) again.outbox.cancel(key, "m2")
+            again.outbox.start("account")
             until("is cancelled at=$at") { rows().isEmpty() }
-            again.stop()
+            again.kill()
             assertEquals("Text of m2", draft(), "at=$at arrived=$arrived")
             assertTrue(server.records.isEmpty(), "asked=${server.asked}")
         }
