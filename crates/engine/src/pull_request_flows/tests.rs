@@ -171,7 +171,11 @@ impl FakeGithub {
             .iter()
             .position(|a| a == "--method")
             .map_or("GET", |ix| args[ix + 1].as_str());
-        let endpoint = args.iter().find(|a| a.starts_with("repos/")).unwrap();
+        let endpoint = args
+            .iter()
+            .map(|a| a.strip_prefix("https://api.github.com/").unwrap_or(a))
+            .find(|a| a.starts_with("repos/"))
+            .unwrap();
         let path = endpoint
             .strip_prefix("repos/acme/app")
             .unwrap()
@@ -292,6 +296,8 @@ impl FakeGithub {
                 args.contains(&head),
                 "merges pin the commit they were checked at"
             );
+            // Its own message, or a commit made in the same second is the same one.
+            let message = format!("{message} (#{number})");
             let squashed = sh(
                 &self.bare,
                 &["commit-tree", &tree, "-p", &base_sha, "-m", &message],
@@ -1127,7 +1133,7 @@ async fn a_stack_merges_from_the_bottom_up() {
         sh(&world.github.bare, &["log", "--format=%s", "main"])
             .lines()
             .collect::<Vec<_>>(),
-        ["Change 3", "Change 2", "Change 1", "Start"]
+        ["Change 3 (#3)", "Change 2 (#2)", "Change 1 (#1)", "Start"]
     );
 }
 
