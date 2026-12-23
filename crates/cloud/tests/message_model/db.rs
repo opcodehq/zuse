@@ -157,6 +157,8 @@ impl Db {
 
     /// Empty every table a run can write, and restart every counter.
     pub(super) async fn reset(&self) {
+        // Only tables a run wrote are emptied: emptying all of them, every
+        // seed, costs the database a new file per table and index.
         let tables: Vec<String> = sqlx::query_scalar(
             "SELECT tablename::text FROM pg_tables WHERE schemaname=$1 AND NOT tablename=ANY($2) ORDER BY 1",
         )
@@ -165,10 +167,25 @@ impl Db {
         .fetch_all(&self.pool)
         .await
         .unwrap();
-        sqlx::raw_sql(&format!("TRUNCATE {} RESTART IDENTITY", tables.join(",")))
-            .execute(&self.pool)
+        let probe = tables
+            .iter()
+            .map(|table| format!("SELECT '{table}' WHERE EXISTS (SELECT 1 FROM {table})"))
+            .collect::<Vec<_>>()
+            .join(" UNION ALL ");
+        let written: Vec<String> = sqlx::query_scalar(&probe)
+            .fetch_all(&self.pool)
             .await
             .unwrap();
+        if written.is_empty() {
+            return;
+        }
+        sqlx::raw_sql(&format!(
+            "TRUNCATE {} RESTART IDENTITY CASCADE",
+            written.join(",")
+        ))
+        .execute(&self.pool)
+        .await
+        .unwrap();
     }
 
     pub(super) async fn close(self) {
