@@ -26,20 +26,33 @@ pub(super) fn seatbelt_profile(policy: &SandboxPolicy, roots: &[PathBuf]) -> Str
             profile.push_str(&format!("(allow file-write* (subpath {}))\n", quoted(root)));
         }
     }
-    if !policy.allow_network {
-        // `(local ip)` would match every outgoing connection: it describes
-        // this end of it. Only the remote end says where a command connects.
-        profile.push_str(
-            "(deny network-outbound)\n\
-             (allow network-outbound (remote ip \"localhost:*\"))\n",
+    // `(local ip)` would match every outgoing connection: it describes this end
+    // of it. Only the remote end says where a command connects.
+    let reach = if policy.allow_network { "*:*" } else { "localhost:*" };
+    profile.push_str(&format!(
+        "(deny network-outbound)\n(allow network-outbound (remote ip \"{reach}\"))\n"
+    ));
+    let mut services = roots.to_vec();
+    if policy.allow_network {
+        // Name lookup, and the agent that holds SSH keys.
+        services.push("/private/var/run/mDNSResponder".into());
+        services.extend(
+            std::env::var_os("SSH_AUTH_SOCK").and_then(|path| std::fs::canonicalize(path).ok()),
         );
-        for root in roots {
-            profile.push_str(&format!(
-                "(allow network-outbound (remote unix-socket (subpath {})))\n",
-                quoted(root)
-            ));
-        }
     }
+    for service in &services {
+        profile.push_str(&format!(
+            "(allow network-outbound (remote unix-socket (subpath {})))\n",
+            quoted(service)
+        ));
+    }
+    // A terminal server in the shared temporary folder runs outside the sandbox
+    // and would run anything it is asked to.
+    #[cfg(unix)]
+    profile.push_str(&format!(
+        "(deny network-outbound (remote unix-socket (subpath \"/private/tmp/tmux-{}\")))\n",
+        unsafe { libc::getuid() }
+    ));
     // The last matching rule wins.
     for port in &policy.closed_ports {
         profile.push_str(&format!(
@@ -87,7 +100,8 @@ mod tests {
 
         let mut online = policy;
         online.allow_network = true;
-        assert!(!seatbelt_profile(&online, &roots).contains("network"));
+        let profile = seatbelt_profile(&online, &roots);
+        assert!(profile.contains(r#"(remote ip "*:*")"#) && profile.contains("mDNSResponder"));
         online.closed_ports = vec![4100];
         assert!(seatbelt_profile(&online, &roots).ends_with("(remote ip \"localhost:4100\"))\n"));
     }

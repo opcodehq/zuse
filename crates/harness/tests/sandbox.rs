@@ -281,8 +281,22 @@ socket.socket(socket.AF_UNIX).connect('own.sock')",
         assert_ne!(done.code, Some(0), "{attempt}");
     }
 
+    // The shared temporary folder can hold a socket too (a terminal server's),
+    // and an abstract one is in no folder. Neither is the command's own.
     let mut online = place.policy();
     online.allow(&SandboxGrant::Network);
+    let shared = tempfile::tempdir_in("/tmp").unwrap();
+    let terminal = shared.path().join("terminal.sock");
+    let _terminal = std::os::unix::net::UnixListener::bind(&terminal).unwrap();
+    for policy in [place.policy(), online.clone()] {
+        for path in [&terminal, &service] {
+            let connect = format!("socket.socket(socket.AF_UNIX).connect('{}')", path.display());
+            let done = place.run(&python(&connect), policy.clone()).await;
+            assert_ne!(done.code, Some(0));
+            let name = path.canonicalize().unwrap().display().to_string();
+            assert_eq!(done.blocked, [Blocked::Service { name }], "{done:?}");
+        }
+    }
     // Zuse's own local API stays closed: it could switch the sandbox off.
     let zuse = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = zuse.local_addr().unwrap().port();
@@ -295,10 +309,7 @@ socket.socket(socket.AF_UNIX).connect('own.sock')",
     online.closed_ports = vec![port];
     let done = place
         .run(
-            &python(
-                "socket.socket(socket.AF_INET, socket.SOCK_DGRAM).close()
-socket.socket(socket.AF_UNIX).connect('../neighbour/service.sock')",
-            ),
+            &python("socket.socket(socket.AF_INET, socket.SOCK_DGRAM).close()"),
             online,
         )
         .await;

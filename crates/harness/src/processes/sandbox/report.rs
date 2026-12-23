@@ -11,6 +11,8 @@ use std::path::{Component, Path, PathBuf};
 
 /// How the supervisor names a refused connection to Zuse's own local API.
 pub(super) const ZUSE: &str = "zuse";
+/// Comes before the name of a refused service on this computer.
+pub(super) const SERVICE: &str = "service ";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
@@ -19,9 +21,14 @@ pub enum Blocked {
         path: PathBuf,
     },
     Network {
-        /// An address, a host name, or the socket file of a local service.
+        /// An address or a host name.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         target: Option<String>,
+    },
+    /// A program on this computer that runs outside the sandbox and could act
+    /// for the command there, such as a container engine.
+    Service {
+        name: String,
     },
     /// Zuse's local API, which could switch the sandbox off.
     Zuse,
@@ -60,6 +67,7 @@ impl Blocked {
                 format!("The sandbox blocked connecting to {target}.")
             }
             Self::Network { target: None } => "The sandbox blocked using the network.".into(),
+            Self::Service { name } => format!("The sandbox blocked connecting to {name}, which runs outside it."),
             Self::Zuse => "The sandbox blocked connecting to Zuse itself.".into(),
             Self::Unknown => "This command was denied permission. The sandbox may be the reason."
                 .into(),
@@ -71,7 +79,7 @@ impl Blocked {
     pub fn grant(&self, home: Option<&Path>) -> SandboxGrant {
         match self {
             Self::Network { .. } => SandboxGrant::Network,
-            Self::Zuse | Self::Unknown => SandboxGrant::Unsandboxed,
+            Self::Service { .. } | Self::Zuse | Self::Unknown => SandboxGrant::Unsandboxed,
             Self::Write { path } => {
                 let folder = if path.is_dir() {
                     Some(path.as_path())
@@ -114,6 +122,13 @@ impl SandboxReport {
             refused.into_iter().partition(|target| target == ZUSE);
         if !zuse.is_empty() {
             blocked.push(Blocked::Zuse);
+        }
+        let (services, refused): (Vec<_>, Vec<_>) = refused
+            .into_iter()
+            .partition(|target| target.starts_with(SERVICE));
+        if let Some(service) = services.first() {
+            let name = service[SERVICE.len()..].to_owned();
+            blocked.push(Blocked::Service { name });
         }
         let roots = policy.writable();
         let lines: Vec<&str> = output.lines().collect();

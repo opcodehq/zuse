@@ -6,7 +6,7 @@
 //! The filter hands each one to the supervisor, which copies the address, and
 //! then makes an allowed connection itself on a duplicate of the command's own
 //! socket. The command never gets to swap the address after it was checked.
-use super::{Refused, SandboxPolicy};
+use super::{Refused, SandboxPolicy, report::SERVICE};
 use std::{
     ffi::CString,
     io,
@@ -116,16 +116,15 @@ fn rules(policy: &SandboxPolicy) -> io::Result<(Rules, Option<Monitor>)> {
     for root in &roots {
         open(root);
     }
-    let monitor = (!policy.allow_network || !policy.closed_ports.is_empty())
-        .then(|| Monitor::new(policy, roots))
-        .transpose()?;
+    // Even with the network allowed, some services on this computer are not.
+    let monitor = Monitor::new(policy, roots)?;
     let rules = Rules {
         handled,
         paths,
-        filter: filter(version < 3, monitor.is_some(), policy.allow_network),
-        listener: monitor.as_ref().map(|monitor| monitor.child.as_raw_fd()),
+        filter: filter(version < 3, true, policy.allow_network),
+        listener: Some(monitor.child.as_raw_fd()),
     };
-    Ok((rules, monitor))
+    Ok((rules, Some(monitor)))
 }
 
 fn check(result: i64) -> io::Result<i64> {
@@ -371,6 +370,7 @@ struct Limits {
     online: bool,
     closed_ports: Vec<u16>,
     roots: Vec<PathBuf>,
+    ssh_agent: Option<PathBuf>,
 }
 impl Monitor {
     fn new(policy: &SandboxPolicy, roots: Vec<PathBuf>) -> io::Result<Self> {
@@ -392,6 +392,8 @@ impl Monitor {
                     online: policy.allow_network,
                     closed_ports: policy.closed_ports.clone(),
                     roots,
+                    ssh_agent: std::env::var_os("SSH_AUTH_SOCK")
+                        .and_then(|path| std::fs::canonicalize(path).ok()),
                 }),
             })
         }
@@ -576,6 +578,8 @@ fn connect(
                     refused,
                 );
             }
+            perform(&socket, &bytes[..length])?;
+            return own_service(&socket, "a local service", refused);
         }
         _ => {}
     }
@@ -596,9 +600,10 @@ fn perform(socket: &OwnedFd, address: &[u8]) -> io::Result<()> {
     .map(drop)
 }
 
-/// Services on this computer listen on socket files. One started inside the
-/// writable folders is the command's own; others (a container engine, the
-/// session bus) would act for the command outside the sandbox.
+/// Services on this computer listen on socket files. The command may use its
+/// own; others (a container engine, the session bus, a terminal server) would
+/// act for it outside the sandbox. The network permission adds the two that
+/// connecting needs: name lookup and the SSH agent.
 fn local_service(
     socket: &OwnedFd,
     process: u32,
@@ -608,14 +613,18 @@ fn local_service(
 ) -> io::Result<()> {
     let from = std::fs::read_link(format!("/proc/{process}/cwd"))?;
     let real = std::fs::canonicalize(from.join(path))?;
-    let allowed = |path: &Path| {
-        limits.online || limits.roots.iter().any(|root| path.starts_with(root))
+    let lookup = ["/run/nscd", "/run/systemd/resolve"]
+        .iter()
+        .any(|service| real.starts_with(service));
+    let trusted = |path: &Path| {
+        limits.online && (lookup || limits.ssh_agent.as_deref() == Some(path))
     };
-    if !allowed(&real) {
-        // Name lookups try these first and go on without them.
-        let lookup = ["/run/nscd", "/run/systemd", "/run/dbus", "/dev/log"];
-        if !lookup.iter().any(|service| real.starts_with(service)) {
-            let _ = refused.send(real.to_string_lossy().into_owned());
+    let own = |path: &Path| limits.roots.iter().any(|root| path.starts_with(root));
+    if !trusted(&real) && !own(&real) {
+        // Programs try these first and go on without them.
+        let optional = ["/run/systemd", "/run/dbus", "/dev/log"];
+        if !lookup && !optional.iter().any(|service| real.starts_with(service)) {
+            let _ = refused.send(format!("{SERVICE}{}", real.display()));
         }
         return Err(refuse(libc::EACCES));
     }
@@ -631,13 +640,49 @@ fn local_service(
     };
     let handle = format!("/proc/self/fd/{}", file.as_raw_fd());
     let held = std::fs::read_link(&handle)?;
-    if !allowed(&held) {
+    if !trusted(&held) && !own(&held) {
         return Err(refuse(libc::EACCES));
     }
     let mut address = (libc::AF_UNIX as u16).to_ne_bytes().to_vec();
     address.extend_from_slice(handle.as_bytes());
     address.push(0);
-    perform(socket, &address)
+    perform(socket, &address)?;
+    if trusted(&held) {
+        return Ok(());
+    }
+    own_service(socket, &real.to_string_lossy(), refused)
+}
+
+/// The shared temporary folder also holds sockets of programs that are not
+/// sandboxed. Keep the connection only if whoever answers it is.
+fn own_service(socket: &OwnedFd, name: &str, refused: &mpsc::Sender<String>) -> io::Result<()> {
+    let mut peer: libc::ucred = unsafe { std::mem::zeroed() };
+    let mut size = size_of::<libc::ucred>() as libc::socklen_t;
+    let known = unsafe {
+        libc::getsockopt(
+            socket.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            (&raw mut peer).cast(),
+            &raw mut size,
+        )
+    } == 0;
+    if known && sandboxed(peer.pid) {
+        return Ok(());
+    }
+    unsafe { libc::shutdown(socket.as_raw_fd(), libc::SHUT_RDWR) };
+    let _ = refused.send(format!("{SERVICE}{name}"));
+    Err(refuse(libc::EACCES))
+}
+fn sandboxed(process: i32) -> bool {
+    std::fs::read_to_string(format!("/proc/{process}/status")).is_ok_and(|status| {
+        let has = |name: &str, value: &str| {
+            status
+                .lines()
+                .any(|line| line.strip_prefix(name).is_some_and(|rest| rest.trim() == value))
+        };
+        has("NoNewPrivs:", "1") && has("Seccomp:", "2")
+    })
 }
 
 fn internet(family: i32, bytes: &[u8]) -> Option<SocketAddr> {
