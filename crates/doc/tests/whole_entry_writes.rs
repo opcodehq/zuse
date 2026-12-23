@@ -2,7 +2,8 @@
 //! without its status or parts, or a row that drops out of the transcript
 //! because one of its parts has no id yet.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::Duration;
 
 use zuse_doc::{
     MessagePart, MessageRole, MessageStatus, SegmentWriter, SessionDoc, SessionMessageEntry,
@@ -88,4 +89,65 @@ fn a_concurrent_reader_only_meets_whole_messages() {
     writer.join().unwrap();
     check(doc.read_entries().unwrap());
     assert_eq!(seen, ROUNDS * 2);
+}
+
+/// A change callback stores the change in a database. The transcript upload
+/// reads the document inside a transaction on that same database, so a reader
+/// that waits for a callback leaves each waiting for the other, and the store
+/// gives up with "database is locked". Writers and exports waiting for their
+/// turn must not block the reader either.
+#[test]
+fn a_reader_never_waits_for_a_change_callback() {
+    let doc = Arc::new(SessionDoc::init("chat").unwrap());
+    let message = |id: &str| SessionMessageEntry {
+        id: id.into(),
+        role: MessageRole::User,
+        parts: vec![text("t0", "first line")],
+        created_at: 1,
+        device_id: "device".into(),
+        status: Some(MessageStatus::Complete),
+        continuation_of: None,
+        duration_ms: None,
+    };
+    let (entered_tx, entered) = mpsc::channel();
+    let (read_tx, read) = mpsc::channel::<usize>();
+    let (outcome_tx, outcome) = mpsc::channel();
+    let first = Mutex::new(Some(read));
+    let _subscription = doc.doc().subscribe_local_update(Box::new(move |_| {
+        // Only the first change waits, as the store does for its lock.
+        if let Some(read) = first.lock().unwrap().take() {
+            entered_tx.send(()).unwrap();
+            outcome_tx
+                .send(read.recv_timeout(Duration::from_secs(3)))
+                .unwrap();
+        }
+        true
+    }));
+
+    let spawn = |run: Box<dyn FnOnce(&SessionDoc) + Send>| {
+        let doc = doc.clone();
+        std::thread::spawn(move || run(&doc))
+    };
+    let (one, two) = (message("one"), message("two"));
+    let mut threads = vec![spawn(Box::new(move |doc| doc.push_message(&one).unwrap()))];
+    entered.recv_timeout(Duration::from_secs(10)).unwrap();
+    threads.push(spawn(Box::new(move |doc| doc.push_message(&two).unwrap())));
+    threads.push(spawn(Box::new(|doc| {
+        doc.export_snapshot().unwrap();
+    })));
+    std::thread::sleep(Duration::from_millis(100));
+    threads.push(spawn(Box::new(move |doc| {
+        // The callback may have given up by now; the assert below says so.
+        let _ = read_tx.send(doc.read_entries().unwrap().len());
+    })));
+
+    assert_eq!(
+        outcome.recv_timeout(Duration::from_secs(10)).unwrap(),
+        Ok(1),
+        "the reader waited for the callback"
+    );
+    for thread in threads {
+        thread.join().unwrap();
+    }
+    assert_eq!(doc.read_entries().unwrap().len(), 2);
 }
