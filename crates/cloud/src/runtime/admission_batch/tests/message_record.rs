@@ -908,7 +908,14 @@ async fn says(
         .task_command_progress(WS, "runtime-fixture", &report, now)
         .await
 }
-/// Leased and running, having done nothing yet.
+/// Leased and taken by its computer, which has not started its turn.
+async fn starts(f: &Fixture, command: &str, now: i64) {
+    execute(&f.control, command, &[], now).await;
+    says(f, command, 1, E::Starting, None, Some(false), now)
+        .await
+        .unwrap();
+}
+/// Leased and running, and its computer says it has done nothing yet.
 async fn runs_idle(f: &Fixture, command: &str, now: i64) {
     execute(&f.control, command, &[], now).await;
     for (revision, state) in [(1, E::Starting), (2, E::Running)] {
@@ -1177,11 +1184,6 @@ async fn flow_18b_killed_before_it_acted() {
             says(&f, &command, 1, E::Starting, None, acted, now)
                 .await
                 .unwrap();
-            if acted.is_some() {
-                says(&f, &command, 2, E::Running, None, acted, now)
-                    .await
-                    .unwrap();
-            }
             if n == 1 {
                 // Two wait behind it, the later one moved to the front.
                 send(&f, queue("m2", "Second"), now).await.unwrap();
@@ -1253,6 +1255,149 @@ async fn flow_18b_killed_before_it_acted() {
         );
         f.close().await;
     }
+}
+
+/// Finding 13 (I4): a turn that reported running is never run again by itself,
+/// whatever it last said of `acted`. The report that says it acted can be
+/// lost with the computer, and nothing makes the computer wait for the
+/// server's answer before its agent's first tool call, so "has not acted" is
+/// not proof once the turn runs.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_turn_that_ran_is_not_run_again_by_itself_though_it_said_it_had_not_acted() {
+    let f = idle().await;
+    restarted(&f, 1, true).await;
+    send(&f, run("run:m1", &[]), f.now).await.unwrap();
+    runs_idle(&f, "run:m1", f.now).await;
+    send(&f, queue("m2", "And then this"), f.now + 1)
+        .await
+        .unwrap();
+    // Its first tool call ran; the report of it never arrived.
+    let lost = Some("runtime-process-lost");
+    says(&f, "run:m1", 3, E::OutcomeUnknown, lost, Some(false), f.now + 2)
+        .await
+        .unwrap();
+    let m1 = record(&f, "m:run:m1").await;
+    assert_eq!((m1.state, m1.attempt), (w::MessageState::Interrupted, 1));
+    assert!(m1.notice_open && m1.can_retry);
+    drain(&f, f.now + 3).await;
+    execute(&f.control, "m2:1", &[E::Starting, E::Completed], f.now + 4).await;
+    assert_eq!(shown(&f, "m2").await.0, w::MessageState::Finished);
+    f.close().await;
+}
+
+/// Finding 11 (I5): two messages lost one after the other run again in the
+/// order they were sent, both ahead of what waited behind them.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn messages_lost_one_after_the_other_run_again_in_the_order_they_were_sent() {
+    let f = idle().await;
+    restarted(&f, 1, false).await;
+    send(&f, run("run:m1", &[]), f.now).await.unwrap();
+    send(&f, run("run:m2", &[]), f.now + 1).await.unwrap();
+    send(&f, queue("m3", "Third"), f.now + 2).await.unwrap();
+    // M1 is leased and lost with its computer.
+    let leased = lease(&f, f.now + 3).await;
+    assert_eq!(leased.len(), 1);
+    assert_eq!(leased[0].command.command_id, "run:m1");
+    restarted(&f, 2, false).await;
+    // The next start is given M2, and is lost with it too.
+    let leased = lease(&f, f.now + 4).await;
+    assert_eq!(leased.len(), 1);
+    assert_eq!(leased[0].command.command_id, "run:m2");
+    assert_eq!(waiting(&f).await, ["m:run:m1", "m3"]);
+    restarted(&f, 3, false).await;
+    assert!(lease(&f, f.now + 5).await.is_empty());
+    assert_eq!(waiting(&f).await, ["m:run:m1", "m:run:m2", "m3"]);
+    f.close().await;
+
+    // A person's Retry of one sent before them all goes ahead of them.
+    let f2 = idle().await;
+    restarted(&f2, 1, true).await;
+    send(&f2, run("run:m0", &[]), f2.now).await.unwrap();
+    execute(&f2.control, "run:m0", &[E::Starting, E::Running, E::Failed], f2.now).await;
+    send(&f2, run("run:m1", &[]), f2.now + 1).await.unwrap();
+    starts(&f2, "run:m1", f2.now + 1).await;
+    send(&f2, queue("m2", "Second"), f2.now + 2).await.unwrap();
+    let lost = Some("runtime-process-lost");
+    says(&f2, "run:m1", 3, E::OutcomeUnknown, lost, Some(false), f2.now + 3)
+        .await
+        .unwrap();
+    assert_eq!(waiting(&f2).await, ["m:run:m1", "m2"]);
+    send(&f2, retry("retry-m0", "m:run:m0"), f2.now + 4)
+        .await
+        .unwrap();
+    assert_eq!(waiting(&f2).await, ["m:run:m0", "m:run:m1", "m2"]);
+    f2.close().await;
+}
+
+/// Finding 9 (I7): the seven days after which an unsent upload goes do not
+/// apply to a file a message that is not over names: one that waits, one
+/// sealed for its computer, one that shows Retry. Each goes when its message
+/// is over.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_file_outlives_seven_days_while_a_message_that_is_not_over_names_it() {
+    use super::asset_release::upload;
+    let f = idle().await;
+    restarted(&f, 1, true).await;
+    let kept = |file: &Value| f.objects.keys(file["assetId"].as_str().unwrap());
+    let unsent = upload(&f.control, "unsent", f.now).await;
+    // Shows Retry.
+    let shows = upload(&f.control, "shows", f.now).await;
+    send(&f, run("run:lost", &[&shows]), f.now).await.unwrap();
+    execute(&f.control, "run:lost", &[E::Starting, E::Running], f.now).await;
+    let lost = Some("runtime-process-lost");
+    progress(&f, "run:lost", 3, E::OutcomeUnknown, lost, f.now + 1)
+        .await
+        .unwrap();
+    assert!(record(&f, "m:run:lost").await.can_retry);
+    // Sealed for its computer, which has not asked for it.
+    let sealed = upload(&f.control, "sealed", f.now).await;
+    send(&f, run("run:sealed", &[&sealed]), f.now + 2)
+        .await
+        .unwrap();
+    // Waits behind that.
+    let waits = upload(&f.control, "waits", f.now).await;
+    let mut request = queue("waits", "Read it");
+    if let w::Action::Queue { input, .. } = &mut request.action {
+        input.attachments = vec![serde_json::from_value(waits.clone()).unwrap()];
+    }
+    send(&f, request, f.now + 3).await.unwrap();
+
+    // Seven days after the uploads.
+    sqlx::query(
+        "UPDATE zuse_rust_launch_assets SET created_at=created_at-$2-1 WHERE workspace_id=$1",
+    )
+    .bind(WS)
+    .bind(crate::runtime::assets::UNDELIVERED_ASSET_TTL_MS)
+    .execute(&f.pool)
+    .await
+    .unwrap();
+    f.control
+        .sweep_asset_releases_once(f.now + 4)
+        .await
+        .unwrap();
+    assert_eq!(kept(&unsent), 0, "nobody sent it");
+    for (name, file) in [("shows Retry", &shows), ("sealed", &sealed), ("waits", &waits)] {
+        assert_eq!(kept(file), 2, "{name}: to be kept past seven days");
+    }
+    assert!(record(&f, "m:run:lost").await.can_retry);
+
+    // Each goes when its message is over.
+    dismiss(&f, "dismiss-lost", "m:run:lost", f.now + 5).await;
+    f.control
+        .sweep_asset_releases_once(f.now + 5)
+        .await
+        .unwrap();
+    assert_eq!(kept(&shows), 0, "dismissed");
+    let states = [E::Starting, E::Running, E::Completed];
+    execute(&f.control, "run:sealed", &states, f.now + 6).await;
+    assert_eq!(kept(&sealed), 0, "finished");
+    drain(&f, f.now + 7).await;
+    execute(&f.control, "waits:1", &states, f.now + 8).await;
+    assert_eq!(kept(&waits), 0, "finished");
+    f.close().await;
 }
 
 /// Flow 18 on runtimes from before `acted`. One that does not say whether a
@@ -1356,7 +1501,7 @@ async fn an_interrupted_message_runs_right_after_the_turn_that_overtook_it() {
     let f = idle().await;
     restarted(&f, 1, true).await;
     send(&f, run("run:cut", &[]), f.now).await.unwrap();
-    runs_idle(&f, "run:cut", f.now + 1).await;
+    starts(&f, "run:cut", f.now + 1).await;
     let steer = serde_json::from_value(json!({"commandId":"steer:next","sessionId":SESSION,"action":{"type":"submit","messageId":"m:steer:next","payload":{"kind":"steer","messageId":"m:steer:next","prompt":"and this"}}})).unwrap();
     send(&f, steer, f.now + 2).await.unwrap();
     assert_eq!(
@@ -1417,7 +1562,7 @@ async fn only_a_message_lost_with_its_computer_runs_again_by_itself() {
         now += 100;
         let command = format!("run:{case}");
         send(&f, run(&command, &[]), now).await.unwrap();
-        runs_idle(&f, &command, now).await;
+        starts(&f, &command, now).await;
         match case {
             "stopped" => {
                 sqlx::query("UPDATE zuse_rust_task_command_sessions SET queue_paused=true WHERE workspace_id=$1").bind(WS).execute(&f.pool).await.unwrap();
@@ -1613,7 +1758,7 @@ async fn an_interrupted_message_with_files_runs_again_with_them() {
     send(&f, run("run:idle", &[&file]), f.now + 3)
         .await
         .unwrap();
-    runs_idle(&f, "run:idle", f.now + 3).await;
+    starts(&f, "run:idle", f.now + 3).await;
     says(
         &f,
         "run:idle",
@@ -1746,7 +1891,7 @@ async fn a_chat_apps_lost_turn_runs_again_only_by_the_servers_rule() {
 
     // The request its computer was created for, lost before it did anything.
     let first = format!("turn:{WS}");
-    runs_idle(&f, &launch(), f.now).await;
+    starts(&f, &launch(), f.now).await;
     says(
         &f,
         &launch(),
@@ -1869,7 +2014,7 @@ async fn a_forced_sleep_wakes_again_for_what_still_waits() {
             .bind(WS).bind(lost_origin).execute(&f.pool).await.unwrap();
         if matches!(case, "thread" | "agent") {
             // It had done nothing yet: the server runs it again by itself.
-            runs_idle(&f, "run:lost", f.now).await;
+            starts(&f, "run:lost", f.now).await;
         } else {
             execute(&f.control, "run:lost", &[E::Starting, E::Running], f.now).await;
         }
