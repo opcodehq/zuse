@@ -426,7 +426,11 @@ impl Client {
             let row = self.row(sent).await;
             let draft = self.drafts.get(name);
             let watched = self.outbox().watch(&sent.to).next().await.unwrap();
-            let recorded = watched.records.iter().any(|r| r.message_id == sent.id);
+            // A cancelled record is no message any more: its text is a draft.
+            let recorded = watched
+                .records
+                .iter()
+                .any(|r| r.message_id == sent.id && r.state != MessageState::Cancelled);
             let is = match (&row, draft, recorded) {
                 (None, None, true) => "record",
                 (None, Some(draft), false)
