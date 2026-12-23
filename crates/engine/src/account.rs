@@ -1726,7 +1726,10 @@ mod tests {
     async fn signing_in_through_a_workspace_replaces_only_the_same_persons_session() {
         // The code names whoever the identity provider signed in.
         let app = axum::Router::new()
-            .route("/user_management/authorize", axum::routing::get(|| async { "" }))
+            .route(
+                "/user_management/authorize",
+                axum::routing::get(|| async { "" }),
+            )
             .route(
                 "/user_management/authenticate",
                 axum::routing::post(|axum::Json(body): axum::Json<Value>| async move {
@@ -1742,7 +1745,9 @@ mod tests {
         let origin = format!("http://{}", listener.local_addr().unwrap());
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let account = Account::ephemeral_fixture(&origin, &origin, "public-client").unwrap();
-        account.install(token("ada", now() + 3600), 0, None).unwrap();
+        account
+            .install(token("ada", now() + 3600), 0, None)
+            .unwrap();
 
         let finish = async |person: &str| {
             let progress = account.sign_in_in_browser(Some("org_acme")).await.unwrap();

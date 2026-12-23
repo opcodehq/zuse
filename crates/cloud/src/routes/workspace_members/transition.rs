@@ -441,8 +441,7 @@ pub(super) async fn submit(
             json!({"from": target.role.slug, "role": role}),
         ),
     };
-    let profiles =
-        super::super::chat_sharing::cached_profiles(api, [target.user_id.clone()]).await;
+    let profiles = super::super::chat_sharing::cached_profiles(api, [target.user_id.clone()]).await;
     let mut event = Event::new(action).target(&target.id).detail(detail);
     if let Some(profile) = profiles.get(&target.user_id) {
         event = event.named(profile.label());

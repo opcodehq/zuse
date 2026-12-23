@@ -97,9 +97,8 @@ pub(crate) fn summary(action: &str, detail: &Value) -> String {
     let text = |key: &str| detail[key].as_str().filter(|text| !text.is_empty());
     let name = |or: &str| text("name").unwrap_or(or).to_owned();
     let role = |key: &str| text(key).unwrap_or("member").to_owned();
-    let dollars = |key: &str, per: f64| {
-        format!("${:.2}", detail[key].as_f64().unwrap_or(0.0) / per)
-    };
+    let dollars =
+        |key: &str, per: f64| format!("${:.2}", detail[key].as_f64().unwrap_or(0.0) / per);
     let method = match text("method").unwrap_or("") {
         "sso" => "single sign-on",
         "oauth" => "a connected account",
@@ -114,7 +113,9 @@ pub(crate) fn summary(action: &str, detail: &Value) -> String {
         "signin.failed" => format!("Failed to sign in with {method}"),
         "signin.refused" => "Was refused: signed in without single sign-on".into(),
         "workspace.invitation.create" => format!("Invited {}", name("someone")),
-        "workspace.invitation.resend" => format!("Sent the invitation to {} again", name("someone")),
+        "workspace.invitation.resend" => {
+            format!("Sent the invitation to {} again", name("someone"))
+        }
         "workspace.invitation.revoke" => format!("Cancelled the invitation to {}", name("someone")),
         "workspace.member.join" if text("via") == Some("sso") => {
             format!("Joined as {} by single sign-on", role("role"))

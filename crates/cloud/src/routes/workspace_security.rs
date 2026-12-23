@@ -138,10 +138,7 @@ async fn domains(api: &WorkosDirectory, organization: &str) -> Result<Vec<Value>
 
 /// The connection members sign in with: the active one, or the one being
 /// set up.
-async fn connection(
-    api: &WorkosDirectory,
-    organization: &str,
-) -> Result<Option<Value>, ApiError> {
+async fn connection(api: &WorkosDirectory, organization: &str) -> Result<Option<Value>, ApiError> {
     let mut url = api.endpoint(&["connections"]);
     url.query_pairs_mut()
         .append_pair("organization_id", organization)
@@ -243,7 +240,14 @@ async fn update(
         return Err(ApiError::bad_request("workspace_security_invalid"));
     }
     let api = directory(&state)?;
-    let before = sync_domains(&state, &pool, org, &domains(api, org).await?, &access.actor.account_id).await?;
+    let before = sync_domains(
+        &state,
+        &pool,
+        org,
+        &domains(api, org).await?,
+        &access.actor.account_id,
+    )
+    .await?;
     if (body.required || body.auto_join) && before.domains.is_empty() {
         return Err(ApiError::conflict("workspace_domain_required"));
     }
@@ -281,7 +285,11 @@ async fn update(
         return Err(ApiError::conflict("workspace_security_changed"));
     }
     if body.required != before.required {
-        let action = if body.required { "sso.require.on" } else { "sso.require.off" };
+        let action = if body.required {
+            "sso.require.on"
+        } else {
+            "sso.require.off"
+        };
         audit::record_on(&mut tx, &access, Event::new(action)).await?;
     }
     if body.auto_join != before.auto_join || body.default_role != before.default_role {
@@ -301,7 +309,9 @@ fn domain_name(input: &str) -> Result<String, ApiError> {
             && label.len() <= 63
             && !label.starts_with('-')
             && !label.ends_with('-')
-            && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            && label
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
     };
     if name.len() > 253 || !name.contains('.') || !name.split('.').all(label) {
         return Err(ApiError::bad_request("workspace_domain_invalid"));
@@ -482,7 +492,10 @@ async fn try_join(
     else {
         return Ok(false);
     };
-    if workspaces.iter().any(|row| row["id"] == organization.as_str()) {
+    if workspaces
+        .iter()
+        .any(|row| row["id"] == organization.as_str())
+    {
         return Ok(false);
     }
     let policy = sso::policy(pool, &organization).await?;
@@ -595,10 +608,12 @@ impl AppState {
                 // The directory forgot that event (it keeps them 30 days).
                 Err(error) if error.status == StatusCode::BAD_REQUEST && after.is_some() => {
                     tracing::warn!("Directory event cursor expired; continuing from now");
-                    sqlx::query("UPDATE zuse_workspace_event_cursor SET after_id=NULL,started_at=$1")
-                        .bind(now)
-                        .execute(pool)
-                        .await?;
+                    sqlx::query(
+                        "UPDATE zuse_workspace_event_cursor SET after_id=NULL,started_at=$1",
+                    )
+                    .bind(now)
+                    .execute(pool)
+                    .await?;
                     return Ok(());
                 }
                 page => page?,

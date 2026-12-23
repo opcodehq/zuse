@@ -1001,9 +1001,7 @@ impl CloudApi {
                     Some("workspace_domain_public") => {
                         "Anyone can have an address on this domain. Use one your company owns."
                     }
-                    Some("workspace_domain_taken") => {
-                        "Another workspace already uses this domain."
-                    }
+                    Some("workspace_domain_taken") => "Another workspace already uses this domain.",
                     Some("workspace_domain_refused") => "This domain can't be used.",
                     Some("workspace_domain_not_found") => {
                         "This domain is no longer in the workspace."

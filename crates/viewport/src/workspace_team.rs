@@ -372,8 +372,8 @@ impl TeamCard {
         const COOLDOWN: std::time::Duration = std::time::Duration::from_secs(20);
         if !self.security_returned(cx)
             && self
-            .last_focus_refresh
-            .is_some_and(|at| at.elapsed() < COOLDOWN)
+                .last_focus_refresh
+                .is_some_and(|at| at.elapsed() < COOLDOWN)
         {
             return;
         }

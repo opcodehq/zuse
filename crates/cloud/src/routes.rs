@@ -3250,7 +3250,8 @@ async fn billing_cap(
 ) -> Result<Json<zuse_protocol::cloud_billing::BillingSummary>, ApiError> {
     let access = state.access(&headers, AccessKind::Billing).await?;
     let Json(body) = body.map_err(|_| ApiError::bad_request("invalid_billing_cap"))?;
-    let event = Event::new("billing.cap.update").detail(json!({"capMicros": body.overage_cap_micros}));
+    let event =
+        Event::new("billing.cap.update").detail(json!({"capMicros": body.overage_cap_micros}));
     let summary = state
         .store
         .billing_set_cap(
@@ -3519,7 +3520,8 @@ async fn prepaid_checkout(
             body.idempotency_key.as_deref(),
         )
         .await?;
-    let event = Event::new("billing.credits.start").detail(json!({"amountCents": body.amount_cents}));
+    let event =
+        Event::new("billing.credits.start").detail(json!({"amountCents": body.amount_cents}));
     audit::record(&state, &access, event).await;
     Ok(Json(json!({"checkoutUrl":url})))
 }
@@ -4319,7 +4321,11 @@ async fn save_workload_secret(
         .await?;
     // A member's own secret is theirs; only shared ones are the workspace's.
     if saved["scope"] == "shared" {
-        let action = if first { "secret.create" } else { "secret.update" };
+        let action = if first {
+            "secret.create"
+        } else {
+            "secret.update"
+        };
         let event = Event::new(action)
             .target(saved["secretId"].as_str().unwrap_or(""))
             .named(name)

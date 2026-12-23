@@ -167,7 +167,9 @@ async fn export(
     let (events, next) = entries(&state, organization, &filter, limit).await?;
     let mut csv = String::new();
     if filter.before.is_none() {
-        csv.push_str("time,person,email,person_id,action,summary,target,target_id,ip,client,detail\r\n");
+        csv.push_str(
+            "time,person,email,person_id,action,summary,target,target_id,ip,client,detail\r\n",
+        );
         audit::record(&state, &access, Event::new("settings.audit.export")).await;
     }
     for entry in &events {

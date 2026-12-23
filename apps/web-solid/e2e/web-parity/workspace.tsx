@@ -60,6 +60,7 @@ function answer(method: string, params: Row): unknown {
     case M.CLOUD_WORKSPACE_INVITE_REVOKE: server.invitations = server.invitations.filter(row => row.id !== params.invitationId); return { revoked: true };
     case M.CLOUD_WORKSPACE_INVITE_RESEND: return { resent: true };
     case M.CLOUD_WORKSPACE_DEFAULTS_UPDATE: server.defaults = { newChatSharing: String(params.newChatSharing), revision: server.defaults.revision + 1, available: true }; return server.defaults;
+    case M.CLOUD_WORKSPACE_SECURITY: return { domains: [], connection: null, required: false, autoJoin: false, defaultRole: "member", revision: 0, signedInWithSso: false };
     case M.CLOUD_WORKSPACE_DELETION: return { deletion: server.deletion };
     case M.CLOUD_WORKSPACE_DELETION_REQUEST:
       if (params.previewOnly) return { preview: { retainedResources: 2, hostedMachines: 1, nativeChats: 3, teammates: 2, pendingInvitations: 1, activeSubscription: true, alreadyRequested: false }, retainsFinancialHistory: true, requiresConfirmation: server.org };

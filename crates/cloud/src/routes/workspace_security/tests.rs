@@ -363,7 +363,10 @@ impl Fixture {
         let bytes = axum::body::to_bytes(response.into_body(), 4 << 20)
             .await
             .unwrap();
-        (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+        (
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        )
     }
     async fn team(&self, token: &str, method: &str, path: &str, body: Value) -> (u16, Value) {
         self.call(token, Some("team"), method, path, body).await
@@ -413,16 +416,36 @@ async fn an_admin_verifies_a_domain_opens_setup_and_then_requires_sso() {
     // Members get nothing here, not even to read it.
     for (method, path, body) in [
         ("GET", base.to_owned(), Value::Null),
-        ("PUT", base.to_owned(), json!({"required":false,"autoJoin":false,"defaultRole":"member","expectedRevision":0})),
-        ("POST", format!("{base}/domains"), json!({"domain":"acme.example"})),
-        ("POST", format!("{base}/domains/verify"), json!({"domainId":"x"})),
-        ("POST", format!("{base}/domains/remove"), json!({"domainId":"x"})),
+        (
+            "PUT",
+            base.to_owned(),
+            json!({"required":false,"autoJoin":false,"defaultRole":"member","expectedRevision":0}),
+        ),
+        (
+            "POST",
+            format!("{base}/domains"),
+            json!({"domain":"acme.example"}),
+        ),
+        (
+            "POST",
+            format!("{base}/domains/verify"),
+            json!({"domainId":"x"}),
+        ),
+        (
+            "POST",
+            format!("{base}/domains/remove"),
+            json!({"domainId":"x"}),
+        ),
         ("POST", format!("{base}/portal"), Value::Null),
         ("GET", "/v1/workspace/audit".into(), Value::Null),
         ("GET", "/v1/workspace/audit/export".into(), Value::Null),
     ] {
         let (status, answer) = f.team("setup-dana", method, &path, body).await;
-        assert_eq!((status, &answer["error"]), (403, &json!("workspace_access_denied")), "{method} {path}: {answer}");
+        assert_eq!(
+            (status, &answer["error"]),
+            (403, &json!("workspace_access_denied")),
+            "{method} {path}: {answer}"
+        );
     }
     let admin = "setup-admin";
     let (status, empty) = f.team(admin, "GET", base, Value::Null).await;
@@ -436,12 +459,19 @@ async fn an_admin_verifies_a_domain_opens_setup_and_then_requires_sso() {
         ("acme", "workspace_domain_invalid"),
     ] {
         let (status, answer) = f
-            .team(admin, "POST", &format!("{base}/domains"), json!({"domain":name}))
+            .team(
+                admin,
+                "POST",
+                &format!("{base}/domains"),
+                json!({"domain":name}),
+            )
             .await;
         assert_eq!((status, &answer["error"]), (400, &json!(code)), "{name}");
     }
     let add = json!({"domain":" Acme.Example "});
-    let (status, added) = f.team(admin, "POST", &format!("{base}/domains"), add.clone()).await;
+    let (status, added) = f
+        .team(admin, "POST", &format!("{base}/domains"), add.clone())
+        .await;
     assert_eq!(status, 200, "{added}");
     assert_eq!(added["domains"][0]["state"], "pending");
     assert_eq!(
@@ -453,30 +483,65 @@ async fn an_admin_verifies_a_domain_opens_setup_and_then_requires_sso() {
     assert_eq!(again["domains"].as_array().unwrap().len(), 1);
     // Another workspace can neither claim it nor touch it.
     let (status, taken) = f
-        .call("setup-dana", Some("other"), "POST", &format!("{base}/domains"), json!({"domain":"acme.example"}))
+        .call(
+            "setup-dana",
+            Some("other"),
+            "POST",
+            &format!("{base}/domains"),
+            json!({"domain":"acme.example"}),
+        )
         .await;
-    assert_eq!((status, &taken["error"]), (409, &json!("workspace_domain_taken")));
+    assert_eq!(
+        (status, &taken["error"]),
+        (409, &json!("workspace_domain_taken"))
+    );
     let (status, _) = f
-        .call("setup-dana", Some("other"), "POST", &format!("{base}/domains/remove"), json!({"domainId":"domain-acme.example"}))
+        .call(
+            "setup-dana",
+            Some("other"),
+            "POST",
+            &format!("{base}/domains/remove"),
+            json!({"domainId":"domain-acme.example"}),
+        )
         .await;
     assert_eq!(status, 404);
     assert!(f.world.lock().unwrap().calls.is_empty());
 
     // Nothing can be required while the domain is unproven.
     let (status, refused) = f.save(admin, true, false).await;
-    assert_eq!((status, &refused["error"]), (409, &json!("workspace_domain_required")));
+    assert_eq!(
+        (status, &refused["error"]),
+        (409, &json!("workspace_domain_required"))
+    );
     let verify = json!({"domainId":"domain-acme.example"});
-    let (_, waiting) = f.team(admin, "POST", &format!("{base}/domains/verify"), verify.clone()).await;
+    let (_, waiting) = f
+        .team(
+            admin,
+            "POST",
+            &format!("{base}/domains/verify"),
+            verify.clone(),
+        )
+        .await;
     assert_eq!(waiting["domains"][0]["state"], "pending");
     f.world.lock().unwrap().record_published = true;
-    let (_, proven) = f.team(admin, "POST", &format!("{base}/domains/verify"), verify).await;
+    let (_, proven) = f
+        .team(admin, "POST", &format!("{base}/domains/verify"), verify)
+        .await;
     assert_eq!(proven["domains"][0]["state"], "verified");
     let (status, refused) = f.save(admin, true, false).await;
-    assert_eq!((status, &refused["error"]), (409, &json!("workspace_sso_connection_required")));
+    assert_eq!(
+        (status, &refused["error"]),
+        (409, &json!("workspace_sso_connection_required"))
+    );
 
-    let (status, link) = f.team(admin, "POST", &format!("{base}/portal"), Value::Null).await;
+    let (status, link) = f
+        .team(admin, "POST", &format!("{base}/portal"), Value::Null)
+        .await;
     assert_eq!(status, 200, "{link}");
-    assert_eq!(link["url"], "https://setup.workos.example/launch?secret=short-lived");
+    assert_eq!(
+        link["url"],
+        "https://setup.workos.example/launch?secret=short-lived"
+    );
     assert!(link["expiresAt"].as_i64().unwrap() > chrono::Utc::now().timestamp_millis());
     assert_eq!(f.world.lock().unwrap().calls, ["portal team sso"]);
 
@@ -487,13 +552,26 @@ async fn an_admin_verifies_a_domain_opens_setup_and_then_requires_sso() {
     assert_eq!(on["connection"]["state"], "active");
     // A change based on what someone saw earlier is refused.
     let (status, stale) = f
-        .team("setup-owner", "PUT", base, json!({"required":false,"autoJoin":false,"defaultRole":"member","expectedRevision":0}))
+        .team(
+            "setup-owner",
+            "PUT",
+            base,
+            json!({"required":false,"autoJoin":false,"defaultRole":"member","expectedRevision":0}),
+        )
         .await;
-    assert_eq!((status, &stale["error"]), (409, &json!("workspace_security_changed")));
+    assert_eq!(
+        (status, &stale["error"]),
+        (409, &json!("workspace_security_changed"))
+    );
 
     // The last domain takes the requirement with it: nobody would be covered.
     let (status, off) = f
-        .team("setup-owner", "POST", &format!("{base}/domains/remove"), json!({"domainId":"domain-acme.example"}))
+        .team(
+            "setup-owner",
+            "POST",
+            &format!("{base}/domains/remove"),
+            json!({"domainId":"domain-acme.example"}),
+        )
         .await;
     assert_eq!(status, 200, "{off}");
     assert_eq!(off["required"], false);
@@ -511,10 +589,12 @@ async fn an_admin_verifies_a_domain_opens_setup_and_then_requires_sso() {
             "sso.require.off",
         ]
     );
-    let log: String = sqlx::query_scalar("SELECT string_agg(to_jsonb(e)::text,'') FROM zuse_workspace_audit_events e")
-        .fetch_one(&f.pool)
-        .await
-        .unwrap();
+    let log: String = sqlx::query_scalar(
+        "SELECT string_agg(to_jsonb(e)::text,'') FROM zuse_workspace_audit_events e",
+    )
+    .fetch_one(&f.pool)
+    .await
+    .unwrap();
     assert!(!log.contains("short-lived") && !log.contains("tok123"));
     f.close().await;
 }
@@ -534,23 +614,52 @@ async fn required_sso_stops_other_sign_ins_but_never_the_owner_or_local_work() {
         let answer = f.team(token, "GET", team, Value::Null).await;
         assert!(refused(&answer), "{token}: {answer:?}");
     }
-    assert_eq!(f.team("enforce-dana/team", "GET", team, Value::Null).await.0, 200);
+    assert_eq!(
+        f.team("enforce-dana/team", "GET", team, Value::Null)
+            .await
+            .0,
+        200
+    );
     // Someone on a domain the workspace does not own signs in as before.
-    assert_eq!(f.team("enforce-guest", "GET", team, Value::Null).await.0, 200);
+    assert_eq!(
+        f.team("enforce-guest", "GET", team, Value::Null).await.0,
+        200
+    );
     // The same person's other workspace is unaffected.
-    assert_eq!(f.call("enforce-dana", Some("other"), "GET", team, Value::Null).await.0, 200);
+    assert_eq!(
+        f.call("enforce-dana", Some("other"), "GET", team, Value::Null)
+            .await
+            .0,
+        200
+    );
     // Agents on a member's own computer keep running.
     let admission = f
-        .team("enforce-dana", "POST", "/v1/workspace/admission", json!({"capability":"own-machines"}))
+        .team(
+            "enforce-dana",
+            "POST",
+            "/v1/workspace/admission",
+            json!({"capability":"own-machines"}),
+        )
         .await;
     assert_eq!(admission.0, 200, "{admission:?}");
 
     // The list still has the workspace, and says how to get in.
-    let (_, listed) = f.call("enforce-dana", None, "GET", "/v1/workspaces", Value::Null).await;
+    let (_, listed) = f
+        .call("enforce-dana", None, "GET", "/v1/workspaces", Value::Null)
+        .await;
     let required = |id: &str| {
-        listed["workspaces"].as_array().unwrap().iter().find(|w| w["id"] == id).unwrap()["ssoRequired"].clone()
+        listed["workspaces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|w| w["id"] == id)
+            .unwrap()["ssoRequired"]
+            .clone()
     };
-    assert_eq!((required("team"), required("other")), (json!(true), json!(false)));
+    assert_eq!(
+        (required("team"), required("other")),
+        (json!(true), json!(false))
+    );
 
     // The owner reaches the settings, not the workspace's content.
     let owner = "enforce-owner";
@@ -562,26 +671,48 @@ async fn required_sso_stops_other_sign_ins_but_never_the_owner_or_local_work() {
     };
     let content = f.state.access(&headers(owner), AccessKind::Content).await;
     assert_eq!(content.err().unwrap().code, sso::REQUIRED);
-    for kind in [AccessKind::Membership, AccessKind::Administration, AccessKind::Billing] {
+    for kind in [
+        AccessKind::Membership,
+        AccessKind::Administration,
+        AccessKind::Billing,
+    ] {
         f.state.access(&headers(owner), kind).await.unwrap();
     }
     // Even when nobody can tell how anyone signed in.
     f.world.lock().unwrap().sessions_down = true;
-    assert_eq!(f.team("enforce-dana/team", "GET", team, Value::Null).await.0, 503);
-    f.state.access(&headers(owner), AccessKind::Administration).await.unwrap();
+    assert_eq!(
+        f.team("enforce-dana/team", "GET", team, Value::Null)
+            .await
+            .0,
+        503
+    );
+    f.state
+        .access(&headers(owner), AccessKind::Administration)
+        .await
+        .unwrap();
     // And with the connection gone, the owner turns the requirement off.
     f.world.lock().unwrap().connections.clear();
     let (status, off) = f.save(owner, false, false).await;
     assert_eq!(status, 200, "{off}");
     f.world.lock().unwrap().sessions_down = false;
-    assert_eq!(f.team("enforce-dana", "GET", team, Value::Null).await.0, 200);
+    assert_eq!(
+        f.team("enforce-dana", "GET", team, Value::Null).await.0,
+        200
+    );
 
     // Repeated refusals and owner visits are one entry each.
     let mut actions = f.actions().await;
     actions.sort();
     assert_eq!(
         actions,
-        ["signin.refused", "signin.refused", "sso.join.update", "sso.owner_access", "sso.require.off", "sso.require.on"]
+        [
+            "signin.refused",
+            "signin.refused",
+            "sso.join.update",
+            "sso.owner_access",
+            "sso.require.off",
+            "sso.require.on"
+        ]
     );
     f.close().await;
 }
@@ -596,27 +727,57 @@ async fn people_join_on_their_first_sso_sign_in_only_when_allowed() {
         async move {
             let (status, listed) = call.await;
             assert_eq!(status, 200, "{listed}");
-            listed["workspaces"].as_array().unwrap().iter()
-                .map(|w| format!("{}:{}", w["id"].as_str().unwrap(), w["role"].as_str().unwrap()))
+            listed["workspaces"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|w| {
+                    format!(
+                        "{}:{}",
+                        w["id"].as_str().unwrap(),
+                        w["role"].as_str().unwrap()
+                    )
+                })
                 .collect::<Vec<_>>()
         }
     };
-    assert!(workspaces("join-new/team").await.is_empty(), "off until an admin allows it");
+    assert!(
+        workspaces("join-new/team").await.is_empty(),
+        "off until an admin allows it"
+    );
     assert_eq!(f.save("join-owner", false, true).await.0, 200);
-    assert!(workspaces("join-new").await.is_empty(), "a password sign-in does not join");
-    assert!(workspaces("join-unconfirmed/team").await.is_empty(), "unconfirmed address");
-    assert!(workspaces("join-stranger/team").await.is_empty(), "another domain");
+    assert!(
+        workspaces("join-new").await.is_empty(),
+        "a password sign-in does not join"
+    );
+    assert!(
+        workspaces("join-unconfirmed/team").await.is_empty(),
+        "unconfirmed address"
+    );
+    assert!(
+        workspaces("join-stranger/team").await.is_empty(),
+        "another domain"
+    );
     assert_eq!(workspaces("join-new/team").await, ["team:developer"]);
     assert_eq!(workspaces("join-new/team").await, ["team:developer"]);
     // Removed by an admin: signing in again does not undo that.
     let (status, removed) = f
-        .team("join-owner", "POST", "/v1/workspace/members/update", json!({"membershipId":"m-join-new-team","role":null}))
+        .team(
+            "join-owner",
+            "POST",
+            "/v1/workspace/members/update",
+            json!({"membershipId":"m-join-new-team","role":null}),
+        )
         .await;
     assert_eq!(status, 200, "{removed}");
     assert!(workspaces("join-new/team").await.is_empty());
     assert_eq!(
         f.actions().await,
-        ["sso.join.update", "workspace.member.join", "workspace.member.remove"]
+        [
+            "sso.join.update",
+            "workspace.member.join",
+            "workspace.member.remove"
+        ]
     );
     f.close().await;
 }
@@ -627,10 +788,45 @@ async fn the_audit_log_filters_pages_exports_and_cannot_be_rewritten() {
     let f = Fixture::new("log").await;
     f.connected();
     let owner = "log-owner";
-    assert_eq!(f.team(owner, "POST", "/v1/workspace/invitations", json!({"email":"=cmd@acme.example"})).await.0, 200);
-    assert_eq!(f.team("log-admin", "POST", "/v1/workspace/members/update", json!({"membershipId":"m-log-guest-team","role":"billing"})).await.0, 200);
-    assert_eq!(f.team("log-dana", "POST", "/v1/workspace/members/update", json!({"membershipId":"m-log-dana-team","role":null})).await.0, 200);
-    assert_eq!(f.team(owner, "POST", "/v1/workspace/security/portal", Value::Null).await.0, 200);
+    assert_eq!(
+        f.team(
+            owner,
+            "POST",
+            "/v1/workspace/invitations",
+            json!({"email":"=cmd@acme.example"})
+        )
+        .await
+        .0,
+        200
+    );
+    assert_eq!(
+        f.team(
+            "log-admin",
+            "POST",
+            "/v1/workspace/members/update",
+            json!({"membershipId":"m-log-guest-team","role":"billing"})
+        )
+        .await
+        .0,
+        200
+    );
+    assert_eq!(
+        f.team(
+            "log-dana",
+            "POST",
+            "/v1/workspace/members/update",
+            json!({"membershipId":"m-log-dana-team","role":null})
+        )
+        .await
+        .0,
+        200
+    );
+    assert_eq!(
+        f.team(owner, "POST", "/v1/workspace/security/portal", Value::Null)
+            .await
+            .0,
+        200
+    );
 
     let list = |query: &str| {
         let path = format!("/v1/workspace/audit?{query}");
@@ -642,52 +838,132 @@ async fn the_audit_log_filters_pages_exports_and_cannot_be_rewritten() {
         }
     };
     let actions = |page: &Value| -> Vec<String> {
-        page["events"].as_array().unwrap().iter().map(|e| e["action"].as_str().unwrap().to_owned()).collect()
+        page["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["action"].as_str().unwrap().to_owned())
+            .collect()
     };
     let all = list("").await;
     assert_eq!(
         actions(&all),
-        ["sso.setup.open", "workspace.member.leave", "workspace.member.role", "workspace.invitation.create"]
+        [
+            "sso.setup.open",
+            "workspace.member.leave",
+            "workspace.member.role",
+            "workspace.invitation.create"
+        ]
     );
     assert_eq!(all["retentionDays"], 365);
     let role = &all["events"][2];
     assert_eq!(role["actorName"], "log-admin Example");
     assert_eq!(role["actorEmail"], "admin@acme.example");
     assert_eq!(role["client"], "Zuse/9.9.9 (linux)");
-    assert_eq!(role["summary"], "Changed guest@studio.example from member to billing");
+    assert_eq!(
+        role["summary"],
+        "Changed guest@studio.example from member to billing"
+    );
     assert_eq!(all["groups"][0], json!({"id":"signin","label":"Sign-ins"}));
     assert_eq!(role["ip"], Value::Null, "no proxy header is configured");
-    assert_eq!(role["detail"], json!({"name":"guest@studio.example","from":"member","role":"billing"}));
+    assert_eq!(
+        role["detail"],
+        json!({"name":"guest@studio.example","from":"member","role":"billing"})
+    );
 
     assert_eq!(actions(&list("action=sso").await), ["sso.setup.open"]);
-    assert_eq!(actions(&list("action=members,sso&actor=log-admin").await), ["workspace.member.role"]);
+    assert_eq!(
+        actions(&list("action=members,sso&actor=log-admin").await),
+        ["workspace.member.role"]
+    );
     assert!(actions(&list("action=billing").await).is_empty());
     let at = role["createdAt"].as_i64().unwrap();
-    assert!(actions(&list(&format!("to={at}")).await).iter().all(|a| a == "workspace.invitation.create"));
+    assert!(
+        actions(&list(&format!("to={at}")).await)
+            .iter()
+            .all(|a| a == "workspace.invitation.create")
+    );
     assert!(actions(&list(&format!("from={}", at + 60_000)).await).is_empty());
-    assert_eq!(f.team(owner, "GET", "/v1/workspace/audit?action=nonsense", Value::Null).await.0, 400);
+    assert_eq!(
+        f.team(
+            owner,
+            "GET",
+            "/v1/workspace/audit?action=nonsense",
+            Value::Null
+        )
+        .await
+        .0,
+        400
+    );
     let first = list("limit=3").await;
     let second = list(&format!("limit=3&before={}", first["nextCursor"])).await;
-    assert_eq!((first["events"].as_array().unwrap().len(), actions(&second).len()), (3, 1));
+    assert_eq!(
+        (
+            first["events"].as_array().unwrap().len(),
+            actions(&second).len()
+        ),
+        (3, 1)
+    );
     assert_eq!(second["nextCursor"], Value::Null);
     // Another workspace's admin sees their own log.
-    let (_, other) = f.call("log-dana", Some("other"), "GET", "/v1/workspace/audit", Value::Null).await;
+    let (_, other) = f
+        .call(
+            "log-dana",
+            Some("other"),
+            "GET",
+            "/v1/workspace/audit",
+            Value::Null,
+        )
+        .await;
     assert_eq!(other["events"], json!([]));
 
-    let (_, one) = f.team(owner, "GET", "/v1/workspace/audit/export?limit=2", Value::Null).await;
+    let (_, one) = f
+        .team(
+            owner,
+            "GET",
+            "/v1/workspace/audit/export?limit=2",
+            Value::Null,
+        )
+        .await;
     let (_, two) = f
-        .team(owner, "GET", &format!("/v1/workspace/audit/export?limit=1000&before={}", one["nextCursor"]), Value::Null)
+        .team(
+            owner,
+            "GET",
+            &format!(
+                "/v1/workspace/audit/export?limit=1000&before={}",
+                one["nextCursor"]
+            ),
+            Value::Null,
+        )
         .await;
     assert_eq!(two["nextCursor"], Value::Null);
-    let csv = format!("{}{}", one["csv"].as_str().unwrap(), two["csv"].as_str().unwrap());
+    let csv = format!(
+        "{}{}",
+        one["csv"].as_str().unwrap(),
+        two["csv"].as_str().unwrap()
+    );
     let lines: Vec<_> = csv.lines().collect();
     assert_eq!(lines.len(), 5, "{csv}");
     assert!(lines[0].starts_with("time,person,email"));
     assert!(lines[4].contains(",'=cmd@acme.example,"), "{}", lines[4]);
-    assert_eq!(actions(&list("limit=1").await), ["settings.audit.export"], "exports are recorded once");
+    assert_eq!(
+        actions(&list("limit=1").await),
+        ["settings.audit.export"],
+        "exports are recorded once"
+    );
 
-    for sql in ["UPDATE zuse_workspace_audit_events SET actor_id='x'", "DELETE FROM zuse_workspace_audit_events"] {
-        assert!(sqlx::query(sql).execute(&f.pool).await.unwrap_err().to_string().contains("append-only"));
+    for sql in [
+        "UPDATE zuse_workspace_audit_events SET actor_id='x'",
+        "DELETE FROM zuse_workspace_audit_events",
+    ] {
+        assert!(
+            sqlx::query(sql)
+                .execute(&f.pool)
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("append-only")
+        );
     }
     let now = chrono::Utc::now().timestamp_millis();
     for age_days in [364_i64, 366] {
@@ -707,15 +983,38 @@ async fn directory_events_become_entries_once_in_the_right_workspace() {
     let at = chrono::Utc::now().to_rfc3339();
     let event = |id: &str, kind: &str, data: Value| json!({"id":id,"event":kind,"created_at":at,"data":data});
     f.world.lock().unwrap().events = vec![
-        event("e1", "authentication.sso_succeeded", json!({"user_id":"events-dana","email":"dana@acme.example","ip_address":"203.0.113.9","user_agent":"Firefox","sso":{"organization_id":"team"}})),
-        event("e2", "authentication.password_failed", json!({"user_id":null,"email":"ghost@acme.example","error":{"code":"invalid_credentials","message":"no"}})),
+        event(
+            "e1",
+            "authentication.sso_succeeded",
+            json!({"user_id":"events-dana","email":"dana@acme.example","ip_address":"203.0.113.9","user_agent":"Firefox","sso":{"organization_id":"team"}}),
+        ),
+        event(
+            "e2",
+            "authentication.password_failed",
+            json!({"user_id":null,"email":"ghost@acme.example","error":{"code":"invalid_credentials","message":"no"}}),
+        ),
         // Dana belongs to two workspaces; both see it.
-        event("e3", "authentication.oauth_succeeded", json!({"user_id":"events-dana","email":"dana@acme.example"})),
-        event("e4", "authentication.password_failed", json!({"user_id":null,"email":"nobody@elsewhere.example"})),
-        event("e5", "connection.deactivated", json!({"id":"conn-1","name":"Acme Okta","organization_id":"team"})),
+        event(
+            "e3",
+            "authentication.oauth_succeeded",
+            json!({"user_id":"events-dana","email":"dana@acme.example"}),
+        ),
+        event(
+            "e4",
+            "authentication.password_failed",
+            json!({"user_id":null,"email":"nobody@elsewhere.example"}),
+        ),
+        event(
+            "e5",
+            "connection.deactivated",
+            json!({"id":"conn-1","name":"Acme Okta","organization_id":"team"}),
+        ),
     ];
     let due = || async {
-        sqlx::query("UPDATE zuse_workspace_event_cursor SET updated_at=0").execute(&f.pool).await.unwrap();
+        sqlx::query("UPDATE zuse_workspace_event_cursor SET updated_at=0")
+            .execute(&f.pool)
+            .await
+            .unwrap();
     };
     f.state.follow_workspace_security().await.unwrap();
     // Not due yet, then due with nothing new, then from the start again.
@@ -723,32 +1022,78 @@ async fn directory_events_become_entries_once_in_the_right_workspace() {
     due().await;
     f.state.follow_workspace_security().await.unwrap();
     due().await;
-    sqlx::query("UPDATE zuse_workspace_event_cursor SET after_id=NULL").execute(&f.pool).await.unwrap();
+    sqlx::query("UPDATE zuse_workspace_event_cursor SET after_id=NULL")
+        .execute(&f.pool)
+        .await
+        .unwrap();
     f.state.follow_workspace_security().await.unwrap();
     // An event the directory no longer has restarts the cursor.
     due().await;
-    sqlx::query("UPDATE zuse_workspace_event_cursor SET after_id='gone'").execute(&f.pool).await.unwrap();
+    sqlx::query("UPDATE zuse_workspace_event_cursor SET after_id='gone'")
+        .execute(&f.pool)
+        .await
+        .unwrap();
     f.state.follow_workspace_security().await.unwrap();
-    let cursor: Option<String> = sqlx::query_scalar("SELECT after_id FROM zuse_workspace_event_cursor").fetch_one(&f.pool).await.unwrap();
+    let cursor: Option<String> =
+        sqlx::query_scalar("SELECT after_id FROM zuse_workspace_event_cursor")
+            .fetch_one(&f.pool)
+            .await
+            .unwrap();
     assert_eq!(cursor, None);
 
-    let (_, log) = f.team("events-owner", "GET", "/v1/workspace/audit?action=signin,sso", Value::Null).await;
-    let rows: Vec<_> = log["events"].as_array().unwrap().iter()
-        .map(|e| (e["action"].as_str().unwrap(), e["actorEmail"].as_str().unwrap_or("")))
+    let (_, log) = f
+        .team(
+            "events-owner",
+            "GET",
+            "/v1/workspace/audit?action=signin,sso",
+            Value::Null,
+        )
+        .await;
+    let rows: Vec<_> = log["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| {
+            (
+                e["action"].as_str().unwrap(),
+                e["actorEmail"].as_str().unwrap_or(""),
+            )
+        })
         .filter(|(action, _)| *action != "sso.join.update")
         .collect();
-    assert_eq!(rows, [
-        ("sso.connection.inactive", ""),
-        ("signin.succeeded", "dana@acme.example"),
-        ("signin.failed", "ghost@acme.example"),
-        ("signin.succeeded", "dana@acme.example"),
-    ]);
+    assert_eq!(
+        rows,
+        [
+            ("sso.connection.inactive", ""),
+            ("signin.succeeded", "dana@acme.example"),
+            ("signin.failed", "ghost@acme.example"),
+            ("signin.succeeded", "dana@acme.example"),
+        ]
+    );
     let events = log["events"].as_array().unwrap();
-    let sso = events.iter().rev().find(|e| e["action"] == "signin.succeeded").unwrap();
-    assert_eq!((&sso["ip"], &sso["client"], &sso["detail"]["method"]), (&json!("203.0.113.9"), &json!("Firefox"), &json!("sso")));
-    let failed = events.iter().find(|e| e["action"] == "signin.failed").unwrap();
+    let sso = events
+        .iter()
+        .rev()
+        .find(|e| e["action"] == "signin.succeeded")
+        .unwrap();
+    assert_eq!(
+        (&sso["ip"], &sso["client"], &sso["detail"]["method"]),
+        (&json!("203.0.113.9"), &json!("Firefox"), &json!("sso"))
+    );
+    let failed = events
+        .iter()
+        .find(|e| e["action"] == "signin.failed")
+        .unwrap();
     assert_eq!(failed["detail"]["code"], "invalid_credentials");
-    let (_, other) = f.call("events-dana", Some("other"), "GET", "/v1/workspace/audit", Value::Null).await;
+    let (_, other) = f
+        .call(
+            "events-dana",
+            Some("other"),
+            "GET",
+            "/v1/workspace/audit",
+            Value::Null,
+        )
+        .await;
     assert_eq!(other["events"].as_array().unwrap().len(), 1);
     f.close().await;
 }
@@ -756,7 +1101,10 @@ async fn directory_events_become_entries_once_in_the_right_workspace() {
 #[test]
 fn every_recorded_action_belongs_to_a_filter_and_has_a_sentence() {
     // Otherwise an entry disappears when filtering, or shows its raw name.
-    let mut pending = vec![std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/src"))];
+    let mut pending = vec![std::path::PathBuf::from(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/src"
+    ))];
     let mut checked = 0;
     while let Some(path) = pending.pop() {
         if path.is_dir() {
@@ -776,10 +1124,17 @@ fn every_recorded_action_belongs_to_a_filter_and_has_a_sentence() {
             // Formatted names are covered by the plugin, invitation and
             // cleanup tests; the rest is spelled out here.
             if !action.contains('{') {
-                assert_ne!(audit::summary(action, &json!({})), action, "{}", path.display());
+                assert_ne!(
+                    audit::summary(action, &json!({})),
+                    action,
+                    "{}",
+                    path.display()
+                );
             }
             assert!(
-                audit::GROUPS.iter().any(|(_, prefixes)| prefixes.iter().any(|p| action.starts_with(p))),
+                audit::GROUPS
+                    .iter()
+                    .any(|(_, prefixes)| prefixes.iter().any(|p| action.starts_with(p))),
                 "{action} in {}",
                 path.display()
             );
