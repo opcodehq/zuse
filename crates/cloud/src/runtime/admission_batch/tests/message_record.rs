@@ -2102,6 +2102,83 @@ async fn a_forced_sleep_wakes_again_for_what_still_waits() {
     }
 }
 
+/// Model finding 15: a computer the server puts to sleep by force has no turn
+/// left on it, whether its runtime was there to be asked or not, and whether
+/// or not the account has a plan. A message it had taken and not begun waits
+/// again, and says what it waits for; a turn that ran ends, and is not run
+/// again by itself; a turn the computer started itself ends and is nobody
+/// else's to start. Only a question still waits for its answer.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_forced_sleep_ends_the_turn_its_computer_had() {
+    use w::MessageState as S;
+    let plan = Some("plan-or-credits-needed".to_owned());
+    for (case, alive, reports, origin, state, held, attempt) in [
+        ("taken", false, &[][..], "app", S::Held, plan.clone(), 2),
+        ("taken, runtime alive", true, &[][..], "app", S::Held, plan.clone(), 2),
+        ("running", true, &[E::Starting, E::Running][..], "app", S::Interrupted, None, 1),
+        ("its own turn", false, &[][..], "self-started", S::Interrupted, None, 1),
+        ("its own turn, runtime alive", true, &[E::Starting][..], "self-started", S::Interrupted, None, 1),
+        ("asks", true, &[E::Starting, E::Running, E::WaitingInput][..], "app", S::Started, None, 1),
+    ] {
+        let mut f = idle().await;
+        std::sync::Arc::get_mut(&mut f.control)
+            .unwrap()
+            .creation_accounts = vec!["user-test".to_owned()].into();
+        restarted(&f, 1, true).await;
+        send(&f, run("run:had", &[]), f.now).await.unwrap();
+        let message = "m:run:had";
+        sqlx::query("UPDATE zuse_rust_task_command_queue SET origin=$2 WHERE workspace_id=$1 AND message_id='m:run:had'")
+            .bind(WS).bind(origin).execute(&f.pool).await.unwrap();
+        execute(&f.control, "run:had", reports, f.now).await;
+        // The plan is gone: nothing may start the computer again.
+        sqlx::query("UPDATE api_cloud_billing_periods SET period_start=period_start+$2,period_end=period_end+$2 WHERE account_id=$1")
+            .bind(access().owner_id).bind(10_000_000_000_000_i64).execute(&f.pool).await.unwrap();
+        let later = f.now + f.control.max_quiet_awake_ms() + 3_600_000 + 600_000;
+        if alive {
+            sqlx::query("UPDATE api_cloud_workspaces SET state='ready',runtime_state='online',request_config=jsonb_set(request_config,'{runtimeCredentialExpiresAtMs}',to_jsonb($2::bigint)) WHERE workspace_id=$1")
+                .bind(WS).bind(later + 60_000).execute(&f.pool).await.unwrap();
+            let mut tx = f.pool.begin().await.unwrap();
+            let row: Value = sqlx::query_scalar("SELECT to_jsonb(w) FROM api_cloud_workspaces w WHERE workspace_id=$1 FOR UPDATE")
+                .bind(WS).fetch_one(&mut *tx).await.unwrap();
+            let slept = crate::runtime::lifecycle::backstop::force_sleep_tx(&mut tx, &row, 1, later, "rustIdleBackstop")
+                .await
+                .unwrap()
+                .expect(case);
+            assert!(slept.alive, "{case}");
+            tx.commit().await.unwrap();
+        } else {
+            // Its runtime never renewed its credential.
+            assert!(
+                f.control.backstop_sleep_once(later).await.unwrap(),
+                "{case}"
+            );
+        }
+        // The pause completes.
+        let op: String = sqlx::query_scalar("SELECT operation_id FROM zuse_rust_lifecycle_operations WHERE workspace_id=$1 AND action='pause' ORDER BY created_at DESC LIMIT 1")
+            .bind(WS).fetch_one(&f.pool).await.unwrap();
+        sleep(&f, &op, "paused").await;
+        let mut tx = f.pool.begin().await.unwrap();
+        let woke = f
+            .control
+            .wake_when_paused_tx(&mut tx, WS, &op, later + 1)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        assert!(!woke, "{case}");
+        assert_eq!(wakes(&f).await, 0, "{case}");
+        assert_eq!(shown(&f, message).await, (state, held), "{case}");
+        let kept = stored(&f, message).await;
+        assert_eq!(kept["attempt"], attempt, "{case}");
+        assert_eq!(
+            kept["state"],
+            if attempt == 2 { "queued" } else { "claimed" },
+            "{case}"
+        );
+        f.close().await;
+    }
+}
+
 /// A person removes a waiting message. Its id is spent: sending it again,
 /// from this app or a tab that never saw the removal, never runs it.
 #[tokio::test]
