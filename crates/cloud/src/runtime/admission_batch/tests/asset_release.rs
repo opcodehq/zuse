@@ -1215,7 +1215,11 @@ async fn a_cancelled_messages_files_stay_for_the_next_message_that_names_them() 
             .message_submit(WS, &access(), SESSION, with_files(message, intent, &[&file]), at)
             .await
             .unwrap();
-        assert!(matches!(sent.state, S::Accepted | S::Held), "{message}");
+        assert_eq!(
+            (sent.state, sent.held_reason.as_deref()),
+            (S::Accepted, None),
+            "{message}"
+        );
         assert_eq!(cancel(&f, message, at + 1).await.state, S::Cancelled);
         f.control.sweep_asset_releases_once(at + 2).await.unwrap();
         assert_eq!(state(&f.application, &file).await.0, "ready", "{message}");
@@ -1239,7 +1243,7 @@ async fn a_cancelled_messages_files_stay_for_the_next_message_that_names_them() 
         .message_submit(WS, &access(), SESSION, with_files("next", "run", &[&file]), now + 40)
         .await
         .unwrap();
-    assert_eq!(next.state, S::Accepted);
+    assert_eq!((next.state, next.held_reason.as_deref()), (S::Accepted, None));
     let command = sealed_as(&f, "next").await;
     execute(&f.control, &command, &[Starting, Running], now + 41).await;
     f.control.sweep_asset_releases_once(now + 42).await.unwrap();
