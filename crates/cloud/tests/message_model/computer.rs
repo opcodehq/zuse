@@ -43,7 +43,7 @@ pub(super) struct Turn {
     pub revision: i64,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub(super) struct Report {
     pub command: String,
     pub revision: i64,
