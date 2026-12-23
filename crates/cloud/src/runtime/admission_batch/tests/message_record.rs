@@ -1139,7 +1139,10 @@ async fn a_restarted_computer_that_reports_a_kept_command_first_still_gets_its_l
     // message waits to run again as its next attempt.
     restarted(&f, 4, false).await;
     let stale = progress(&f, "run:next", 1, E::Starting, None, f.now + 9).await;
-    assert_eq!(stale.unwrap_err().code, "cloud_task_progress_runtime_fenced");
+    assert_eq!(
+        stale.unwrap_err().code,
+        "cloud_task_progress_runtime_fenced"
+    );
     asked(&f, f.now + 9).await.unwrap();
     assert_eq!(attempt(&f, "run:next").await["state"], "outcome-unknown");
     let old = record(&f, "m:run:next").await;
