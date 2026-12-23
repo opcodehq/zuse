@@ -38,7 +38,7 @@ const bound = (extra: Row) => ({ accountId: ACCOUNT, organizationId: "org_acme",
 const pieces = new Map<string, Row[]>();
 function put(messageId: unknown, change: Row) {
   const old = server.messages.find(item => item.messageId === messageId);
-  const next = { messageId, sessionId: "chat1", attempt: 1, waitingForPerson: false, noticeOpen: false, canRetry: false, acceptedAt: Date.now(), ...old, ...change, revision: ++server.revision };
+  const next = { messageId, sessionId: "chat1", attempt: 1, waitingForPerson: false, noticeOpen: false, canRetry: false, acceptedAt: Date.now(), origin: "app", intent: "run", ...old, ...change, revision: ++server.revision };
   server.messages = [...server.messages.filter(item => item !== old), next];
   return next;
 }
@@ -61,7 +61,7 @@ world.extra = {
     const known = server.messages.find(item => item.messageId === messageId);
     if (known) return { receipt: receipt(known) };
     if (settings) server.settings = { ...server.settings, revision: ++server.revision, settings: settings as typeof server.settings.settings };
-    const state = server.held ? { state: "held", heldReason: server.held } : intent === "queue" ? { state: "held", heldReason: "turn-running", position: 1 } : { state: "accepted" };
+    const state = server.held ? { state: "held", heldReason: server.held } : intent === "queue" ? { state: "held", intent: "queue", heldReason: "turn-running", position: 1 } : { state: "accepted" };
     return { receipt: receipt(put(messageId, { ...state, input: content })) };
   },
   [MESSAGES.act]: (params: Row) => {

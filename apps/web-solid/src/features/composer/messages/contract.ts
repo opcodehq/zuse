@@ -75,10 +75,15 @@ export async function referenceOf(messageId: string) {
 }
 /** What a held queue waits for, when that isn't simply the running turn. */
 export const heldLabel = (reason: string | undefined) => (reason && (heldKind(reason) === "attention" || reason === "paused-by-person") ? codeWords(reason) : null);
-/** On its way to the computer, or there and not in the transcript yet. */
-export const onItsWay = (record: MessageRecord) => ["accepted", "delivered", "started"].includes(record.state) || (record.state === "held" && heldKind(record.heldReason) === "computer");
-/** Waiting for the turn before it, or for a person. */
-export const queuedRecords = (records: MessageRecord[]) => records.filter(record => record.state === "held" && heldKind(record.heldReason) !== "computer")
+/**
+ * On its way to the computer, or there and not in the transcript yet. The server says where a message is placed
+ * (`intent`): one placed `run` is about to run, also while it waits for its computer, and is never a queue row.
+ */
+export const onItsWay = (record: MessageRecord) => ["accepted", "delivered", "started"].includes(record.state) || (record.state === "held" && record.intent !== "queue");
+/** About to run, and held for something only a person can clear: its reason is shown, never only a thinking indicator. */
+export const needsPerson = (records: MessageRecord[]) => records.find(record => record.state === "held" && record.intent !== "queue" && heldKind(record.heldReason) === "attention") ?? null;
+/** Waiting in the queue: for the turn before it, or for a person. */
+export const queuedRecords = (records: MessageRecord[]) => records.filter(record => record.state === "held" && record.intent === "queue")
   .sort((a, b) => (a.position ?? Infinity) - (b.position ?? Infinity) || a.acceptedAt - b.acceptedAt);
 
 export interface Notice { messageId: string; title: string; subtitle?: string; retry: boolean; failed: boolean; code: string }

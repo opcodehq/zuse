@@ -1,6 +1,6 @@
 // The web's driver of the sender suite every sender of messages passes (crates/protocol/fixtures/messages/sender-suite).
 // It runs the real outbox against `fake-messages` over HTTP: ZUSE_FAKE_MESSAGES names the built binary
-// (cargo build -p zuse-protocol --bin fake-messages). Without it the scenarios are skipped, and say so.
+// (cargo build -p zuse-protocol --bin fake-messages). Without it the suite fails: it never passes unrun.
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
@@ -179,8 +179,10 @@ async function run(scenario: Scenario, killAfter: number | null) {
   } finally { kill(); }
 }
 
-for (const scenario of scenarios) {
-  (binary ? test : test.skip)(`sender suite: ${scenario.name}`, { timeout: 120_000 }, async () => {
+// Without the fake server nothing here is proven, and that must not look like a pass.
+if (!binary) test("sender suite: ZUSE_FAKE_MESSAGES names the built fake-messages binary", () => assert.fail("ZUSE_FAKE_MESSAGES is not set: the sender suite did not run (cargo build -p zuse-protocol --bin fake-messages)"));
+else for (const scenario of scenarios) {
+  test(`sender suite: ${scenario.name}`, { timeout: 120_000 }, async () => {
     await run(scenario, null);
     if (scenario.killAtEachStep) for (let index = 0; index < scenario.client.length; index++) await run(scenario, index);
   });

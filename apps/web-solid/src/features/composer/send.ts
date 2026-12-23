@@ -236,7 +236,7 @@ async function restoreMessage(row: Row, why: string) {
   const quoted = why && `${why} Reference: ${await referenceOf(row.messageId)}`;
   if (quoted) fail(chatId, quoted);
   const known = new Set<unknown>(attachmentsFor(chatId).map(file => file.asset?.assetId ?? file.id));
-  restoreAttachments(chatId, filesBack(row.content.attachments.filter(asset => !known.has(asset.assetId)), await stored, AWAITING_CHAT, why.includes("(file-missing)") ? quoted : null));
+  restoreAttachments(chatId, filesBack(row.content.attachments.filter(asset => !known.has(asset.assetId)), await stored, AWAITING_CHAT, row.missing || why.includes("(file-missing)") ? quoted : null, row.missing));
 }
 startMessages((row, why) => void restoreMessage(row, why));
 

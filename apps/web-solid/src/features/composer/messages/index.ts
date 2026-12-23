@@ -18,7 +18,7 @@ import { Outbox, OUTBOX, type Port, type Row, type View } from "./outbox";
 
 export type { Row } from "./outbox";
 
-const NOTHING: View = { records: [], sending: [], settings: null, pick: null };
+const NOTHING: View = { records: [], sending: [], settings: null, pick: null, paused: false };
 const [views, setViews] = createStore<Record<string, View>>({});
 export const conversation = (chatId: string | null | undefined): View => (chatId && views[chatId]) || NOTHING;
 
@@ -87,6 +87,8 @@ function begin(mine: Who | null) {
         return files.map(file => assets.get(file.uploadId)!);
       } catch (error) {
         log("upload_failed", row.messageId, { code: "upload-failed" });
+        // The cloud gave this upload's place away: that is final, and the file goes up again as a new one.
+        if (String((error as Error)?.message).includes("launch_asset_released")) throw { status: 409, body: { reason: "file-missing", code: "launch_asset_released" } } satisfies Reply;
         throw error;
       }
     },
