@@ -271,6 +271,10 @@ impl Shell {
                             RestoreChange::BroughtBack => tr(cx, msg::native::code_restore_add),
                         };
                         let path = SharedString::from(file.path.clone());
+                        // Name first, as in the Changes pane: the end of a
+                        // long path is what tells two rows apart.
+                        let (folder, name) = file.path.rsplit_once('/').unwrap_or(("", &file.path));
+                        let (folder, name) = (folder.to_owned(), name.to_owned());
                         div()
                             .h(px(24.0))
                             .flex_none()
@@ -283,11 +287,19 @@ impl Shell {
                                     .id(SharedString::from(format!("code-restore-{path}")))
                                     .flex_1()
                                     .min_w_0()
-                                    .truncate()
+                                    .flex()
+                                    .gap(px(8.0))
                                     .font_family(theme.font_mono.clone())
                                     .text_color(theme.text)
                                     .tip(path.clone())
-                                    .child(path),
+                                    .child(div().flex_none().child(name))
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_color(theme.text_muted)
+                                            .child(folder),
+                                    ),
                             )
                             .child(div().flex_none().text_color(theme.text_muted).child(change))
                     }))

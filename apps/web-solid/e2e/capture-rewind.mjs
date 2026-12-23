@@ -49,17 +49,8 @@ while IFS= read -r prompt; do
 done
 ${line({ type: "system", subtype: "init", session_id: "fixture", model: "fixture", tools: [] })}
 printf '%s\\n' "$prompt" >> '${prompts}'
+# Later prompts first: a note about a restore quotes an earlier one.
 case "$prompt" in
-  *"Move the greeting"*)
-    ${put("src/greet.js", GREET)}
-    ${put("src/cli.js", 'import { argv } from "node:process";\nimport { greet } from "./greet.js";\n\nconsole.log(greet(argv[2]));\n')}
-    ${say("The greeting now lives in `src/greet.js`, and `src/cli.js` calls it. The output is the same as before.")};;
-  *"loud option"*)
-    ${put("src/greet.js", 'import { shout } from "./shout.js";\n\nexport function greet(name = "world", { loud = false } = {}) {\n  const text = `Hello, ${name}`;\n  return loud ? shout(text) : text;\n}\n')}
-    ${put("src/shout.js", "export const shout = (text) => `${text.toUpperCase()}!`;\n")}
-    ${put("test/greet.test.js", 'import { greet } from "../src/greet.js";\n\nconsole.assert(greet("Ada", { loud: true }) === "HELLO, ADA!");\n')}
-    rm docs/notes.md
-    ${say("Added a `loud` option with a test. I also removed `docs/notes.md`, which nothing linked to.")};;
   *"Generate the messages"*)
     git switch -q -c messages
     for code in de en es fi fr hu it ja ko nl pl pt sv tr; do
@@ -73,6 +64,16 @@ case "$prompt" in
   *"Run the full test suite"*)
     sleep 12
     ${say("All tests pass.")};;
+  *"Move the greeting"*)
+    ${put("src/greet.js", GREET)}
+    ${put("src/cli.js", 'import { argv } from "node:process";\nimport { greet } from "./greet.js";\n\nconsole.log(greet(argv[2]));\n')}
+    ${say("The greeting now lives in `src/greet.js`, and `src/cli.js` calls it. The output is the same as before.")};;
+  *"loud option"*)
+    ${put("src/greet.js", 'import { shout } from "./shout.js";\n\nexport function greet(name = "world", { loud = false } = {}) {\n  const text = `Hello, ${name}`;\n  return loud ? shout(text) : text;\n}\n')}
+    ${put("src/shout.js", "export const shout = (text) => `${text.toUpperCase()}!`;\n")}
+    ${put("test/greet.test.js", 'import { greet } from "../src/greet.js";\n\nconsole.assert(greet("Ada", { loud: true }) === "HELLO, ADA!");\n')}
+    rm docs/notes.md
+    ${say("Added a `loud` option with a test. I also removed `docs/notes.md`, which nothing linked to.")};;
   *)
     ${say("Done.")};;
 esac
@@ -119,6 +120,8 @@ const aim = async (text) => {
 };
 const openDialog = async (text) => { await aim(text); await page.press("[data-rewind]"); };
 const dialog = `document.querySelector("[role=dialog]")?.innerText`;
+/** The dialog is gone, and so is the overlay that would take the next click. */
+const closed = async () => { await page.waitFor(`!document.querySelector("[role=dialog]")`); await sleep(400); };
 const files = (n) => page.waitFor(`document.querySelectorAll(".t-restore-file").length === ${n}`);
 const rows = `window.__zuse.state.transcript.messages.flatMap((m) => m.parts).filter((p) => p.kind === "codeRestored").map((p) => [!!p.undone, !!p.canUndo].join())`;
 const rowsAre = (...want) => page.waitFor(`JSON.stringify(${rows}) === ${q(JSON.stringify(want))}`);
@@ -175,7 +178,8 @@ try {
     await page.press("[data-rewind]");
     await files(5);
     const text = await page.eval(dialog);
-    for (const name of ["README.md", "src/greet.js", "src/shout.js", "test/greet.test.js", "docs/notes.md"]) expect(text.includes(name), `${name} listed in ${text}`);
+    const shown = await page.eval(`[...document.querySelectorAll(".t-restore-path")].map((e) => e.title)`);
+    for (const name of ["README.md", "src/greet.js", "src/shout.js", "test/greet.test.js", "docs/notes.md"]) expect(shown.includes(name), `${name} listed in ${text}`);
     expect(text.includes("Also edited outside this chat: README.md."), "the hand edit is named");
     expect(read("README.md") === edited, "nothing changed before confirming");
     await shot("confirm-files");
@@ -184,7 +188,7 @@ try {
   await step("restoring puts the files back", async () => {
     await press("[role=dialog] button", "Restore");
     await rowsAre("false,true");
-    await page.waitFor(`!${dialog}`);
+    await closed();
     expect(read("src/greet.js") === GREET, "greet.js is as the first turn left it");
     expect(read("src/shout.js") === null && read("test/greet.test.js") === null, "later files are gone");
     expect(read("docs/notes.md")?.startsWith("# Notes"), "the deleted file is back");
@@ -200,6 +204,7 @@ try {
     expect((await page.eval(dialog)).includes("Undo the restore?"), "the question names the undo");
     await shot("undo-after-an-edit");
     await press("[role=dialog] button", "Cancel");
+    await closed();
     rmSync(file("docs/ideas.md"));
   });
 
@@ -219,6 +224,7 @@ try {
     await page.waitFor(`${dialog}?.includes("Couldn't restore code")`);
     await shot("unavailable-while-running");
     await press("[role=dialog] button", "Close");
+    await closed();
     await replied("All tests pass");
     const told = readFileSync(prompts, "utf8").trim().split("\n").at(-1);
     expect(told.includes("restored the files in this folder"), "the next prompt mentions the restore");
@@ -235,9 +241,10 @@ try {
     await shot("long-list-other-theme");
     await press("[role=dialog] button", "Restore");
     await rowsAre("true,false", "false,true");
-    await page.waitFor(`!${dialog}`);
+    await closed();
     expect(read("src/greet.js") === GREET && git("branch", "--show-current").trim() === "messages", "files went back, the branch did not");
     await page.waitFor(`${changes}.includes("greet.js")`);
+    await page.eval(`(() => { document.querySelector(".t-fork-rule .t-link-button, [aria-label^='Code restored to']")?.scrollIntoView({ block: "center" }); return true })()`);
     await shot("restored-other-theme");
   });
   const errors = page.errors.filter((e) => !/favicon/.test(e));

@@ -165,6 +165,7 @@
 
 /* Restoring code: the confirmation's file list */
 .t-restore-file { display: flex; align-items: center; gap: 12px; height: 24px; color: var(--text); font: var(--text-xs) var(--font-mono); }
+.t-restore-path { display: flex; flex: 1; min-width: 0; gap: 8px; white-space: nowrap; }
 .t-restore-change { flex: none; color: var(--text-muted); font-family: var(--font-sans); }
 .t-restore-note { margin: 8px 0 0; font-size: var(--text-sm); color: var(--text-muted); }
 

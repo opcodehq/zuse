@@ -144,7 +144,10 @@ export function RestoreDialog() {
           <For each={files()}>
             {(file) => (
               <li class="t-restore-file">
-                <span class="ws-truncate ws-grow" title={file.path}>{file.path}</span>
+                <span class="t-restore-path" title={file.path}>
+                  <span>{file.path.slice(file.path.lastIndexOf("/") + 1)}</span>
+                  <span class="ws-truncate ws-muted">{file.path.slice(0, Math.max(0, file.path.lastIndexOf("/")))}</span>
+                </span>
                 <span class="t-restore-change">{CHANGE[file.change] ?? file.change}</span>
               </li>
             )}
