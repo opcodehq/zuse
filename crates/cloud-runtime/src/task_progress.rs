@@ -798,20 +798,30 @@ mod tests {
         serde_json::from_value(json!({"commandId":"command","sessionId":"session","runtimeBinding":{"version":2,"policyRevision":1,"cwdRelative":"."},"payload":{"kind":"run","messageId":"message","request":{"prompt":"execute once","cwd":root,"harness":"mock","model":"fixture","sandbox":"workspace-write"}}})).unwrap()
     }
     async fn setup(root: &Path) -> Arc<EngineCore> {
+        setup_with(
+            root,
+            Arc::new(zuse_providers::mock::MockHarness {
+                script: vec![
+                    AgentEvent::TextDelta {
+                        text: "one response".into(),
+                    },
+                    done(),
+                ],
+            }),
+        )
+        .await
+    }
+    fn done() -> AgentEvent {
+        AgentEvent::Done {
+            status: DoneStatus::Completed,
+            result: None,
+            error: None,
+            session_id: None,
+        }
+    }
+    async fn setup_with(root: &Path, harness: Arc<dyn zuse_providers::Harness>) -> Arc<EngineCore> {
         let registry = Arc::new(HarnessRegistry::new());
-        registry.register(Arc::new(zuse_providers::mock::MockHarness {
-            script: vec![
-                AgentEvent::TextDelta {
-                    text: "one response".into(),
-                },
-                AgentEvent::Done {
-                    status: DoneStatus::Completed,
-                    result: None,
-                    error: None,
-                    session_id: None,
-                },
-            ],
-        }));
+        registry.register(harness);
         let core = Arc::new(
             EngineCore::assemble_with_profile(
                 EngineProfile::legacy_personal(root, "owner")
@@ -985,6 +995,272 @@ mod tests {
             "older immutable report remains ordered before uncertainty"
         );
         reopened.shutdown().await;
+    }
+    /// An agent that says its turn started, then gives each next event only
+    /// when the test lets it.
+    struct Paced {
+        script: Vec<AgentEvent>,
+        go: Arc<tokio::sync::Semaphore>,
+    }
+    #[async_trait::async_trait]
+    impl zuse_providers::Harness for Paced {
+        fn id(&self) -> HarnessId {
+            HarnessId::Mock
+        }
+        fn display_name(&self) -> &str {
+            "Paced fixture"
+        }
+        fn supports_steering(&self) -> bool {
+            false
+        }
+        fn steering_mode(&self) -> zuse_protocol::SteeringMode {
+            zuse_protocol::SteeringMode::TurnBoundary
+        }
+        fn reasoning_levels(&self) -> &[zuse_protocol::ReasoningLevel] {
+            &[]
+        }
+        async fn models(
+            &self,
+        ) -> std::result::Result<Vec<zuse_protocol::Model>, zuse_providers::HarnessError> {
+            Ok(Vec::new())
+        }
+        async fn run(
+            &self,
+            _request: zuse_protocol::RunRequest,
+            _controls: zuse_providers::RunControls,
+        ) -> std::result::Result<
+            futures::stream::BoxStream<
+                'static,
+                std::result::Result<AgentEvent, zuse_providers::HarnessError>,
+            >,
+            zuse_providers::HarnessError,
+        > {
+            use futures::StreamExt;
+            let started = AgentEvent::SessionStarted {
+                harness: HarnessId::Mock,
+                model: "fixture".into(),
+                tools: Vec::new(),
+                cwd: "/tmp".into(),
+                session_id: "paced".into(),
+                assistant_message_id: "assistant".into(),
+            };
+            let go = self.go.clone();
+            let rest = futures::stream::iter(self.script.clone()).then(move |event| {
+                let go = go.clone();
+                async move {
+                    go.acquire().await.unwrap().forget();
+                    Ok(event)
+                }
+            });
+            Ok(Box::pin(
+                futures::stream::once(async move { Ok(started) }).chain(rest),
+            ))
+        }
+    }
+    fn tool_call() -> AgentEvent {
+        AgentEvent::ToolCall {
+            id: "tool".into(),
+            call: zuse_protocol::ToolCall::Exec {
+                command: "true".into(),
+            },
+        }
+    }
+    fn text() -> AgentEvent {
+        AgentEvent::TextDelta {
+            text: "a reply".into(),
+        }
+    }
+    /// The server's one message, admitted and drained into a paced agent.
+    /// `go` lets the agent's next events through.
+    async fn paced_turn(
+        root: &Path,
+        script: Vec<AgentEvent>,
+        go: usize,
+    ) -> (Arc<EngineCore>, Arc<Publisher>, Arc<tokio::sync::Semaphore>) {
+        let gate = Arc::new(tokio::sync::Semaphore::new(go));
+        let core = setup_with(
+            root,
+            Arc::new(Paced {
+                script,
+                go: gate.clone(),
+            }),
+        )
+        .await;
+        let database = EngineProfile::legacy_personal(root, "owner")
+            .store_root()
+            .join("docs.sqlite3");
+        let progress = Publisher::open(&database, &boot(), &core).unwrap();
+        let payload = payload(root);
+        progress.register(&payload, "hmac-sha256:fixture").unwrap();
+        let entry:zuse_doc::SessionCommandEntry=serde_json::from_value(json!({"id":"command","payload":payload.payload,"issuedBy":"cloud-mailbox:hmac-sha256:fixture","issuedAt":crate::now_ms(),"expiresAt":9007199254740000i64,"status":"pending"})).unwrap();
+        core.chat_runtime
+            .admit("session", entry, None)
+            .await
+            .unwrap();
+        core.chat_runtime
+            .complete_preparation(core.chat_runtime.preparation_epoch())
+            .unwrap();
+        core.chat_runtime.drain("session").await.unwrap();
+        (core, progress, gate)
+    }
+    /// Every unsent report, oldest first: its revision, state and `acted`.
+    fn reports(progress: &Publisher) -> Vec<(i64, String, Option<bool>)> {
+        let db = progress.connect().unwrap();
+        let mut rows = db
+            .prepare("SELECT body FROM zuse_task_execution_outbox ORDER BY ordinal")
+            .unwrap();
+        rows.query_map([], |row| row.get::<_, String>(0))
+            .unwrap()
+            .map(|body| {
+                let report: Progress = serde_json::from_str(&body.unwrap()).unwrap();
+                let state = serde_json::to_value(report.state).unwrap();
+                (
+                    report.revision,
+                    state.as_str().unwrap().to_owned(),
+                    report.acted,
+                )
+            })
+            .collect()
+    }
+    async fn until(what: &str, mut met: impl FnMut() -> bool) {
+        for _ in 0..2000 {
+            if met() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("timed out waiting until {what}");
+    }
+    fn report(revision: i64, state: &str, acted: bool) -> (i64, String, Option<bool>) {
+        (revision, state.into(), Some(acted))
+    }
+    /// INVARIANT MSG-19: the server retries a lost turn by itself only when
+    /// the turn did nothing, so a turn's reports say it has not acted until
+    /// its agent calls a tool or says something, and a turn that ends without
+    /// either still says so.
+    #[tokio::test]
+    async fn a_turn_has_not_acted_before_its_agent_does_anything() {
+        let dir = tempfile::tempdir().unwrap();
+        let (core, progress, gate) = paced_turn(dir.path(), vec![done()], 0).await;
+        until("the turn runs", || progress_state(&progress) == "running").await;
+        assert_eq!(
+            reports(&progress),
+            [report(1, "starting", false), report(2, "running", false)]
+        );
+        gate.add_permits(1);
+        until("the turn ends", || progress_state(&progress) == "completed").await;
+        assert_eq!(reports(&progress).last(), Some(&report(3, "completed", false)));
+        core.shutdown().await;
+    }
+    /// INVARIANT MSG-19: the first tool call, or the first output, reports
+    /// acted at once under the next revision, with no change of state. It is
+    /// reported once, and every later report keeps it.
+    #[tokio::test]
+    async fn the_first_tool_call_and_the_first_output_each_report_acted_once() {
+        for first in [tool_call(), text()] {
+            let dir = tempfile::tempdir().unwrap();
+            let (core, progress, gate) =
+                paced_turn(dir.path(), vec![first, text(), tool_call(), done()], 0).await;
+            until("the turn runs", || progress_state(&progress) == "running").await;
+            assert_eq!(reports(&progress).len(), 2);
+            gate.add_permits(1);
+            until("acted is reported", || reports(&progress).len() == 3).await;
+            assert_eq!(reports(&progress)[2], report(3, "running", true));
+            gate.add_permits(3);
+            until("the turn ends", || progress_state(&progress) == "completed").await;
+            assert_eq!(
+                reports(&progress),
+                [
+                    report(1, "starting", false),
+                    report(2, "running", false),
+                    report(3, "running", true),
+                    report(4, "completed", true)
+                ]
+            );
+            core.shutdown().await;
+        }
+    }
+    /// INVARIANT MSG-19: a turn whose agent acts and ends in one breath still
+    /// ends as acted.
+    #[tokio::test]
+    async fn a_turn_that_ends_at_once_still_reports_that_it_acted() {
+        let dir = tempfile::tempdir().unwrap();
+        let (core, progress, _gate) = paced_turn(dir.path(), vec![text(), done()], 2).await;
+        until("the turn ends", || progress_state(&progress) == "completed").await;
+        let all = reports(&progress);
+        assert_eq!(all.last().map(|last| (last.1.as_str(), last.2)), Some(("completed", Some(true))));
+        assert_eq!(
+            all.windows(2)
+                .filter(|pair| pair[0].2 != pair[1].2)
+                .count(),
+            1,
+            "it flips once and never goes back: {all:?}"
+        );
+        core.shutdown().await;
+    }
+    /// INVARIANT MSG-19: what a turn did is on disk, so the report a started
+    /// again runtime makes for the turn it lost still says it acted. The
+    /// message's next attempt is a new command and starts as not acted.
+    #[tokio::test]
+    async fn acted_survives_a_restart_of_the_runtime() {
+        let dir = tempfile::tempdir().unwrap();
+        let (core, progress, gate) =
+            paced_turn(dir.path(), vec![tool_call(), done()], 0).await;
+        until("the turn runs", || progress_state(&progress) == "running").await;
+        gate.add_permits(1);
+        until("acted is reported", || reports(&progress).len() == 3).await;
+        gate.add_permits(1);
+        until("the turn ends", || progress_state(&progress) == "completed").await;
+        core.shutdown().await;
+        // The fixture stands for a process killed while the turn ran: its
+        // reports were sent, its row never ended.
+        let database = progress.database.clone();
+        progress
+            .connect()
+            .unwrap()
+            .execute_batch("DELETE FROM zuse_task_execution_outbox;UPDATE zuse_task_execution_progress SET state='running',revision=3,process_nonce='killed-process'")
+            .unwrap();
+        drop(core);
+        drop(progress);
+        let reopened = setup(dir.path()).await;
+        let progress = Publisher::open(&database, &boot(), &reopened).unwrap();
+        assert_eq!(reports(&progress), [report(4, "outcome-unknown", true)]);
+        let mut again = payload(dir.path());
+        again.command_id = "message:2".into();
+        progress.register(&again, "hmac-sha256:again").unwrap();
+        assert_eq!(reports(&progress).last(), Some(&report(1, "starting", false)));
+        reopened.shutdown().await;
+    }
+    /// A command an earlier runtime registered has no record of what its turn
+    /// did. Its reports say nothing, which the server reads as acted.
+    #[tokio::test]
+    async fn a_command_from_before_acted_was_kept_reports_nothing_about_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = setup(dir.path()).await;
+        let database = EngineProfile::legacy_personal(dir.path(), "owner")
+            .store_root()
+            .join("docs.sqlite3");
+        let progress = Publisher::open(&database, &boot(), &core).unwrap();
+        progress
+            .register(&payload(dir.path()), "hmac-sha256:fixture")
+            .unwrap();
+        progress
+            .connect()
+            .unwrap()
+            .execute_batch("DELETE FROM zuse_task_execution_outbox;DELETE FROM zuse_task_execution_acted")
+            .unwrap();
+        progress
+            .record(&zuse_engine::execution_progress::Fact {
+                chat_id: "session".into(),
+                message_id: "message".into(),
+                command_id: Some("command".into()),
+                assistant_message_id: None,
+                state: zuse_engine::execution_progress::State::Running,
+                at: 1,
+            })
+            .unwrap();
+        assert_eq!(reports(&progress), [(2, "running".to_owned(), None)]);
+        core.shutdown().await;
     }
     /// The previous process registered and admitted `command`, then an
     /// update swap replaced it. `ack`: the receipt its mailbox saved (`None`:
