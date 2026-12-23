@@ -177,15 +177,11 @@ pub(super) async fn computer_model(
     let intent = json!({"runtimeMode":"approval-required","model":model,"reasoning":null,"modelOptions":{},"firstMessage":first,"commandId":format!("launch:{id}"),"turnId":format!("turn:{id}"),"title":"Runtime version fixture","attachments":[]});
     actual["initialTaskCommand"] = serde_json::to_value(
         control
-            .prepare_initial_task_command(&row, access, &intent, &release, now)
+            .prepare_initial_task_command(&row, access, &intent, &release)
             .unwrap(),
     )
     .unwrap();
-    sqlx::query_scalar::<_, Value>(WRITE_V2.as_str())
-        .bind(actual)
-        .fetch_one(pool)
-        .await
-        .unwrap();
+    created(control, pool, access, actual, &intent).await;
 }
 
 pub(super) fn run(id: &str, cid: &str, files: &[&str], full_access: bool) -> w::Request {

@@ -33,15 +33,11 @@ pub(super) async fn exercise(
     actual["turnId"] = json!(format!("turn:{id}"));
     actual["initialTaskCommand"] = serde_json::to_value(
         control
-            .prepare_initial_task_command(&row, access, &intent, &release, now)
+            .prepare_initial_task_command(&row, access, &intent, &release)
             .unwrap(),
     )
     .unwrap();
-    sqlx::query_scalar::<_, Value>(WRITE_V2.as_str())
-        .bind(actual)
-        .fetch_one(pool)
-        .await
-        .unwrap();
+    created(control, pool, access, actual, &intent).await;
     // The launch turn is running on the computer.
     sqlx::query("UPDATE zuse_rust_task_command_execution SET state='running',turn_id='launch-turn' WHERE workspace_id=$1 AND command_id=$2").bind(id).bind(format!("launch:{id}")).execute(pool).await.unwrap();
     sqlx::query("UPDATE zuse_rust_mailbox_commands SET state='applied',ever_leased=true WHERE workspace_id=$1").bind(id).execute(pool).await.unwrap();

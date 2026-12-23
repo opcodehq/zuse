@@ -1,5 +1,5 @@
 //! The one way a message gets in. Desktop, web, phones, chat apps, pull
-//! request activity and threads all end in [`RuntimeControl::accept_tx`]: it
+//! request activity, threads and a new computer's first message all end in [`RuntimeControl::accept_tx`]: it
 //! answers the sender's own mistakes at once, and keeps everything else, sent
 //! now or held with a reason. A computer that cannot take the message, or
 //! cannot be woken, is never a refusal.
@@ -131,6 +131,29 @@ impl RuntimeControl {
         origin: Origin,
         now: i64,
     ) -> Result<Accepted, ApiError> {
+        self.accept_labelled_tx(tx, row, sender, request, origin, None, now)
+            .await
+    }
+
+    /// [`Self::accept_tx`] for the message a chat app started a computer
+    /// with. Sealed at once, it keeps that app's label (`source`) where its
+    /// computer reads one, as a waiting chat message does.
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::runtime) async fn accept_labelled_tx(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        row: &Value,
+        sender: &crate::access::Access,
+        request: &wire::Request,
+        origin: Origin,
+        source: Option<&zuse_protocol::slack::MessageSource>,
+        now: i64,
+    ) -> Result<Accepted, ApiError> {
+        if source.is_some() && origin != Origin::Chat {
+            return Err(ApiError::bad_request(
+                "cloud_task_message_source_not_allowed",
+            ));
+        }
         if let Some(existing) = self.accepted_before_tx(tx, row, sender, request).await? {
             return Ok(existing);
         }
@@ -141,7 +164,7 @@ impl RuntimeControl {
             // leaves nothing behind but the waiting message below.
             let mut attempt = sqlx::Acquire::begin(&mut **tx).await?;
             match self
-                .send_at_once_tx(&mut attempt, row, sender, request, origin, now)
+                .send_at_once_tx(&mut attempt, row, sender, request, origin, source, now)
                 .await
             {
                 Ok(acceptance) => {
@@ -559,6 +582,7 @@ impl RuntimeControl {
 
     /// Seal the message for its computer, keep its record, and wake the
     /// computer when asked. All of it or nothing.
+    #[allow(clippy::too_many_arguments)]
     async fn send_at_once_tx(
         &self,
         tx: &mut Transaction<'_, Postgres>,
@@ -566,6 +590,7 @@ impl RuntimeControl {
         sender: &crate::access::Access,
         request: &wire::Request,
         origin: Origin,
+        source: Option<&zuse_protocol::slack::MessageSource>,
         now: i64,
     ) -> Result<Value, ApiError> {
         let wire::Action::Submit {
@@ -578,7 +603,7 @@ impl RuntimeControl {
             return Err(error("cloud_task_queue_delivery_update_required"));
         };
         let mut acceptance = self
-            .task_seal_submit_tx(
+            .task_seal_queued_tx(
                 tx,
                 row,
                 sender,
@@ -588,6 +613,8 @@ impl RuntimeControl {
                 payload,
                 attachments,
                 based_on.clone(),
+                source,
+                false,
                 now,
             )
             .await?;

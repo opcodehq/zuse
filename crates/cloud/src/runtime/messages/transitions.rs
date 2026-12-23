@@ -157,20 +157,6 @@ pub(in crate::runtime) async fn attempt_tx(
         .bind(sealed.fingerprint).bind(sealed.presentation).bind(sealed.now).execute(conn).await?;
     Ok(())
 }
-/// A new computer's first message, inside the creation batch
-/// (`admission_batch.rs`): the message row and its first attempt. Sealed
-/// parts come from `InitialPrepared`.
-pub(in crate::runtime) const LAUNCH: &str = r#"task_execution AS (
- INSERT INTO zuse_rust_task_command_execution(workspace_id,command_id,session_id,message_id,fingerprint,state,presentation_ciphertext,created_at,updated_at)
- SELECT w.workspace_id,a.command_id,w.initial_session_id,j->>'turnId',p#>>'{command,envelope,fingerprint}','queued',p#>>'{command,presentationCiphertext}',(j->>'now')::bigint,(j->>'now')::bigint
- FROM workspace w JOIN task_action a USING(workspace_id) CROSS JOIN task_input RETURNING workspace_id
-),
-task_message AS (
- INSERT INTO zuse_rust_task_command_queue(workspace_id,session_id,queue_id,message_id,actor_id,actor,revision,position,state,claimed_command_id,hold_for_turn_end,ciphertext,origin,created_at,updated_at)
- SELECT w.workspace_id,w.initial_session_id,j->>'turnId',j->>'turnId',p->>'actorId',nullif(p#>'{command,actor}','null'::jsonb),1,0,'claimed',a.command_id,false,p#>>'{command,messageCiphertext}',COALESCE(p#>>'{command,origin}','launch'),(j->>'now')::bigint,(j->>'now')::bigint
- FROM workspace w JOIN task_action a USING(workspace_id) CROSS JOIN task_input RETURNING workspace_id
-)"#;
-
 /// A waiting message removed by a person.
 pub(in crate::runtime) async fn remove_tx(
     conn: &mut sqlx::PgConnection,
