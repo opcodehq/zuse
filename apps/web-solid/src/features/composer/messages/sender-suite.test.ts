@@ -87,6 +87,8 @@ async function run(scenario: Scenario, killAfter: number | null) {
       changed: () => {},
     };
     here.box = new Outbox(port, scenario.timing);
+    // A page reads its chats as it opens them (messages/index.ts).
+    for (const { conversation } of ids.values()) if (conversation.startsWith(`${workspace}/`)) void here.box.read(conversation);
     return here;
   }
   /** No shutdown code runs: what was not saved is gone, and a request that had not left never does. */
