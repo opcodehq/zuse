@@ -17,6 +17,7 @@ use zuse_protocol::{cloud_runtime_updates as u, cloud_task_commands as w};
 const QUEUE: Submit = Submit {
     queue_while_waiting: true,
     slack: false,
+    agent: false,
 };
 
 async fn queue_page(control: &RuntimeControl, access: &crate::access::Access, id: &str) -> Value {
