@@ -187,8 +187,7 @@ mod tests {
             )
             .unwrap(),
         );
-        let config =
-            |sandbox: &str| json!({"harness":"codex","model":"fixture","reasoning":null,"sandbox":sandbox});
+        let config = |sandbox: &str| json!({"harness":"codex","model":"fixture","reasoning":null,"sandbox":sandbox});
         core.rpc_service()
             .handle(methods::MUTATE, json!({"op":"createChat","chatId":"thread","deviceId":core.device_id,"cwd":dir.path(),"config":config("workspace-write")}))
             .await
@@ -197,10 +196,12 @@ mod tests {
         let app = Router::new()
             .route(
                 "/v1/cloud/workspaces/task/runtime/conversation-settings",
-                post(|State(taken): State<Taken>, Json(body): Json<Value>| async move {
-                    taken.lock().unwrap().push(body);
-                    Json(json!({}))
-                }),
+                post(
+                    |State(taken): State<Taken>, Json(body): Json<Value>| async move {
+                        taken.lock().unwrap().push(body);
+                        Json(json!({}))
+                    },
+                ),
             )
             .with_state(taken.clone());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -233,7 +234,10 @@ mod tests {
             task_context: None,
             progress: None,
         };
-        let mut view: SettingsView = serde_json::from_value(json!({"sessionId":"thread","revision":7,"settings":config("danger-full-access")})).unwrap();
+        let mut view: SettingsView = serde_json::from_value(
+            json!({"sessionId":"thread","revision":7,"settings":config("danger-full-access")}),
+        )
+        .unwrap();
         assert!(executor.write_settings(&view).await.unwrap());
         assert_eq!(
             core.workspace.chat_config("thread").unwrap().sandbox,
