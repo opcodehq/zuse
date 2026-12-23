@@ -367,8 +367,11 @@ fn a_crash_between_handing_over_and_hearing_back_leaves_one_message_and_no_draft
     assert_eq!((records(dir.path()), messages(dir.path())), (1, 0));
 
     // The run after that has nothing to hand over.
+    for f in draft_folders(&dir.path().join(DIRECTORY)) { eprintln!("DBG before {:?} {:?}", f, std::fs::read_dir(&f).unwrap().flatten().map(|e| e.file_name()).collect::<Vec<_>>()); if let Ok(t)=std::fs::read_to_string(f.join(FILE)) { eprintln!("DBG {t}"); } }
     launch(dir.path(), cx);
     let (mut chat, _here) = open_cloud_here(cx);
+    for f in draft_folders(&dir.path().join(DIRECTORY)) { eprintln!("DBG after {:?} {:?}", f, std::fs::read_dir(&f).unwrap().flatten().map(|e| e.file_name()).collect::<Vec<_>>()); }
+    chat.composer.read_with(cx, |c, _| { eprintln!("DBG home {:?} key {:?}", c.kept.home, c.current_key); for (k,p) in &c.kept.places { eprintln!("DBG place {k:?} folder {:?} reading {:?}", p.folder, p.reading); } });
     let asked = std::iter::from_fn(|| chat.next(cx)).collect::<Vec<_>>();
     assert!(
         asked
