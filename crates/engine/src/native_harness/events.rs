@@ -105,10 +105,10 @@ impl Mapper {
             } => {
                 let mut stopped = false;
                 let text = match output {
-                    zuse_harness::ToolOutput::Text(text) => match blocked(&text) {
-                        Some((explained, failed)) => {
+                    zuse_harness::ToolOutput::Text(text) => match command_output(&text) {
+                        Some((shown, failed)) => {
                             stopped = failed;
-                            explained
+                            shown
                         }
                         None => text,
                     },
@@ -200,18 +200,20 @@ impl Mapper {
             .collect()
     }
 }
-/// A command the sandbox stopped reads as what it printed and why it failed.
-/// The agent still gets the full process record. Also whether it failed: a
-/// command may shrug off what it was refused.
-fn blocked(text: &str) -> Option<(String, bool)> {
+/// A finished command reads as what it printed, after the reason when the
+/// sandbox stopped it. Anything else keeps its full record, which the agent
+/// always gets. Also whether the sandbox made it fail: a command may shrug off
+/// what it was refused.
+fn command_output(text: &str) -> Option<(String, bool)> {
     let output: Value = serde_json::from_str(text).ok()?;
-    let why = output["process"]["sandbox"]["message"].as_str()?;
     let printed = output["text"].as_str()?.trim_end();
+    let code = output["process"]["exitCode"].as_i64();
+    let Some(why) = output["process"]["sandbox"]["message"].as_str() else {
+        return (code == Some(0) && !printed.is_empty()).then(|| (printed.into(), false));
+    };
     // The reason must survive the length limit on what the transcript keeps.
-    let failed = output["process"]["exitCode"]
-        .as_i64()
-        .is_some_and(|code| code != 0);
-    Some((format!("{why}\n\n{printed}").trim_end().into(), failed))
+    let shown = format!("{why}\n\n{printed}");
+    Some((shown.trim_end().into(), code.is_some_and(|code| code != 0)))
 }
 fn tool(name: &str, input: Value) -> ToolCall {
     let text = |key: &str| input[key].as_str().unwrap_or_default().to_owned();
@@ -284,13 +286,22 @@ mod tests {
             "text": "touch: /etc/x: Permission denied\n",
         });
         assert_eq!(
-            blocked(&record.to_string()).unwrap(),
+            command_output(&record.to_string()).unwrap(),
             (
                 "The sandbox blocked writing to /etc/x.\n\ntouch: /etc/x: Permission denied".into(),
                 true
             )
         );
-        assert_eq!(blocked(r#"{"process":{"exitCode":0},"text":"ok"}"#), None);
-        assert_eq!(blocked("plain text"), None);
+        assert_eq!(
+            command_output(r#"{"process":{"exitCode":0},"text":"ok\n"}"#),
+            Some(("ok".into(), false))
+        );
+        for kept in [
+            r#"{"process":{"exitCode":2},"text":"no"}"#,
+            r#"{"process":{"status":"running","exitCode":null},"text":"..."}"#,
+        ] {
+            assert_eq!(command_output(kept), None);
+        }
+        assert_eq!(command_output("plain text"), None);
     }
 }
