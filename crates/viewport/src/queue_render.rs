@@ -153,21 +153,18 @@ impl WorkspaceView {
                                     .text_ellipsis()
                                     .child(details.title.clone()),
                             )
-                            .when_some(
-                                note,
-                                |view, message| {
-                                    view.child(
-                                        div()
-                                            .id(("queued-message-error", i))
-                                            .role(Role::Status)
-                                            .aria_label(message.clone())
-                                            .text_size(px(10.))
-                                            .text_color(rgb(0xe2b876))
-                                            .text_ellipsis()
-                                            .child(message),
-                                    )
-                                },
-                            ),
+                            .when_some(note, |view, message| {
+                                view.child(
+                                    div()
+                                        .id(("queued-message-error", i))
+                                        .role(Role::Status)
+                                        .aria_label(message.clone())
+                                        .text_size(px(10.))
+                                        .text_color(rgb(0xe2b876))
+                                        .text_ellipsis()
+                                        .child(message),
+                                )
+                            }),
                     )
                     .when_some(details.blocked, |view, status| {
                         view.child(label(status).text_size(px(10.)).text_color(rgb(0xe2b876)))

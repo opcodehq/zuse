@@ -1018,7 +1018,10 @@ fn a_view_over_the_same_journal_sends_the_saved_bytes_again_and_makes_one_record
     assert!(f.calls(methods::SUBMIT_MESSAGE).is_empty());
     f.window
         .update(cx, |view, _, _| {
-            let texts = view.uncertain_drafts.iter().map(|draft| draft.text.as_str());
+            let texts = view
+                .uncertain_drafts
+                .iter()
+                .map(|draft| draft.text.as_str());
             assert_eq!(
                 texts.collect::<Vec<_>>(),
                 ["Ship it", "Ship it, said another tab"]
@@ -1042,7 +1045,8 @@ fn a_message_with_no_answer_yet_is_taken_back_once_or_removed_for_good(
     cx: &mut gpui::TestAppContext,
 ) {
     let mut f = fixture(cx);
-    let cancel_of = |message: &str| json!({"sessionId":"chat","messageId":message,"act":{"verb":"cancel"}});
+    let cancel_of =
+        |message: &str| json!({"sessionId":"chat","messageId":message,"act":{"verb":"cancel"}});
 
     // Remove: a message sent to wait, still without an answer, has its row
     // in the queue list. Removing it is a cancel, and nothing of it is kept.
@@ -1166,7 +1170,12 @@ fn the_servers_placement_decides_the_queue_and_a_message_held_for_a_person_says_
         9,
         vec![
             // Who sent it may be a word this app has never heard of.
-            record("running", "started", 1, json!({"origin":"a-word-from-later"})),
+            record(
+                "running",
+                "started",
+                1,
+                json!({"origin":"a-word-from-later"}),
+            ),
             // Placed to wait for the turn: a queue row.
             record(
                 "later",

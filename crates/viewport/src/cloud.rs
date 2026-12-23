@@ -2290,7 +2290,9 @@ impl WorkspaceView {
             json!(self.cloud.organization),
         );
         let id = self.call(method, Value::Object(params));
-        self.cloud.forwards.insert(id, (child_id, method.to_owned()));
+        self.cloud
+            .forwards
+            .insert(id, (child_id, method.to_owned()));
         true
     }
     fn prepare_cloud_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {

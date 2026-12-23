@@ -707,26 +707,31 @@ impl WorkspaceView {
                                     .on_click(cx.listener(|this, _, _, cx| this.interrupt(cx))),
                                 )
                             })
-                            .when((!stoppable || has_draft) && self.queue_edit.is_none(), |d| {
-                                d.child(
-                                    crate::styling::round_icon_action(
-                                        "send",
-                                        if working { "queue-send" } else { "arrow-up" },
-                                        if working {
-                                            "Queue message"
-                                        } else {
-                                            "Send message"
-                                        },
-                                        has_draft
-                                            && (self.connected || self.cloud.cached)
-                                            && !self.transcript_blocked()
-                                            && !self.cloud_model_change_pending(),
+                            .when(
+                                (!stoppable || has_draft) && self.queue_edit.is_none(),
+                                |d| {
+                                    d.child(
+                                        crate::styling::round_icon_action(
+                                            "send",
+                                            if working { "queue-send" } else { "arrow-up" },
+                                            if working {
+                                                "Queue message"
+                                            } else {
+                                                "Send message"
+                                            },
+                                            has_draft
+                                                && (self.connected || self.cloud.cached)
+                                                && !self.transcript_blocked()
+                                                && !self.cloud_model_change_pending(),
+                                        )
+                                        .on_click(
+                                            cx.listener(|this, _, window, cx| {
+                                                this.submit(&Submit, window, cx)
+                                            }),
+                                        ),
                                     )
-                                    .on_click(cx.listener(
-                                        |this, _, window, cx| this.submit(&Submit, window, cx),
-                                    )),
-                                )
-                            }),
+                                },
+                            ),
                     ),
             )
             .into_any_element()

@@ -19,13 +19,13 @@
 //! call goes again. One message of a conversation is in flight at a time.
 use super::*;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use zuse_message_trace::code::{self, Class};
 use zuse_protocol::cloud_assets::Asset;
 use zuse_protocol::cloud_task_commands::RunSelection;
 use zuse_protocol::messages::{
     self as wire, Act, Content, Intent, MessageRecord, MessageState, Receipt, Records, Refusal,
     RefusalReason, Verb, held,
 };
-use zuse_message_trace::code::{self, Class};
 use zuse_protocol::presentation::QueueAction;
 
 /// The clock of everything here: resend delays, attempt timeouts, the poll.
@@ -318,7 +318,10 @@ pub(crate) fn activity(
         Started => ("Agent working…", true),
         Held => {
             let listed = record.held_reason.as_deref().and_then(code::lookup);
-            (listed.map_or("Waiting for agent…", |listed| listed.text), true)
+            (
+                listed.map_or("Waiting for agent…", |listed| listed.text),
+                true,
+            )
         }
         _ => ("Waiting for agent…", true),
     })
@@ -353,7 +356,10 @@ pub(crate) fn held_notice(records: &[MessageRecord]) -> Option<String> {
     Some(match code::lookup(reason) {
         Some(_) => code::user_text(reason, id),
         None if code::valid(reason) => {
-            format!("{UNKNOWN}{}", zuse_message_trace::reference::suffix(reason, id))
+            format!(
+                "{UNKNOWN}{}",
+                zuse_message_trace::reference::suffix(reason, id)
+            )
         }
         None => format!("{UNKNOWN}. Reference: {}", zuse_message_trace::ref_of(id)),
     })
@@ -603,7 +609,9 @@ impl WorkspaceView {
         {
             draft.submit = Some(params.clone());
             // Taken back before the reload: the cancel goes on, not the message.
-            let taken_back = params.as_object_mut().and_then(|saved| saved.remove("cancel"));
+            let taken_back = params
+                .as_object_mut()
+                .and_then(|saved| saved.remove("cancel"));
             let cancel = taken_back.map(|kept| Cancel {
                 call: Call::new(
                     methods::ACT_ON_MESSAGE,
@@ -976,9 +984,7 @@ impl WorkspaceView {
         if self.cloud.messages.session.as_deref() == Some(session.as_str()) {
             let records = self.cloud.messages.records.iter();
             let mut waiting = records.filter(|record| queued(record)).collect::<Vec<_>>();
-            waiting.sort_by_key(|record| {
-                (record.position.unwrap_or(i64::MAX), record.accepted_at)
-            });
+            waiting.sort_by_key(|record| (record.position.unwrap_or(i64::MAX), record.accepted_at));
             self.queue = waiting
                 .into_iter()
                 .map(|record| {
@@ -1217,8 +1223,10 @@ impl WorkspaceView {
                 match receipt.filter(|_| !cancelled) {
                     Some(receipt) => {
                         if taken_back.is_some() {
-                            self.error =
-                                Some("This message had already started, so it was not taken back.".into());
+                            self.error = Some(
+                                "This message had already started, so it was not taken back."
+                                    .into(),
+                            );
                         }
                         self.cloud_message_accepted(&row, &receipt)
                     }
