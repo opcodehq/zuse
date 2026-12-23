@@ -194,6 +194,8 @@ private struct CloudLaunch {
   @ObservationIgnored private var outboxes: [String: MessageOutbox] = [:]
   /// The noting, on this device, that a workspace has messages to send: before its first row.
   @ObservationIgnored private var outboxListed: [String: Task<Void, Error>] = [:]
+  /// How often the senders were ended: what began before the last time starts none again.
+  @ObservationIgnored private var outboxStops = 0
   /// Ids the open chat shows already: in its transcript, or as a record of the server's.
   private var shownIDs: Set<String> {
     Set(transcript.messages.suffix(500).flatMap { [$0.id, $0.content["_entryId"].string ?? ""] })
@@ -938,7 +940,8 @@ private struct CloudLaunch {
       return
     }
     // What earlier launches left unsent goes out whatever is on screen, chats loaded or not.
-    Task { await startOutboxes() }
+    let stops = outboxStops
+    Task { await startOutboxes(stops) }
     // With nothing picked yet, the list decides which workspace to load.
     if restoreSelectedWorkspace() {
       if workspacesStale { Task { await refreshWorkspaces() } }
@@ -1783,7 +1786,9 @@ private struct CloudLaunch {
         sessionActivity.restored(generation: generation)
         loadCloudHistory(session.id, generation: generation)
         if case .cloud(let workspaceID) = source {
+          let stops = outboxStops
           Task {
+            guard stops == outboxStops else { return }
             await (try? await messageOutbox(workspaceID, archive: archive))?.start()
             await outboxChanged(.changed(sessionID: session.id), in: workspaceID)
           }
@@ -2289,7 +2294,7 @@ private struct CloudLaunch {
   ) async throws -> MessageOutbox {
     // Its messages stay in the workspace they were written in, under whoever is signed in now.
     let organizationID = organizationID ?? selectedWorkspace.organizationID
-    let generation = account.generation
+    let stops = outboxStops
     if outboxListed[workspaceID] == nil {
       let account = try makeArchive(for: .cloud("__outbox"))
       outboxListed[workspaceID] = Task {
@@ -2300,7 +2305,7 @@ private struct CloudLaunch {
       outboxListed[workspaceID] = nil
       throw error
     }
-    guard account.generation == generation else { throw CancellationError() }
+    guard outboxStops == stops else { throw CancellationError() }
     if let existing = outboxes[workspaceID] { return existing }
     var backoff: [Duration] = [.milliseconds(500), .seconds(1), .seconds(2), .seconds(4), .seconds(5)]
     #if DEBUG
@@ -2316,13 +2321,12 @@ private struct CloudLaunch {
   }
   /// Sends what earlier launches left unanswered, whichever chats it belongs to and whether or
   /// not any of them is ever opened.
-  private func startOutboxes() async {
-    let generation = account.generation
+  private func startOutboxes(_ stops: Int) async {
     guard let listed = try? await makeArchive(for: .cloud("__outbox"), existing: true)
       .outboxWorkspaces()
     else { return }
     for (workspaceID, organization) in listed {
-      guard account.signedIn, account.generation == generation,
+      guard account.signedIn, outboxStops == stops,
         let archive = try? makeArchive(for: .cloud(workspaceID), existing: true),
         let outbox = try? await messageOutbox(
           workspaceID, archive: archive, organizationID: .some(organization.string))
@@ -2333,6 +2337,7 @@ private struct CloudLaunch {
   /// Ends every sender: the account is leaving this device, or (in a test) the app is.
   func stopOutboxes() async {
     queueTask?.cancel()
+    outboxStops += 1
     let stopped = Array(outboxes.values)
     outboxes = [:]
     outboxListed = [:]
@@ -2381,13 +2386,23 @@ private struct CloudLaunch {
     _ messageID: String, in sessionID: String, text: String, toEdit: Bool = false
   ) async {
     guard case .cloud(let workspaceID) = source, let archive else { return }
+    // A message this device has no row for comes back with the files its record names.
+    let files: [JSONValue] =
+      toEdit
+      ? (conversation.record(messageID)?.paths ?? []).map { .object(["path": .string($0)]) } : []
     do {
       try await messageOutbox(workspaceID, archive: archive).cancel(
-        messageID, sessionID: sessionID, text: text, toEdit: toEdit)
+        messageID, sessionID: sessionID, text: text, attachments: files, toEdit: toEdit)
     } catch { self.error = error.localizedDescription }
   }
   /// Whether the server's records of the open chat have this message.
   func hasRecord(_ messageID: String) -> Bool { conversation.record(messageID) != nil }
+  /// Whether a waiting message can come back into the composer whole: a phone's composer holds
+  /// only files that are on the chat's computer.
+  func canRewrite(_ message: QueuedMessage) -> Bool {
+    guard isCloudChat, let record = conversation.record(message.id) else { return message.files == 0 }
+    return record.files == record.paths.count
+  }
   func stop() async {
     guard let session = selectedSession, let rpc else { return }
     if await rpc.canonical {
