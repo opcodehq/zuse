@@ -13,7 +13,7 @@ import { deleteAttachments, loadAttachments, pruneAttachments, saveAttachment, t
 import { attachmentOnlyText, withAttachments } from "./attachmentNote";
 import { cloudTarget, openCloud } from "./cloudCatalog";
 import { rowRevision, runSelection, sendIntent, steersInto } from "./cloudSend";
-import { act, fileKey, queuedMessages, sendCloudMessage, startMessages, type Row } from "./messages";
+import { act, fileKey, queuedMessages, remove, sendCloudMessage, startMessages, type Row } from "./messages";
 import { contentOf, type Verb } from "./messages/contract";
 import { catalog, chatConfig, cloudPayer, draftSpace, resolve, selectedChat, setCatalog, targetDeviceId } from "./catalog";
 import { canonicalText, workspaceCommandFor, type WorkspaceCommand } from "./completion";
@@ -385,14 +385,14 @@ const QUEUE_FAILURES: Record<QueueAction, string> = {
   move: "Couldn't reorder the queue",
 };
 
-const QUEUE_VERBS: Record<Exclude<QueueAction, "move">, Verb> = { remove: { verb: "cancel" }, steer: { verb: "join-turn" }, sendNow: { verb: "send-now" } };
+const QUEUE_VERBS: Record<Exclude<QueueAction, "move" | "remove">, Verb> = { steer: { verb: "join-turn" }, sendNow: { verb: "send-now" } };
 
 export async function queueAction(action: QueueAction, chatId: string, id: string, toIndex?: number) {
   try {
     if (openCloud) {
       const messageId = queuedMessages(chatId).find(row => row.id === id)?.messageId;
       if (!messageId) return fail(chatId, "That message had already left the queue");
-      return await act(chatId, messageId, action === "move" ? { verb: "move", toIndex: toIndex! } : QUEUE_VERBS[action]);
+      return await (action === "remove" ? remove(chatId, messageId) : act(chatId, messageId, action === "move" ? { verb: "move", toIndex: toIndex! } : QUEUE_VERBS[action]));
     }
     const row = (state.queue[chatId] as { id?: string; revision?: number }[] | undefined)?.find(row => row.id === id);
     const reply = await rpc.call<Record<string, unknown>>(QUEUE_METHODS[action], chatRequest(chatId, { id, ...rowRevision(row), ...(toIndex === undefined ? {} : { toIndex }) }));

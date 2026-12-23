@@ -9,7 +9,7 @@ import { view } from "@/core/view";
 import { createEffect, createRoot, createSignal } from "solid-js";
 import { rowRevision } from "./cloudSend";
 import { openCloud } from "./cloudTarget";
-import { act, queuedMessages } from "./messages";
+import { act, queuedMessages, remove } from "./messages";
 import { contentOf } from "./messages/contract";
 import { draftFor, fail, holdPersistedDraft, setDraft, snapshotDraft, type Draft } from "./drafts";
 
@@ -177,7 +177,8 @@ async function finish(action: "commit" | "cancel" | "discard") {
 async function finishInCloud(current: Edit & { lease: Lease }, action: "commit" | "discard", text: string) {
   const messageId = queuedMessages(current.chatId).find(row => row.id === current.id)?.messageId ?? current.id;
   try {
-    await act(current.chatId, messageId, action === "commit" ? { verb: "edit", content: contentOf(text, current.lease.attachments) } : { verb: "cancel" }, current.revision);
+    // An emptied edit removes the message: nothing of it comes back.
+    await (action === "commit" ? act(current.chatId, messageId, { verb: "edit", content: contentOf(text, current.lease.attachments) }, current.revision) : remove(current.chatId, messageId));
     void release(current.chatId, current.id, current.lease.id, current.lease.baseTextHash);
     leave();
   } catch (error) {

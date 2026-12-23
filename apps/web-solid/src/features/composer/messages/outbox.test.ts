@@ -229,6 +229,11 @@ test("a queued message is edited, moved, sent now, cancelled, retried and dismis
   ]);
   assert.deepEqual(w.view().records.map(record => [record.messageId, record.state, record.noticeOpen]), [["m1", "cancelled", false], ["m2", "failed", false]]);
   assert.deepEqual(w.backs, [{ text: "One", why: "" }], "cancelled, its text is the person's draft again");
+  w.send("Three", { intent: "queue" });
+  await settle();
+  await w.box.read("s");
+  await w.box.act("s", "m3", { verb: "cancel" }, undefined, true);
+  assert.deepEqual([w.server.records.find(record => record.messageId === "m3")!.state, w.backs.length], ["cancelled", 1], "removed, it is gone: nothing goes back to the composer");
   w.refuse = { reason: "message-changed", code: "cloud_task_queue_changed" };
   await assert.rejects(w.box.act("s", "m2", { verb: "move", toIndex: 1 }), /changed meanwhile/);
 });
@@ -279,4 +284,20 @@ test("a message of another workspace is sent from here; its draft and its files 
   assert.deepEqual(w.server.records.map(record => record.messageId), ["sent"]);
   assert.deepEqual([w.backs, w.uploads], [[], []]);
   assert.deepEqual(w.storage.rows.map(item => item.messageId), ["refused", "filed", "after"], "kept, in order, for their own page");
+});
+
+test("a message removed while it is still being sent is deleted by its cancelled answer, also after a reload", async () => {
+  const w = world();
+  w.faults = ["hang"];
+  const id = w.send("Hi");
+  await settle();
+  w.port.act = async () => HANG;
+  void w.box.act("s", id, { verb: "cancel" }, undefined, true);
+  await settle();
+  assert.equal(w.storage.rows[0]!.discard, true, "saved before the cancel is answered");
+  // The page dies; the cancel reached the server. The next page's send is answered `cancelled`.
+  w.server.records = [{ messageId: id, sessionId: "s", state: "cancelled", attempt: 1, revision: 1 }];
+  const again = world(w.storage, w.server);
+  await settle();
+  assert.deepEqual([again.storage.rows, again.backs, w.backs], [[], [], []]);
 });

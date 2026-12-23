@@ -87,6 +87,16 @@ try {
     await press("Retry original start");
     await page.waitFor("chat.asked('CloudAllocationRetry').length === 1");
   });
+  await step("the home page, with no computer open, sends what another page left unanswered", async () => {
+    const left = { messageId: "left-1", conversation: "ws1/chat1", createdAt: 1, content: { text: "Left behind", attachments: [], fileRefs: [], skillRefs: [], annotations: [], asGoal: false }, settings: null, intent: "run", draft: null, pick: null, files: [] };
+    const account = await page.eval("chat.account()");
+    await page.eval(`localStorage.setItem(${JSON.stringify(`zuse.web.outbox.v2:${account}:org_acme`)}, ${JSON.stringify(JSON.stringify([left]))})`);
+    await page.eval("location.reload()");
+    await new Promise(done => setTimeout(done, 500));
+    await page.waitFor("!!window.chat && chat.asked('SubmitMessage').some(c => c.submit.messageId === 'left-1' && c.workspaceId === 'ws1' && c.sessionId === 'chat1')", 60000);
+    await page.waitFor("Object.keys(localStorage).filter(key => key.startsWith('zuse.web.outbox.')).length === 0");
+    assert.deepEqual(await page.eval("chat.server.messages.map(item => item.input.text)"), ["Left behind"]);
+  });
   await page.close?.();
 
   await open(`?computer-frame=task-ws1#cloud=${encodeURIComponent(JSON.stringify({ workspaceId: "ws1", accountId: "user_ada", organizationId: "org_acme" }))}`);
@@ -170,9 +180,9 @@ try {
     await press("Remove");
     await page.waitFor("chat.asked('ActOnMessage').some(c => c.act.verb === 'cancel')");
     assert.deepEqual((await acts()).at(-1), { messageId: "m1", verb: "cancel" });
-    // Cancelled, the text is the person's draft again.
-    await page.waitFor("!document.querySelector('.cmp-queue') && document.querySelector('.cmp-input').value === 'Then update the changelog'");
-    await page.eval("(() => { const e = document.querySelector('.cmp-input'); e.focus(); e.select(); document.execCommand('delete'); })()");
+    // Removed, it is gone: nothing comes back to the composer.
+    await page.waitFor(`!${has("Then update the changelog")}`);
+    assert.equal(await page.eval("document.querySelector('.cmp-input').value"), "");
     await refresh(waiting("plan-or-credits-needed").replace("'m1'", "'m2'").replace("'q1'", "'q2'"));
     await page.waitFor(has("needs a paid plan or credits"));
     await shot("12-held");

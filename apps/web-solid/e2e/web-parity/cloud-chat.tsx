@@ -3,7 +3,7 @@
 import { setHostedBrowser } from "@/core/auth";
 import { rpc } from "@/core/connection";
 import { M } from "@/core/methods";
-import { setState } from "@/core/store";
+import { setState, state } from "@/core/store";
 import { setView } from "@/core/view";
 import { App } from "@/shell/App";
 import "@/shell/shell.css";
@@ -124,6 +124,7 @@ setState(draft => {
 if (frame) setView(draft => { draft.selectedChatId = "chat1"; draft.route = { kind: "chat" }; });
 flush();
 Object.assign(window, { chat: {
+  account: () => (state.account as { user?: { id?: string } } | null)?.user?.id,
   server, requests, row, publishQueue, transcript: publishTranscript, put,
   /** Every message ran to its end. */
   settle: () => { for (const item of server.messages) if (item.state !== "finished" && item.state !== "cancelled") put(item.messageId, { state: "finished", noticeOpen: false, canRetry: false }); },

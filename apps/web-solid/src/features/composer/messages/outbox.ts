@@ -22,6 +22,8 @@ export interface Row {
   bytes?: string;
   /** Answered with a refusal (its words) or a cancelled receipt (""): only handing the draft back is left. */
   back?: string;
+  /** The person removed it: once it is cancelled nothing goes back to the composer. */
+  discard?: boolean;
 }
 export interface Port {
   /** The cloud, not the computer: a sleeping or starting computer is online. */
@@ -104,7 +106,7 @@ export class Outbox {
   /** A file takes as long as it takes; a failed upload starts again where it stopped. */
   private async upload(row: Row, wanted: () => boolean): Promise<Content["attachments"] | Refusal | null> {
     for (let retry = 1; wanted(); retry++) {
-      if (!this.port.online()) await this.port.whenOnline();
+      while (!this.port.online()) await this.port.whenOnline();
       try { return await this.port.upload(row); } catch (error) {
         const refusal = readRefusal(error);
         if (refusal) return refusal;
@@ -116,7 +118,7 @@ export class Outbox {
   /** The same call until it is answered: an attempt, a pause that grows, the next attempt, for as long as there is a connection. */
   private async insist<T>(call: () => Promise<unknown>, wanted: () => boolean, read: (body: unknown) => T | null, attempts = Infinity): Promise<T | Refusal | null> {
     for (let retry = 1; wanted(); retry++) {
-      if (!this.port.online()) await this.port.whenOnline();
+      while (!this.port.online()) await this.port.whenOnline();
       const body = await Promise.race([call(), this.port.wait(this.timing.attemptMs)]).catch((error: unknown) => error);
       const answer = read(body) ?? readRefusal(body);
       if (answer || retry >= attempts) return answer;
@@ -127,6 +129,10 @@ export class Outbox {
   /** The only place a sent message stops being this browser's: the server has it, or the draft goes back. */
   private answered(row: Row, answer: Receipt | Refusal) {
     const chat = this.chat(row.conversation);
+    if (!("reason" in answer) && answer.state === "cancelled" && this.rows(row.conversation).find(item => item.messageId === row.messageId)?.discard) {
+      this.edit(row.messageId, null);
+      return this.port.changed(row.conversation);
+    }
     if ("reason" in answer || answer.state === "cancelled") {
       const back = this.edit(row.messageId, { back: "reason" in answer ? refusalWords(answer) : "" });
       if (back) { chat.pick ??= row.pick; this.handBack(back); }
@@ -169,17 +175,20 @@ export class Outbox {
 
   /**
    * Cancel, retry, dismiss, edit, move, send now or join the running turn. Rejects with the words to show. A cancelled
-   * message is the person's draft again, whether the server ever had it or not.
+   * message is the person's draft again, whether the server ever had it or not, unless they removed it (`discard`):
+   * that is saved first, so the answer to the cancel only ever deletes it.
    */
-  async act(conversation: string, messageId: string, verb: Verb, revision = this.chat(conversation).records.get(messageId)?.revision) {
+  async act(conversation: string, messageId: string, verb: Verb, revision = this.chat(conversation).records.get(messageId)?.revision, discard = false) {
     const bytes = JSON.stringify(actOf(verb, revision));
     // As it was when the person acted: its own answer, or a read, may change it before this act's answer is here.
     const record = this.chat(conversation).records.get(messageId);
     const was = this.rows(conversation).find(item => item.messageId === messageId);
+    if (discard) this.edit(messageId, { discard: true });
     const answer = await this.insist(() => this.port.act(conversation, messageId, bytes), () => true, readReceipt, 3);
     if (answer && !("reason" in answer) && answer.state === "cancelled" && verb.verb === "cancel") {
       const row = this.rows(conversation).find(item => item.messageId === messageId);
       if (row) this.answered(row, answer);
+      else if (discard) { /* Removed: nothing goes back. */ }
       else if (was) this.port.back(was, "");
       else if (record && record.state !== "cancelled") this.port.back({ messageId, conversation, createdAt: record.acceptedAt, content: record.input as Content, settings: null, intent: "run", draft: null, pick: null, files: [] }, "");
     }
