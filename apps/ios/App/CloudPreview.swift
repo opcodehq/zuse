@@ -10,6 +10,8 @@
     }
     /// A test's own answers, before the fixtures.
     nonisolated(unsafe) static var answers: (@Sendable (URLRequest) -> (Int, String)?)?
+    /// A test's own waits between a message's attempts.
+    nonisolated(unsafe) static var backoff: [Duration]?
     /// Where a test keeps its archives, so a second `WorkspaceModel` finds what the first saved.
     nonisolated(unsafe) static var archives: URL?
     static let baseURL = URL(string: "https://cloud-preview.zuse.invalid")!
@@ -78,6 +80,11 @@
     override func startLoading() {
       guard let url = request.url else { return }
       let (status, body) = CloudPreview.response(request)
+      // A test's way of saying that nothing came back.
+      if status == 0 {
+        client?.urlProtocol(self, didFailWithError: URLError(.timedOut))
+        return
+      }
       let response = HTTPURLResponse(
         url: url, statusCode: status, httpVersion: "HTTP/1.1",
         headerFields: ["Content-Type": "application/json"])!

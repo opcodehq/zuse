@@ -1308,6 +1308,8 @@ struct WorkspaceView: View {
                 Text(notice.text).lineLimit(2)
                 HStack {
                   Text(notice.endText).foregroundStyle(.secondary)
+                  Text(reference(notice.outcomeCode, of: notice.messageID))
+                    .foregroundStyle(.tertiary).textSelection(.enabled)
                   if notice.canRetry {
                     Button("Retry") { Task { await workspace.settle(notice, retry: true) } }
                   }
@@ -1329,6 +1331,10 @@ struct WorkspaceView: View {
                       Task { await workspace.remove(row) }
                     }
                   }
+                }
+                if let refusal = row.refusal {
+                  Text(refusal.detail(of: row.id)).foregroundStyle(.tertiary)
+                    .textSelection(.enabled)
                 }
               }.font(.caption).padding(10).frame(maxWidth: 280).background(
                 .quaternary, in: RoundedRectangle(cornerRadius: 12))
@@ -1378,6 +1384,10 @@ struct WorkspaceView: View {
   private func waiting(_ message: PendingMessage) -> String {
     if let reason = message.rejected { return "Not sent · " + reason }
     return message.delivery == .queued ? "Queued" : "Delivery unconfirmed"
+  }
+  /// What to quote when asking about a message: its code, if it has one, and its reference.
+  private func reference(_ code: String?, of messageID: String) -> String {
+    (code.map { $0 + " · " } ?? "") + "Reference: " + CloudMessages.reference(of: messageID)
   }
   /// What a cloud message still on this device waits for.
   private func waiting(_ row: OutboxRow) -> String {

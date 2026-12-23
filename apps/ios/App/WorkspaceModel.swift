@@ -958,6 +958,7 @@ private struct CloudLaunch {
         guard account.generation == accountGeneration, catalogRequest == request else { return }
         if let cached {
           cloudChats = (try? cached["chats"].decode([CloudChat].self)) ?? []
+          startOutboxes()
           // Computers are the account's; switching workspaces doesn't go back to older ones.
           if environments.isEmpty {
             environments = (try? cached["environments"].decode([RemoteEnvironment].self)) ?? []
@@ -2054,15 +2055,16 @@ private struct CloudLaunch {
     }
   }
   private var sessionModelOptions: [String: [String: String]] = [:]
-  func send() async {
-    guard canSend, await AIConsent.shared.request() else { return }
-    guard canSend, let session = selectedSession, let archive else { return }
+  /// Sends what is in the composer; the id of the message it became, when it was saved.
+  @discardableResult func send() async -> String? {
+    guard canSend, await AIConsent.shared.request() else { return nil }
+    guard canSend, let session = selectedSession, let archive else { return nil }
     draftTask?.cancel()
     let originalDraft = draft
     let submittedAttachments = attachments
     let text = originalDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !text.isEmpty || !attachments.isEmpty else { return }
-    guard let lease = sessionActivity.begin(.enqueue) else { return }
+    guard !text.isEmpty || !attachments.isEmpty else { return nil }
+    guard let lease = sessionActivity.begin(.enqueue) else { return nil }
     let generation = lease.generation
     defer { sessionActivity.end(lease) }
     do {
@@ -2072,7 +2074,7 @@ private struct CloudLaunch {
         // The message runs with what the chat shows now, whatever is picked while it is sent.
         await settingsChange?.value
         let settings = await cloudSettings(of: session)
-        guard generation == sessionGeneration else { return }
+        guard generation == sessionGeneration else { return nil }
         row = try OutboxRow(
           workspaceID: workspaceID, sessionID: session.id, text: text,
           attachments: submittedAttachments, settings: settings,
@@ -2122,13 +2124,23 @@ private struct CloudLaunch {
         }
         throw error
       }
-      guard pending != nil, generation == sessionGeneration else { return }
+      guard let pending else {
+        // What came back from an earlier message meanwhile is saved with the composer.
+        sessionActivity.end(lease)
+        if !draft.isEmpty { persistDraft(immediate: true) }
+        return row?.id
+      }
+      guard generation == sessionGeneration else { return pending.messageID }
       let pendingMessages = try await archive.load(session.id).pending
-      guard generation == sessionGeneration else { return }
+      guard generation == sessionGeneration else { return pending.messageID }
       outbox = pendingMessages
       sessionActivity.end(lease)
       await flushOutbox()
-    } catch { self.error = error.localizedDescription }
+      return pending.messageID
+    } catch {
+      self.error = error.localizedDescription
+      return nil
+    }
   }
   func respondToUI(_ message: ChatMessage, text: String) async throws {
     try await AIConsent.shared.require()
@@ -2274,9 +2286,14 @@ private struct CloudLaunch {
     if let existing = outboxes[workspaceID] { return existing }
     // Its messages stay in the workspace they were written in, under whoever is signed in now.
     let organizationID = selectedWorkspace.organizationID
+    var backoff: [Duration] = [.milliseconds(500), .seconds(1), .seconds(2), .seconds(4), .seconds(5)]
+    #if DEBUG
+      backoff = CloudPreview.backoff ?? backoff
+    #endif
     let outbox = MessageOutbox(
       workspaceID: workspaceID, store: archive,
       transport: { [weak self] in await self?.cloud(in: organizationID).raw($0, $1, body: $2) },
+      backoff: backoff,
       notify: { [weak self] event in await self?.outboxChanged(event, in: workspaceID) })
     outboxes[workspaceID] = outbox
     return outbox
@@ -2293,6 +2310,7 @@ private struct CloudLaunch {
   }
   /// Ends every sender: the account is leaving this device, or (in a test) the app is.
   func stopOutboxes() async {
+    queueTask?.cancel()
     let stopped = Array(outboxes.values)
     outboxes = [:]
     for outbox in stopped { await outbox.stop() }
@@ -2322,19 +2340,29 @@ private struct CloudLaunch {
     if let refusal = row.refusal { return "Not sent · " + refusal.words }
     return row.cancelling ? "Removing…" : "Not delivered yet. Trying again…"
   }
-  /// Removes a cloud message this device still holds. One nobody answered for goes through the
-  /// server's cancel, and comes back to the composer once that is answered; a refused one is
-  /// only its notice.
+  /// Removes a cloud message this device still holds: a refused one is only its notice; any
+  /// other is cancelled.
   func remove(_ row: OutboxRow) async {
+    guard row.refusal != nil else {
+      return await cancelMessage(row.id, in: row.sessionID, text: row.text)
+    }
     guard case .cloud(let workspaceID) = source, let outbox = outboxes[workspaceID] else { return }
+    do { try await outbox.dismiss(row.id, sessionID: row.sessionID) } catch {
+      self.error = error.localizedDescription
+    }
+  }
+  /// Cancels a message of the open cloud chat, whether or not the server has it yet. The outbox
+  /// asks the server until it answers; the text is back in the composer only once the answer is
+  /// `cancelled`. A message that already started stays as it is.
+  func cancelMessage(_ messageID: String, in sessionID: String, text: String) async {
+    guard case .cloud(let workspaceID) = source, let archive else { return }
     do {
-      if row.refusal == nil {
-        try await outbox.cancel(row.id, sessionID: row.sessionID)
-      } else {
-        try await outbox.dismiss(row.id, sessionID: row.sessionID)
-      }
+      try await messageOutbox(workspaceID, archive: archive).cancel(
+        messageID, sessionID: sessionID, text: text)
     } catch { self.error = error.localizedDescription }
   }
+  /// Whether the server's records of the open chat have this message.
+  func hasRecord(_ messageID: String) -> Bool { conversation.record(messageID) != nil }
   func stop() async {
     guard let session = selectedSession, let rpc else { return }
     if await rpc.canonical {
@@ -3098,19 +3126,14 @@ private struct CloudLaunch {
         guard let rpc else { return false }
         return try await CanonicalWorkspace(rpc).act(action, on: row, chatID: session.id)
       }
-      let verb: CloudMessages.Verb =
-        switch action {
-        case .steer: .joinTurn
-        case .send: .sendNow
-        case .remove: .cancel
-        }
-      let receipt = try await cloud.act(
-        verb, workspaceID: workspaceID, sessionID: session.id, messageID: row.messageID)
-      // It had left the queue already: the records say where it is.
-      if action == .remove, !receipt.cancelled {
-        await refreshCloudQueue(session.id, generation: generation)
-        return false
+      if action == .remove {
+        // Its text comes back to the composer when the server says it is cancelled.
+        await cancelMessage(row.messageID, in: session.id, text: row.text)
+        return true
       }
+      _ = try await cloud.act(
+        action == .steer ? .joinTurn : .sendNow, workspaceID: workspaceID,
+        sessionID: session.id, messageID: row.messageID)
       guard generation == sessionGeneration else { return true }
       queue.rows.removeAll { $0.id == row.id }
       if action != .remove {
@@ -3130,7 +3153,10 @@ private struct CloudLaunch {
   /// Takes a waiting message back into the composer.
   func rewrite(_ row: MessageQueue.Row) async {
     let generation = sessionGeneration
-    guard await act(.remove, on: row), generation == sessionGeneration else { return }
+    // A cloud chat's message comes back by itself once it is cancelled.
+    guard await act(.remove, on: row), generation == sessionGeneration, !isCloudChat else {
+      return
+    }
     let typed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
     draft = typed.isEmpty ? row.text : row.text + "\n\n" + draft
     persistDraft()
