@@ -157,18 +157,6 @@ class MessageOutbox(
         changed(conversation) { row -> row.takeUnless { it.messageId == messageId && it.refusal != null } }
     }
 
-    /** What the server has is the server's: a row with a record is done, or back in the draft. */
-    suspend fun reconcile(conversation: String, records: List<MessageRecord>) {
-        val states = records.associate { it.messageId to it.state }
-        for (row in store.read(conversation).outbox) {
-            val state = states[row.messageId] ?: continue
-            if (row.refusal != null) continue
-            if (state == MessageRecord.State.Cancelled) giveBack(conversation, row, null)
-            // Not one the person is taking back, even since this read.
-            else changed(conversation) { old -> old.takeUnless { it.messageId == row.messageId && !it.cancelling && it.refusal == null } }
-        }
-    }
-
     private suspend fun changed(conversation: String, change: (OutboxRow) -> OutboxRow?) {
         val saved = store.update(conversation) { it.copy(outbox = it.outbox.mapNotNull(change)) }
         changes.tryEmit(OutboxEvent.Changed(conversation, saved))

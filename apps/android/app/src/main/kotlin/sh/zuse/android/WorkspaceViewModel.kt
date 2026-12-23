@@ -3049,9 +3049,6 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
                     val since = known.revision
                     val page = cloud.records(workspaceId, sessionId, since)
                     if (!open()) return false
-                    // A message the server has is the server's to show; a cancelled one is a draft again.
-                    app.outbox.reconcile(key, page.records)
-                    if (!open()) return false
                     known = known.merged(page)
                 } while (page.more && known.revision != since)
                 show(known, sessionId)

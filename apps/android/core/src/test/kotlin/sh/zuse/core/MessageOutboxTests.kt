@@ -228,21 +228,6 @@ class MessageOutboxTests {
     }
 
     @Test
-    fun `a record the server has settles the row whatever became of its answer`() = runBlocking {
-        server.down = true
-        val outbox = outbox()
-        outbox.send(key, row("m1"))
-        outbox.send(key, row("m2"))
-        val records = { state: String, id: String -> listOf(assertNotNull(MessageRecord.parse(obj("messageId" to id.json(), "state" to state.json())))) }
-        outbox.reconcile(key, records("delivered", "m1"))
-        assertEquals(listOf("m2"), rows().map { it.messageId })
-        outbox.reconcile(key, records("cancelled", "m2"))
-        assertTrue(rows().isEmpty())
-        assertEquals("Text of m2", draft())
-        outbox.stop()
-    }
-
-    @Test
     fun `after a start what was saved goes again, and the server answers what it already has`() = runBlocking {
         store.remember(key)
         store.update(key) { it.copy(outbox = listOf(row("m1"), row("m2"))) }
