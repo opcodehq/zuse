@@ -113,7 +113,10 @@ pub(super) fn may_start(world: &World<'_>, command: &str) -> Result<(), String> 
         };
         let waits = matches!(seen.state, S::Waiting | S::Sealed | S::Delivered);
         let asked = world.model.known[earlier].retries_asked > 0;
-        if waits && !asked {
+        // Until cancel leaves a tombstone, a resend can bring a cancelled id
+        // back, at the end of the line.
+        let revived = world.model.known[earlier].cancelled && gaps::open(Gap::CancelReceipt);
+        if waits && !asked && !revived {
             return Err(format!(
                 "I5: {message} starts while {earlier}, accepted before it, is {:?} (attempt {})",
                 seen.state, seen.attempt
@@ -172,6 +175,11 @@ pub(super) async fn at_rest(world: &World<'_>) -> Result<(), String> {
                         ));
                     }
                 }
+                // Until every cancel is answered with a receipt, a client can
+                // stop asking after a refusal and a late copy still cancels.
+                (false, false)
+                    if gaps::open(Gap::CancelReceipt)
+                        && snapshot.messages.contains_key(&row.id) => {}
                 (false, false) => {
                     return Err(format!(
                         "I2: {} is neither a record nor a draft (outbox row {:?}, record {:?})",
