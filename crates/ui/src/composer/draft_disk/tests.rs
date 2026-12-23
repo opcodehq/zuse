@@ -370,6 +370,18 @@ fn a_refused_message_is_dropped_only_once_its_draft_is_saved(cx: &mut TestAppCon
     assert_eq!(act["params"]["verb"], "dismiss");
 }
 
+/// Close `chat` and open it again, for the same account and computer.
+fn reopen(
+    chat: &mut super::super::cloud::test_chat::Chat,
+    cx: &mut TestAppContext,
+) -> serde_json::Value {
+    let home = chat
+        .composer
+        .read_with(cx, |composer, _| composer.kept.home.clone());
+    chat.state.update(cx, |state, _| state.draft_home = home);
+    chat.reopen(cx)
+}
+
 /// Switching the workspace closes the chat. What was on its way is there
 /// when it opens again, wherever it was.
 #[gpui::test]
@@ -385,7 +397,7 @@ fn a_chat_closed_in_the_middle_of_a_send_loses_nothing(cx: &mut TestAppContext) 
     attach(&chat.composer, picture, cx);
     chat.send("Ship it", false, cx);
     chat.settle(cx);
-    let left = chat.reopen(cx);
+    let left = reopen(&mut chat, cx);
     chat.stream(&left, json!([]), cx);
     assert_eq!(chat.draft(cx), "Ship it");
     assert_eq!(staged(&chat.composer, cx)[0].bytes(), b"only here");
@@ -399,7 +411,7 @@ fn a_chat_closed_in_the_middle_of_a_send_loses_nothing(cx: &mut TestAppContext) 
     let sending = answered(&request["params"], OutgoingState::Sending);
     chat.answer(&request, sending.clone(), cx);
     let old = chat.asked(methods::WATCH_MESSAGES, cx);
-    let left = chat.reopen(cx);
+    let left = reopen(&mut chat, cx);
     let refused = OutgoingState::Refused {
         reason: "No room.".into(),
     };
