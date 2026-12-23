@@ -149,7 +149,7 @@ impl Rows {
         {
             record.observed.wished_at = self.wished_at(now);
         }
-        let operation_failed = record.observed.failure.is_some();
+        let operation_failed = self.operation_error().is_some();
         record.settle(now);
         let doing = self.doing();
         Reading {
@@ -300,6 +300,9 @@ impl Rows {
             presence,
             awake_until,
             keep_until: match self.workspace["machine_delete_due_at"].as_i64() {
+                // Its backup was admitted, so its time is over. Admission
+                // moves the column, to when it would look again.
+                _ if self.job("workspace-recovery") => 0,
                 Some(at) => at,
                 // Not known: an archive never removes a machine on a guess.
                 None if self.is("state", &["archived"]) => Millis::MAX,
@@ -435,12 +438,35 @@ impl Rows {
             } else {
                 SwapSafety::Safe
             },
-            failure: self.failure(),
+            failure: self.gave_up().or_else(|| self.operation_error()),
             ..Observed::default()
         }
     }
+    /// The older code stopped trying to bring it up, and nobody has asked for
+    /// it since. Whoever looks next must not begin all over.
+    fn gave_up(&self) -> Option<Failure> {
+        let config = self.config();
+        let failure = &config["rustResumeFailure"];
+        if !failure["pauseOperationId"].is_string()
+            || failure["pauseOperationId"] != config["rustLifecycleOperation"]["id"]
+        {
+            return None;
+        }
+        let at = failure["at"].as_i64()?;
+        if self.asked_at().is_some_and(|asked| asked > at) {
+            return None;
+        }
+        Some(Failure {
+            cause: cause::of_legacy(failure["code"].as_str().unwrap_or("")),
+            count: 1,
+            first_at: at,
+            at,
+            repaired: false,
+            given_up: true,
+        })
+    }
     /// The last error of the operation in progress, as a cause.
-    fn failure(&self) -> Option<Failure> {
+    fn operation_error(&self) -> Option<Failure> {
         let job = self
             .jobs
             .as_array()?
@@ -507,12 +533,20 @@ pub(super) fn compare(reading: &Reading, decision: &Decision) -> (Doing, Verdict
     {
         would = Doing::Sleeping;
     }
+    let version = &reading.record.observed.version;
     let verdict = match (legacy, would) {
         _ if legacy == would => Verdict::Same,
         // Both are in it; this one waits before its next try.
         (_, Doing::Waiting) if legacy != Doing::Nothing => Verdict::Same,
-        // A repair stops the runtime and starts it again.
-        (Doing::Repairing, Doing::Sleeping | Doing::Starting) => Verdict::Same,
+        // A repair stops the runtime and starts it again. The older code only
+        // makes one that a person asked for; the controller sees it through
+        // and has no wish of its own for it.
+        (Doing::Repairing, Doing::Sleeping | Doing::Starting | Doing::Nothing) => Verdict::Same,
+        // Between its machines, a rebuild wants a new one.
+        (Doing::Rebuilding, Doing::Creating) => Verdict::Same,
+        // The swap is made. The older code keeps its lease until the new
+        // version has proven itself; there is nothing left to begin.
+        (Doing::Updating, Doing::Nothing) if version.target == version.installed => Verdict::Same,
         // A message came during the sleep. The older code remembers it in a
         // marker; here the computer is simply wanted awake.
         (Doing::Sleeping, _) if reading.wake_after => Verdict::Expected,

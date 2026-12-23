@@ -88,6 +88,23 @@ async fn a_computer_with_an_older_supervisor_is_driven_by_the_older_code() {
 async fn a_computer_whose_supervisor_became_older_goes_back() {
     let lab = Lab::new(Who::Controller, true).await;
     lab.sleep().await;
+    // Until the new machine's runtime has said what it is, nothing changes.
+    for prepared in [
+        "request_config-'rustStorageEnrollment'",
+        "jsonb_set(request_config,'{rustStorageEnrollment}','{\"phase\":\"prepared\"}')",
+    ] {
+        lab.w
+            .run("CREATE TABLE kept AS SELECT request_config FROM api_cloud_workspaces")
+            .await;
+        lab.w
+            .run(&format!(
+                "UPDATE api_cloud_workspaces SET request_config={prepared}"
+            ))
+            .await;
+        let moved = lab.w.controller.apply_rollout(Switch::On, clock()).await;
+        assert_eq!(moved.unwrap(), 0, "{prepared}");
+        lab.w.run("UPDATE api_cloud_workspaces SET request_config=(SELECT request_config FROM kept); DROP TABLE kept").await;
+    }
     lab.w.run("UPDATE api_cloud_workspaces SET request_config=jsonb_set(request_config,'{rustStorageEnrollment,capabilities}',(request_config#>'{rustStorageEnrollment,capabilities}')-'rust-computer-controller-v1')").await;
     let moved = lab.w.controller.apply_rollout(Switch::On, clock()).await;
     assert_eq!(moved.unwrap(), 1);
@@ -119,15 +136,8 @@ async fn a_record_alone_does_not_let_the_controller_act() {
 }
 
 /// The same in the middle of a rebuild, whose steps are not jobs.
-///
-/// KNOWN FAULT, so it is expected to fail: `continue_operation`
-/// (`runtime/controller.rs`) runs `recreation_step` without looking for the
-/// marker, as `jobs::claim_for` and `Controller::confirm` do. The two sides
-/// still take turns at the workspace lock, so no step is done twice. When
-/// that is mended this test fails, and `should_panic` goes.
 #[tokio::test]
 #[ignore = "requires isolated localhost PostgreSQL"]
-#[should_panic(expected = "two act on this computer")]
 async fn a_record_alone_does_not_let_the_controller_go_on_with_a_rebuild() {
     let lab = Lab::new(Who::Legacy, false).await;
     lab.recreate().await;
@@ -145,7 +155,58 @@ async fn a_record_alone_does_not_let_the_controller_go_on_with_a_rebuild() {
     for _ in 0..4 {
         lab.controller_turn().await;
     }
+    // The marker went away after the turn was decided on.
+    let id: String = sqlx::query_scalar("SELECT operation_id FROM zuse_rust_computer_recreations")
+        .fetch_one(&lab.w.pool)
+        .await
+        .unwrap();
+    let late = lab.w.runtime.recreation_step(&id, clock(), true).await;
+    late.unwrap();
     assert_eq!(lab.everything().await, before, "two act on this computer");
+    lab.close().await;
+}
+
+/// The same for a backup, which begins without an operation.
+#[tokio::test]
+#[ignore = "requires isolated localhost PostgreSQL"]
+async fn a_record_alone_does_not_let_the_controller_begin_a_backup() {
+    let lab = Lab::new(Who::Legacy, false).await;
+    lab.sleep().await;
+    lab.w
+        .runtime
+        .lifecycle_action("ws-bob", &bob(), Action::Archive, None, clock())
+        .await
+        .unwrap();
+    lab.pass(25 * HOUR).await;
+    lab.w.mode(Mode::Controller).await;
+    lab.w
+        .run("UPDATE zuse_rust_computers SET mode='controller'")
+        .await;
+    let before = lab.everything().await;
+    for _ in 0..4 {
+        lab.controller_turn().await;
+    }
+    let late = lab.w.runtime.begin_recovery("ws-bob", clock(), true).await;
+    assert!(late.unwrap().is_none());
+    assert_eq!(lab.everything().await, before, "two act on this computer");
+    lab.close().await;
+}
+
+/// The older code tried a start until it gave up. Taken over then, the
+/// computer stays asleep: the tries were made. A new message is a new wish.
+#[tokio::test]
+#[ignore = "requires isolated localhost PostgreSQL"]
+async fn what_the_older_code_gave_up_on_stays_given_up() {
+    let lab = Lab::new(Who::Legacy, true).await;
+    Story::NeverStarts.tell(&lab).await;
+    let calls = lab.hw.calls();
+    lab.w.mode(Mode::Controller).await;
+    *lab.who.lock().unwrap() = Who::Controller;
+    lab.rest().await;
+    assert_eq!(lab.hw.calls(), calls, "tried again by itself");
+    *lab.hw.broken.lock().unwrap() = None;
+    lab.message("once more").await;
+    lab.wake().await;
     lab.close().await;
 }
 

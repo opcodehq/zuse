@@ -271,6 +271,7 @@ impl RuntimeControl {
         &self,
         id: &str,
         now: i64,
+        by_controller: bool,
     ) -> Result<Option<CapturePlan>, ApiError> {
         if !self.recovery_allowed(id) {
             return Ok(None);
@@ -282,6 +283,10 @@ impl RuntimeControl {
         let mut tx = self.pool.begin().await?;
         let (row, generation, _) = locked_workspace(&mut tx, id).await?;
         let config = &row["request_config"];
+        // It went to the other one since the caller looked.
+        if crate::computer::controlled(&row) != by_controller {
+            return Ok(None);
+        }
         if let Ok(mut a) = archive(&row) {
             if a.phase != ArchivePhase::Restored {
                 let op = locked_op(&mut tx, &row).await?;
@@ -866,7 +871,7 @@ impl RuntimeControl {
             // Before migration 0050: the original retention scan.
             let ids:Vec<String>=sqlx::query_scalar("SELECT w.workspace_id FROM api_cloud_workspaces w JOIN zuse_rust_control_owners o ON o.resource_kind='workspace' AND o.resource_id=w.workspace_id AND o.backend='rust' WHERE w.state='archived' AND w.desired_state='archived' AND w.provider_sandbox_id IS NOT NULL AND w.request_config->'rustComputerController' IS NULL AND (w.archive_requested_at+$2 <= $1 OR w.archive_requested_at IS NULL AND w.archive_delete_at<=$1) AND NOT EXISTS(SELECT 1 FROM zuse_rust_recovery_operations r WHERE r.workspace_id=w.workspace_id AND r.phase NOT IN ('cancelled','restored')) ORDER BY w.archive_delete_at LIMIT 10").bind(now).bind(zuse_protocol::cloud::ARCHIVE_RETENTION_MS).fetch_all(&self.pool).await?;
             for id in ids {
-                self.begin_recovery(&id, now).await?;
+                self.begin_recovery(&id, now, false).await?;
             }
             return Ok(());
         }
@@ -881,7 +886,7 @@ impl RuntimeControl {
             .await?;
         let mut failure = None;
         for id in ids {
-            let result = self.begin_recovery(&id, now).await;
+            let result = self.begin_recovery(&id, now, false).await;
             // Started, ineligible or failed: look again only after the retry
             // window. A started backup is excluded from the due query while
             // it runs; if it is later cancelled while still archived, it is

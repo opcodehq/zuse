@@ -33,7 +33,7 @@ pub(super) struct Hardware {
     /// What the next runtime launches end with; after them they succeed.
     launches: Mutex<VecDeque<(i32, &'static str)>>,
     /// Every launch ends like this, once the queue is empty.
-    broken: Mutex<Option<(i32, &'static str)>>,
+    pub broken: Mutex<Option<(i32, &'static str)>>,
     unpacked: AtomicBool,
 }
 impl Hardware {
@@ -405,6 +405,9 @@ impl Lab {
                 assert_eq!(self.everything().await, before, "the controller acted");
             }
             Who::Controller => {
+                // The rollout is read every few seconds, whatever goes on.
+                let moved = self.w.controller.apply_rollout(Switch::On, clock());
+                assert_eq!(moved.await.unwrap(), 0, "handed back half way");
                 assert!(
                     self.controller_turn().await,
                     "no turn: {}",
