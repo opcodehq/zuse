@@ -632,16 +632,20 @@ async fn required_sso_stops_other_sign_ins_but_never_the_owner_or_local_work() {
             .0,
         200
     );
-    // Agents on a member's own computer keep running.
-    let admission = f
-        .team(
-            "enforce-dana",
+    // Agents on a member's own computer keep running: that request answers
+    // the same however they signed in. (Billing isn't set up here, so the
+    // answer itself comes from the check after this one.)
+    let admission = |token: &'static str| {
+        f.team(
+            token,
             "POST",
             "/v1/workspace/admission",
             json!({"capability":"own-machines"}),
         )
-        .await;
-    assert_eq!(admission.0, 200, "{admission:?}");
+    };
+    let password = admission("enforce-dana").await;
+    assert_eq!(password, admission("enforce-dana/team").await);
+    assert_eq!(password.1["error"], "cloud_billing_writes_disabled");
 
     // The list still has the workspace, and says how to get in.
     let (_, listed) = f

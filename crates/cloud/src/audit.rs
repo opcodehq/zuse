@@ -189,6 +189,7 @@ pub(crate) fn summary(action: &str, detail: &Value) -> String {
         "workspace.defaults.update" => "Shared new chats with the workspace".into(),
         "workspace.chat.sharing" => "Changed who can open a chat".into(),
         "workspace.deletion.request" => "Asked to delete the workspace".into(),
+        "workspace.deletion.closed" => "Finished deleting the workspace".into(),
         "settings.models.update" => "Changed the model policy".into(),
         "settings.machine.update" => "Changed the shared machine setup".into(),
         "settings.environment.update" => "Changed a repository's environment".into(),
