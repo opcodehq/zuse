@@ -1,7 +1,7 @@
 //! Authenticated API command plane. No handler acquires a runtime connection.
 use super::*;
-use axum::extract::rejection::QueryRejection;
 use crate::runtime::messages::refusal;
+use axum::extract::rejection::QueryRejection;
 use zuse_protocol::messages::{Act, ReadQuery, Receipt, Records, RefusalReason, Submit, Verb};
 
 #[derive(Deserialize)]
