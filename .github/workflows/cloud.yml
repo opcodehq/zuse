@@ -239,7 +239,7 @@ jobs:
       - name: Restore unchanged source timestamps
         run: python3 scripts/ci_source_cache.py restore
       - run: sudo apt-get update && sudo apt-get install -y clang lld
-      - run: cargo test --locked --profile ci -p zuse-cloud-runtime -- --include-ignored
+      - run: cargo test --locked --profile ci -p zuse-cloud-runtime --features engine -- --include-ignored
 
       - name: Record source fingerprints for the build cache
         if: always()

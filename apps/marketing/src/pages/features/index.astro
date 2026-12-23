@@ -2,7 +2,8 @@
 import PostCard from "@/components/blog/PostCard.astro";
 import Base from "@/layouts/Base.astro";
 import { getFeatures } from "@/lib/features";
-import { getSEO } from "@/lib/seo";
+import { getSEO, siteConfig } from "@/lib/seo";
+import { createPageStructuredData } from "@/lib/structured-data/page-structured-data";
 
 const seo = getSEO({
 	title: "Zuse Features and Releases",
@@ -12,6 +13,30 @@ const seo = getSEO({
 });
 
 const posts = await getFeatures();
+const base = createPageStructuredData({
+	type: "CollectionPage",
+	path: "/features",
+	name: "Zuse Features and Releases | Zuse",
+	description: seo.description,
+});
+const structuredData = [
+	{
+		...base,
+		"@graph": [
+			...base["@graph"],
+			{
+				"@type": "ItemList",
+				"@id": `${siteConfig.url}/features#list`,
+				itemListElement: posts.map((post, i) => ({
+					"@type": "ListItem",
+					position: i + 1,
+					name: post.data.title,
+					url: `${siteConfig.url}/features/${post.id}`,
+				})),
+			},
+		],
+	},
+];
 const [featured, ...rest] = posts;
 const counts = {
 	All: posts.length,
@@ -25,7 +50,7 @@ const filters = [
 ] as const;
 ---
 
-<Base seo={seo}>
+<Base seo={seo} structuredData={structuredData}>
 	<main class="container-page pt-16 pb-28 md:pt-24">
 		<div class="grid gap-6 md:grid-cols-[1fr_auto] md:items-end">
 			<div>
