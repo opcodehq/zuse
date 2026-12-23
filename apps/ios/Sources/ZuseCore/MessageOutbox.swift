@@ -229,14 +229,14 @@ public actor MessageOutbox {
     guard !stopped else { return }
     for sessionID in (try? await store.outboxSessions()) ?? [] { kick(sessionID) }
   }
-  /// Ends every lane, as signing out or the app's own end does, and returns once none of them
-  /// can send anything more. What is saved stays saved.
-  public func stop() async {
+  /// Ends every lane, as signing out or the app's own end does. What is saved stays saved.
+  /// Once the lanes it returns have finished, nothing more can go out.
+  @discardableResult public func stop() -> [Task<Void, Never>] {
     stopped = true
     let ending = Array(lanes.values)
     lanes = [:]
     for lane in ending { lane.cancel() }
-    for lane in ending { await lane.value }
+    return ending
   }
   /// Takes a message back: the server is asked to cancel it, so that a copy still on its way
   /// never runs. Once the server says `cancelled` it is gone, or with `toEdit` a draft again.

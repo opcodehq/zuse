@@ -2375,7 +2375,9 @@ private struct CloudLaunch {
     let stopped = Array(outboxes.values)
     outboxes = [:]
     outboxListed = [:]
-    for outbox in stopped { await outbox.stop() }
+    for outbox in stopped {
+      for lane in await outbox.stop() { await lane.value }
+    }
   }
   private func outboxChanged(_ event: MessageOutbox.Event, in workspaceID: String) async {
     guard case .cloud(let open) = source, open == workspaceID, let session = selectedSession
