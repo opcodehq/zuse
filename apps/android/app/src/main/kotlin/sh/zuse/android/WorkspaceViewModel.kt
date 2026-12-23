@@ -2551,13 +2551,19 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         if (current == sessionGeneration) flushOutbox()
     }
 
-    /** Whether something here goes out by itself. */
-    private val outboxWaits: Boolean
-        get() =
-            pending.any { it.rejected == null && (!it.attempted || (cloudTakesMessages && it.request != null)) }
+    /**
+     * Whether a message goes out by itself: the server knows it by its id, so the very request it
+     * was first asked with is safe to repeat.
+     */
+    fun sendsItself(item: PendingMessage): Boolean =
+        item.rejected == null && (!item.attempted || (cloudTakesMessages && item.request != null))
+
+    /** Whether something can go now: a refused message holds the ones after it. */
+    private val outboxMoves: Boolean
+        get() = pending.firstOrNull { it.rejected != null || sendsItself(it) }?.let(::sendsItself) == true
 
     fun flushOutbox(retryId: String? = null) = action {
-        val queued = outboxWaits
+        val queued = pending.any(::sendsItself)
         if (!AIConsent.allowsFlush(retry = retryId != null, queued = queued)) return@action
         if (retryId != null) requestedRetries.add(retryId)
         if (sending) {
@@ -2581,8 +2587,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
                     val retry = requestedRetries.remove(item.id)
                     // A refused message holds the queue so later messages cannot overtake it.
                     if (item.rejected != null && !retry) break
-                    // The server knows a message by its id: one it may have goes again by itself.
-                    if (item.attempted && !retry && !(cloudTakesMessages && item.request != null)) continue
+                    if (!retry && !sendsItself(item)) continue
                     val workspaceId = (source as? Source.Cloud)?.chat?.workspaceId
                     val client = rpc
                     // Everything that can fail without the message having left comes before it is
@@ -3039,7 +3044,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
                 while (isActive && current == sessionGeneration) {
                     if (foreground && inputsReady && launches[sessionId] == null) {
                         val answered = refreshCloudQueue(sessionId, current)
-                        if (answered && cloudTakesMessages && outboxWaits) flushOutbox()
+                        if (answered && cloudTakesMessages && outboxMoves) flushOutbox()
                     }
                     val lively =
                         !inputsReady ||

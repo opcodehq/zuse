@@ -9,11 +9,15 @@ import ZuseCore
   private final class Cloud: @unchecked Sendable {
     private let lock = NSLock()
     private var records = "[]"
-    private var answer = (200, #"{"durablyAdmitted":true}"#)
+    /// What it refuses messages with; nil while it takes them.
+    private var refusal: (Int, String)?
     private var received: [JSONValue] = []
     var sent: [JSONValue] { lock.withLock { received } }
     func keep(_ records: String) { lock.withLock { self.records = records } }
-    func reply(_ status: Int, _ body: String = "{}") { lock.withLock { answer = (status, body) } }
+    func refuse(_ status: Int, _ body: String = "{}") {
+      lock.withLock { refusal = (status, body) }
+    }
+    func take() { lock.withLock { refusal = nil } }
     func handle(_ request: URLRequest) -> (Int, String)? {
       let path = request.url?.path ?? ""
       if path.hasSuffix("/task-history") {
@@ -28,7 +32,8 @@ import ZuseCore
       else { return nil }
       return lock.withLock {
         received.append(body)
-        return answer
+        return refusal
+          ?? (200, #"{"durablyAdmitted":true,"commandId":"\#(body["commandId"].string ?? "")"}"#)
       }
     }
     private static func body(of request: URLRequest) -> Data {
@@ -111,24 +116,24 @@ import ZuseCore
   }
 
   func testOpeningAnotherChatDoesNotStopASend() async throws {
-    cloud.reply(503)
+    cloud.refuse(503)
     try await open(PendingMessage(sessionID: "s", text: "Hi", messageID: "m1"))
     try await until("is trying") { !cloud.sent.isEmpty }
     model.selectSession(chat("other"))
-    cloud.reply(200, #"{"durablyAdmitted":true}"#)
+    cloud.take()
     try await until("sends it") { try await self.saved().isEmpty }
     XCTAssertNil(model.error)
   }
 
   func testARefusalSaysWhyAndCanBeTriedAgain() async throws {
-    cloud.reply(402, #"{"error":"workspace_plan_required","message":"Needs a paid plan"}"#)
+    cloud.refuse(402, #"{"error":"workspace_plan_required","message":"Needs a paid plan"}"#)
     try await open(PendingMessage(sessionID: "s", text: "Hi", messageID: "m1"))
     try await until("says why") { model.waitingMessages.first?.rejected != nil }
     XCTAssertEqual(model.waitingMessages.first?.delivery, .queued)
     let tries = cloud.sent.count
     try await Task.sleep(for: .seconds(4))
     XCTAssertEqual(cloud.sent.count, tries, "a refused message waits for the person")
-    cloud.reply(200, #"{"durablyAdmitted":true}"#)
+    cloud.take()
     await model.flushOutbox(retryID: model.waitingMessages.first?.id)
     try await until("sends it") { try await self.saved().isEmpty }
   }

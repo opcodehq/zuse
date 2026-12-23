@@ -12,7 +12,7 @@ import java.util.concurrent.CopyOnWriteArrayList
 import javax.crypto.KeyGenerator
 import javax.crypto.KeyGeneratorSpi
 import javax.crypto.SecretKey
-import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.*
 import kotlinx.serialization.json.*
 import okhttp3.mockwebserver.*
 import org.junit.*
@@ -36,8 +36,8 @@ class CloudOutboxTests {
     private val server = MockWebServer()
     private val sent = CopyOnWriteArrayList<JsonObject>()
     @Volatile private var records = "[]"
-    /** What the cloud answers a message with; null leaves it unanswered. */
-    @Volatile private var answer: MockResponse? = MockResponse().setBody("""{"durablyAdmitted":true}""")
+    /** Whether the cloud takes messages; otherwise it is out of order. */
+    @Volatile private var takes = true
     @Volatile private var reads = true
 
     private fun record(id: String, state: String, more: String = "") =
@@ -51,8 +51,10 @@ class CloudOutboxTests {
                     return MockResponse()
                         .setBody("""{"source":"admission","queuePaused":false,"messageRecordVersion":1,"messages":$records}""")
                 if (path.endsWith("/task-commands") || path.endsWith("/commands")) {
-                    sent += WireJson.parseToJsonElement(request.body.readUtf8()) as JsonObject
-                    return answer?.clone() ?: MockResponse().setResponseCode(503).setBody("{}")
+                    val body = WireJson.parseToJsonElement(request.body.readUtf8()) as JsonObject
+                    sent += body
+                    if (!takes) return MockResponse().setResponseCode(503).setBody("{}")
+                    return MockResponse().setBody("""{"durablyAdmitted":true,"commandId":${body["commandId"]}}""")
                 }
                 return MockResponse().setResponseCode(404).setBody("{}")
             }
@@ -83,19 +85,26 @@ class CloudOutboxTests {
         fail("$what; error=${model.error}, pending=${model.pending.toList()}, sent=$sent")
     }
 
-    private fun pass(millis: Long) = repeat((millis / 50).toInt()) {
-        shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(50))
-        Thread.sleep(2)
+    /** The vault's lock may wait for something on the main thread, so that keeps going meanwhile. */
+    private fun <T> vault(read: suspend Vault.() -> T): T {
+        val answer = CoroutineScope(Dispatchers.IO).async { app.vault.read() }
+        while (!answer.isCompleted) {
+            shadowOf(Looper.getMainLooper()).idle()
+            Thread.sleep(1)
+        }
+        return runBlocking { answer.await() }
     }
 
-    private fun saved() = runBlocking { app.vault.readMetadata(key).pending }
+    private fun saved() = vault { readMetadata(key).pending }
 
     private fun open(vararg pending: PendingMessage) {
-        runBlocking { app.vault.updateMetadata(key) { it.copy(pending = pending.toList()) } }
+        vault { updateMetadata(key) { it.copy(pending = pending.toList()) } }
         model = WorkspaceViewModel(app)
         until("signs in") { model.signedIn }
         model.openCloud(chat)
-        until("opens") { model.inputsReady }
+        until("opens") { model.inputsReady && model.cloudTakesMessages }
+        // The lists of this cloud answer nothing, which isn't what is tested.
+        model.error = null
     }
 
     private fun message(id: String) = PendingMessage("p-$id", id, "s", id)
@@ -122,11 +131,12 @@ class CloudOutboxTests {
 
     @Test
     fun anUnansweredMessageKeepsTryingWithoutAnAlert() {
-        answer = null
+        takes = false
         open(message("m1"))
         until("gives up a round of attempts and starts another") { sent.size > 13 }
         assertEquals(1, sent.toSet().size)
-        assertNull(model.error)
+        // Its row says so. (The lists of this cloud answer nothing, which is another matter.)
+        assertNotEquals("Couldn’t reach the cloud. Try again.", model.error)
         records = "[${record("m1", "accepted")}]"
         until("learns that one landed") { model.pending.isEmpty() && model.recordedMessages.size == 1 }
         assertTrue(saved().isEmpty())
@@ -136,8 +146,6 @@ class CloudOutboxTests {
     fun removingAMessageThatLandedStopsItOnTheServer() {
         // It went out through the computer, so there is no request to repeat.
         open(message("m1").copy(attempted = true))
-        until("reads") { model.cloudTakesMessages }
-        pass(500)
         records = "[${record("m1", "held", ""","heldReason":"turn-running"""")}]"
         model.removePending("p-m1")
         until("removes it there") { sent.any { it.field("action").text("type") == "delete" } }
@@ -148,11 +156,9 @@ class CloudOutboxTests {
     @Test
     fun aMessageIsKeptWhenNobodyCanSayWhetherItLanded() {
         open(message("m1").copy(attempted = true))
-        until("reads") { model.cloudTakesMessages }
-        pass(500)
         reads = false
         model.removePending("p-m1")
-        until("says so") { model.error != null }
+        until("says so") { model.error?.contains("Couldn’t check") == true }
         assertEquals(1, saved().size)
     }
 
@@ -166,11 +172,11 @@ class CloudOutboxTests {
 
     @Test
     fun switchingChatsDoesNotStopASend() {
-        answer = null
+        takes = false
         open(message("m1"))
         until("is trying") { sent.isNotEmpty() }
         model.selectSession(Session("other", "p", "Other", providerId = "", model = ""))
-        answer = MockResponse().setBody("""{"durablyAdmitted":true}""")
+        takes = true
         until("sends it") { saved().isEmpty() }
         assertEquals(1, sent.toSet().size)
     }
