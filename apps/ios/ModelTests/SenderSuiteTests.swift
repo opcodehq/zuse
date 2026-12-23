@@ -89,6 +89,8 @@ import ZuseCore
     let session: String
     let text: String
     let files: [JSONValue]
+    /// Its draft went out again as another message.
+    var sentAgain = false
   }
 
   nonisolated(unsafe) private static var server: Process?
@@ -169,7 +171,7 @@ import ZuseCore
 
   func testEveryScenarioAndEachWithTheAppKilledAtEveryStep() async throws {
     let wire = try XCTUnwrap(Self.wire, Self.problem ?? "no server")
-    XCTAssertGreaterThanOrEqual(Self.scenarios.count, 27, "scenarios read")
+    XCTAssertGreaterThanOrEqual(Self.scenarios.count, 29, "scenarios read")
     AIConsent.shared.allowed = true
     CloudPreview.answers = { wire.forward($0) }
     var ran = 0
@@ -293,6 +295,29 @@ import ZuseCore
       sent[label] = Sent(
         id: id, workspace: workspace, session: session, text: step["text"].string ?? "",
         files: files)
+    case "send-draft":
+      // The draft a message became goes out as a new one: its text changed, its files as
+      // they are, uploaded by nobody again.
+      guard let of = sent[step["of"].string ?? ""] else { return false }
+      if opened.last.map({ $0 != (of.workspace, of.session) }) ?? true {
+        await open(of.workspace, of.session)
+      }
+      let drafted = await until { self.model.draft.contains(of.text) }
+      guard drafted else {
+        failures.append("no draft of \(step["of"].string ?? "?") to send")
+        return false
+      }
+      let files = model.attachments
+      model.draft = step["text"].string ?? ""
+      guard let id = await model.send() else {
+        failures.append("send-draft \(label) saved nothing: \(model.error ?? "-")")
+        return false
+      }
+      sent[step["of"].string ?? ""]?.sentAgain = true
+      sent[label] = Sent(
+        id: id, workspace: of.workspace, session: of.session, text: step["text"].string ?? "",
+        files: files)
+      if files != of.files { failures.append("\(label) went without the files of its draft") }
     case "act":
       guard let message = sent[label] else { return false }
       if step["verb"].string == "edit" {
@@ -321,9 +346,14 @@ import ZuseCore
       if opened.last.map({ $0 != (message.workspace, message.session) }) ?? true {
         await open(message.workspace, message.session)
       }
-      // The suite's cancel is the one that takes a message back to write it again.
+      // A person takes back what the chat shows: a row of this device, or the server's record.
+      _ = await until {
+        if self.model.hasRecord(message.id) { return true }
+        return await self.place(message) == "sending"
+      }
+      // Remove discards; otherwise the message is taken back to be written again.
       await model.cancelMessage(
-        message.id, in: message.session, text: message.text, toEdit: true)
+        message.id, in: message.session, text: message.text, toEdit: !step["discard"].bool)
     case "kill": await kill(wire)
     case "restart": await restart()
     case "offline": wire.offline = true
@@ -410,7 +440,11 @@ import ZuseCore
         continue
       }
       let here = await place(message)
-      if here != end.string {
+      // A draft that went out again is no draft any more; a discarded message is nowhere.
+      let wanted =
+        end.string == "discarded" || (end.string == "draft" && message.sentAgain)
+        ? "record" : end.string
+      if here != wanted {
         wrong.append("\(label) is \(here) here, expected \(end.string ?? "?")")
       }
       // A record is shown from the records read, where its chat is the open one.
@@ -418,7 +452,14 @@ import ZuseCore
       if end.string == "record", isOpen, !model.hasRecord(message.id) {
         wrong.append("\(label) is not among the records read")
       }
-      if end.string == "draft", isOpen, !model.draft.contains(message.text) {
+      if end.string == "discarded", isOpen,
+        model.sendingMessages.contains(where: { $0.content["text"].string == message.text })
+          || model.queuedMessages.contains(where: { $0.id == message.id })
+          || model.unansweredMessages.contains(where: { $0.id == message.id })
+      {
+        wrong.append("\(label) is still shown")
+      }
+      if end.string == "draft", !message.sentAgain, isOpen, !model.draft.contains(message.text) {
         wrong.append("\(label) is not in the composer")
       }
     }
