@@ -57,6 +57,7 @@ members = [
     "crates/harness-extensions",
     "crates/model-accounts",
     "crates/browser-page",
+    "crates/message-trace",
 ]
 
 [workspace.package]
