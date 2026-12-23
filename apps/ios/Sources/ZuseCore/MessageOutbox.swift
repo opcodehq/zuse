@@ -36,6 +36,19 @@ public struct OutboxRow: Codable, Identifiable, Sendable, Equatable {
       settings: settings, intent: followUp ? .queue : .run)
   }
   /// As its chat shows it until the server's record takes its place.
+  /// A row that only asks the server to cancel a message it already has.
+  public init(cancelling messageID: String, workspaceID: String, sessionID: String, text: String)
+  {
+    self.messageID = messageID
+    self.workspaceID = workspaceID
+    self.sessionID = sessionID
+    self.text = text
+    attachments = []
+    followUp = false
+    createdAt = Date()
+    body = ""
+    cancelling = true
+  }
   public var preview: ChatMessage? {
     PendingMessage(sessionID: sessionID, text: text, messageID: messageID).preview
   }
@@ -101,6 +114,20 @@ extension ArchiveStore {
     if record.outbox?.isEmpty == true { try self.index(sessionID, has: false) }
     return row
   }
+  /// Marks a row as being cancelled; a message that has no row gets one that only cancels.
+  public func cancelOutbox(_ row: OutboxRow) throws {
+    try index(row.sessionID, has: true)
+    var record = try load(row.sessionID)
+    var rows = record.outbox ?? []
+    if let index = rows.firstIndex(where: { $0.id == row.id }) {
+      guard rows[index].refusal == nil else { return }
+      rows[index].cancelling = true
+    } else {
+      rows.append(row)
+    }
+    record.outbox = rows
+    try save(record, sessionID: row.sessionID)
+  }
   /// Messages an earlier version of the app left in a cloud chat go out under the ids they had.
   public func adoptPending(_ sessionID: String, workspaceID: String) throws {
     var record = try load(sessionID)
@@ -139,6 +166,8 @@ public actor MessageOutbox {
   private let store: ArchiveStore
   private let transport: Transport
   private let wait: @Sendable (Duration) async -> Void
+  /// How long to wait after each unanswered attempt; the last repeats.
+  private let backoff: [Duration]
   private let notify: @Sendable (Event) async -> Void
   private var lanes: [String: Task<Void, Never>] = [:]
   /// Chats whose rows changed since their lane last looked.
@@ -149,6 +178,7 @@ public actor MessageOutbox {
 
   public init(
     workspaceID: String, store: ArchiveStore, transport: @escaping Transport,
+    backoff: [Duration] = [.milliseconds(500), .seconds(1), .seconds(2), .seconds(4), .seconds(5)],
     wait: @escaping @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) },
     notify: @escaping @Sendable (Event) async -> Void = { _ in }
   ) {
@@ -156,6 +186,7 @@ public actor MessageOutbox {
     self.store = store
     self.transport = transport
     self.wait = wait
+    self.backoff = backoff
     self.notify = notify
   }
 
@@ -168,7 +199,7 @@ public actor MessageOutbox {
   /// Picks up every chat with rows: at launch, and whenever the app is in front again.
   public func start() async {
     guard !stopped else { return }
-    for sessionID in (try? await store.outboxSessions()) ?? [] { kick(sessionID) }
+    for sessionID in (try? await store.outboxSessions()) ?? [] { kick(sessionID, launch: true) }
   }
   /// Ends every lane, as signing out or the app's own end does. What is saved stays saved.
   public func stop() {
@@ -176,14 +207,12 @@ public actor MessageOutbox {
     for lane in lanes.values { lane.cancel() }
     lanes = [:]
   }
-  /// Removes a message nobody answered for: the server is asked to cancel it, so a copy that
-  /// arrives late doesn't run.
-  public func cancel(_ messageID: String, sessionID: String) async throws {
-    try await store.settleOutbox(messageID, sessionID: sessionID) {
-      var row = $0
-      row.cancelling = true
-      return row
-    }
+  /// Removes a message: the server is asked to cancel it, so that a copy still on its way never
+  /// runs, and its text comes back once the server says `cancelled`. Saved first, like a send.
+  public func cancel(_ messageID: String, sessionID: String, text: String) async throws {
+    try await store.cancelOutbox(
+      OutboxRow(
+        cancelling: messageID, workspaceID: workspaceID, sessionID: sessionID, text: text))
     ZuseTrace.log("outbox", "message=\(messageID) cancelling")
     await notify(.changed(sessionID: sessionID))
     kick(sessionID)
@@ -197,7 +226,10 @@ public actor MessageOutbox {
   public func reconcile(sessionID: String, records: [MessageRecord]) async {
     guard let rows = try? await store.outbox(sessionID) else { return }
     for row in rows where row.refusal == nil {
-      guard let record = records.first(where: { $0.messageID == row.messageID }) else { continue }
+      guard let record = records.first(where: { $0.messageID == row.messageID }),
+        // A cancel is the server's to answer, not a read's.
+        !row.cancelling || record.state == .cancelled
+      else { continue }
       await settle(row, cancelled: record.state == .cancelled)
     }
   }
@@ -206,18 +238,19 @@ public actor MessageOutbox {
     ((try? await store.outbox(sessionID)) ?? [], unanswered)
   }
 
-  private func kick(_ sessionID: String) {
+  private func kick(_ sessionID: String, launch: Bool = false) {
     kicked.insert(sessionID)
     guard !stopped, lanes[sessionID] == nil else { return }
-    lanes[sessionID] = Task { await run(sessionID) }
+    lanes[sessionID] = Task { await run(sessionID, launch: launch) }
   }
-  private func run(_ sessionID: String) async {
-    await readFirst(sessionID)
-    var delay = Duration.milliseconds(500)
+  private func run(_ sessionID: String, launch: Bool) async {
+    // Rows from an earlier launch may be the server's already.
+    if launch { await readFirst(sessionID) }
+    var misses = 0
     while !stopped, !Task.isCancelled {
       kicked.remove(sessionID)
       guard let rows = try? await store.outbox(sessionID) else {
-        await wait(delay)
+        await wait(backoff.last ?? .seconds(5))
         continue
       }
       guard let row = rows.first(where: { $0.refusal == nil }) else {
@@ -226,10 +259,10 @@ public actor MessageOutbox {
         break
       }
       if await attempt(row) {
-        delay = .milliseconds(500)
+        misses = 0
       } else {
-        await wait(delay)
-        delay = min(delay * 2, .seconds(5))
+        await wait(backoff[min(misses, backoff.count - 1)])
+        misses += 1
       }
     }
     if !stopped { lanes[sessionID] = nil }
@@ -249,6 +282,10 @@ public actor MessageOutbox {
   }
   /// True once the server answered for the row.
   private func attempt(_ row: OutboxRow) async -> Bool {
+    ZuseTrace.log(
+      "outbox",
+      "\(row.cancelling ? "cancel_sent" : "submit_sent") message_id=\(row.messageID)"
+        + " ref=\(CloudMessages.reference(of: row.messageID))")
     let reply =
       row.cancelling
       ? await transport(
@@ -267,7 +304,9 @@ public actor MessageOutbox {
       return await settle(row, cancelled: receipt.cancelled)
     case .refusal(let refusal) where row.cancelling:
       ZuseTrace.log("outbox", "message=\(row.messageID) cancel refused code=\(refusal.code)")
+      // A message that was only ever a cancel has nothing else to ask.
       return await change(row) {
+        guard !$0.body.isEmpty else { return nil }
         var row = $0
         row.cancelling = false
         return row

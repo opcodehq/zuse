@@ -184,7 +184,7 @@ private struct Bench {
   let outbox = bench.outbox(bench.gated(online))
   try await outbox.send(try bench.row("m1"))
   try await Task.sleep(for: .milliseconds(30))
-  try await outbox.cancel("m1", sessionID: "s")
+  try await outbox.cancel("m1", sessionID: "s", text: "Hi")
   // Not a draft yet: nobody has answered.
   var saved = try await bench.store.load("s")
   #expect(saved.draft == "" && saved.outbox?.first?.cancelling == true)
@@ -212,7 +212,7 @@ private struct Bench {
   }
   try await outbox.send(try bench.row("m1"))
   try await bench.until("accepted") { bench.fake.accepted == ["m1"] }
-  try await outbox.cancel("m1", sessionID: "s")
+  try await outbox.cancel("m1", sessionID: "s", text: "Hi")
   try await bench.quiet()
   let saved = try await bench.store.load("s")
   #expect(bench.fake.accepted == ["m1"] && saved.draft == "" && bench.fake.cancelsAsked == 1)
