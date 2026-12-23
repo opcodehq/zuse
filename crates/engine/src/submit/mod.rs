@@ -584,13 +584,13 @@ impl Submit {
                 let sent = Arc::new(AtomicU64::new(0));
                 let (done, placed) = watch::channel(None);
                 let (server, timing) = (self.0.server.clone(), self.0.timing.clone());
-                let (to, id, file, up) = (to.clone(), id.clone(), file.clone(), sent.clone());
+                let (lane, id, file, up) = (to.clone(), id.clone(), file.clone(), sent.clone());
                 let total = size(&file);
                 let upload = async move {
                     let mut tries = 0;
                     let placed = loop {
                         tries += 1;
-                        match server.upload(&to, &id, &id, &file, &up).await {
+                        match server.upload(&lane, &id, &id, &file, &up).await {
                             Ok(placed) => break Ok(placed),
                             Err(UploadFailed::NoAnswer(_)) if tries < AHEAD_TRIES => {
                                 tokio::time::sleep(timing.wait(tries)).await;
@@ -630,10 +630,10 @@ impl Submit {
                         // Held open: the app lets go by dropping it.
                         return std::future::pending().await;
                     }
-                    let done = tokio::select! {
-                        done = placed.wait_for(Option::is_some) => done.is_ok(),
-                        () = tokio::time::sleep(PROGRESS_EVERY) => placed.borrow().is_some(),
-                    };
+                    let ended = tokio::time::timeout(PROGRESS_EVERY, async {
+                        placed.wait_for(Option::is_some).await.is_ok()
+                    });
+                    let done = ended.await.unwrap_or(false);
                     let up = match (done, &*placed.borrow()) {
                         (true, Some(Ok(_))) => total,
                         _ => sent.load(Ordering::Relaxed).min(total),

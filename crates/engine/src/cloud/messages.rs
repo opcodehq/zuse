@@ -388,7 +388,7 @@ async fn to_storage(
     // The engine seals the bytes and puts them in storage itself: a service
     // that can't hand out links refuses the file.
     let size = bytes.len();
-    let parts: Vec<Value> = chunks
+    let parts: Vec<(Value, u64)> = chunks
         .into_iter()
         .enumerate()
         .map(|(seq, chunk)| {
