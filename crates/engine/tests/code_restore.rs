@@ -631,6 +631,7 @@ async fn a_restore_waits_for_no_one_and_says_why_it_is_unavailable() {
 
     // The commit the saved state leans on is gone from the repository.
     git(&world.root, &["checkout", "-q", "--orphan", "fresh"]);
+    write(&world.root, "old.txt", "different\n");
     git(&world.root, &["add", "-A"]);
     git(&world.root, &["commit", "-q", "-m", "fresh"]);
     git(&world.root, &["branch", "-D", "main"]);

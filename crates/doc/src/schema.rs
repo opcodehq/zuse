@@ -1191,6 +1191,7 @@ fn push_part(parts: &LoroList, part: &MessagePart) -> Result<(), DocError> {
         ("sourceChatId", &doc_part.source_chat_id),
         ("sourceTitle", &doc_part.source_title),
         ("destination", &doc_part.destination),
+        ("messageId", &doc_part.message_id),
     ] {
         if let Some(value) = value {
             map.insert(key, value.as_str())?;
@@ -1198,6 +1199,12 @@ fn push_part(parts: &LoroList, part: &MessagePart) -> Result<(), DocError> {
     }
     if let Some(back) = doc_part.back {
         map.insert("back", back)?;
+    }
+    if let Some(message_at) = doc_part.message_at {
+        map.insert("messageAt", message_at)?;
+    }
+    if let Some(undone) = doc_part.undone {
+        map.insert("undone", undone)?;
     }
     if let Some(output) = &doc_part.output {
         map.insert("output", output.as_str())?;
@@ -1890,6 +1897,30 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn a_code_restore_round_trips_through_the_doc() {
+        let doc = SessionDoc::init("chat-1").unwrap();
+        let part = |undone| MessagePart::CodeRestored {
+            id: "restore".into(),
+            message_id: "reply".into(),
+            message_at: 1_700_000_000_000,
+            undone,
+        };
+        doc.push_message(&SessionMessageEntry {
+            id: "restore".into(),
+            role: MessageRole::System,
+            parts: vec![part(false), part(true)],
+            created_at: 1,
+            device_id: "dev".into(),
+            status: Some(MessageStatus::Complete),
+            continuation_of: None,
+            duration_ms: None,
+        })
+        .unwrap();
+        let entries = doc.read_entries().unwrap();
+        assert_eq!(entries[0].parts, [part(false), part(true)]);
     }
 
     #[test]
