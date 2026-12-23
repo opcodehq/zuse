@@ -1,14 +1,26 @@
-//! Server-held attachments live in object storage only until the computer has
-//! them. Lifecycle of one asset:
+//! Server-held attachments live in object storage only while a message that
+//! names them may still run (I7). Lifecycle of one asset:
 //!
-//!   uploading -> ready -> (bound by commands / queued messages)
-//!     -> delivered: the turn of a binding command can't run again (it
-//!        completed, was stopped, or its failure was dismissed), and no other
-//!        command or queued message still needs it. With automatic and asked
-//!        retries turned off, as soon as the turn is reported running
+//!   uploading -> ready -> (held by commands / queued messages)
+//!     -> delivered: a command that held it is over ([`OVER`]), and no other
+//!        command or queued message still needs it ([`live_hold`])
 //!     -> releasing -> released (objects deleted; the row keeps metadata only)
 //!
 //!   uploading | ready -> expired after `UNDELIVERED_ASSET_TTL_MS` -> releasing
+//!
+//! What an attempt means for its files is decided here and nowhere else:
+//!
+//! | the attempt                                             | its files |
+//! |---------------------------------------------------------|-----------|
+//! | not ended                                               | kept      |
+//! | failed or interrupted, shows Retry (`notice_open`)       | kept      |
+//! | finished                                                | let go    |
+//! | started, then stopped, or dismissed after it failed     | let go    |
+//! | ended before it started, and nobody can retry it        | until expiry: its text is a draft again, and may be sent with them |
+//!
+//! A message that runs again holds them as a queued message, then as its next
+//! attempt, so no retry finds them gone. Callers say only that an attempt
+//! changed ([`RuntimeControl::settle_command_assets_tx`]).
 //!
 //! The decision is made inside the SQL transaction that records the fact; the
 //! object deletes run after commit, never under a lock. `releasing` is durable,
@@ -22,10 +34,12 @@ pub const UNDELIVERED_ASSET_TTL_MS: i64 = 7 * 86_400_000;
 pub const STALE_CHUNK_CIPHERTEXT_MS: i64 = 86_400_000;
 const SWEEP_BATCH: i64 = 16;
 /// A command that may still fetch its files: admitted but not yet running.
-const FETCHES: &str = "e.state IN ('queued','starting')";
 /// Or one whose message can run again: a retry fetches them once more, maybe
 /// on another disk.
 const FETCHES_OR_RETRIES: &str = "(e.state IN ('queued','starting') OR (e.message_id IS NOT NULL AND (e.state IN ('running','waiting-input') OR (e.state IN ('failed','outcome-unknown') AND e.notice_open))))";
+/// The attempt `e` is over and its computer had its files: nothing fetches
+/// them for it again.
+const OVER: &str = "(e.state='completed' OR (e.started_at IS NOT NULL AND (e.state='cancelled' OR (e.state IN ('failed','outcome-unknown') AND NOT e.notice_open))))";
 
 #[derive(Clone, Copy)]
 pub(in crate::runtime) enum Holder<'a> {
@@ -39,12 +53,7 @@ pub(in crate::runtime) enum Holder<'a> {
 impl RuntimeControl {
     /// The hold `h` keeps its file.
     fn live_hold(&self) -> String {
-        use crate::runtime::messages::Part;
-        let command = if self.message_parts.on(Part::Retries) {
-            FETCHES_OR_RETRIES
-        } else {
-            FETCHES
-        };
+        let command = FETCHES_OR_RETRIES;
         format!(
             "h.delivered_at IS NULL AND ((h.kind='queue' AND EXISTS(SELECT 1 FROM zuse_rust_task_command_queue q WHERE q.workspace_id=h.workspace_id AND q.session_id=h.session_id AND q.queue_id=h.holder AND q.state IN ('queued','carried'))) OR (h.kind='command' AND EXISTS(SELECT 1 FROM zuse_rust_task_command_execution e WHERE e.workspace_id=h.workspace_id AND e.command_id=h.holder AND {command})))"
         )
@@ -117,24 +126,24 @@ impl RuntimeControl {
         Ok(())
     }
 
-    /// Called with a command's accepted execution report. `delivered` means
-    /// nothing will fetch its files again. Returns assets to delete after commit.
+    /// A command's attempt changed: it ended, or someone dismissed it. Its
+    /// files are let go when it is [`OVER`]. Returns assets to delete after
+    /// commit.
     pub(in crate::runtime) async fn settle_command_assets_tx(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         workspace: &str,
         command: &str,
-        delivered: bool,
         now: i64,
     ) -> Result<Vec<String>, ApiError> {
         if !self.asset_release_ready(&mut **tx).await? {
             return Ok(vec![]);
         }
-        let assets: Vec<String> = if delivered {
-            sqlx::query_scalar("UPDATE zuse_rust_launch_asset_holds SET delivered_at=COALESCE(delivered_at,$3) WHERE workspace_id=$1 AND kind='command' AND holder=$2 RETURNING asset_id").bind(workspace).bind(command).bind(now).fetch_all(&mut **tx).await?
-        } else {
-            sqlx::query_scalar("SELECT asset_id FROM zuse_rust_launch_asset_holds WHERE workspace_id=$1 AND kind='command' AND holder=$2").bind(workspace).bind(command).fetch_all(&mut **tx).await?
-        };
+        sqlx::query(&format!("UPDATE zuse_rust_launch_asset_holds h SET delivered_at=COALESCE(h.delivered_at,$3) FROM zuse_rust_task_command_execution e WHERE h.workspace_id=$1 AND h.kind='command' AND h.holder=$2 AND e.workspace_id=h.workspace_id AND e.command_id=h.holder AND {OVER}"))
+            .bind(workspace).bind(command).bind(now).execute(&mut **tx).await?;
+        // One that is not over may still have been the last to hold a file
+        // another command delivered.
+        let assets: Vec<String> = sqlx::query_scalar("SELECT asset_id FROM zuse_rust_launch_asset_holds WHERE workspace_id=$1 AND kind='command' AND holder=$2").bind(workspace).bind(command).fetch_all(&mut **tx).await?;
         self.release_delivered_tx(tx, workspace, &assets, now).await
     }
 
@@ -224,6 +233,7 @@ impl RuntimeControl {
             worked = true;
         }
         tx.commit().await?;
+        self.wrote("release")?;
         // A delivered asset may have waited on another command that has since
         // ended without fetching it, or on a queued message since removed.
         let live = self.live_hold();

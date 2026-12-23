@@ -1,12 +1,13 @@
 //! A message that failed or was interrupted runs again: by itself when its
-//! computer was lost under it, or when a person asks.
+//! computer was lost under it before the turn did anything ([`due`]), or when
+//! a person asks.
 use super::*;
 use crate::runtime::assets::Holder;
 use crate::runtime::capabilities::RuntimeCapabilities;
 use zuse_protocol::failure_class::FailureClass;
 
 /// Times an interrupted message runs again without anyone asking. After that
-/// only a person retries it.
+/// only a person retries it. A person's Retry is an attempt too.
 const AUTOMATIC: i64 = 3;
 /// How an attempt reads whose computer was lost under it. Every other end is
 /// the agent's or a person's: repeating it by itself would repeat the failure,
@@ -34,6 +35,35 @@ fn cut_off(cause: Option<&str>) -> bool {
     )
 }
 
+/// The automatic-retry rule (I4): whether the server runs `message` again by
+/// itself after this ended `attempt` of it (both as stored rows). Only when
+/// all hold:
+/// 1. the computer was lost under it ([`LOST`]): not the agent's failure, not
+///    a person's Stop;
+/// 2. it provably did nothing: its last report says it had not acted, or it
+///    says nothing about that (a runtime from before `acted`) and it never
+///    reported running. Running again what acted could do it twice;
+/// 3. it is not past its third automatic retry.
+///
+/// Otherwise it stays interrupted and shows Retry. [`retry_lost_tx`] applies
+/// this in the transaction that ends the attempt, so an interrupted message
+/// anyone reads is one that is not retried by itself.
+///
+/// [`retry_lost_tx`]: RuntimeControl::retry_lost_tx
+pub(in crate::runtime) fn due(message: &Value, attempt: &Value) -> bool {
+    let lost = matches!(
+        attempt["state"].as_str(),
+        Some("failed" | "outcome-unknown")
+    ) && attempt["error_code"]
+        .as_str()
+        .is_some_and(|code| LOST.contains(&code));
+    let did_nothing = match attempt["acted"].as_bool() {
+        Some(acted) => !acted,
+        None => attempt["started_at"].is_null(),
+    };
+    lost && did_nothing && message["attempt"].as_i64().unwrap_or(1) <= AUTOMATIC
+}
+
 /// How a waiting message's next attempt is sent.
 pub(in crate::runtime) struct SentAs {
     /// The message id its computer sees.
@@ -50,8 +80,7 @@ impl RuntimeControl {
     /// started has given up what it had, and says nothing more about it.
     pub(in crate::runtime) fn keeps_unstarted(&self, workspace: &Value) -> bool {
         let config = &workspace["request_config"];
-        self.message_parts.on(Part::Redelivery)
-            && self.retries_messages(workspace)
+        self.retries_messages(workspace)
             && config[KEEPS].is_i64()
             && config[KEEPS] == config["runtimeGeneration"]
     }
@@ -91,8 +120,8 @@ impl RuntimeControl {
     }
 
     /// Send again, as their next attempt, the messages whose computer was lost
-    /// under these commands. Not one that ran out of retries, that a person
-    /// stopped, or that a chat app sent: the chat app asks again itself.
+    /// under these commands before they did anything ([`due`]), whoever sent
+    /// them and whatever runtime they were on. Not one a person stopped.
     /// Returns the commands that were retried.
     pub(in crate::runtime) async fn retry_lost_tx(
         &self,
@@ -101,17 +130,19 @@ impl RuntimeControl {
         commands: &[String],
         now: i64,
     ) -> Result<Vec<String>, ApiError> {
-        if commands.is_empty()
-            || !self.message_parts.on(Part::Retries)
-            || !self.retries_messages(workspace)
-        {
+        if commands.is_empty() {
             return Ok(vec![]);
         }
         let id = required(workspace, "workspace_id")?;
-        let lost: Vec<Value> = sqlx::query_scalar("SELECT to_jsonb(q) FROM zuse_rust_task_command_queue q JOIN zuse_rust_task_command_execution e ON e.workspace_id=q.workspace_id AND e.command_id=q.claimed_command_id JOIN zuse_rust_task_command_sessions s ON s.workspace_id=q.workspace_id AND s.session_id=q.session_id WHERE q.workspace_id=$1 AND q.claimed_command_id=ANY($2) AND q.state='claimed' AND q.attempt<=$3 AND q.origin IS DISTINCT FROM 'chat' AND s.state='active' AND NOT s.queue_paused AND e.state IN ('failed','outcome-unknown') AND e.error_code=ANY($4) ORDER BY q.position,q.queue_id FOR UPDATE OF q")
-            .bind(id).bind(commands).bind(AUTOMATIC).bind(&LOST[..]).fetch_all(&mut **tx).await?;
+        // Each goes to the head of its queue: the last of them first, so they
+        // end up in the order they were sent.
+        let ended: Vec<(Value, Value)> = sqlx::query_as("SELECT to_jsonb(q),to_jsonb(e) FROM zuse_rust_task_command_queue q JOIN zuse_rust_task_command_execution e ON e.workspace_id=q.workspace_id AND e.command_id=q.claimed_command_id JOIN zuse_rust_task_command_sessions s ON s.workspace_id=q.workspace_id AND s.session_id=q.session_id WHERE q.workspace_id=$1 AND q.claimed_command_id=ANY($2) AND q.state='claimed' AND s.state='active' AND NOT s.queue_paused ORDER BY q.position DESC,q.queue_id DESC FOR UPDATE OF q")
+            .bind(id).bind(commands).fetch_all(&mut **tx).await?;
         let mut retried = vec![];
-        for message in &lost {
+        for (message, _) in ended
+            .iter()
+            .filter(|(message, attempt)| due(message, attempt))
+        {
             let session = required(message, "session_id")?;
             if self
                 .again_tx(tx, workspace, session, message, now)
@@ -183,17 +214,12 @@ impl RuntimeControl {
         &self,
         tx: &mut Transaction<'_, Postgres>,
         workspace: &Value,
-        sender: &crate::access::Access,
         request: &wire::Request,
-        origin: Origin,
         now: i64,
     ) -> Result<Accepted, ApiError> {
         let wire::Action::Retry { message_id } = &request.action else {
             return Err(error("cloud_task_message_not_retryable"));
         };
-        if !self.message_parts.on(Part::Retries) {
-            return Err(error("cloud_task_message_not_retryable"));
-        }
         let (id, session) = (required(workspace, "workspace_id")?, &request.session_id);
         let message: Option<Value> = sqlx::query_scalar("SELECT to_jsonb(q) FROM zuse_rust_task_command_queue q WHERE workspace_id=$1 AND session_id=$2 AND message_id=$3 AND state<>'deleted' FOR UPDATE")
             .bind(id).bind(session).bind(message_id).fetch_optional(&mut **tx).await?;
@@ -202,19 +228,16 @@ impl RuntimeControl {
             self.again_tx(tx, workspace, session, &message, now)
                 .await??;
         }
+        // A person asks: it may wake its computer as a new message may.
+        transitions::wake_anew_tx(&mut **tx, id, session, message_id).await?;
         let mut acceptance = json!({"id":message["queue_id"],"messageId":message_id,"state":"queued","queuedItemId":message["queue_id"]});
         let mut held = self.not_now_tx(tx, workspace, session).await?;
-        match self
-            .wake_for_message_tx(tx, workspace, sender, request, origin, now)
-            .await
-        {
-            Ok(Some(wake)) => acceptance["wake"] = wake,
-            Ok(None) => {}
-            Err(refused) => {
-                transitions::wake_owed_tx(&mut **tx, id, session, message_id).await?;
-                acceptance["wake"] = json!({"state":"held","reason":refused.code});
-                held = Some(refused.code);
-            }
+        let wake = self.evaluate_tx(tx, workspace, now).await?;
+        if let Some(reply) = wake.reply() {
+            acceptance["wake"] = reply;
+        }
+        if let Some(code) = wake.held() {
+            held = Some(code);
         }
         if held.is_some() {
             transitions::hold_first_tx(&mut **tx, id, session, held, now).await?;
@@ -249,5 +272,45 @@ mod tests {
         assert!(LOST.iter().all(|code| {
             FailureClass::from_error_code(Some(code)) == Some(FailureClass::RuntimeLost)
         }));
+    }
+
+    /// I4, every combination: by itself only after a lost attempt that did
+    /// nothing, at most three times.
+    #[test]
+    fn a_message_runs_again_by_itself_only_when_its_lost_attempt_did_nothing() {
+        let states = ["failed", "outcome-unknown", "cancelled", "completed"];
+        let codes = [
+            Some("runtime-process-lost"),
+            Some("runtime-execution-replaced"),
+            Some("runtime_lost"),
+            Some("stalled"),
+            Some("unknown"),
+            None,
+        ];
+        let mut seen = 0;
+        for state in states {
+            for code in codes {
+                for acted in [Some(true), Some(false), None] {
+                    for started in [None, Some(7)] {
+                        for attempt in 1..=5 {
+                            seen += 1;
+                            let lost = matches!(state, "failed" | "outcome-unknown")
+                                && code.is_some_and(|code| LOST.contains(&code));
+                            let did_nothing =
+                                acted == Some(false) || (acted.is_none() && started.is_none());
+                            assert_eq!(
+                                due(
+                                    &json!({"attempt":attempt}),
+                                    &json!({"state":state,"error_code":code,"acted":acted,"started_at":started}),
+                                ),
+                                lost && did_nothing && attempt < 4,
+                                "{state} {code:?} acted={acted:?} started={started:?} attempt {attempt}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(seen, 4 * 6 * 3 * 2 * 5);
     }
 }

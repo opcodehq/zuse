@@ -154,6 +154,11 @@ pub enum Verb {
     /// cancelled, so a late copy of its submit answers `cancelled` too.
     /// Started: the receipt says so and the record stands (stopping a
     /// running turn is a control, not this).
+    ///
+    /// The cancelled record keeps its `input`, and the cancel does not
+    /// release its server-held files: they stay as long as an upload nobody
+    /// sent does and follow the next message that names them. So a draft is
+    /// rebuilt with its files from the sender's own copy or from the record.
     Cancel,
     /// Failed or interrupted: run it again under the same id, as its next
     /// attempt.
@@ -428,106 +433,4 @@ pub struct SettingsView {
     /// an Intern.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fixed: Vec<String>,
-}
-// ------------------------------------------------- leaving with the old code
-// Not part of the contract. Everything below goes in this branch together
-// with the server and computer code that still names it.
-
-pub const MESSAGE_RECORD_VERSION: u32 = 1;
-pub const CONVERSATION_SETTINGS_VERSION: u32 = 1;
-pub fn settings_path<'a>(workspace: &'a str, session: &'a str) -> [&'a str; 7] {
-    [
-        "v1",
-        "cloud",
-        "workspaces",
-        workspace,
-        "conversations",
-        session,
-        "settings",
-    ]
-}
-/// An agent and model with everything that belongs to it.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ModelPick {
-    pub harness: crate::HarnessId,
-    pub model: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reasoning: Option<crate::ReasoningLevel>,
-    #[serde(default)]
-    pub model_options: serde_json::Map<String, serde_json::Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub payer: Option<crate::cloud_launch::Payer>,
-}
-/// A pick. It names only what changed, so two people changing different things
-/// do not undo each other, and sending it again changes nothing. It never
-/// wakes a computer and never touches a running turn.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SettingsPick {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub model: Option<ModelPick>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub access: Option<crate::SandboxLevel>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub plan: Option<bool>,
-}
-impl SettingsPick {
-    /// What a change of a chat's own settings picked. Settings that only mean
-    /// something on that device are the server's to drop.
-    pub fn between(before: &crate::ChatConfig, after: &crate::ChatConfig) -> Self {
-        let model = (before.harness != after.harness
-            || before.model != after.model
-            || before.reasoning != after.reasoning
-            || before.model_options != after.model_options)
-            .then(|| after.model.clone())
-            .flatten()
-            .map(|model| ModelPick {
-                harness: after.harness,
-                model,
-                reasoning: after.reasoning,
-                model_options: after.model_options.clone(),
-                payer: None,
-            });
-        Self {
-            model,
-            access: (before.sandbox != after.sandbox).then_some(after.sandbox),
-            plan: (before.plan != after.plan).then_some(after.plan),
-        }
-    }
-    pub fn is_empty(&self) -> bool {
-        *self == Self::default()
-    }
-}
-/// A pick made on the computer itself (an app from before
-/// [`settings_path`]), which it sends on: the server keeps the settings.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ComputerPick {
-    pub session_id: String,
-    pub pick: SettingsPick,
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_changed_chat_config_is_a_pick_of_what_changed() {
-        let before: crate::ChatConfig = serde_json::from_value(
-            serde_json::json!({"harness":"codex","model":"a","reasoning":null,"sandbox":"auto"}),
-        )
-        .unwrap();
-        assert!(SettingsPick::between(&before, &before).is_empty());
-        let mut after = before.clone();
-        after.plan = true;
-        assert_eq!(
-            serde_json::json!(SettingsPick::between(&before, &after)),
-            serde_json::json!({"plan":true})
-        );
-        after.model = Some("b".into());
-        let pick = SettingsPick::between(&before, &after);
-        assert_eq!(pick.model.unwrap().model, "b");
-        assert_eq!(pick.access, None);
-    }
 }

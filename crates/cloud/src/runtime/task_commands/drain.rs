@@ -66,10 +66,7 @@ impl RuntimeControl {
         let config = selected_config.as_ref().unwrap_or(saved_config);
         // A message that names no settings runs on the conversation's, access
         // and plan mode included.
-        let follows = input.run_selection.is_none()
-            && self
-                .message_parts
-                .on(crate::runtime::messages::Part::Settings);
+        let follows = input.run_selection.is_none();
         let plan = input
             .run_selection
             .as_ref()
