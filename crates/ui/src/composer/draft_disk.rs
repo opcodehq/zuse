@@ -9,6 +9,11 @@
 //! send ─▶ the draft's folder goes with its DraftTake ─▶ message saved: deleted
 //!   │                                               └─▶ not sent: back in the draft, then deleted
 //!   └─ the next draft of the chat gets a folder of its own
+//!
+//! send to a cloud chat ─▶ sending.json written into the folder: one write, and
+//!     the folder is the message, no draft, from then on ─▶ handed to this
+//!     computer's engine (the same id is the same message) ─▶ folder deleted
+//!   └─ the app quit in between: the next run hands it over again
 //! ```
 //!
 //! A file attached from this computer is kept by path and content hash, never
@@ -46,9 +51,14 @@ use crate::attachments::{
 };
 use crate::pickers::DraftSettings;
 use crate::state::AppState;
+use zuse_protocol::methods::outbox;
 
 const DIRECTORY: &str = "drafts";
 const FILE: &str = "draft.json";
+/// What a cloud chat is sent, once the draft in this folder became a message.
+const SENDING: &str = "sending.json";
+/// The message's files, beside it.
+const SENT_FILES: &str = "out";
 const VERSION: u32 = 1;
 const CANVAS: &str = "canvas-";
 /// How long typing goes on before it is saved.
@@ -73,6 +83,8 @@ struct DraftDisk {
     /// Accounts whose drafts this run opened.
     accounts: HashSet<String>,
     sequence: u64,
+    /// The messages an earlier run left here are being handed over.
+    handing_left: bool,
 }
 
 impl gpui::Global for DraftDisk {}
@@ -116,6 +128,7 @@ pub(crate) fn init(data_dir: &Path, cx: &mut App) {
         out: HashMap::new(),
         accounts: HashSet::new(),
         sequence: 0,
+        handing_left: false,
     });
     cx.background_executor()
         .spawn(async move { sweep(&root, &shared, std::time::SystemTime::now()) })
@@ -455,7 +468,10 @@ impl Change {
                 // The record no longer names the copies of removed files.
                 for entry in std::fs::read_dir(&self.folder)?.flatten() {
                     let name = entry.file_name();
-                    if name != FILE && !copies.names.contains(&*name.to_string_lossy()) {
+                    if name != FILE
+                        && name != SENDING
+                        && !copies.names.contains(&*name.to_string_lossy())
+                    {
                         let _ = std::fs::remove_file(entry.path());
                     }
                 }
@@ -579,6 +595,10 @@ fn remove(folder: &Path) -> std::io::Result<()> {
 }
 
 fn read_record(folder: &Path, home: &Home) -> Option<Record> {
+    if folder.join(SENDING).exists() {
+        // A message on its way: no draft.
+        return None;
+    }
     let path = folder.join(FILE);
     let metadata = std::fs::symlink_metadata(&path).ok()?;
     if !metadata.is_file() || metadata.len() > MAX_RECORD_BYTES {
@@ -771,6 +791,9 @@ fn chat_drafts(folder: &Path, home: &Home, out: &HashSet<PathBuf>) -> Vec<Found>
 fn sweep(root: &Path, shared: &Shared, now: std::time::SystemTime) {
     let mut drafts = Vec::new();
     for folder in draft_folders(root) {
+        if folder.join(SENDING).exists() {
+            continue;
+        }
         let saved = std::fs::metadata(folder.join(FILE)).and_then(|file| file.modified());
         let bytes: u64 = std::fs::read_dir(&folder)
             .into_iter()
@@ -916,6 +939,102 @@ fn changes(
     (changes, unread)
 }
 
+/// The folder of `take`'s draft on disk, when it has one.
+pub(super) fn folder_of(take: &DraftTake) -> Option<PathBuf> {
+    take.kept.as_ref().map(|kept| kept.folder.clone())
+}
+
+/// The draft in `folder` becomes the message `send`: its files are copied
+/// beside it and it is written in one step. Before that write the folder is
+/// a draft, after it a message for this computer's engine, whenever the app
+/// stops. Returns the message with its files where they are now.
+pub(super) fn becomes_message(
+    folder: &Path,
+    mut send: outbox::Send,
+) -> std::io::Result<outbox::Send> {
+    make_private(folder)?;
+    if !send.files.is_empty() {
+        let files = folder.join(SENT_FILES);
+        make_private(&files)?;
+        for (index, file) in send.files.iter_mut().enumerate() {
+            let name = file.name.replace(['/', '\\'], "_");
+            let to = files.join(format!("{index}-{name}"));
+            // The copy made for this send moves here.
+            if std::fs::rename(&file.path, &to).is_err() {
+                std::fs::copy(&file.path, &to)?;
+            }
+            file.path = to.to_string_lossy().into_owned();
+        }
+    }
+    let bytes = serde_json::to_vec(&send)?;
+    crate::computers::saved::write_private(folder, SENDING, &bytes)
+        .map_err(std::io::Error::other)?;
+    Ok(send)
+}
+
+/// The engine did not take the message in `folder`: it is a draft again.
+pub(super) fn stays_draft(folder: &Path) {
+    let _ = std::fs::remove_file(folder.join(SENDING));
+    let _ = std::fs::remove_dir_all(folder.join(SENT_FILES));
+}
+
+/// The messages under `root` that no send of this run has.
+fn left_messages(root: &Path, out: &HashSet<PathBuf>) -> Vec<(PathBuf, outbox::Send)> {
+    draft_folders(root)
+        .into_iter()
+        .filter(|folder| !out.contains(folder))
+        .filter_map(|folder| {
+            let bytes = std::fs::read(folder.join(SENDING)).ok()?;
+            match serde_json::from_slice(&bytes) {
+                Ok(send) => Some((folder, send)),
+                Err(error) => {
+                    tracing::error!(%error, "a message left on this device can't be read");
+                    None
+                }
+            }
+        })
+        .collect()
+}
+
+/// Hand this computer's engine the messages an earlier run wrote and could
+/// not hand over before it stopped. Once per run, as soon as the engine is
+/// there; the same id is the same message, however often it is handed over.
+pub(super) fn hand_over_left(cx: &mut App) {
+    if !cx.has_global::<DraftDisk>() || cx.global::<DraftDisk>().handing_left {
+        return;
+    }
+    let Some(controller) = crate::computers::local_controller(cx) else {
+        return;
+    };
+    let disk = cx.global_mut::<DraftDisk>();
+    disk.handing_left = true;
+    let root = disk.root.clone();
+    let out: HashSet<PathBuf> = disk.out.keys().cloned().collect();
+    let executor = cx.background_executor().clone();
+    cx.spawn(async move |_| {
+        let left = executor
+            .spawn(async move { left_messages(&root, &out) })
+            .await;
+        for (folder, send) in left {
+            let id = send.submit.message_id.clone();
+            match crate::submit::hand_to_outbox(&controller, &executor, &send).await {
+                Ok(()) => {
+                    tracing::info!(message_id = %id, "a message an earlier run left was handed over");
+                    let gone = executor.spawn(async move { remove(&folder) }).await;
+                    if let Err(error) = gone {
+                        tracing::warn!(message_id = %id, %error, "a handed-over message stayed on disk");
+                    }
+                }
+                // It stays a message: the next run hands it over.
+                Err(error) => {
+                    tracing::error!(message_id = %id, %error, "a message an earlier run left was not taken");
+                }
+            }
+        }
+    })
+    .detach();
+}
+
 /// The message of `take` is saved elsewhere: its draft leaves the disk now,
 /// not at the next pause in typing, or a crash would bring back both. Its
 /// composer may be gone by now.
@@ -1039,6 +1158,7 @@ impl Composer {
         if !cx.has_global::<DraftDisk>() {
             return;
         }
+        hand_over_left(cx);
         if self.state.read(cx).workspace_content_revoked {
             // The account lost the workspace; so did its drafts.
             let lost = self.state.read(cx).workspace_name_open();

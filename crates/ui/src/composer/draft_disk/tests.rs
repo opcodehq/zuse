@@ -77,11 +77,16 @@ fn staged(composer: &Entity<Composer>, cx: &mut TestAppContext) -> Vec<StagedAtt
     composer.read_with(cx, |composer, _| composer.staged().to_vec())
 }
 
+/// The drafts on disk.
 fn records(root: &Path) -> usize {
     draft_folders(&root.join(DIRECTORY))
         .iter()
-        .filter(|draft| draft.join(FILE).exists())
+        .filter(|draft| draft.join(FILE).exists() && !draft.join(SENDING).exists())
         .count()
+}
+/// The messages on disk that this computer's engine has yet to say it took.
+fn messages(root: &Path) -> usize {
+    left_messages(&root.join(DIRECTORY), &HashSet::new()).len()
 }
 
 #[gpui::test]
@@ -257,9 +262,11 @@ fn a_crash_while_a_message_is_on_its_way_shows_it_once(cx: &mut TestAppContext) 
             methods::QUEUE_COMMAND
         };
         let request = chat.asked(method, cx);
-        // A crash now has only the draft.
+        // A crash now has one of the two: the message for a cloud chat,
+        // which the next run hands over again, the draft for a local one.
         chat.wait(SAVE_AFTER, cx);
-        assert_eq!(records(dir.path()), 1, "cloud: {cloud}");
+        let on_disk = (records(dir.path()), messages(dir.path()));
+        assert_eq!(on_disk, if cloud { (0, 1) } else { (1, 0) });
 
         // Saved, not taken yet. The draft doesn't wait for a pause in typing.
         if !cloud {
@@ -269,7 +276,7 @@ fn a_crash_while_a_message_is_on_its_way_shows_it_once(cx: &mut TestAppContext) 
         }
         let on_its_way = taken(&request["params"]);
         chat.answer(&request, on_its_way.clone(), cx);
-        assert_eq!(records(dir.path()), 0);
+        assert_eq!((records(dir.path()), messages(dir.path())), (0, 0));
 
         // The app crashed there and starts again: the message, no draft.
         launch(dir.path(), cx);
@@ -302,36 +309,90 @@ fn open_cloud(cx: &mut TestAppContext) -> super::super::cloud::test_chat::Chat {
     chat
 }
 
-/// A message the engine has not saved yet is only on this device. The next
-/// draft must not take its place on disk.
+/// `Chat` as [`open_cloud`], with the engine the test plays as this
+/// computer's: what an earlier run left is handed to it.
+fn open_cloud_here(
+    cx: &mut TestAppContext,
+) -> (super::super::cloud::test_chat::Chat, Entity<AppState>) {
+    let chat = super::super::cloud::test_chat::Chat::new(cx);
+    let engine = chat.engine.clone();
+    let here = cx.new(|_| {
+        let mut state = AppState::new();
+        state.set_test_engine(engine);
+        state
+    });
+    cx.update(|cx| cx.set_global(crate::computers::ThisComputer(here.downgrade())));
+    chat.state
+        .update(cx, |state, _| state.draft_home = Some(home("work")));
+    chat.composer
+        .update(cx, |composer, cx| composer.sync_draft_disk(cx));
+    chat.settle(cx);
+    (chat, here)
+}
+
+/// The app stops between the engine saving a message and the app hearing so.
+/// The draft became the message in one write before the engine was asked, so
+/// the next run has the message and no draft of it: it hands the same message
+/// over again, files and all, and the engine knows it by its id.
 #[gpui::test]
-fn a_new_draft_leaves_the_message_still_uploading_on_disk(cx: &mut TestAppContext) {
+fn a_crash_between_handing_over_and_hearing_back_leaves_one_message_and_no_draft(
+    cx: &mut TestAppContext,
+) {
+    use super::super::cloud::test_chat::taken;
+    use zuse_protocol::methods;
     let dir = tempfile::tempdir().unwrap();
     launch(dir.path(), cx);
-    let chat = open_cloud(cx);
+    let mut chat = open_cloud(cx);
     let picture = attachments::stage_png_bytes("pasted.png".into(), b"only here".to_vec());
     attach(&chat.composer, picture, cx);
     // Sent before the pause in typing that would have saved it.
     chat.send("Ship it", false, cx);
-    chat.settle(cx);
-    assert_eq!(records(dir.path()), 1);
+    let (_, sent) = chat.handed_over(cx);
     write(&chat.composer, "Next thing", cx);
     chat.wait(SAVE_AFTER, cx);
+    assert_eq!((records(dir.path()), messages(dir.path())), (1, 1));
 
-    // It crashes here.
+    // It crashes here: the engine has the message, the app never heard.
     launch(dir.path(), cx);
-    let chat = open_cloud(cx);
-    let draft = chat.draft(cx);
-    assert!(draft.contains("Ship it"), "{draft}");
-    assert!(draft.contains("Next thing"), "{draft}");
-    assert_eq!(staged(&chat.composer, cx)[0].bytes(), b"only here");
-    // Joined, they are one draft, and stay one.
+    let (mut chat, _here) = open_cloud_here(cx);
+    let (request, again) = chat.handed_over(cx);
+    assert_eq!(again.submit.message_id, sent.submit.message_id);
+    assert_eq!(again.submit.content.text, "Ship it");
+    assert_eq!(again.conversation, sent.conversation);
+    assert_eq!(again.files.len(), 1);
+    assert_eq!(std::fs::read(&again.files[0].path).unwrap(), b"only here");
+    assert_eq!(chat.draft(cx), "Next thing");
+    assert!(staged(&chat.composer, cx).is_empty());
+    chat.answer(&request, taken(&request["params"]), cx);
+    assert_eq!((records(dir.path()), messages(dir.path())), (1, 0));
+
+    // The run after that has nothing to hand over.
+    launch(dir.path(), cx);
+    let (mut chat, _here) = open_cloud_here(cx);
+    let asked = std::iter::from_fn(|| chat.next(cx)).collect::<Vec<_>>();
+    assert!(
+        asked
+            .iter()
+            .all(|request| request["method"] != methods::OUTBOX_SEND),
+        "{asked:?}"
+    );
+    assert_eq!(chat.draft(cx), "Next thing");
+}
+
+/// The engine could not save the message: the folder is a draft again.
+#[gpui::test]
+fn a_message_the_engine_did_not_save_is_a_draft_again(cx: &mut TestAppContext) {
+    use zuse_protocol::methods;
+    let dir = tempfile::tempdir().unwrap();
+    launch(dir.path(), cx);
+    let mut chat = open_cloud(cx);
+    chat.send("Ship it", false, cx);
+    let request = chat.asked(methods::OUTBOX_SEND, cx);
+    assert_eq!((records(dir.path()), messages(dir.path())), (0, 1));
+    chat.error(&request, "disk full", cx);
     chat.wait(SAVE_AFTER, cx);
-    assert_eq!(records(dir.path()), 1);
-    launch(dir.path(), cx);
-    let chat = open_cloud(cx);
-    assert_eq!(chat.draft(cx), draft);
-    assert_eq!(staged(&chat.composer, cx).len(), 1);
+    assert_eq!(chat.draft(cx), "Ship it");
+    assert_eq!((records(dir.path()), messages(dir.path())), (1, 0));
 }
 
 /// The engine keeps a refused message until its text is on disk as a draft,
@@ -398,7 +459,7 @@ fn a_chat_closed_in_the_middle_of_a_send_loses_nothing(cx: &mut TestAppContext) 
     attach(&chat.composer, picture, cx);
     chat.send("Ship it", false, cx);
     let request = chat.asked(methods::OUTBOX_SEND, cx);
-    assert_eq!(records(dir.path()), 1, "on disk until the engine has it");
+    assert_eq!(messages(dir.path()), 1, "on disk until the engine has it");
     reopen(&mut chat, cx);
     chat.saved(&request, cx);
     assert_eq!(chat.draft(cx), "");

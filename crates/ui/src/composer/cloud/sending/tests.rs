@@ -606,3 +606,31 @@ fn a_removed_queued_message_never_returns_to_the_draft(cx: &mut gpui::TestAppCon
         std::iter::from_fn(|| chat.next(cx)).all(|asked| asked["method"] != methods::OUTBOX_ACK)
     );
 }
+
+/// A reply from a form in the chat was never the draft: it leaves the draft
+/// and its files alone, and one that is refused joins the draft once.
+#[gpui::test]
+fn a_form_reply_leaves_the_draft_alone_and_returns_once(cx: &mut gpui::TestAppContext) {
+    let mut chat = Chat::new(cx);
+    let staged = |chat: &Chat, cx: &mut gpui::TestAppContext| {
+        chat.composer.read_with(cx, |c, _| c.staged().len())
+    };
+    chat.composer.update(cx, |c, cx| {
+        c.input
+            .update(cx, |input, cx| input.set_text("half written", cx));
+        let file = crate::attachments::stage_png_bytes("pasted.png".into(), b"png".to_vec());
+        let key = c.current_key.clone();
+        c.adopt_staged_attachments(key, vec![file], cx);
+        assert!(c.send("Yes".into(), false, false, true, cx));
+    });
+    let (request, sent) = chat.handed_over(cx);
+    assert_eq!(sent.submit.content.text, "Yes");
+    assert!(sent.files.is_empty());
+    assert_eq!(chat.draft(cx), "half written");
+    assert_eq!(staged(&chat, cx), 1);
+    chat.refuse(&request, "cloud_plan_required", cx);
+    let draft = chat.draft(cx);
+    assert_eq!(draft.matches("Yes").count(), 1, "{draft}");
+    assert_eq!(draft.matches("half written").count(), 1, "{draft}");
+    assert_eq!(staged(&chat, cx), 1);
+}

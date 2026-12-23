@@ -107,6 +107,27 @@ pub(crate) enum Acted {
     Outbox,
 }
 
+/// Hand `send` to this computer's engine. It may be saved there already: the
+/// same id is the same message, so it is asked until someone answers.
+pub(crate) async fn hand_to_outbox(
+    controller: &crate::state::Controller,
+    executor: &gpui::BackgroundExecutor,
+    send: &outbox::Send,
+) -> Result<(), String> {
+    let send = json!(send);
+    loop {
+        let reply = controller
+            .client()
+            .call_scoped(methods::OUTBOX_SEND, send.clone())
+            .await;
+        match reply {
+            Err(RpcError::Closed | RpcError::Transport(_)) => executor.timer(ASK_AGAIN).await,
+            Ok(_) => return Ok(()),
+            Err(error) => return Err(error.to_string()),
+        }
+    }
+}
+
 impl Route {
     /// Where the conversations of `state`'s computer take messages. A cloud
     /// computer does whether or not it is connected.
@@ -138,6 +159,16 @@ impl Route {
         }
     }
 
+    /// `message` as this device's outbox takes it; `None` for a conversation
+    /// on an engine.
+    pub(crate) fn outbox_send(&self, message: &Message) -> Option<outbox::Send> {
+        Some(outbox::Send {
+            conversation: self.conversation(&message.chat)?,
+            submit: message.submit(),
+            files: message.local.clone(),
+        })
+    }
+
     /// Hand `message` over. Once this returns `Ok` it is safe from this app
     /// quitting. A conversation on an engine has taken it then; a cloud one
     /// is sent it by this computer's engine for as long as that takes, and
@@ -149,32 +180,11 @@ impl Route {
     ) -> Result<Taken, String> {
         match self {
             Self::Cloud(target) => {
-                let send = json!(outbox::Send {
-                    conversation: outbox::Conversation {
-                        account_id: target.subject.clone(),
-                        organization_id: target.organization.clone(),
-                        workspace_id: target.workspace.clone(),
-                        session_id: message.chat.clone(),
-                    },
-                    submit: message.submit(),
-                    files: message.local.clone(),
-                });
-                loop {
-                    let reply = target
-                        .controller
-                        .client()
-                        .call_scoped(methods::OUTBOX_SEND, send.clone())
-                        .await;
-                    match reply {
-                        // It may be saved already: the same id is the same
-                        // message, so it is asked until someone answers.
-                        Err(RpcError::Closed | RpcError::Transport(_)) => {
-                            executor.timer(ASK_AGAIN).await;
-                        }
-                        Ok(_) => return Ok(Taken::default()),
-                        Err(error) => return Err(error.to_string()),
-                    }
-                }
+                let send = self
+                    .outbox_send(message)
+                    .ok_or("not a cloud conversation")?;
+                hand_to_outbox(&target.controller, executor, &send).await?;
+                Ok(Taken::default())
             }
             Self::Engine(engine) => {
                 let (method, params) = local::engine_call(&message.local())?;

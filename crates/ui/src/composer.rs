@@ -11461,10 +11461,8 @@ impl Composer {
             return false;
         }
         let cloud_handled = if keep_draft {
-            self.keeping_draft(cx, |this, cx| {
-                this.send_cloud_task_as(text.clone(), queue, steer, cx)
-                    || this.send_cloud(text.clone(), cx)
-            })
+            self.send_cloud_reply(text.clone(), queue, steer, cx)
+                || self.keeping_draft(cx, |this, cx| this.send_cloud(text.clone(), cx))
         } else {
             self.send_cloud_task_as(text.clone(), queue, steer, cx)
                 || self.send_cloud(text.clone(), cx)

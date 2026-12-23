@@ -644,7 +644,7 @@ pub(crate) const CLOUD_PREFIX: &str = "cloud:";
 /// [`Computers`] at hand (settings pages, pickers, `AppState` itself) reaches
 /// the same engine [`Computers::local_engine`] returns. Cloud work (cloud
 /// chats, the cloud sidebar, billing, handoff) always goes through it.
-struct ThisComputer(WeakEntity<AppState>);
+pub(crate) struct ThisComputer(pub(crate) WeakEntity<AppState>);
 
 impl gpui::Global for ThisComputer {}
 

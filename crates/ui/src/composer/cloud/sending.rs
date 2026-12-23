@@ -174,6 +174,27 @@ impl Composer {
         steer: bool,
         cx: &mut Context<Self>,
     ) -> bool {
+        self.send_cloud_message(text, queue, steer, false, cx)
+    }
+    /// Send `text` alone (a reply from a form in the chat). It was never the
+    /// draft: the draft, its files and its copy on disk stay as they are.
+    pub(in crate::composer) fn send_cloud_reply(
+        &mut self,
+        text: String,
+        queue: bool,
+        steer: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.send_cloud_message(text, queue, steer, true, cx)
+    }
+    fn send_cloud_message(
+        &mut self,
+        text: String,
+        queue: bool,
+        steer: bool,
+        alone: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let Some(task) = &self.cloud.native else {
             return false;
         };
@@ -193,9 +214,17 @@ impl Composer {
             text: &text,
             busy: queue,
             steer: (steer || queue) && !changed,
-            files: self.staged().len(),
-            file_bytes: self.staged().iter().map(|file| file.bytes().len()).sum(),
-            captures: self.staged_appshots().len(),
+            files: if alone { 0 } else { self.staged().len() },
+            file_bytes: if alone {
+                0
+            } else {
+                self.staged().iter().map(|file| file.bytes().len()).sum()
+            },
+            captures: if alone {
+                0
+            } else {
+                self.staged_appshots().len()
+            },
         };
         let kind = match send_plan::plan(&target, &outgoing) {
             Ok(kind) => kind,
@@ -215,9 +244,14 @@ impl Composer {
         }
         // What the agent reads; the take keeps the user's own words and the
         // staged context apart, so a returned message restages both.
-        let prompt = crate::context_items::with_contexts(&text, &self.staged_contexts(cx));
-        let mut take = self.take_draft(text, false, cx);
-        take.unfold(&uuid::Uuid::new_v4().to_string());
+        let (prompt, take) = if alone {
+            (text.clone(), DraftTake::detached(text, Vec::new()))
+        } else {
+            let prompt = crate::context_items::with_contexts(&text, &self.staged_contexts(cx));
+            let mut take = self.take_draft(text, false, cx);
+            take.unfold(&uuid::Uuid::new_v4().to_string());
+            (prompt, take)
+        };
         let message = Message {
             id: uuid::Uuid::new_v4().to_string(),
             chat: target.initial_session.clone(),
@@ -232,7 +266,9 @@ impl Composer {
             },
             place: Place::default(),
         };
-        self.input.update(cx, |input, cx| input.set_text("", cx));
+        if !alone {
+            self.input.update(cx, |input, cx| input.set_text("", cx));
+        }
         self.deliver(Route::Cloud(target), message, take, cx);
         true
     }
@@ -438,13 +474,39 @@ impl Composer {
         this.update(cx, |this, _| this.handing_over(take))
             .map_err(|_| "This chat closed before the message was sent.")?;
         let executor = cx.background_executor().clone();
-        match route.send(&executor, message).await {
+        // A cloud message whose draft is on disk: that draft becomes the
+        // message in one write, so the two never both exist.
+        let folder = draft_disk::folder_of(take);
+        let handed = match (route, route.outbox_send(message), &folder) {
+            (Route::Cloud(target), Some(send), Some(folder)) => {
+                let into = folder.clone();
+                let written = executor
+                    .spawn(async move { draft_disk::becomes_message(&into, send) })
+                    .await;
+                match written {
+                    Ok(send) => crate::submit::hand_to_outbox(&target.controller, &executor, &send)
+                        .await
+                        .map(|()| Taken::default()),
+                    Err(error) => {
+                        tracing::error!(message_id = %message.id, %error, "a message could not be written before sending");
+                        Err("This message couldn't be saved on this device. Free up disk space, then send it again.".to_owned())
+                    }
+                }
+            }
+            _ => route.send(&executor, message).await,
+        };
+        match handed {
             Ok(taken) => {
                 cx.update(|cx| draft_disk::sent(take, cx));
                 *take = std::mem::take(take).settled();
                 Ok(taken)
             }
             Err(reason) => {
+                if let Some(folder) = folder.filter(|_| route.is_cloud()) {
+                    executor
+                        .spawn(async move { draft_disk::stays_draft(&folder) })
+                        .await;
+                }
                 if this.upgrade().is_none() {
                     cx.update(|cx| draft_disk::left(take, cx));
                 }
