@@ -57,6 +57,6 @@ export function stopWarning(group: RunGroup, winner: string | null): string | nu
   const working = stillWorking(group.members.filter(member => member.chatId !== winner));
   if (!working) return null;
   return working === 1
-    ? "1 model is still working. Its chat will be stopped and archived."
-    : `${working} models are still working. Their chats will be stopped and archived.`;
+    ? "1 model hasn't finished. Its chat will be stopped and archived."
+    : `${working} models haven't finished. Their chats will be stopped and archived.`;
 }

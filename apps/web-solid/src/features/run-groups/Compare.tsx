@@ -34,11 +34,11 @@ export function Compare(props: { group: RunGroup }) {
           <p class="rg-prompt" title={props.group.prompt}>{props.group.prompt}</p>
           <Button size="sm" variant="ghost" disabled={busy()} onClick={() => keep(null)}>Keep none</Button>
         </header>
-        <ul class="rg-list" aria-label="Models">
+        <div class="rg-list" role="list" aria-label="Models">
           <For each={members()} keyed={member => member.chatId}>
             {member => <Candidate member={member()} base={props.group.base} busy={busy()} onKeep={() => keep(member().chatId)} />}
           </For>
-        </ul>
+        </div>
       </div>
       <Dialog
         open={asking() !== undefined}
@@ -73,7 +73,7 @@ function Candidate(props: { member: RunGroupMember; base: string; busy: boolean;
   ].filter(Boolean).join(" · ");
   const archived = () => !!state.chats[props.member.chatId]?.archived;
   return (
-    <li class="rg-row">
+    <div class="rg-row" role="listitem">
       <div class="rg-line">
         <BrandMark harness={chatProvider(props.member.config) ?? undefined} size={16} />
         <span class="rg-name">{candidateName(props.member.config)}</span>
@@ -101,6 +101,6 @@ function Candidate(props: { member: RunGroupMember; base: string; busy: boolean;
           <Button size="sm" disabled={props.busy || archived()} onClick={() => props.onKeep()}>{archived() ? "Archived" : "Keep this one"}</Button>
         </span>
       </div>
-    </li>
+    </div>
   );
 }

@@ -11,23 +11,28 @@ and one kept.
 2. Send. The sidebar gets one row for the whole group, and the chat area shows
    the comparison.
 3. Each model is listed with its status, time, cost when its usage has a price,
-   changed files and last message. **Open chat** opens its conversation, where
-   follow-ups work as in any chat. **View changes** opens its diff against the
-   group's commit. The tabs above switch between the comparison and the chats.
+   changed files and last message. The tabs above open each model's chat, where
+   follow-ups work as in any chat, and **Compare** comes back. **View changes**
+   opens a model's diff against the group's commit. Usage, environment, terminal
+   and panels belong to one chat, so the comparison hides them.
 4. **Keep this one** makes that chat the thread and archives the others. **Keep
    none** archives all of them. When that would stop an agent still working,
    Zuse asks first. The kept chat opens at once while the others are archived.
-   Archived chats can be restored from **Archived chats** as usual.
+   **Undo** in the notice brings the others back and reopens the comparison.
+   Later, archived chats can be restored from **Archived chats**, where the model
+   is named, as usual.
 
 ## Who owns what
 
 The engine that hosts the project owns the group (`crates/engine/src/run_groups.rs`,
-types in `crates/protocol/src/run_groups.rs`). Clients call three methods:
+types in `crates/protocol/src/run_groups.rs`). Clients call four methods:
 
 - `StartRunGroup` starts one. Group and chat ids come from the client, so a
   repeated request returns the group already started.
 - `WatchRunGroups` streams every group with its candidates' results.
 - `ResolveRunGroup` keeps one candidate, or none.
+- `ReopenRunGroup` undoes that choice. It restores only the chats the choice
+  archived.
 
 An engine without these methods refuses the watch, and the picker then offers
 one model as before.
@@ -39,11 +44,20 @@ recovery apply to a candidate as they do to any chat. A candidate that hits a
 limit, or whose agent can't start, shows as failed with the reason. The others
 keep going.
 
-The first pick is the group's lead: its chat is the sidebar row. While the group
-is open the other candidates are child chats of the lead, so every thread list
-shows one row. Choosing removes that link. If the lead is deleted, the next
+Every candidate is a thread of its own, created the same way, so no model gets
+different instructions or tools from the others. The first pick is the group's
+lead: its chat is the sidebar row. While the group is open, clients leave the
+other candidates out of thread lists (`listed_under`) and show their working and
+needs-input state on that row. If the lead is deleted or archived, the next
 candidate takes its place, and the last one left becomes an ordinary thread.
-Archiving the row itself is the same as keeping none.
+Archiving the row, from any of its conversations, is the same as keeping none.
+
+Two things follow. Each candidate sends its own completion alert. A client that
+does not know run groups lists the candidates as separate threads.
+
+After a choice the engine keeps publishing the group without its prompt and
+messages, so clients can still name the model of an archived or restored
+candidate.
 
 ## The shared commit
 
@@ -71,8 +85,9 @@ engine:
 ## Tests
 
 - `crates/engine/tests/run_groups.rs`: one shared commit, a failing candidate,
-  follow-ups, keeping one and restoring another, archiving and deleting the
-  row, and restarts during a launch and a choice.
+  follow-ups, keeping one and restoring another, undoing a choice, archiving
+  the row from any of its conversations, deleting candidates, and restarts
+  during a launch and a choice.
 - `apps/web-solid/src/features/run-groups/model.test.ts`: picks and the warning
   before a choice.
 - `apps/web-solid/e2e/capture-best-of-n.mjs`: the whole flow in a browser

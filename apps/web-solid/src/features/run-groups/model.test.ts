@@ -1,6 +1,6 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { openGroupOf, stopWarning, togglePick, type Pick, type RunGroup } from "./model";
+import { memberOf, openGroupOf, stopWarning, togglePick, type Pick, type RunGroup } from "./model";
 
 const pick = (model: string, accountId?: string): Pick => ({ harness: "codex", model, accountId });
 const group = (statuses: RunGroup["members"][number]["status"][]): RunGroup => ({
@@ -29,11 +29,14 @@ test("only an open group claims its chats", () => {
   assert.equal(openGroupOf([open], "1"), open);
   assert.equal(openGroupOf([{ ...open, state: "kept" }], "1"), undefined);
   assert.equal(openGroupOf([open], null), undefined);
+  // A chosen group still says which model a chat ran.
+  assert.equal(memberOf([{ ...open, state: "kept" }], "1"), open.members[1]);
+  assert.equal(memberOf([open], "other"), undefined);
 });
 
 test("choosing warns only about other agents that have not finished", () => {
   assert.equal(stopWarning(group(["finished", "failed"]), "0"), null);
   assert.equal(stopWarning(group(["running", "finished"]), "0"), null);
-  assert.equal(stopWarning(group(["finished", "running"]), "0"), "1 model is still working. Its chat will be stopped and archived.");
-  assert.equal(stopWarning(group(["running", "needsInput"]), null), "2 models are still working. Their chats will be stopped and archived.");
+  assert.equal(stopWarning(group(["finished", "running"]), "0"), "1 model hasn't finished. Its chat will be stopped and archived.");
+  assert.equal(stopWarning(group(["running", "needsInput"]), null), "2 models haven't finished. Their chats will be stopped and archived.");
 });

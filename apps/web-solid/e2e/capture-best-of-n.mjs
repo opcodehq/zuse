@@ -57,7 +57,7 @@ const WORK = {
       "src/limit.test.ts": "import { expect, test } from \\"bun:test\\";\\nimport { allow } from \\"./limit\\";\\n\\ntest(\\"the sixth attempt in a minute is refused\\", () => {\\n  for (let i = 0; i < 5; i++) expect(allow(\\"a\\", i)).toBe(true);\\n  expect(allow(\\"a\\", 6)).toBe(false);\\n  expect(allow(\\"a\\", 60_007)).toBe(true);\\n});\\n",
     },
     login: "  if (!allow(email)) return { ok: false, message: \\"Too many attempts. Try again in a minute.\\" };\\n",
-    say: "Login now allows five attempts per email each minute, then asks the person to wait.\\n\\n- \`src/limit.ts\` counts attempts in a sliding window.\\n- \`src/login.ts\` checks it before the password, so a blocked attempt costs nothing.\\n- \`src/limit.test.ts\` covers the limit and the window passing.\\n\\nThe counter is in memory, so each server process has its own.",
+    say: "Login now allows five attempts per email each minute, then asks the person to wait.\\n\\n- \`src/limit.ts\` counts attempts in a sliding window.\\n- \`src/login.ts\` checks it before the password, so a blocked attempt costs nothing.\\n- \`src/limit.test.ts\` covers the limit and the window passing.\\n\\nThe counter is in memory, so each server process has its own.\\n\\n**Worth knowing**\\n\\n- A successful login does not reset the count.\\n- Attempts with an unknown email count too, so the message never reveals which emails exist.\\n- The window slides, so a sixth attempt works again one minute after the first.",
   },
   sonnet: {
     seconds: 3, cost: 0.0917,
@@ -88,8 +88,10 @@ function turn(prompt) {
     process.exit(0);
   }
   if (prompt.includes("Count each email")) {
-    text("I'll count each email on its own.");
-    for (;;) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1000); // A follow-up runs until it is stopped.
+    text("I can count each email on its own. One thing to settle first.");
+    const questions = [{ header: "Counter", question: "Where should the attempts be stored?", multiSelect: false, options: [{ label: "In memory", description: "Resets when the server restarts." }, { label: "In the database", description: "Shared by every server." }] }];
+    emit({ type: "control_request", request_id: crypto.randomUUID(), request: { subtype: "can_use_tool", tool_name: "AskUserQuestion", input: { questions } } });
+    return; // The question is never answered here: the choice stops this agent.
   }
   text("I'll look at how login works first.");
   const id = crypto.randomUUID();
@@ -144,14 +146,19 @@ try {
   await page.eval(`(async () => {
     const rows = () => [...document.querySelectorAll(".cmp-model-row")];
     const picked = () => rows().filter(r => r.getAttribute("aria-selected") === "true");
-    for (const name of ["Opus 5.6", "Sonnet 5.6"]) {
-      if (picked().some(r => r.textContent.includes(name))) continue;
-      rows().find(r => r.textContent.includes(name)).click();
+    const toggle = async row => { row.click(); await new Promise(r => setTimeout(r, 150)); };
+    for (const name of ["Opus 5.6", "Sonnet 5.6"]) if (!picked().some(r => r.textContent.includes(name))) await toggle(rows().find(r => r.textContent.includes(name)));
+    for (const row of rows().filter(r => r.textContent.includes("GPT")).slice(0, 2)) await toggle(row);
+  })()`);
+  await page.waitFor(`document.querySelector(".cmp-compare")?.textContent.includes("5 of 5")`);
+  await shot("01-pick-up-to-five");
+  await page.eval(`(async () => {
+    for (const row of [...document.querySelectorAll(".cmp-model-row[aria-selected=true]")].filter(r => r.textContent.includes("GPT"))) {
+      row.click();
       await new Promise(r => setTimeout(r, 150));
     }
   })()`);
   await page.waitFor(`document.querySelector(".cmp-compare")?.textContent.includes("3 of 5")`);
-  await shot("01-pick-several-models");
   await page.key("Escape", "Escape", 27);
   await page.waitFor(`document.querySelector(".cmp-model-label")?.textContent === "3 models"`);
   await shot("02-ready-to-send");
@@ -178,16 +185,31 @@ try {
   await page.eval(`document.querySelector('.cmp-root [contenteditable], .cmp-root textarea').focus()`);
   await page.type("Count each email on its own instead of everyone together.");
   await page.key("Enter");
-  await page.waitFor(`document.body.innerText.includes("I'll count each email on its own.")`, 30000);
-  await shot("07-follow-up-to-one");
+  await page.waitFor(`document.body.innerText.includes("Where should the attempts be stored?")`, 30000);
   await clickText(".t-tab", "Compare");
-  await page.waitFor(`[...document.querySelectorAll(".rg-facts")].some(e => e.textContent.includes("Working"))`);
-  await page.eval(`[...document.querySelectorAll(".rg-row")].find(e => e.textContent.includes("Opus 5.6")).querySelector(".rg-actions button:last-child").click()`);
-  await page.waitFor(`[...document.querySelectorAll("[role=dialog],[role=alertdialog]")].some(e => e.textContent.includes("Keep this one?"))`);
-  await shot("08-confirm-keeping-one");
+  await page.waitFor(`[...document.querySelectorAll(".rg-facts")].some(e => e.textContent.includes("Needs input"))`, 30000);
+  await shot("07-candidate-needs-input");
+  const dialog = title => page.waitFor(`[...document.querySelectorAll("[role=dialog],[role=alertdialog]")].some(e => e.textContent.includes(${JSON.stringify(title)}))`);
+  const keepOpus = () => page.eval(`[...document.querySelectorAll(".rg-row")].find(e => e.textContent.includes("Opus 5.6")).querySelector(".rg-actions button:last-child").click()`);
+  await clickText(".rg-head button", "Keep none");
+  await dialog("Keep none?");
+  await shot("08-confirm-keeping-none");
+  await clickText("[role=dialog] button, [role=alertdialog] button", "Cancel");
+  await page.waitFor(`!document.querySelector("[role=dialog],[role=alertdialog]")`);
+  await keepOpus();
+  await dialog("Keep Opus 5.6?");
+  await shot("09-confirm-keeping-one");
   await clickText("[role=dialog] button, [role=alertdialog] button", "Keep this one");
-  await page.waitFor(`!document.querySelector(".rg-row") && document.querySelector(".t-column") && document.body.innerText.includes("2 chats archived")`, 60000);
-  await shot("09-kept-thread");
+  await page.waitFor(`!document.querySelector(".rg-row") && document.querySelector(".t-column") && document.body.innerText.includes("2 threads archived")`, 60000);
+  await shot("10-kept-thread-with-undo");
+  // Undo brings the comparison back with all three; nothing is working now, so keeping one asks nothing.
+  await clickText("button", "Undo");
+  await page.waitFor(`document.querySelectorAll(".rg-row").length === 3 && [...document.querySelectorAll(".rg-row .rg-actions button:last-child")].every(e => e.textContent === "Keep this one" && !e.disabled)`, 30000);
+  await page.waitFor(`[...document.querySelectorAll(".rg-facts")].some(e => e.textContent.includes("Stopped"))`, 20000);
+  console.log("undone", await page.eval(`[...document.querySelectorAll(".rg-facts")].map(e => e.textContent).join(" | ")`));
+  await keepOpus();
+  await page.waitFor(`!document.querySelector(".rg-row") && document.body.innerText.includes("2 threads archived")`, 60000);
+  await page.waitFor(`!document.body.innerText.includes("2 threads archived")`, 30000);
   const chats = await engine.rpc("WatchChats");
   console.log("chats", JSON.stringify((Array.isArray(chats) ? chats : chats.reset).map(c => [c.config?.model, c.title, c.archived, c.parentChatId ?? null, c.branch])));
 
@@ -195,10 +217,10 @@ try {
   await page.waitFor(`[...document.querySelectorAll("button")].some(e => e.textContent.trim() === "Archived chats")`);
   await clickText("button", "Archived chats");
   await page.waitFor(`document.querySelectorAll(".pj-archive-row").length === 2`, 30000);
-  await shot("10-others-in-archive");
-  await page.eval(`[...document.querySelectorAll(".pj-restore")].find(e => e.getAttribute("aria-label").includes("Sonnet") || true).click()`);
+  await shot("11-others-in-archive");
+  await page.eval(`[...document.querySelectorAll(".pj-restore")].find(e => e.closest(".pj-archive-row").textContent.includes("Sonnet")).click()`);
   await page.waitFor(`document.querySelector(".t-column") && !document.querySelector(".pj-archive")`, 30000);
-  await shot("11-restored-candidate");
+  await shot("12-restored-candidate");
   if (page.errors.length) console.log("page errors", page.errors);
 } catch (error) {
   await page?.screenshot(join(work, "..", "best-of-n-failure.png")).catch(() => {});

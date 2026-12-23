@@ -369,6 +369,7 @@ button.cmp-pill-body { cursor: pointer; }
   content: ""; position: absolute; left: -1px; top: 50%; width: 2px; height: 16px; margin-top: -8px; border-radius: 1px; background: var(--accent);
 }
 .cmp-model-row[aria-disabled="true"] { cursor: default; }
+.cmp-model-row[aria-disabled="true"]:not([aria-selected="true"]) { opacity: 0.5; }
 .cmp-model-glyph { width: 16px; height: 16px; flex-shrink: 0; display: inline-flex; color: var(--text-muted); }
 .cmp-model-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .cmp-model-name { font-weight: 500; line-height: 16.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
