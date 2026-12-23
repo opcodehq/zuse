@@ -1,0 +1,364 @@
+{
+  "rows": {
+    "commands": {},
+    "jobs": [],
+    "workspace": {
+      "account_id": "user-bob",
+      "base_ref": "main",
+      "branch": "feature-bob",
+      "build_id": "image",
+      "chat_id": "chat-bob",
+      "created_at": 1,
+      "desired_state": "ready",
+      "initial_session_id": "session-bob",
+      "last_activity_at": 1766399999925,
+      "managed_release_id": "base",
+      "next_action_at": 0,
+      "project_id": "project",
+      "provider": "boxd",
+      "provider_sandbox_id": "machine-bob",
+      "request_config": {
+        "commandDeliveryMode": "server-admitted-v2",
+        "gatewayEpoch": 1,
+        "managedReleaseId": "base",
+        "providerAuthMode": "broker-v1",
+        "runtimeBootstrapReceipt": {
+          "gatewayEpoch": 1,
+          "generation": 1,
+          "workspaceId": "ws-bob"
+        },
+        "runtimeCredentialExpiresAtMs": 1766400599925,
+        "runtimeCredentialKeyThumbprint": "key",
+        "runtimeGeneration": 1,
+        "runtimeRelease": {
+          "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "version": "1.0.0"
+        },
+        "runtimeRpcProtocol": "zuse-rpc-v1",
+        "runtimeSigningKeyThumbprint": "signing",
+        "rustCommandAdmissionVersion": 2,
+        "rustCommandMailboxEnabled": true,
+        "rustMemorySleepVersion": 1,
+        "rustRecreationVersion": 1,
+        "rustRuntimeRepairVersion": 1,
+        "rustRuntimeStorage": {
+          "format": "zuse-rust-engine-v1",
+          "storageIncarnationId": "disk"
+        },
+        "rustRuntimeSupervisorVersion": 1,
+        "rustStorageEnrollment": {
+          "capabilities": [
+            "rust-full-state-recovery-v1",
+            "rust-workspace-lifecycle-v1",
+            "rust-computer-recreation-v1",
+            "rust-session-commands-v1",
+            "rust-task-command-admission-v2"
+          ],
+          "credentialKeyThumbprint": "key",
+          "generation": 1,
+          "phase": "committed",
+          "signingKeyThumbprint": "signing",
+          "sourceSandboxId": "machine-bob",
+          "storageIncarnationId": "disk"
+        }
+      },
+      "revision": 1,
+      "runtime_state": "online",
+      "state": "ready",
+      "status_code": "ready",
+      "updated_at": 2,
+      "workspace_id": "ws-bob"
+    }
+  },
+  "start": 1766400000000,
+  "steps": [
+    {
+      "at": 25,
+      "change": {
+        "jobs": [
+          {
+            "attempts": 0,
+            "createdAt": 1766400000010,
+            "kind": "workspace-lifecycle",
+            "state": "pending",
+            "updatedAt": 1766400000010
+          }
+        ],
+        "operation": {
+          "action": "archive",
+          "command_id": "id-1",
+          "created_at": 1766400000010,
+          "generation": 1,
+          "operation_id": "id-2",
+          "phase": "quiescing",
+          "provider_effects": {},
+          "source_machine_id": "machine-bob",
+          "storage_incarnation_id": "disk",
+          "updated_at": 1766400000010,
+          "workspace_id": "ws-bob"
+        },
+        "workspace": {
+          "archive_delete_at": 1766486400010,
+          "archive_requested_at": 1766400000010,
+          "desired_state": "archived",
+          "machine_delete_due_at": 1766486400010,
+          "next_action_at": 1766400000010,
+          "request_config": {
+            "rustLifecycleOperation": {
+              "action": "archive",
+              "id": "id-2",
+              "phase": "quiescing"
+            }
+          },
+          "revision": 2,
+          "state": "archiving",
+          "status_code": "archive-quiescing",
+          "updated_at": 1766400000010
+        }
+      }
+    },
+    {
+      "at": 40,
+      "change": {
+        "operation": {
+          "phase": "quiesced",
+          "provider_effects": {
+            "timings": {
+              "quiesced": 1766400000030
+            }
+          },
+          "updated_at": 1766400000030
+        },
+        "workspace": {
+          "request_config": {
+            "runtimeCredentialExpiresAtMs": 1766400600029,
+            "rustLifecycleOperation": {
+              "phase": "quiesced"
+            }
+          },
+          "revision": 3,
+          "runtime_state": "offline",
+          "status_code": "runtime-quiesced",
+          "updated_at": 1766400000030
+        }
+      }
+    },
+    {
+      "at": 118,
+      "change": {
+        "jobs": [
+          {
+            "attempts": 1,
+            "createdAt": 1766400000010,
+            "kind": "workspace-lifecycle",
+            "state": "pending",
+            "updatedAt": 1766400000116
+          }
+        ],
+        "operation": {
+          "phase": "pausing",
+          "provider_effects": {
+            "sleep": {
+              "receipt": {
+                "desired": "sleeping",
+                "operationId": "asked",
+                "resourceId": "machine-bob"
+              },
+              "receivedAtMs": 1766400000108,
+              "requestId": "id-3",
+              "state": "accepted",
+              "submittedAtMs": 1766400000106
+            },
+            "timings": {
+              "pausing": 1766400000113
+            }
+          },
+          "updated_at": 1766400000113
+        },
+        "workspace": {
+          "request_config": {
+            "rustLifecycleOperation": {
+              "phase": "pausing"
+            }
+          },
+          "revision": 4,
+          "updated_at": 1766400000113
+        }
+      }
+    },
+    {
+      "at": 5464,
+      "change": {
+        "workspace": {
+          "machine_delete_due_at": 1766486395010
+        }
+      }
+    },
+    {
+      "at": 5497,
+      "change": {
+        "jobs": [],
+        "operation": {
+          "phase": "paused",
+          "provider_effects": {
+            "timings": {
+              "paused": 1766400005493
+            }
+          },
+          "updated_at": 1766400005493
+        },
+        "workspace": {
+          "next_action_at": 1766486400010,
+          "request_config": {
+            "rustLifecycleOperation": {
+              "phase": "paused"
+            }
+          },
+          "revision": 5,
+          "state": "archived",
+          "status_code": "archived-retained",
+          "updated_at": 1766400005493
+        }
+      }
+    },
+    {
+      "at": 41416,
+      "change": {
+        "workspace": {
+          "machine_delete_due_at": 1766486370010
+        }
+      }
+    },
+    {
+      "at": 86532701,
+      "change": {
+        "workspace": {
+          "machine_delete_due_at": 1766400000010
+        }
+      }
+    },
+    {
+      "at": 86532766,
+      "change": {
+        "jobs": [
+          {
+            "attempts": 0,
+            "createdAt": 1766486532709,
+            "kind": "workspace-recovery",
+            "state": "pending",
+            "updatedAt": 1766486532765
+          }
+        ],
+        "workspace": {
+          "machine_delete_due_at": 1766490132725,
+          "request_config": {
+            "recoveryArchive": {
+              "archivedAtMs": 1766400000010,
+              "expiresAtMs": 1766500932709,
+              "id": "id-4",
+              "phase": "uploading",
+              "sourceSandboxId": "machine-bob",
+              "verifiedChunks": 0,
+              "version": 1
+            }
+          },
+          "revision": 6,
+          "status_code": "archive-uploading",
+          "updated_at": 1766486532709
+        }
+      }
+    },
+    {
+      "at": 86538080,
+      "change": {
+        "workspace": {
+          "machine_delete_due_at": 1766486395010
+        }
+      }
+    },
+    {
+      "at": 86543445,
+      "change": {
+        "jobs": [
+          {
+            "attempts": 0,
+            "createdAt": 1766486532709,
+            "kind": "workspace-recovery",
+            "state": "pending",
+            "updatedAt": 1766486538127
+          }
+        ],
+        "workspace": {
+          "request_config": {
+            "recoveryArchive": {
+              "manifest": {
+                "archiveSha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+                "chatId": "chat-bob",
+                "chunks": [
+                  "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+                ],
+                "operationId": "id-4",
+                "sessionId": "session-bob",
+                "version": 1,
+                "workspaceId": "ws-bob"
+              },
+              "phase": "verifying"
+            }
+          },
+          "revision": 7
+        }
+      }
+    },
+    {
+      "at": 86548849,
+      "change": {
+        "jobs": [
+          {
+            "attempts": 0,
+            "createdAt": 1766486532709,
+            "kind": "workspace-recovery",
+            "state": "pending",
+            "updatedAt": 1766486543518
+          }
+        ],
+        "workspace": {
+          "request_config": {
+            "recoveryArchive": {
+              "archivedAtMs": 1766400005010,
+              "expiresAtMs": 1766500937709,
+              "phase": "retiring",
+              "verifiedChunks": 1
+            }
+          },
+          "revision": 8
+        }
+      }
+    },
+    {
+      "at": 86554284,
+      "change": {
+        "jobs": [],
+        "workspace": {
+          "next_action_at": 9007199254740991,
+          "provider_sandbox_id": null,
+          "request_config": {
+            "recoveryArchive": {
+              "phase": "retired"
+            }
+          },
+          "revision": 9,
+          "status_code": "archive-retired",
+          "updated_at": 1766486554279
+        }
+      }
+    },
+    {
+      "at": 86590123,
+      "change": {
+        "workspace": {
+          "machine_delete_due_at": 1766486370010
+        }
+      }
+    }
+  ]
+}

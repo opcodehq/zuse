@@ -1,6 +1,8 @@
 //! A computer in controller mode, against PostgreSQL and a machine that can
 //! lose answers: who acts on it, and what the machine is asked for.
 use super::*;
+mod operations;
+mod recording;
 use crate::{
     computer::{MARKER, Mode, Scope, Switch},
     providers::{
