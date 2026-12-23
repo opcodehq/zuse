@@ -458,7 +458,7 @@ fn a_starting_cloud_computer_shows_no_offline_row_until_it_was_up(cx: &mut gpui:
         c.input.update(cx, |input, cx| {
             input.set_text("Find our first ten leads", cx)
         });
-        c.refuse(crate::composer::send_plan::Refusal::EngineOffline, cx);
+        c.submit_for_test(cx);
         assert_eq!(c.visible_failure(), None);
         assert_eq!(state.read(cx).pending_echoes().len(), 1);
         assert_eq!(c.input.read(cx).text(), "", "sent, as a local chat's is");
@@ -541,7 +541,7 @@ fn a_message_to_a_sleeping_cloud_intern_shows_and_goes_to_the_server_at_once(
         assert_eq!(c.current_key, "session");
         assert!(c.connection_row(cx).is_none());
         c.input.update(cx, |input, cx| input.set_text("yoo", cx));
-        c.refuse(crate::composer::send_plan::Refusal::EngineOffline, cx);
+        c.submit_for_test(cx);
         assert_eq!(c.visible_failure(), None);
         assert!(c.pending_held_send(cx).is_none(), "never held as a draft");
         assert_eq!(c.input.read(cx).text(), "");
@@ -570,10 +570,10 @@ fn a_message_to_a_sleeping_cloud_intern_shows_and_goes_to_the_server_at_once(
         let hung = chrono::Utc::now()
             + chrono::Duration::milliseconds(crate::state::COMING_UP_GRACE_MS + 1_000);
         assert!(s.send_undelivered("session", hung));
-        assert_eq!(
+        assert!(matches!(
             TurnActivity::local(s, "session", hung).line,
-            Line::NotDelivered { reason: None }
-        );
+            Line::NotDelivered { reason: Some(_) }
+        ));
     });
 
     // Its wake failed: the message says it was not delivered.
@@ -582,10 +582,10 @@ fn a_message_to_a_sleeping_cloud_intern_shows_and_goes_to_the_server_at_once(
     });
     state.read_with(cx, |s, _| {
         assert!(s.send_undelivered("session", chrono::Utc::now()));
-        assert_eq!(
+        assert!(matches!(
             TurnActivity::local(s, "session", chrono::Utc::now()).line,
-            Line::NotDelivered { reason: None }
-        );
+            Line::NotDelivered { reason: Some(_) }
+        ));
     });
     composer.read_with(cx, |c, cx| {
         assert!(
@@ -652,7 +652,7 @@ fn a_message_through_a_long_wake_goes_once_and_never_reads_not_delivered(
     composer.update(cx, |c, cx| {
         assert!(state.read(cx).computer_asleep());
         c.input.update(cx, |input, cx| input.set_text(asked, cx));
-        c.refuse(crate::composer::send_plan::Refusal::EngineOffline, cx);
+        c.submit_for_test(cx);
         assert_eq!(c.visible_failure(), None);
     });
     settle(cx, &runtime);

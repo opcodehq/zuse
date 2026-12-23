@@ -281,7 +281,8 @@ impl Composer {
         if !alone {
             self.input.update(cx, |input, cx| input.set_text("", cx));
         }
-        self.deliver(Route::Cloud(target), message, take, ahead, cx);
+        let shown = take.prompt();
+        self.deliver(Route::Cloud(target), message, take, shown, ahead, cx);
         true
     }
     /// The settings the picker shows for this chat: the server's, with what
@@ -300,12 +301,19 @@ impl Composer {
         })
     }
 
-    /// Send the draft to a cloud computer that is not connected (asleep,
-    /// waking, starting, reconnecting): it reads as sent, the way a local
-    /// chat's does, and the server wakes the computer for it. `false` when
-    /// this is no such computer, or when the message carries files or notes
-    /// (those wait in the draft).
-    pub(in crate::composer) fn send_while_away(&mut self, cx: &mut Context<Self>) -> bool {
+    /// Send `text` to a cloud computer that is not connected (asleep,
+    /// waking, starting, reconnecting), with what is staged on the draft as
+    /// any send takes it: it reads as sent, the way a local chat's does, this
+    /// computer's engine uploads its files and the server wakes the computer
+    /// for it. `alone`: `text` is a reply from a form in the chat, and the
+    /// draft stays as it is. `false` when this is no such computer or chat,
+    /// or there is nothing to send.
+    pub(in crate::composer) fn send_while_away(
+        &mut self,
+        text: String,
+        alone: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let state = self.state.read(cx);
         if !(state.cloud_computer_coming_up() || state.cloud_wake_failed()) {
             return false;
@@ -314,47 +322,106 @@ impl Composer {
         else {
             return false;
         };
-        let text = self.input.read(cx).text().to_owned();
+        let staged = match alone {
+            true => Vec::new(),
+            false => self.staged().to_vec(),
+        };
+        let notes = if alone { 0 } else { self.staged_note_count(cx) };
+        let captures = if alone {
+            0
+        } else {
+            self.staged_appshots().len()
+        };
         if chat != self.current_key
-            || text.trim().is_empty()
-            || !self.staged().is_empty()
-            || !self.staged_appshots().is_empty()
-            || self.staged_note_count(cx) > 0
+            || (text.trim().is_empty() && staged.is_empty() && notes == 0 && captures == 0)
         {
             return false;
         }
+        // What one message to a cloud conversation carries, as a cloud chat
+        // checks it: a refusal says why, and the draft stays.
+        let outgoing = Outgoing {
+            text: &text,
+            busy: false,
+            steer: false,
+            files: staged.len(),
+            file_bytes: staged.iter().map(|file| file.bytes().len()).sum(),
+            captures,
+        };
+        let carries = send_plan::Target::CloudChat {
+            limit: AttachmentLimit::new(zuse_protocol::cloud_assets::MAX_ASSETS),
+            queue_keeps_choice: true,
+        };
+        if let Err(refusal) = send_plan::plan(&carries, &outgoing) {
+            self.refuse(refusal, cx);
+            return true;
+        }
         // The chat's own settings are read from its computer: until they are
         // known here the message carries none, and the chat's apply.
-        let route = Route::Cloud(target);
+        let state = self.state.read(cx);
+        let route = Route::Cloud(target.clone());
         let settings = state
             .selected_chat_row()
             .map(|_| route.settings(self.pickers.read(cx).resolved(cx), cx));
-        let message = Message {
-            id: uuid::Uuid::new_v4().to_string(),
-            chat: chat.clone(),
-            text: text.clone(),
-            files: Vec::new(),
-            local: Vec::new(),
-            settings,
-            // Behind a turn that still runs, or a message sent before it.
-            intent: if self.run_live(cx) {
-                Intent::Queue
-            } else {
-                Intent::Run
-            },
-            place: Place::default(),
+        // Behind a turn that still runs, or a message sent before it.
+        let intent = if self.run_live(cx) {
+            Intent::Queue
+        } else {
+            Intent::Run
         };
-        if message.intent == Intent::Run {
-            let id = message.id.clone();
+        let id = uuid::Uuid::new_v4().to_string();
+        let ahead = self.take_ahead(&target, &staged);
+        let (prompt, take) = if alone {
+            (text.clone(), DraftTake::detached(text, Vec::new()))
+        } else {
+            let take = self.take_draft(text, true, cx);
+            // What the Intern reads, folded as a send to a computer that is
+            // up folds it. Its files travel beside the text.
+            let attached: Vec<u32> = staged.iter().filter_map(|file| file.mention).collect();
+            let prompt = zuse_protocol::attachment_mentions::demote_unattached_mentions(
+                take.text(),
+                &attached,
+            );
+            let prompt = crate::comments::with_comments(&prompt, &take.comments);
+            let prompt = crate::context_items::with_contexts(&prompt, &take.contexts);
+            self.input.update(cx, |input, cx| input.set_text("", cx));
+            (prompt, take)
+        };
+        // In the chat with its pictures, from what is staged here.
+        let shown = if intent == Intent::Run {
+            let devices = {
+                let state = self.state.read(cx);
+                let host = state.selected_chat_row().map(|row| row.device_id.clone());
+                [host, state.local_device_id.clone()]
+            };
+            let path = |file: &StagedAttachment| format!("pending/{}/{}", file.id, file.name);
+            for (device, file) in devices
+                .iter()
+                .flatten()
+                .flat_map(|device| staged.iter().map(move |file| (device, file)))
+            {
+                crate::attachments::seed_staged(device, &path(file), file);
+            }
+            let paths: Vec<String> = staged.iter().map(path).collect();
             self.state.update(cx, |state, _| {
                 state.begin_pending_send(&chat, &id, chrono::Utc::now())
             });
-        }
-        let take = self.take_draft(text, false, cx);
-        self.input.update(cx, |input, cx| input.set_text("", cx));
+            crate::attachments::with_attachments(&prompt, &paths)
+        } else {
+            prompt.clone()
+        };
+        let message = Message {
+            id,
+            chat,
+            text: prompt,
+            files: Vec::new(),
+            local: Vec::new(),
+            settings,
+            intent,
+            place: Place::default(),
+        };
         // The server wakes it for the message; this opens the live view.
         crate::state::AppState::wake_computer(self.state.clone(), cx);
-        self.deliver(route, message, take, Vec::new(), cx);
+        self.deliver(route, message, take, shown, ahead, cx);
         true
     }
 
@@ -366,13 +433,15 @@ impl Composer {
         }
     }
 
-    /// Show `message` where it belongs and hand it to this computer's
-    /// engine, after the messages sent before it. Its files are the draft's.
+    /// Show `message` where it belongs (as `shown`) and hand it to this
+    /// computer's engine, after the messages sent before it. Its files are
+    /// the draft's.
     fn deliver(
         &mut self,
         route: Route,
         mut message: Message,
         take: DraftTake,
+        shown: String,
         ahead: Vec<(String, LocalFile, super::ahead::Ahead)>,
         cx: &mut Context<Self>,
     ) {
@@ -380,7 +449,7 @@ impl Composer {
         let files = take.files().iter();
         let files = files.map(|file| format!("pending/{}/{}", file.id, file.name));
         let files = queued.then(|| files.collect());
-        self.show(&message.chat, &message.id, &take.prompt(), files, cx);
+        self.show(&message.chat, &message.id, &shown, files, cx);
         self.failure = None;
         self.cloud
             .sending
@@ -892,25 +961,51 @@ impl Composer {
         Some((title, format!("{next}{tail}")))
     }
     /// Why the server holds a message of the chat, when it is no everyday
-    /// wait: a notice that can be copied, never only a working line.
-    pub(in crate::composer) fn cloud_held_row(&self, theme: &Theme) -> Option<TrayPill> {
+    /// wait: a notice that can be copied, never only a working line. One held
+    /// for a computer that could not be woken has Retry.
+    pub(in crate::composer) fn cloud_held_row(&self, theme: &Theme, cx: &App) -> Option<TrayPill> {
         let (title, subtitle) = self.cloud_held_notice()?;
         let said = format!("{title}. {subtitle}");
-        Some(
-            TrayPill::new("cloud-message-held", title)
-                .subtitle(subtitle)
-                .glyph(crate::icons::CLOUD)
-                .action(copy_action(
-                    "copy-cloud-message-held",
-                    "copy-cloud-message-held",
-                    said,
-                    theme,
-                )),
-        )
+        let pill = TrayPill::new("cloud-message-held", title)
+            .subtitle(subtitle)
+            .glyph(crate::icons::CLOUD);
+        let pill = match self.cloud_held_retry(cx) {
+            Some(retry) => pill.action(
+                tray_text_action("retry-cloud-message-held", "Retry", None, theme)
+                    .debug_selector(|| "retry-cloud-message-held".into())
+                    .on_click(move |_, _, cx| retry(cx)),
+            ),
+            None => pill,
+        };
+        Some(pill.action(copy_action(
+            "copy-cloud-message-held",
+            "copy-cloud-message-held",
+            said,
+            theme,
+        )))
     }
-    /// What Retry on the held notice does, when it has one.
-    pub(in crate::composer) fn cloud_held_retry(&self, _cx: &App) -> Option<Box<dyn Fn(&mut App)>> {
-        None
+    /// What Retry on the held notice does: the server used up the wakes of a
+    /// message to this sleeping computer (an Intern's), so a person asks for
+    /// the wake, as the message first did. `None` when the notice is about
+    /// anything else.
+    pub(in crate::composer) fn cloud_held_retry(&self, cx: &App) -> Option<Box<dyn Fn(&mut App)>> {
+        let needs_wake = |record: &MessageRecord| {
+            record.state == MessageState::Held
+                && record.held_reason.as_deref() == Some(held::COMPUTER_NEEDS_ATTENTION)
+        };
+        let state = self.state.read(cx);
+        if !self.cloud.sending.records.iter().any(needs_wake)
+            || !state.computer_asleep()
+            || state.connecting_now()
+        {
+            return None;
+        }
+        let computer = self.state.downgrade();
+        Some(Box::new(move |cx| {
+            if let Some(computer) = computer.upgrade() {
+                crate::state::AppState::wake_computer(computer, cx)
+            }
+        }))
     }
     /// A sent message that waits because the app is signed in to another
     /// account or organization than it is sent as: it says so, never silent.

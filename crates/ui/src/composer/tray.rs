@@ -804,34 +804,6 @@ pub(crate) fn saved_history_failed_row(
     )
 }
 
-/// A sleeping computer whose wake failed: the reason, and Try again.
-pub(crate) fn failed_wake_row(
-    state: &Entity<crate::state::AppState>,
-    cx: &App,
-) -> Option<TrayPill> {
-    let computer = state.read(cx);
-    let error = computer.computer_wake_error()?;
-    if !computer.computer_asleep() || computer.connecting_now() {
-        return None;
-    }
-    let theme = Theme::of(cx);
-    let target = state.downgrade();
-    let action = tray_text_action("tray-computer-wake-retry", "Try again", None, theme)
-        .debug_selector(|| "tray-computer-wake-retry".into())
-        .on_click(move |_, _, cx| {
-            if let Some(target) = target.upgrade() {
-                crate::state::AppState::wake_computer(target, cx)
-            }
-        })
-        .into_any_element();
-    Some(
-        TrayPill::new("tray-computer-wake-failed", "Couldn't wake this computer")
-            .glyph(icons::MOON)
-            .subtitle(error.to_owned())
-            .action(action),
-    )
-}
-
 /// The tray surface: the context tray's tonal fill and a faint hairline
 /// with rounded top corners. The card overlaps its lower edge, so it pads
 /// that strip clear. While a drag is in flight it stops occluding so drops
@@ -1092,7 +1064,7 @@ impl Composer {
                 .into_iter()
                 .map(TrayRow::Pill),
         );
-        rows.extend(self.cloud_held_row(&theme).map(TrayRow::Pill));
+        rows.extend(self.cloud_held_row(&theme, cx).map(TrayRow::Pill));
         rows.extend(self.cloud_uploading_row().map(TrayRow::Pill));
         rows.extend(self.cloud_waiting_row().map(TrayRow::Pill));
         rows.extend(self.cloud_runtime_update_row(&theme, cx).map(TrayRow::Pill));
@@ -1261,8 +1233,9 @@ impl Composer {
         )
     }
 
-    /// A message held for an offline computer: it sends when the computer is
-    /// back, and Cancel leaves it as a draft.
+    /// A message held for a person's own computer that is offline: it sends
+    /// when the computer is back, and Cancel leaves it as a draft. A cloud
+    /// computer never holds one ([`Self::refuse`]).
     pub(in crate::composer) fn held_send_row(
         &self,
         theme: &Theme,
@@ -1270,17 +1243,14 @@ impl Composer {
     ) -> Option<TrayPill> {
         self.pending_held_send(cx)?;
         let state = self.state.read(cx);
-        let name = offline_computer_name(state);
-        let (note, glyph) = if state.computer_starting() {
-            (held_until_started_note(&name), icons::REFRESH)
-        } else {
-            (held_send_note(&name), icons::WIFI_OFF)
-        };
+        let note = held_send_note(&offline_computer_name(state));
         Some(
-            TrayPill::new("tray-held-send", note).glyph(glyph).action(
-                tray_text_action("tray-held-send-cancel", "Cancel", None, theme)
-                    .on_click(cx.listener(|this, _, _, cx| this.cancel_held_send(cx))),
-            ),
+            TrayPill::new("tray-held-send", note)
+                .glyph(icons::WIFI_OFF)
+                .action(
+                    tray_text_action("tray-held-send-cancel", "Cancel", None, theme)
+                        .on_click(cx.listener(|this, _, _, cx| this.cancel_held_send(cx))),
+                ),
         )
     }
 
@@ -1307,21 +1277,12 @@ impl Composer {
         // waking, starting or reconnecting, its chat reads from what it has
         // and a message sent meanwhile shows in the chat with the working
         // line until the computer takes it. A wake that failed is that
-        // message's failure ("Not delivered", with Retry), never a row.
-        if state.cloud_computer_coming_up() || state.cloud_wake_failed() {
-            return saved_history_failed_row(&self.state, cx);
-        }
-        if let Some(row) = failed_wake_row(&self.state, cx) {
-            return Some(row);
-        }
+        // message's failure: its line says why, with the code, the
+        // message's reference and Retry (`AppState::send_failure_reason`).
         if let Some(row) = saved_history_failed_row(&self.state, cx) {
             return Some(row);
         }
-        // A cloud computer still coming up (a new Intern's, or one woken)
-        // is starting, not offline: its chat shows the Intern starting, as
-        // a local Intern's does, and no row here says otherwise. A message
-        // sent meanwhile waits for it (its held row says so).
-        if state.computer_starting() {
+        if state.cloud_computer_coming_up() || state.cloud_wake_failed() {
             return None;
         }
         if state.remote_computer_connecting() {
@@ -3779,14 +3740,6 @@ impl Composer {
 pub(crate) fn held_send_note(computer: &str) -> String {
     format!(
         "Sends when {} is back",
-        crate::computers::run_on::mid_sentence(computer)
-    )
-}
-
-/// The row under a message held for a computer still starting.
-pub(crate) fn held_until_started_note(computer: &str) -> String {
-    format!(
-        "Sends once {} has started",
         crate::computers::run_on::mid_sentence(computer)
     )
 }

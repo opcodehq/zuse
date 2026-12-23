@@ -11495,6 +11495,12 @@ impl Composer {
         };
         let kind = match send_plan::plan(&target, &outgoing) {
             Ok(kind) => kind,
+            // A cloud computer coming up takes it as a local chat would: the
+            // message shows in the chat now, with the working line, and the
+            // server wakes the computer for it. Nothing says it is away.
+            Err(Refusal::EngineOffline) if self.send_while_away(text.clone(), keep_draft, cx) => {
+                return true;
+            }
             Err(refusal) => {
                 self.refuse(refusal, cx);
                 return false;
