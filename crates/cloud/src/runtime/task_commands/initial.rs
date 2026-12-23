@@ -26,6 +26,8 @@ struct InitialCommand {
     /// The message itself, as its row keeps it, and who sent it.
     message_ciphertext: String,
     actor: Option<Value>,
+    /// Who it came from, when not the app that made the computer.
+    origin: Option<String>,
     acceptance: Value,
 }
 impl RuntimeControl {
@@ -318,6 +320,7 @@ impl RuntimeControl {
                         .map_err(|_| error("cloud_task_command_invalid"))?,
                 )?,
                 actor: authorized_actor(access),
+                origin: intent["origin"].as_str().map(str::to_owned),
                 acceptance: json!({"commandId":cid,"durablyAdmitted":true,"workspaceSequence":1,"revision":1,"acceptedAt":now,"state":"waiting-for-runtime","deliveryState":"waiting-for-runtime","executionState":"queued"}),
             })
         };

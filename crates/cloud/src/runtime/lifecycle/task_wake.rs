@@ -200,6 +200,7 @@ impl RuntimeControl {
         let mut attempt = sqlx::Acquire::begin(&mut **tx).await?;
         match self.start_task_wake_tx(&mut attempt, &row, &key, now).await {
             Ok(_) => {
+                crate::runtime::messages::transitions::woken_tx(&mut *attempt, id).await?;
                 attempt.commit().await?;
                 Ok(true)
             }
@@ -208,7 +209,12 @@ impl RuntimeControl {
                 tracing::warn!(workspace = %id, code = error.code, "Computer paused with a message waiting; its wake is asked for again");
                 sqlx::query("UPDATE api_cloud_workspaces SET request_config=request_config-$2::text WHERE workspace_id=$1")
                     .bind(id).bind(WAKE_AFTER_PAUSE).execute(&mut **tx).await?;
-                crate::runtime::messages::transitions::wakes_owed_tx(&mut **tx, id).await?;
+                if self
+                    .message_parts
+                    .on(crate::runtime::messages::Part::QueuedWakes)
+                {
+                    crate::runtime::messages::transitions::wakes_owed_tx(&mut **tx, id).await?;
+                }
                 Ok(false)
             }
         }

@@ -358,7 +358,33 @@ impl RuntimeControl {
             &serialized,
         );
         if let Some(existing)=sqlx::query("SELECT actor_id,request_digest,acceptance FROM zuse_rust_task_command_actions WHERE workspace_id=$1 AND command_id=$2").bind(id).bind(&request.command_id).fetch_optional(&mut **tx).await? {
-            if existing.get::<String,_>("actor_id")!=access.actor.account_id||existing.get::<String,_>("request_digest")!=digest {return Err(error("cloud_task_command_idempotency_conflict"));}
+            let conflict = || error("cloud_task_command_idempotency_conflict");
+            if existing.get::<String, _>("actor_id") != access.actor.account_id {
+                return Err(conflict());
+            }
+            if existing.get::<String, _>("request_digest") != digest {
+                // The same message in another shape: the app asks a server of
+                // another version differently, and the server changed while it
+                // was sending. What landed is the answer. Nothing is written.
+                let landed = match self.accepted_before_tx(tx, row, access, request).await {
+                    Ok(landed) => landed.ok_or_else(conflict)?,
+                    Err(refused) if refused.code == "cloud_task_queue_identity_conflict" => {
+                        return Err(conflict());
+                    }
+                    Err(refused) => return Err(refused),
+                };
+                let mut acceptance = landed.acceptance;
+                acceptance["commandId"] = json!(request.command_id);
+                acceptance["durablyAdmitted"] = json!(true);
+                if let Some(message) = messages::named(&request.action)
+                    && let Some(receipt) = self
+                        .message_receipt_tx(tx, id, &request.session_id, message)
+                        .await?
+                {
+                    acceptance["message"] = json!(receipt);
+                }
+                return Ok(acceptance);
+            }
             let mut acceptance: Value = existing.get("acceptance");
             if let Some(fields) = acceptance.as_object_mut() {
                 fields.remove("senderMembershipId");
@@ -552,6 +578,8 @@ impl RuntimeControl {
                 {
                     return Err(error("cloud_task_unknown_outcome_not_found"));
                 }
+                self.done_with_files_tx(tx, id, interrupted_command_id, now)
+                    .await?;
                 json!({"reviewed":true,"interruptedCommandId":interrupted_command_id})
             }
             wire::Action::Dismiss { message_id } => {
@@ -560,6 +588,7 @@ impl RuntimeControl {
                 let attempt =
                     attempt.ok_or_else(|| ApiError::not_found("cloud_task_queue_not_found"))?;
                 transitions::dismiss_tx(&mut **tx, id, &request.session_id, &attempt, now).await?;
+                self.done_with_files_tx(tx, id, &attempt, now).await?;
                 json!({"dismissed":true})
             }
             _ => self
@@ -596,6 +625,23 @@ impl RuntimeControl {
             }
         }
         Ok(acceptance)
+    }
+    /// A person let go of a failed message its computer had started: nothing
+    /// asks for its files again. The sweep deletes them.
+    async fn done_with_files_tx(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        id: &str,
+        command: &str,
+        now: i64,
+    ) -> Result<(), ApiError> {
+        let started: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM zuse_rust_task_command_execution WHERE workspace_id=$1 AND command_id=$2 AND state IN ('failed','outcome-unknown') AND NOT notice_open AND started_at IS NOT NULL)")
+            .bind(id).bind(command).fetch_one(&mut **tx).await?;
+        if started {
+            self.settle_command_assets_tx(tx, id, command, true, now)
+                .await?;
+        }
+        Ok(())
     }
     async fn save_task_action_tx(
         &self,

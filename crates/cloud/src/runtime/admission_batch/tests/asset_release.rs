@@ -531,6 +531,9 @@ async fn delivered_attachments_leave_object_storage_and_undelivered_ones_expire(
     assert!(!control.sweep_asset_releases_once(now).await.unwrap());
     assert_eq!(objects.keys(shared_id), 2);
     execute(&control, "run:b", &[Starting, Running], now).await;
+    assert_eq!(objects.keys(shared_id), 2, "run:b may have to run again");
+    let fingerprint: String = sqlx::query_scalar("SELECT fingerprint FROM zuse_rust_task_command_execution WHERE workspace_id=$1 AND command_id='run:b'").bind(WS).fetch_one(&application).await.unwrap();
+    report(&control, "run:b", &fingerprint, 3, Completed, now).await;
     assert_eq!(
         state(&application, &shared).await,
         ("released".into(), Some("delivered".into()))
@@ -554,8 +557,6 @@ async fn delivered_attachments_leave_object_storage_and_undelivered_ones_expire(
         .await
         .unwrap_err();
     assert_eq!(error.code, "launch_asset_released");
-    let fingerprint: String = sqlx::query_scalar("SELECT fingerprint FROM zuse_rust_task_command_execution WHERE workspace_id=$1 AND command_id='run:b'").bind(WS).fetch_one(&application).await.unwrap();
-    report(&control, "run:b", &fingerprint, 3, Completed, now).await;
 
     // Refused before fetching: the command fails while starting. The file is
     // kept (it may be sent again) and only expiry removes it.
@@ -653,6 +654,9 @@ async fn delivered_attachments_leave_object_storage_and_undelivered_ones_expire(
     assert!(control.work_task_drain_for(WS, now).await.unwrap());
     let claimed: String = sqlx::query_scalar("SELECT claimed_command_id FROM zuse_rust_task_command_queue WHERE workspace_id=$1 AND queue_id='m:run:wait'").bind(WS).fetch_one(&application).await.unwrap();
     execute(&control, &claimed, &[Starting, Running], now).await;
+    assert_eq!(objects.keys(waiting_id), 2, "it may have to run again");
+    let fingerprint: String = sqlx::query_scalar("SELECT fingerprint FROM zuse_rust_task_command_execution WHERE workspace_id=$1 AND command_id=$2").bind(WS).bind(&claimed).fetch_one(&application).await.unwrap();
+    report(&control, &claimed, &fingerprint, 3, Completed, now).await;
     assert_eq!(
         state(&application, &waiting).await,
         ("released".into(), Some("delivered".into()))
@@ -662,8 +666,6 @@ async fn delivered_attachments_leave_object_storage_and_undelivered_ones_expire(
         0,
         "left object storage once delivered"
     );
-    let fingerprint: String = sqlx::query_scalar("SELECT fingerprint FROM zuse_rust_task_command_execution WHERE workspace_id=$1 AND command_id=$2").bind(WS).bind(&claimed).fetch_one(&application).await.unwrap();
-    report(&control, &claimed, &fingerprint, 3, Completed, now).await;
 
     // Abandoned chunk ciphertext does not linger in PostgreSQL.
     sqlx::query("INSERT INTO zuse_rust_launch_assets(workspace_id,asset_id,state,created_at,updated_at) VALUES($1,'asset_abandoned_upload_fixture','uploading',$2,$2)").bind(WS).bind(now).execute(&application).await.unwrap();
