@@ -119,12 +119,14 @@ interface CatalogState {
   /** Harness lists for devices other than the connected engine. */
   harnesses: Record<string, Loadable<HarnessInfo[]>>;
   models: Record<string, Loadable<Model[]>>;
+  /** Models turned off in Settings: never listed, but a chat already on one keeps its reasoning levels and options. */
+  hiddenModels: Record<string, Model[]>;
   accounts: Record<string, Loadable<ChatAccount[]>>;
   draft: DraftConfig;
   saving: Record<string, boolean>;
 }
 
-const [catalog, setCatalog] = createStore<CatalogState>({ harnesses: {}, models: {}, accounts: {}, draft: { plan: false, noProject: false }, saving: {} });
+const [catalog, setCatalog] = createStore<CatalogState>({ harnesses: {}, models: {}, hiddenModels: {}, accounts: {}, draft: { plan: false, noProject: false }, saving: {} });
 export { catalog,setCatalog };
 
 const isLocal = (deviceId: string | null | undefined) => !deviceId || deviceId === state.localDeviceId;
@@ -134,6 +136,11 @@ const errorText = (error: unknown) => (error instanceof Error ? error.message : 
 // Loads start outside the reading computation, once per key until the next connection.
 const requested = new Set<string>();
 const loads = new Map<string, number>();
+/** Sets aside the rows the engine marks hidden and returns the ones to offer. */
+function shownModels(key: string, rows: (Model & { hidden?: boolean })[], current: () => boolean): Model[] {
+  if (current()) setCatalog(draft => { draft.hiddenModels[key] = rows.filter(row => row.hidden); });
+  return rows.filter(row => !row.hidden);
+}
 function load<T>(domain: "harnesses" | "models" | "accounts", key: string, method: string, params: Record<string, unknown>, force = false) {
   const id = `${domain}:${key}`;
   if (state.connection.kind !== "connected" || (requested.has(id) && !force)) return;
@@ -144,7 +151,7 @@ function load<T>(domain: "harnesses" | "models" | "accounts", key: string, metho
   const stale = untrack(() => catalog[domain][key]?.status === "ready");
   queueMicrotask(() => {
     if (!stale) setCatalog(draft => { draft[domain]![key] = { status: "loading" }; });
-    rpc.call<T[] | { accounts: T[] }>(method, params).then(reply => Array.isArray(reply) ? reply : reply.accounts).then(
+    rpc.call<T[] | { accounts: T[] }>(method, params).then(reply => Array.isArray(reply) ? reply : reply.accounts).then(rows => domain === "models" ? shownModels(key, rows as never, () => loads.get(id) === call) as T[] : rows).then(
       (rows) =>
         loads.get(id) !== call ? undefined :
         // Unchanged rows keep their identity so open lists and menus stay put.
@@ -209,8 +216,13 @@ export function modelList(deviceId: string | null | undefined, harness: string, 
   const cloud = cloudListing(deviceId);
   if (cloud) return cloud.status === "ready" ? { status: "ready", value: cloud.value.models[harness] ?? [] } : cloud;
   const key = `${isLocal(deviceId) ? "local" : deviceId}|${harness}`;
-  load<Model>("models", key, M.LIST_MODELS, { harness, force, ...targetParams(deviceId) }, force);
+  load<Model>("models", key, M.LIST_MODELS, { harness, force, includeHidden: true, ...targetParams(deviceId) }, force);
   return catalog.models[key] ?? { status: "loading" };
+}
+/** The model a pick names, including one turned off in Settings since. */
+function pickedModel(deviceId: string | null | undefined, harness: string, models: Model[], id: string | null | undefined): Model | undefined {
+  const same = (model: Model) => model.id === id;
+  return models.find(same) ?? (cloudListing(deviceId) ? undefined : catalog.hiddenModels[`${isLocal(deviceId) ? "local" : deviceId}|${harness}`]?.find(same));
 }
 
 /** Agents this device offers: installed and enabled. The mock agent only shows when nothing else exists. */
@@ -341,7 +353,7 @@ export function resolve(): Resolved {
   const models = harness ? modelList(device, harness) : undefined;
   const catalogModels = models?.status === "ready" ? models.value : undefined;
   const explicit = chat ? config?.model ?? undefined : catalog.draft.model ?? (choice?.harness === harness ? choice?.model : undefined) ?? (view.preferences.defaultModel?.provider === harness ? view.preferences.defaultModel?.model : undefined) ?? (harness ? memory.models[harness]?.id : undefined);
-  const model = catalogModels ? (launching ? launchModel(harness, catalogModels, explicit) : explicit ? catalogModels.find((m) => m.id === explicit) : catalogModels[0]) : undefined;
+  const model = catalogModels ? (launching ? launchModel(harness, catalogModels, explicit) : explicit ? pickedModel(device, harness!, catalogModels, explicit) : catalogModels[0]) : undefined;
   const modelId = model?.id ?? (launching ? undefined : explicit);
   const modelLabel = model?.label ?? (harness && explicit && !launching ? memory.models[harness]?.label ?? explicit : undefined);
   const ladder = model?.reasoningLevels?.length ? model.reasoningLevels : model ? harnessInfo?.reasoningLevels ?? [] : [];
@@ -445,7 +457,7 @@ export async function changeConfig(change: { accountId?: string | null; harness?
   if (change.sandbox !== undefined) next.sandbox = change.sandbox;
   if (change.plan !== undefined) next.plan = change.plan!;
   const models = modelList(chat.deviceId, next.harness);
-  const target = models.status === "ready" ? models.value.find((m) => m.id === next.model) : undefined;
+  const target = models.status === "ready" ? pickedModel(chat.deviceId, next.harness, models.value, next.model) : undefined;
   if (target) {
     const info = next.harness === r.harness ? r.harnessInfo : (harnessList(chat.deviceId) as { value?: HarnessInfo[] }).value?.find((h) => h.id === next.harness);
     const ladder = target.reasoningLevels?.length ? target.reasoningLevels : info?.reasoningLevels ?? [];

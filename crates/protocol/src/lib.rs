@@ -43,6 +43,7 @@ pub mod invocation;
 pub mod machine_setup;
 pub mod managed_connection;
 pub mod methods;
+pub mod model_defaults;
 pub mod model_maker;
 pub mod model_names;
 pub mod model_offer;

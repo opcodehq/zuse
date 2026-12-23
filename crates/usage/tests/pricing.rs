@@ -118,6 +118,9 @@ fn resolves_antigravity_orchestrator_and_effort_model_aliases() {
     close(table.estimate("claude-opus-5", &sample, false), 5.0);
     close(table.estimate("claude-sonnet-5", &sample, false), 3.0);
     close(table.estimate("claude-sonnet-5-5", &sample, false), 2.0);
+    close(table.estimate("claude-sonnet-5-6", &sample, false), 2.0);
+    close(table.estimate("claude-opus-5-6", &sample, false), 4.0);
+    close(table.estimate("claude-fable-5-2", &sample, false), 8.0);
 }
 
 #[test]

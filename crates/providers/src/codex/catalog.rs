@@ -146,6 +146,41 @@ fn model(
 pub(crate) fn static_models() -> Vec<Model> {
     vec![
         model(
+            "gpt-6.3-astra",
+            "GPT-6.3-Astra",
+            "Our most capable and intuitive model.",
+            ULTRA_LADDER,
+            vec![service_tier()],
+        ),
+        model(
+            "gpt-6.2-astra",
+            "GPT-6.2-Astra",
+            "Previous generation model for complex coding and professional work.",
+            ULTRA_LADDER,
+            vec![service_tier()],
+        ),
+        model(
+            "gpt-6.2-sol",
+            "GPT-6.2-Sol",
+            "Fast, go-to model for coding and everyday work.",
+            ULTRA_LADDER,
+            vec![service_tier()],
+        ),
+        model(
+            "gpt-6.1-terra",
+            "GPT-6.1 Terra",
+            "Efficient model that excels at visual understanding and computer use.",
+            ULTRA_LADDER,
+            vec![service_tier()],
+        ),
+        model(
+            "gpt-6.1-sol",
+            "GPT-6.1-Sol",
+            "Previous generation model for coding and everyday work.",
+            ULTRA_LADDER,
+            vec![service_tier()],
+        ),
+        model(
             "gpt-6-astra",
             "GPT-6-Astra",
             "Our most capable model for complex, demanding work.",

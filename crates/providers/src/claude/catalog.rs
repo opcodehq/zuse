@@ -353,16 +353,23 @@ pub fn proxy_models(listing: &serde_json::Value) -> Vec<Model> {
 pub fn static_models() -> Vec<Model> {
     vec![
         model(
+            "claude-fable-5-2",
+            "Fable 5.2",
+            "Most intelligent model for building agents",
+            FULL_LADDER,
+            vec![context_window()],
+        ),
+        model(
             "claude-fable-5-1",
             "Fable 5.1",
-            "Most intelligent model for building agents",
+            "Previous generation Fable",
             FULL_LADDER,
             vec![context_window()],
         ),
         model(
             "claude-fable-5",
             "Fable 5",
-            "Previous generation Fable",
+            "Older generation Fable",
             FULL_LADDER,
             vec![context_window()],
         ),
@@ -395,9 +402,23 @@ pub fn static_models() -> Vec<Model> {
             vec![toggle("fastMode", "Fast Mode")],
         ),
         model(
+            "claude-sonnet-5-6",
+            "Sonnet 5.6",
+            "Balanced speed and intelligence",
+            FULL_LADDER,
+            vec![context_window()],
+        ),
+        model(
+            "claude-sonnet-5-5",
+            "Sonnet 5.5",
+            "Previous generation Sonnet",
+            FULL_LADDER,
+            vec![context_window()],
+        ),
+        model(
             "claude-sonnet-5",
             "Sonnet 5",
-            "Balanced speed and intelligence",
+            "Older generation Sonnet",
             XHIGH_LADDER,
             vec![context_window()],
         ),
