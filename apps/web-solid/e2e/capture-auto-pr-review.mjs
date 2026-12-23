@@ -347,6 +347,7 @@ try {
   await send("Log each failed attempt too");
   await says("fixing, round 1 of 3", 120000);
   await page.waitFor(`document.querySelectorAll(".cmp-input").length && document.body.textContent.includes("Zuse Review found 2 findings")`);
+  await page.waitFor(`!(${review}).includes("new commits since")`, 120000); // The pane catches up with the push.
   await shot("findings-being-fixed");
   await otherTheme("findings-being-fixed-other-theme");
   world.release = false;
