@@ -3,23 +3,8 @@ import Testing
 
 @testable import ZuseCore
 
-/// The files the Rust contract is held to (crates/protocol/tests/message_contract.rs), so the two
-/// can't drift. The tests may run through a link to this file.
-private func fixture(_ name: String) throws -> JSONValue {
-  var folder = URL(fileURLWithPath: #filePath).resolvingSymlinksInPath().deletingLastPathComponent()
-  for _ in 0..<12 {
-    let file = folder.appendingPathComponent("crates/protocol/fixtures/messages/\(name).json")
-    if let data = try? Data(contentsOf: file) {
-      return try JSONDecoder().decode(JSONValue.self, from: data)
-    }
-    folder.deleteLastPathComponent()
-  }
-  throw ClientError("No fixture \(name)")
-}
-private func input() throws -> JSONValue {
-  CloudMessages.input(
-    text: "Fix the build",
-    settings: try fixture("requests")["run"]["action"]["input"]["runSelection"])
+private func json(_ text: String) -> JSONValue {
+  (try? JSONDecoder().decode(JSONValue.self, from: Data(text.utf8))) ?? .null
 }
 private func record(_ fields: [String: JSONValue]) -> MessageRecord {
   MessageRecord(
@@ -27,53 +12,90 @@ private func record(_ fields: [String: JSONValue]) -> MessageRecord {
       ["messageId": .string("m"), "sessionId": .string("s"), "input": .object(["text": .string("Hi")])]
         .merging(fields) { $1 }))!
 }
+private func reply(_ status: Int, _ body: String) -> (status: Int, body: Data)? {
+  (status, Data(body.utf8))
+}
 
-@Test func aMessageIsOneRequestWhateverWasAskedFor() throws {
-  for intent in CloudMessages.Intent.allCases {
+@Test func aMessageIsTheSameBytesEveryTimeItIsBuilt() throws {
+  let settings = json(
+    #"{"harness":"claude-code","model":"opus","sandbox":"workspace-write","plan":false,"cwd":"/x"}"#)
+  let once = try CloudMessages.submit(
+    messageID: "m1", text: "Fix the build", files: ["/uploads/a.png"], settings: settings,
+    intent: .queue)
+  for _ in 0..<20 {
     #expect(
-      CloudMessages.request(
-        sessionID: "session-1", messageID: "message-1", input: try input(), intent: intent)
-        == (try fixture("requests"))[intent.rawValue], "\(intent)")
+      try CloudMessages.submit(
+        messageID: "m1", text: "Fix the build", files: ["/uploads/a.png"], settings: settings,
+        intent: .queue) == once)
   }
+  let sent = json(once)
+  #expect(sent["messageId"].string == "m1" && sent["intent"].string == "queue")
+  #expect(sent["content"]["text"].string == "Fix the build")
+  #expect(sent["content"]["computerFiles"] == .array([.string("/uploads/a.png")]))
+  #expect(sent["content"]["asGoal"] == .bool(false))
+  // Only what is a setting goes along.
+  #expect(sent["settings"]["model"].string == "opus" && sent["settings"]["cwd"] == .null)
+  let plain = json(try CloudMessages.submit(messageID: "m2", text: "", files: ["/a"], intent: .run))
+  #expect(plain["settings"] == .null && plain["intent"].string == "run")
+  #expect(plain["content"]["text"].string == "Please review the attached files.")
+  #expect(json(String(decoding: CloudMessages.act(.sendNow), as: UTF8.self))["verb"]["type"].string == "send-now")
 }
 
-@Test func anActNamesItsMessageAsTheServerKnowsIt() throws {
-  let requests = try fixture("requests")
-  let waiting = try #require(
-    MessageRecord(
-      try fixture("history")["messages"].array[3].setting("messageId", to: .string("message-1"))))
-  let verbs: [(String, CloudMessages.Verb)] = [
-    ("retry", .retry), ("dismiss", .dismiss), ("remove", .remove), ("move", .move(0)),
-    ("send-now", .sendNow), ("steer-now", .joinTurn), ("edit", .edit(try input())),
-  ]
-  for (name, verb) in verbs {
-    #expect(CloudMessages.act(verb, on: waiting, commandID: "click-1") == requests[name], "\(name)")
-  }
-}
-
-@Test func aReadCarriesRecordsAndSettingsEachOnItsOwnSwitch() throws {
-  let page = try fixture("history")
-  let read = CloudConversation(page)
-  #expect(read.records?.map(\.state) == [.finished, .interrupted, .started, .held])
-  #expect(read.notice?.messageID == "interrupted" && read.notice?.canRetry == true)
-  #expect(read.queue.rows.map(\.id) == ["queue-1"])
-  #expect(read.settings?.revision == 41 && read.settings?.fixed == ["access"])
-  #expect(read.settings?.settings == page["conversationSettings"]["settings"])
-  let noRecords = CloudConversation(page.setting("messageRecordVersion", to: .null))
-  #expect(noRecords.records == nil && noRecords.settings?.revision == 41)
-  let noSettings = CloudConversation(page.setting("conversationSettingsVersion", to: .null))
-  #expect(noSettings.records?.count == 4 && noSettings.settings == nil)
-  #expect(noSettings.after(read).settings == nil)
-}
-
-@Test func anOlderViewOfTheSettingsNeverReplacesANewerOne() throws {
-  let page = try fixture("history")
-  let older = page["conversationSettings"].setting("revision", to: .number(40))
-  let read = CloudConversation(page)
-  #expect(read.with(try #require(CloudSettings(older))).settings?.revision == 41)
+@Test func onlyAReceiptOrARefusalIsAnAnswer() {
   #expect(
-    CloudConversation(page.setting("conversationSettings", to: older)).after(read).settings?
-      .revision == 41)
+    CloudMessages.answer(
+      reply(200, #"{"messageId":"m","state":"held","heldReason":"solar-flare","attempt":1,"revision":4}"#),
+      messageID: "m") == .receipt(.init(messageID: "m", state: .held)))
+  // A state from a newer server is still a receipt: the message is the server's.
+  #expect(
+    CloudMessages.answer(reply(200, #"{"messageId":"m","state":"teleporting"}"#), messageID: "m")
+      == .receipt(.init(messageID: "m", state: .other)))
+  #expect(
+    CloudMessages.answer(
+      reply(402, #"{"reason":"plan-or-credits-needed","code":"workspace_plan_required"}"#),
+      messageID: "m") == .refusal(.init(reason: "plan-or-credits-needed", code: "workspace_plan_required")))
+  let none: [(status: Int, body: Data)?] = [
+    nil, reply(500, "{}"), reply(503, #"{"reason":"invalid","code":"x"}"#), reply(404, ""),
+    reply(404, #"{"error":"not_found"}"#), reply(401, #"{"error":"unauthorized"}"#),
+    reply(200, "<html>"), reply(200, "{}"), reply(200, #"{"messageId":"other","state":"accepted"}"#),
+    reply(409, #"{"reason":"invalid"}"#),
+  ]
+  for reply in none { #expect(CloudMessages.answer(reply, messageID: "m") == .none) }
+}
+
+@Test func aRefusalSaysWhyInWordsWhateverTheReason() {
+  let known = [
+    "invalid", "not-allowed", "conversation-unavailable", "model-not-offered",
+    "agent-not-connected", "file-missing", "plan-or-credits-needed", "message-changed",
+  ]
+  let general = CloudMessages.Refusal(reason: "solar-flare", code: "x").words
+  #expect(!general.isEmpty)
+  for reason in known {
+    #expect(CloudMessages.Refusal(reason: reason, code: "x").words != general, "\(reason)")
+  }
+}
+
+@Test func recordsReadsBuildUpTheConversation() {
+  var chat = CloudConversation()
+  let more = chat.merge(
+    json(
+      #"{"records":[{"messageId":"a","state":"held","heldReason":"turn-running","revision":3,"acceptedAt":1,"input":{"text":"A"}},{"state":"accepted"},{"messageId":"b","state":"interrupted","noticeOpen":true,"canRetry":true,"revision":4,"acceptedAt":2}],"revision":4,"more":true,"settings":{"settings":{"model":"opus"},"revision":41,"fixed":["access"]}}"#
+    ))
+  #expect(more && chat.revision == 4 && chat.records.map(\.messageID) == ["a", "b"])
+  #expect(chat.queue.rows.map(\.messageID) == ["a"] && chat.notice?.messageID == "b")
+  #expect(chat.settings?.revision == 41 && chat.settings?.fixed == ["access"])
+  // The next read changes what it names and keeps the rest; older settings never replace newer.
+  let done = chat.merge(
+    json(
+      #"{"records":[{"messageId":"a","state":"started","revision":5,"acceptedAt":1}],"revision":5,"settings":{"settings":{"model":"old"},"revision":40}}"#
+    ))
+  #expect(!done && chat.revision == 5 && chat.record("a")?.state == .started)
+  #expect(chat.queue.rows.isEmpty && chat.records.count == 2 && chat.settings?.revision == 41)
+  // Nothing in a read is required.
+  #expect(!chat.merge(.null) && !chat.merge(json("{}")) && chat.records.count == 2)
+  #expect(
+    CloudMessages.recordsPath(workspaceID: "w", sessionID: "s", since: 5, ids: ["a", "b-1"])
+      == "/v1/cloud/workspaces/w/conversations/s/messages?limit=200&since=5&ids=a,b%2D1")
 }
 
 @Test func whatAMessageWaitsForDecidesWhereItShows() {
@@ -87,56 +109,8 @@ private func record(_ fields: [String: JSONValue]) -> MessageRecord {
   #expect(record(["state": .string("accepted")]).onItsWay)
   #expect(record(["state": .string("teleporting")]).state == .other)
   #expect(!record(["state": .string("finished")]).onItsWay)
-}
-
-@Test func aPickNamesOnlyWhatChanged() throws {
-  let picks = try fixture("picks")
-  let before: JSONValue = .object([
-    "harness": .string("claude-code"), "model": .string("claude-opus-5-6"),
-    "reasoning": .string("low"), "modelOptions": .object([:]), "sandbox": .string("workspace-write"),
-    "plan": .bool(false), "payer": .object(["kind": .string("credits")]),
-  ])
-  func pick(_ key: String, _ value: JSONValue) -> JSONValue {
-    CloudMessages.pick(from: before, to: before.setting(key, to: value))
-  }
-  #expect(pick("reasoning", .string("high")) == picks["model"])
-  #expect(pick("sandbox", .string("auto")) == picks["access"])
-  #expect(pick("plan", .bool(true)) == picks["plan"])
-  #expect(CloudMessages.pick(from: before, to: before) == picks["nothing"])
-  #expect(pick("model", .string("other"))["model"]["payer"] == .null)
-}
-
-@Test func onlyAClearRefusalIsFinal() {
-  #expect(
-    CloudSendFailure(ClientError("Needs a plan", code: "workspace_plan_required", status: 402))
-      == .refused("Needs a plan"))
-  for status in [401, 408, 429, 500, 503] {
-    #expect(CloudSendFailure(ClientError("x", status: status)) == .noAnswer)
-  }
-  #expect(
-    CloudSendFailure(ClientError("x", code: "cloud_task_session_not_registered", status: 409))
-      == .noAnswer)
-  #expect(CloudSendFailure(URLError(.timedOut)) == .noAnswer)
-  #expect(CloudSendFailure(URLError(.notConnectedToInternet)) == .offline)
-}
-
-@Test func aMessageKeepsTheRequestOfItsFirstAttempt() async throws {
-  let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-  defer { try? FileManager.default.removeItem(at: folder) }
-  let store = try ArchiveStore(directory: folder, key: Data(repeating: 7, count: 32))
-  let message = PendingMessage(sessionID: "s", text: "Hi")
-  try await store.enqueue(message)
-  let first: JSONValue = .object(["commandId": .string("first")])
-  let kept = try await store.attempt(message.id, sessionID: "s", request: first)
-  #expect(kept?.request == first && kept?.delivery == .uncertain)
-  try await store.requeue(message.id, sessionID: "s")
-  let again = try await store.attempt(message.id, sessionID: "s", request: .null)
-  #expect(again?.request == first)
-  try await store.reject(message.id, sessionID: "s", reason: "Needs a plan")
-  let refused = try await store.load("s").pending.first
-  #expect(refused?.rejected == "Needs a plan" && refused?.delivery == .queued)
-  let changed: JSONValue = .object(["commandId": .string("changed")])
-  #expect(try await store.attempt(message.id, sessionID: "s", request: changed)?.request == changed)
-  let waiting = try await store.load("s").pending
-  #expect(waiting.count == 1 && waiting.first?.rejected == nil)
+  // Missing optional fields and unknown codes read as something, never as a crash.
+  let bare = record([:])
+  #expect(bare.state == .other && bare.attempt == 1 && bare.heldReason == nil && !bare.endText.isEmpty)
+  #expect(record(["state": .string("failed"), "outcomeCode": .string("solar_flare")]).endText == "This message failed")
 }

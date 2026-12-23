@@ -1,0 +1,317 @@
+import Foundation
+
+/// One message of a cloud chat between Send and the server's answer. It is saved before anything
+/// is sent, and `body` is what is sent, byte for byte, however often.
+public struct OutboxRow: Codable, Identifiable, Sendable, Equatable {
+  public let messageID: String
+  public let workspaceID: String
+  public let sessionID: String
+  /// The request, fixed when Send was tapped: its settings are that moment's.
+  public let body: String
+  public let text: String
+  /// The composer's own references to its files, for giving the draft back.
+  public let attachments: [JSONValue]
+  /// It waits for the turn before it rather than starting one.
+  public let followUp: Bool
+  public let createdAt: Date
+  /// The person removed it: the server is asked to cancel it rather than to take it.
+  public var cancelling = false
+  /// The server refused it. Its text is back in the composer; the row only says why.
+  public var refusal: CloudMessages.Refusal?
+  public var id: String { messageID }
+
+  public init(
+    workspaceID: String, sessionID: String, text: String, attachments: [JSONValue] = [],
+    settings: JSONValue? = nil, followUp: Bool = false, messageID: String = UUID().uuidString
+  ) throws {
+    self.messageID = messageID
+    self.workspaceID = workspaceID
+    self.sessionID = sessionID
+    self.text = text
+    self.attachments = attachments
+    self.followUp = followUp
+    createdAt = Date()
+    body = try CloudMessages.submit(
+      messageID: messageID, text: text, files: CloudMessages.files(attachments),
+      settings: settings, intent: followUp ? .queue : .run)
+  }
+  /// As its chat shows it until the server's record takes its place.
+  public var preview: ChatMessage? {
+    PendingMessage(sessionID: sessionID, text: text, messageID: messageID).preview
+  }
+}
+
+extension ArchiveStore {
+  private var outboxIndex: URL { directory.appendingPathComponent("outbox-index.sealed") }
+  /// The chats that may have rows. Written before a chat's first row, so none is ever missed.
+  public func outboxSessions() throws -> [String] {
+    guard FileManager.default.fileExists(atPath: outboxIndex.path) else { return [] }
+    return try JSONDecoder().decode(
+      [String].self, from: readSealed(outboxIndex, authenticating: "outbox-index"))
+  }
+  private func index(_ sessionID: String, has: Bool) throws {
+    var sessions = try outboxSessions()
+    guard sessions.contains(sessionID) != has else { return }
+    if has { sessions.append(sessionID) } else { sessions.removeAll { $0 == sessionID } }
+    try writeSealed(
+      JSONEncoder().encode(sessions), to: outboxIndex, authenticating: "outbox-index")
+  }
+  public func outbox(_ sessionID: String) throws -> [OutboxRow] {
+    try load(sessionID).outbox ?? []
+  }
+  /// Saves a message to send and empties the composer it came from, in one write. An earlier
+  /// refusal's notice has been read by now.
+  public func send(_ row: OutboxRow, responseTo: String? = nil) throws {
+    try index(row.sessionID, has: true)
+    var record = try load(row.sessionID)
+    if let responseTo, record.responses?[responseTo] != nil {
+      throw ClientError("A response to this form is already queued or sent.")
+    }
+    var rows = (record.outbox ?? []).filter { $0.refusal == nil }
+    guard !rows.contains(where: { $0.id == row.id }) else { return }
+    rows.append(row)
+    record.outbox = rows
+    if let responseTo {
+      record.responses = (record.responses ?? [:]).merging([responseTo: row.messageID]) { $1 }
+    } else {
+      record.draft = ""
+      record.attachments = []
+    }
+    try save(record, sessionID: row.sessionID)
+  }
+  /// Replaces one row with `next`, or removes it. With `giveBack`, the same write puts its text
+  /// and files at the front of the chat's draft. Returns the row as it was; nil when it is gone.
+  @discardableResult public func settleOutbox(
+    _ messageID: String, sessionID: String, giveBack: Bool = false,
+    as next: @Sendable (OutboxRow) -> OutboxRow? = { _ in nil }
+  ) throws -> OutboxRow? {
+    var record = try load(sessionID)
+    guard let index = record.outbox?.firstIndex(where: { $0.id == messageID }),
+      let row = record.outbox?[index]
+    else { return nil }
+    if let next = next(row) { record.outbox?[index] = next } else { record.outbox?.remove(at: index) }
+    if giveBack {
+      // A form it answered can be answered again.
+      record.responses = record.responses?.filter { $0.value != messageID }
+      record.draft = [row.text, record.draft].filter { !$0.isEmpty }.joined(separator: "\n\n")
+      let kept = (record.attachments ?? []).filter { !row.attachments.contains($0) }
+      record.attachments = row.attachments + kept
+    }
+    try save(record, sessionID: sessionID)
+    if record.outbox?.isEmpty == true { try self.index(sessionID, has: false) }
+    return row
+  }
+  /// Messages an earlier version of the app left in a cloud chat go out under the ids they had.
+  public func adoptPending(_ sessionID: String, workspaceID: String) throws {
+    var record = try load(sessionID)
+    guard !record.pending.isEmpty else { return }
+    try index(sessionID, has: true)
+    let rows = record.pending.compactMap { message in
+      try? OutboxRow(
+        workspaceID: workspaceID, sessionID: sessionID,
+        text: message.input?["text"].string ?? message.text,
+        attachments: message.input?["attachments"].array ?? [],
+        followUp: message.followUp == true, messageID: message.messageID)
+    }
+    record.outbox = (record.outbox ?? []) + rows
+    record.pending = []
+    try save(record, sessionID: sessionID)
+  }
+}
+
+/// Sends a cloud workspace's messages: each row's own bytes, again and again, until the server
+/// answers with a receipt or a refusal. One lane per chat keeps their order. Nothing here belongs
+/// to a view, a connection or the chat that happens to be open; only `stop` ends it.
+public actor MessageOutbox {
+  public enum Event: Sendable, Equatable {
+    /// The chat's rows are not what they were.
+    case changed(sessionID: String)
+    /// A message is a draft again: cancelled, or refused.
+    case givenBack(sessionID: String, text: String, attachments: [JSONValue])
+    /// The server has a message: its records say more.
+    case receipt(sessionID: String)
+  }
+  /// One request; nil when there was no answer.
+  public typealias Transport =
+    @Sendable (_ method: String, _ path: String, _ body: Data?) async -> (status: Int, body: Data)?
+
+  private let workspaceID: String
+  private let store: ArchiveStore
+  private let transport: Transport
+  private let wait: @Sendable (Duration) async -> Void
+  private let notify: @Sendable (Event) async -> Void
+  private var lanes: [String: Task<Void, Never>] = [:]
+  /// Chats whose rows changed since their lane last looked.
+  private var kicked = Set<String>()
+  /// Messages asked for at least once without an answer.
+  private var unanswered = Set<String>()
+  private var stopped = false
+
+  public init(
+    workspaceID: String, store: ArchiveStore, transport: @escaping Transport,
+    wait: @escaping @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) },
+    notify: @escaping @Sendable (Event) async -> Void = { _ in }
+  ) {
+    self.workspaceID = workspaceID
+    self.store = store
+    self.transport = transport
+    self.wait = wait
+    self.notify = notify
+  }
+
+  /// Saves the row, then sends it. Throws only when it could not be saved: nothing was sent.
+  public func send(_ row: OutboxRow, responseTo: String? = nil) async throws {
+    try await store.send(row, responseTo: responseTo)
+    ZuseTrace.log("outbox", "message=\(row.messageID) saved")
+    kick(row.sessionID)
+  }
+  /// Picks up every chat with rows: at launch, and whenever the app is in front again.
+  public func start() async {
+    guard !stopped else { return }
+    for sessionID in (try? await store.outboxSessions()) ?? [] { kick(sessionID) }
+  }
+  /// Ends every lane, as signing out or the app's own end does. What is saved stays saved.
+  public func stop() {
+    stopped = true
+    for lane in lanes.values { lane.cancel() }
+    lanes = [:]
+  }
+  /// Removes a message nobody answered for: the server is asked to cancel it, so a copy that
+  /// arrives late doesn't run.
+  public func cancel(_ messageID: String, sessionID: String) async throws {
+    try await store.settleOutbox(messageID, sessionID: sessionID) {
+      var row = $0
+      row.cancelling = true
+      return row
+    }
+    ZuseTrace.log("outbox", "message=\(messageID) cancelling")
+    await notify(.changed(sessionID: sessionID))
+    kick(sessionID)
+  }
+  /// Puts away a refusal's notice.
+  public func dismiss(_ messageID: String, sessionID: String) async throws {
+    try await store.settleOutbox(messageID, sessionID: sessionID)
+    await notify(.changed(sessionID: sessionID))
+  }
+  /// A row whose message the server has a record of is the server's.
+  public func reconcile(sessionID: String, records: [MessageRecord]) async {
+    guard let rows = try? await store.outbox(sessionID) else { return }
+    for row in rows where row.refusal == nil {
+      guard let record = records.first(where: { $0.messageID == row.messageID }) else { continue }
+      await settle(row, cancelled: record.state == .cancelled)
+    }
+  }
+  /// The chat's rows, and which of them have gone unanswered so far.
+  public func rows(_ sessionID: String) async -> (rows: [OutboxRow], unanswered: Set<String>) {
+    ((try? await store.outbox(sessionID)) ?? [], unanswered)
+  }
+
+  private func kick(_ sessionID: String) {
+    kicked.insert(sessionID)
+    guard !stopped, lanes[sessionID] == nil else { return }
+    lanes[sessionID] = Task { await run(sessionID) }
+  }
+  private func run(_ sessionID: String) async {
+    await readFirst(sessionID)
+    var delay = Duration.milliseconds(500)
+    while !stopped, !Task.isCancelled {
+      kicked.remove(sessionID)
+      guard let rows = try? await store.outbox(sessionID) else {
+        await wait(delay)
+        continue
+      }
+      guard let row = rows.first(where: { $0.refusal == nil }) else {
+        // A row saved while this looked is not missed.
+        if kicked.contains(sessionID) { continue }
+        break
+      }
+      if await attempt(row) {
+        delay = .milliseconds(500)
+      } else {
+        await wait(delay)
+        delay = min(delay * 2, .seconds(5))
+      }
+    }
+    if !stopped { lanes[sessionID] = nil }
+  }
+  /// What the server has already need not be sent again.
+  private func readFirst(_ sessionID: String) async {
+    let ids = ((try? await store.outbox(sessionID)) ?? []).filter { $0.refusal == nil }.map(\.id)
+    guard !ids.isEmpty,
+      let reply = await transport(
+        "GET",
+        CloudMessages.recordsPath(workspaceID: workspaceID, sessionID: sessionID, ids: ids), nil),
+      reply.status == 200, let read = try? JSONDecoder().decode(JSONValue.self, from: reply.body),
+      !stopped
+    else { return }
+    await reconcile(
+      sessionID: sessionID, records: read["records"].array.compactMap(MessageRecord.init))
+  }
+  /// True once the server answered for the row.
+  private func attempt(_ row: OutboxRow) async -> Bool {
+    let reply =
+      row.cancelling
+      ? await transport(
+        "POST",
+        CloudMessages.actPath(
+          workspaceID: workspaceID, sessionID: row.sessionID, messageID: row.messageID),
+        CloudMessages.act(.cancel))
+      : await transport(
+        "POST", CloudMessages.path(workspaceID: workspaceID, sessionID: row.sessionID),
+        Data(row.body.utf8))
+    // Stopped while it was out: whatever came back is the next launch's to find out.
+    guard !stopped, !Task.isCancelled else { return true }
+    switch CloudMessages.answer(reply, messageID: row.messageID) {
+    case .receipt(let receipt):
+      ZuseTrace.log("outbox", "message=\(row.messageID) receipt state=\(receipt.state.rawValue)")
+      return await settle(row, cancelled: receipt.cancelled)
+    case .refusal(let refusal) where row.cancelling:
+      ZuseTrace.log("outbox", "message=\(row.messageID) cancel refused code=\(refusal.code)")
+      return await change(row) {
+        var row = $0
+        row.cancelling = false
+        return row
+      }
+    case .refusal(let refusal):
+      ZuseTrace.log("outbox", "message=\(row.messageID) refused code=\(refusal.code)")
+      return await change(row, giveBack: true) {
+        var row = $0
+        row.refusal = refusal
+        return row
+      }
+    case .none:
+      ZuseTrace.log(
+        "outbox", "message=\(row.messageID) no answer code=http-\(reply?.status ?? 0)")
+      if unanswered.insert(row.messageID).inserted {
+        await notify(.changed(sessionID: row.sessionID))
+      }
+      return false
+    }
+  }
+  /// The server has answered for the row: it leaves, as a draft when the answer was `cancelled`.
+  @discardableResult private func settle(_ row: OutboxRow, cancelled: Bool) async -> Bool {
+    guard await change(row, giveBack: cancelled, as: { _ in nil }) else { return false }
+    if !cancelled { await notify(.receipt(sessionID: row.sessionID)) }
+    return true
+  }
+  /// False when the change could not be saved: the row is as it was, and is tried again.
+  private func change(
+    _ row: OutboxRow, giveBack: Bool = false, as next: @Sendable (OutboxRow) -> OutboxRow?
+  ) async -> Bool {
+    do {
+      let was = try await store.settleOutbox(
+        row.messageID, sessionID: row.sessionID, giveBack: giveBack, as: next)
+      unanswered.remove(row.messageID)
+      guard was != nil else { return true }
+      if giveBack {
+        await notify(
+          .givenBack(sessionID: row.sessionID, text: row.text, attachments: row.attachments))
+      }
+      await notify(.changed(sessionID: row.sessionID))
+      return true
+    } catch {
+      ZuseTrace.log("outbox", "message=\(row.messageID) not saved code=store: \(error)")
+      return false
+    }
+  }
+}

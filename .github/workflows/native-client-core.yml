@@ -27,6 +27,15 @@ on:
       - crates/protocol/fixtures/messages/**
       - .github/workflows/native-client-core.yml
   workflow_dispatch:
+    inputs:
+      mac:
+        description: Run the Mac model tests
+        type: boolean
+        default: true
+      full:
+        description: Also run the full Apple SDK and RPC integration build
+        type: boolean
+        default: false
 
 concurrency:
   group: native-client-core-${{ github.ref }}
@@ -78,9 +87,54 @@ jobs:
           ./gradlew --console=plain -PdeploymentProfile=staging
           :core:test :app:testDebugUnitTest -x buildPairingNative
 
+  apple-changes:
+    # The Mac job is long: it runs only for changes it can say something about.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    outputs:
+      ios: ${{ steps.diff.outputs.ios }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: diff
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          EVENT: ${{ github.event_name }}
+          MAC: ${{ inputs.mac }}
+        run: |
+          ios=true
+          if [ "$EVENT" = workflow_dispatch ]; then
+            ios="$MAC"
+          elif git cat-file -e "$BASE^{commit}" 2>/dev/null &&
+            git diff --quiet "$BASE...HEAD" -- apps/ios .github/workflows/native-client-core.yml; then
+            ios=false
+          fi
+          echo "ios=$ios" >> "$GITHUB_OUTPUT"
+
+  apple-model:
+    # The app's own model (WorkspaceModel) against a cloud that answers from the tests.
+    needs: apple-changes
+    if: needs.apple-changes.outputs.ios == 'true'
+    runs-on: macos-26-intel
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: native-client-apple
+      - name: Build the encrypted pairing bridge
+        run: python3 apps/ios/scripts/build-pairing-apple.py
+      - name: Test the Mac client's model
+        run: >-
+          xcodebuild -project apps/ios/Zuse.xcodeproj -scheme ZuseMac
+          -destination 'platform=macOS' -derivedDataPath apps/ios/DerivedData
+          -only-testing:ZuseMacModelTests CODE_SIGNING_ALLOWED=NO test
+
   apple-integration:
     # Full SDK and RPC integration validation is opt-in through Run workflow.
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && inputs.full
     runs-on: macos-26-intel
     timeout-minutes: 75
     steps:
@@ -104,11 +158,6 @@ jobs:
           xcodebuild -project apps/ios/Zuse.xcodeproj -scheme ZuseMac
           -destination 'platform=macOS' -derivedDataPath apps/ios/DerivedData
           CODE_SIGNING_ALLOWED=NO build
-      - name: Test the Mac client's model
-        run: >-
-          xcodebuild -project apps/ios/Zuse.xcodeproj -scheme ZuseMac
-          -destination 'platform=macOS' -derivedDataPath apps/ios/DerivedData
-          -only-testing:ZuseMacModelTests CODE_SIGNING_ALLOWED=NO test
       - name: Build the iPhone and iPad client
         run: >-
           xcodebuild -project apps/ios/Zuse.xcodeproj -scheme Zuse

@@ -409,13 +409,9 @@ public struct CanonicalWorkspace: Sendable {
   public func queue(chatID: String, command: JSONValue) async throws {
     _ = try await rpc.call("QueueCommand", ["chatId": .string(chatID), "command": command])
   }
-  /// The run a message starts, from the chat's resolved agent and folder. A cloud chat's message
-  /// carries the model and permissions picked for it. A cloud session its computer hasn't seen yet
-  /// starts like the chat it was added to (`chatID`).
-  public func runCommand(
-    _ message: PendingMessage, choices: CloudChatChoices? = nil, addedTo chatID: String? = nil
-  ) async throws -> JSONValue {
-    guard let chat = try await row(message.sessionID, addedTo: chatID),
+  /// The run a message starts, from the chat's resolved agent and folder.
+  public func runCommand(_ message: PendingMessage) async throws -> JSONValue {
+    guard let chat = try await row(message.sessionID),
       let cwd = chat["cwd"].string, chat["config"]["harness"].string != nil
     else { throw ClientError("The host has not resolved this chat's agent and folder.") }
     let input = message.input ?? .null
@@ -427,8 +423,7 @@ public struct CanonicalWorkspace: Sendable {
       : (text.isEmpty ? "Please review the attached files." : text)
         + MessageQueue.attachmentNote
         + paths.map { "- " + $0 }.joined(separator: "\n")
-    let config =
-      choices?.applied(to: chat["config"], chat: message.sessionID) ?? chat["config"]
+    let config = chat["config"]
     let options: JSONValue =
       if case .object = config["modelOptions"] { config["modelOptions"] } else { .object([:]) }
     let sandbox = AccessLevel.sandbox(config["sandbox"].string ?? AccessLevel.ask)

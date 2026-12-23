@@ -1,33 +1,47 @@
 import Foundation
 
-/// The message contract (crates/protocol/src/messages.rs), held to the same fixtures by
-/// CloudMessageTests (crates/protocol/fixtures/messages). Every set of strings here can grow: an
-/// unknown held reason reads as waiting, an unknown state as sent.
+/// The message contract (crates/protocol/src/messages.rs): three routes, and every shape that goes
+/// over them, here and nowhere else. Every set of strings can grow: an unknown held reason reads
+/// as waiting, an unknown state as sent, an unknown refusal says so in general words.
 public enum CloudMessages {
-  public static let recordVersion = 1
-  public static let settingsVersion = 1
-
   public enum Intent: String, CaseIterable, Sendable {
     case run, queue
     case joinTurn = "join-turn"
   }
-  /// What a person can do with a message that exists.
-  public enum Verb: Sendable {
-    case retry, dismiss, remove, sendNow, joinTurn
-    case edit(JSONValue)
-    case move(Int)
+  /// What a person can do with a message the server has.
+  public enum Verb: String, Sendable {
+    case cancel, retry, dismiss
+    case sendNow = "send-now"
+    case joinTurn = "join-turn"
   }
-  /// What a message carries. Without `settings` it runs on the chat's own.
-  public static func input(text: String, files: [String] = [], settings: JSONValue? = nil)
-    -> JSONValue
-  {
-    var fields: [String: JSONValue] = [
-      "text": .string(text), "attachments": .array([]), "fileRefs": .array([]),
-      "skillRefs": .array([]), "annotations": .array([]), "asGoal": .bool(false),
-    ]
-    if !files.isEmpty { fields["computerFiles"] = .array(files.map(JSONValue.string)) }
-    if let settings { fields["runSelection"] = selection(settings) }
-    return .object(fields)
+  static func segment(_ value: String) -> String {
+    value.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
+  }
+  /// `POST` submits a message; `GET` reads the conversation's records.
+  public static func path(workspaceID: String, sessionID: String) -> String {
+    "/v1/cloud/workspaces/\(segment(workspaceID))/conversations/\(segment(sessionID))/messages"
+  }
+  public static func actPath(workspaceID: String, sessionID: String, messageID: String) -> String {
+    path(workspaceID: workspaceID, sessionID: sessionID) + "/\(segment(messageID))/act"
+  }
+  /// Records changed after `since`, or those named; with neither, all that matter now.
+  public static func recordsPath(
+    workspaceID: String, sessionID: String, since: Int? = nil, ids: [String] = []
+  ) -> String {
+    var query = ["limit=200"]
+    if let since { query.append("since=\(since)") }
+    if !ids.isEmpty { query.append("ids=" + ids.map(segment).joined(separator: ",")) }
+    return path(workspaceID: workspaceID, sessionID: sessionID) + "?"
+      + query.joined(separator: "&")
+  }
+  /// Where a message's files are on the chat's computer.
+  public static func files(_ attachments: [JSONValue]) throws -> [String] {
+    try attachments.map { ref in
+      guard let path = ref["path"].string ?? ref["id"].string, path.hasPrefix("/") else {
+        throw ClientError("Upload this attachment to the connected host again.")
+      }
+      return path
+    }
   }
   /// A chat's config as a message names it: the server refuses what isn't a setting.
   static func selection(_ config: JSONValue) -> JSONValue? {
@@ -45,65 +59,85 @@ public enum CloudMessages {
     if case .object = config["payer"] { fields["payer"] = config["payer"] }
     return .object(fields)
   }
-  /// The one request a message is sent as.
-  public static func request(
-    sessionID: String, messageID: String, input: JSONValue, intent: Intent
-  ) -> JSONValue {
-    var action: [String: JSONValue] = [
-      "type": .string("queue"), "queueId": .string(messageID), "messageId": .string(messageID),
-      "input": input, "holdForTurnEnd": .bool(intent == .queue),
+  /// The bytes a message is sent as, every time. `settings` is what the chat showed when Send was
+  /// tapped; without it the message runs on the chat's own.
+  public static func submit(
+    messageID: String, text: String, files: [String] = [], settings: JSONValue? = nil,
+    intent: Intent
+  ) throws -> String {
+    var fields: [String: JSONValue] = [
+      "messageId": .string(messageID), "intent": .string(intent.rawValue),
+      "content": .object([
+        "text": .string(text.isEmpty && !files.isEmpty ? "Please review the attached files." : text),
+        "attachments": .array([]), "computerFiles": .array(files.map(JSONValue.string)),
+        "fileRefs": .array([]), "skillRefs": .array([]), "annotations": .array([]),
+        "asGoal": .bool(false),
+      ]),
     ]
-    if intent == .joinTurn { action["joinTurn"] = .bool(true) }
-    return .object([
-      "commandId": .string(messageID), "sessionId": .string(sessionID),
-      "wake": .string("explicit-resume"), "action": .object(action),
-    ])
+    if let settings = settings.flatMap(selection) { fields["settings"] = settings }
+    return String(decoding: try encoded(.object(fields)), as: UTF8.self)
   }
-  /// The one request an act is sent as. `commandID` is minted once per tap and kept while the
-  /// request is sent again.
-  public static func act(_ verb: Verb, on record: MessageRecord, commandID: String) -> JSONValue {
-    let message: [String: JSONValue] = ["messageId": .string(record.messageID)]
-    let row: [String: JSONValue] = [
-      "queueId": .string(record.queueID ?? record.messageID),
-      "revision": .number(Double(record.revision)),
-    ]
-    let (type, fields, wakes): (String, [String: JSONValue], Bool) =
-      switch verb {
-      case .retry: ("retry", message, true)
-      case .dismiss: ("dismiss", message, false)
-      case .remove: ("delete", row, false)
-      case .edit(let input): ("edit", row.merging(["input": input]) { $1 }, false)
-      case .move(let index):
-        ("move", row.merging(["toIndex": .number(Double(index))]) { $1 }, false)
-      case .sendNow: ("send-now", row, true)
-      case .joinTurn: ("steer-now", row.merging(["explicit": .bool(true)]) { $1 }, false)
-      }
-    return .object([
-      "commandId": .string(commandID), "sessionId": .string(record.sessionID),
-      "wake": .string(wakes ? "explicit-resume" : "preserve-sleep"),
-      "action": .object(fields.merging(["type": .string(type)]) { $1 }),
-    ])
+  public static func act(_ verb: Verb) -> Data {
+    (try? encoded(.object(["verb": .object(["type": .string(verb.rawValue)])]))) ?? Data()
   }
-  /// What changed between two configs of a chat, naming only that.
-  public static func pick(from before: JSONValue, to after: JSONValue) -> JSONValue {
-    var pick: [String: JSONValue] = [:]
-    let model = ["harness", "model", "reasoning", "modelOptions"]
-    if model.contains(where: { before[$0] != after[$0] }), let chosen = selection(after) {
-      var fields: [String: JSONValue] = [:]
-      for key in model where chosen[key] != .null { fields[key] = chosen[key] }
-      // Who pays stays as it is for as long as the model does.
-      if before["harness"] == after["harness"], before["model"] == after["model"],
-        chosen["payer"] != .null
-      {
-        fields["payer"] = chosen["payer"]
+  private static func encoded(_ value: JSONValue) throws -> Data {
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+    return try encoder.encode(value)
+  }
+
+  /// The server has the message: it is the server's from here on.
+  public struct Receipt: Equatable, Sendable {
+    public let messageID: String
+    public let state: MessageRecord.State
+    public var cancelled: Bool { state == .cancelled }
+  }
+  /// The server will not take it. Final.
+  public struct Refusal: Codable, Equatable, Sendable {
+    public let reason: String
+    public let code: String
+    public init(reason: String, code: String) {
+      self.reason = reason
+      self.code = code
+    }
+    public var words: String {
+      switch reason {
+      case "invalid": "This message can’t be sent"
+      case "not-allowed": "You can’t send to this chat"
+      case "conversation-unavailable": "This chat isn’t available"
+      case "model-not-offered": "This model isn’t offered here"
+      case "agent-not-connected": "Connect this agent first"
+      case "file-missing": "An attached file is missing"
+      case "plan-or-credits-needed": "Needs a paid plan or credits"
+      case "message-changed": "This message changed"
+      default: "The cloud refused this message"
       }
-      pick["model"] = .object(fields)
     }
-    if before["sandbox"] != after["sandbox"], after["sandbox"].string != nil {
-      pick["access"] = after["sandbox"]
+  }
+  public enum Answer: Equatable, Sendable {
+    case receipt(Receipt)
+    case refusal(Refusal)
+    /// A timeout, an error without a refusal in it, or anything unreadable: nothing is known, and
+    /// the same bytes go again.
+    case none
+  }
+  /// What the server said of `messageID`, if it said anything.
+  public static func answer(_ reply: (status: Int, body: Data)?, messageID: String) -> Answer {
+    guard let reply, let body = try? JSONDecoder().decode(JSONValue.self, from: reply.body) else {
+      return .none
     }
-    if before["plan"].bool != after["plan"].bool { pick["plan"] = .bool(after["plan"].bool) }
-    return .object(pick)
+    if reply.status == 200, body["messageId"].string == messageID,
+      let state = body["state"].string
+    {
+      return .receipt(
+        Receipt(messageID: messageID, state: MessageRecord.State(rawValue: state) ?? .other))
+    }
+    if (400..<500).contains(reply.status), let reason = body["reason"].string,
+      let code = body["code"].string
+    {
+      return .refusal(Refusal(reason: reason, code: code))
+    }
+    return .none
   }
 }
 
@@ -209,39 +243,35 @@ public struct CloudSettings: Equatable, Sendable {
   }
 }
 
-/// What one read of a cloud chat says of its messages and settings. Each part is there only when
-/// the server names it in this very read: either can be turned off at any time.
+/// A cloud chat's messages and settings as the server says, built up from its records reads.
 public struct CloudConversation: Equatable, Sendable {
-  /// Nil when the server keeps no message records.
-  public let records: [MessageRecord]?
+  public private(set) var records: [MessageRecord] = []
   public private(set) var settings: CloudSettings?
-  public let settingsKept: Bool
-  public init(_ page: JSONValue) {
-    records =
-      (page["messageRecordVersion"].int ?? 0) >= CloudMessages.recordVersion
-      ? page["messages"].array.compactMap(MessageRecord.init) : nil
-    settingsKept =
-      (page["conversationSettingsVersion"].int ?? 0) >= CloudMessages.settingsVersion
-    settings = settingsKept ? CloudSettings(page["conversationSettings"]) : nil
+  /// Where the next read starts.
+  public private(set) var revision: Int?
+  public init() {}
+  /// Takes in one records read; true when the server has more after it.
+  @discardableResult public mutating func merge(_ read: JSONValue) -> Bool {
+    for record in read["records"].array.compactMap(MessageRecord.init) {
+      if let index = records.firstIndex(where: { $0.messageID == record.messageID }) {
+        if record.revision >= records[index].revision { records[index] = record }
+      } else {
+        records.append(record)
+      }
+    }
+    if let next = read["revision"].int { revision = max(revision ?? next, next) }
+    if let view = CloudSettings(read["settings"]), view.revision >= (settings?.revision ?? -1) {
+      settings = view
+    }
+    return read["more"].bool
   }
-  public func record(of message: PendingMessage) -> MessageRecord? {
-    records?.first { $0.messageID == message.messageID }
-  }
-  /// This read, with settings no older than those already known.
-  public func after(_ earlier: CloudConversation?) -> CloudConversation {
-    guard settingsKept, let known = earlier?.settings else { return self }
-    return with(known)
-  }
-  public func with(_ view: CloudSettings) -> CloudConversation {
-    guard settingsKept, view.revision > (settings?.revision ?? -1) else { return self }
-    var next = self
-    next.settings = view
-    return next
+  public func record(_ messageID: String) -> MessageRecord? {
+    records.first { $0.messageID == messageID }
   }
   /// The messages waiting for the turn before them, or for a person.
   public var queue: MessageQueue {
     var queue = MessageQueue()
-    let waiting = (records ?? []).filter { $0.state == .held && $0.wait != .computer }
+    let waiting = records.filter { $0.state == .held && $0.wait != .computer }
       .sorted { ($0.position ?? .max, $0.acceptedAt) < ($1.position ?? .max, $1.acceptedAt) }
     queue.rows = waiting.map(MessageQueue.Row.init)
     queue.paused = waiting.contains { $0.heldReason == "paused-by-person" }
@@ -249,7 +279,7 @@ public struct CloudConversation: Equatable, Sendable {
   }
   /// The newest message that ended without anybody having dealt with it.
   public var notice: MessageRecord? {
-    records?.filter(\.noticeOpen).max { $0.acceptedAt < $1.acceptedAt }
+    records.filter(\.noticeOpen).max { $0.acceptedAt < $1.acceptedAt }
   }
 }
 
@@ -262,72 +292,58 @@ extension MessageQueue.Row {
   }
 }
 
-/// How a request to the cloud ended when it wasn't answered with a success.
-public enum CloudSendFailure: LocalizedError, Equatable {
-  /// Final: nothing was admitted.
-  case refused(String)
-  /// It may or may not have been admitted; the same request is safe.
-  case noAnswer
-  /// This device has no connection.
-  case offline
-
-  public var errorDescription: String? {
-    switch self {
-    case .refused(let reason): reason
-    case .offline: "You’re offline."
-    case .noAnswer: "Couldn’t reach the cloud. Try again."
-    }
-  }
-  public init(_ error: Error) {
-    if let failure = error as? CloudSendFailure {
-      self = failure
-    } else if let failure = error as? ClientError, let status = failure.status {
-      let final = (400..<500).contains(status) && ![401, 408, 429].contains(status)
-      // A new computer's chat may not be registered yet.
-      let later = failure.code == "cloud_task_session_not_registered"
-      self = final && !later ? .refused(failure.message) : .noAnswer
-    } else if let failure = error as? URLError,
-      [.notConnectedToInternet, .dataNotAllowed, .internationalRoamingOff].contains(failure.code)
-    {
-      self = .offline
-    } else {
-      self = .noAnswer
-    }
-  }
-}
-
 extension CloudClient {
-  private func segment(_ value: String) -> String {
-    value.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
+  /// One request whose answer is read as it is: nil when there was none. Nothing here throws on a
+  /// refusal or an error, because only the caller knows what either means for its message.
+  public func raw(_ method: String, _ path: String, body: Data? = nil) async -> (
+    status: Int, body: Data
+  )? {
+    guard baseURL.scheme == "https", let url = URL(string: path, relativeTo: baseURL)?.absoluteURL,
+      url.host == baseURL.host, url.port == baseURL.port, let token = try? await resolvedToken()
+    else { return nil }
+    var request = URLRequest(url: url)
+    request.httpMethod = method
+    request.timeoutInterval = 20
+    request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+    if let organizationID {
+      request.setValue("organization:" + organizationID, forHTTPHeaderField: "x-zuse-workspace")
+    }
+    if let body {
+      request.httpBody = body
+      request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+    }
+    guard let (data, response) = try? await session.data(for: request),
+      let status = (response as? HTTPURLResponse)?.statusCode
+    else { return nil }
+    ZuseTrace.log("cloud-http", "\(method) \(url.path) → \(status)")
+    return (status, data)
   }
-  /// Sends one request until the cloud answers it, for as long as a message gets (the numbers of
-  /// crates/protocol/src/message_budget.rs). Throws a `CloudSendFailure`. `arrived` says that the
-  /// cloud turned out to have it already, which is an answer too.
-  public func deliver(
-    workspaceID: String, request body: JSONValue, attempts: Int = 12,
-    wait: @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
-    arrived: @Sendable () async -> Bool = { false }
-  ) async throws {
-    for attempt in 1... {
-      do {
-        return try await submitTaskCommand(workspaceID: workspaceID, request: body)
-      } catch is CancellationError {
-        throw CancellationError()
-      } catch {
-        let failure = CloudSendFailure(error)
-        guard failure == .noAnswer, attempt < attempts else { throw failure }
-        try await wait(.milliseconds(min(500 << min(attempt - 1, 4), 5000)))
-        if await arrived() { return }
+  /// One read of a chat's records, for `CloudConversation.merge`.
+  public func records(workspaceID: String, sessionID: String, since: Int?) async throws
+    -> JSONValue
+  {
+    try await request(
+      CloudMessages.recordsPath(workspaceID: workspaceID, sessionID: sessionID, since: since))
+  }
+  /// Acts on a message the server has, asking again while there is no answer, for about as long
+  /// as a person waits for a tap.
+  public func act(
+    _ verb: CloudMessages.Verb, workspaceID: String, sessionID: String, messageID: String,
+    attempts: Int = 6,
+    wait: @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
+  ) async throws -> CloudMessages.Receipt {
+    let path = CloudMessages.actPath(
+      workspaceID: workspaceID, sessionID: sessionID, messageID: messageID)
+    for attempt in 1...attempts {
+      switch CloudMessages.answer(
+        await raw("POST", path, body: CloudMessages.act(verb)), messageID: messageID)
+      {
+      case .receipt(let receipt): return receipt
+      case .refusal(let refusal): throw ClientError(refusal.words, code: refusal.reason)
+      case .none:
+        if attempt < attempts { try await wait(.milliseconds(min(500 << (attempt - 1), 5000))) }
       }
     }
-  }
-  /// Changes what a chat runs with, for everyone in it. It never wakes the computer.
-  public func pickSettings(workspaceID: String, sessionID: String, pick: JSONValue) async throws
-    -> CloudSettings?
-  {
-    CloudSettings(
-      try await request(
-        "/v1/cloud/workspaces/\(segment(workspaceID))/conversations/\(segment(sessionID))/settings",
-        method: "POST", body: pick))
+    throw ClientError("Couldn’t reach the cloud. Try again.")
   }
 }
