@@ -161,8 +161,6 @@ export class Outbox {
           if (page.settings && page.settings.revision >= (chat.settings?.revision ?? 0)) chat.settings = page.settings;
           chat.revision = page.revision;
           chat.again ||= page.more;
-          // The answer was lost, the message was not.
-          for (const row of this.rows(conversation)) { const record = chat.records.get(row.messageId); if (record) this.answered(row, record); }
           this.port.changed(conversation);
         } while (chat.again);
       } catch { /* The next read asks again from the same revision. */ } finally { chat.reading = null; }

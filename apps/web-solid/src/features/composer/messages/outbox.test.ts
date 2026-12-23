@@ -108,15 +108,14 @@ test("a reply dropped after the server took the message: the same bytes again, o
   assert.deepEqual(w.backs, []);
 });
 
-test("a read that shows the message ends the send, whatever happened to the answer", async () => {
+test("only its own answer ends a send: a read that shows the record changes nothing of that", async () => {
   const w = world();
   w.faults = ["lost", "hang"];
   const id = w.send("Hi");
   await settle();
-  assert.equal(w.view().sending.length, 1);
   await w.box.read("s");
-  assert.deepEqual(w.view().sending, []);
-  assert.deepEqual(w.view().records.map(record => record.messageId), [id]);
+  assert.deepEqual([w.view().sending.map(row => row.messageId), w.view().records.map(record => record.messageId)], [[id], [id]]);
+  assert.equal(w.submits.length, 2);
 });
 
 test("the tab closes mid-send and opens again: sent once", async () => {
