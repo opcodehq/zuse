@@ -46,6 +46,12 @@ pub(super) struct Turn {
     /// It wrote down that it is about to act and reports so. It acts only
     /// once the server took that report: what it did is never unknown there.
     pub intends: bool,
+    /// The computer started it itself (a project automation): the server
+    /// sent no command for it.
+    pub own: bool,
+    /// The server has its record. Always so for a turn the server sent; for
+    /// one the computer started, once the server took what it was told.
+    pub told: bool,
 }
 
 #[derive(Clone)]
@@ -122,8 +128,40 @@ impl Computer {
                 revision: 0,
                 asking: None,
                 intends: false,
+                own: false,
+                told: true,
             },
         );
+    }
+
+    /// A project automation starts a turn here. It runs at once: nobody
+    /// sent it. The server is told of it before the first report about it.
+    /// Returns its command.
+    pub(super) fn start_own(&mut self, number: u32, message: &str, text: &str) -> String {
+        let command = format!("own:{number}");
+        self.journal.insert(
+            command.clone(),
+            Turn {
+                command: command.clone(),
+                order: i64::MAX - 1_000 + i64::from(number),
+                fingerprint: "self-started".into(),
+                token: String::new(),
+                seen_as: message.into(),
+                text: text.into(),
+                sandbox: Value::Null,
+                plan: Value::Bool(false),
+                cut_off: false,
+                phase: Phase::Admitted,
+                acked: true,
+                revision: 0,
+                asking: None,
+                intends: false,
+                own: true,
+                told: false,
+            },
+        );
+        self.advance(&command, Phase::Starting, None);
+        command
     }
 
     /// Turns in `phase`, oldest lease first.
@@ -261,7 +299,11 @@ impl Computer {
                 Phase::Acted if !self.old && self.journal[&command].asking.is_some() => {
                     said.push(format!("{command}: carried, still asking"));
                 }
-                Phase::Running | Phase::Acted => {
+                // A turn of its own that had not run yet died with the
+                // process too: nobody will hand it out again.
+                Phase::Running | Phase::Acted | Phase::Admitted | Phase::Starting
+                    if phase >= Phase::Running || self.journal[&command].own =>
+                {
                     self.append(
                         &command,
                         E::OutcomeUnknown,
@@ -270,7 +312,7 @@ impl Computer {
                         Some(phase == Phase::Acted || self.journal[&command].intends),
                     );
                     self.journal.get_mut(&command).unwrap().phase = Phase::Ended;
-                    said.push(format!("{command}: lost while running"));
+                    said.push(format!("{command}: lost while it ran"));
                 }
                 Phase::Admitted | Phase::Starting if self.old => {
                     // It gave up what it had; the server ends it by the

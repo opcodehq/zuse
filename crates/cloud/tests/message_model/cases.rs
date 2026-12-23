@@ -1556,3 +1556,102 @@ case!(
         bring(world, &next, Phase::Ended).await?;
     }
 );
+
+// The computer starts a turn itself (a project automation). The server keeps
+// its record once it is told, told again it is the same turn, it is never
+// handed back to the computer, a person's message keeps its turn behind it,
+// and when the computer dies under it nobody runs it again.
+case!(
+    turn_the_computer_started_itself_is_recorded_once_and_never_sent_back,
+    old = false,
+    |world| {
+        launch_done(world).await?;
+        world.step(Step::OwnStart).await?;
+        let own = "own-1".to_owned();
+        expect(
+            world,
+            state(world, &own).is_none(),
+            "no record of the turn before the server is told of it",
+        )?;
+        world.step(Step::OwnTell("own:1".into())).await?;
+        expect(
+            world,
+            state(world, &own) == Some(S::Delivered),
+            &format!(
+                "the turn's record, delivered and not yet running; it is {:?}",
+                state(world, &own)
+            ),
+        )?;
+        world.step(Step::OwnTell("own:1".into())).await?;
+        reports(world).await?;
+        world.step(Step::Run("own:1".into())).await?;
+        reports(world).await?;
+        expect(
+            world,
+            state(world, &own) == Some(S::Started),
+            &format!("the turn to read as running; it is {:?}", state(world, &own)),
+        )?;
+        let m1 = send(world, 0, false).await?;
+        world.step(Step::Lease).await?;
+        expect(
+            world,
+            !world.computer.journal.values().any(|turn| !turn.own && turn.phase >= Phase::Starting && turn.phase < Phase::Ended),
+            "no other turn to start while the computer's own turn runs",
+        )?;
+        kill_and_restart(world).await?;
+        reports(world).await?;
+        world.step(Step::Drain(0)).await?;
+        expect(
+            world,
+            state(world, &own) == Some(S::Interrupted) && attempt(world, &own) == 1,
+            &format!(
+                "the lost turn to end as interrupted, attempt 1; it is {:?}, attempt {}",
+                state(world, &own),
+                attempt(world, &own)
+            ),
+        )?;
+        bring(world, &m1, Phase::Ended).await?;
+        expect(
+            world,
+            state(world, &m1) == Some(S::Finished),
+            "the person's message to run once the turn is over",
+        )?;
+        expect(
+            world,
+            attempt(world, &own) == 1,
+            "the computer's own turn never to be run again by the server",
+        )?;
+    }
+);
+
+// A message waits for a sleeping computer. The resume finds the computer
+// archived and restores it onto a new disk: the message runs there, once.
+case!(
+    computer_restored_while_it_wakes_runs_the_waiting_message,
+    old = false,
+    |world| {
+        launch_done(world).await?;
+        world.step(Step::Sleep).await?;
+        let m1 = send(world, 0, false).await?;
+        world.step(Step::Drain(0)).await?;
+        expect(
+            world,
+            machine(world) == Machine::Waking,
+            &format!(
+                "the server to start the sleeping computer for M1; the computer is {:?}",
+                machine(world)
+            ),
+        )?;
+        world.step(Step::WakeRestored).await?;
+        bring(world, &m1, Phase::Ended).await?;
+        expect(
+            world,
+            state(world, &m1) == Some(S::Finished) && attempt(world, &m1) == 1,
+            &format!(
+                "M1 to finish as attempt 1 on the restored computer; it is {:?}, attempt {}",
+                state(world, &m1),
+                attempt(world, &m1)
+            ),
+        )?;
+    }
+);

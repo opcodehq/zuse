@@ -125,7 +125,13 @@ pub(super) async fn waking(db: &db::Db) -> Option<String> {
 /// A resume in flight ends: the computer is up with a new runtime
 /// generation, or the provider could not start it and it is asleep again.
 /// Returns the new generation when it is up.
-pub(super) async fn wake_done(db: &db::Db, ok: bool, old_runtime: bool, now: i64) -> Option<i64> {
+pub(super) async fn wake_done(
+    db: &db::Db,
+    ok: bool,
+    disk: Option<&str>,
+    old_runtime: bool,
+    now: i64,
+) -> Option<i64> {
     let row = db.workspace().await;
     let (op, action) = operation(&row);
     if machine(&row) != Machine::Waking || action != "resume" {
@@ -149,6 +155,11 @@ pub(super) async fn wake_done(db: &db::Db, ok: bool, old_runtime: bool, now: i64
         .bind(ws).bind(&op).bind(now).execute(&db.pool).await.unwrap();
     sqlx::query("UPDATE api_cloud_workspaces SET state='ready',desired_state='ready',runtime_state='online',status_code='ready',request_config=jsonb_set(request_config,'{rustLifecycleOperation,phase}','\"ready\"'),revision=revision+1 WHERE workspace_id=$1")
         .bind(ws).execute(&db.pool).await.unwrap();
+    if let Some(disk) = disk {
+        // It had been archived: the resume restored it onto a new disk.
+        sqlx::query("UPDATE api_cloud_workspaces SET request_config=jsonb_set(jsonb_set(request_config,'{rustRuntimeStorage,storageIncarnationId}',to_jsonb($2::text)),'{rustStorageEnrollment,storageIncarnationId}',to_jsonb($2::text)),revision=revision+1 WHERE workspace_id=$1")
+            .bind(ws).bind(disk).execute(&db.pool).await.unwrap();
+    }
     bootstrap(db, generation, old_runtime).await;
     renew(db, now).await;
     Some(generation)

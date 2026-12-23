@@ -215,6 +215,8 @@ pub(super) struct Did {
     pub cancel: Option<String>,
     /// A move of this message was taken, or may have been.
     pub moved: Option<String>,
+    /// The computer told the server of this turn it started itself.
+    pub own: Option<String>,
 }
 
 #[derive(Default)]
@@ -371,6 +373,23 @@ impl Model {
                 ));
             };
             let Some(was) = before.messages.get(id) else {
+                if did.own.as_deref() == Some(id.as_str()) {
+                    // The one record that does not come through accept.
+                    if now.origin.as_deref() != Some("self-started")
+                        || now.state != S::Delivered
+                        || now.attempt != 1
+                    {
+                        return Err(format!(
+                            "I10: the turn {id} the computer started itself is recorded as {:?}, attempt {}, origin {:?}",
+                            now.state, now.attempt, now.origin
+                        ));
+                    }
+                    if !self.order.contains(id) {
+                        self.order.push(id.clone());
+                    }
+                    events.push(format!("self_started message={id} attempt=1"));
+                    continue;
+                }
                 match submitted {
                     Some((_, "receipt")) => {}
                     Some((_, "refused")) => {
@@ -419,6 +438,12 @@ impl Model {
                 return Err(format!(
                     "I3/cancel: {id} was cancelled and is now {:?}: a cancelled id never runs",
                     now.state
+                ));
+            }
+            if now.attempt == was.attempt + 1 && now.origin.as_deref() == Some("self-started") {
+                return Err(format!(
+                    "I4: {id}, a turn the computer started itself, runs again as attempt {}: only its computer starts it again",
+                    now.attempt
                 ));
             }
             if now.attempt == was.attempt + 1 {
