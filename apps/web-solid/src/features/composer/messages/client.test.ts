@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { applyPick, Conversation, SendError, type Failure, type Outgoing, type Port } from "./client";
-import { inputOf, readSettings, type Request, type SettingsPick, type SettingsView } from "./contract";
+import { inputOf, readSettings, type Request, type RunSelection, type SettingsPick, type SettingsView } from "./contract";
 import { heldLabel, notice, pendingMessages, queuedRecords, responseStarted } from "./shown";
 
 const selection = { harness: "codex", model: "m", reasoning: "high", modelOptions: {}, sandbox: "danger-full-access", plan: true };
@@ -11,7 +11,7 @@ const settle = async () => { for (let i = 0; i < 40; i++) await Promise.resolve(
 /** A server and a clock. Waits pass at once, moving the clock, except the one that ends an attempt. */
 function world(page: Record<string, unknown> = { messageRecordVersion: 1, messages: [] }) {
   const w = {
-    page, requests: [] as Request[], picks: [] as SettingsPick[], refused: [] as string[], saved: [] as Outgoing[], clock: 0, ids: 0, online: true,
+    page, requests: [] as Request[], picks: [] as SettingsPick[], refused: [] as string[], saved: [] as Outgoing[], clock: 0, ids: 0, online: true, selection: null as RunSelection | null,
     answer: (() => ({ durablyAdmitted: true })) as (request: Request) => unknown, pick: (() => null) as (pick: SettingsPick) => SettingsView | null, back: () => {},
   };
   const port: Port = {
@@ -20,7 +20,7 @@ function world(page: Record<string, unknown> = { messageRecordVersion: 1, messag
     command: async request => { w.requests.push(structuredClone(request)); return w.answer(request); },
     pick: async pick => { w.picks.push(pick); return w.pick(pick); },
     now: () => w.clock, wait: ms => (ms === 20_000 ? new Promise(() => {}) : new Promise(resolve => { w.clock += ms; resolve(); })),
-    id: () => `id-${++w.ids}`, load: () => w.saved, save: messages => { w.saved = structuredClone(messages); },
+    id: () => `id-${++w.ids}`, selection: () => w.selection, load: () => w.saved, save: messages => { w.saved = structuredClone(messages); },
     refused: (_, reason) => { w.refused.push(reason); }, pickRefused: reason => { w.refused.push(reason); }, changed: () => {},
   };
   return Object.assign(w, { port, chat: new Conversation("s", port) });
@@ -222,6 +222,49 @@ test("a lost message never blocks the next one on an older server", async () => 
   await settle();
   assert.deepEqual(w.requests.map(type), ["submit", "review-unknown", "submit"]);
   assert.equal(w.requests[1]!.action.interruptedCommandId, "lost");
+  // It never ran, and nobody has said they don't want it: it stays, with Retry.
+  w.page = { commandAdmissions: [admission("lost", "outcome-unknown", { unknownReviewed: true, runSelection: selection }), admission("m1", "completed", { createdAt: 2 })] };
+  await w.chat.refresh();
+  assert.deepEqual([notice(w.chat.view(), () => false)?.messageId, notice(w.chat.view(), () => false)?.retry], ["m-lost", true]);
+  assert.equal(notice(w.chat.view(), () => true), null, "it was answered after all");
+  await w.chat.act("m-lost", { verb: "retry" });
+  await settle();
+  assert.deepEqual([type(w.requests.at(-1)!), w.requests.at(-1)!.action.messageId === "m-lost"], ["submit", false]);
+  assert.equal(notice(w.chat.view(), () => false), null);
+});
+
+test("Dismiss on an older server hands back a message that never ran", async () => {
+  const lost = { commandAdmissions: [admission("lost", "outcome-unknown")] };
+  const w = world(lost);
+  await w.chat.refresh();
+  assert.equal(await w.chat.act("m-lost", { verb: "dismiss" }), "lost");
+  const kept = world({ messageRecordVersion: 1, messages: [record("m1", "interrupted", { noticeOpen: true, canRetry: true })] });
+  await kept.chat.refresh();
+  assert.equal(await kept.chat.act("m1", { verb: "dismiss" }), null, "a server with records keeps it in the chat");
+});
+
+test("Retry after a reload carries the chat's settings, and asks for them before anything is reviewed", async () => {
+  const w = world({ commandAdmissions: [admission("lost", "outcome-unknown")] });
+  await w.chat.refresh();
+  await assert.rejects(w.chat.act("m-lost", { verb: "retry" }), /model/);
+  assert.equal(w.requests.length, 0);
+  w.selection = selection;
+  await w.chat.act("m-lost", { verb: "retry" });
+  await settle();
+  assert.deepEqual(w.requests.map(type), ["review-unknown", "submit"]);
+  assert.equal((w.requests[1]!.action.payload as { request: { model: string } }).request.model, "m");
+});
+
+test("a read that says nothing of messages changes nothing", async () => {
+  const w = world({ queuePaused: false, messageRecordVersion: 1, messages: [record("m1", "held", { heldReason: "computer-asleep" })], ...settings(3) });
+  await w.chat.refresh();
+  w.page = { head: {}, commandAdmissions: null, queuePaused: null };
+  await w.chat.refresh();
+  assert.deepEqual([w.chat.view().recordsKept, w.chat.view().records.length, w.chat.view().settings?.revision], [true, 1, 3]);
+  // Switched off, the server still says what it always did.
+  w.page = { queuePaused: false, registeredConversations: [] };
+  await w.chat.refresh();
+  assert.deepEqual([w.chat.view().recordsKept, w.chat.view().records.length, w.chat.view().settings], [false, 0, null]);
 });
 
 test("Retry on an older server reviews the lost message and sends a new one, once", async () => {

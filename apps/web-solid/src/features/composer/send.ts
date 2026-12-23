@@ -13,7 +13,7 @@ import { deleteAttachments, loadAttachments, pruneAttachments, type StoredAttach
 import { attachmentOnlyText, withAttachments } from "./attachmentNote";
 import { cloudTarget, openCloud } from "./cloudCatalog";
 import { rowRevision, runSelection, sendIntent, steersInto } from "./cloudSend";
-import { act, conversation, onRefused, queuedMessages, sendCloudMessage } from "./messages";
+import { act, composerHandles, conversation, queuedMessages, sendCloudMessage } from "./messages";
 import { inputOf, type Verb } from "./messages/contract";
 import { catalog, chatConfig, cloudPayer, draftSpace, resolve, selectedChat, setCatalog, targetDeviceId } from "./catalog";
 import { canonicalText, workspaceCommandFor, type WorkspaceCommand } from "./completion";
@@ -185,12 +185,17 @@ export async function submit(options: { steer?: boolean; openModelPicker: () => 
 const written = new Map<string, { draft: Draft; files: Attachment[] }>();
 
 /** In a cloud chat: starts a turn, joins the running one, or waits for the next when it carries files or new settings. */
+/** What the open cloud chat runs with. */
+function cloudSelection(chatId: string) {
+  const r = resolve();
+  const config = chatConfig(r);
+  return runSelection(config && { ...config, ...cloudPayer(chatId, config.harness, config.model ?? "") }, r.model);
+}
 function sendToCloud(key: string, draft: Draft) {
   const chat = selectedChat();
   if (!chat) return;
   const r = resolve();
-  const config = chatConfig(r);
-  const selection = runSelection(config && { ...config, ...cloudPayer(chat.id, config.harness, config.model ?? "") }, r.model);
+  const selection = cloudSelection(chat.id);
   if (!selection) return fail(key, "Choose a model for this chat first.");
   const running = runSelection(chat.config);
   const steers = r.harnessInfo?.supportsSteering === true && r.harnessInfo.steeringMode === "step-boundary";
@@ -213,9 +218,10 @@ export function restoreMessage(chatId: string, messageId: string, text: string) 
   setDraft(chatId, typed ? { ...draft, text: `${draft.text}\n\n${typed.text}`, mentions: [...draft.mentions, ...typed.mentions], skills: [...draft.skills, ...typed.skills] } : draft);
   restoreAttachments(chatId, files);
 }
-onRefused({
+composerHandles({
   refused: (chatId, message, reason) => { restoreMessage(chatId, message.messageId, message.input.text); fail(chatId, reason); },
   pickRefused: (chatId, reason) => fail(chatId, `Couldn't change the settings: ${reason}`),
+  selection: chatId => (selectedChat()?.id === chatId ? cloudSelection(chatId) : null),
 });
 
 async function queueMessage(key: string, draft: Draft, steer: boolean) {

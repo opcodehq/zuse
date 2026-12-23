@@ -808,6 +808,25 @@ async fn released_apps_send_and_read_what_they_always_did() {
     f.close().await;
 }
 
+/// A message first asked for as a run names its files in its prompt too, so
+/// asked for the new way it reads as another message. An app sends it again as
+/// it first did: then it is the same one, whatever the server learned since.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_message_with_files_is_sent_again_only_as_it_first_was() {
+    let f = idle().await;
+    let selection = json!({"harness":"codex","model":"fixture","reasoning":null,"modelOptions":{},"sandbox":"workspace-write"});
+    let files = json!(["/uploads/a.png"]);
+    let first: w::Request = serde_json::from_value(json!({"commandId":"send-m","sessionId":SESSION,"wake":"explicit-resume","action":{"type":"submit","messageId":"m","attachments":[],"payload":{"kind":"run","messageId":"m","request":{"prompt":"Look\n\nAttached images (local files — open them to view):\n- /uploads/a.png","attachments":files,"harness":"codex","model":"fixture","modelOptions":{},"cwd":".","sandbox":"workspace-write"}}}})).unwrap();
+    let anew: w::Request = serde_json::from_value(json!({"commandId":"m","sessionId":SESSION,"wake":"explicit-resume","action":{"type":"queue","queueId":"m","messageId":"m","holdForTurnEnd":false,"input":{"text":"Look","computerFiles":files,"runSelection":selection}}})).unwrap();
+    send(&f, first.clone(), f.now).await.unwrap();
+    let refused = send(&f, anew, f.now + 1).await.unwrap_err();
+    assert_eq!(refused.code, "cloud_task_queue_identity_conflict");
+    assert_eq!(send(&f, first, f.now + 2).await.unwrap()["commandId"], "send-m");
+    record(&f, "m").await;
+    f.close().await;
+}
+
 /// Another person's message id is never taken over or answered for.
 #[tokio::test]
 #[ignore = "requires explicit isolated localhost PostgreSQL"]

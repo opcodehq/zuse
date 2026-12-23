@@ -30,7 +30,11 @@ export const isSteer = (request: Request) => (request.action.payload as { kind?:
 export const steerQueued = (sessionId: string, messageId: string, input: Input): Request =>
   ({ ...messageRequest(sessionId, messageId, withoutPlan(input), "queue"), commandId: `${messageId}:queued` });
 
-export interface OlderRecord extends MessageRecord { commandId: string }
+export interface OlderRecord extends MessageRecord {
+  commandId: string;
+  /** Reviewed so a later message could run, not because anybody saw it. */
+  superseded: boolean;
+}
 interface Admission { commandId: string; messageId?: string; text?: string; executionState?: string; unknownReviewed?: boolean; failureClass?: unknown; createdAt?: number }
 const STATES: Record<string, MessageState> = { accepted: "accepted", queued: "accepted", starting: "delivered", running: "started", "waiting-input": "started", completed: "finished", cancelled: "cancelled", failed: "failed", "outcome-unknown": "interrupted" };
 const admissions = (page: unknown): Admission[] => {
@@ -40,17 +44,17 @@ const admissions = (page: unknown): Admission[] => {
 const unreviewed = (row: Admission) => row.executionState === "outcome-unknown" && row.unknownReviewed !== true;
 const newest = (rows: Admission[]) => rows.reduce<Admission | null>((best, row) => (!best || (row.createdAt ?? 0) >= (best.createdAt ?? 0) ? row : best), null);
 
-/** Records built from what such a server says became of its commands. `settled` were retried or dismissed here. */
-export function olderRecords(page: unknown, sessionId: string, settled: ReadonlySet<string>): OlderRecord[] {
+/** Records built from what such a server says became of its commands. `settled` were retried or dismissed here, `superseded` only reviewed. */
+export function olderRecords(page: unknown, sessionId: string, settled: ReadonlySet<string>, superseded: ReadonlySet<string>): OlderRecord[] {
   const rows = admissions(page);
   const messages = rows.filter(row => row.messageId && typeof row.text === "string");
-  const lost = newest(messages.filter(row => unreviewed(row) && !settled.has(row.commandId)));
+  const lost = newest(messages.filter(row => (unreviewed(row) || superseded.has(row.commandId)) && !settled.has(row.commandId)));
   const last = newest(messages);
   return messages.map(row => {
     const named = !!failureWording(failureClass(row.failureClass));
     const open = row === lost || (row === last && row.executionState === "failed" && named && !settled.has(row.commandId));
     return {
-      commandId: row.commandId, messageId: row.messageId!, sessionId, state: STATES[row.executionState ?? ""] ?? "other",
+      commandId: row.commandId, superseded: superseded.has(row.commandId), messageId: row.messageId!, sessionId, state: STATES[row.executionState ?? ""] ?? "other",
       outcomeCode: typeof row.failureClass === "string" ? row.failureClass : undefined, waitingForPerson: row.executionState === "waiting-input",
       attempt: 1, noticeOpen: open, canRetry: open, revision: 0, acceptedAt: row.createdAt ?? 0, input: readInput(row),
     };

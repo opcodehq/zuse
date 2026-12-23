@@ -3,6 +3,7 @@ import type { SessionMessageEntry } from "@/core/protocol";
 import { failureClass, failureWording } from "../failureClass";
 import type { View } from "./client";
 import { heldKind, type MessageRecord } from "./contract";
+import type { OlderRecord } from "./older";
 
 const waitsForComputer = (record: MessageRecord) => record.state === "accepted" || (record.state === "held" && heldKind(record.heldReason) === "computer");
 /** On its way to the computer, or there and not in the transcript yet. */
@@ -56,7 +57,7 @@ const quoted = (text: string) => (text.trim() ? `“${text.trim()}”` : undefin
 export function notice(view: View, answered: (messageId: string) => boolean): Notice | null {
   const unsent = view.outgoing.find(message => message.state === "not-sent");
   if (unsent) return { messageId: unsent.messageId, title: "Not sent", subtitle: quoted(written(unsent)), retry: true, dismiss: "Discard", from: "device" };
-  const record = view.records.filter(item => item.noticeOpen).sort((a, b) => b.acceptedAt - a.acceptedAt)[0];
+  const record = view.records.filter(item => item.noticeOpen && !((item as Partial<OlderRecord>).superseded && answered(item.messageId))).sort((a, b) => b.acceptedAt - a.acceptedAt)[0];
   if (!record) return null;
   const wording = failureWording(failureClass(record.outcomeCode));
   // An older server would run it a second time from the start, not as an attempt that knows it was cut off.

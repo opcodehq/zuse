@@ -691,6 +691,101 @@ mod hosted_controller_tests {
         assert!(calls.lock().unwrap().is_empty());
         task.abort();
     }
+    /// A conversation of 70 messages: 64 in its saved head and 6 in a page.
+    async fn long_history(runtime: bool) -> (Arc<Controller>, tokio::task::JoinHandle<()>) {
+        use base64::Engine;
+        let encoded = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode([42; 32]);
+        let key = zuse_cloud_projection::TranscriptKey::parse(&encoded).unwrap();
+        let entries = |range: std::ops::Range<i64>| -> Vec<Value> {
+            range
+                .map(|n| json!({"id":format!("m{n}"),"role":"user","parts":[],"createdAt":n,"deviceId":"device"}))
+                .collect()
+        };
+        let head = json!({"schemaVersion":1,"payloadFormat":zuse_cloud_projection::FORMAT,"workspaceId":"workspace","sessionId":"session","runtimeGeneration":1,"cursor":{"epoch":"epoch","version":1},"chat":{"id":"session","deviceId":"runtime","archived":false,"createdAt":"2026-01-01T00:00:00Z"},"conversations":[],"transcript":{"reset":entries(6..70)},"queue":[],"queuePaused":false,"olderMessageSequence":6});
+        let cursor: zuse_cloud_projection::Cursor =
+            serde_json::from_value(head["cursor"].clone()).unwrap();
+        let sealed = key
+            .seal("workspace", "session", &cursor, None, &head)
+            .unwrap();
+        let checkpoint = json!({"checkpoint":{"metadata":{"payloadFormat":zuse_cloud_projection::FORMAT,"workspaceId":"workspace","sessionId":"session","cursor":cursor,"runtimeGeneration":1,"ciphertextSha256":sealed.ciphertext_sha256,"ciphertextBytes":sealed.ciphertext.len()},"ciphertext":sealed.ciphertext,"transcriptKey":encoded}});
+        let page = json!({"schemaVersion":1,"payloadFormat":zuse_cloud_projection::FORMAT,"workspaceId":"workspace","sessionId":"session","runtimeGeneration":1,"cursor":cursor,"beforeSequence":6,"entries":entries(0..6),"olderMessageSequence":null});
+        let sealed = key
+            .seal("workspace", "session", &cursor, Some(6), &page)
+            .unwrap();
+        let page = json!({"page":{"payloadFormat":zuse_cloud_projection::FORMAT,"beforeSequence":6,"ciphertextSha256":sealed.ciphertext_sha256,"ciphertext":sealed.ciphertext,"transcriptKey":encoded}});
+        let mut saved = if runtime {
+            json!({"source":"runtime","head":head})
+        } else {
+            json!({"source":"object-fallback","reason":"legacy_history"})
+        };
+        for (field, value) in [
+            ("queuePaused", json!(false)),
+            ("messageRecordVersion", json!(1)),
+            ("messages", json!([{"messageId":"just-accepted"}])),
+            ("conversationSettingsVersion", json!(1)),
+            ("conversationSettings", json!({"revision":7})),
+        ] {
+            saved[field] = value;
+        }
+        let answer = move |request: Request| {
+            let body = match request.uri().path().rsplit('/').next().unwrap() {
+                "task-history" => saved.clone(),
+                "transcript-checkpoint" => checkpoint.clone(),
+                "transcript-message-page" => page.clone(),
+                "workspace" => {
+                    json!({"workspace":{"workspaceId":"workspace","chatId":"session","initialSessionId":"session","branch":"b","state":"paused","desiredState":"paused","statusCode":"paused","revision":1,"rpcProtocol":"zuse-rpc-v1"}})
+                }
+                _ => json!({}),
+            };
+            async move { axum::Json(body) }
+        };
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let task = tokio::spawn(async move {
+            axum::serve(listener, Router::new().fallback(answer))
+                .await
+                .unwrap();
+        });
+        (controller(&origin, "actor-a"), task)
+    }
+    /// The transcript of a long conversation is put together from its pages;
+    /// what became of its messages is still said.
+    #[tokio::test]
+    async fn every_reply_of_a_long_history_carries_its_messages_and_settings() {
+        for runtime in [true, false] {
+            let (session, task) = long_history(runtime).await;
+            for (shown, more) in [
+                (70, json!({})),
+                (64, json!({"incremental":true})),
+                (6, json!({"beforeSequence":6,"cursor":{"epoch":"epoch","version":1}})),
+            ] {
+                // A runtime read answers a page itself; only the fallback opens one.
+                if runtime && shown == 6 {
+                    continue;
+                }
+                let mut params = json!({"workspaceId":"workspace","sessionId":"session","expectedAccountId":"actor-a"});
+                for (name, value) in more.as_object().unwrap() {
+                    params[name] = value.clone();
+                }
+                let reply = value(&session, methods::CLOUD_HISTORY, params)
+                    .await
+                    .unwrap();
+                let case = format!("runtime={runtime} {more}");
+                assert_eq!(
+                    reply["head"]["transcript"]["reset"]
+                        .as_array()
+                        .unwrap()
+                        .len(),
+                    shown,
+                    "{case}"
+                );
+                assert_eq!(reply["messageRecordVersion"], 1, "{case}");
+                assert_eq!(reply["messages"][0]["messageId"], "just-accepted", "{case}");
+                assert_eq!(reply["conversationSettings"]["revision"], 7, "{case}");
+            }
+            task.abort();
+        }
+    }
     #[test]
     fn hosted_denial_and_logout_do_not_read_or_purge_native_encrypted_cache() {
         const CHILD: &str = "ZUSE_HOSTED_NATIVE_CACHE_ISOLATION_CHILD";

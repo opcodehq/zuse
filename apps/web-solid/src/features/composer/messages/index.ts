@@ -12,7 +12,7 @@ import { cloudParams, openCloud } from "../cloudTarget";
 import { readFailure } from "../cloudSend";
 import type { QueuedMessage } from "../queueEdit";
 import { Conversation, SendError, type Outgoing, type Port, type View } from "./client";
-import { readSettings, type Input, type Intent, type SettingsPick, type Verb } from "./contract";
+import { readSettings, type Input, type Intent, type RunSelection, type SettingsPick, type Verb } from "./contract";
 import { liveOnServer, pendingMessages, queuedRecords } from "./shown";
 
 export type { Outgoing, View } from "./client";
@@ -21,10 +21,10 @@ const NOTHING: View = { recordsKept: false, records: [], outgoing: [], settings:
 const [views, setViews] = createStore<Record<string, View>>({});
 export const conversation = (chatId: string | null | undefined): View => (chatId && views[chatId]) || NOTHING;
 
-/** What the composer does with a message or pick the server refused. */
-interface Handlers { refused(chatId: string, message: Outgoing, reason: string): void; pickRefused(chatId: string, reason: string): void }
-let handlers: Handlers = { refused: () => {}, pickRefused: () => {} };
-export const onRefused = (next: Handlers) => { handlers = next; };
+/** What the composer does with a message or pick the server refused, and what the chat runs with. */
+interface Handlers { refused(chatId: string, message: Outgoing, reason: string): void; pickRefused(chatId: string, reason: string): void; selection(chatId: string): RunSelection | null }
+let handlers: Handlers = { refused: () => {}, pickRefused: () => {}, selection: () => null };
+export const composerHandles = (next: Handlers) => { handlers = next; };
 
 const link = (): RpcClient | null => untrack(() => cloudController() ?? (state.connection.kind === "connected" ? rpc : null));
 const waiting = new Set<() => void>();
@@ -71,6 +71,7 @@ const port = (chatId: string): Port => ({
   now: () => Date.now(),
   wait: ms => new Promise(resolve => setTimeout(resolve, ms)),
   id: uuid,
+  selection: () => handlers.selection(chatId),
   load: () => load(chatId),
   save: messages => save(chatId, messages),
   refused: (message, reason) => handlers.refused(chatId, message, reason),
