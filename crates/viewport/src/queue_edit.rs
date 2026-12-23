@@ -84,6 +84,11 @@ impl WorkspaceView {
         };
         let tag = uuid::Uuid::new_v4().to_string();
         if self.cloud_server_commands() {
+            if item["sending"] == true {
+                // No answer yet: editing it is taking it back as a draft.
+                self.cancel_cloud_sending(id, false, cx);
+                return;
+            }
             let Some((text, files)) = self.cloud_queued_content(id) else {
                 return;
             };

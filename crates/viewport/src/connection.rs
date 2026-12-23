@@ -157,9 +157,6 @@ impl WorkspaceView {
         if let Some((_, chat)) = self.queue_pause_request.take() {
             self.queue_unconfirmed.insert(chat);
         }
-        if let Some((_, chat, _)) = self.unknown_review_request.take() {
-            self.queue_unconfirmed.insert(chat);
-        }
         for (_, action) in self.queue_actions.drain() {
             self.queue_unconfirmed.insert(action.chat);
         }

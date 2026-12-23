@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { CODES } from "./codes";
-import { actOf, applyPick, codeWords, contentOf, heldKind, heldLabel, needsPerson, notice, onItsWay, queuedRecords, readReceipt, readRecords, readRefusal, referenceOf, refusalWords, submitOf, type Verb } from "./contract";
+import { actOf, applyPick, codeWords, clearsByItself, contentOf, heldLabel, needsPerson, notice, onItsWay, queuedRecords, readReceipt, readRecords, readRefusal, referenceOf, refusalWords, submitOf, type Verb } from "./contract";
 
 // The same files the Rust contract is held to (crates/protocol/tests/message_contract.rs), so the two can't drift.
 const protocol = new URL("../../../../../../crates/protocol/", import.meta.url);
@@ -57,8 +57,10 @@ test("records read as the server wrote them, and say what the chat shows", () =>
 test("every held reason of the contract is known here", () => {
   const held = [...(from => rust.slice(from, rust.indexOf("pub const ALL", from)))(rust.indexOf("pub mod held")).matchAll(/&str = "([a-z-]+)"/g)].map(match => match[1]!);
   assert.ok(held.length >= 15);
-  assert.deepEqual(held.filter(reason => heldKind(reason) === "turn"), ["turn-running", "earlier-message", "paused-by-person", "being-edited"]);
-  assert.equal(heldKind("solar-flare"), "turn", "an unknown reason reads as waiting");
+  // The shared table's waiting reasons and the two the queue shows pass by themselves; everything else is said.
+  assert.deepEqual(held.filter(reason => !clearsByItself(reason)).sort(), held.filter(reason => CODES[reason]!.class !== "waiting" && reason !== "being-edited" && reason !== "paused-by-person").sort());
+  assert.ok(["turn-running", "computer-asleep", "computer-starting", "being-edited", "paused-by-person"].every(clearsByItself));
+  assert.ok(["plan-or-credits-needed", "computer-needs-attention", "sender-access-changed"].every(reason => !clearsByItself(reason)));
   assert.deepEqual(held.filter(reason => !CODES[reason]), [], "each has its words");
   assert.equal(heldLabel("plan-or-credits-needed"), "A plan or more credits are needed to run this. (plan-or-credits-needed)");
   assert.deepEqual([heldLabel("turn-running"), heldLabel("computer-asleep")], [null, null], "its turn and a sleeping computer need no words");
@@ -87,5 +89,8 @@ test("the server's placement decides what a held message looks like", () => {
   // Held for a person: the reason is shown with its code, not only the thinking indicator.
   assert.equal(needsPerson(records)?.messageId, "credits");
   assert.equal(needsPerson([records[0]!, records[2]!]), null);
+  // A reason this app has never heard of is said too, as the general words and the server's word.
+  assert.equal(needsPerson([held("new", "run", "solar-flare")])?.messageId, "new");
+  assert.equal(heldLabel("solar-flare"), "Something went wrong. (solar-flare)");
   assert.equal(heldLabel("plan-or-credits-needed"), "A plan or more credits are needed to run this. (plan-or-credits-needed)");
 });

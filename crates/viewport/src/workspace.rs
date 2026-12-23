@@ -235,6 +235,10 @@ impl WorkspaceView {
     }
 
     pub(super) fn interrupt(&mut self, cx: &mut Context<Self>) {
+        // No turn to stop yet: the message that would start one is taken back.
+        if self.take_back_cloud_message(cx) {
+            return;
+        }
         if let Some(chat) = &self.selected {
             self.call(
                 methods::QUEUE_COMMAND,

@@ -79,6 +79,7 @@ impl WorkspaceView {
             .children(self.queue.iter().enumerate().map(|(i, item)| {
                 let details = queue_row_details(item);
                 let edit_enabled = !blocked
+                    && item["takenBack"] != true
                     && details.valid_id
                     && matches!(details.blocked, None | Some("Review required"));
                 let primary = self.queued_primary_action(item);
@@ -98,7 +99,17 @@ impl WorkspaceView {
                     title: details.title.clone(),
                 };
                 let destination = drag.id.clone();
-                let move_enabled = !blocked && details.allows(QueueAction::Move);
+                let sending = item["sending"] == true;
+                let move_enabled = !blocked && !sending && details.allows(QueueAction::Move);
+                // A message sent to wait that has no answer yet says so.
+                let note = if item["takenBack"] == true {
+                    Some("Taking it back…".to_owned())
+                } else if sending {
+                    Some("Sending…".to_owned())
+                } else {
+                    let reason = item["heldReason"].as_str();
+                    reason.and_then(crate::cloud::messages::held_label)
+                };
                 let edit = item.clone();
                 let send = item.clone();
                 let remove = item.clone();
@@ -142,23 +153,18 @@ impl WorkspaceView {
                                     .text_ellipsis()
                                     .child(details.title.clone()),
                             )
-                            .when_some(
-                                item["heldReason"]
-                                    .as_str()
-                                    .and_then(crate::cloud::messages::held_label),
-                                |view, message| {
-                                    view.child(
-                                        div()
-                                            .id(("queued-message-error", i))
-                                            .role(Role::Status)
-                                            .aria_label(message)
-                                            .text_size(px(10.))
-                                            .text_color(rgb(0xe2b876))
-                                            .text_ellipsis()
-                                            .child(message),
-                                    )
-                                },
-                            ),
+                            .when_some(note, |view, message| {
+                                view.child(
+                                    div()
+                                        .id(("queued-message-error", i))
+                                        .role(Role::Status)
+                                        .aria_label(message.clone())
+                                        .text_size(px(10.))
+                                        .text_color(rgb(0xe2b876))
+                                        .text_ellipsis()
+                                        .child(message),
+                                )
+                            }),
                     )
                     .when_some(details.blocked, |view, status| {
                         view.child(label(status).text_size(px(10.)).text_color(rgb(0xe2b876)))

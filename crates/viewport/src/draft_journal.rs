@@ -1,5 +1,6 @@
 //! Persist only local copies; engine delivery and queue leases are never replayed.
-//! A cloud message on its way is one of the recovery rows until the server answers.
+//! A cloud message on its way is one of the recovery rows until the server answers:
+//! a row that carries its bytes is sent again by the view that loads it.
 use super::*;
 use zuse_protocol::browser_drafts::DraftJournal;
 
@@ -128,13 +129,20 @@ impl WorkspaceView {
                         }
                     }
                     for draft in journal.recovery {
+                        // This tab's own message on its way goes on.
+                        let Err(draft) = self.resume_cloud_message(draft) else {
+                            continue;
+                        };
                         if !draft.is_empty() && !self.uncertain_drafts.contains(&draft) {
                             self.uncertain_drafts.push(draft);
                         }
                     }
                     if let Some(copies) = result["copies"].as_array() {
                         for copy in copies {
-                            if let Ok(draft) = serde_json::from_value::<Draft>(copy.clone()) {
+                            if let Ok(mut draft) = serde_json::from_value::<Draft>(copy.clone()) {
+                                // Another tab's message may still be on its
+                                // way from there: here it is a copy only.
+                                draft.submit = None;
                                 if !draft.is_empty()
                                     && !self.uncertain_drafts.contains(&draft)
                                     && !self.drafts.values().any(|current| current == &draft)
@@ -145,6 +153,8 @@ impl WorkspaceView {
                         }
                     }
                     self.draft_journal_ready = true;
+                    self.show_cloud_records();
+                    self.pump_cloud_messages(cx);
                     if self.queue_edit.is_none()
                         && self.input.read(cx).value(cx).is_empty()
                         && self.attachments.is_empty()
