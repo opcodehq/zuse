@@ -298,7 +298,11 @@ enum TreeEntry<'a> {
 fn tree<'a>(files: &'a [(String, usize)], query: &str) -> Vec<TreeEntry<'a>> {
     let mut entries = Vec::new();
     let mut current: Option<&str> = None;
-    for (index, (path, _)) in files.iter().enumerate() {
+    // The stream may be in review order; the tree is always by folder, so
+    // each one has a single heading.
+    let mut files: Vec<(usize, &(String, usize))> = files.iter().enumerate().collect();
+    files.sort_by(|(_, a), (_, b)| super::folder_order(&a.0).cmp(&super::folder_order(&b.0)));
+    for (index, (path, _)) in files {
         if !query.is_empty() && !path.to_lowercase().contains(query) {
             continue;
         }
@@ -1469,20 +1473,14 @@ impl PullRequestDetailPage {
             .when(
                 self.diff.as_ref().is_some_and(|diff| diff.ranks.len() > 1),
                 |el| {
-                    let by_path = crate::settings::diff_by_path(cx);
                     el.child(
-                        action(
-                            "pr-file-order",
-                            if by_path {
-                                "Sort by importance"
-                            } else {
-                                "Sort by path"
-                            },
-                            theme,
-                        )
-                        .on_click(cx.listener(|_, _, _, cx| {
-                            crate::settings::toggle_diff_order(cx);
-                        })),
+                        action("pr-file-order", "Most important first", theme)
+                            .when(!crate::settings::diff_by_path(cx), |el| {
+                                el.bg(crate::theme::wash(0.11))
+                            })
+                            .on_click(cx.listener(|_, _, _, cx| {
+                                crate::settings::toggle_diff_order(cx);
+                            })),
                     )
                 },
             )
@@ -1673,5 +1671,36 @@ impl PullRequestDetailPage {
                 )
             })
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_tree_names_each_folder_once_whatever_order_the_files_come_in() {
+        let files: Vec<(String, usize)> =
+            ["src/cart.rs", "tests/cart.rs", "Cargo.toml", "src/money.rs"]
+                .map(|path| (path.to_owned(), 0))
+                .into();
+        let rows: Vec<_> = tree(&files, "")
+            .into_iter()
+            .map(|entry| match entry {
+                TreeEntry::Directory { path, .. } => (path, None),
+                TreeEntry::File { name, index, .. } => (name, Some(index)),
+            })
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                ("Cargo.toml", Some(2)),
+                ("src", None),
+                ("cart.rs", Some(0)),
+                ("money.rs", Some(3)),
+                ("tests", None),
+                ("cart.rs", Some(1)),
+            ]
+        );
     }
 }

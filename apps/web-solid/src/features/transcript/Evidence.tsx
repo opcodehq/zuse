@@ -1,7 +1,7 @@
 // The end of a finished turn: what it ran, how that ended, and the screenshots it took.
 import { Icon } from "@/ui/Icon";
 import { createMemo, For, Show } from "solid-js";
-import { type EvidenceRun, evidenceSummary, imageName, lookupsNote, runNote, type TurnEvidence } from "./evidence-text";
+import { type EvidenceImage, type EvidenceRun, evidenceSummary, imageNames, lookupsNote, runNote, type TurnEvidence } from "./evidence-text";
 import type { ToolItem, ToolPart } from "./model";
 import { ImageThumb } from "./parts";
 import { isOpen, toggleOpen } from "./resources";
@@ -35,7 +35,6 @@ export function Evidence(props: { evidence: TurnEvidence; device: string | null;
                 <Icon name={failed() ? "close-circle" : "check-circle"} size={14} class={["t-evidence-mark", { error: failed() }]} />
               </Show>
               <span class="tool-group-title">{text()}</span>
-              <Icon name={open() ? "alt-arrow-up" : "alt-arrow-down"} size={12} />
             </button>
           </Show>
         )}
@@ -50,11 +49,30 @@ export function Evidence(props: { evidence: TurnEvidence; device: string | null;
         </div>
         <Show when={lookups()}><div class="t-evidence-more">{lookupsNote(lookups())}</div></Show>
       </Show>
-      <Show when={images().length}>
-        <div class="t-evidence-images">
-          <For each={images()}>{(image) => <ImageThumb path={image.path} name={imageName(image)} device={props.device} />}</For>
-        </div>
-      </Show>
+      <Strip images={images()} device={props.device} />
     </section>
+  );
+}
+
+function Strip(props: { images: readonly EvidenceImage[]; device: string | null }) {
+  const names = createMemo(() => imageNames(props.images));
+  return (
+    <Show when={props.images.length}>
+      <div class="t-evidence-images">
+        <For keyed={false} each={props.images}>{(image, ix) => <ImageThumb path={image().path} name={names()[ix] ?? ""} device={props.device} />}</For>
+      </div>
+    </Show>
+  );
+}
+
+/** The same place before the engine has answered: the screenshots so far, and the line's height when one is sure to come. */
+export function EvidenceSoFar(props: { images: readonly EvidenceImage[]; expected: boolean; device: string | null }) {
+  return (
+    <Show when={props.expected || props.images.length}>
+      <div class="t-evidence">
+        <Show when={props.expected}><div class="t-evidence-hold" /></Show>
+        <Strip images={props.images} device={props.device} />
+      </div>
+    </Show>
   );
 }

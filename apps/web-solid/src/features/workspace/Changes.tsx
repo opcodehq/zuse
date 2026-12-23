@@ -9,7 +9,7 @@ import { createEffect, createMemo, createSignal, createStore, For, onCleanup, Sh
 import { parsePatch } from "./diff";
 import { DiffView } from "./DiffView";
 import { openFileInPanel } from "./files/model";
-import { arrange, foldedFiles, OrderMenu } from "./order";
+import { arrange, foldedFiles, OrderToggle } from "./order";
 import { Banner, DiffStat, Empty, Loading } from "./parts";
 import { diffStatFor, errorText, openPanel, readErrorText, type Target } from "./store";
 import type { CheckoutDiff } from "./types";
@@ -218,7 +218,7 @@ export function Changes(props: { target: Target }) {
         <Show when={!quietNotice() && diff()} fallback={<Show when={!error()}><Loading label="Preparing diff…" /></Show>}>
           <Show when={files().length} fallback={<Empty icon="check-circle" title={clean()} />}>
             <ChangedFiles files={files()} />
-            <DiffView files={files()} wrap={wrap()} label={label()} folded={foldedFiles(ranks())} tools={<OrderMenu ranks={ranks()} />} onOpenFile={(path) => openFileInPanel(path)} />
+            <DiffView files={files()} wrap={wrap()} label={label()} folded={foldedFiles(ranks())} tools={<OrderToggle ranks={ranks()} />} onOpenFile={(path) => openFileInPanel(path)} />
           </Show>
         </Show>
       </Show>

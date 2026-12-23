@@ -6,7 +6,7 @@ export interface EvidenceRun {
   id: string;
   command: string;
   kind: "tests" | "command";
-  status: "passed" | "failed" | "background" | "unfinished";
+  status: "passed" | "failed" | "background" | "unfinished" | "unknown";
   exitCode?: number;
   tests?: TestCounts;
   attempts: number;
@@ -19,7 +19,7 @@ export interface EvidenceImage { id: string; path: string; name: string; mimeTyp
 
 export interface TurnEvidence {
   entryId: string;
-  outcome: "testsPassed" | "testsFailed" | "testsUnfinished" | "noTests" | "nothingRan" | "commandsOnly" | "imagesOnly" | "unknown" | (string & {});
+  outcome: "testsPassed" | "testsFailed" | "testsUnfinished" | "testsUnknown" | "noTests" | "nothingRan" | "commandsOnly" | "imagesOnly" | "unknown" | (string & {});
   tests?: TestCounts;
   runs: EvidenceRun[];
   lookups?: number;
@@ -41,10 +41,14 @@ export function evidenceSummary(evidence: TurnEvidence): string | null {
       said.push(tests?.passed ? `${count(tests.passed, "test")} passed` : "Tests passed");
       break;
     case "testsFailed":
-      said.push(tests?.failed ? `${tests.failed} of ${count(tests.failed + tests.passed, "test")} failed` : "Tests failed");
+      // With only failures counted, the total is not known.
+      said.push(!tests?.failed ? "Tests failed" : tests.passed ? `${tests.failed} of ${count(tests.failed + tests.passed, "test")} failed` : `${count(tests.failed, "test")} failed`);
       break;
     case "testsUnfinished":
       said.push("Tests did not finish");
+      break;
+    case "testsUnknown":
+      said.push("Test result unknown");
       break;
     case "nothingRan":
       return "No tests or commands ran";
@@ -62,24 +66,26 @@ export function evidenceSummary(evidence: TurnEvidence): string | null {
 /** How one command ended, for the end of its row. */
 export function runNote(run: EvidenceRun): string {
   const said: string[] = [];
-  if (run.tests) {
-    if (run.tests.failed) said.push(`${run.tests.failed} failed`);
-    if (run.tests.passed) said.push(`${run.tests.passed} passed`);
-    if (run.tests.skipped) said.push(`${run.tests.skipped} skipped`);
-  } else if (run.status === "failed") {
-    said.push(run.exitCode ? `Exit code ${run.exitCode}` : "Failed");
-  } else if (run.status === "background") {
-    said.push("Still running");
-  } else if (run.status === "unfinished") {
-    said.push("Did not finish");
-  } else {
-    said.push(run.kind === "tests" ? "Passed" : "Done");
-  }
+  const { failed = 0, passed = 0, skipped = 0 } = run.tests ?? {};
+  if (failed) said.push(`${failed} failed`);
+  if (passed) said.push(`${passed} passed`);
+  if (skipped) said.push(`${skipped} skipped`);
+  if (run.status === "failed" && !failed) said.push(run.exitCode ? `Exit code ${run.exitCode}` : "Failed");
+  else if (run.status === "background") said.push("Still running");
+  else if (run.status === "unfinished") said.push("Did not finish");
+  else if (run.status === "unknown") said.push("Result unknown");
+  else if (!said.length) said.push(run.kind === "command" ? "Done" : run.tests ? "No tests ran" : "Passed");
   if (run.attempts > 1) said.push(`ran ${run.attempts} times`);
   return said.join(" · ");
 }
 
 export const lookupsNote = (n: number) => `${count(n, "command")} only read files`;
 
-/** A tool's screenshot has no name of its own. */
-export const imageName = (image: EvidenceImage) => image.name || "Screenshot";
+/** What each picture is called. Ones that would share a name are numbered in the order they were taken. */
+export function imageNames(images: readonly EvidenceImage[]): string[] {
+  const names = images.map((image) => image.name || "Screenshot");
+  return names.map((name, ix) => (names.filter((other) => other === name).length > 1 ? `${name} ${names.slice(0, ix + 1).filter((other) => other === name).length}` : name));
+}
+
+/** In the id of a picture a tool returned beside its answer, such as a screenshot. The engine's `RESULT_IMAGE`. */
+export const isCapture = (id: string) => id.includes(":image-result");

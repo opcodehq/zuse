@@ -1,11 +1,11 @@
 //! The end of a finished turn: what it ran, how that ended, and the
-//! screenshots it took. The engine derives all of it; this asks for it once
-//! per turn and draws it with the transcript's own tool rows.
+//! screenshots it took. The engine derives all of it; this asks for it when
+//! a turn ends or grows and draws it with the transcript's own tool rows.
 
 use super::*;
 use zuse_protocol::turn_evidence::{
     EvidenceImage, EvidenceKind, EvidenceOutcome, EvidenceRun, EvidenceStatus,
-    MAX_EVIDENCE_ENTRIES, TestCounts, TurnEvidence,
+    MAX_EVIDENCE_ENTRIES, RESULT_IMAGE, TestCounts, TurnEvidence,
 };
 
 /// Turns drawn in the same moment are asked for together.
@@ -70,6 +70,9 @@ impl EvidenceLine {
             }
             EvidenceOutcome::TestsFailed => {
                 said.push(match self.tests.filter(|tests| tests.failed > 0) {
+                    Some(tests) if tests.passed == 0 => {
+                        chat::evidence_only_failed(l10n, tests.failed as usize)
+                    }
                     Some(tests) => chat::evidence_tests_failed(
                         l10n,
                         tests.failed as usize,
@@ -79,6 +82,7 @@ impl EvidenceLine {
                 });
             }
             EvidenceOutcome::TestsUnfinished => said.push(chat::evidence_tests_unfinished(l10n)),
+            EvidenceOutcome::TestsUnknown => said.push(chat::evidence_tests_unknown(l10n)),
             EvidenceOutcome::NothingRan => return chat::evidence_nothing_ran(l10n),
             EvidenceOutcome::NoTests if self.commands == 0 => {
                 said.push(chat::evidence_no_tests_ran(l10n));
@@ -109,34 +113,64 @@ impl EvidenceLine {
 pub(super) fn run_note(run: &EvidenceRun, l10n: &zuse_i18n::Localizer) -> String {
     use msg::chat;
     let mut said = Vec::new();
-    match (run.tests, run.status) {
-        (Some(tests), _) => {
-            if tests.failed > 0 {
-                said.push(chat::tool_group_failed(l10n, tests.failed as usize));
-            }
-            if tests.passed > 0 {
-                said.push(chat::evidence_passed(l10n, tests.passed as usize));
-            }
-            if tests.skipped > 0 {
-                said.push(chat::evidence_skipped(l10n, tests.skipped as usize));
-            }
-        }
-        (None, EvidenceStatus::Failed) => said.push(match run.exit_code {
+    let tests = run.tests.unwrap_or_default();
+    if tests.failed > 0 {
+        said.push(chat::tool_group_failed(l10n, tests.failed as usize));
+    }
+    if tests.passed > 0 {
+        said.push(chat::evidence_passed(l10n, tests.passed as usize));
+    }
+    if tests.skipped > 0 {
+        said.push(chat::evidence_skipped(l10n, tests.skipped as usize));
+    }
+    match run.status {
+        EvidenceStatus::Failed if tests.failed == 0 => said.push(match run.exit_code {
             Some(code) if code != 0 => chat::evidence_exit_code(l10n, code.to_string()),
             _ => chat::evidence_run_failed(l10n),
         }),
-        (None, EvidenceStatus::Background) => said.push(chat::evidence_still_running(l10n)),
-        (None, EvidenceStatus::Unfinished) => said.push(chat::evidence_unfinished(l10n)),
-        (None, EvidenceStatus::Passed) => said.push(if run.kind == EvidenceKind::Tests {
-            chat::evidence_run_passed(l10n)
-        } else {
-            chat::evidence_done(l10n)
-        }),
+        EvidenceStatus::Background => said.push(chat::evidence_still_running(l10n)),
+        EvidenceStatus::Unfinished => said.push(chat::evidence_unfinished(l10n)),
+        EvidenceStatus::Unknown => said.push(chat::evidence_result_unknown(l10n)),
+        EvidenceStatus::Passed if said.is_empty() => {
+            said.push(match (run.kind, run.tests) {
+                (EvidenceKind::Tests, Some(_)) => chat::evidence_no_tests_ran(l10n),
+                (EvidenceKind::Tests, None) => chat::evidence_run_passed(l10n),
+                (EvidenceKind::Command, _) => chat::evidence_done(l10n),
+            });
+        }
+        EvidenceStatus::Passed | EvidenceStatus::Failed => {}
     }
     if run.attempts > 1 {
         said.push(chat::evidence_ran_times(l10n, run.attempts as usize));
     }
     said.join(&chat::tool_group_status_separator(l10n))
+}
+
+/// What each picture is called. Ones that would share a name are numbered in
+/// the order they were taken.
+fn image_names(images: &[EvidenceImage], l10n: &zuse_i18n::Localizer) -> Vec<SharedString> {
+    use msg::chat;
+    let names: Vec<String> = images
+        .iter()
+        .map(|image| {
+            if image.name.is_empty() {
+                chat::evidence_screenshot(l10n)
+            } else {
+                image.name.clone()
+            }
+        })
+        .collect();
+    names
+        .iter()
+        .enumerate()
+        .map(|(ix, name)| {
+            if names.iter().filter(|other| *other == name).count() < 2 {
+                return name.clone().into();
+            }
+            let number = names[..=ix].iter().filter(|other| *other == name).count();
+            chat::evidence_numbered(l10n, name.as_str(), number.to_string()).into()
+        })
+        .collect()
 }
 
 /// The run as the tool call it came from, so it opens to its output the way
@@ -150,7 +184,7 @@ fn tool_item(run: &EvidenceRun) -> ToolItem {
         computer_request: None,
         computer_name: None,
         is_error: run.status == EvidenceStatus::Failed,
-        resolved: true,
+        resolved: run.status != EvidenceStatus::Unfinished,
         detail: tool_detail(run.output.as_deref(), None, None).map(Arc::new),
         invocation: call_block(&call).map(Arc::new),
         call,
@@ -184,40 +218,96 @@ impl Shown {
     }
 }
 
-/// Evidence by chat and turn. A finished turn never changes, so an answer is
-/// kept; `None` is the answer for a turn with nothing to show.
+type Key = (String, SharedString);
+
+/// Evidence by chat and turn. An answer holds until what follows the reply
+/// changes: a message sent mid-turn makes the reply the first half of a
+/// longer turn, whose evidence belongs under the second.
 #[derive(Default)]
 pub(super) struct EvidenceStore {
-    found: HashMap<(String, SharedString), Option<Arc<Shown>>>,
-    asked: HashMap<(String, SharedString), Instant>,
-    waiting: HashMap<String, Vec<SharedString>>,
+    /// `None` for a turn with nothing to show.
+    found: HashMap<Key, Option<Arc<Shown>>>,
+    /// What followed the reply when it was last asked about, and when that
+    /// was if no answer has come.
+    asked: HashMap<Key, (SharedString, Option<Instant>)>,
+    failed: HashSet<Key>,
+    waiting: HashMap<String, Vec<(SharedString, SharedString)>>,
+}
+
+impl EvidenceStore {
+    /// Whether to ask about a reply now, noting that it was asked.
+    fn ask(&mut self, key: &Key, followed_by: &SharedString) -> bool {
+        let current = self.asked.get(key).is_some_and(|(asked, at)| {
+            asked == followed_by && at.is_none_or(|at| at.elapsed() < RETRY_AFTER)
+        });
+        if !current {
+            self.asked
+                .insert(key.clone(), (followed_by.clone(), Some(Instant::now())));
+        }
+        !current
+    }
+
+    /// Keep an answer, unless the reply was asked about again since.
+    fn answer(&mut self, key: Key, followed_by: &SharedString, shown: Option<Arc<Shown>>) {
+        let Some((asked, at)) = self.asked.get_mut(&key) else {
+            return;
+        };
+        if asked == followed_by {
+            *at = None;
+            self.failed.remove(&key);
+            self.found.insert(key, shown);
+        }
+    }
 }
 
 impl Transcript {
-    fn evidence(&mut self, entry: &SharedString, cx: &mut Context<Self>) -> Option<Arc<Shown>> {
-        // A subagent's tab and an Intern's conversation have no turns of
-        // their own to back up.
-        if self.doc_override.is_some() || self.coordinator_face(cx).is_some() {
-            return None;
-        }
+    /// A subagent's tab and an Intern's conversation have no turns of their
+    /// own to back up.
+    fn shows_evidence(&self, cx: &gpui::App) -> bool {
+        self.doc_override.is_none()
+            && self
+                .chat_id
+                .as_deref()
+                .is_some_and(|id| self.state.read(cx).coordinator_for_chat(id).is_none())
+    }
+
+    /// The reply after this one, or whether the agent is working on one.
+    fn followed_by(&self, ix: usize, cx: &gpui::App) -> SharedString {
+        let rows = self.row_model.rows();
+        let entry = &rows[ix].entry_id;
+        rows[ix + 1..]
+            .iter()
+            .find(|row| row.entry_id != *entry && !matches!(row.kind, RowKind::User { .. }))
+            .map(|row| row.entry_id.clone())
+            .unwrap_or_else(|| {
+                let working = self.chat_id.as_deref().is_some_and(|id| {
+                    self.state.read(cx).session_for(id).is_some_and(|session| {
+                        session.status == zuse_protocol::SessionStatus::Working
+                    })
+                });
+                if working { "working" } else { "idle" }.into()
+            })
+    }
+
+    fn evidence(
+        &mut self,
+        ix: usize,
+        entry: &SharedString,
+        cx: &mut Context<Self>,
+    ) -> Option<Arc<Shown>> {
         let key = (self.chat_id.clone()?, entry.clone());
-        if let Some(found) = self.turn_evidence.found.get(&key) {
-            return found.clone();
-        }
-        let store = &self.turn_evidence;
-        let due = store
-            .asked
-            .get(&key)
-            .is_none_or(|at| at.elapsed() > RETRY_AFTER);
-        if due && self.state.read(cx).engine().is_some() {
+        let followed_by = self.followed_by(ix, cx);
+        if self.state.read(cx).engine().is_some() && self.turn_evidence.ask(&key, &followed_by) {
             if self.turn_evidence.waiting.is_empty() {
                 Self::ask_for_evidence(cx);
             }
-            let store = &mut self.turn_evidence;
-            store.asked.insert(key.clone(), Instant::now());
-            store.waiting.entry(key.0).or_default().push(key.1);
+            self.turn_evidence
+                .waiting
+                .entry(key.0.clone())
+                .or_default()
+                .push((key.1.clone(), followed_by));
         }
-        None
+        self.turn_evidence.found.get(&key).cloned().flatten()
     }
 
     fn ask_for_evidence(cx: &mut Context<Self>) {
@@ -241,7 +331,7 @@ impl Transcript {
             let Some(engine) = engine else { return };
             for (chat_id, device, entries) in waiting {
                 for batch in entries.chunks(MAX_EVIDENCE_ENTRIES) {
-                    let ids: Vec<&str> = batch.iter().map(SharedString::as_ref).collect();
+                    let ids: Vec<&str> = batch.iter().map(|(id, _)| id.as_ref()).collect();
                     let reply = crate::attachments::call_with_timeout(
                         &engine,
                         cx.background_executor(),
@@ -258,6 +348,11 @@ impl Transcript {
                         .ok()
                         .and_then(|value| serde_json::from_value::<Vec<TurnEvidence>>(value).ok())
                     else {
+                        let _ = this.update(cx, |this, cx| {
+                            let keys = batch.iter().map(|(id, _)| (chat_id.clone(), id.clone()));
+                            this.turn_evidence.failed.extend(keys);
+                            cx.notify();
+                        });
                         continue;
                     };
                     let mut answer: HashMap<String, TurnEvidence> = answer
@@ -265,11 +360,10 @@ impl Transcript {
                         .map(|evidence| (evidence.entry_id.clone(), evidence))
                         .collect();
                     let updated = this.update(cx, |this, cx| {
-                        for entry in batch {
+                        for (entry, followed_by) in batch {
                             let shown = answer.remove(entry.as_ref()).map(Shown::new).map(Arc::new);
-                            this.turn_evidence
-                                .found
-                                .insert((chat_id.clone(), entry.clone()), shown);
+                            let key = (chat_id.clone(), entry.clone());
+                            this.turn_evidence.answer(key, followed_by, shown);
                         }
                         cx.notify();
                     });
@@ -282,32 +376,122 @@ impl Transcript {
         .detach();
     }
 
-    /// Whether an image in the reply is a screenshot that sits with the
-    /// turn's evidence instead.
-    pub(super) fn is_evidence_image(&self, entry: &SharedString, path: &str) -> bool {
-        self.chat_id
-            .as_ref()
-            .and_then(|chat| self.turn_evidence.found.get(&(chat.clone(), entry.clone())))
-            .and_then(Option::as_ref)
-            .is_some_and(|shown| {
-                shown
-                    .images
-                    .iter()
-                    .any(|image| image.capture && image.path == path)
-            })
+    /// Whether an image in the reply is a screenshot, which sits in the strip
+    /// under the reply instead.
+    pub(super) fn is_evidence_image(&self, row: &Row, path: &str, cx: &gpui::App) -> bool {
+        if !self.shows_evidence(cx) {
+            return false;
+        }
+        row.id.contains(RESULT_IMAGE)
+            || self
+                .chat_id
+                .as_ref()
+                .and_then(|chat| {
+                    self.turn_evidence
+                        .found
+                        .get(&(chat.clone(), row.entry_id.clone()))
+                })
+                .and_then(Option::as_ref)
+                .is_some_and(|shown| {
+                    shown
+                        .images
+                        .iter()
+                        .any(|image| image.capture && image.path == path)
+                })
+    }
+
+    /// What the reply's own rows say before the engine answers: the
+    /// screenshots so far, and whether it changed files, which always gives
+    /// it a line.
+    fn reply_so_far(&self, ix: usize) -> (Vec<EvidenceImage>, bool) {
+        let rows = self.row_model.rows();
+        let entry = &rows[ix].entry_id;
+        let mut images = Vec::new();
+        let mut edited = false;
+        for row in rows[..=ix]
+            .iter()
+            .rev()
+            .take_while(|row| row.entry_id == *entry)
+        {
+            match &row.kind {
+                RowKind::GeneratedImage {
+                    path,
+                    name: _,
+                    mime_type,
+                    ..
+                } if row.id.contains(RESULT_IMAGE) => images.push(EvidenceImage {
+                    id: row.id.to_string(),
+                    path: path.clone(),
+                    name: String::new(),
+                    mime_type: mime_type.clone(),
+                    capture: true,
+                }),
+                RowKind::ToolGroup { tools, .. } => {
+                    edited |= tools.iter().any(|tool| {
+                        tool.resolved
+                            && !tool.is_error
+                            && matches!(
+                                tool.call,
+                                ToolCall::WriteFile { .. }
+                                    | ToolCall::EditFile { .. }
+                                    | ToolCall::ApplyPatch { .. }
+                            )
+                    });
+                }
+                _ => {}
+            }
+        }
+        images.reverse();
+        (images, edited)
     }
 
     pub(super) fn render_evidence(
         &mut self,
+        ix: usize,
         row: &Row,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        // Only a finished reply's last row carries its time.
-        if row.timestamp.is_none() || matches!(row.kind, RowKind::User { .. }) {
+        let last = self
+            .row_model
+            .rows()
+            .get(ix + 1)
+            .is_none_or(|next| next.entry_id != row.entry_id);
+        if !last || matches!(row.kind, RowKind::User { .. }) || !self.shows_evidence(cx) {
             return None;
         }
-        let shown = self.evidence(&row.entry_id, cx)?;
+        // Only a finished reply's last row carries its time.
+        let finished = row.timestamp.is_some();
+        let shown = if finished {
+            self.evidence(ix, &row.entry_id, cx)
+        } else {
+            None
+        };
+        let Some(shown) = shown else {
+            let (images, edited) = self.reply_so_far(ix);
+            let key = (self.chat_id.clone()?, row.entry_id.clone());
+            let store = &self.turn_evidence;
+            let expected = finished
+                && edited
+                && !store.found.contains_key(&key)
+                && !store.failed.contains(&key);
+            if images.is_empty() && !expected {
+                return None;
+            }
+            let id = SharedString::from(format!("{}#evidence", row.entry_id));
+            let images =
+                (!images.is_empty()).then(|| self.render_evidence_images(&id, &images, theme, cx));
+            return Some(
+                div()
+                    .pt(px(6.0))
+                    // Held for the line, so its arrival moves nothing.
+                    .when(expected, |el| {
+                        el.child(div().h(px(TOOL_GROUP_HEADER_HEIGHT)))
+                    })
+                    .children(images)
+                    .into_any_element(),
+            );
+        };
         let id = SharedString::from(format!("{}#evidence", row.entry_id));
         let line = shown.summary.text(&crate::localization::localizer(cx));
         let open = self.fold(&id).open.unwrap_or(false);
@@ -327,8 +511,8 @@ impl Transcript {
         let plain = (runs.is_none() && !line.is_empty()).then(|| quiet(line.into()));
         let lookups = (runs.is_some() && open && shown.lookups > 0)
             .then(|| quiet(tr(cx, |l10n| msg::chat::evidence_lookups(l10n, shown.lookups)).into()));
-        let images =
-            (!shown.images.is_empty()).then(|| self.render_evidence_images(&id, &shown, theme, cx));
+        let images = (!shown.images.is_empty())
+            .then(|| self.render_evidence_images(&id, &shown.images, theme, cx));
         Some(
             div()
                 .debug_selector(|| "turn-evidence".into())
@@ -347,22 +531,17 @@ impl Transcript {
     fn render_evidence_images(
         &mut self,
         id: &SharedString,
-        shown: &Shown,
+        images: &[EvidenceImage],
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         use crate::attachments::{AttachmentSnapshot, PreviewImage};
         let devices = self.attachment_device_ids(cx);
-        let screenshot = SharedString::from(tr(cx, msg::chat::evidence_screenshot));
-        let loaded: Vec<_> = shown
-            .images
+        let names = image_names(images, &crate::localization::localizer(cx));
+        let loaded: Vec<_> = images
             .iter()
-            .map(|image| {
-                let name = if image.name.is_empty() {
-                    screenshot.clone()
-                } else {
-                    image.name.clone().into()
-                };
+            .zip(names)
+            .map(|(image, name)| {
                 let state =
                     self.attachment_state(&devices, &image.path, Some(&image.mime_type), cx);
                 match state {
@@ -495,5 +674,28 @@ mod tests {
             "No tests or commands ran"
         );
         assert_eq!(line(EvidenceOutcome::ImagesOnly, None, vec![]), "");
+        assert_eq!(
+            line(EvidenceOutcome::TestsUnknown, None, vec![]),
+            "Test result unknown"
+        );
+        assert_eq!(
+            line(EvidenceOutcome::TestsFailed, counts(0, 2), vec![]),
+            "2 tests failed"
+        );
+    }
+
+    #[test]
+    fn an_answer_is_dropped_once_something_else_follows_the_reply() {
+        let mut store = EvidenceStore::default();
+        let key: Key = ("chat".into(), "half".into());
+        assert!(store.ask(&key, &"working".into()));
+        assert!(!store.ask(&key, &"working".into()));
+        // The second half starts before the first answer comes back.
+        assert!(store.ask(&key, &"rest".into()));
+        store.answer(key.clone(), &"working".into(), None);
+        assert!(!store.found.contains_key(&key));
+        store.answer(key.clone(), &"rest".into(), None);
+        assert!(store.found.contains_key(&key));
+        assert!(!store.ask(&key, &"rest".into()));
     }
 }

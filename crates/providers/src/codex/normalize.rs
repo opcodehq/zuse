@@ -464,10 +464,15 @@ pub(crate) fn map_item(phase: Phase, item: &Value) -> Vec<AgentEvent> {
                 }]
             }
             Phase::Completed => {
+                let generated = zuse_protocol::turn_evidence::generates_images(&ToolCall::Mcp {
+                    server: String::new(),
+                    tool: str_field(item, &["tool"]),
+                    input: None,
+                });
                 let images = item
                     .get("result")
                     .filter(|_| status != "failed")
-                    .map(|result| crate::tool_output::images(&id, result))
+                    .map(|result| crate::tool_output::images(&id, generated, result))
                     .unwrap_or_default();
                 let mut events = vec![AgentEvent::ToolResult {
                     id,

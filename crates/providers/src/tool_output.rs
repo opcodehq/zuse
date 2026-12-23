@@ -1,6 +1,7 @@
 //! Recognized text results are capped before entering provider events.
 use serde_json::Value;
 use zuse_protocol::AgentEvent;
+use zuse_protocol::turn_evidence::RESULT_IMAGE;
 const LIMIT: usize = 256 * 1024;
 pub(crate) fn text(value: &Value) -> Option<String> {
     let joined = match value {
@@ -47,12 +48,14 @@ const MAX_IMAGES: usize = 4;
 const IMAGE_LIMIT: usize = 32 * 1024 * 1024;
 
 /// Pictures a tool returned in its result, such as a browser or simulator
-/// screenshot, as events belonging to that call.
-pub(crate) fn images(id: &str, result: &Value) -> Vec<AgentEvent> {
+/// screenshot, as events belonging to that call. `generated` pictures are
+/// what the call was for; without them it failed.
+pub(crate) fn images(id: &str, generated: bool, result: &Value) -> Vec<AgentEvent> {
     let content = match result {
         Value::Object(object) => object.get("content").unwrap_or(&Value::Null),
         other => other,
     };
+    let mark = if generated { ":image" } else { RESULT_IMAGE };
     let mut remaining = IMAGE_LIMIT;
     content
         .as_array()
@@ -81,9 +84,9 @@ pub(crate) fn images(id: &str, result: &Value) -> Vec<AgentEvent> {
         .map(
             |(index, (data, mime_type))| AgentEvent::GeneratedImageData {
                 id: if index == 0 {
-                    format!("{id}:image")
+                    format!("{id}{mark}")
                 } else {
-                    format!("{id}:image:{index}")
+                    format!("{id}{mark}:{index}")
                 },
                 data,
                 mime_type,
@@ -106,7 +109,7 @@ mod tests {
             {"type": "image", "mimeType": "image/svg+xml", "data": "cccc"},
         ]);
         let ids = |value: &Value| {
-            images("call", value)
+            images("call", false, value)
                 .into_iter()
                 .map(|event| match event {
                     AgentEvent::GeneratedImageData { id, data, .. } => (id, data),
@@ -115,8 +118,8 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         let expected = vec![
-            ("call:image".to_owned(), "aaaa".to_owned()),
-            ("call:image:1".to_owned(), "bbbb".to_owned()),
+            ("call:image-result".to_owned(), "aaaa".to_owned()),
+            ("call:image-result:1".to_owned(), "bbbb".to_owned()),
         ];
         assert_eq!(ids(&content), expected);
         assert_eq!(ids(&json!({"content": content})), expected);

@@ -20,11 +20,12 @@ import { isImageNote } from "./imageNote";
 import { Markdown } from "./Markdown";
 import { ReferenceMarkdown } from "./ReferenceMarkdown";
 import type { ReferenceCatalog } from "./references";
-import { type AgentIdentity, assistantCopyText, formatElapsed, formatTimestamp, parseAttachments, userNeedsCollapse, userRawText, } from "./model";
+import { type AgentIdentity, assistantCopyText, callOf, formatElapsed, formatTimestamp, parseAttachments, userNeedsCollapse, userRawText, } from "./model";
 import { AgentSwitch, Attachments, ErrorChip, ForkMarker, GeneratedImage, InputChip, UiBlockNotice } from "./parts";
 import { isOpen, toggleOpen } from "./resources";
 import { requestEvidence, turnEvidence } from "./evidence";
-import { Evidence } from "./Evidence";
+import { Evidence, EvidenceSoFar } from "./Evidence";
+import { isCapture } from "./evidence-text";
 import { FoldHeader, type GroupContext, ToolGroup } from "./ToolGroup";
 
 // Agent visuals are rare; their renderer loads with the first one.
@@ -42,6 +43,8 @@ export interface EntryContext {
   last: () => boolean;
   references?: () => ReferenceCatalog;
   previous?: () => SessionMessageEntry | undefined;
+  /** The next reply's id, or whether the agent is working on one. */
+  followedBy?: () => string;
 }
 
 export function Entry(props: { entry: SessionMessageEntry; ctx: EntryContext }) {
@@ -112,9 +115,12 @@ function AssistantEntry(props: { entry: SessionMessageEntry; ctx: EntryContext }
   const intern = () => view.route.kind === "interns";
   const compact = () => intern() || foldsTurn(props.entry) || view.preferences.transcriptCompactMode === true;
   const built = createMemo(() => buildItems(props.entry.id, props.entry.parts, filled(), streaming(), compact(), intern()));
-  createEffect(() => !streaming() && !intern() && state.connection.kind === "connected" && props.entry.id, (id) => { if (id) requestEvidence(props.ctx.chatId, id); });
+  createEffect(() => !streaming() && !intern() && state.connection.kind === "connected" && (props.ctx.followedBy?.() ?? "idle"), (followedBy) => { if (followedBy) requestEvidence(props.ctx.chatId, props.entry.id, followedBy); });
   const evidence = () => (streaming() || intern() ? null : turnEvidence(props.ctx.chatId, props.entry.id));
-  // A screenshot sits with the turn's evidence once that is known, not in the reply as well.
+  const captured = createMemo(() => (intern() ? [] : props.entry.parts.flatMap((part) => (part.kind === "image" && isCapture(part.id) ? [{ ...part, name: "" }] : []))));
+  // A turn that changed files always gets a line.
+  const expected = () => evidence() === undefined && props.entry.parts.some((part) => part.kind === "tool" && part.resolved && !part.isError && ["writeFile", "editFile", "applyPatch"].includes(callOf(part).kind));
+  // Pictures the engine found to be screenshots leave the reply for the strip too.
   const items = createMemo(() => {
     const captures = new Set(evidence()?.images?.filter((image) => image.capture).map((image) => image.id));
     return captures.size ? built().filter((item) => item.kind !== "image" || !captures.has(item.part.id)) : built();
@@ -130,7 +136,7 @@ function AssistantEntry(props: { entry: SessionMessageEntry; ctx: EntryContext }
         <Show when={speaks() && speaker()}>{z => <div class="zp-speaker"><Avatar avatar={avatarOf(z())} image={z().config.avatarImage} size={16} /><strong>{z().config.name}</strong></div>}</Show>
         <ItemList items={items()} entry={props.entry} ctx={props.ctx} />
         <Show when={speaker() && settledCopy()}>{text => <ReactionBadge chatId={props.ctx.chatId} entryId={props.entry.id} text={text()} onReply />}</Show>
-        <Show when={evidence()}>{(found) => <Evidence evidence={found()} device={props.ctx.device()} ctx={{ harness: () => props.ctx.harness(), model: () => props.ctx.model?.() }} />}</Show>
+        <Show when={evidence()} fallback={<EvidenceSoFar images={captured()} expected={expected()} device={props.ctx.device()} />}>{(found) => <Evidence evidence={found()} device={props.ctx.device()} ctx={{ harness: () => props.ctx.harness(), model: () => props.ctx.model?.() }} />}</Show>
         <Show when={!streaming()}>
           <MetaStrip entry={props.entry} copy={settledCopy()} align="start" fork={!!settledCopy()} chatId={props.ctx.chatId} react={speaker() ? props.ctx.chatId : undefined} />
         </Show>

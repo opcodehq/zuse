@@ -2,7 +2,32 @@
 //! ended, and the images it captured. The engine derives this from the turn's
 //! own transcript; the agent is never asked for it. Clients render it as is.
 
+use crate::ToolCall;
 use serde::{Deserialize, Serialize};
+
+/// In the id of an image that came back in a tool's result, such as a
+/// screenshot: `{tool call id}:image-result`. The call stands without it.
+pub const RESULT_IMAGE: &str = ":image-result";
+
+/// Whether a tool's result is the picture it was asked to make.
+pub fn generates_images(call: &ToolCall) -> bool {
+    let name = match call {
+        ToolCall::Mcp { tool, .. } => tool,
+        ToolCall::Unknown { name, .. } => name,
+        _ => return false,
+    };
+    let name: String = name
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .collect::<String>()
+        .to_ascii_lowercase();
+    name.contains("imagegen")
+        || name.contains("imagine")
+        || (name.contains("image")
+            && ["generat", "create", "edit"]
+                .iter()
+                .any(|verb| name.contains(verb)))
+}
 
 /// `GetTurnEvidence {chatId, entryIds}`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -49,7 +74,11 @@ pub enum EvidenceOutcome {
     TestsFailed,
     /// Tests started, and the turn ended without their result.
     TestsUnfinished,
-    /// Files changed and commands ran, but no tests.
+    /// Tests ran, but neither an exit status nor a summary says how they
+    /// ended (`cargo test | tail` on code that doesn't compile).
+    TestsUnknown,
+    /// Files changed and commands ran, but no tests, or the test command
+    /// found none to run.
     NoTests,
     /// Files changed and nothing ran.
     NothingRan,
@@ -99,6 +128,9 @@ pub enum EvidenceStatus {
     Background,
     /// The turn ended first.
     Unfinished,
+    /// It ended, and nothing says how.
+    #[serde(other)]
+    Unknown,
 }
 
 /// One command the turn ran. Repeats of a command are one run, the latest.
@@ -136,7 +168,7 @@ pub struct EvidenceImage {
     pub name: String,
     pub mime_type: String,
     /// A tool's capture rather than a picture the agent was asked for.
-    /// Clients show it here instead of inline once the turn has finished.
+    /// Clients show it under the reply instead of inline.
     #[serde(default)]
     pub capture: bool,
 }

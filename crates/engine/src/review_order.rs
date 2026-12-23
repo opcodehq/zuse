@@ -196,6 +196,16 @@ pub(crate) fn group_of(path: &str) -> FileGroup {
         return FileGroup::Tests;
     }
 
+    // Build and dependency files that end in `.txt`.
+    if name == "cmakelists.txt"
+        || extension == "txt"
+            && ["requirements", "constraints"]
+                .iter()
+                .any(|s| stem.starts_with(s))
+    {
+        return FileGroup::Configuration;
+    }
+
     if matches!(
         extension,
         "md" | "mdx"
@@ -243,7 +253,7 @@ pub(crate) fn group_of(path: &str) -> FileGroup {
             | "gradle"
     ) || matches!(
         name,
-        "dockerfile" | "makefile" | "justfile" | "procfile" | "gemfile" | "cmakelists.txt"
+        "dockerfile" | "makefile" | "justfile" | "procfile" | "gemfile"
     ) || name.contains(".config.")
         || name.starts_with('.')
         || within(&[".github", ".circleci", ".vscode"])
@@ -530,6 +540,16 @@ mod tests {
         ] {
             assert_eq!(group_of(path), FileGroup::Tests, "{path}");
         }
+        for path in [
+            "CMakeLists.txt",
+            "src/CMakeLists.txt",
+            "requirements.txt",
+            "requirements-dev.txt",
+            "constraints.txt",
+        ] {
+            assert_eq!(group_of(path), FileGroup::Configuration, "{path}");
+        }
+        assert_eq!(group_of("notes.txt"), FileGroup::Documentation);
     }
 
     const PATCH: &str = "\

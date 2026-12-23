@@ -15,6 +15,7 @@ enum Total {
 
 /// The counts in a test run's output, or `None` when it has no summary this
 /// recognises. Never guesses: a run without a summary keeps only its status.
+/// All zero means the runner said that it ran nothing.
 pub(super) fn read(output: &str) -> Option<TestCounts> {
     let mut sum = TestCounts::default();
     let mut last: Option<TestCounts> = None;
@@ -23,6 +24,7 @@ pub(super) fn read(output: &str) -> Option<TestCounts> {
     let mut go: Option<TestCounts> = None;
     let mut unittest: Option<u32> = None;
     let mut found = false;
+    let mut go_packages = GoPackages::default();
     for raw in output.lines() {
         let line = ANSI.replace_all(raw, "");
         let line = line.trim_end();
@@ -55,6 +57,10 @@ pub(super) fn read(output: &str) -> Option<TestCounts> {
                 "FAIL" => counts.failed += 1,
                 _ => counts.skipped += 1,
             }
+        } else if GO_EMPTY.is_match(line) {
+            go_packages.empty = true;
+        } else if line.starts_with("ok  \t") || line.starts_with("FAIL\t") {
+            go_packages.tested = true;
         } else if let Some(ran) = UNITTEST.captures(line) {
             unittest = Some(number(&ran[1]));
         } else if let Some(ran) = unittest
@@ -76,9 +82,25 @@ pub(super) fn read(output: &str) -> Option<TestCounts> {
         sum.add(last);
     }
     if !found {
-        sum = listed.or(go)?;
+        let empty = go_packages.empty && !go_packages.tested;
+        sum = listed.or(go).or(empty.then(TestCounts::default))?;
     }
-    (!sum.is_empty()).then_some(sum)
+    Some(sum)
+}
+
+/// Go without `-v` prints one line per package and no counts.
+#[derive(Default)]
+struct GoPackages {
+    empty: bool,
+    tested: bool,
+}
+
+/// Whether the output says that something failed, for a run whose exit status
+/// was lost.
+pub(super) fn reports_failure(output: &str) -> bool {
+    output
+        .lines()
+        .any(|line| FAILURE.is_match(ANSI.replace_all(line, "").trim_start()))
 }
 
 fn pattern(pattern: &str) -> Regex {
@@ -97,6 +119,11 @@ static NODE: LazyLock<Regex> =
     LazyLock::new(|| pattern(r"^(?:#|ℹ) (pass|fail|skipped|todo) (\d+)$"));
 /// `go test -v`; nested subtests are indented and belong to their parent.
 static GO: LazyLock<Regex> = LazyLock::new(|| pattern(r"^--- (PASS|FAIL|SKIP): "));
+static GO_EMPTY: LazyLock<Regex> =
+    LazyLock::new(|| pattern(r"^(?:\?|ok) .*\[no test(?:s to run| files)\]$"));
+static FAILURE: LazyLock<Regex> = LazyLock::new(|| {
+    pattern(r"^(?:FAIL(?:ED|URE)?\b|error(?:\[\w+\])?:|npm (?:ERR!|error)|make: \*\*\*)")
+});
 static UNITTEST: LazyLock<Regex> = LazyLock::new(|| pattern(r"^Ran (\d+) tests? in "));
 static UNITTEST_END: LazyLock<Regex> = LazyLock::new(|| pattern(r"^(OK|FAILED)(?: \((.*)\))?$"));
 static CARGO: LazyLock<Regex> =
@@ -327,12 +354,28 @@ mod tests {
     }
 
     #[test]
+    fn a_runner_that_ran_nothing_says_zero() {
+        for output in [
+            "running 0 tests\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured\n",
+            "?   \texample.com/store\t[no test files]\n",
+            "ok  \texample.com/store\t0.012s [no tests to run]\n",
+            "ℹ tests 0\nℹ pass 0\nℹ fail 0\n",
+        ] {
+            assert_eq!(read(output), counts(0, 0, 0), "{output:?}");
+        }
+        assert_eq!(
+            read("ok  \ta\t0.012s\n?   \tb\t[no test files]\n"),
+            None,
+            "one package was tested, without counts"
+        );
+    }
+
+    #[test]
     fn output_without_a_summary_has_no_counts() {
         for output in [
             "",
             "ok  \texample.com/store\t0.012s\n",
             "error[E0425]: cannot find value `x` in this scope\n",
-            "running 0 tests\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured\n",
             "3 files changed, 40 insertions(+)\nBuilt in 1.2s\n",
         ] {
             assert_eq!(read(output), None, "{output:?}");

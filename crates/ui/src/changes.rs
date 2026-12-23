@@ -1598,6 +1598,8 @@ pub(crate) fn sticky_file_header_paint(theme: &Theme) -> StickyFileHeaderPaint {
 #[derive(Default, Clone, Copy)]
 struct FileFold {
     collapsed: bool,
+    /// The reader opened or closed it, so a new diff leaves it that way.
+    chosen: bool,
     /// Bumped per toggle — keys the height tween + chevron transition.
     epoch: usize,
     from: f32,
@@ -2599,16 +2601,20 @@ impl Changes {
                 if changes.sidebar_review {
                     sync_sidebar_folds(&mut changes.folds, &files);
                 } else {
-                    changes.folds = last
-                        .into_iter()
-                        .map(|path| {
-                            let fold = FileFold {
-                                collapsed: true,
-                                ..Default::default()
-                            };
-                            (path, fold)
-                        })
-                        .collect();
+                    let same_checkout = changes.parsed.as_ref().is_some_and(|parsed| {
+                        parsed.key.split(':').next() == key.split(':').next()
+                    });
+                    let paths: std::collections::HashSet<&str> =
+                        files.iter().map(|file| file.path.as_str()).collect();
+                    changes.folds.retain(|path, fold| {
+                        same_checkout && fold.chosen && paths.contains(path.as_str())
+                    });
+                    for path in last {
+                        changes.folds.entry(path).or_insert(FileFold {
+                            collapsed: true,
+                            ..Default::default()
+                        });
+                    }
                 }
                 changes.highlights.clear();
                 changes.review_fingerprints = fingerprints;
@@ -2719,6 +2725,7 @@ impl Changes {
             };
             let fold = self.folds.entry(file.path.clone()).or_default();
             fold.collapsed = collapsed;
+            fold.chosen = true;
             fold.toggled_at = None;
             self.replace_file_body(file_ix, body);
             cx.notify();
@@ -2744,6 +2751,7 @@ impl Changes {
             0.0
         };
         fold.collapsed = !currently_collapsed;
+        fold.chosen = true;
         fold.epoch += 1;
         fold.toggled_at = Some(std::time::Instant::now());
         // The body tweens as ONE clipped stand-in row; the settle sweep
@@ -2857,6 +2865,7 @@ impl Changes {
         for file in files.iter() {
             let fold = self.folds.entry(file.path.clone()).or_default();
             fold.collapsed = collapse;
+            fold.chosen = true;
             fold.toggled_at = None;
         }
         let staged = self.staged_comments(cx);

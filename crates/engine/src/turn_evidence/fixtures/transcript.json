@@ -99,7 +99,7 @@
     },
     {
      "kind": "image",
-     "id": "a6:image",
+     "id": "a6:image-result",
      "path": "/uploads/1-generated.png",
      "name": "generated.png",
      "mimeType": "image/png"
@@ -507,6 +507,235 @@
     }
    ],
    "durationMs": 60000
+  },
+  {
+   "id": "v1",
+   "role": "user",
+   "createdAt": 800000,
+   "deviceId": "d",
+   "status": "complete",
+   "parts": [
+    {
+     "kind": "text",
+     "id": "t0",
+     "text": "Go"
+    }
+   ]
+  },
+  {
+   "id": "uncompiled",
+   "role": "assistant",
+   "createdAt": 801000,
+   "deviceId": "d",
+   "status": "complete",
+   "parts": [
+    {
+     "kind": "tool",
+     "id": "h1",
+     "call": {
+      "kind": "editFile",
+      "path": "src/lib.rs"
+     },
+     "isError": false,
+     "resolved": true,
+     "diffStats": [
+      {
+       "path": "src/lib.rs",
+       "additions": 4,
+       "deletions": 1
+      }
+     ]
+    },
+    {
+     "kind": "tool",
+     "id": "h2",
+     "call": {
+      "kind": "exec",
+      "command": "cargo test 2>&1 | tail -30"
+     },
+     "isError": false,
+     "resolved": true,
+     "output": "…",
+     "outputRef": "chat/h2"
+    },
+    {
+     "kind": "text",
+     "id": "t0",
+     "text": "All tests pass."
+    }
+   ],
+   "durationMs": 60000
+  },
+  {
+   "id": "v2",
+   "role": "user",
+   "createdAt": 900000,
+   "deviceId": "d",
+   "status": "complete",
+   "parts": [
+    {
+     "kind": "text",
+     "id": "t0",
+     "text": "Go"
+    }
+   ]
+  },
+  {
+   "id": "narrowed",
+   "role": "assistant",
+   "createdAt": 901000,
+   "deviceId": "d",
+   "status": "complete",
+   "parts": [
+    {
+     "kind": "tool",
+     "id": "i1",
+     "call": {
+      "kind": "exec",
+      "command": "pytest tests/a.py tests/b.py"
+     },
+     "isError": true,
+     "resolved": true,
+     "output": "…",
+     "outputRef": "chat/i1"
+    },
+    {
+     "kind": "tool",
+     "id": "i2",
+     "call": {
+      "kind": "exec",
+      "command": "pytest tests/a.py"
+     },
+     "isError": false,
+     "resolved": true,
+     "output": "…",
+     "outputRef": "chat/i2"
+    },
+    {
+     "kind": "text",
+     "id": "t0",
+     "text": "All tests pass."
+    }
+   ],
+   "durationMs": 60000
+  },
+  {
+   "id": "v3",
+   "role": "user",
+   "createdAt": 1000000,
+   "deviceId": "d",
+   "status": "complete",
+   "parts": [
+    {
+     "kind": "text",
+     "id": "t0",
+     "text": "Go"
+    }
+   ]
+  },
+  {
+   "id": "mistyped",
+   "role": "assistant",
+   "createdAt": 1001000,
+   "deviceId": "d",
+   "status": "complete",
+   "parts": [
+    {
+     "kind": "tool",
+     "id": "j1",
+     "call": {
+      "kind": "editFile",
+      "path": "src/lib.rs"
+     },
+     "isError": false,
+     "resolved": true,
+     "diffStats": [
+      {
+       "path": "src/lib.rs",
+       "additions": 4,
+       "deletions": 1
+      }
+     ]
+    },
+    {
+     "kind": "tool",
+     "id": "j2",
+     "call": {
+      "kind": "exec",
+      "command": "cargo test rouding"
+     },
+     "isError": false,
+     "resolved": true,
+     "output": "…",
+     "outputRef": "chat/j2"
+    },
+    {
+     "kind": "text",
+     "id": "t0",
+     "text": "All tests pass."
+    }
+   ],
+   "durationMs": 60000
+  },
+  {
+   "id": "v4",
+   "role": "user",
+   "createdAt": 1100000,
+   "deviceId": "d",
+   "status": "complete",
+   "parts": [
+    {
+     "kind": "text",
+     "id": "t0",
+     "text": "Go"
+    }
+   ]
+  },
+  {
+   "id": "steering",
+   "role": "assistant",
+   "createdAt": 1101000,
+   "deviceId": "d",
+   "status": "complete",
+   "parts": [
+    {
+     "kind": "tool",
+     "id": "k1",
+     "call": {
+      "kind": "editFile",
+      "path": "src/a.mjs"
+     },
+     "isError": false,
+     "resolved": true,
+     "diffStats": [
+      {
+       "path": "src/a.mjs",
+       "additions": 4,
+       "deletions": 1
+      }
+     ]
+    },
+    {
+     "kind": "text",
+     "id": "t0",
+     "text": "All tests pass."
+    }
+   ],
+   "durationMs": 60000
+  },
+  {
+   "id": "v5",
+   "role": "user",
+   "createdAt": 1130000,
+   "deviceId": "d",
+   "status": "complete",
+   "parts": [
+    {
+     "kind": "text",
+     "id": "t0",
+     "text": "Go"
+    }
+   ]
   }
  ],
  "blobs": {
@@ -515,7 +744,11 @@
   "chat/a5": "Exit code 2\nsrc/cart.mjs: unexpected token",
   "chat/b2": "✔ adds an item (37.059199ms)\n✖ rounds the total (1.087999ms)\n﹣ applies a coupon (0.163253ms) # SKIP\nℹ tests 3\nℹ suites 0\nℹ pass 1\nℹ fail 1\nℹ cancelled 0\nℹ skipped 1\nℹ todo 0\nℹ duration_ms 282.375693\n\n✖ failing tests:\n\ntest at cart.test.mjs:3:1\n✖ rounds the total (1.087999ms)\n  AssertionError [ERR_ASSERTION]: 0.30000000000000004 == 0.3\n      at TestContext.<anonymous> (file:///work/shop/cart.test.mjs:3:39)\n      at Test.runInAsyncScope (node:async_hooks:227:14)\n      at Test.run (node:internal/test_runner/test:1402:25)\n      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)\n      at Test.postRun (node:internal/test_runner/test:1542:19)\n      at Test.run (node:internal/test_runner/test:1467:12)\n      at async startSubtestAfterBootstrap (node:internal/test_runner/harness:387:3) {\n    generatedMessage: true,\n    code: 'ERR_ASSERTION',\n    actual: 0.30000000000000004,\n    expected: 0.3,\n    operator: '==',\n    diff: 'simple'\n  }\n",
   "chat/d2": "✔ adds an item (0.6ms)\n✔ rounds the total (0.1ms)\n﹣ applies a coupon (0.2ms) # SKIP\nℹ tests 3\nℹ suites 0\nℹ pass 2\nℹ fail 0\nℹ cancelled 0\nℹ skipped 1\nℹ todo 0\nℹ duration_ms 81.2\n",
-  "chat/s2": "test result: ok. 41 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 0.31s\n"
+  "chat/s2": "test result: ok. 41 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 0.31s\n",
+  "chat/h2": "   Compiling cart v0.1.0 (/work/shop)\nerror[E0425]: cannot find value `rate` in this scope\n --> src/lib.rs:4:5\nerror: could not compile `cart` (lib test) due to 1 previous error\n",
+  "chat/i1": "Exit code 1\n=================================== FAILURES ===================================\nFAILED tests/b.py::test_total - assert 3 == 4\n========================= 1 failed, 5 passed in 0.12s =========================\n",
+  "chat/i2": "============================== 4 passed in 0.05s ==============================\n",
+  "chat/j2": "running 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 12 filtered out; finished in 0.00s\n"
  },
  "subagents": {
   "sub1": [

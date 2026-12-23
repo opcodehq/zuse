@@ -1,5 +1,6 @@
 // `rows_for_entry` for the DOM: an entry's parts become display items, keyed so streaming never remounts them.
 import type { MessagePart, SessionMessageEntry } from "@/core/protocol";
+import { isCapture } from "./evidence-text";
 import { callOf, isAgentItem, isWorkflowRun, type ToolItem, type ToolPart } from "./model";
 
 type Part<K extends MessagePart["kind"]> = Extract<MessagePart, { kind: K }>;
@@ -109,7 +110,8 @@ export function buildItems(
       case "text":
         if (filled[ix]) items.push({ kind: "text", key, part });
         return;
-      case "image": items.push({ kind: "image", key, part }); return;
+      // In a turn a screenshot sits in the strip under the reply.
+      case "image": if (keepLiveReply || !isCapture(part.id)) items.push({ kind: "image", key, part }); return;
       case "visual": items.push({ kind: "visual", key, part }); return;
       case "uiBlock": items.push({ kind: "uiBlock", key, part }); return;
       case "error": items.push({ kind: "error", key, part }); return;

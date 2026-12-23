@@ -465,6 +465,11 @@ struct CodeRow {
 
 type Ranks = HashMap<String, zuse_protocol::review_order::ReviewRank>;
 
+/// Files by folder, those at the root first.
+fn folder_order(path: &str) -> (&str, &str) {
+    path.rsplit_once('/').unwrap_or(("", path))
+}
+
 /// Patch rows, each file's path and first row, and each file's status.
 /// Without ranks the files follow their folders.
 fn code_rows(
@@ -480,15 +485,8 @@ fn code_rows(
     let mut files = Vec::new();
     let mut statuses = Vec::new();
     let mut parsed = crate::changes::parse_patch(patch);
-    // Directory order, so each folder appears once in the tree and the
-    // stream reads in the same order as the tree.
-    parsed.sort_by(|a, b| {
-        let key = |path: &str| match path.rsplit_once('/') {
-            Some((directory, name)) => (1, directory.to_owned(), name.to_owned()),
-            None => (0, String::new(), path.to_owned()),
-        };
-        key(&a.path).cmp(&key(&b.path))
-    });
+    // Without ranks the stream reads in the same order as the tree.
+    parsed.sort_by(|a, b| folder_order(&a.path).cmp(&folder_order(&b.path)));
     if let Some(ranks) = ranks {
         crate::changes::sort_by_rank(&mut parsed, ranks, |file| &file.path);
     }

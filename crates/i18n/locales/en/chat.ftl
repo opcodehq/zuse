@@ -2939,9 +2939,18 @@ chat-evidence_tests_failed =
        [one] { $failed } of { $total } test failed
        *[other] { $failed } of { $total } tests failed
     }
+# Only failures were counted, so the total is not known.
+# Variables: count
+chat-evidence_only_failed =
+    { $count ->
+       [one] { $count } test failed
+       *[other] { $count } tests failed
+    }
 # Tests failed, but the test runner did not say how many.
 chat-evidence_some_failed = Tests failed
 chat-evidence_tests_unfinished = Tests did not finish
+# Tests ran, and neither an exit code nor a summary says how they ended.
+chat-evidence_tests_unknown = Test result unknown
 chat-evidence_nothing_ran = No tests or commands ran
 chat-evidence_no_tests_ran = No tests ran
 # Follows "Ran 3 commands".
@@ -2970,6 +2979,7 @@ chat-evidence_run_passed = Passed
 chat-evidence_done = Done
 chat-evidence_still_running = Still running
 chat-evidence_unfinished = Did not finish
+chat-evidence_result_unknown = Result unknown
 # Variables: count
 chat-evidence_ran_times = ran { $count } times
 # Commands such as ls that the list above leaves out.
@@ -2981,3 +2991,6 @@ chat-evidence_lookups =
     }
 # The name of a screenshot a tool took.
 chat-evidence_screenshot = Screenshot
+# One of several screenshots with the same name.
+# Variables: name, number
+chat-evidence_numbered = { $name } { $number }

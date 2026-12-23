@@ -7658,8 +7658,9 @@ impl EngineRpc {
                     .map_err(|e| RpcError::Failed(e.to_string()))?
                     .and_then(|chat| chat.cwd);
                 let host = self.doc_host.clone();
+                let in_flight = self.sessions.turn_in_flight(&p.chat_id);
                 let evidence = tokio::task::spawn_blocking(move || {
-                    crate::turn_evidence::for_entries(&host, &p, cwd.as_deref())
+                    crate::turn_evidence::for_entries(&host, &p, cwd.as_deref(), in_flight)
                 })
                 .await
                 .map_err(|e| RpcError::Failed(e.to_string()))?

@@ -14,7 +14,8 @@ use zuse_protocol::ToolCall;
 use zuse_protocol::review_order::FileGroup;
 use zuse_protocol::turn_evidence::{
     EvidenceImage, EvidenceKind, EvidenceOutcome, EvidenceRun, EvidenceStatus,
-    MAX_EVIDENCE_ENTRIES, TestCounts, TurnEvidence, TurnEvidenceParams,
+    MAX_EVIDENCE_ENTRIES, RESULT_IMAGE, TestCounts, TurnEvidence, TurnEvidenceParams,
+    generates_images,
 };
 
 use crate::EngineError;
@@ -23,7 +24,7 @@ use crate::doc_host::DocHost;
 mod commands;
 mod counts;
 
-use commands::{Purpose, Shape};
+use commands::{Purpose, Shape, Verdict};
 
 /// Output past this is not read; a run's summary may then be missed, and the
 /// run keeps its status alone.
@@ -32,11 +33,13 @@ const MAX_IMAGES: usize = 24;
 const MAX_SUBAGENT_DEPTH: usize = 3;
 
 /// Evidence for the named finished turns. Turns with nothing to show are left
-/// out. Reads the local store, so call it off the async runtime.
+/// out. `in_flight` is whether the chat's agent is still on a turn. Reads the
+/// local store, so call it off the async runtime.
 pub(crate) fn for_entries(
     host: &DocHost,
     params: &TurnEvidenceParams,
     cwd: Option<&str>,
+    in_flight: bool,
 ) -> Result<Vec<TurnEvidence>, EngineError> {
     let handle = host.open(&params.chat_id)?;
     let entries = handle.watch_messages().borrow().entries.clone();
@@ -49,7 +52,7 @@ pub(crate) fn for_entries(
         .entry_ids
         .iter()
         .take(MAX_EVIDENCE_ENTRIES)
-        .filter_map(|id| derive(&turn_ending_at(&entries, id)?, &sources))
+        .filter_map(|id| derive(&turn_ending_at(&entries, id, in_flight)?, &sources))
         .collect())
 }
 
@@ -135,6 +138,7 @@ fn image_type(path: &str) -> Option<&'static str> {
 fn turn_ending_at<'a>(
     entries: &'a [SessionMessageEntry],
     id: &str,
+    in_flight: bool,
 ) -> Option<Vec<&'a SessionMessageEntry>> {
     let end = entries.iter().rposition(|entry| entry.id == id)?;
     let last = &entries[end];
@@ -143,7 +147,7 @@ fn turn_ending_at<'a>(
     {
         return None;
     }
-    if continues(entries, end) {
+    if continues(entries, end, in_flight) {
         return None;
     }
     let mut turn = vec![last];
@@ -152,7 +156,7 @@ fn turn_ending_at<'a>(
         .iter()
         .rposition(|entry| entry.role == MessageRole::Assistant)
     {
-        if !continues(entries, previous) {
+        if !continues(entries, previous, in_flight) {
             break;
         }
         turn.push(&entries[previous]);
@@ -162,8 +166,9 @@ fn turn_ending_at<'a>(
     Some(turn)
 }
 
-/// Whether the reply at `ix` went on after a message sent while it ran.
-fn continues(entries: &[SessionMessageEntry], ix: usize) -> bool {
+/// Whether the reply at `ix` went on, or is about to, after a message sent
+/// while it ran. The second half has no entry until it says something.
+fn continues(entries: &[SessionMessageEntry], ix: usize, in_flight: bool) -> bool {
     let reply = &entries[ix];
     let (Some(MessageStatus::Complete), Some(worked)) = (reply.status, reply.duration_ms) else {
         return false;
@@ -180,7 +185,7 @@ fn continues(entries: &[SessionMessageEntry], ix: usize) -> bool {
     }) && rest
         .iter()
         .find(|entry| entry.role != MessageRole::User)
-        .is_some_and(|next| next.role == MessageRole::Assistant)
+        .map_or(in_flight, |next| next.role == MessageRole::Assistant)
 }
 
 struct Run {
@@ -199,6 +204,8 @@ struct Collected {
     changed: BTreeSet<String>,
     last_code_edit: Option<usize>,
     images: Vec<EvidenceImage>,
+    /// Reading an earlier half of the turn.
+    shown_above: bool,
     /// Something ran whose commands can't be read here.
     unread: bool,
 }
@@ -207,6 +214,8 @@ fn derive(turn: &[&SessionMessageEntry], sources: &dyn Sources) -> Option<TurnEv
     let last = turn.last()?;
     let mut found = Collected::default();
     for entry in turn {
+        // The first half of a turn keeps its own screenshots under it.
+        found.shown_above = entry.id != last.id;
         found.collect(entry, sources, 0);
     }
     found.finish(&last.id)
@@ -223,12 +232,21 @@ impl Collected {
                     name,
                     mime_type,
                 } => {
-                    let capture = entry.parts.iter().any(|tool| {
-                        matches!(tool, MessagePart::Tool { id: tool, call, .. }
-                            if id.strip_prefix(tool.as_str())
-                                .is_some_and(|rest| rest.starts_with(":image"))
-                                && !generates_images(call))
+                    let tool = entry.parts.iter().find_map(|tool| match tool {
+                        MessagePart::Tool { id: tool, call, .. }
+                            if id
+                                .strip_prefix(tool.as_str())
+                                .is_some_and(|rest| rest.starts_with(":image")) =>
+                        {
+                            Some(call)
+                        }
+                        _ => None,
                     });
+                    let result = id.contains(RESULT_IMAGE);
+                    if result && depth == 0 && self.shown_above {
+                        continue;
+                    }
+                    let capture = result || tool.is_some_and(|call| !generates_images(call));
                     self.image(EvidenceImage {
                         id: id.clone(),
                         path: path.clone(),
@@ -305,7 +323,9 @@ impl Collected {
                     .or_else(|| output.clone())
                     .unwrap_or_default();
                 let result = Outcome::read(&text);
-                let tests = result.tests;
+                let tests = result
+                    .tests
+                    .filter(|tests| shape.purpose == Purpose::Tests || !tests.is_empty());
                 let kind = if shape.purpose == Purpose::Tests || tests.is_some() {
                     EvidenceKind::Tests
                 } else {
@@ -321,6 +341,12 @@ impl Collected {
                     || tests.is_some_and(|tests| tests.failed > 0)
                 {
                     EvidenceStatus::Failed
+                } else if match shape.verdict {
+                    Verdict::Shown => false,
+                    Verdict::Printed => tests.is_none() || counts::reports_failure(&text),
+                    Verdict::Cut => true,
+                } {
+                    EvidenceStatus::Unknown
                 } else {
                     EvidenceStatus::Passed
                 };
@@ -386,9 +412,12 @@ impl Collected {
                 run.run.status,
                 EvidenceStatus::Passed | EvidenceStatus::Failed
             );
-            if finished {
+            // A run that says nothing can't take back an earlier failure.
+            let says_nothing = run.run.status == EvidenceStatus::Unknown || ran_nothing(&run.run);
+            if finished || says_nothing {
                 current.retain(|earlier| {
-                    let covered = run.shape.covers(&earlier.shape);
+                    let covered = run.shape.covers(&earlier.shape)
+                        && !(says_nothing && earlier.run.status == EvidenceStatus::Failed);
                     if covered {
                         run.run.attempts += earlier.run.attempts;
                     }
@@ -410,8 +439,12 @@ impl Collected {
             EvidenceOutcome::TestsFailed
         } else if has(EvidenceStatus::Unfinished) || has(EvidenceStatus::Background) {
             EvidenceOutcome::TestsUnfinished
-        } else if tests().next().is_some() {
+        } else if has(EvidenceStatus::Unknown) {
+            EvidenceOutcome::TestsUnknown
+        } else if tests().any(|run| !ran_nothing(&run.run)) {
             EvidenceOutcome::TestsPassed
+        } else if tests().next().is_some() {
+            EvidenceOutcome::NoTests
         } else if unread {
             EvidenceOutcome::Unknown
         } else if changed.is_empty() {
@@ -440,7 +473,10 @@ impl Collected {
         for counts in tests().filter_map(|run| run.run.tests) {
             counted.add(counts);
         }
-        let last_test = tests().map(|run| run.at).max();
+        let last_test = tests()
+            .filter(|run| !ran_nothing(&run.run))
+            .map(|run| run.at)
+            .max();
         let edited_after_tests = last_code_edit
             .zip(last_test)
             .is_some_and(|(edit, test)| edit > test);
@@ -475,23 +511,12 @@ fn runs_elsewhere(call: &ToolCall) -> bool {
         && !name.contains("intern_")
 }
 
-fn generates_images(call: &ToolCall) -> bool {
-    let name = match call {
-        ToolCall::Mcp { tool, .. } => tool,
-        ToolCall::Unknown { name, .. } => name,
-        _ => return false,
-    };
-    let name: String = name
-        .chars()
-        .filter(char::is_ascii_alphanumeric)
-        .collect::<String>()
-        .to_ascii_lowercase();
-    name.contains("imagegen")
-        || name.contains("imagine")
-        || (name.contains("image")
-            && ["generat", "create", "edit"]
-                .iter()
-                .any(|verb| name.contains(verb)))
+/// A test command that reported no test passing or failing.
+fn ran_nothing(run: &EvidenceRun) -> bool {
+    run.status == EvidenceStatus::Passed
+        && run
+            .tests
+            .is_some_and(|tests| tests.passed == 0 && tests.failed == 0)
 }
 
 /// What a command's output says about how it ended.

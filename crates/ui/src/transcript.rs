@@ -10920,7 +10920,7 @@ impl Transcript {
         })
         .flatten();
         let beside = intern_reply || own_bubble || teammate_bubble;
-        let evidence = self.render_evidence(&row, &theme, cx);
+        let evidence = self.render_evidence(ix, &row, &theme, cx);
         let mut strip = self.message_controls(&row, coordinator, beside, &theme, cx);
         // Reserve the same width on every paragraph of a joined reply,
         // even though only its final paragraph owns the buttons.
@@ -11488,7 +11488,7 @@ impl Transcript {
                 name,
                 mime_type,
             } => {
-                if self.is_evidence_image(&row.entry_id, path) {
+                if self.is_evidence_image(&row, path, cx) {
                     gpui::Empty.into_any_element()
                 } else {
                     self.render_generated_image(&row.id, owner, path, name, mime_type, cx)

@@ -20,7 +20,7 @@ import { createAvatar } from "@/core/avatar";
 import { parsePatch } from "./diff";
 import { addPrompt, checksSummary, checksTone, checkTone, cleanBody, fixAllPrompt, fixPrompt, groupFeedback, sortChecks, statusLine, type CheckTone, type FeedbackItem } from "./feedback";
 import { type DiffFocus } from "./placement";
-import { OrderMenu, type Ranks } from "./order";
+import { OrderToggle, type Ranks } from "./order";
 import { PatchDiff } from "./PatchDiff";
 import { PullRequestReview } from "../reviews/PullRequestReview";
 import { Banner, DiffStat, Empty, PrStateIcon } from "./parts";
@@ -601,7 +601,7 @@ function PullRequestDetail(props: { target: Target; url: string; own: boolean; o
               />
               <Show when={tab() === "files"}>
                 <div class="ws-grow" />
-                <OrderMenu ranks={ranks() ?? undefined} />
+                <OrderToggle ranks={ranks() ?? undefined} />
               </Show>
             </div>
             <Switch>

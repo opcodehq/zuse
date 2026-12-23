@@ -110,6 +110,8 @@
 .t-evidence { padding-top: 6px; }
 .t-evidence .tool-group-title { white-space: normal; text-align: left; }
 .t-root .t-evidence .tool-group-head { height: auto; min-height: 26px; }
+/* Held for the line, so its arrival moves nothing. */
+.t-evidence-hold { height: 26px; }
 .t-evidence-mark.error { color: var(--danger); }
 .t-evidence-more { padding: 2px 0 4px 21.5px; font-size: var(--text-xs); color: var(--text-muted); }
 .t-evidence-images { display: flex; flex-wrap: wrap; gap: 6px; padding: 4px 0 2px; }

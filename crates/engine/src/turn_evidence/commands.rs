@@ -11,10 +11,23 @@ pub(super) enum Purpose {
     Lookup,
 }
 
+/// Whether the line's own exit status says how its test command ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Verdict {
+    Shown,
+    /// `cargo test | tail`, `npm test; echo done`: the status belongs to a
+    /// later command, so only the runner's printed summary counts.
+    Printed,
+    /// `cargo test | head`: the summary may be cut short too, so only a
+    /// failure in it counts.
+    Cut,
+}
+
 /// A command line reduced to what identifies it when it runs again.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Shape {
     pub purpose: Purpose,
+    pub verdict: Verdict,
     /// The test command's program and subcommand, or the whole line.
     runner: Vec<String>,
     /// Its other arguments, without those that only change the output.
@@ -25,13 +38,21 @@ pub(super) struct Shape {
 
 impl Shape {
     /// Running `self` checks everything `earlier` did: the same command, or
-    /// the same test runner in the same folder with fewer filters.
+    /// the same test runner in the same folder with nothing picked out.
+    /// Fewer arguments are not enough: `pytest a.py` skips what
+    /// `pytest a.py b.py` ran.
     pub fn covers(&self, earlier: &Self) -> bool {
         self.purpose == earlier.purpose
             && self.runner == earlier.runner
             && self.folders == earlier.folders
             && match self.purpose {
-                Purpose::Tests => self.filters.is_subset(&earlier.filters),
+                Purpose::Tests => {
+                    self.filters == earlier.filters
+                        || self.filters.is_empty()
+                            // Bare `go test` is one package.
+                            && !self.runner.iter().any(|word| program(word) == "go")
+                            && !earlier.filters.iter().any(|word| widens(word))
+                }
                 _ => self.filters == earlier.filters,
             }
     }
@@ -44,13 +65,15 @@ pub(super) fn shape(command: &str) -> Shape {
     let mut runner = Vec::new();
     let mut filters = BTreeSet::new();
     let mut words = Vec::new();
-    for segment in &segments {
+    let mut verdict = Verdict::Shown;
+    for (ix, segment) in segments.iter().enumerate() {
         if segment.words.first().is_some_and(|word| word == "cd") {
             folders.extend(segment.words.get(1).cloned());
             continue;
         }
         if let Some(split) = test_runner(&segment.words) {
             purpose = Purpose::Tests;
+            verdict = verdict.max(verdict_of(&segments, ix));
             runner.extend(segment.words[..split].iter().cloned());
             filters.extend(
                 segment.words[split..]
@@ -68,15 +91,106 @@ pub(super) fn shape(command: &str) -> Shape {
     }
     Shape {
         purpose,
+        verdict,
         runner,
         filters,
         folders,
     }
 }
 
+/// Arguments that make a test run cover more than the bare command does.
+fn widens(word: &str) -> bool {
+    let name = word.split('=').next().unwrap_or(word);
+    matches!(
+        name,
+        "--workspace"
+            | "--workspaces"
+            | "--all"
+            | "--all-features"
+            | "--features"
+            | "-F"
+            | "--ignored"
+            | "--include-ignored"
+            | "--manifest-path"
+            | "--prefix"
+            | "-C"
+            | "-r"
+            | "--recursive"
+    )
+}
+
+/// What the line's exit status and output still say about the test command at
+/// `ix`.
+fn verdict_of(segments: &[Segment], ix: usize) -> Verdict {
+    let runner = &segments[ix];
+    let sets = |option: &dyn Fn(&str) -> bool| {
+        segments[..ix].iter().any(|segment| {
+            segment.words.first().is_some_and(|word| word == "set")
+                && segment.words.iter().skip(1).any(|word| option(word))
+        })
+    };
+    let mut verdict = Verdict::Shown;
+    if runner.then == Then::Pipe {
+        if !sets(&|word| word == "pipefail") {
+            verdict = Verdict::Printed;
+        }
+        let mut at = ix;
+        while segments[at].then == Then::Pipe && at + 1 < segments.len() {
+            at += 1;
+            if !keeps_summary(&segments[at].words) && verdict != Verdict::Shown {
+                verdict = Verdict::Cut;
+            }
+        }
+    } else if runner.piped {
+        verdict = Verdict::Printed;
+    }
+    let stops_on_error =
+        sets(&|word| word.starts_with('-') && !word.starts_with("--") && word.contains('e'));
+    let replaced = segments[ix..].iter().any(|segment| match segment.then {
+        Then::Or | Then::Background => true,
+        Then::Next => !stops_on_error,
+        Then::End | Then::And | Then::Pipe => false,
+    });
+    if replaced {
+        verdict = verdict.max(Verdict::Printed);
+    }
+    verdict
+}
+
+/// Whether a filter at the end of a pipe passes on a runner's failures.
+fn keeps_summary(words: &[String]) -> bool {
+    let Some(first) = words.first() else {
+        return true;
+    };
+    match program(first) {
+        "tail" | "cat" | "tee" | "less" => true,
+        "grep" | "egrep" | "rg" => words.iter().skip(1).any(|word| {
+            let word = word.to_ascii_lowercase();
+            word.contains("fail") || word.contains("result")
+        }),
+        _ => false,
+    }
+}
+
+/// What separates a command from the next one.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum Then {
+    #[default]
+    End,
+    And,
+    Or,
+    Pipe,
+    /// `;` or a new line.
+    Next,
+    Background,
+}
+
 #[derive(Debug, Default)]
 struct Segment {
     words: Vec<String>,
+    then: Then,
+    /// Part of a script whose output went into a pipe.
+    piped: bool,
     /// Output goes to a file, so even `cat` wrote something.
     writes: bool,
 }
@@ -99,7 +213,14 @@ fn flatten(command: &str, depth: usize) -> Vec<Segment> {
             })
             .and_then(|at| segment.words.get(at + 1));
         if let (true, Some(script), true) = (shell, script, depth < 3) {
-            out.extend(flatten(script, depth + 1));
+            let mut inner = flatten(script, depth + 1);
+            for command in &mut inner {
+                command.piped |= segment.piped || segment.then == Then::Pipe;
+            }
+            if let Some(last) = inner.last_mut().filter(|last| last.then == Then::End) {
+                last.then = segment.then;
+            }
+            out.append(&mut inner);
         } else if !segment.words.is_empty() {
             out.push(segment);
         }
@@ -207,9 +328,28 @@ fn split(command: &str) -> Vec<Segment> {
                     segments.last_mut().expect("starts with one").writes = true;
                 }
             }
+            // `&> file` redirects; the `>` is read next.
+            '&' if chars.peek() == Some(&'>') => {
+                end_word(&mut segments, &mut word, &mut quoted);
+            }
             ';' | '|' | '&' | '\n' => {
                 end_word(&mut segments, &mut word, &mut quoted);
-                segments.push(Segment::default());
+                let doubled = matches!(c, '|' | '&') && chars.peek() == Some(&c);
+                if doubled || c == '|' && chars.peek() == Some(&'&') {
+                    chars.next();
+                }
+                let last = segments.last_mut().expect("starts with one");
+                // `a &&` and a new line is still `a && b`.
+                if !last.words.is_empty() {
+                    last.then = match c {
+                        '|' if doubled => Then::Or,
+                        '|' => Then::Pipe,
+                        '&' if doubled => Then::And,
+                        '&' => Then::Background,
+                        _ => Then::Next,
+                    };
+                    segments.push(Segment::default());
+                }
             }
             '#' if word.is_empty() && !quoted => {
                 while chars.peek().is_some_and(|&c| c != '\n') {
@@ -222,6 +362,9 @@ fn split(command: &str) -> Vec<Segment> {
     }
     end_word(&mut segments, &mut word, &mut quoted);
     segments.retain(|segment| !segment.words.is_empty());
+    if let Some(last) = segments.last_mut().filter(|last| last.then == Then::Next) {
+        last.then = Then::End;
+    }
     segments
 }
 
@@ -463,6 +606,38 @@ mod tests {
     }
 
     #[test]
+    fn a_later_commands_exit_status_is_not_the_test_runners() {
+        for (command, expected) in [
+            ("cargo test", Verdict::Shown),
+            ("cd web && npm test", Verdict::Shown),
+            ("npm test && npm run build | tail -5", Verdict::Shown),
+            ("npm test;", Verdict::Shown),
+            ("npm test &> out.log", Verdict::Shown),
+            ("npm test 2>&1", Verdict::Shown),
+            ("set -o pipefail; cargo test | tail", Verdict::Shown),
+            (
+                "set -euo pipefail\ncargo test | tail\necho ok",
+                Verdict::Shown,
+            ),
+            ("cargo test 2>&1 | tail -30", Verdict::Printed),
+            ("cargo test |& tee out.log", Verdict::Printed),
+            ("bash -lc 'cargo test | tail'", Verdict::Printed),
+            ("bash -lc 'cargo test && make' | tail", Verdict::Printed),
+            ("cargo test; echo done", Verdict::Printed),
+            ("cargo test\necho done", Verdict::Printed),
+            ("cargo test || true", Verdict::Printed),
+            (
+                "cargo test | grep -E 'test result|FAILED'",
+                Verdict::Printed,
+            ),
+            ("cargo test | head -20", Verdict::Cut),
+            ("cargo test | grep ok | tail -3", Verdict::Cut),
+        ] {
+            assert_eq!(shape(command).verdict, expected, "{command}");
+        }
+    }
+
+    #[test]
     fn reading_is_a_lookup_until_something_is_written() {
         for command in [
             "ls -la && git status --short",
@@ -490,7 +665,15 @@ mod tests {
         assert!(covers("cargo test", "cargo test cart 2>&1 | tail -5"));
         assert!(covers("pytest -q", "pytest tests/test_cart.py"));
         assert!(covers("cargo build", "cargo build"));
+        assert!(covers("cargo test", "cargo test -p a"));
+        assert!(covers("cargo test -p a -p b", "cargo test -p b -p a | cat"));
         assert!(!covers("cargo test cart", "cargo test"));
+        // Fewer arguments can also mean less was run.
+        assert!(!covers("pytest tests/a.py", "pytest tests/a.py tests/b.py"));
+        assert!(!covers("cargo test -p a", "cargo test -p a -p b"));
+        assert!(!covers("go test ./a/...", "go test ./a/... ./b/..."));
+        assert!(!covers("go test", "go test ./..."));
+        assert!(!covers("cargo test", "cargo test --workspace"));
         assert!(!covers("cargo test -p a", "cargo test -p b"));
         assert!(!covers("cd a && npm test", "cd b && npm test"));
         assert!(!covers("npm test", "cargo test"));

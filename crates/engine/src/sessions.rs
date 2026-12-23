@@ -3544,20 +3544,7 @@ impl Inner {
                 }
                 Err(err) => {
                     tracing::warn!(chat = %chat_id, error = %err, "generated image import failed");
-                    vec![
-                        AgentEvent::ToolResult {
-                            id: id
-                                .rsplit_once(":image")
-                                .map_or(id.as_str(), |(tool, _)| tool)
-                                .into(),
-                            is_error: true,
-                            output: None,
-                            diff: None,
-                        },
-                        AgentEvent::Error {
-                            message: "Generated image unavailable".into(),
-                        },
-                    ]
+                    unavailable_image(&id)
                 }
             }
         } else {
@@ -5036,6 +5023,25 @@ fn folded_text(parts: &[MessagePart]) -> String {
         })
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+/// An image that couldn't be stored. One the tool was asked to make is a
+/// failed call; a screenshot beside a tool's answer is only left out.
+fn unavailable_image(id: &str) -> Vec<AgentEvent> {
+    if id.contains(zuse_protocol::turn_evidence::RESULT_IMAGE) {
+        return Vec::new();
+    }
+    vec![
+        AgentEvent::ToolResult {
+            id: id.rsplit_once(":image").map_or(id, |(tool, _)| tool).into(),
+            is_error: true,
+            output: None,
+            diff: None,
+        },
+        AgentEvent::Error {
+            message: "Generated image unavailable".into(),
+        },
+    ]
 }
 
 fn sync_segment<'a>(
@@ -7520,6 +7526,16 @@ mod update_checkpoint_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_screenshot_that_cannot_be_stored_leaves_its_call_alone() {
+        assert_eq!(unavailable_image("call:image-result:1"), Vec::new());
+        assert!(matches!(
+            unavailable_image("call:image:1").as_slice(),
+            [AgentEvent::ToolResult { id, is_error: true, .. }, AgentEvent::Error { .. }]
+                if id == "call"
+        ));
+    }
 
     /// One armed pause: the next publication of `chat` stops after its
     /// snapshot, before its registry write, until released.

@@ -327,6 +327,7 @@ function ChatTranscript(props: { chatId: string }) {
     last: () => index() === messages().length - 1,
     references,
     previous: () => messages()[index() - 1],
+    followedBy: () => messages().slice(index() + 1).find((entry) => entry.role === "assistant")?.id ?? (state.sessions[props.chatId]?.status === "working" ? "working" : "idle"),
   });
 
   // Prompts only arrive or leave with the list's length, so the outline rebuilds from plain rows then.

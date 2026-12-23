@@ -577,7 +577,7 @@
   /* Lines always wrap, so the code block never needs its horizontal scrollbar track. */
   --diffs-overflow-override: clip;
 }
-.pd-fold { width: 16px; height: 16px; flex: none; display: inline-grid; place-items: center; padding: 2px; margin-right: 2px; border: 0; background: none; color: var(--text-muted); cursor: pointer; }
+.pd-fold { width: 16px; height: 16px; display: grid; place-items: center; padding: 2px; margin-right: -5px; border: 0; background: none; color: var(--text-muted); cursor: pointer; }
 .pd-fold:hover { color: var(--text); }
 .pd-thread { margin: 6px 12px 10px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg); color: var(--text); font-family: var(--font-sans); white-space: normal; }
 .pd-thread[data-resolved] { opacity: 0.6; }
