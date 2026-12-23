@@ -1290,9 +1290,7 @@ impl CloudApi {
                         "Member limits changed elsewhere. Refresh and try again."
                     }
                     Some("invalid_budgets") => "Enter budgets as dollar amounts.",
-                    Some("budgets_changed") => {
-                        "Budgets changed elsewhere. Refresh and try again."
-                    }
+                    Some("budgets_changed") => "Budgets changed elsewhere. Refresh and try again.",
                     Some("prepaid_credit_exhausted") => {
                         "Prepaid credits for Zuse-billed models are used up. Add credits in billing to continue."
                     }
@@ -2345,14 +2343,16 @@ impl CloudApi {
                 }
                 let mut path = vec!["v1", "cloud", "budgets"];
                 let body = match method {
-                    zuse_protocol::methods::CLOUD_BUDGETS_UPDATE => Some(serde_json::to_value(
-                        serde_json::from_value::<BudgetsUpdate>(params)?,
-                    )?),
+                    zuse_protocol::methods::CLOUD_BUDGETS_UPDATE => {
+                        Some(serde_json::to_value(serde_json::from_value::<
+                            BudgetsUpdate,
+                        >(params)?)?)
+                    }
                     zuse_protocol::methods::CLOUD_BUDGETS_LOCAL_SPEND => {
                         path.push("local-spend");
-                        Some(serde_json::to_value(
-                            serde_json::from_value::<LocalSpend>(params)?,
-                        )?)
+                        Some(serde_json::to_value(serde_json::from_value::<LocalSpend>(
+                            params,
+                        )?)?)
                     }
                     _ => None,
                 };

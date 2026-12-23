@@ -1487,7 +1487,11 @@ impl UsageDashboard {
                             .gap(px(6.))
                             .items_end()
                             .child(label(
-                                if day { format!("{figure} today") } else { figure },
+                                if day {
+                                    format!("{figure} today")
+                                } else {
+                                    figure
+                                },
                                 12.,
                             ))
                             .when_some(fraction, |v, fraction| {
@@ -1521,11 +1525,8 @@ impl UsageDashboard {
                                 .font_weight(FontWeight::MEDIUM),
                         )
                         .child(
-                            label(
-                                format!("Resets {}", crate::budgets::reset_day(status)),
-                                11.,
-                            )
-                            .text_color(rgb(MUTED)),
+                            label(format!("Resets {}", crate::budgets::reset_day(status)), 11.)
+                                .text_color(rgb(MUTED)),
                         ),
                 )
                 .child(list)

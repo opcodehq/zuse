@@ -696,9 +696,8 @@ impl Shell {
             Field::SpendPerRun | Field::SpendPerDay => {
                 // Anything that isn't an amount reads as zero, which no limit
                 // may be, so the form says so.
-                let micros = |input| {
-                    zuse_protocol::budget::parse_dollars(&text(input)).unwrap_or(Some(0))
-                };
+                let micros =
+                    |input| zuse_protocol::budget::parse_dollars(&text(input)).unwrap_or(Some(0));
                 let limit = a::AutomationSpendLimit {
                     per_run_micros: micros(&e.spend_per_run),
                     per_day_micros: micros(&e.spend_per_day),

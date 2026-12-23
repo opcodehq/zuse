@@ -2529,7 +2529,11 @@ impl Composer {
             .tone(TrayTone::Warning)
             .glyph(icons::DASHBOARD_SPEED);
         if status.can_edit {
-            let label = if notice.paused { "Raise budget" } else { "Settings" };
+            let label = if notice.paused {
+                "Raise budget"
+            } else {
+                "Settings"
+            };
             row = row.action(
                 tray_text_action("budget-settings", label, None, theme)
                     .tab_index(0)

@@ -194,13 +194,8 @@ impl Usage {
         device_id: &str,
         force_refresh: bool,
     ) -> Result<Vec<zuse_usage::aggregate::AttributedRecord>, RpcError> {
-        self.attributed_within(
-            workspace,
-            device_id,
-            force_refresh,
-            Duration::from_secs(5),
-        )
-        .await
+        self.attributed_within(workspace, device_id, force_refresh, Duration::from_secs(5))
+            .await
     }
 
     /// [`Self::attributed`] with every log written until now, reading only

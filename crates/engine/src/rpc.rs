@@ -5554,12 +5554,8 @@ impl EngineRpc {
                     "resources": self.doc_host.sync_resources(),
                 }))
             }
-            methods::BUDGETS => {
-                RpcReply::value(&self.budgets()?.read().await.map_err(failed)?)
-            }
-            methods::WATCH_BUDGETS => {
-                Ok(RpcReply::Stream(watch_stream(self.budgets()?.watch())))
-            }
+            methods::BUDGETS => RpcReply::value(&self.budgets()?.read().await.map_err(failed)?),
+            methods::WATCH_BUDGETS => Ok(RpcReply::Stream(watch_stream(self.budgets()?.watch()))),
             methods::BUDGETS_UPDATE => {
                 let update = parse_params(params)?;
                 RpcReply::value(&self.budgets()?.update(update).await.map_err(failed)?)

@@ -1877,12 +1877,7 @@ impl SessionsEngine {
             && !self.turn_in_flight(chat_id)
             && let Some(reason) = self.budget_refusal(chat_id).await
         {
-            return Err(self.refuse_turn(
-                chat_id,
-                harness_id,
-                idle,
-                EngineError::Other(reason),
-            ));
+            return Err(self.refuse_turn(chat_id, harness_id, idle, EngineError::Other(reason)));
         }
         let execution = self.inner.execution.enter()?;
         let dispatched = execution
