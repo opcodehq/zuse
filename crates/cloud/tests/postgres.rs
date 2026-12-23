@@ -3120,6 +3120,51 @@ for line in sys.stdin:
                 );
             }
         }
+        /// Wait until the attempts the server made of `prefix`'s message are
+        /// exactly `expected`, oldest first.
+        async fn wait_attempts(&self, prefix: &str, expected: Value, log: &std::path::Path) {
+            let mut last = Value::Null;
+            let reached = tokio::time::timeout(Duration::from_secs(20), async {
+                loop {
+                    last = sqlx::query_scalar("SELECT coalesce(jsonb_agg(jsonb_build_object('command',command_id,'state',state,'error',error_code,'started',started_at IS NOT NULL) ORDER BY created_at),'[]') FROM zuse_rust_task_command_execution WHERE workspace_id='ws-bob' AND command_id LIKE $1||':%'")
+                        .bind(prefix)
+                        .fetch_one(&self.pool)
+                        .await
+                        .unwrap();
+                    if last == expected {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await;
+            if reached.is_err() {
+                panic!(
+                    "attempts of {prefix} are {last}, not {expected}: {}",
+                    self.message_state(log).await
+                );
+            }
+        }
+        /// The message as an app reads it.
+        async fn record(&self, message: &str) -> Value {
+            let records: Value = reqwest::Client::new()
+                .get(format!(
+                    "{}/v1/cloud/workspaces/ws-bob/conversations/session-bob/messages",
+                    self.origin
+                ))
+                .bearer_auth("bob")
+                .send()
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            records["records"]
+                .as_array()
+                .and_then(|all| all.iter().find(|record| record["messageId"] == message))
+                .cloned()
+                .unwrap_or_else(|| panic!("no record of {message}: {records}"))
+        }
         /// What the server holds of the computer's messages, and the end of
         /// the runtime's log: what a wait that timed out was waiting on.
         async fn message_state(&self, log: &std::path::Path) -> String {
@@ -3780,9 +3825,11 @@ for line in sys.stdin:
         drop(messages);
         connection.closed.cancel();
         drop(connection);
-        // Fail exactly the receipt commit after the canonical engine queue admission.
+        // Fail the receipt commit after the engine took the message, and
+        // every step of its turn after that: this runtime dies having
+        // recorded neither a start nor an end of it.
         let db = rusqlite_for_acceptance(&db_path);
-        db.execute_batch("CREATE TRIGGER fail_receipt BEFORE UPDATE OF acknowledgment ON zuse_cloud_command_receipts WHEN NEW.acknowledgment IS NOT NULL BEGIN SELECT RAISE(FAIL,'receipt failure fixture'); END;").unwrap();
+        db.execute_batch("CREATE TRIGGER fail_receipt BEFORE UPDATE OF acknowledgment ON zuse_cloud_command_receipts WHEN NEW.acknowledgment IS NOT NULL BEGIN SELECT RAISE(FAIL,'receipt failure fixture'); END; CREATE TRIGGER fail_progress BEFORE UPDATE OF state ON zuse_task_execution_progress WHEN NEW.state<>OLD.state BEGIN SELECT RAISE(FAIL,'progress failure fixture'); END;").unwrap();
         drop(db);
         api.send(
             "session-bob",
@@ -3803,40 +3850,28 @@ for line in sys.stdin:
         let db = rusqlite_for_acceptance(&db_path);
         let unfinished:i64=db.query_row("SELECT COUNT(*) FROM zuse_cloud_command_receipts WHERE command_id=?1 AND acknowledgment IS NULL",[&gap],|row|row.get(0)).unwrap();
         assert_eq!(unfinished, 1);
-        db.execute_batch("DROP TRIGGER fail_receipt;").unwrap();
+        db.execute_batch("DROP TRIGGER fail_receipt; DROP TRIGGER fail_progress;").unwrap();
         drop(db);
         let mut recovered = guest_command(&api, &directory, &checkout, None, &log)
             .spawn()
             .unwrap();
-        // The runtime stopped somewhere between taking the message and
-        // reporting its end. Its report arrived (the turn ended, or was
-        // interrupted by the stop), or the server set that attempt aside as
-        // unknown and ran the message again: the message ends once.
-        if tokio::time::timeout(Duration::from_secs(20), async {
-            loop {
-                let ended: i64 = sqlx::query_scalar("SELECT count(*) FROM zuse_rust_task_command_execution WHERE workspace_id='ws-bob' AND message_id='mailbox-receipt-gap' AND state IN ('completed','cancelled')")
-                    .fetch_one(&api.pool)
-                    .await
-                    .unwrap();
-                if ended == 1 {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-        })
-        .await
-        .is_err()
-        {
-            panic!(
-                "the message after the lost receipt of {gap} did not end: {}",
-                api.message_state(&log).await
-            );
-        }
-        {
-            use std::io::Write;
-            let rows: Value = sqlx::query_scalar("SELECT jsonb_agg(jsonb_build_object('c',command_id,'s',state,'e',error_code,'st',started_at IS NOT NULL,'a',acted) ORDER BY created_at) FROM zuse_rust_task_command_execution WHERE command_id LIKE 'mailbox-receipt-gap%'").fetch_one(&api.pool).await.unwrap();
-            writeln!(std::fs::OpenOptions::new().create(true).append(true).open("/tmp/endings.log").unwrap(), "{rows}").unwrap();
-        }
+        // An attempt lost before it started is run again by itself: the
+        // first is set aside as unknown, the second ends.
+        api.wait_attempts(
+            "mailbox-receipt-gap",
+            json!([
+                {"command":"mailbox-receipt-gap:1","state":"outcome-unknown","error":"runtime-process-lost","started":false},
+                {"command":"mailbox-receipt-gap:2","state":"completed","error":null,"started":false},
+            ]),
+            &log,
+        )
+        .await;
+        let record = api.record("mailbox-receipt-gap").await;
+        assert_eq!(
+            (record["state"].as_str(), record["attempt"].as_i64()),
+            (Some("finished"), Some(2)),
+            "{record}"
+        );
         let connection = api.client().await;
         let mut messages = connection
             .client
@@ -3889,6 +3924,59 @@ for line in sys.stdin:
             );
         }
         drop(db);
+        api.finish().await;
+    }
+    #[tokio::test]
+    #[ignore = "requires isolated PostgreSQL and ZUSE_CLOUD_TEST_GUEST_BIN"]
+    async fn rust_cloud_guest_message_whose_runtime_died_mid_turn_is_not_run_again() {
+        let api = GuestApi::start_with_projections().await;
+        let temporary = tempfile::tempdir().unwrap();
+        let directory = temporary.path().join("runtime");
+        let checkout = temporary.path().join("checkout");
+        std::fs::create_dir(&checkout).unwrap();
+        let boot = temporary.path().join("boot");
+        std::fs::write(&boot, "packaged-guest-boot").unwrap();
+        let log = temporary.path().join("guest.log");
+        let mut child = guest_command(&api, &directory, &checkout, Some(&boot), &log)
+            .spawn()
+            .unwrap();
+        api.first_message_done(&log).await;
+        // The turn's end is never recorded: it stays started until its
+        // runtime is killed.
+        let db_path = directory.join("orgs/ws-bob/user-bob/docs.sqlite3");
+        let db = rusqlite_for_acceptance(&db_path);
+        db.execute_batch("CREATE TRIGGER hold_end BEFORE UPDATE OF state ON zuse_task_execution_progress WHEN NEW.state IN ('completed','failed','cancelled') BEGIN SELECT RAISE(IGNORE); END;").unwrap();
+        drop(db);
+        api.send("session-bob", "died-mid-turn", "Started and never ended")
+            .await;
+        api.wait_attempts(
+            "died-mid-turn",
+            json!([{"command":"died-mid-turn:1","state":"running","error":null,"started":true}]),
+            &log,
+        )
+        .await;
+        child.start_kill().unwrap();
+        child.wait().await.unwrap();
+        let db = rusqlite_for_acceptance(&db_path);
+        db.execute_batch("DROP TRIGGER hold_end;").unwrap();
+        drop(db);
+        let mut recovered = guest_command(&api, &directory, &checkout, None, &log)
+            .spawn()
+            .unwrap();
+        // An attempt lost after it started may have done some of its work:
+        // it ends interrupted and waits for a person.
+        let lost = json!([{"command":"died-mid-turn:1","state":"outcome-unknown","error":"runtime-process-lost","started":true}]);
+        api.wait_attempts("died-mid-turn", lost.clone(), &log).await;
+        // The worker that sends waiting messages has had its turns: nothing runs again.
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        api.wait_attempts("died-mid-turn", lost, &log).await;
+        let record = api.record("died-mid-turn").await;
+        assert_eq!(
+            (record["state"].as_str(), record["attempt"].as_i64()),
+            (Some("interrupted"), Some(1)),
+            "{record}"
+        );
+        stop_guest(&mut recovered).await;
         api.finish().await;
     }
     fn rusqlite_for_acceptance(path: &std::path::Path) -> rusqlite::Connection {
