@@ -177,6 +177,8 @@ pub(super) struct Known {
     pub cancelled: bool,
     /// Its cancel came before the server saw the message: a tombstone.
     pub tombstone: bool,
+    /// A person moved it in the line.
+    pub moved: bool,
     /// Receipts of a person's Retry.
     pub retries_asked: i64,
     /// `(attempt, command)` of every turn the computer started for it.
@@ -454,6 +456,11 @@ impl Model {
         for (a, at_a) in &now {
             for (b, at_b) in &now {
                 if a >= b {
+                    continue;
+                }
+                // A message that runs again is placed by another rule.
+                let again = |id: &String| after.messages[id].attempt > 1;
+                if again(a) || again(b) {
                     continue;
                 }
                 if let (Some(was_a), Some(was_b)) = (place(&was, a), place(&was, b)) {

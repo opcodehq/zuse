@@ -525,6 +525,13 @@ impl<'a> World<'a> {
         for event in events {
             self.say("server", event);
         }
+        if let Some(known) = did
+            .moved
+            .as_ref()
+            .and_then(|id| self.model.known.get_mut(id))
+        {
+            known.moved = true;
+        }
         if let Some((message, act, reply)) = self.answered.take() {
             invariants::act_answered(self, &self.last, &after, &message, &act, &reply)?;
             self.applied(&after, &message, &act, &reply)?;

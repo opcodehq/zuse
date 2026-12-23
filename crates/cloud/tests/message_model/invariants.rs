@@ -109,16 +109,19 @@ pub(super) fn may_start(world: &World<'_>, command: &str) -> Result<(), String> 
             "I4: {message} starts attempt {attempt}: more than 3 automatic retries"
         ));
     }
-    // I5: nothing that is ahead of it in the line still waits for its first
-    // turn. The line is the accept order, changed only by a person's move
-    // (both checked with every step).
+    // I5: nothing that is ahead of it in the line still waits for its turn.
+    // The line of first attempts is the accept order, changed only by a
+    // person's move (both checked with every step). A message that runs
+    // again by itself goes ahead of every first attempt, in accept order
+    // among its like; one a person moved may pass it.
     let place = world
         .last
         .messages
         .get(message)
         .map_or(i64::MAX, |seen| seen.position);
+    let accepted = |id: &String| world.model.order.iter().position(|other| other == id);
     for (earlier, seen) in &world.last.messages {
-        if earlier == message || seen.position >= place {
+        if earlier == message {
             continue;
         }
         let waits = matches!(seen.state, S::Waiting | S::Sealed | S::Delivered);
@@ -126,7 +129,13 @@ pub(super) fn may_start(world: &World<'_>, command: &str) -> Result<(), String> 
         // Until cancel leaves a tombstone, a resend can bring a cancelled id
         // back, at the end of the line.
         let revived = world.model.known[earlier].cancelled && gaps::open(Gap::CancelReceipt);
-        if waits && !asked && !revived {
+        let ahead = match (seen.attempt > 1, *attempt > 1) {
+            (true, true) => accepted(earlier) < accepted(message),
+            (true, false) => !known.moved,
+            (false, true) => false,
+            (false, false) => seen.position < place,
+        };
+        if ahead && waits && !asked && !revived {
             return Err(format!(
                 "I5: {message} starts while {earlier}, ahead of it in the line, is {:?} (attempt {})",
                 seen.state, seen.attempt
@@ -406,6 +415,9 @@ pub(super) async fn at_rest(world: &World<'_>) -> Result<(), String> {
                     seen.state
                 ));
             }
+            // Until a file is kept for as long as its message waits, a
+            // message whose file was deleted holds the line.
+            S::Sealed | S::Waiting if world.expired && gaps::open(Gap::FileExpiry) => {}
             S::Sealed | S::Waiting => {
                 let asleep = lifecycle::machine(&snapshot.workspace) != Machine::Up;
                 let behind = seen.state == S::Waiting && first_waiting.as_ref() != Some(id);

@@ -635,9 +635,7 @@ case!(bug_killed_runtime_leaves_chat_busy, old = false, |world| {
     bring(world, &m1, Phase::Running).await?;
     let m2 = send(world, 1, false).await?;
     world.step(Step::Kill).await?;
-    world
-        .step(Step::Tick(db::CREDENTIAL_MS + 181_000))
-        .await?;
+    world.step(Step::Tick(db::CREDENTIAL_MS + 181_000)).await?;
     world.step(Step::Backstop(0)).await?;
     if machine(world) == Machine::Pausing {
         world.step(Step::PauseDone).await?;
@@ -879,6 +877,35 @@ case!(
         )?;
     }
 );
+
+// I7: a message that waits keeps its file, and the line behind it moves.
+case!(file_is_kept_while_its_message_waits, old = false, |world| {
+    launch_done(world).await?;
+    let m0 = send(world, 0, false).await?;
+    bring(world, &m0, Phase::Running).await?;
+    let m1 = send(world, 1, true).await?;
+    let m2 = send(world, 0, false).await?;
+    world.step(Step::Expire).await?;
+    world.step(Step::Sweep(0)).await?;
+    world.step(Step::Sweep(0)).await?;
+    let file = world.model.known[&m1].file.clone().unwrap();
+    expect(
+        world,
+        world.objects.holds(&file),
+        &format!(
+            "the file of a message that waits to be kept past seven days; it is {:?}",
+            world.last.files.get(&file)
+        ),
+    )?;
+    bring(world, &m0, Phase::Ended).await?;
+    bring(world, &m1, Phase::Ended).await?;
+    bring(world, &m2, Phase::Ended).await?;
+    expect(
+        world,
+        state(world, &m2) == Some(S::Finished),
+        "the message behind it to finish",
+    )?;
+});
 
 // An upload nobody sent is deleted after seven days, and a message that
 // then names it is refused as file-missing: it comes back as a draft.

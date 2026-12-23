@@ -110,6 +110,11 @@ pub(super) const PENDING: &[(&str, &str, &str)] = &[
         "finding 9 (a file is deleted after seven days while its message shows Retry)",
         "to be kept past seven days",
     ),
+    (
+        "file_is_kept_while_its_message_waits",
+        "finding 9 (a file is deleted after seven days while its message shows Retry)",
+        "to be kept past seven days",
+    ),
 ];
 
 pub(super) fn pending(case: &str) -> Option<(&'static str, &'static str)> {
