@@ -148,8 +148,8 @@ class MessageOutbox(
             store.update(conversation) { held ->
                 if (held.outbox.any { it.messageId == row.messageId })
                     held.copy(outbox = held.outbox.map { if (it.messageId == row.messageId && it.refusal == null) it.copy(cancelling = true, discard = discard) else it })
-                else if (row.body.isNotEmpty()) held
-                else held.copy(outbox = held.outbox + row.copy(cancelling = true, discard = discard, refusal = null))
+                // The server's already, maybe since the person last looked: asked all the same, and never sent again.
+                else held.copy(outbox = held.outbox + row.copy(body = "", cancelling = true, discard = discard, refusal = null))
             }
         log("outbox ${row.messageId} cancelling")
         changes.tryEmit(OutboxEvent.Changed(conversation, saved))
@@ -276,9 +276,17 @@ class MessageOutbox(
             when {
                 receipt != null -> {
                     log("outbox ${row.messageId} receipt state=${receipt.state.raw}")
-                    if (receipt.state == MessageRecord.State.Cancelled) giveBack(conversation, row, null)
-                    // Taken back while this was on its way: the row stays, and the cancel goes next.
-                    else changed(conversation) { old -> old.takeUnless { it.messageId == row.messageId && it.cancelling == row.cancelling } }
+                    when {
+                        receipt.state == MessageRecord.State.Cancelled -> giveBack(conversation, row, null)
+                        // Taken back too late: it stands, and the row stays to say it was already sent.
+                        row.cancelling ->
+                            changed(conversation) { old ->
+                                if (old.messageId != row.messageId || !old.cancelling) old
+                                else old.copy(cancelling = false, discard = false, refusal = OutboxRow.Refusal(OutboxRow.SENT, OutboxRow.SENT))
+                            }
+                        // Taken back while this was on its way: the row stays, and the cancel goes next.
+                        else -> changed(conversation) { old -> old.takeUnless { it.messageId == row.messageId && !it.cancelling } }
+                    }
                     changes.tryEmit(OutboxEvent.Answered(conversation))
                 }
                 // The server won't cancel it: it goes as it was sent, and what the server has stands.

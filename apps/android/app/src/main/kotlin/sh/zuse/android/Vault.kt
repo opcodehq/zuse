@@ -260,7 +260,7 @@ class Vault(context: Context) {
     }
 
     /** Moves them into the outbox, in one write: see [carried]. */
-    suspend fun carryPending(conversation: String, organizationId: String?, settings: JsonElement?) = storage {
+    suspend fun carryPending(conversation: String, organizationId: String?, settings: kotlinx.serialization.json.JsonElement?) = storage {
         val carried = metadataUnsafe(conversation).carried(conversation, organizationId, settings) ?: return@storage
         val known = outboxUnsafe()
         if (conversation !in known) writeUnsafe(OUTBOX, WireJson.encodeToString(known + conversation))
