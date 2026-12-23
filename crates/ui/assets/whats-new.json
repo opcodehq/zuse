@@ -1,4 +1,26 @@
 {
+	"0.29.4": {
+		"summary": "Switch, attach, keep typing",
+		"scene": "fast-attachments",
+		"tint": "sand",
+		"highlights": [
+			{
+				"icon": "bolt",
+				"title": "Instant workspace switch",
+				"body": "Workspaces open at once from a saved copy, with keyboard shortcuts to move between them."
+			},
+			{
+				"icon": "cloud",
+				"title": "Images that upload",
+				"body": "Attachments keep working after you switch workspaces, and errors say what went wrong."
+			},
+			{
+				"icon": "history",
+				"title": "Drafts that stay",
+				"body": "An unsent message is still there after a restart. Interns take messages while their computer sleeps."
+			}
+		]
+	},
 	"0.29.3": {
 		"summary": "Interns that keep up",
 		"scene": "slack-interns",
