@@ -660,10 +660,10 @@ fn a_large_picture_is_shrunk_before_it_is_uploaded(cx: &mut gpui::TestAppContext
     let large = crate::attachments::stage_png_bytes("wide.png".into(), noisy_png(3000, 300));
     let original = large.bytes().to_vec();
     assert!(original.len() > 512 * 1024);
-    let expected = shrink_for_cloud(vec![large.clone()]).remove(0);
     let small = StagedAttachment::from_file("notes.txt", b"hello".to_vec());
-    chat.composer.update(cx, |c, cx| {
-        c.adopt_staged_attachments(c.current_key.clone(), vec![large, small], cx)
+    let expected = chat.composer.update(cx, |c, cx| {
+        c.adopt_staged_attachments(c.current_key.clone(), vec![large, small], cx);
+        shrink_for_cloud(vec![c.staged()[0].clone()]).remove(0)
     });
     chat.send("Look", false, cx);
     let (request, message) = chat.handed_over(cx);

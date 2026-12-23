@@ -239,6 +239,11 @@ impl Composer {
         }
         // What the agent reads; the take keeps the user's own words and the
         // staged context apart, so a returned message restages both.
+        // Uploads that began when its files were attached are the message's.
+        let ahead = match alone {
+            true => Vec::new(),
+            false => self.take_ahead(&target, &self.staged().to_vec()),
+        };
         let (prompt, take) = if alone {
             (text.clone(), DraftTake::detached(text, Vec::new()))
         } else {
@@ -264,7 +269,7 @@ impl Composer {
         if !alone {
             self.input.update(cx, |input, cx| input.set_text("", cx));
         }
-        self.deliver(Route::Cloud(target), message, take, cx);
+        self.deliver(Route::Cloud(target), message, take, ahead, cx);
         true
     }
     /// The settings the picker shows for this chat: the server's, with what
@@ -339,7 +344,7 @@ impl Composer {
         self.input.update(cx, |input, cx| input.set_text("", cx));
         // The server wakes it for the message; this opens the live view.
         crate::state::AppState::wake_computer(self.state.clone(), cx);
-        self.deliver(Route::Cloud(target), message, take, cx);
+        self.deliver(Route::Cloud(target), message, take, Vec::new(), cx);
         true
     }
 
@@ -358,6 +363,7 @@ impl Composer {
         route: Route,
         mut message: Message,
         take: DraftTake,
+        ahead: Vec<(String, LocalFile, super::ahead::Ahead)>,
         cx: &mut Context<Self>,
     ) {
         let queued = message.intent == Intent::Queue;
@@ -380,11 +386,6 @@ impl Composer {
                 message_id: message.id.clone(),
             });
         }
-        // Uploads that began when its files were attached are the message's.
-        let ahead = match &route {
-            Route::Cloud(target) => self.take_ahead(target, take.files()),
-            Route::Engine(_) => Vec::new(),
-        };
         cx.spawn(async move |this, cx| {
             if let Some(earlier) = earlier {
                 let _ = earlier.await;
