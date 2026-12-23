@@ -8,40 +8,8 @@ fn asset() -> Asset {
         sha256: "fixture-digest".into(),
     }
 }
-fn run(cwd: &str, files: Vec<String>) -> Value {
-    json!({"chatId":"session-a","cloudCommandId":"action-a","command":{"kind":"run","messageId":"user-a","request":{"prompt":zuse_protocol::message_attachments::with_attachments("inspect",&files),"harness":"codex","model":"model-a","reasoning":null,"modelOptions":{},"cwd":cwd,"sandbox":"workspace-write","autoApprove":false,"resume":null,"attachments":files,"worktree":null,"mcp":null}}})
-}
-#[test]
-fn unresolved_machine_paths_and_unreviewed_queue_revisions_fail_closed() {
-    assert!(
-        normalize(
-            methods::QUEUE_COMMAND,
-            &run(".", vec!["/Users/test/secret.txt".into()])
-        )
-        .is_err()
-    );
-    // A chat whose folder the computer owns (a cloud Intern's own chat shows
-    // its absolute folder there) runs in that folder: the path never leaves
-    // this device, and the send is not refused.
-    for owned in ["/home/zuse/.zuse-data/interns/z1", "/Users/test/repo", "~"] {
-        let sent =
-            serde_json::to_value(normalize(methods::QUEUE_COMMAND, &run(owned, vec![])).unwrap())
-                .unwrap();
-        assert_eq!(sent["action"]["payload"]["request"]["cwd"], ".", "{owned}");
-    }
-    assert!(normalize(methods::QUEUE_COMMAND, &run("../outside", vec![])).is_err());
-    let relative = serde_json::to_value(
-        normalize(methods::QUEUE_COMMAND, &run("packages/api", vec![])).unwrap(),
-    )
-    .unwrap();
-    assert_eq!(
-        relative["action"]["payload"]["request"]["cwd"],
-        "packages/api"
-    );
-
-    let mut request = run(".", vec![]);
-    request["command"]["request"]["mcp"] = json!({"command":"/Users/test/tool","args":[]});
-    assert!(normalize(methods::QUEUE_COMMAND, &request).is_err());
+fn interrupt() -> Value {
+    json!({"chatId":"session-a","cloudCommandId":"stop-a","command":{"kind":"interrupt"}})
 }
 #[test]
 fn assets_roundtrip_without_local_paths() {
@@ -60,13 +28,6 @@ fn admission_projection_is_not_a_runtime_checkpoint_and_uses_canonical_user_mid(
     };
     assert_eq!(reset[0].id, "turn:workspace-a");
     assert_eq!(head.chat.thread_id.as_deref(), Some("thread-a"));
-}
-async fn sleeping_task_http_admission(wake: Option<wire::WakePolicy>) -> Value {
-    let mut params = run(".", vec![]);
-    if let Some(wake) = wake {
-        params["wake"] = json!(wake);
-    }
-    admitted_while_asleep(params).await
 }
 /// What the server is sent when `QueueCommand` with `params` reaches a
 /// sleeping cloud computer: one admission, and no connection to the computer.
@@ -114,37 +75,20 @@ async fn admitted_while_asleep(params: Value) -> Value {
     server.abort();
     recorded
 }
-#[tokio::test]
-async fn foreground_user_send_carries_explicit_wake_in_the_same_http_admission_without_guest_connection()
- {
-    assert_eq!(
-        sleeping_task_http_admission(Some(wire::WakePolicy::ExplicitResume)).await["wake"],
-        "explicit-resume"
-    );
-}
-
 #[test]
-fn only_explicit_foreground_runs_request_wake_and_background_actions_preserve_sleep() {
-    let mut foreground = run(".", vec![]);
-    foreground["wake"] = json!("explicit-resume");
-    let selected = normalize(methods::QUEUE_COMMAND, &foreground).unwrap();
-    assert_eq!(
-        serde_json::to_value(selected).unwrap()["wake"],
-        "explicit-resume"
-    );
-    foreground["wake"] = Value::Null;
-    assert_eq!(
-        serde_json::to_value(normalize(methods::QUEUE_COMMAND, &foreground).unwrap()).unwrap()["wake"],
-        "preserve-sleep"
-    );
-    foreground["wake"] = json!("invalid-wake");
-    assert!(normalize(methods::QUEUE_COMMAND, &foreground).is_err());
+fn session_creation_and_controls_preserve_sleep_whatever_the_caller_asks() {
+    let mut stop = interrupt();
+    stop["wake"] = json!("explicit-resume");
     let session = json!({"chatId":"session-a","cloudCommandId":"background-command","wake":"explicit-resume","title":"Empty conversation"});
-    assert_eq!(
-        serde_json::to_value(normalize(methods::CREATE_THREAD_SESSION, &session).unwrap()).unwrap()
-            ["wake"],
-        "preserve-sleep"
-    );
+    for (method, params) in [
+        (methods::QUEUE_COMMAND, stop),
+        (methods::CREATE_THREAD_SESSION, session),
+    ] {
+        assert_eq!(
+            serde_json::to_value(normalize(method, &params).unwrap()).unwrap()["wake"],
+            "preserve-sleep"
+        );
+    }
 }
 
 #[test]
@@ -216,7 +160,7 @@ async fn queue_command_answered_with(
         None,
         "workspace-a".into(),
         methods::QUEUE_COMMAND,
-        run(".", vec![]),
+        interrupt(),
         17,
     )
     .await
@@ -338,8 +282,8 @@ async fn a_refused_call_leaves_an_upload_in_flight_alone() {
 }
 
 /// A cloud conversation's messages are sent, acted on and read as messages.
-/// The engine's queue methods are refused for it before anything is sent,
-/// never passed to a server or a computer's own queue.
+/// A run command and the engine's queue methods are refused for it before
+/// anything is sent, never passed to a server or a computer's own queue.
 #[tokio::test]
 async fn a_queue_verb_for_a_cloud_conversation_is_refused() {
     let root = tempfile::tempdir().unwrap();
@@ -357,6 +301,10 @@ async fn a_queue_verb_for_a_cloud_conversation_is_refused() {
             json!({"chatId":"session-a","cloudCommandId":"action-a","text":"later"}),
         ),
         (methods::WATCH_QUEUE, json!({"chatId":"session-a"})),
+        (
+            methods::QUEUE_COMMAND,
+            json!({"chatId":"session-a","cloudCommandId":"action-a","command":{"kind":"run","messageId":"user-a","request":{"prompt":"inspect","cwd":"."}}}),
+        ),
     ] {
         let refused = maybe_forward(
             api.clone(),
@@ -382,10 +330,7 @@ async fn a_queue_verb_for_a_cloud_conversation_is_refused() {
 /// Stopping a turn still goes to the server as its own command.
 #[tokio::test]
 async fn an_interrupt_for_a_cloud_conversation_is_still_forwarded() {
-    let sent = admitted_while_asleep(
-        json!({"chatId":"session-a","cloudCommandId":"stop-a","command":{"kind":"interrupt"}}),
-    )
-    .await;
+    let sent = admitted_while_asleep(interrupt()).await;
     assert_eq!(sent["commandId"], "stop-a");
     assert_eq!(sent["sessionId"], "session-a");
     assert_eq!(sent["action"]["type"], "submit");

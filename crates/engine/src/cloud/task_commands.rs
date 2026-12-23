@@ -102,24 +102,6 @@ pub fn parse_asset_ref(path: &str) -> Result<Asset> {
     );
     Ok(asset)
 }
-fn paths(value: &Value) -> Result<Vec<Asset>> {
-    let rows = value
-        .as_array()
-        .ok_or_else(|| anyhow::anyhow!("Cloud attachments are unavailable."))?;
-    ensure!(
-        rows.len() <= zuse_protocol::cloud_assets::MAX_ASSETS,
-        "{}",
-        zuse_protocol::cloud_assets::too_many_message(zuse_protocol::cloud_assets::MAX_ASSETS)
-    );
-    rows.iter()
-        .map(|v| {
-            parse_asset_ref(
-                v.as_str()
-                    .ok_or_else(|| anyhow::anyhow!("Invalid cloud attachment."))?,
-            )
-        })
-        .collect()
-}
 fn string(p: &Value, key: &str) -> Result<String> {
     Ok(p[key]
         .as_str()
@@ -141,24 +123,6 @@ pub(super) fn submit_query(params: &Value) -> Vec<(String, String)> {
         Vec::new()
     }
 }
-/// Whether `path` has the shape of a file uploaded to a cloud computer
-/// (`<data>/uploads/<id>-<name>`). The computer itself checks it is one of its
-/// own uploads before a run reads it.
-fn computer_upload_path(path: &str) -> bool {
-    let path = std::path::Path::new(path);
-    path.is_absolute()
-        && path.as_os_str().len() <= 1024
-        && path.components().all(|part| {
-            matches!(
-                part,
-                std::path::Component::RootDir | std::path::Component::Normal(_)
-            )
-        })
-        && path
-            .parent()
-            .and_then(|parent| parent.file_name())
-            .is_some_and(|name| name == "uploads")
-}
 pub(super) fn normalize(name: &str, p: &Value) -> Result<wire::Request> {
     let session_id = string(p, "chatId")?;
     let command_id = p["cloudCommandId"]
@@ -174,69 +138,22 @@ pub(super) fn normalize(name: &str, p: &Value) -> Result<wire::Request> {
             title: p["title"].as_str().map(str::to_owned),
         },
         methods::QUEUE_COMMAND => {
-            let mut payload: SessionCommandPayload = serde_json::from_value(p["command"].clone())?;
-            let attachments = if let SessionCommandPayload::Run { request, .. } = &mut payload {
-                // Files already uploaded straight to the computer stay on the
-                // run by their path there; `cloud-asset://` refs are files a
-                // server still holds. Any other path (this device's) fails.
-                let (computer, held): (Vec<String>, Vec<String>) =
-                    std::mem::take(&mut request.attachments)
-                        .into_iter()
-                        .partition(|path| computer_upload_path(path));
-                let assets = paths(&serde_json::to_value(&held)?)?;
+            let payload: SessionCommandPayload = serde_json::from_value(p["command"].clone())?;
+            // A message for a cloud conversation is submitted as a message.
+            ensure!(
+                !matches!(payload, SessionCommandPayload::Run { .. }),
+                "{}",
+                unsupported(name)
+            );
+            if let SessionCommandPayload::Steer { prompt, .. } = &payload {
                 ensure!(
-                    assets.len() + computer.len() <= zuse_protocol::cloud_assets::MAX_ASSETS,
-                    "{}",
-                    zuse_protocol::cloud_assets::too_many_message(
-                        zuse_protocol::cloud_assets::MAX_ASSETS
-                    )
+                    zuse_protocol::message_attachments::parse(prompt)
+                        .attachments
+                        .is_empty(),
+                    "Use Send now to deliver cloud attachments."
                 );
-                // Local cwd, worktree and MCP configuration are never guest authority.
-                ensure!(
-                    request.worktree.is_none() && request.mcp.is_none() && request.resume.is_none(),
-                    "This cloud action requires a task-relative run."
-                );
-                request.prompt = zuse_protocol::message_attachments::parse(&request.prompt).text;
-                // A chat whose folder the computer owns (an Intern's own chat
-                // runs in its Intern's folder, set by the computer for every
-                // turn) shows that absolute path. Send it as the chat's own
-                // folder: refusing it here failed every send in a cloud
-                // Intern's chat before it left this device (2026-12-18).
-                if std::path::Path::new(&request.cwd).is_absolute() || request.cwd.starts_with('~')
-                {
-                    tracing::info!(cwd = %request.cwd, "Cloud run sent in the chat's own folder");
-                    request.cwd = ".".into();
-                }
-                ensure!(
-                    request.cwd.len() <= 4096
-                        && !request.cwd.contains('\\')
-                        && !std::path::Path::new(&request.cwd).is_absolute()
-                        && std::path::Path::new(&request.cwd)
-                            .components()
-                            .all(|part| matches!(
-                                part,
-                                std::path::Component::Normal(_) | std::path::Component::CurDir
-                            )),
-                    "Choose a task-relative working directory for this cloud command."
-                );
-                if request.cwd.is_empty() {
-                    request.cwd = ".".into();
-                }
-                request.attachments = computer;
-                assets
-            } else {
-                if let SessionCommandPayload::Steer { prompt, .. } = &payload {
-                    ensure!(
-                        zuse_protocol::message_attachments::parse(prompt)
-                            .attachments
-                            .is_empty(),
-                        "Use Send now to deliver cloud attachments."
-                    );
-                }
-                Vec::new()
-            };
+            }
             let message_id = match &payload {
-                SessionCommandPayload::Run { message_id, .. } => message_id.clone(),
                 SessionCommandPayload::Steer {
                     message_id: Some(id),
                     ..
@@ -246,33 +163,18 @@ pub(super) fn normalize(name: &str, p: &Value) -> Result<wire::Request> {
             wire::Action::Submit {
                 message_id,
                 payload,
-                attachments,
+                attachments: Vec::new(),
                 based_on: serde_json::from_value(p.get("basedOn").cloned().unwrap_or(Value::Null))?,
             }
         }
         _ => anyhow::bail!("Unsupported cloud command action."),
     };
-    // Only an explicit foreground Run may request wake. Session creation
-    // and steering remain nonwaking even if a caller adds it.
-    let wake = if matches!(
-        &action,
-        wire::Action::Submit {
-            payload: SessionCommandPayload::Run { .. },
-            ..
-        }
-    ) {
-        serde_json::from_value::<Option<wire::WakePolicy>>(
-            p.get("wake").cloned().unwrap_or(Value::Null),
-        )?
-        .unwrap_or_default()
-    } else {
-        wire::WakePolicy::PreserveSleep
-    };
     Ok(wire::Request {
         command_id,
         session_id,
         action,
-        wake,
+        // Session creation and controls never wake a sleeping computer.
+        wake: wire::WakePolicy::PreserveSleep,
     })
 }
 /// A new thread's chat row, from the server's registration of its session.
@@ -340,22 +242,27 @@ fn scoped(auth: &Auth, account: &str, organization: Option<&str>) -> Result<()> 
     );
     Ok(())
 }
-/// Queue verbs a cloud conversation no longer takes: its messages are sent,
-/// acted on and read as messages, never through the engine's queue methods.
-fn removed(name: &str) -> bool {
-    matches!(
-        name,
-        methods::WATCH_QUEUE
-            | methods::QUEUE_MESSAGE
-            | methods::UPDATE_QUEUED_MESSAGE
-            | methods::BEGIN_QUEUED_MESSAGE_EDIT
-            | methods::RENEW_QUEUED_MESSAGE_EDIT
-            | methods::FINISH_QUEUED_MESSAGE_EDIT
-            | methods::MOVE_QUEUED_MESSAGE
-            | methods::REMOVE_QUEUED_MESSAGE
-            | methods::SEND_QUEUED_MESSAGE_NOW
-            | methods::STEER_QUEUED_MESSAGE_NOW
-    )
+/// Calls a cloud conversation no longer takes: its messages are sent, acted
+/// on and read as messages, never as a run command or through the engine's
+/// queue methods.
+fn removed(name: &str, p: &Value) -> bool {
+    (name == methods::QUEUE_COMMAND && p["command"]["kind"] == "run")
+        || matches!(
+            name,
+            methods::WATCH_QUEUE
+                | methods::QUEUE_MESSAGE
+                | methods::UPDATE_QUEUED_MESSAGE
+                | methods::BEGIN_QUEUED_MESSAGE_EDIT
+                | methods::RENEW_QUEUED_MESSAGE_EDIT
+                | methods::FINISH_QUEUED_MESSAGE_EDIT
+                | methods::MOVE_QUEUED_MESSAGE
+                | methods::REMOVE_QUEUED_MESSAGE
+                | methods::SEND_QUEUED_MESSAGE_NOW
+                | methods::STEER_QUEUED_MESSAGE_NOW
+        )
+}
+fn unsupported(name: &str) -> String {
+    format!("{name} is not supported for a cloud conversation.")
 }
 /// Uploads marked for the computer, and reads of a file already there (an
 /// absolute path rather than a server `cloud-asset://` ref), go to the
@@ -429,10 +336,8 @@ pub(super) async fn maybe_forward(
     if methods::spec(name).cloud == methods::CloudServer::Computer {
         return Ok(None);
     }
-    if removed(name) {
-        return Err(RpcError::Failed(format!(
-            "{name} is not supported for a cloud conversation."
-        )));
+    if removed(name, &p) {
+        return Err(RpcError::Failed(unsupported(name)));
     }
     let cleanup = (
         api.clone(),
