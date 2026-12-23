@@ -8,7 +8,7 @@ import { openChat } from "@/core/view";
 import { Icon } from "@/ui/Icon";
 import { TerminalSpinner } from "@/ui/loaders";
 import { Button, Dialog, IconButton, Menu, TextField, toast, type MenuItem } from "@/ui/primitives";
-import { type Accessor, createEffect, createSignal, For, Show, untrack } from "solid-js";
+import { type Accessor, createEffect, createMemo, createSignal, For, Show, untrack } from "solid-js";
 import { PrStateIcon } from "./parts";
 import { finished, queued, queueStatus, repositoryQueue, serviceName, stackActions, stackKey, stackNote, stackRows, type MergeQueueEntry, type MergeService, type PullRequestFlows, type PullRequestStack, type RowStatus } from "./pull-request-flows";
 import { errorText, liveSubscribe, openPanel, openPullRequest, type Target } from "./store";
@@ -25,7 +25,8 @@ const params = (target: Target, extra: Record<string, unknown>) => ({ ...extra, 
 /** What the engine hosting `target` is doing across pull requests; null until it answers. */
 export function createFlows(target: () => Target): Accessor<PullRequestFlows | null> {
   const [flows, setFlows] = createSignal<PullRequestFlows | null>(null);
-  createEffect(() => [target().deviceId, state.connection.kind === "connected", state.epoch] as const, ([targetDeviceId, live]) => {
+  const source = createMemo(() => [target().deviceId, state.connection.kind === "connected", state.epoch] as const, { equals: (a, b) => a.every((value, ix) => value === b[ix]) });
+  createEffect(source, ([targetDeviceId, live]) => {
     setFlows(null);
     if (!live) return;
     const sub = liveSubscribe<PullRequestFlows>(M.WATCH_PULL_REQUEST_FLOWS, { targetDeviceId }, setFlows, () => setFlows(null));
@@ -41,8 +42,10 @@ const STACK_REFRESH_MS = 2 * 60_000;
 export function createStack(target: () => Target, url: () => string, version: () => unknown, flows: Accessor<PullRequestFlows | null>): Accessor<PullRequestStack | null> {
   const [stack, setStack] = createSignal<PullRequestStack | null>(null);
   let seq = 0;
-  createEffect(() => [version(), flows() ? stackKey(flows()!, url()) : null, url()] as const, ([ready, key, link]) => {
-    if (!ready || key === null) return;
+  // By value: a frame that changes nothing here must not drop the read under way.
+  const due = createMemo(() => { const value = flows(), at = version(); return value && at ? JSON.stringify([at, stackKey(value, url()), url()]) : null; });
+  createEffect(() => [due(), url()] as const, ([ready, link]) => {
+    if (!ready) return;
     const read = () => {
       const id = ++seq;
       // The section is an addition to the pull request: without it the rest still reads.

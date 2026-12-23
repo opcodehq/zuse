@@ -19,6 +19,8 @@ const fail = async (error) => {
   console.error(await page?.eval("document.querySelector('.ws-surface, .ws-pr, main')?.innerText").catch(() => ""));
   console.error("writes", github?.world.writes);
   console.error("queue", JSON.stringify(await flows().catch(() => null)));
+  console.error("stack", await engine?.rpc("GetPullRequestStack", { url: github.url(42) }).then(JSON.stringify, (e) => e.message));
+  console.error(engine?.log().split("\n").slice(-15).join("\n"));
   throw error;
 };
 const flows = () => engine.rpc("WatchPullRequestFlows");
@@ -89,7 +91,6 @@ try {
     const row = world.prs.get(number), id = `chat-${number}`;
     await engine.rpc("Mutate", { op: "createChat", chatId: id, spaceId: "store", deviceId, cwd: github.checkout(row.head), branch: row.head, config: { harness: "claude-code", model: null, reasoning: null, sandbox: "workspace-write" } });
     await engine.rpc("Mutate", { op: "renameChat", chatId: id, title: row.title });
-    await engine.rpc("ClaimPullRequest", { chatId: id, url: github.url(number), source: "manual" });
   }
   await page.call("Page.reload");
   await page.waitFor(`window.__zuse?.state.workspaceSynced && !!document.querySelector('[data-chat-id="chat-42"]')`);

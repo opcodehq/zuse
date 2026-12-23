@@ -14,13 +14,17 @@ export async function startGithub(root) {
   const bare = join(root, "remote.git");
   const work = join(root, "storefront");
   const gitconfig = join(root, "gitconfig");
+  const ssh = join(root, "ssh");
   mkdirSync(root, { recursive: true });
-  writeFileSync(gitconfig, `[user]\n\tname = Alex\n\temail = alex@example.invalid\n[init]\n\tdefaultBranch = main\n[url "${bare}"]\n\tinsteadOf = https://github.com/${REPOSITORY}.git\n`);
-  const env = { ...process.env, GIT_CONFIG_GLOBAL: gitconfig, GIT_CONFIG_SYSTEM: "/dev/null" };
+  writeFileSync(gitconfig, `[user]\n\tname = Alex\n\temail = alex@example.invalid\n[init]\n\tdefaultBranch = main\n[core]\n\tsshCommand = ${ssh}\n`);
+  // The remote keeps its GitHub address, which the engine reads; "ssh" serves the bare repository.
+  writeFileSync(ssh, `#!/bin/sh\ncase "$*" in\n  *git-upload-pack*) exec git-upload-pack "${bare}" ;;\n  *git-receive-pack*) exec git-receive-pack "${bare}" ;;\nesac\nexit 1\n`);
+  chmodSync(ssh, 0o700);
+  const env = { ...process.env, GIT_CONFIG_GLOBAL: gitconfig, GIT_CONFIG_SYSTEM: "/dev/null", GIT_SSH_COMMAND: ssh };
   const git = (cwd, ...args) => execFileSync("git", args, { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
   const tryGit = (cwd, ...args) => { try { return git(cwd, ...args); } catch { return null; } };
   git(root, "init", "--quiet", "--bare", bare);
-  git(root, "clone", "--quiet", `https://github.com/${REPOSITORY}.git`, work);
+  git(root, "clone", "--quiet", `git@github.com:${REPOSITORY}.git`, work);
 
   const world = { prs: new Map(), stacks: [], githubQueue: false, inQueue: new Map(), latency: 0, writes: [], next: 44 };
   /** When each commit was first seen, so its checks take time to finish. */
@@ -141,7 +145,10 @@ export async function startGithub(root) {
         else if (args[i] === "-H" || args[i] === "--input") i++;
         else if (!args[i].startsWith("-")) path ??= args[i];
       }
-      if (path === "graphql") return [true, JSON.stringify({ data: graphql(fields.query, fields) })];
+      if (path === "graphql") {
+        const asked = stdin ? JSON.parse(stdin) : { query: fields.query, variables: fields };
+        return [true, JSON.stringify({ data: graphql(asked.query, asked.variables) })];
+      }
       const reply = api(method, path, stdin ? JSON.parse(stdin) : undefined);
       if (args.some((arg) => arg.includes("github.diff"))) return [true, reply.diff?.() ?? ""];
       return reply.status < 300 ? [true, JSON.stringify(reply.body)] : [false, JSON.stringify(reply.body), `gh: ${reply.body.message} (HTTP ${reply.status})`];
@@ -225,7 +232,7 @@ process.exitCode = reply.ok ? 0 : 1;
     world, work, add, git, url, checkout,
     head: (pr) => { refresh(); return head(pr); },
     /** For the engine: this GitHub instead of the real one, and no way out for anything else. */
-    env: { PATH: `${bin}:${process.env.PATH}`, GH_TOKEN: "fixture", GITHUB_TOKEN: "fixture", ZUSE_GITHUB_API_URL: base, GIT_CONFIG_GLOBAL: gitconfig, GIT_CONFIG_SYSTEM: "/dev/null", HTTPS_PROXY: "http://127.0.0.1:9", https_proxy: "http://127.0.0.1:9", NO_PROXY: "127.0.0.1,localhost", no_proxy: "127.0.0.1,localhost" },
+    env: { PATH: `${bin}:${process.env.PATH}`, GH_TOKEN: "fixture", GITHUB_TOKEN: "fixture", ZUSE_GITHUB_API_URL: base, GIT_CONFIG_GLOBAL: gitconfig, GIT_CONFIG_SYSTEM: "/dev/null", GIT_SSH_COMMAND: ssh, HTTPS_PROXY: "http://127.0.0.1:9", https_proxy: "http://127.0.0.1:9", NO_PROXY: "127.0.0.1,localhost", no_proxy: "127.0.0.1,localhost" },
     /** Commit `files` on `branch`, made from `from`, and push it. */
     push(branch, from, message, files) {
       if (tryGit(work, "rev-parse", "--verify", `refs/heads/${branch}`) === null) git(work, "branch", branch, from);

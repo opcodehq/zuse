@@ -942,6 +942,24 @@ async fn after_the_bottom_one_merges_the_rest_move_onto_the_trunk() {
 }
 
 #[tokio::test]
+async fn reading_a_stack_again_tells_clients_nothing_new() {
+    let world = World::new();
+    world.open(1, "main", "a.txt", "a\n");
+    world.open(2, "change-1", "b.txt", "b\n");
+    world.open(3, "change-2", "c.txt", "c\n");
+    let work = world.work();
+    let mut updates = work.subscribe();
+    updates.borrow_and_update();
+    for _ in 0..2 {
+        assert_eq!(work.stack(&url(3)).await.unwrap().entries.len(), 3);
+    }
+    let known = work.store().state.links.clone();
+    work.stack(&url(3)).await.unwrap();
+    assert_eq!(work.store().state.links, known);
+    assert!(!updates.has_changed().unwrap());
+}
+
+#[tokio::test]
 async fn a_restack_is_still_needed_after_github_moved_the_base_itself() {
     let world = World::new();
     world.stack();

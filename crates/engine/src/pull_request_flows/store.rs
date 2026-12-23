@@ -74,6 +74,14 @@ impl State {
     }
 
     pub fn set_link(&mut self, repository: &str, child: u64, parent: Option<(u64, &str)>) {
+        // Reading a stack repeats what is known; that must not look like a change.
+        if self
+            .link(repository, child)
+            .map(|l| (l.parent, l.sha.as_str()))
+            == parent
+        {
+            return;
+        }
         self.links.retain(|link| {
             !(link.child == child && link.repository.eq_ignore_ascii_case(repository))
         });

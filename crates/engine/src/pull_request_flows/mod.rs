@@ -191,7 +191,12 @@ impl PullRequestWork {
         let mut next = store.state.clone();
         let result = update(&mut next);
         if store.commit(next)? {
-            self.inner.updates.send_replace(published(&store.state));
+            let next = published(&store.state);
+            self.inner.updates.send_if_modified(|current| {
+                let changed = *current != next;
+                *current = next;
+                changed
+            });
         }
         Ok(result)
     }
