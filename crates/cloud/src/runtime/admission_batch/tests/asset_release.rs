@@ -1161,3 +1161,212 @@ async fn directly_uploaded_files_wait_for_a_runtime_that_reads_them() {
     assert_eq!(mailbox().await, before + 1);
     fixture.close().await;
 }
+
+/// A message of the message routes that names `files`.
+fn with_files(id: &str, intent: &str, files: &[&Value]) -> zuse_protocol::messages::Submit {
+    serde_json::from_value(json!({"messageId":id,"content":{"text":"Read the file","attachments":files},"intent":intent,
+        "settings":{"harness":"codex","model":"fixture","reasoning":null,"modelOptions":{},"sandbox":"workspace-write"}}))
+    .unwrap()
+}
+async fn cancel(f: &Fixture, id: &str, now: i64) -> zuse_protocol::messages::Receipt {
+    let cancel = serde_json::from_value(json!({"verb":"cancel"})).unwrap();
+    f.control
+        .message_act(WS, &access(), SESSION, id, &cancel, now)
+        .await
+        .unwrap()
+}
+/// The command a message was sealed as.
+async fn sealed_as(f: &Fixture, id: &str) -> String {
+    super::message_record::stored(f, id).await["claimed_command_id"]
+        .as_str()
+        .expect("sealed for its computer")
+        .to_owned()
+}
+
+/// The contract's file rule (`sender-suite/README.md`, "Files of a cancelled
+/// or refused message"): a cancel lets go of no file, the cancelled record
+/// keeps what it was sent with, and a new message that names the same file
+/// gets it and holds it until it is over. The bytes are in object storage
+/// only: nothing of them is in PostgreSQL, and the server relays none.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_cancelled_messages_files_stay_for_the_next_message_that_names_them() {
+    use w::ExecutionState::{Completed, Running, Starting};
+    use zuse_protocol::messages::MessageState as S;
+    let f = super::message_record::idle().await;
+    let now = f.now;
+    let bytes = b"private bytes of kept".to_vec();
+    let file = upload_direct(&f.control, &f.objects, "kept", &bytes, None, now)
+        .await
+        .unwrap()["asset"]
+        .clone();
+    let id = file["assetId"].as_str().unwrap();
+    let parts = f.objects.keys(id);
+    assert!(parts > 0);
+
+    // Cancelled while it waits, and cancelled once sealed for its computer.
+    for (round, (message, intent)) in [("waited", "queue"), ("sealed", "run")]
+        .into_iter()
+        .enumerate()
+    {
+        let at = now + 10 * (round as i64 + 1);
+        let sent = f
+            .control
+            .message_submit(WS, &access(), SESSION, with_files(message, intent, &[&file]), at)
+            .await
+            .unwrap();
+        assert!(matches!(sent.state, S::Accepted | S::Held), "{message}");
+        assert_eq!(cancel(&f, message, at + 1).await.state, S::Cancelled);
+        f.control.sweep_asset_releases_once(at + 2).await.unwrap();
+        assert_eq!(state(&f.application, &file).await.0, "ready", "{message}");
+        assert_eq!(f.objects.keys(id), parts, "{message}");
+        // Any device rebuilds the draft from the record.
+        let query = serde_json::from_value(json!({"ids":message})).unwrap();
+        let read = f
+            .control
+            .message_records(WS, &access(), SESSION, &query)
+            .await
+            .unwrap();
+        assert_eq!(read.records.len(), 1, "{message}");
+        assert_eq!(read.records[0].state, S::Cancelled, "{message}");
+        assert_eq!(read.records[0].input.text, "Read the file");
+        assert_eq!(json!(read.records[0].input.attachments), json!([file]));
+    }
+
+    // The draft sent again is a new message: the file follows it.
+    let next = f
+        .control
+        .message_submit(WS, &access(), SESSION, with_files("next", "run", &[&file]), now + 40)
+        .await
+        .unwrap();
+    assert_eq!(next.state, S::Accepted);
+    let command = sealed_as(&f, "next").await;
+    execute(&f.control, &command, &[Starting, Running], now + 41).await;
+    f.control.sweep_asset_releases_once(now + 42).await.unwrap();
+    assert_eq!(state(&f.application, &file).await.0, "ready");
+    assert_eq!(fetch_direct(&f.control, &f.objects, id, now + 42).await, bytes);
+    super::message_record::progress(&f, &command, 3, Completed, None, now + 43)
+        .await
+        .unwrap();
+    assert_eq!(
+        state(&f.application, &file).await,
+        ("released".into(), Some("delivered".into()))
+    );
+    assert_eq!(f.objects.keys(id), 0);
+
+    // No table holds anything readable of the file, as text or as bytes.
+    let tables: Vec<String> = sqlx::query_scalar("SELECT table_name::text FROM information_schema.tables WHERE table_schema=current_schema() AND table_type='BASE TABLE'")
+        .fetch_all(&f.pool)
+        .await
+        .unwrap();
+    assert!(tables.len() > 20, "found only {} tables", tables.len());
+    for table in tables {
+        let found: i64 = sqlx::query_scalar(&format!("SELECT count(*) FROM \"{table}\" t WHERE to_jsonb(t)::text LIKE '%private bytes%' OR to_jsonb(t)::text LIKE '%'||encode('private bytes'::bytea,'hex')||'%'"))
+            .fetch_one(&f.pool)
+            .await
+            .unwrap();
+        assert_eq!(found, 0, "{table} holds file bytes");
+    }
+    f.close().await;
+}
+
+/// A file no live message names goes seven days after its upload, and a
+/// draft sent with it after that is refused with `file-missing` and stays a
+/// draft. One a message still needs is kept past that (I7), until that
+/// message is over.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_file_goes_seven_days_after_its_upload_unless_a_message_still_needs_it() {
+    use w::ExecutionState::{Completed, Running, Starting};
+    use zuse_protocol::messages::{MessageState as S, RefusalReason};
+    let f = super::message_record::idle().await;
+    let now = f.now;
+    let mut files = Vec::new();
+    for name in ["unsent", "dropped", "wanted"] {
+        let bytes = format!("private bytes of {name}").into_bytes();
+        let file = upload_direct(&f.control, &f.objects, name, &bytes, None, now)
+            .await
+            .unwrap()["asset"]
+            .clone();
+        files.push(file);
+    }
+    let (unsent, dropped, wanted) = (&files[0], &files[1], &files[2]);
+    let key = |file: &Value| file["assetId"].as_str().unwrap().to_owned();
+    // One was sent and cancelled; one is named by a message that waits behind
+    // a turn.
+    f.control
+        .message_submit(WS, &access(), SESSION, with_files("draft", "queue", &[dropped]), now + 1)
+        .await
+        .unwrap();
+    assert_eq!(cancel(&f, "draft", now + 2).await.state, S::Cancelled);
+    f.control
+        .message_submit(WS, &access(), SESSION, with_files("turn", "run", &[]), now + 3)
+        .await
+        .unwrap();
+    let turn = sealed_as(&f, "turn").await;
+    execute(&f.control, &turn, &[Starting, Running], now + 4).await;
+    let behind = f
+        .control
+        .message_submit(WS, &access(), SESSION, with_files("behind", "queue", &[wanted]), now + 5)
+        .await
+        .unwrap();
+    assert_eq!(behind.state, S::Held);
+
+    // Seven days after the uploads.
+    sqlx::query("UPDATE zuse_rust_launch_assets SET created_at=created_at-$2-1 WHERE workspace_id=$1")
+        .bind(WS)
+        .bind(crate::runtime::assets::UNDELIVERED_ASSET_TTL_MS)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    assert!(f.control.sweep_asset_releases_once(now + 6).await.unwrap());
+    for gone in [unsent, dropped] {
+        assert_eq!(
+            state(&f.application, gone).await,
+            ("released".into(), Some("expired".into()))
+        );
+        assert_eq!(f.objects.keys(&key(gone)), 0);
+    }
+    assert_eq!(state(&f.application, wanted).await.0, "ready");
+    assert!(f.objects.keys(&key(wanted)) > 0);
+
+    // The draft sent again after its file is gone: a refusal, and no record.
+    for (message, file) in [("late", unsent), ("again", dropped)] {
+        let refused = f
+            .control
+            .message_submit(WS, &access(), SESSION, with_files(message, "run", &[file]), now + 7)
+            .await
+            .unwrap_err();
+        let refusal = crate::runtime::messages::refusal::refusal_of(&refused, Some(message))
+            .unwrap_or_else(|| panic!("{} is not a refusal", refused.code));
+        assert_eq!(refusal.reason, RefusalReason::FileMissing, "{}", refused.code);
+        let query = serde_json::from_value(json!({"ids":message})).unwrap();
+        let read = f
+            .control
+            .message_records(WS, &access(), SESSION, &query)
+            .await
+            .unwrap();
+        assert!(read.records.is_empty(), "{message} stays a draft");
+    }
+
+    // The message that waited runs with its file, and lets it go when over.
+    super::message_record::progress(&f, &turn, 3, Completed, None, now + 8)
+        .await
+        .unwrap();
+    super::message_record::drain(&f, now + 9).await;
+    let command = sealed_as(&f, "behind").await;
+    execute(&f.control, &command, &[Starting, Running], now + 10).await;
+    assert_eq!(
+        fetch_direct(&f.control, &f.objects, &key(wanted), now + 10).await,
+        b"private bytes of wanted"
+    );
+    super::message_record::progress(&f, &command, 3, Completed, None, now + 11)
+        .await
+        .unwrap();
+    assert_eq!(
+        state(&f.application, wanted).await,
+        ("released".into(), Some("delivered".into()))
+    );
+    assert_eq!(f.objects.keys(&key(wanted)), 0);
+    f.close().await;
+}

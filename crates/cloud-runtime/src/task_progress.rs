@@ -1067,6 +1067,136 @@ mod tests {
         assert!(progress.record(&registered).is_err());
         core.shutdown().await;
     }
+    /// What the engine's automations leave in a conversation for the turn
+    /// they start: the command, issued by the automation.
+    fn automation_turn(core: &EngineCore, root: &Path) {
+        let payload = json!({"kind":"run","messageId":"automation-message:run","request":{"prompt":"Sweep the inbox","cwd":root,"harness":"mock","model":"fixture","sandbox":"workspace-write"}});
+        core.chat_runtime
+            .reopen("session")
+            .unwrap()
+            .doc()
+            .queue_command(&zuse_doc::SessionCommandEntry {
+                id: "automation-command:run".into(),
+                payload: serde_json::from_value(payload).unwrap(),
+                issued_by: "automation:nightly".into(),
+                issued_at: 1,
+                based_on: None,
+                expires_at: None,
+                status: zuse_doc::SessionCommandStatus::Applied,
+                resolution: None,
+            })
+            .unwrap();
+    }
+    fn automation_fact(state: State) -> Fact {
+        Fact {
+            chat_id: "session".into(),
+            message_id: "automation-message:run".into(),
+            command_id: None,
+            assistant_message_id: None,
+            state,
+            at: 1,
+        }
+    }
+    type Told = Arc<std::sync::Mutex<Vec<(&'static str, Value)>>>;
+    /// A server that takes reports, and answers what it is told of a turn
+    /// started here with `known`.
+    async fn server_told(known: axum::http::StatusCode) -> (Authority, Told, tokio::task::JoinHandle<()>) {
+        let told: Told = Arc::default();
+        let (reports, turns) = (told.clone(), told.clone());
+        let app = axum::Router::new()
+            .route(
+                "/v1/cloud/workspaces/task/runtime/commands/progress",
+                axum::routing::post(move |axum::Json(body): axum::Json<Value>| {
+                    reports.lock().unwrap().push(("progress", body.clone()));
+                    async move { axum::Json(json!({"commandId":body["commandId"],"revision":body["revision"]})) }
+                }),
+            )
+            .route(
+                "/v1/cloud/workspaces/task/runtime/commands/self-started",
+                axum::routing::post(move |axum::Json(body): axum::Json<Value>| {
+                    turns.lock().unwrap().push(("self-started", body));
+                    async move { (known, axum::Json(json!({"error":"not_found"}))) }
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let authority =
+            Authority::new(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+        let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        (authority, told, task)
+    }
+    /// A turn an automation started on this computer was never sealed by the
+    /// server. The server is told of it once, with what it was asked, before
+    /// the first report about it; its reports then go like any turn's. Any
+    /// other turn started here stays nobody's record.
+    #[tokio::test]
+    async fn a_turn_an_automation_started_here_is_told_before_its_reports() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = setup(dir.path()).await;
+        let database = EngineProfile::legacy_personal(dir.path(), "owner")
+            .store_root()
+            .join("docs.sqlite3");
+        let progress = Publisher::open(&database, &boot(), &core).unwrap();
+        automation_turn(&core, dir.path());
+        for state in [State::Running, State::Running, State::Completed] {
+            progress.record(&automation_fact(state)).unwrap();
+        }
+        progress
+            .record(&Fact {
+                message_id: "intern-delivery".into(),
+                command_id: Some("intern-delivery".into()),
+                ..automation_fact(State::Running)
+            })
+            .unwrap();
+        let (authority, told, task) = server_told(axum::http::StatusCode::OK).await;
+        progress.flush(&authority, &boot()).await.unwrap();
+        task.abort();
+        let told = told.lock().unwrap().clone();
+        assert_eq!(
+            told.iter().map(|(kind, _)| *kind).collect::<Vec<_>>(),
+            ["self-started", "progress", "progress", "progress"]
+        );
+        assert_eq!(
+            told[0].1,
+            json!({"commandId":"automation-command:run","sessionId":"session","messageId":"automation-message:run",
+                "automationId":"nightly","text":"Sweep the inbox","fingerprint":"self-started","storageIncarnationId":"disk"})
+        );
+        for ((_, report), state) in told[1..].iter().zip(["starting", "running", "completed"]) {
+            assert_eq!(
+                (&report["commandId"], &report["fingerprint"], &report["state"]),
+                (&json!("automation-command:run"), &json!("self-started"), &json!(state))
+            );
+        }
+        core.shutdown().await;
+    }
+    /// A server that keeps no such record (one from before it did) is asked
+    /// once: nothing more is sent about the turn, and nothing waits behind it.
+    #[tokio::test]
+    async fn a_server_that_keeps_no_record_of_such_a_turn_hears_no_more_of_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = setup(dir.path()).await;
+        let database = EngineProfile::legacy_personal(dir.path(), "owner")
+            .store_root()
+            .join("docs.sqlite3");
+        let progress = Publisher::open(&database, &boot(), &core).unwrap();
+        automation_turn(&core, dir.path());
+        progress.record(&automation_fact(State::Running)).unwrap();
+        progress
+            .register(&payload(dir.path()), "hmac-sha256:fixture")
+            .unwrap();
+        let (authority, told, task) = server_told(axum::http::StatusCode::NOT_FOUND).await;
+        progress.flush(&authority, &boot()).await.unwrap();
+        progress.record(&automation_fact(State::Completed)).unwrap();
+        progress.flush(&authority, &boot()).await.unwrap();
+        task.abort();
+        let told = told.lock().unwrap().clone();
+        assert_eq!(
+            told.iter()
+                .map(|(kind, body)| (*kind, body["commandId"].as_str().unwrap()))
+                .collect::<Vec<_>>(),
+            [("self-started", "automation-command:run"), ("progress", "command")]
+        );
+        core.shutdown().await;
+    }
     #[tokio::test]
     async fn lost_authority_response_retries_only_the_same_progress_receipt() {
         use axum::{Json, Router, extract::State, http::StatusCode, routing::post};
