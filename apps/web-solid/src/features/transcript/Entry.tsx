@@ -23,7 +23,7 @@ import type { ReferenceCatalog } from "./references";
 import { type AgentIdentity, assistantCopyText, formatElapsed, formatTimestamp, parseAttachments, userNeedsCollapse, userRawText, } from "./model";
 import { AgentSwitch, Attachments, ErrorChip, ForkMarker, GeneratedImage, InputChip, UiBlockNotice } from "./parts";
 import { isOpen, toggleOpen } from "./resources";
-import { CodeRestoredRow, RestoreMenu } from "./restore";
+import { CodeRestoredRow, RestoreButton } from "./restore";
 import { FoldHeader, type GroupContext, ToolGroup } from "./ToolGroup";
 
 // Agent visuals are rare; their renderer loads with the first one.
@@ -234,7 +234,7 @@ function MetaStrip(props: { entry: SessionMessageEntry; copy: string; align: "st
       <Show when={props.copy && props.react}>{chatId => <ReactButton chatId={chatId()} entryId={props.entry.id} text={props.copy} onReply={props.entry.role === "assistant"} />}</Show>
       <Show when={canFork()}>
         <ForkMenu chatId={props.chatId!} />
-        <RestoreMenu chatId={props.chatId!} messageId={props.entry.id} />
+        <RestoreButton chatId={props.chatId!} messageId={props.entry.id} />
       </Show>
     </div>
   );

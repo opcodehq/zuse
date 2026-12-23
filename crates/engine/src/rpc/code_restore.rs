@@ -3,14 +3,15 @@
 use super::*;
 use crate::repos::CheckoutIdentity;
 use zuse_protocol::code_restore::{
-    CodeRestoreStatus, CodeRestoreTarget, RestoreChange, RestoreCodeRequest, RestoreFile,
-    RestoredCode,
+    CodeRestoreTarget, RestoreChange, RestoreCodeRequest, RestoreFile, RestoredCode,
 };
 
 const RUNNING: &str = "Wait for the agent to finish, then try again.";
 const BACKGROUND: &str = "The agent still has work running in the background. Stop it first.";
 /// Paths named to the agent; past this it is told how many more there are.
 const NOTE_PATHS: usize = 60;
+/// Characters of a message its restore row shows.
+const TITLE_CHARS: usize = 60;
 
 fn failed(error: crate::EngineError) -> RpcError {
     RpcError::Failed(error.to_string())
@@ -32,31 +33,15 @@ impl EngineRpc {
                 return RpcReply::value(&this.restore_code(request).await?);
             }
             let target: CodeRestoreTarget = parse_params(params)?;
-            if method == methods::PREVIEW_CODE_RESTORE {
-                let identity = this.restorable_checkout(&target.chat_id).await?;
-                this.require_idle_folder(&target.chat_id, &identity).await?;
-                let preview = this
-                    .diff_sync
-                    .preview_restore(&target.chat_id, &identity, &target.message_id)
-                    .await
-                    .map_err(failed)?;
-                return RpcReply::value(&preview);
-            }
-            let check = async {
-                let identity = this.restorable_checkout(&target.chat_id).await?;
-                this.diff_sync
-                    .check_restore(&target.chat_id, &identity, &target.message_id)
-                    .await
-                    .map_err(failed)?;
-                this.require_idle_folder(&target.chat_id, &identity).await?;
-                Ok::<_, RpcError>(())
-            };
-            let unavailable = match check.await {
-                Ok(()) => None,
-                Err(RpcError::Failed(reason)) => Some(reason),
-                Err(other) => return Err(other),
-            };
-            RpcReply::value(&CodeRestoreStatus { unavailable })
+            let identity = this.restorable_checkout(&target.chat_id).await?;
+            let chats = this.chats_in_checkout(&identity).await?;
+            this.require_idle(&target.chat_id, &chats)?;
+            let preview = this
+                .diff_sync
+                .preview_restore(&target.chat_id, &identity, &target.message_id)
+                .await
+                .map_err(failed)?;
+            RpcReply::value(&preview)
         })
         .await
         .map_err(|error| RpcError::Failed(format!("Restoring was interrupted: {error}")))?
@@ -98,19 +83,21 @@ impl EngineRpc {
             if chat.device_id != self.doc_host.device_id() || chat.archived {
                 continue;
             }
-            let here = if chat.checkout_id.as_deref() == Some(identity.id.as_str()) {
-                true
-            } else if let Some(cwd) = chat.cwd.as_deref() {
-                match crate::repos::map_chat_cwd(cwd, &self.repos.scratch_root()) {
-                    Ok(cwd) => self
-                        .repos
-                        .checkout_identity(std::path::Path::new(&cwd))
-                        .await
-                        .is_ok_and(|other| other.id == identity.id),
-                    Err(_) => false,
+            let checkout = chat.checkout_id.as_deref().filter(|id| !id.is_empty());
+            let here = match (checkout, chat.cwd.as_deref()) {
+                (Some(checkout), _) => checkout == identity.id,
+                // Not stamped yet: ask git at most once per folder.
+                (None, Some(cwd)) => {
+                    match crate::repos::map_chat_cwd(cwd, &self.repos.scratch_root()) {
+                        Ok(cwd) => self
+                            .diff_sync
+                            .known_checkout(&cwd)
+                            .await
+                            .is_some_and(|other| other.id == identity.id),
+                        Err(_) => false,
+                    }
                 }
-            } else {
-                false
+                (None, None) => false,
             };
             if here {
                 found.push(chat);
@@ -140,14 +127,6 @@ impl EngineRpc {
         }
     }
 
-    async fn require_idle_folder(
-        &self,
-        chat_id: &str,
-        identity: &CheckoutIdentity,
-    ) -> Result<(), RpcError> {
-        self.require_idle(chat_id, &self.chats_in_checkout(identity).await?)
-    }
-
     async fn restore_code(&self, request: RestoreCodeRequest) -> Result<RestoredCode, RpcError> {
         let RestoreCodeRequest {
             chat_id,
@@ -169,47 +148,27 @@ impl EngineRpc {
         drop(exclusive);
 
         let handle = self.doc_host.open(&chat_id).map_err(failed)?;
-        let message_at = handle
+        let entries = handle
             .doc()
             .read_entries()
-            .map_err(|e| RpcError::Failed(e.to_string()))?
-            .iter()
-            .find(|entry| entry.id == message_id)
-            .map(|entry| entry.created_at)
-            .ok_or_else(|| RpcError::Failed("This message no longer exists.".into()))?;
+            .map_err(|e| RpcError::Failed(e.to_string()))?;
         let marker_id = format!("code-restored:{}", uuid::Uuid::new_v4());
+        let ids: Vec<String> = chats.iter().map(|chat| chat.id.clone()).collect();
+        let show = |restored: &RestoredCode| self.show_code_restore(&handle, restored);
         let (restored, files) = self
             .diff_sync
             .restore_code(
                 &chat_id,
+                &ids,
                 &identity,
                 &message_id,
-                message_at,
+                title(&entries, &message_id),
                 &expected,
                 &marker_id,
+                show,
             )
             .await
             .map_err(failed)?;
-
-        // Its own entry (system role, complete), like a fork's seam.
-        handle
-            .doc()
-            .push_message(&zuse_doc::SessionMessageEntry {
-                duration_ms: None,
-                id: marker_id.clone(),
-                role: zuse_doc::MessageRole::System,
-                parts: vec![zuse_doc::MessagePart::CodeRestored {
-                    id: marker_id,
-                    message_id: restored.message_id.clone(),
-                    message_at: restored.message_at,
-                    undone: restored.undone,
-                }],
-                created_at: chrono::Utc::now().timestamp_millis(),
-                device_id: self.doc_host.device_id().to_owned(),
-                status: Some(zuse_doc::MessageStatus::Complete),
-                continuation_of: None,
-            })
-            .map_err(|e| RpcError::Failed(e.to_string()))?;
         if let Some(runtime) = &self.chat_runtime {
             for chat in &chats {
                 let own = chat.id == chat_id;
@@ -218,19 +177,87 @@ impl EngineRpc {
         }
         Ok(restored)
     }
+
+    /// Write the restore's transcript row (system role, complete, like a
+    /// fork's seam), or bring the one it already has up to date.
+    fn show_code_restore(
+        &self,
+        handle: &crate::doc_host::ChatDocHandle,
+        restored: &RestoredCode,
+    ) -> Result<(), crate::EngineError> {
+        let failed = |error: zuse_doc::DocError| crate::EngineError::Other(error.to_string());
+        let doc = handle.doc();
+        let RestoredCode {
+            marker_id,
+            message_id,
+            title,
+            undone,
+            can_undo,
+        } = restored.clone();
+        if doc
+            .update_code_restore(&marker_id, undone, can_undo)
+            .map_err(failed)?
+        {
+            return Ok(());
+        }
+        doc.push_message(&zuse_doc::SessionMessageEntry {
+            duration_ms: None,
+            id: marker_id.clone(),
+            role: zuse_doc::MessageRole::System,
+            parts: vec![zuse_doc::MessagePart::CodeRestored {
+                id: marker_id,
+                message_id,
+                title,
+                undone,
+                can_undo,
+            }],
+            created_at: chrono::Utc::now().timestamp_millis(),
+            device_id: self.doc_host.device_id().to_owned(),
+            status: Some(zuse_doc::MessageStatus::Complete),
+            continuation_of: None,
+        })
+        .map_err(failed)
+    }
+}
+
+/// What the reply `message_id` answered, as one short line.
+fn title(entries: &[zuse_doc::SessionMessageEntry], message_id: &str) -> String {
+    let asked = entries
+        .iter()
+        .take_while(|entry| entry.id != message_id)
+        .filter(|entry| entry.role == zuse_doc::MessageRole::User)
+        .last();
+    let text = asked.into_iter().flat_map(|entry| &entry.parts);
+    let line = text
+        .filter_map(|part| match part {
+            zuse_doc::MessagePart::Text { text, .. } => {
+                let shown = zuse_protocol::file_mentions::mention_display_text(text);
+                let line = shown.lines().map(str::trim).find(|line| !line.is_empty());
+                line.map(str::to_owned)
+            }
+            _ => None,
+        })
+        .next()
+        .unwrap_or_default();
+    if line.chars().count() <= TITLE_CHARS {
+        return line;
+    }
+    let cut: String = line.chars().take(TITLE_CHARS).collect();
+    format!("{}…", cut.trim_end())
 }
 
 /// What an agent working in the folder reads before its next prompt.
 fn note(restored: &RestoredCode, files: &[RestoreFile], own: bool) -> String {
-    let when = chrono::DateTime::from_timestamp_millis(restored.message_at)
-        .map(|at| at.format("%Y-%m-%d %H:%M UTC").to_string())
-        .unwrap_or_default();
+    let reply = match restored.title.as_str() {
+        "" => "an earlier reply".to_owned(),
+        title => format!("your reply to “{title}”"),
+    };
     let mut text = match (restored.undone, own) {
         (false, true) => format!(
-            "The user restored the files in this folder to how they were after your reply from {when}. Changes made after it are gone from the files."
+            "The user restored the files in this folder to how they were after {reply}. Changes made after it are gone from the files."
         ),
         (true, true) => format!(
-            "The user undid restoring the files in this folder to your reply from {when}. The changes made after that reply are back."
+            "The user undid restoring the files in this folder to {reply}. The changes made after that reply are back."
         ),
         (_, false) => "The user restored files in this folder to an earlier state.".to_owned(),
     };

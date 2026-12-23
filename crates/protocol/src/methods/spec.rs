@@ -691,7 +691,6 @@ pub const METHODS: &[Method] = &[
         .filesystem()
         .feature("checkout discarded"),
     // Not `filesystem()`: a restore takes that lease exclusively to start.
-    m(GET_CODE_RESTORE).device().read(),
     m(PREVIEW_CODE_RESTORE).device().read().deadline(180),
     m(RESTORE_CODE)
         .device()

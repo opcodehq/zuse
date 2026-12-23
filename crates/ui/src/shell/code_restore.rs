@@ -1,8 +1,8 @@
 //! Restoring a chat's code to a reply: ask the engine what would change,
-//! confirm with that list, restore, and fork when asked to. Undo runs the
-//! same way, without the question while nothing changed since.
+//! confirm with that list, restore. Undo runs the same way, without the
+//! question while nothing changed since.
 use super::*;
-use crate::transcript::{CodeRestoreRequest, ForkTarget, restore_error};
+use crate::transcript::{CodeRestoreRequest, restore_error};
 use zuse_protocol::code_restore::{CodeRestorePreview, RestoreChange, RestoredCode};
 
 pub(super) struct CodeRestoreFlow {
@@ -20,66 +20,55 @@ enum Stage {
     Failed(SharedString),
 }
 
-fn files(count: usize) -> String {
-    match count {
-        1 => "1 file".to_owned(),
-        count => format!("{count} files"),
-    }
-}
-
 /// The question's text, from the engine's facts.
-fn description(request: &CodeRestoreRequest, preview: &CodeRestorePreview) -> String {
-    if preview.files.is_empty() {
-        return "The files already match this message.".into();
-    }
-    let count = files(preview.files.len());
-    let verb = if preview.files.len() == 1 {
-        "goes"
+fn description(request: &CodeRestoreRequest, preview: &CodeRestorePreview, cx: &App) -> String {
+    let count = preview.files.len();
+    if count == 0 {
+        tr(cx, msg::native::code_restore_nothing)
+    } else if request.undo {
+        tr(cx, |l| {
+            msg::native::code_restore_undo_files_plural(l, count)
+        })
     } else {
-        "go"
-    };
-    if request.undoes == Some(false) {
-        format!("{count} {verb} back to how they were before the restore. You can take this back.")
-    } else {
-        let place = if request.fork {
-            " in the original chat"
-        } else {
-            ""
-        };
-        format!(
-            "{count} {verb} back to how they were after this message. You can undo this{place}."
-        )
+        tr(cx, |l| msg::native::code_restore_files_plural(l, count))
     }
 }
 
-fn notes(preview: &CodeRestorePreview) -> Vec<String> {
+/// "a, b, c and 4 more".
+fn listed(paths: &[&str], cx: &App) -> String {
+    let named = paths[..paths.len().min(3)].join(", ");
+    match paths.len().saturating_sub(3) {
+        0 => named,
+        more => tr(cx, |l| msg::native::code_restore_more(l, more, named)),
+    }
+}
+
+fn notes(preview: &CodeRestorePreview, cx: &App) -> Vec<String> {
     let mut notes = Vec::new();
     if preview.files.is_empty() {
         return notes;
     }
-    let outside = preview.files.iter().filter(|file| file.outside).count();
-    if outside > 0 {
-        notes.push(format!(
-            "{} also changed outside this chat's turns. Undo brings those edits back too.",
-            files(outside)
-        ));
+    let outside: Vec<&str> = preview
+        .files
+        .iter()
+        .filter(|file| file.outside)
+        .map(|file| file.path.as_str())
+        .collect();
+    if !outside.is_empty() {
+        let files = listed(&outside, cx);
+        notes.push(tr(cx, |l| msg::native::code_restore_outside(l, files)));
     }
     if let Some(branch) = &preview.branch_then {
-        notes.push(format!(
-            "The files were on {branch} then. The current branch stays checked out."
-        ));
+        let branch = branch.as_str();
+        notes.push(tr(cx, |l| msg::native::code_restore_branch(l, branch)));
     }
     if preview.commits_kept {
-        notes.push("Commits stay. Restored files show as uncommitted changes.".into());
+        notes.push(tr(cx, msg::native::code_restore_commits));
     }
-    let left = &preview.left_alone;
+    let left: Vec<&str> = preview.left_alone.iter().map(String::as_str).collect();
     if !left.is_empty() {
-        let named = left.iter().take(3).cloned().collect::<Vec<_>>().join(", ");
-        let more = match left.len().saturating_sub(3) {
-            0 => String::new(),
-            more => format!(" and {more} more"),
-        };
-        notes.push(format!("Left as they are: {named}{more}."));
+        let files = listed(&left, cx);
+        notes.push(tr(cx, |l| msg::native::code_restore_left(l, files)));
     }
     notes
 }
@@ -96,7 +85,7 @@ impl ChatSurface {
         if self.chat.code_restore.as_ref().is_some_and(restoring) {
             return;
         }
-        let shown = request.undoes.is_none();
+        let shown = !request.undo;
         let Some((engine, params)) = self.code_restore_call(&request, cx) else {
             return self.fail_code_restore(request, "Engine is not connected.".into(), cx);
         };
@@ -178,7 +167,6 @@ impl ChatSurface {
         let (request, preview, shown) = (flow.request.clone(), preview.clone(), flow.shown);
         if preview.files.is_empty() {
             self.chat.code_restore = None;
-            self.fork_restored(&request, cx);
             cx.notify();
             return;
         }
@@ -195,7 +183,6 @@ impl ChatSurface {
             let _ = this.update(cx, |this, cx| match answer {
                 Ok(_) => {
                     this.chat.code_restore = None;
-                    this.fork_restored(&asked, cx);
                     cx.notify();
                 }
                 Err(error) => {
@@ -211,23 +198,6 @@ impl ChatSurface {
             task: Some(task),
         });
         cx.notify();
-    }
-
-    fn fork_restored(&mut self, request: &CodeRestoreRequest, cx: &mut Context<Self>) {
-        if !request.fork {
-            return;
-        }
-        let source = self
-            .source()
-            .read(cx)
-            .chats
-            .iter()
-            .find(|chat| chat.id == request.chat_id)
-            .cloned();
-        if let Some(source) = source {
-            let through = Some(request.message_id.clone());
-            self.fork_chat(source, ForkTarget::Conversation, through, cx);
-        }
     }
 
     pub(super) fn code_restore_open(&self) -> bool {
@@ -257,31 +227,31 @@ impl Shell {
         let surface = self.chat_surface.read(cx);
         let flow = surface.chat.code_restore.as_ref().filter(|f| f.shown)?;
         let request = &flow.request;
-        let title = match (request.undoes, request.fork) {
-            (Some(false), _) => "Undo restoring the code?",
-            (Some(true), _) => "Restore the code again?",
-            (None, true) => "Restore code and fork from here?",
-            (None, false) => "Restore code to here?",
+        let title = if matches!(flow.stage, Stage::Failed(_)) {
+            tr(cx, msg::native::code_restore_failed_title)
+        } else if request.undo {
+            tr(cx, msg::native::code_restore_undo_title)
+        } else {
+            tr(cx, msg::native::code_restore_title)
         };
         let (preview, body) = match &flow.stage {
-            Stage::Checking => (None, "Checking the files…".to_owned()),
+            Stage::Checking => (None, tr(cx, msg::native::code_restore_checking)),
             Stage::Failed(reason) => (None, reason.to_string()),
             Stage::Ready(preview) | Stage::Restoring(preview) => {
-                (Some(preview), description(request, preview))
+                (Some(preview), description(request, preview, cx))
             }
         };
         let restoring = matches!(flow.stage, Stage::Restoring(_));
-        let nothing = preview.is_some_and(|preview| preview.files.is_empty());
-        let action = match &flow.stage {
-            Stage::Failed(_) => None,
-            _ if nothing && !request.fork => None,
-            _ if nothing => Some("Fork"),
-            Stage::Restoring(_) if request.undoes == Some(false) => Some("Undoing…"),
-            Stage::Restoring(_) => Some("Restoring…"),
-            _ if request.undoes == Some(false) => Some("Undo"),
-            _ if request.fork => Some("Restore and fork"),
-            _ => Some("Restore"),
-        };
+        // Nothing left to confirm: the one button closes.
+        let done = matches!(flow.stage, Stage::Failed(_))
+            || preview.is_some_and(|preview| preview.files.is_empty());
+        let action = (!done).then(|| {
+            if request.undo {
+                tr(cx, msg::native::code_restore_undo)
+            } else {
+                tr(cx, msg::native::code_restore_confirm)
+            }
+        });
         let ready = matches!(flow.stage, Stage::Ready(_));
 
         let list = preview
@@ -296,10 +266,11 @@ impl Shell {
                     .flex_col()
                     .children(preview.files.iter().map(|file| {
                         let change = match file.change {
-                            RestoreChange::Restored => "Restored",
-                            RestoreChange::Removed => "Removed",
-                            RestoreChange::BroughtBack => "Brought back",
+                            RestoreChange::Restored => tr(cx, msg::native::code_restore_change),
+                            RestoreChange::Removed => tr(cx, msg::native::code_restore_delete),
+                            RestoreChange::BroughtBack => tr(cx, msg::native::code_restore_add),
                         };
+                        let path = SharedString::from(file.path.clone());
                         div()
                             .h(px(24.0))
                             .flex_none()
@@ -309,25 +280,30 @@ impl Shell {
                             .text_size(crate::typography::text_xs())
                             .child(
                                 div()
+                                    .id(SharedString::from(format!("code-restore-{path}")))
                                     .flex_1()
                                     .min_w_0()
                                     .truncate()
                                     .font_family(theme.font_mono.clone())
                                     .text_color(theme.text)
-                                    .child(SharedString::from(file.path.clone())),
+                                    .tip(path.clone())
+                                    .child(path),
                             )
                             .child(div().flex_none().text_color(theme.text_muted).child(change))
                     }))
             });
-        let notes = preview.map(notes).unwrap_or_default();
-        let close = if action.is_none() {
-            SharedString::from("Close")
+        let notes = preview
+            .map(|preview| notes(preview, cx))
+            .unwrap_or_default();
+        let close = if done {
+            tr(cx, msg::common::close)
         } else {
-            tr(cx, msg::common::cancel).into()
+            tr(cx, msg::common::cancel)
         };
         let card = popover::dialog_card(&theme)
+            .w(px(440.0))
             .debug_selector(|| "code-restore-dialog".into())
-            .child(popover::dialog_title(&theme, title))
+            .child(popover::dialog_title(&theme, &title))
             .child(div().mt(px(6.0)).child(popover::dialog_body(&theme, body)))
             .children(list)
             .children(
@@ -347,7 +323,7 @@ impl Shell {
                             })),
                     )
                     .children(action.map(|action| {
-                        popover::btn_primary(&theme, action)
+                        popover::btn_primary(&theme, &action)
                             .id("code-restore-confirm")
                             .when(!ready, |button| button.opacity(0.5))
                             .on_click(cx.listener(|this, _, _, cx| {

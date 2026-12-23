@@ -92,13 +92,16 @@ struct DocPartJson {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     back: Option<bool>,
     /// Code restore (`kind: "codeRestored"`, additive): the reply the files
-    /// went back to, when it was written, and whether this took it back.
+    /// went back to, what it answered, whether this took it back, and
+    /// whether that can still be undone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     message_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    message_at: Option<i64>,
+    title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     undone: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    can_undo: Option<bool>,
     /// Tool output summary (additive — absent on old rows and old writers;
     /// pre-strip writers stored up to 4KB of capped output here).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -280,14 +283,16 @@ fn to_doc_part(part: &MessagePart) -> Result<DocPartJson, DocError> {
         MessagePart::CodeRestored {
             id,
             message_id,
-            message_at,
+            title,
             undone,
+            can_undo,
         } => DocPartJson {
             id: id.clone(),
             kind: "codeRestored".into(),
             message_id: Some(message_id.clone()),
-            message_at: Some(*message_at),
-            undone: undone.then_some(true),
+            title: Some(title.clone()),
+            undone: Some(*undone),
+            can_undo: Some(*can_undo),
             ..Default::default()
         },
     })
@@ -394,8 +399,9 @@ fn from_doc_part(p: DocPartJson) -> MessagePart {
         "codeRestored" => MessagePart::CodeRestored {
             id: p.id,
             message_id: p.message_id.unwrap_or_default(),
-            message_at: p.message_at.unwrap_or_default(),
+            title: p.title.unwrap_or_default(),
             undone: p.undone.unwrap_or(false),
+            can_undo: p.can_undo.unwrap_or(false),
         },
         _ => MessagePart::Text {
             id: p.id,
@@ -830,6 +836,47 @@ impl SessionDoc {
         Ok(false)
     }
 
+    /// Bring the row of a code restore up to date: whether it was taken back,
+    /// and whether it can still be undone. `false` when there is no such row.
+    pub fn update_code_restore(
+        &self,
+        row_id: &str,
+        undone: bool,
+        can_undo: bool,
+    ) -> Result<bool, DocError> {
+        use loro::{Container, ValueOrContainer};
+        let has_id = |map: &LoroMap| {
+            matches!(
+                map.get("id"),
+                Some(ValueOrContainer::Value(LoroValue::String(id))) if id.as_str() == row_id
+            )
+        };
+        let messages = self.doc.get_list("messages");
+        for i in (0..messages.len()).rev() {
+            let Some(ValueOrContainer::Container(Container::Map(entry))) = messages.get(i) else {
+                continue;
+            };
+            if !has_id(&entry) {
+                continue;
+            }
+            let Some(ValueOrContainer::Container(Container::List(parts))) = entry.get("parts")
+            else {
+                return Ok(false);
+            };
+            for j in 0..parts.len() {
+                if let Some(ValueOrContainer::Container(Container::Map(part))) = parts.get(j)
+                    && has_id(&part)
+                {
+                    part.insert("undone", undone)?;
+                    part.insert("canUndo", can_undo)?;
+                    self.doc.commit();
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+
     /// Append an error part to an existing entry (crash recovery: the aborted
     /// entry must SAY why it ended — "Run interrupted by engine restart…" —
     /// not just truncate silently). Returns `false` when no entry matches.
@@ -1192,6 +1239,7 @@ fn push_part(parts: &LoroList, part: &MessagePart) -> Result<(), DocError> {
         ("sourceTitle", &doc_part.source_title),
         ("destination", &doc_part.destination),
         ("messageId", &doc_part.message_id),
+        ("title", &doc_part.title),
     ] {
         if let Some(value) = value {
             map.insert(key, value.as_str())?;
@@ -1200,11 +1248,11 @@ fn push_part(parts: &LoroList, part: &MessagePart) -> Result<(), DocError> {
     if let Some(back) = doc_part.back {
         map.insert("back", back)?;
     }
-    if let Some(message_at) = doc_part.message_at {
-        map.insert("messageAt", message_at)?;
-    }
     if let Some(undone) = doc_part.undone {
         map.insert("undone", undone)?;
+    }
+    if let Some(can_undo) = doc_part.can_undo {
+        map.insert("canUndo", can_undo)?;
     }
     if let Some(output) = &doc_part.output {
         map.insert("output", output.as_str())?;
@@ -1902,16 +1950,17 @@ mod tests {
     #[test]
     fn a_code_restore_round_trips_through_the_doc() {
         let doc = SessionDoc::init("chat-1").unwrap();
-        let part = |undone| MessagePart::CodeRestored {
+        let part = |undone, can_undo| MessagePart::CodeRestored {
             id: "restore".into(),
             message_id: "reply".into(),
-            message_at: 1_700_000_000_000,
+            title: "Fix the login".into(),
             undone,
+            can_undo,
         };
         doc.push_message(&SessionMessageEntry {
             id: "restore".into(),
             role: MessageRole::System,
-            parts: vec![part(false), part(true)],
+            parts: vec![part(false, true)],
             created_at: 1,
             device_id: "dev".into(),
             status: Some(MessageStatus::Complete),
@@ -1919,8 +1968,11 @@ mod tests {
             duration_ms: None,
         })
         .unwrap();
-        let entries = doc.read_entries().unwrap();
-        assert_eq!(entries[0].parts, [part(false), part(true)]);
+        let parts = || doc.read_entries().unwrap()[0].parts.clone();
+        assert_eq!(parts(), [part(false, true)]);
+        assert!(doc.update_code_restore("restore", true, false).unwrap());
+        assert_eq!(parts(), [part(true, false)]);
+        assert!(!doc.update_code_restore("other", true, false).unwrap());
     }
 
     #[test]

@@ -218,6 +218,9 @@ struct DiffSyncInner {
     /// chat_id → tree at the start of the turn now running, for its saved end
     /// (see [`restore`]). Unlike `turn_trees`, a steer does not replace it.
     turn_starts: Mutex<HashMap<String, TurnSnapshot>>,
+    /// chat_id → held while its saved turns are written or read. Taken after
+    /// the turn gate, so packing never holds up the next prompt.
+    history_gates: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// Monotonic per-chat turn capture generation so a superseded background
     /// `persist_latest` never overwrites a newer turn's saved record.
     turn_gens: Mutex<HashMap<String, u64>>,
@@ -388,6 +391,7 @@ impl CheckoutDiffSync {
                 statuses_tx: watch::channel(Vec::new()).0,
                 turn_trees: Mutex::new(HashMap::new()),
                 turn_starts: Mutex::new(HashMap::new()),
+                history_gates: Mutex::new(HashMap::new()),
                 turn_gates: Mutex::new(HashMap::new()),
                 turn_gens: Mutex::new(HashMap::new()),
                 persist_gates: Mutex::new(HashMap::new()),

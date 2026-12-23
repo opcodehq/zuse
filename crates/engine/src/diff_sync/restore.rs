@@ -8,9 +8,10 @@
 //!
 //! What a restore touches: tracked files and untracked files git does not
 //! ignore, exactly the set a snapshot holds. It never touches the index, HEAD
-//! or the branch, ignored files, submodules and nested repositories, or
+//! or the branch, untracked files git ignores, submodules and nested repositories, or
 //! untracked content too large for a snapshot. Undo is the same operation
 //! aimed at the point saved right before the files were written.
+use super::turn_snapshot::exact::{exact, write_exact};
 use super::turn_snapshot::history::{self, Point, Restored};
 use super::*;
 use turn_snapshot::{snapshot_tree_onto, snapshot_tree_with};
@@ -28,14 +29,19 @@ const PRUNED: &str = "The saved files for this message are no longer in the repo
 
 struct Planned {
     path: Vec<u8>,
+    /// Its blob in the target, for a regular file.
+    blob: Option<String>,
     change: RestoreChange,
 }
 
 struct Plan {
+    /// Byte for byte, as `current` is.
     target: TreeSnapshot,
-    /// The folder now, layered on `target`: every path `target` holds is in
+    /// The folder now, layered on the target: every path that holds is in
     /// it as it is on disk, even one that is ignored by now.
     current: TreeSnapshot,
+    /// The same, as git stores it.
+    stored: TreeSnapshot,
     files: Vec<Planned>,
     left_alone: Vec<String>,
 }
@@ -43,6 +49,7 @@ struct Plan {
 struct Change {
     old_mode: Vec<u8>,
     new_mode: Vec<u8>,
+    new_blob: Vec<u8>,
     path: Vec<u8>,
 }
 
@@ -79,20 +86,24 @@ async fn tree_changes(
         changes.push(Change {
             old_mode: old.strip_prefix(b":").unwrap_or(old).to_vec(),
             new_mode: new.to_vec(),
+            new_blob: parts.nth(1).unwrap_or_default().to_vec(),
             path: path.to_vec(),
         });
     }
     Ok(changes)
 }
 
-/// `created`: files the restore being undone created, to be removed again.
+/// `stored` is the target as git stores it. `created`: files the restore
+/// being undone created, to be removed again.
 async fn plan(
     repos: &Repos,
     root: &Path,
     target: TreeSnapshot,
+    stored: &TreeSnapshot,
     created: &[Vec<u8>],
 ) -> Result<Plan, EngineError> {
-    let current = snapshot_tree_with(repos, root, Some(&target), created).await?;
+    let stored = snapshot_tree_with(repos, root, Some(stored), created).await?;
+    let current = exact(root, &stored).await?;
     let mut files = Vec::new();
     let mut left_alone: Vec<String> = Vec::new();
     for change in tree_changes(root, current.tree(), target.tree(), &current).await? {
@@ -111,6 +122,10 @@ async fn plan(
             } else {
                 RestoreChange::Restored
             },
+            blob: change
+                .new_mode
+                .starts_with(b"100")
+                .then(|| String::from_utf8_lossy(&change.new_blob).into_owned()),
             path: change.path,
         });
     }
@@ -137,6 +152,7 @@ async fn plan(
     let plan = Plan {
         target,
         current,
+        stored,
         files,
         left_alone,
     };
@@ -318,14 +334,17 @@ async fn write_files(root: &Path, repos: &Repos, plan: &Plan) -> Result<(), Engi
         return Ok(());
     }
     let scratch = tempfile::tempdir_in(repos.data_dir())?;
+    let index = scratch.path().join("index");
+    let args = ["checkout-index", "-f", "-z", "--stdin"];
     plan.target
-        .checkout_index(
-            root,
-            &scratch.path().join("index"),
-            &["checkout-index", "-f", "-z", "--stdin"],
-            writes,
-        )
-        .await
+        .checkout_index(root, &index, &args, writes)
+        .await?;
+    let regular: Vec<(Vec<u8>, String)> = plan
+        .files
+        .iter()
+        .filter_map(|file| Some((file.path.clone(), file.blob.clone()?)))
+        .collect();
+    write_exact(root, &plan.target, &index, &regular).await
 }
 
 /// `remove_dir` refuses a folder with files, so this can only drop empty ones.
@@ -340,11 +359,15 @@ fn remove_empty_folders(path: &Path) -> std::io::Result<()> {
 }
 
 /// Write the plan and check it took. Returns the folder's state afterwards,
-/// layered on the state before, so Undo can tell whether it is unchanged.
-async fn apply(repos: &Repos, root: &Path, plan: &Plan) -> Result<TreeSnapshot, EngineError> {
-    let written = write_files(root, repos, plan).await;
-    let after = snapshot_tree_with(repos, root, Some(&plan.current), &plan.created()).await?;
-    written?;
+/// as git stores it and byte for byte, layered on the state before.
+async fn apply(
+    repos: &Repos,
+    root: &Path,
+    plan: &Plan,
+) -> Result<(TreeSnapshot, TreeSnapshot), EngineError> {
+    write_files(root, repos, plan).await?;
+    let stored = snapshot_tree_with(repos, root, Some(&plan.stored), &plan.created()).await?;
+    let after = exact(root, &stored).await?;
     // `after` can only see the target's objects through the store of
     // `current`, which is layered on it.
     let wrong: HashSet<Vec<u8>> = tree_changes(root, after.tree(), plan.target.tree(), &after)
@@ -355,7 +378,7 @@ async fn apply(repos: &Repos, root: &Path, plan: &Plan) -> Result<TreeSnapshot, 
     if plan.files.iter().any(|file| wrong.contains(&file.path)) {
         return Err(EngineError::Other("some files could not be written".into()));
     }
-    Ok(after)
+    Ok((stored, after))
 }
 
 impl Plan {
@@ -367,6 +390,12 @@ impl Plan {
             .map(|file| file.path.clone())
             .collect()
     }
+}
+
+/// Whether going to point `at` only undoes the chat's last restore: the files
+/// are exactly as it left them.
+fn takes_back_only(log: &history::Log, at: usize, plan: &Plan) -> bool {
+    at + 1 == log.points.len() && log.points[at].left.as_deref() == Some(plan.current.tree())
 }
 
 fn created_by(point: &Point) -> &[Vec<u8>] {
@@ -390,21 +419,44 @@ impl CheckoutDiffSync {
         let gate = self.turn_gate(&chat_id).lock_owned().await;
         let this = self.clone();
         tokio::spawn(async move {
-            let _gate = gate;
             let before = lock(&this.inner.turn_starts).remove(&chat_id);
-            if let Err(error) = this.save_turn_end(&chat_id, &cwd, message_id, before).await {
+            let saved = this.capture_turn_end(&cwd, message_id, before).await;
+            // Join the history's queue before letting go of the turn gate:
+            // whoever takes both next then finds this point written.
+            let mut history = Box::pin(this.history_gate(&chat_id).lock_owned());
+            let ready = futures::poll!(&mut history);
+            drop(gate);
+            let _history = match ready {
+                std::task::Poll::Ready(guard) => guard,
+                std::task::Poll::Pending => history.await,
+            };
+            let data = this.inner.repos.data_dir();
+            let recorded = match saved {
+                Ok((point, snapshot)) => {
+                    let root = point.root.clone();
+                    history::record(data, &chat_id, &root, point, &snapshot, true).await
+                }
+                Err(error) => Err(error),
+            };
+            if let Err(error) = recorded {
                 tracing::debug!(chat = %chat_id, %error, "diff-sync: turn end not saved");
             }
         });
     }
 
-    async fn save_turn_end(
+    fn history_gate(&self, chat_id: &str) -> Arc<tokio::sync::Mutex<()>> {
+        lock(&self.inner.history_gates)
+            .entry(chat_id.to_owned())
+            .or_default()
+            .clone()
+    }
+
+    async fn capture_turn_end(
         &self,
-        chat_id: &str,
         cwd: &str,
         message_id: String,
         before: Option<TurnSnapshot>,
-    ) -> Result<(), EngineError> {
+    ) -> Result<(Point, TreeSnapshot), EngineError> {
         let repos = &self.inner.repos;
         let root = repos.checkout_identity(Path::new(cwd)).await?.root;
         let before = before.filter(|start| start.root == root);
@@ -413,17 +465,17 @@ impl CheckoutDiffSync {
         let point = Point {
             id: message_id,
             at: chrono::Utc::now(),
-            tree: after.tree().to_owned(),
+            tree: exact(&root, &after).await?.tree().to_owned(),
             skipped: after.skipped().to_vec(),
             head: head(&root).await,
             branch: repos.current_branch(&root).await.ok(),
             before: base.map(|tree| tree.tree().to_owned()),
             after: Some(after.tree().to_owned()),
+            left: None,
             restored: None,
-            root: root.clone(),
+            root,
         };
-        let snapshots: Vec<&TreeSnapshot> = base.into_iter().chain([&after]).collect();
-        history::record(repos.data_dir(), chat_id, &root, point, &snapshots, true).await
+        Ok((point, after))
     }
 
     /// The saved state for `message_id` in the checkout at `root`, or why
@@ -447,23 +499,10 @@ impl CheckoutDiffSync {
             return unavailable(MOVED);
         }
         let snapshot = log.snapshot(data, &log.points[at])?;
-        if history::missing_objects(root, &snapshot).await {
+        if history::missing_objects(root, &snapshot, &log.points[at]).await {
             return unavailable(PRUNED);
         }
         Ok((log, at, snapshot))
-    }
-
-    /// Whether the code can go back to `message_id`. Cheap: no snapshot.
-    pub async fn check_restore(
-        &self,
-        chat_id: &str,
-        identity: &CheckoutIdentity,
-        message_id: &str,
-    ) -> Result<(), EngineError> {
-        let _gate = self.turn_gate(chat_id).lock_owned().await;
-        self.restore_point(chat_id, &identity.root, message_id)
-            .await
-            .map(|_| ())
     }
 
     pub async fn preview_restore(
@@ -473,10 +512,12 @@ impl CheckoutDiffSync {
         message_id: &str,
     ) -> Result<CodeRestorePreview, EngineError> {
         let _gate = self.turn_gate(chat_id).lock_owned().await;
+        let _history = self.history_gate(chat_id).lock_owned().await;
         let root = &identity.root;
         let (log, at, target) = self.restore_point(chat_id, root, message_id).await?;
         let point = &log.points[at];
-        let plan = plan(&self.inner.repos, root, target, created_by(point)).await?;
+        let stored = target.with_tree(point.stored().to_owned());
+        let plan = plan(&self.inner.repos, root, target, &stored, created_by(point)).await?;
 
         // Every stretch between two recorded events since the point, and the
         // one up to now, holds changes no turn of this chat made.
@@ -485,7 +526,7 @@ impl CheckoutDiffSync {
         let later = log.points[at + 1..].iter().filter(|p| &p.root == root);
         let stretches = later
             .map(|p| (p.before.as_deref(), p.after.as_deref()))
-            .chain([(Some(plan.current.tree()), None)]);
+            .chain([(Some(plan.stored.tree()), None)]);
         for (before, after) in stretches {
             if let (Some(from), Some(to)) = (last, before)
                 && from != to
@@ -499,10 +540,7 @@ impl CheckoutDiffSync {
         let branch = self.inner.repos.current_branch(root).await.ok();
         Ok(CodeRestorePreview {
             expected: plan.current.tree().to_owned(),
-            // Only a restore's own Undo skips the question, and only while
-            // the files are exactly as that restore left them.
-            confirm: point.restored.is_none()
-                || point.after.as_deref() != Some(plan.current.tree()),
+            confirm: !takes_back_only(&log, at, &plan),
             commits_kept: now != point.head,
             branch_then: point.branch.clone().filter(|_| branch != point.branch),
             files: plan
@@ -518,26 +556,41 @@ impl CheckoutDiffSync {
         })
     }
 
-    /// Restore the files, having saved the current ones under `marker_id`.
-    /// The caller keeps the checkout's chats from starting a turn meanwhile.
+    /// Restore the files, having saved the current ones under `marker_id` and
+    /// had `show` write the row that offers them back. `chats` are all
+    /// that work in the checkout; the caller keeps them from starting a turn
+    /// meanwhile. Undoing the last restore while nothing changed since loses
+    /// nothing, so that saves nothing and needs no row of its own.
+    #[allow(clippy::too_many_arguments)]
     pub async fn restore_code(
         &self,
         chat_id: &str,
+        chats: &[String],
         identity: &CheckoutIdentity,
         message_id: &str,
-        message_at: i64,
+        title: String,
         expected: &str,
         marker_id: &str,
+        show: impl Fn(&RestoredCode) -> Result<(), EngineError> + Send + Sync,
     ) -> Result<(RestoredCode, Vec<RestoreFile>), EngineError> {
-        let _gate = self.turn_gate(chat_id).lock_owned().await;
+        // A turn's end is still being saved after its chat reads as idle.
+        let mut gates = Vec::new();
+        let all: std::collections::BTreeSet<&str> =
+            chats.iter().map(String::as_str).chain([chat_id]).collect();
+        for chat in all {
+            gates.push(self.turn_gate(chat).lock_owned().await);
+        }
+        let _history = self.history_gate(chat_id).lock_owned().await;
         let inner = &self.inner;
         let root = &identity.root;
         let _discard = inner.discard_lock.lock().await;
         let (log, at, target) = self.restore_point(chat_id, root, message_id).await?;
-        let plan = plan(&inner.repos, root, target, created_by(&log.points[at])).await?;
+        let from = &log.points[at];
+        let stored = target.with_tree(from.stored().to_owned());
+        let plan = plan(&inner.repos, root, target, &stored, created_by(from)).await?;
         if plan.current.tree() != expected {
             return Err(EngineError::Other(
-                "The files changed while this was open. Check the list again.".into(),
+                "The files changed while this was open. Close this and try again.".into(),
             ));
         }
         if plan.files.is_empty() {
@@ -545,8 +598,9 @@ impl CheckoutDiffSync {
                 "The files already match this message.".into(),
             ));
         }
+        let plain = takes_back_only(&log, at, &plan);
         // Undoing a restore names the message that restore was for.
-        let restored = match &log.points[at].restored {
+        let restored = match &from.restored {
             Some(earlier) => Restored {
                 undone: !earlier.undone,
                 created: plan.created(),
@@ -554,11 +608,19 @@ impl CheckoutDiffSync {
             },
             None => Restored {
                 message_id: message_id.to_owned(),
-                message_at,
+                title,
                 undone: false,
                 created: plan.created(),
             },
         };
+        let answer = RestoredCode {
+            marker_id: if plain { message_id } else { marker_id }.to_owned(),
+            message_id: restored.message_id.clone(),
+            title: restored.title.clone(),
+            undone: restored.undone,
+            can_undo: !plain,
+        };
+        let data = inner.repos.data_dir();
         let mut point = Point {
             id: marker_id.to_owned(),
             at: chrono::Utc::now(),
@@ -566,35 +628,63 @@ impl CheckoutDiffSync {
             skipped: plan.current.skipped().to_vec(),
             head: head(root).await,
             branch: inner.repos.current_branch(root).await.ok(),
-            before: Some(plan.current.tree().to_owned()),
+            before: Some(plan.stored.tree().to_owned()),
             after: None,
-            restored: Some(restored.clone()),
+            left: None,
+            restored: Some(restored),
             root: root.clone(),
         };
-        let data = inner.repos.data_dir();
-        // On disk before the first file changes: this is what Undo restores.
-        history::record(data, chat_id, root, point.clone(), &[&plan.current], false).await?;
-        let after = match apply(&inner.repos, root, &plan).await {
+        if !plain {
+            // On disk, and offered in the transcript, before the first file
+            // changes: whatever happens next, Undo can reach it.
+            history::record(data, chat_id, root, point.clone(), &plan.current, false).await?;
+            show(&answer)?;
+        }
+        let (stored, after) = match apply(&inner.repos, root, &plan).await {
             Ok(after) => after,
             Err(error) => {
+                tracing::warn!(chat = %chat_id, %error, "restoring files failed");
                 let put_back = async {
-                    let back =
-                        self::plan(&inner.repos, root, plan.current.clone(), &plan.created())
-                            .await?;
+                    let back = self::plan(
+                        &inner.repos,
+                        root,
+                        plan.current.clone(),
+                        &plan.stored,
+                        &plan.created(),
+                    )
+                    .await?;
                     apply(&inner.repos, root, &back).await
                 };
-                return Err(EngineError::Other(match put_back.await {
-                    Ok(_) => format!("Nothing was changed: {error}."),
-                    Err(_) => format!(
-                        "Only some files were restored: {error}. The files from before are saved; restore again after fixing this."
-                    ),
-                }));
+                let message = if put_back.await.is_ok() {
+                    if !plain {
+                        let row = RestoredCode {
+                            undone: !answer.undone,
+                            can_undo: false,
+                            ..answer
+                        };
+                        let _ = show(&row);
+                        let _ = history::remove(data, chat_id, marker_id);
+                    }
+                    "Some files could not be written, so nothing was changed."
+                } else {
+                    "Some files could not be written, and some were restored. Undo in the chat brings back the files from before."
+                };
+                return Err(EngineError::Other(message.into()));
             }
         };
-        point.after = Some(after.tree().to_owned());
-        // The files are restored either way; without this, Undo only asks
-        // first.
-        if let Err(error) = history::record(data, chat_id, root, point, &[&after], false).await {
+        if plain {
+            show(&answer)?;
+        }
+        // The files are restored either way: without this, Undo only asks
+        // before it runs.
+        let recorded = if plain {
+            history::remove(data, chat_id, message_id)
+        } else {
+            point.after = Some(stored.tree().to_owned());
+            point.left = Some(after.tree().to_owned());
+            history::record(data, chat_id, root, point, &after, false).await
+        };
+        if let Err(error) = recorded {
             tracing::warn!(chat = %chat_id, %error, "restored state could not be saved");
         }
         let entry = lock(&inner.entries).get(&identity.id).cloned();
@@ -611,13 +701,12 @@ impl CheckoutDiffSync {
                 outside: false,
             })
             .collect();
-        let restored = RestoredCode {
-            marker_id: marker_id.to_owned(),
-            message_id: restored.message_id,
-            message_at: restored.message_at,
-            undone: restored.undone,
-        };
-        Ok((restored, files))
+        Ok((answer, files))
+    }
+
+    /// The checkout a folder is in, without asking git when it is known.
+    pub(crate) async fn known_checkout(&self, cwd: &str) -> Option<CheckoutIdentity> {
+        resolve_identity(&self.inner, cwd, false).await
     }
 
     /// A deleted chat takes its saved states with it.

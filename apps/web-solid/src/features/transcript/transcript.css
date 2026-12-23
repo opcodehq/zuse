@@ -159,12 +159,11 @@
 .t-fork-label { flex: none; font-size: var(--text-xs); color: color-mix(in srgb, var(--text-muted) 70%, transparent); }
 .t-fork-title { text-align: center; font-size: var(--text-sm); font-weight: 500; color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
+.t-fork-rule > .t-fork-label.ws-truncate { flex: 0 1 auto; }
 .t-fork-rule > .t-link-button { flex: none; height: auto; background: none; color: var(--text-muted); }
 .t-fork-rule > .t-link-button:hover { color: var(--text); }
 
-/* Restoring code: the reply's menu and the confirmation's file list */
-.t-restore-menu { max-width: 280px; }
-.t-restore-menu .menu-label { padding-bottom: 6px; line-height: 16px; }
+/* Restoring code: the confirmation's file list */
 .t-restore-file { display: flex; align-items: center; gap: 12px; height: 24px; color: var(--text); font: var(--text-xs) var(--font-mono); }
 .t-restore-change { flex: none; color: var(--text-muted); font-family: var(--font-sans); }
 .t-restore-note { margin: 8px 0 0; font-size: var(--text-sm); color: var(--text-muted); }

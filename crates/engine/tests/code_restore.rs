@@ -9,9 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use zuse_doc::{MessagePart, MessageRole, MessageStatus};
 use zuse_engine::{EngineCore, HarnessRegistry};
-use zuse_protocol::code_restore::{
-    CodeRestorePreview, CodeRestoreStatus, RestoreChange, RestoredCode,
-};
+use zuse_protocol::code_restore::{CodeRestorePreview, RestoreChange, RestoredCode};
 use zuse_protocol::{
     AgentEvent, DoneStatus, HarnessId, Model, ReasoningLevel, RunRequest, SandboxLevel,
     SteeringMode,
@@ -221,11 +219,15 @@ impl World {
     }
 
     async fn send(&self, chat: &str, work: impl FnOnce(&Path) + Send + 'static) {
+        self.ask(chat, "Go on", work).await;
+    }
+
+    async fn ask(&self, chat: &str, prompt: &str, work: impl FnOnce(&Path) + Send + 'static) {
         self.script.turns.lock().unwrap().push_back(Box::new(work));
         let request = RunRequest {
             plan: false,
             mcp: None,
-            prompt: "Go on".into(),
+            prompt: prompt.into(),
             harness: Some(HarnessId::Mock),
             model: None,
             reasoning: None,
@@ -263,24 +265,49 @@ impl World {
         self.send("chat", work).await;
         for _ in 0..1_000 {
             let replies = self.replies("chat");
-            if replies.len() > before && self.status(&replies[before]).await.unavailable.is_none() {
+            if replies.len() > before && self.refusal(&replies[before]).await.is_none() {
                 return replies[before].clone();
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         let last = self.replies("chat").pop().unwrap_or_default();
-        panic!("the turn was not saved: {:?}", self.status(&last).await);
+        panic!("the turn was not saved: {:?}", self.refusal(&last).await);
     }
 
     fn at(&self, message: &str) -> serde_json::Value {
         serde_json::json!({ "chatId": "chat", "messageId": message })
     }
 
-    async fn status(&self, message: &str) -> CodeRestoreStatus {
+    /// Why the code cannot go back to `message` right now.
+    async fn refusal(&self, message: &str) -> Option<String> {
         self.client
-            .call_as(methods::GET_CODE_RESTORE, self.at(message))
+            .call(methods::PREVIEW_CODE_RESTORE, self.at(message))
             .await
+            .err()
+            .map(|error| error.to_string())
+    }
+
+    /// The restore rows in the transcript: (id, undone, can be undone).
+    fn rows(&self) -> Vec<(String, bool, bool)> {
+        let entries = self
+            .core
+            .doc_host
+            .open("chat")
             .unwrap()
+            .doc()
+            .read_entries();
+        let parts = entries.unwrap().into_iter().flat_map(|entry| entry.parts);
+        parts
+            .filter_map(|part| match part {
+                MessagePart::CodeRestored {
+                    id,
+                    undone,
+                    can_undo,
+                    ..
+                } => Some((id, undone, can_undo)),
+                _ => None,
+            })
+            .collect()
     }
 
     async fn preview(&self, message: &str) -> CodeRestorePreview {
@@ -398,10 +425,12 @@ async fn the_folder_goes_back_to_the_reply_and_undo_returns_every_byte() {
         .unwrap();
     assert!(undone.undone && undone.message_id == first);
     assert_eq!(disk(root), later);
+    // The restore's own row says so, and has nothing left to offer.
+    assert_eq!(undone.marker_id, restored.marker_id);
+    assert_eq!(world.rows(), [(restored.marker_id, true, false)]);
 
-    // The undo can itself be taken back.
-    let (_, again) = world.restore(&undone.marker_id).await;
-    assert!(!again.undone);
+    // The reply still offers it.
+    world.restore(&first).await;
     assert_eq!(disk(root), expected);
     world.dispose().await;
 }
@@ -440,8 +469,16 @@ async fn edits_made_by_hand_are_named_and_come_back_with_undo() {
         .await
         .unwrap();
     assert_eq!(disk(root), later);
-    world.restore(&undone.marker_id).await;
+    // Those edits are reachable from a row of their own, the first ones too.
+    let (one, two) = (restored.marker_id, undone.marker_id);
+    let both = [(one.clone(), false, true), (two.clone(), true, true)];
+    assert_eq!(world.rows(), both);
+    world.restore(&two).await;
     assert_eq!(std::fs::read(root.join("after.txt")).unwrap(), b"after\n");
+    let rows = [(one.clone(), false, true), (two, false, false)];
+    assert_eq!(world.rows(), rows);
+    world.restore(&one).await;
+    assert_eq!(disk(root), later);
     world.dispose().await;
 }
 
@@ -594,9 +631,8 @@ async fn nested_repositories_and_large_untracked_files_are_left_alone() {
 async fn a_restore_waits_for_no_one_and_says_why_it_is_unavailable() {
     let world = World::new();
     let first = world.turn(|cwd| write(cwd, "src/app.txt", "two\n")).await;
-    let reason = |status: CodeRestoreStatus| status.unavailable.unwrap_or_default();
 
-    let unknown = reason(world.status("no-such-message").await);
+    let unknown = world.refusal("no-such-message").await.unwrap();
     assert!(unknown.contains("not saved after this message"));
 
     // A turn running in this chat, then in another chat of the same folder.
@@ -615,18 +651,18 @@ async fn a_restore_waits_for_no_one_and_says_why_it_is_unavailable() {
         world
             .send(chat, |cwd| write(cwd, "src/app.txt", "held\n"))
             .await;
-        let running = reason(world.status(&first).await);
+        let running = world.refusal(&first).await.unwrap();
         assert!(running.contains(expected), "{running}");
         let error = world.apply(&first, "anything").await.unwrap_err();
         assert!(error.contains(expected), "{error}");
         release.notify_one();
         for _ in 0..500 {
-            if world.status(&first).await.unavailable.is_none() {
+            if world.refusal(&first).await.is_none() {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        assert_eq!(world.status(&first).await.unavailable, None);
+        assert_eq!(world.refusal(&first).await, None);
     }
 
     // The commit the saved state leans on is gone from the repository.
@@ -637,7 +673,7 @@ async fn a_restore_waits_for_no_one_and_says_why_it_is_unavailable() {
     git(&world.root, &["branch", "-D", "main"]);
     git(&world.root, &["reflog", "expire", "--expire=now", "--all"]);
     git(&world.root, &["gc", "-q", "--prune=now"]);
-    let pruned = reason(world.status(&first).await);
+    let pruned = world.refusal(&first).await.unwrap();
     assert!(pruned.contains("no longer in the repository"), "{pruned}");
     world.dispose().await;
 }
@@ -663,7 +699,7 @@ async fn saved_turns_survive_a_restart_and_repository_cleanup() {
         .await;
     git(&world.root, &["gc", "-q", "--prune=now"]);
     let world = world.restart().await;
-    assert_eq!(world.status(&first).await.unavailable, None);
+    assert_eq!(world.refusal(&first).await, None);
     world.restore(&first).await;
     assert_eq!(disk(&world.root), then);
     world.dispose().await;
@@ -677,7 +713,7 @@ async fn only_recent_turns_are_kept_and_the_kept_ones_still_restore() {
         let text = format!("turn {turn}\n");
         replies.push(world.turn(move |cwd| write(cwd, "src/app.txt", text)).await);
     }
-    let old = world.status(&replies[0]).await.unavailable.unwrap();
+    let old = world.refusal(&replies[0]).await.unwrap();
     assert!(old.contains("too far back"), "{old}");
     world.restore(&replies[20]).await;
     assert_eq!(
@@ -704,8 +740,8 @@ async fn the_transcript_shows_the_restore_and_the_agent_hears_about_it_once() {
     assert_eq!(marker.role, MessageRole::System);
     assert!(matches!(
         &marker.parts[..],
-        [MessagePart::CodeRestored { id, message_id, undone: false, .. }]
-            if *id == restored.marker_id && *message_id == first
+        [MessagePart::CodeRestored { id, message_id, title, undone: false, can_undo: true }]
+            if *id == restored.marker_id && *message_id == first && title == "Go on"
     ));
     world.turn(|_| {}).await;
     world.turn(|_| {}).await;
@@ -719,33 +755,156 @@ async fn the_transcript_shows_the_restore_and_the_agent_hears_about_it_once() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_fork_can_stop_at_the_restored_reply() {
+async fn line_endings_come_back_exactly_whatever_git_would_store() {
     let world = World::new();
-    let first = world.turn(|cwd| write(cwd, "src/app.txt", "two\n")).await;
-    world.turn(|cwd| write(cwd, "src/app.txt", "three\n")).await;
-    world.restore(&first).await;
-    let fork = world
-        .client
-        .call_as::<zuse_protocol::Chat>(
-            methods::FORK_SIDE_CHAT,
-            serde_json::json!({
-                "chatId": "fork",
-                "sourceChatId": "chat",
-                "throughMessageId": first,
-                "placement": { "kind": "conversation" },
-            }),
-        )
-        .await
-        .unwrap();
-    assert_eq!(fork.id, "fork");
-    assert_eq!(world.replies("fork"), [first.clone()]);
-    let missing = world
-        .client
-        .call(
-            methods::FORK_SIDE_CHAT,
-            serde_json::json!({ "chatId": "x", "sourceChatId": "chat", "throughMessageId": "no" }),
-        )
+    let root = &world.root;
+    git(root, &["config", "core.autocrlf", "input"]);
+    write(
+        root,
+        ".gitattributes",
+        "*.txt text=auto\n*.lf text eol=crlf\n",
+    );
+    let first = world
+        .turn(|cwd| {
+            write(cwd, "windows.txt", "a\r\nb\r\n");
+            write(cwd, "mixed.txt", "a\r\nb\nc\r\n");
+            write(cwd, "unix.lf", "a\nb\n");
+            write(cwd, "same.txt", "kept\r\n");
+        })
         .await;
-    assert!(missing.is_err());
+    let then = disk(root);
+    world
+        .turn(|cwd| {
+            write(cwd, "windows.txt", "a\nb\nchanged\n");
+            // Only the line endings differ.
+            write(cwd, "mixed.txt", "a\nb\nc\n");
+            write(cwd, "unix.lf", "a\r\nchanged\r\n");
+        })
+        .await;
+    let later = disk(root);
+    let (preview, restored) = world.restore(&first).await;
+    let listed: Vec<_> = changes(&preview).into_keys().collect();
+    assert_eq!(listed, ["mixed.txt", "unix.lf", "windows.txt"]);
+    assert!(preview.files.iter().all(|file| !file.outside));
+    assert_eq!(disk(root), then);
+    let undo = world.preview(&restored.marker_id).await;
+    assert!(!undo.confirm);
+    world.restore(&restored.marker_id).await;
+    assert_eq!(disk(root), later);
+    world.dispose().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn tracked_files_that_are_ignored_go_back_too() {
+    let world = World::new();
+    let root = &world.root;
+    write(root, "build/tracked.js", "one\n");
+    git(root, &["add", "-f", "build/tracked.js"]);
+    git(root, &["commit", "-m", "tracked though ignored"]);
+    // Uncommitted changes, so the snapshot starts from an empty index.
+    write(root, "loose.txt", "loose\n");
+    let first = world.turn(|cwd| write(cwd, "src/app.txt", "two\n")).await;
+    world
+        .turn(|cwd| {
+            write(cwd, "build/tracked.js", "two\n");
+            write(cwd, "build/untracked.o", "object");
+        })
+        .await;
+    let (preview, _) = world.restore(&first).await;
+    assert_eq!(
+        changes(&preview),
+        BTreeMap::from([("build/tracked.js", RestoreChange::Restored)])
+    );
+    assert_eq!(
+        std::fs::read(root.join("build/tracked.js")).unwrap(),
+        b"one\n"
+    );
+    assert!(root.join("build/untracked.o").exists());
+    world.dispose().await;
+}
+
+/// Files in a folder that cannot be written fail the restore.
+#[cfg(unix)]
+fn allow_writes(folder: &Path, allow: bool) {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = if allow { 0o755 } else { 0o555 };
+    std::fs::set_permissions(folder, std::fs::Permissions::from_mode(mode)).unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_restore_puts_the_files_back() {
+    let world = World::new();
+    let root = &world.root;
+    let first = world.turn(|cwd| write(cwd, "locked/a.txt", "then\n")).await;
+    world
+        .turn(|cwd| {
+            write(cwd, "locked/a.txt", "now\n");
+            write(cwd, "created.txt", "x\n");
+        })
+        .await;
+    write(root, "src/app.txt", "by hand\n");
+    let before = disk(root);
+    let preview = world.preview(&first).await;
+    allow_writes(&root.join("locked"), false);
+    let error = world.apply(&first, &preview.expected).await.unwrap_err();
+    allow_writes(&root.join("locked"), true);
+    assert!(error.contains("nothing was changed"), "{error}");
+    assert_eq!(disk(root), before);
+    assert!(matches!(&world.rows()[..], [(_, true, false)]));
+    world.restore(&first).await;
+    world.dispose().await;
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restore_that_stops_halfway_can_still_be_undone() {
+    let world = World::new();
+    let root = &world.root;
+    let first = world
+        .turn(|cwd| {
+            write(cwd, "locked/a.txt", "then\n");
+            write(cwd, "open/keep.txt", "keep\n");
+        })
+        .await;
+    world
+        .turn(|cwd| {
+            write(cwd, "locked/a.txt", "now\n");
+            write(cwd, "open/created.txt", "x\n");
+        })
+        .await;
+    write(root, "open/created.txt", "edited by hand\n");
+    let before = disk(root);
+    let preview = world.preview(&first).await;
+
+    // Writing `locked` fails, and by the time the files are put back the
+    // removed one cannot be created again either.
+    allow_writes(&root.join("locked"), false);
+    let open = root.join("open");
+    let watcher = std::thread::spawn(move || {
+        for _ in 0..20_000 {
+            if !open.join("created.txt").exists() {
+                allow_writes(&open, false);
+                return;
+            }
+            std::thread::sleep(Duration::from_micros(500));
+        }
+        panic!("the restore never started");
+    });
+    let error = world.apply(&first, &preview.expected).await.unwrap_err();
+    watcher.join().unwrap();
+    allow_writes(&root.join("locked"), true);
+    allow_writes(&root.join("open"), true);
+    assert!(error.contains("Undo in the chat"), "{error}");
+    assert_ne!(disk(root), before);
+
+    // The row was written before the files were, also across a restart.
+    let world = world.restart().await;
+    let rows = world.rows();
+    let [(row, false, true)] = &rows[..] else {
+        panic!("{rows:?}");
+    };
+    world.restore(row).await;
+    assert_eq!(disk(&world.root), before);
     world.dispose().await;
 }

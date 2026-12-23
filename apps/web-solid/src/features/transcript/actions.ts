@@ -11,7 +11,7 @@ import { createEffect, createRoot, createStore } from "solid-js";
 
 const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
-export function failure(action: string, error: unknown) {
+function failure(action: string, error: unknown) {
   // A dropped connection mid-mutation may still have applied it; never resend on the user's behalf.
   if (error instanceof RpcError && error.outcomeUnknown) toast(`${action} may have completed. Check before trying again.`, "danger");
   else toast(`${action} failed: ${errorText(error)}`, "danger");
@@ -96,8 +96,8 @@ export function forkMenu(isCloud: boolean): ForkMenuOption[] {
 
 let forking = false;
 
-/** Fork `chatId` through its latest completed response, or through the reply `through`, and open the copy (desktop `fork_chat`). */
-export async function forkChat(chatId: string, target: ForkTarget, through?: string) {
+/** Fork `chatId` through its latest completed response and open the copy (desktop `fork_chat`). */
+export async function forkChat(chatId: string, target: ForkTarget) {
   const source = state.chats[chatId];
   if (!source || forking) return;
   forking = true;
@@ -123,7 +123,6 @@ export async function forkChat(chatId: string, target: ForkTarget, through?: str
       chatId: crypto.randomUUID(),
       sourceChatId: chatId,
       placement,
-      throughMessageId: through,
       targetDeviceId: source.deviceId,
     });
     if (chat?.id) openChat(chat.id);

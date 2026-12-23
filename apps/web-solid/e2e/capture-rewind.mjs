@@ -60,6 +60,16 @@ case "$prompt" in
     ${put("test/greet.test.js", 'import { greet } from "../src/greet.js";\n\nconsole.assert(greet("Ada", { loud: true }) === "HELLO, ADA!");\n')}
     rm docs/notes.md
     ${say("Added a `loud` option with a test. I also removed `docs/notes.md`, which nothing linked to.")};;
+  *"Generate the messages"*)
+    git switch -q -c messages
+    for code in de en es fi fr hu it ja ko nl pl pt sv tr; do
+      dir="src/localization/generated/messages/production/$code"
+      mkdir -p "$dir"
+      echo "{ \\"hello\\": \\"$code\\" }" > "$dir/command-line-greeting-messages.json"
+    done
+    git add -A
+    git -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm "Generate the messages"
+    ${say("Generated the messages for 14 languages and committed them on a `messages` branch.")};;
   *"Run the full test suite"*)
     sleep 12
     ${say("All tests pass.")};;
@@ -98,17 +108,21 @@ const replied = async (text) => {
   await page.waitFor(`!document.querySelector("[aria-label^='Stop']")`, 30000);
   await sleep(1500); // the files are saved just after the reply ends
 };
-/** Open the Restore menu of the reply containing `text`. */
-const openMenu = async (text) => {
+/** Point at the Restore button of the reply containing `text`. */
+const aim = async (text) => {
   const row = `[...document.querySelectorAll("[aria-label='Restore code']")].find((b) => { for (let e = b.parentElement; e && !e.querySelector(".cmp-input"); e = e.parentElement) if (e.innerText.includes(${q(text)})) return e.querySelectorAll("[aria-label='Restore code']").length === 1; })`;
   await page.waitFor(`!!${row}`);
   await page.eval(`(() => { const b = ${row}; b.scrollIntoView({ block: "center" }); document.querySelector("[data-rewind]")?.removeAttribute("data-rewind"); b.setAttribute("data-rewind", ""); return true })()`);
   await sleep(300);
-  await page.press("[data-rewind]");
-  await page.waitFor(`!!document.querySelector(".t-restore-menu")`);
+  const at = await page.eval(`(() => { const r = document.querySelector("[data-rewind]").getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 } })()`);
+  await page.call("Input.dispatchMouseEvent", { type: "mouseMoved", ...at });
 };
+const openDialog = async (text) => { await aim(text); await page.press("[data-rewind]"); };
+const dialog = `document.querySelector("[role=dialog]")?.innerText`;
+const files = (n) => page.waitFor(`document.querySelectorAll(".t-restore-file").length === ${n}`);
+const rows = `window.__zuse.state.transcript.messages.flatMap((m) => m.parts).filter((p) => p.kind === "codeRestored").map((p) => [!!p.undone, !!p.canUndo].join())`;
+const rowsAre = (...want) => page.waitFor(`JSON.stringify(${rows}) === ${q(JSON.stringify(want))}`);
 const changes = `document.querySelector("#ws-surface-changes").innerText`;
-const marker = (undone) => `!!window.__zuse.state.transcript.messages.flatMap((m) => m.parts).filter((p) => p.kind === "codeRestored").filter((p, i, all) => i === all.length - 1 && !!p.undone === ${undone}).length`;
 
 try {
   engine = await startEngine({ assets, env: { HOME: join(scratch, "home") } });
@@ -152,25 +166,25 @@ try {
     await shot("changes-before");
   });
 
-  await step("the reply's menu", async () => {
-    await openMenu("now lives in");
-    await page.waitFor(`!document.querySelector(".t-restore-menu [data-disabled]")`);
-    await shot("restore-menu");
+  await step("the reply's button", async () => {
+    await aim("now lives in");
+    await shot("restore-button");
   });
 
   await step("the confirmation lists every file", async () => {
-    await press(".t-restore-menu .menu-item", "Restore code to here");
-    await page.waitFor(`document.querySelectorAll(".t-restore-file").length === 5`);
-    const list = await page.eval(`document.querySelector("[aria-label='Files that change']").innerText`);
-    for (const name of ["README.md", "src/greet.js", "src/shout.js", "test/greet.test.js", "docs/notes.md"]) expect(list.includes(name), `${name} listed in ${list}`);
-    expect(await page.eval(`document.querySelector("[role=dialog]").innerText.includes("outside this chat's turns")`), "the hand edit is called out");
+    await page.press("[data-rewind]");
+    await files(5);
+    const text = await page.eval(dialog);
+    for (const name of ["README.md", "src/greet.js", "src/shout.js", "test/greet.test.js", "docs/notes.md"]) expect(text.includes(name), `${name} listed in ${text}`);
+    expect(text.includes("Also edited outside this chat: README.md."), "the hand edit is named");
     expect(read("README.md") === edited, "nothing changed before confirming");
     await shot("confirm-files");
   });
 
   await step("restoring puts the files back", async () => {
     await press("[role=dialog] button", "Restore");
-    await page.waitFor(marker(false));
+    await rowsAre("false,true");
+    await page.waitFor(`!${dialog}`);
     expect(read("src/greet.js") === GREET, "greet.js is as the first turn left it");
     expect(read("src/shout.js") === null && read("test/greet.test.js") === null, "later files are gone");
     expect(read("docs/notes.md")?.startsWith("# Notes"), "the deleted file is back");
@@ -179,41 +193,52 @@ try {
     await shot("restored-with-undo");
   });
 
-  await step("undo brings everything back exactly", async () => {
+  await step("undo asks first once something else changed", async () => {
+    write("docs/ideas.md", "Greet in other languages too.\n");
     await press(".t-fork-rule .t-link-button", "Undo");
-    await page.waitFor(marker(true));
+    await files(6);
+    expect((await page.eval(dialog)).includes("Undo the restore?"), "the question names the undo");
+    await shot("undo-after-an-edit");
+    await press("[role=dialog] button", "Cancel");
+    rmSync(file("docs/ideas.md"));
+  });
+
+  await step("undo brings everything back exactly, in the same row", async () => {
+    await press(".t-fork-rule .t-link-button", "Undo");
+    await rowsAre("true,false");
     for (const [name, text] of Object.entries(before)) expect(read(name) === text, `${name} is back`);
-    await page.waitFor(`document.body.innerText.includes("Code restore undone")`);
     await page.waitFor(`${changes}.includes("shout.js")`);
+    expect((await page.eval(`document.querySelectorAll(".t-fork-rule .t-link-button").length`)) === 0, "nothing is left to undo");
     await shot("after-undo");
   });
 
   await step("a running turn holds it back, and the agent was told", async () => {
     await send("Run the full test suite");
     await page.waitFor(`!!document.querySelector("[aria-label^='Stop']")`);
-    await openMenu("now lives in");
-    await page.waitFor(`!!document.querySelector(".t-restore-menu .menu-label")`);
+    await openDialog("now lives in");
+    await page.waitFor(`${dialog}?.includes("Couldn't restore code")`);
     await shot("unavailable-while-running");
-    await page.key("Escape", "Escape", 27);
+    await press("[role=dialog] button", "Close");
     await replied("All tests pass");
     const told = readFileSync(prompts, "utf8").trim().split("\n").at(-1);
-    expect(/restor/i.test(told), "the next prompt mentions the restore");
+    expect(told.includes("restored the files in this folder"), "the next prompt mentions the restore");
   });
 
-  await step("restore and fork, in the other theme", async () => {
+  await step("a long list, another branch and the other theme", async () => {
+    await send("Generate the messages for every language");
+    await replied("Generated the messages");
     await page.eval(`(() => { document.documentElement.dataset.theme = document.documentElement.dataset.theme === "light" ? "dark" : "light"; return true })()`);
-    await openMenu("now lives in");
-    await page.waitFor(`!document.querySelector(".t-restore-menu [data-disabled]")`);
-    const source = await page.eval(`window.__zuse.view.selectedChatId`);
-    await press(".t-restore-menu .menu-item", "Restore code and fork from here");
-    await page.waitFor(`document.querySelectorAll(".t-restore-file").length === 5`);
-    await shot("confirm-fork-other-theme");
-    await press("[role=dialog] button", "Restore and fork");
-    await page.waitFor(`window.__zuse.view.selectedChatId !== ${q(source)}`);
-    await page.waitFor(`${texts("assistant")}.length > 0`);
-    expect(!(await page.eval(`document.querySelector(".cmp-input").closest("main, .app").innerText.includes("Added a loud option with a test")`)), "the fork ends at the reply");
-    expect(read("src/greet.js") === GREET && read("src/shout.js") === null, "the code matches the fork");
-    await shot("forked-other-theme");
+    await openDialog("now lives in");
+    await files(19);
+    const text = await page.eval(dialog);
+    expect(text.includes("The files were on main then.") && text.includes("Commits stay."), text);
+    await shot("long-list-other-theme");
+    await press("[role=dialog] button", "Restore");
+    await rowsAre("true,false", "false,true");
+    await page.waitFor(`!${dialog}`);
+    expect(read("src/greet.js") === GREET && git("branch", "--show-current").trim() === "messages", "files went back, the branch did not");
+    await page.waitFor(`${changes}.includes("greet.js")`);
+    await shot("restored-other-theme");
   });
   const errors = page.errors.filter((e) => !/favicon/.test(e));
   if (errors.length) console.log("console errors:", errors);

@@ -114,18 +114,17 @@ impl ChatSurface {
             .update(cx, |composer, cx| composer.show_error(message, cx));
     }
 
-    /// Fork `source` through its latest completed response, or through the
-    /// reply `through`, and open the copy. [`ForkTarget::Conversation`] lands
-    /// as a new tab of the source's thread, in the same checkout.
-    /// [`ForkTarget::Thread`] lands as a thread of its own: in a Git project
-    /// the copy first gets a fresh worktree off the source's branch (created,
-    /// and its setup action started, the way a new chat's "New worktree" is),
-    /// elsewhere it stays in the source's folder.
+    /// Fork `source` through its latest completed response and open the
+    /// copy. [`ForkTarget::Conversation`] lands as a new tab of the source's
+    /// thread, in the same checkout. [`ForkTarget::Thread`] lands as a thread
+    /// of its own: in a Git project the copy first gets a fresh worktree off
+    /// the source's branch (created, and its setup action started, the way a
+    /// new chat's "New worktree" is), elsewhere it stays in the source's
+    /// folder.
     pub(super) fn fork_chat(
         &mut self,
         source: zuse_protocol::Chat,
         target: ForkTarget,
-        through: Option<String>,
         cx: &mut Context<Self>,
     ) {
         if self.chat.side_chat_creating {
@@ -211,7 +210,6 @@ impl ChatSurface {
                 "chatId": uuid::Uuid::new_v4().to_string(),
                 "sourceChatId": source.id,
                 "placement": placement,
-                "throughMessageId": through,
                 "targetDeviceId": device,
             });
             let result = engine

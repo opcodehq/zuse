@@ -112,7 +112,7 @@ export type MessagePart =
   | { kind: "input"; id: string; requestId: string; questions: unknown[]; resolved?: boolean }
   | { kind: "error"; id: string; message: string }
   | { kind: "fork"; id: string; sourceChatId: string; sourceTitle: string }
-  | { kind: "codeRestored"; id: string; messageId: string; messageAt: number; undone?: boolean };
+  | { kind: "codeRestored"; id: string; messageId: string; title: string; undone?: boolean; canUndo?: boolean };
 
 export interface SessionMessageEntry {
   id: string;

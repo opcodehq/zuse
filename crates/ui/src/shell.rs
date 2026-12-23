@@ -6139,7 +6139,7 @@ impl ChatSurface {
                     .find(|chat| &chat.id == chat_id)
                     .cloned();
                 if let Some(source) = source {
-                    self.fork_chat(source, *target, None, cx);
+                    self.fork_chat(source, *target, cx);
                 }
             }
             TranscriptEvent::RestoreCode(request) => self.open_code_restore(request.clone(), cx),

@@ -3609,7 +3609,7 @@ impl EngineRpc {
         }
         if matches!(
             method,
-            methods::GET_CODE_RESTORE | methods::PREVIEW_CODE_RESTORE | methods::RESTORE_CODE
+            methods::PREVIEW_CODE_RESTORE | methods::RESTORE_CODE
         ) {
             return self.code_restore(method, params).await;
         }
@@ -5109,10 +5109,6 @@ impl EngineRpc {
                     /// side chat's parent so the copy lists as a sibling.
                     #[serde(default)]
                     parent_chat_id: Option<String>,
-                    /// The last reply the copy keeps; the latest completed
-                    /// one when absent.
-                    #[serde(default)]
-                    through_message_id: Option<String>,
                     /// Where the copy lands; a side chat when absent.
                     #[serde(default)]
                     placement: ForkPlacement,
@@ -5202,14 +5198,7 @@ impl EngineRpc {
                     .iter()
                     .rposition(|entry| {
                         entry.role == zuse_doc::MessageRole::Assistant
-                            && match &p.through_message_id {
-                                // A stopped reply is a fine place to end.
-                                Some(id) => {
-                                    *id == entry.id
-                                        && entry.status != Some(zuse_doc::MessageStatus::Streaming)
-                                }
-                                None => entry.status == Some(zuse_doc::MessageStatus::Complete),
-                            }
+                            && entry.status == Some(zuse_doc::MessageStatus::Complete)
                     })
                     .ok_or_else(|| {
                         RpcError::Failed("Wait for a completed response before forking".into())

@@ -1,22 +1,13 @@
 //! Restoring a chat's files to how they were after one of its replies.
 use serde::{Deserialize, Serialize};
 
-/// `GetCodeRestore` and `PreviewCodeRestore`. `message_id` is a reply, or the
+/// `PreviewCodeRestore`. `message_id` is a reply, or the
 /// row an earlier restore left, which undoes that restore.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CodeRestoreTarget {
     pub chat_id: String,
     pub message_id: String,
-}
-
-/// Whether a restore can be offered right now.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CodeRestoreStatus {
-    /// Why not, in words for the person. Absent when it can.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub unavailable: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -73,11 +64,14 @@ pub struct RestoreCodeRequest {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RestoredCode {
-    /// Transcript entry of the restore; restoring to it undoes it.
+    /// Transcript entry of the restore; restoring to it undoes it. An Undo
+    /// that loses nothing changes the row of the restore it takes back.
     pub marker_id: String,
     pub message_id: String,
-    /// When the restored-to reply was written, in epoch milliseconds.
-    pub message_at: i64,
+    /// What the restored-to reply answered, shortened to a line.
+    pub title: String,
     /// This was the undo of a restore.
     pub undone: bool,
+    /// The files it replaced are saved under the row.
+    pub can_undo: bool,
 }

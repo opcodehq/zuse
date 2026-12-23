@@ -31,6 +31,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
+pub(super) mod exact;
 pub(super) mod history;
 mod persistence;
 pub(super) use persistence::{forget as forget_saved, load as load_saved, sweep_saved};
@@ -98,6 +99,14 @@ impl TreeSnapshot {
 
     pub(in crate::diff_sync) fn skipped(&self) -> &[Vec<u8>] {
         &self.skipped
+    }
+
+    /// Another tree of the same store.
+    pub(in crate::diff_sync) fn with_tree(&self, tree: String) -> Self {
+        Self {
+            tree,
+            ..self.clone()
+        }
     }
 
     /// Run git on `root` with a throwaway index that holds this tree.
@@ -488,8 +497,29 @@ async fn write_snapshot(
             String::from_utf8_lossy(&added.stderr).trim()
         )));
     }
+    // `add -A` into a fresh index passes over a tracked file that an ignore
+    // rule covers: it looks untracked there.
+    let tracked = capture_git(
+        root,
+        &[
+            "ls-files",
+            "-z",
+            "--cached",
+            "--ignored",
+            "--exclude-standard",
+        ],
+        MAX_UNTRACKED_LISTING_BYTES,
+    )
+    .await?;
+    if tracked.truncated {
+        return Err(EngineError::Other(
+            "too many tracked paths are ignored to snapshot".into(),
+        ));
+    }
+    let tracked = split_nul(&tracked.stdout);
     let forced: Vec<u8> = forced
         .iter()
+        .chain(&tracked)
         .filter(|path| {
             std::fs::symlink_metadata(root.join(path_argument(path))).is_ok_and(|m| !m.is_dir())
         })

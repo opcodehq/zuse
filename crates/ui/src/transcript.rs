@@ -1383,10 +1383,11 @@ pub enum RowKind {
     Moved {
         label: SharedString,
     },
-    /// The code went back to the reply written `at`, or that was `undone`.
+    /// The code went back to the reply to `title`, or that was `undone`.
     CodeRestored {
-        at: SharedString,
+        title: SharedString,
         undone: bool,
+        can_undo: bool,
     },
     /// The pull request this turn opened, followed live by
     /// [`crate::pull_request_card::PullRequestCard`].
@@ -2514,18 +2515,20 @@ pub fn rows_for_entry(
                     }
                     MessagePart::CodeRestored {
                         id: part_id,
-                        message_at,
+                        title,
                         undone,
+                        can_undo,
                         ..
                     } => {
-                        let at = format_timestamp(*message_at, &chrono::Local);
+                        let version = format!("{title}{undone}{can_undo}");
                         rows.push(Row {
                             id: format!("{}#{}", entry.id, part_id).into(),
-                            version: fnv1a(at.as_bytes()),
+                            version: fnv1a(version.as_bytes()),
                             turn_start: false,
                             kind: RowKind::CodeRestored {
-                                at: at.into(),
+                                title: title.clone().into(),
                                 undone: *undone,
+                                can_undo: *can_undo,
                             },
                             entry_id: entry_id.clone(),
                             timestamp: None,
@@ -4682,9 +4685,6 @@ pub struct Transcript {
     /// Right-click menu over any transcript image (Copy path / Copy image).
     image_menu: crate::popover::Popup<ImageMenu>,
     image_menu_focus: gpui::FocusHandle,
-    /// A reply's Restore menu, anchored to its footer button.
-    restore_menu: crate::popover::Popup<code_restore::RestoreMenu>,
-    restore_menu_focus: gpui::FocusHandle,
     /// A reply's Fork menu, anchored to its footer button.
     fork_menu: crate::popover::Popup<ForkMenu>,
     reaction_menu: Option<SharedString>,
@@ -4783,7 +4783,7 @@ pub enum TranscriptEvent {
         chat_id: String,
         target: ForkTarget,
     },
-    /// A reply's Restore menu, or a restore row's Undo.
+    /// A reply's Restore button, or a restore row's Undo.
     RestoreCode(CodeRestoreRequest),
     /// The find bar closed; focus returns to the composer.
     FindClosed,
@@ -5306,8 +5306,6 @@ impl Transcript {
             tool_images: Default::default(),
             image_menu: Default::default(),
             image_menu_focus: cx.focus_handle(),
-            restore_menu: Default::default(),
-            restore_menu_focus: cx.focus_handle(),
             fork_menu: Default::default(),
             reaction_menu: None,
             saving_reactions: HashSet::new(),
@@ -6829,7 +6827,6 @@ impl Transcript {
             self.highlights.entries.clear();
             self.copied_message = None;
             self.copied_message_clear = None;
-            self.restore_menu = Default::default();
             self.fork_menu = Default::default();
             self.reaction_menu = None;
             self.list.reset(0);
@@ -10690,10 +10687,6 @@ impl Transcript {
             .fork_menu
             .get()
             .is_some_and(|menu| menu.entry_id == row.entry_id);
-        let restore_menu_here = self
-            .restore_menu
-            .get()
-            .is_some_and(|menu| menu.entry_id == row.entry_id);
         let worked_secs = self
             .row_model
             .worked_secs(&row.entry_id)
@@ -10762,11 +10755,8 @@ impl Transcript {
                 // picks a new tab in this thread or a new thread.
                 let restore = fork_chat_id
                     .clone()
-                    .filter(|_| !is_user_row)
-                    .map(|chat_id| {
-                        let entry_id = copy_entry_id.clone();
-                        self.restore_button(entry_id, chat_id, restore_menu_here, theme, cx)
-                    });
+                    .filter(|chat_id| !is_user_row && self.can_restore_code(chat_id, cx))
+                    .map(|chat_id| self.restore_button(copy_entry_id.clone(), chat_id, theme, cx));
                 let fork = fork_chat_id.filter(|_| !is_user_row).map(|chat_id| {
                     let fade_key = format!("fork-message-hover-{copy_entry_id}");
                     let entry_id = copy_entry_id.clone();
@@ -10819,7 +10809,7 @@ impl Transcript {
                     .flex_row()
                     .items_center()
                     .gap(px(Theme::SPACE_SM));
-                let visible = hovered || fork_menu_here || restore_menu_here || reaction_open;
+                let visible = hovered || fork_menu_here || reaction_open;
                 let (actions, reaction) = actions.unzip();
                 if beside {
                     // Keep actions and the selected reaction inside the reserved
@@ -10842,8 +10832,8 @@ impl Transcript {
                     .child(timestamp)
                     .children(actions)
                     .children(copy)
-                    .children(restore)
-                    .children(fork);
+                    .children(fork)
+                    .children(restore);
                 div()
                     .h(px(Theme::SPACE_SM + Theme::SPACE_MD * 2.0))
                     .pt(px(Theme::SPACE_SM))
@@ -11541,9 +11531,11 @@ impl Transcript {
             RowKind::ErrorChip { message } => error_chip(message.clone(), &theme),
             RowKind::ForkMarker { source_title, .. } => fork_marker(source_title.clone(), &theme),
             RowKind::Moved { label } => labeled_rule(label.clone().into_any_element(), &theme),
-            RowKind::CodeRestored { at, undone } => {
-                self.render_code_restored(&row, at, *undone, &theme, cx)
-            }
+            RowKind::CodeRestored {
+                title,
+                undone,
+                can_undo,
+            } => self.render_code_restored(&row, title, *undone, *can_undo, &theme, cx),
             RowKind::PullRequestCard { opened } => {
                 self.render_pull_request_card(&row.id, opened, cx)
             }

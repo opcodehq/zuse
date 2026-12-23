@@ -37,16 +37,20 @@ pub(in crate::diff_sync) struct Point {
     pub id: String,
     pub root: PathBuf,
     pub at: chrono::DateTime<chrono::Utc>,
-    /// The state this point brings back.
+    /// The state this point brings back, byte for byte (see [`exact`]).
     pub tree: String,
     #[serde(default)]
     pub skipped: Vec<Vec<u8>>,
     pub head: Option<String>,
     pub branch: Option<String>,
     /// The folder before and after the event, for telling which files changed
-    /// between events. A turn ends in `tree`; a restore starts from it.
+    /// between events, as git stores them. A turn ends in this point's state;
+    /// a restore starts from it.
     pub before: Option<String>,
     pub after: Option<String>,
+    /// A restore's point: the state it left, byte for byte.
+    #[serde(default)]
+    pub left: Option<String>,
     /// Set on a restore's point: what it restored.
     #[serde(default)]
     pub restored: Option<Restored>,
@@ -56,7 +60,7 @@ pub(in crate::diff_sync) struct Point {
 #[serde(rename_all = "camelCase")]
 pub(in crate::diff_sync) struct Restored {
     pub message_id: String,
-    pub message_at: i64,
+    pub title: String,
     pub undone: bool,
     /// Files it created. Undo removes them even where git ignores them now.
     #[serde(default)]
@@ -98,6 +102,29 @@ fn is_tree(value: &str) -> bool {
     matches!(value.len(), 40 | 64) && value.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
+impl Point {
+    /// Its state as git stores it.
+    pub(in crate::diff_sync) fn stored(&self) -> &str {
+        let stored = match self.restored {
+            Some(_) => &self.before,
+            None => &self.after,
+        };
+        stored.as_deref().unwrap_or(&self.tree)
+    }
+
+    fn trees(&self) -> impl Iterator<Item = &str> {
+        [
+            Some(&self.tree),
+            self.before.as_ref(),
+            self.after.as_ref(),
+            self.left.as_ref(),
+        ]
+        .into_iter()
+        .flatten()
+        .map(String::as_str)
+    }
+}
+
 /// The chat's points; `None` when it has none or they cannot be read.
 pub(in crate::diff_sync) fn read(data: &Path, chat: &str) -> Option<Log> {
     let path = chat_dir(data, chat).join("log.json");
@@ -108,16 +135,7 @@ pub(in crate::diff_sync) fn read(data: &Path, chat: &str) -> Option<Log> {
     let valid = log.version == 1
         && log.chat_id == chat
         && uuid::Uuid::parse_str(&log.store_id).is_ok()
-        && log.points.iter().all(|point| {
-            [
-                Some(&point.tree),
-                point.before.as_ref(),
-                point.after.as_ref(),
-            ]
-            .into_iter()
-            .flatten()
-            .all(|tree| is_tree(tree))
-        });
+        && log.points.iter().all(|point| point.trees().all(is_tree));
     valid.then_some(log)
 }
 
@@ -164,18 +182,7 @@ impl Log {
     }
 
     fn trees(&self) -> std::collections::BTreeSet<&str> {
-        self.points
-            .iter()
-            .flat_map(|point| {
-                [
-                    Some(&point.tree),
-                    point.before.as_ref(),
-                    point.after.as_ref(),
-                ]
-            })
-            .flatten()
-            .map(String::as_str)
-            .collect()
+        self.points.iter().flat_map(Point::trees).collect()
     }
 
     fn save(&self, data: &Path) -> Result<(), EngineError> {
@@ -198,8 +205,17 @@ impl Log {
     }
 }
 
-/// Save `point` and the objects of `snapshots` it names. A point with an
-/// existing id replaces it. The files are on disk when this returns. `trim`
+/// Drop one point. Its objects go with the next compaction.
+pub(in crate::diff_sync) fn remove(data: &Path, chat: &str, id: &str) -> Result<(), EngineError> {
+    let Some(mut log) = read(data, chat) else {
+        return Ok(());
+    };
+    log.points.retain(|point| point.id != id);
+    log.save(data)
+}
+
+/// Save `point`, whose trees `snapshot` can read. A point with an existing id
+/// replaces it. The files are on disk when this returns. `trim`
 /// drops points over the limits, which invalidates earlier [`TreeSnapshot`]s
 /// of this chat.
 pub(in crate::diff_sync) async fn record(
@@ -207,7 +223,7 @@ pub(in crate::diff_sync) async fn record(
     chat: &str,
     root: &Path,
     point: Point,
-    snapshots: &[&TreeSnapshot],
+    snapshot: &TreeSnapshot,
     trim: bool,
 ) -> Result<(), EngineError> {
     let repository_objects = repository_objects(root).await?;
@@ -230,23 +246,25 @@ pub(in crate::diff_sync) async fn record(
     private_dir(&chat_dir(data, chat))?;
     private_dir(&store.objects_dir().join("pack"))?;
     let known: Vec<String> = log.trees().into_iter().map(str::to_owned).collect();
-    for snapshot in snapshots {
+    let trees: Vec<&str> = point
+        .trees()
+        .filter(|tree| !known.iter().any(|known| known == tree))
+        .collect();
+    // A turn that changed no file has nothing new to save.
+    if !trees.is_empty() {
         let mut alternates = snapshot.store.alternates.clone();
         alternates.push(ALTERNATES_SEPARATOR.to_string());
         alternates.push(alternates_value(&[&store.objects_dir()]));
         let objects = snapshot.store.objects_dir();
-        let write = |known: Vec<String>| {
-            let (alternates, objects, store) = (alternates.clone(), objects.clone(), &store);
-            let head = point.head.clone();
-            async move {
-                let head = head.as_deref().into_iter();
-                let trees = [snapshot.tree()];
-                pack(root, &objects, &alternates, store, &trees, head, &known).await
-            }
+        let write = |known: &[String]| {
+            let head = point.head.as_deref().into_iter();
+            let known = known.to_vec();
+            let (objects, alternates, store, trees) = (&objects, &alternates, &store, &trees);
+            async move { pack(root, objects, alternates, store, trees, head, &known).await }
         };
         // An older point git can no longer read must not stop newer ones.
-        if write(known.clone()).await.is_err() {
-            write(Vec::new()).await?;
+        if write(&known).await.is_err() {
+            write(&[]).await?;
         }
     }
     log.points.retain(|other| other.id != point.id);
@@ -396,11 +414,21 @@ async fn pack(
     Ok(())
 }
 
-/// Whether git can no longer read all of `snapshot`.
-pub(in crate::diff_sync) async fn missing_objects(root: &Path, snapshot: &TreeSnapshot) -> bool {
+/// Whether git can no longer read all of a point's state.
+pub(in crate::diff_sync) async fn missing_objects(
+    root: &Path,
+    snapshot: &TreeSnapshot,
+    point: &Point,
+) -> bool {
     super::super::capture_git_in(
         root,
-        &["rev-list", "--objects", "--quiet", snapshot.tree()],
+        &[
+            "rev-list",
+            "--objects",
+            "--quiet",
+            &point.tree,
+            point.stored(),
+        ],
         1024,
         Some(snapshot),
     )

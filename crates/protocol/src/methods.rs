@@ -265,10 +265,8 @@ pub const GET_CHECKOUT_DIFF: &str = "GetCheckoutDiff";
 /// Permanently restore one chat-owned checkout to its current HEAD and
 /// remove only its untracked, non-ignored paths.
 pub const DISCARD_WORKING_TREE: &str = "DiscardWorkingTree";
-/// Whether a chat's files can go back to one of its replies:
-/// `code_restore::CodeRestoreTarget` → `CodeRestoreStatus`.
-pub const GET_CODE_RESTORE: &str = "GetCodeRestore";
-/// What that would change: `CodeRestoreTarget` → `CodeRestorePreview`.
+/// What putting a chat's files back to one of its replies would change:
+/// `code_restore::CodeRestoreTarget` → `CodeRestorePreview`.
 pub const PREVIEW_CODE_RESTORE: &str = "PreviewCodeRestore";
 /// Do it: `RestoreCodeRequest` → `RestoredCode`. Leaves a transcript entry
 /// that undoes it when restored to.

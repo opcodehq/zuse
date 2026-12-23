@@ -5,7 +5,7 @@
 ### Added
 
 - Claude Fable 5.2, Sonnet 5.6 and Sonnet 5.5.
-- Restore the code to how it was after a message. Zuse lists the files first, you can undo it, and you can continue in a fork from there.
+- Restore the code to how it was after a message. Zuse lists the files first, and you can undo it.
 
 ### Changed
 

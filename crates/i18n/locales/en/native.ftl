@@ -941,26 +941,76 @@ native-background_work_open_agent = Open agent
 # Context: composer, caption under an attached context card's title (for example a pull request under review).
 native-context_for_message = Context for this message
 
-# Context: a reply's footer button, and the menu it opens.
+# Context: a reply's footer button; puts the project's files back to how they were after that reply.
 native-code_restore = Restore code
 
-# Context: menu item under a reply; puts the project's files back to how they were after that reply.
-native-code_restore_here = Restore code to here
+# Context: transcript divider after restoring files. $title is the start of the user's message the files went back to.
+native-code_restore_done = Code restored to “{ $title }”
 
-# Context: menu item under a reply; also continues in a new conversation that ends at that reply.
-native-code_restore_fork = Restore code and fork from here
-
-# Context: transcript divider after restoring files. $at is the reply's date and time.
-native-code_restore_done = Code restored to the message from { $at }
+# Context: the same divider when that message's text is not known.
+native-code_restore_done_untitled = Code restored to an earlier message
 
 # Context: transcript divider after undoing a restore of files.
 native-code_restore_undone = Code restore undone
 
-# Context: button on the transcript divider of a restore.
+# Context: button on a restore's transcript divider, and in the dialog that confirms it.
 native-code_restore_undo = Undo
-
-# Context: button on the transcript divider of an undone restore; restores the files again.
-native-code_restore_again = Restore again
 
 # Context: shown when the chat's computer runs a version without this feature.
 native-code_restore_old_device = This chat's device is running an older Zuse. Update it to restore code.
+
+# Context: title of the dialog that confirms restoring files.
+native-code_restore_title = Restore code to this message?
+
+# Context: title of the dialog that confirms undoing a restore.
+native-code_restore_undo_title = Undo the restore?
+
+# Context: title of the dialog when restoring files is not possible or failed; the reason follows.
+native-code_restore_failed_title = Couldn't restore code
+
+# Context: button that restores the listed files.
+native-code_restore_confirm = Restore
+
+# Context: dialog text while the list of files is being made.
+native-code_restore_checking = Checking the files…
+
+# Context: dialog text when no file would change.
+native-code_restore_nothing = The files already match.
+
+# Context: dialog text above the list of files. $count (number): files listed.
+native-code_restore_files_plural =
+    { $count ->
+        [one] 1 file goes back to how it was after this message. You can undo this.
+       *[other] { $count } files go back to how they were after this message. You can undo this.
+    }
+
+# Context: the same when undoing a restore. $count (number): files listed.
+native-code_restore_undo_files_plural =
+    { $count ->
+        [one] 1 file goes back to how it was before the restore. You can undo this.
+       *[other] { $count } files go back to how they were before the restore. You can undo this.
+    }
+
+# Context: beside a listed file: its content will change.
+native-code_restore_change = Change
+
+# Context: beside a listed file: it will be deleted.
+native-code_restore_delete = Delete
+
+# Context: beside a listed file: it will be created again.
+native-code_restore_add = Add
+
+# Context: dialog note. $files: names of files the user or another chat also edited.
+native-code_restore_outside = Also edited outside this chat: { $files }. Undo brings those edits back.
+
+# Context: dialog note. $branch: the branch that was checked out at that message.
+native-code_restore_branch = The files were on { $branch } then. The current branch stays checked out.
+
+# Context: dialog note when commits were made since that message.
+native-code_restore_commits = Commits stay. The files show as uncommitted changes.
+
+# Context: dialog note. $files: names of files that differ but are left as they are.
+native-code_restore_left = Not touched: { $files }.
+
+# Context: a shortened list of file names. $files: the first names. $count (number): how many more there are.
+native-code_restore_more = { $files } and { $count } more
