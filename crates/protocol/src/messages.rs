@@ -69,7 +69,10 @@ pub enum Intent {
     Run,
     /// After the running turn.
     Queue,
-    /// Into the running turn; a turn of its own when that is not possible.
+    /// Into the running turn; a turn of its own when that is not possible:
+    /// no turn runs, the turn changed, or the message brings attachments
+    /// (with attachments it runs as the next turn). It is never refused for
+    /// that. A record never reads `join-turn`: see [`MessageRecord::intent`].
     JoinTurn,
 }
 /// What a message says. Files are already uploaded: references, never bytes.
@@ -355,11 +358,14 @@ pub struct MessageRecord {
     /// Absent only for a message stored before origins were.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin: Option<String>,
-    /// What its sender asked, as stored. With a `state` that waits it tells
-    /// a message about to run that waits for its computer (`run`) from one
-    /// queued behind a turn (`queue`): a client shows no queue row for a
-    /// `run` held for a reason of its computer. `join-turn` is not stored:
-    /// such a message reads `run`.
+    /// Where the server placed it, not only what its sender asked: `queue`
+    /// when it was sent to wait for the turn to end, or waits behind a
+    /// running turn or an earlier message; `run` otherwise. So for a record
+    /// that waits, `queue` is a queue row and `run` is a message about to
+    /// run that waits for its computer (no queue row). Never `join-turn`: a
+    /// message that joined a turn reads `run`, and one that could not (no
+    /// turn, the turn changed, it brings attachments) reads `queue` while a
+    /// turn runs and `run` when it is simply next.
     #[serde(default)]
     pub intent: Intent,
 }

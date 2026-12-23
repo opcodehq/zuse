@@ -60,6 +60,13 @@ with `heldReason` `being-edited`. An act on it from a new client is never refuse
 and ends the lease, and the released desktop's own finish is then refused there. Taking the lease changed the record's
 `revision`, so an `edit` or `move` that names an older one is refused with `message-changed` like any other.
 
+## A message for the running turn that can't join it
+
+`intent: "join-turn"` is never refused because it can't join. With attachments it runs as the next turn; so does one
+sent when no turn runs or the turn changed. A record's `intent` says where the server placed the message, never
+`join-turn`: `queue` while it waits behind a running turn or an earlier message (show an ordinary queue row, no
+notice), `run` when it is simply next or has joined.
+
 ## The id in the act path
 
 `POST …/messages/{id}/act` takes the record's `messageId`. For a message an older app queued, whose record has a

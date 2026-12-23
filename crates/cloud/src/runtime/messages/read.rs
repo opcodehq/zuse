@@ -116,9 +116,11 @@ impl RuntimeControl {
             origin: message
                 .and_then(|message| message["origin"].as_str())
                 .map(str::to_owned),
-            // All that is stored of what was asked: whether it waits for the
-            // turn before it to end.
-            intent: if message.is_some_and(|message| message["hold_for_turn_end"] == true) {
+            // Where it was placed: sent to wait for the turn to end, or
+            // waiting behind a turn or an earlier message all the same.
+            intent: if message.is_some_and(|message| message["hold_for_turn_end"] == true)
+                || (waiting.is_some() && (behind || turn_running))
+            {
                 Intent::Queue
             } else {
                 Intent::Run
