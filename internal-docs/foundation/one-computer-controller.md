@@ -566,7 +566,7 @@ rows ─▶ step(desired, observed, now) ─▶ plan ─▶ start / continue / r
 ```
 
 - **One actor per computer.** Taking a computer over writes `rustComputerController` into its `request_config` in the same transaction as the mode. Every older worker and automatic decider skips a computer that has it. Tests run the older workers against a controlled computer and expect no change, and a source test lists every file that starts an operation, so a new one fails CI until somebody has looked at it.
-- **The marker is what counts, not the record.** If the record says `controller` and the marker is missing, the older code runs the computer. One gap is known: the controller still goes on with a rebuild that is due. The workspace lock keeps the two from doing one step at the same time.
+- **The marker is what counts, not the record.** If the record says `controller` and the marker is missing, the older code runs the computer and the controller does nothing until the next look at the rollout has put the two in line. A step of a rebuild and the start of a backup look at the marker again under the workspace lock.
 - **Outside the fence on purpose:** the sweep that sleeps computers of an account without credit and the one that ends silent turns. They state a wish or a fact about a turn; the controller then acts on it.
 - **Going back is one row.** The rows stay as the older code wrote them, so it goes on where the controller stopped. An older server does not know the marker and simply runs the computer, which makes a server rollback safe.
 - **Children keep their own phases.** Rebuild, repair, archive, delete and create run their existing steps and deadlines. Only the controller moves them on.

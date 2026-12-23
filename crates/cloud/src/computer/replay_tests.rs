@@ -187,6 +187,7 @@ replays! {
         "waking | waking | same | Continue",
         "waking | waiting | same | Continue",
         "sleeping | waiting | same | Continue",
+        "sleeping | sleeping | same | Continue",
         "nothing | nothing | same | Rest",
     ],
     // repair.rs:187 `start_runtime_repair_tx`, repair/worker.rs:335
