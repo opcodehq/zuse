@@ -261,7 +261,7 @@ fn on_cloud_chat(
 fn model_change(gate: &mut Gate, cloud: Option<Entity<CloudConversation>>) -> Result<(), String> {
     let (chat, row_before) = gate.chat_model();
     let chip_before = gate.chip();
-    let saved_before = cloud.as_ref().map(|view| chat_models(gate, view));
+    let saved_before = cloud.as_ref().map(|view| models(gate, view));
     gate.note(format!(
         "before the change: chat {chat:?}; chip {chip_before:?}; its computer's row {row_before:?}; chat settings and server's record {saved_before:?}"
     ));
@@ -376,23 +376,17 @@ fn history_read(
     )
 }
 
-/// The model in the chat's one settings record, which its picker and every
-/// send read, and the one in the server's record of the conversation.
-fn chat_models(
-    gate: &mut Gate,
-    view: &Entity<CloudConversation>,
-) -> (Option<String>, Option<String>) {
+/// The model in the chat's settings, which the picker shows and the next
+/// message uses, and the one in the server's record of the conversation. A
+/// pick still waiting to be saved doesn't count: this is what is on record.
+fn models(gate: &mut Gate, view: &Entity<CloudConversation>) -> (Option<String>, Option<String>) {
     gate.cx.update(|_, cx| {
-        let target = view.read(cx).target.clone();
-        // What the picker and the next message use. A pick still waiting to
-        // be saved doesn't count: this is about what the record says.
+        let view = view.read(cx);
+        let (target, server) = (view.target.clone(), view.gate_server_model());
         let settings = crate::cloud_settings::CloudSettings::of(&target, cx);
         let saved = settings.unsaved().is_none();
-        let settings = settings
-            .current()
-            .filter(|_| saved)
-            .and_then(|config| config.model);
-        (settings, view.read(cx).gate_server_model())
+        let settings = settings.current().filter(|_| saved);
+        (settings.and_then(|config| config.model), server)
     })
 }
 
@@ -406,7 +400,7 @@ fn saved_model(
     picked: &str,
     when: &str,
 ) -> Result<(), String> {
-    let (settings, server) = chat_models(gate, view);
+    let (settings, server) = models(gate, view);
     let error = gate.cx.update(|_, cx| view.read(cx).gate_error());
     gate.expect(
         &format!("the server's record of the conversation holds the picked model {when}"),
@@ -419,7 +413,7 @@ fn saved_model(
         &format!("the chat's settings, read from that record, hold the picked model {when}"),
         is_model(&settings, picked),
         format!(
-            "store: the chat's one settings record (`cloud_settings`), which the picker and every send read; it holds model {settings:?}; picked {picked:?}; the server's record holds {server:?}; history error {error:?}"
+            "store: the chat's settings (cloud_settings.rs, which the picker shows), once no pick is unsaved; they hold model {settings:?}; picked {picked:?}; the server's record holds {server:?}; history error {error:?}"
         ),
     )?;
     gate.chip_shows(picked, when)
