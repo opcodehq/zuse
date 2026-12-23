@@ -441,7 +441,7 @@ impl PullRequestFlowControl {
     pub(crate) fn begin_start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.starting = true;
         self.error = None;
-        window.focus(&self.title.read(cx).focus_handle(cx), cx);
+        window.focus(&gpui::Focusable::focus_handle(self.title.read(cx), cx), cx);
         cx.notify();
     }
 
