@@ -78,7 +78,7 @@ import ZuseCore
         let sent = (try? JSONDecoder().decode(JSONValue.self, from: body)) ?? .null
         if path.hasSuffix("/act") {
           let id = path.split(separator: "/").dropLast().last.map(String.init) ?? ""
-          asked.append("\(id) \(sent["verb"]["type"].string ?? "?")")
+          asked.append("\(id) \(sent["verb"].string ?? "?")")
           log.removeAll { $0 == id }
           tombstones.insert(id)
           return receipt(id, "cancelled")

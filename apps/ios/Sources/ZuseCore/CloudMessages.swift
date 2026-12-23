@@ -1,5 +1,10 @@
 import Foundation
 
+#if canImport(CryptoKit)
+  import CryptoKit
+#else
+  import Crypto
+#endif
 #if canImport(FoundationNetworking)
   import FoundationNetworking
 #endif
@@ -19,7 +24,18 @@ public enum CloudMessages {
     case joinTurn = "join-turn"
   }
   static func segment(_ value: String) -> String {
-    value.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
+    value.addingPercentEncoding(
+      withAllowedCharacters: CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~")))
+      ?? ""
+  }
+  /// What support asks for: the same eight characters the server's log has for the message
+  /// (the first 40 bits of its id's SHA-256, in Crockford base 32).
+  public static func reference(of messageID: String) -> String {
+    let alphabet = Array("0123456789ABCDEFGHJKMNPQRSTVWXYZ")
+    let bits = SHA256.hash(data: Data(messageID.utf8)).prefix(5).reduce(UInt64(0)) {
+      $0 << 8 | UInt64($1)
+    }
+    return String((0..<8).map { alphabet[Int(bits >> UInt64(35 - 5 * $0) & 31)] })
   }
   /// `POST` submits a message; `GET` reads the conversation's records.
   public static func path(workspaceID: String, sessionID: String) -> String {
@@ -32,11 +48,11 @@ public enum CloudMessages {
   public static func recordsPath(
     workspaceID: String, sessionID: String, since: Int? = nil, ids: [String] = []
   ) -> String {
-    var query = ["limit=200"]
+    var query: [String] = []
     if let since { query.append("since=\(since)") }
     if !ids.isEmpty { query.append("ids=" + ids.map(segment).joined(separator: ",")) }
-    return path(workspaceID: workspaceID, sessionID: sessionID) + "?"
-      + query.joined(separator: "&")
+    let path = path(workspaceID: workspaceID, sessionID: sessionID)
+    return query.isEmpty ? path : path + "?" + query.joined(separator: "&")
   }
   /// Where a message's files are on the chat's computer.
   public static func files(_ attachments: [JSONValue]) throws -> [String] {
@@ -73,16 +89,17 @@ public enum CloudMessages {
       "messageId": .string(messageID), "intent": .string(intent.rawValue),
       "content": .object([
         "text": .string(text.isEmpty && !files.isEmpty ? "Please review the attached files." : text),
-        "attachments": .array([]), "computerFiles": .array(files.map(JSONValue.string)),
-        "fileRefs": .array([]), "skillRefs": .array([]), "annotations": .array([]),
-        "asGoal": .bool(false),
-      ]),
+        "attachments": .array([]), "fileRefs": .array([]), "skillRefs": .array([]),
+        "annotations": .array([]), "asGoal": .bool(false),
+      ].merging(files.isEmpty ? [:] : ["computerFiles": .array(files.map(JSONValue.string))]) {
+        $1
+      }),
     ]
     if let settings = settings.flatMap(selection) { fields["settings"] = settings }
     return String(decoding: try encoded(.object(fields)), as: UTF8.self)
   }
   public static func act(_ verb: Verb) -> Data {
-    (try? encoded(.object(["verb": .object(["type": .string(verb.rawValue)])]))) ?? Data()
+    (try? encoded(.object(["verb": .string(verb.rawValue)]))) ?? Data()
   }
   private static func encoded(_ value: JSONValue) throws -> Data {
     let encoder = JSONEncoder()
@@ -103,6 +120,10 @@ public enum CloudMessages {
     public init(reason: String, code: String) {
       self.reason = reason
       self.code = code
+    }
+    /// What the row shows under its words, for whoever is asked about it.
+    public func detail(of messageID: String) -> String {
+      "\(code) · Reference: \(CloudMessages.reference(of: messageID))"
     }
     public var words: String {
       switch reason {
