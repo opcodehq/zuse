@@ -497,7 +497,7 @@ impl Shell {
             })
             .when(editor.attempted, |el| {
                 el.when_some(missing, |el, text| {
-                    el.child(c::field_error(theme, text.into()))
+                    el.child(c::field_error(theme, text))
                 })
             })
             .child(
