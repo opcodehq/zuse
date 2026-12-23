@@ -3,7 +3,7 @@
 
 use super::*;
 use sqlx::{
-    Connection, PgPool,
+    PgPool,
     postgres::{PgConnectOptions, PgPoolOptions},
 };
 use std::sync::atomic::{AtomicU32, Ordering};
