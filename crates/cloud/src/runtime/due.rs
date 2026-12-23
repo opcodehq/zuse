@@ -88,10 +88,10 @@ pub fn should_run(
 /// Jobs: claimable when due and unleased (or the lease expired) at the
 /// owner's exact generation; exhausted running jobs become due when their
 /// lease expires (the claim marks them failed without an owner check).
-const JOBS: &str = "SELECT j.kind AS source, min(CASE WHEN j.attempts >= j.max_attempts THEN j.lease_expires_at ELSE GREATEST(j.due_at, COALESCE(j.lease_expires_at, j.due_at)) END)::bigint AS due FROM zuse_rust_jobs j WHERE j.kind = ANY($1) AND j.state IN ('pending','running') AND ((j.state = 'running' AND j.attempts >= j.max_attempts) OR (j.attempts < j.max_attempts AND EXISTS (SELECT 1 FROM zuse_rust_control_owners o WHERE o.resource_kind = 'workspace' AND o.resource_id = j.resource_id AND o.backend = 'rust' AND o.generation = j.resource_generation))) GROUP BY j.kind";
+const JOBS: &str = "SELECT j.kind AS source, min(CASE WHEN j.attempts >= j.max_attempts THEN j.lease_expires_at ELSE GREATEST(j.due_at, COALESCE(j.lease_expires_at, j.due_at)) END)::bigint AS due FROM zuse_rust_jobs j WHERE j.kind = ANY($1) AND j.state IN ('pending','running') AND NOT EXISTS (SELECT 1 FROM api_cloud_workspaces w WHERE w.workspace_id = j.resource_id AND w.request_config->'rustComputerController' IS NOT NULL) AND ((j.state = 'running' AND j.attempts >= j.max_attempts) OR (j.attempts < j.max_attempts AND EXISTS (SELECT 1 FROM zuse_rust_control_owners o WHERE o.resource_kind = 'workspace' AND o.resource_id = j.resource_id AND o.backend = 'rust' AND o.generation = j.resource_generation))) GROUP BY j.kind";
 const TASK_DRAINS: &str =
     "SELECT 'task_drain', min(next_attempt_at)::bigint FROM zuse_rust_task_command_drains";
-const RECREATIONS: &str = "SELECT 'recreation', min(due_at)::bigint FROM zuse_rust_computer_recreations WHERE phase NOT IN ('ready','cancelled','attention-required')";
+const RECREATIONS: &str = "SELECT 'recreation', min(due_at)::bigint FROM zuse_rust_computer_recreations r WHERE phase NOT IN ('ready','cancelled','attention-required') AND NOT EXISTS(SELECT 1 FROM api_cloud_workspaces w WHERE w.workspace_id=r.workspace_id AND w.request_config->'rustComputerController' IS NOT NULL)";
 const USER_IMAGES: &str = "SELECT 'user_images', min(GREATEST(next_attempt_at, COALESCE(lease_expires_at, next_attempt_at)))::bigint FROM cloud_machine_images WHERE state IN ('queued','building','cleaning','retiring')";
 /// Optional migration 0028. Blocked requests retry at `next_attempt_at`;
 /// ones blocked because preparation is disabled wait for maintenance.

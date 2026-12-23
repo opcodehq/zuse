@@ -227,6 +227,10 @@ fn main() -> Result<()> {
         .enable_all()
         .build()?
         .block_on(run());
+    #[cfg(unix)]
+    if result.as_ref().is_err_and(supervisor::retryable) {
+        zuse_cloud_runtime::updates::waiting_for_server(true);
+    }
     // A runtime update installed a new binary (or a failed first start of one
     // restored the previous binary): replace this process in place, so the
     // resident supervisor keeps the same child and needs no relaunch.
@@ -514,6 +518,8 @@ async fn run() -> Result<()> {
         {
             Ok(boot) => break boot,
             Err(error) if supervisor::retryable(&error) => {
+                #[cfg(unix)]
+                zuse_cloud_runtime::updates::waiting_for_server(true);
                 supervisor::wait(&cancel, 3).await;
                 if cancel.is_cancelled() {
                     return Ok(());
@@ -522,6 +528,8 @@ async fn run() -> Result<()> {
             Err(error) => return Err(error),
         }
     };
+    #[cfg(unix)]
+    zuse_cloud_runtime::updates::waiting_for_server(false);
     phase.complete();
     drop(phase);
     let checkout = std::fs::canonicalize(
@@ -769,6 +777,8 @@ async fn run() -> Result<()> {
     };
     let result = async {
         storage.commit()?;
+        #[cfg(unix)]
+        zuse_cloud_runtime::updates::locally_proven();
         authority.commit_storage(&bootstrap, &enrollment).await?;
         let rpc = if canonical_task {
             zuse_cloud_runtime::engine::CanonicalTaskRpc::new(core.rpc_service())

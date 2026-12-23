@@ -837,6 +837,9 @@ impl AccountDeletions {
         for table in [
             "zuse_cloud_agent_usage_sessions",
             "zuse_rust_account_event_summaries",
+            "zuse_rust_computer_comparisons",
+            "zuse_rust_computer_steps",
+            "zuse_rust_computers",
             "zuse_rust_harness_bindings",
             "zuse_rust_harness_update_failures",
             "zuse_rust_harness_updates",
@@ -853,6 +856,10 @@ impl AccountDeletions {
                 sqlx::query(&format!("DELETE FROM {table} WHERE workspace_id IN (SELECT workspace_id FROM api_cloud_workspaces WHERE account_id=$1)"))
                     .bind(account).execute(&mut *tx).await?;
             }
+        }
+        if present(&mut tx, "zuse_rust_computer_rollout").await? {
+            sqlx::query("DELETE FROM zuse_rust_computer_rollout WHERE (scope='account' AND scope_id=$1) OR (scope='workspace' AND scope_id IN (SELECT workspace_id FROM api_cloud_workspaces WHERE account_id=$1))")
+                .bind(account).execute(&mut *tx).await?;
         }
         // Thread reports cascade from their link. The computers themselves
         // remain as billing tombstones and cannot trigger the cascade.

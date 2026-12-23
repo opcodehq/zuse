@@ -26,6 +26,8 @@
 //!   passes its startup checks, and `rollback.json` `{"updateId","sha256"}`
 //!   asking the root helper to restore `previous`. The resident supervisor
 //!   also writes `rollback.json` when the new runtime dies before `healthy.json`.
+//! - `order.json` (the supervisor's) and `proof.json` (this runtime's): an
+//!   update with a standing order from the server; see [`order`]
 //! - owned binary journal: `<binary>/../../runtime-update/journal.json` and
 //!   `previous` (on Prized `~/.zuse/runtime-update/`).
 use anyhow::{Result, ensure};
@@ -36,6 +38,8 @@ use std::path::{Path, PathBuf};
 pub mod agent;
 pub(crate) mod checks;
 pub(crate) mod launcher;
+#[cfg(unix)]
+pub mod order;
 pub mod retry;
 pub mod stage;
 pub mod swap;
@@ -348,8 +352,14 @@ pub fn cold_boot(data: &Path) -> Option<PathBuf> {
     if !journal && stage::latest(&config).is_none() {
         return None;
     }
-    let result = swap::running_sha()
-        .and_then(|own| swap::cold_boot(&config, &own, std::time::Duration::from_secs(20)));
+    let result = swap::running_sha().and_then(|own| {
+        #[cfg(unix)]
+        if order::governs(&config, &own) {
+            let _ = ORDERED.set(());
+            stage(order::Stage::Started);
+        }
+        swap::cold_boot(&config, &own, std::time::Duration::from_secs(20))
+    });
     match result {
         Ok(next) => next,
         Err(error) => {
@@ -360,6 +370,46 @@ pub fn cold_boot(data: &Path) -> Option<PathBuf> {
 }
 /// Data directory of the serving process, recorded at cold boot.
 static DATA: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// This start is one the supervisor holds a standing order for.
+static ORDERED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+
+/// Tells the supervisor how far this start got. Before the proof only for a
+/// start it holds an order for: a new computer's store accepts no other file
+/// in the data directory until it is enrolled.
+#[cfg(unix)]
+fn stage(stage: order::Stage) {
+    let wanted = ORDERED.get().is_some()
+        || stage == order::Stage::Proven && order::supervisor_carries_out_orders();
+    let Some(config) = DATA
+        .get()
+        .filter(|_| wanted)
+        .and_then(|data| Config::detect(data).ok())
+    else {
+        return;
+    };
+    if let Err(error) = order::write_stage(&config, stage) {
+        tracing::warn!(%error, "runtime_update_stage_not_written");
+    }
+}
+/// Whether the server can be reached, while this start waits for it.
+#[cfg(unix)]
+pub fn waiting_for_server(waiting: bool) {
+    stage(if waiting {
+        order::Stage::WaitingForServer
+    } else {
+        order::Stage::Started
+    });
+}
+/// Storage and local socket are open: everything this version can show
+/// without the server. An update with an order is kept from here on.
+#[cfg(unix)]
+pub fn locally_proven() {
+    if ORDERED.get().is_some() {
+        startup_healthy();
+    }
+    stage(order::Stage::Proven);
+}
 
 /// The runtime passed its startup checks: an owned swap in probation commits.
 pub fn startup_healthy() {
