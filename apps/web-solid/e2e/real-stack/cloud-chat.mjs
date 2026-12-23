@@ -1,5 +1,5 @@
 // The built web app in headless Chromium, on a fixture person's engine of the loopback real stack
-// (scripts/acceptance/team-live): a real cloud chat is started, opened as its own page, a message is typed and sent in
+// (scripts/acceptance/team-live): a real cloud chat is started, opened from the sidebar, a message is typed and sent in
 // the composer and the computer's reply is read off the screen.
 //
 //   ZUSE_WEB_OUT=<folder> node node_modules/vite/bin/vite.js build      (the web app)
@@ -20,6 +20,12 @@ const out = process.env.ZUSE_PREVIEW_OUT ?? new URL("../../../../artifacts/real-
 mkdirSync(out, { recursive: true });
 
 const has = text => `document.body.innerText.includes(${JSON.stringify(text)})`;
+/** The page and the computers' frames inside it: a cloud chat is shown by its computer's own frame. */
+const everywhere = "[document, ...[...document.querySelectorAll('iframe')].map(frame => frame.contentDocument).filter(Boolean)]";
+/** The document showing a composer and `text`. */
+const chat = text => `${everywhere}.find(view => view.querySelector(".cmp-input") && view.body.innerText.includes(${JSON.stringify(text)}))`;
+/** The sidebar's row that reads `text`. */
+const row = text => `[...document.querySelectorAll("a,button,[role=treeitem],[role=button],[role=link],li")].filter(item => item.offsetParent && item.innerText.includes(${JSON.stringify(text)})).at(-1)`;
 const step = async (name, run) => { await run(); console.log(`ok  ${name}`); };
 const page = await openBrowser(`${origin}/#token=${encodeURIComponent(browserToken)}`, { width: 1280, height: 860 });
 const shot = async name => { await new Promise(done => setTimeout(done, 300)); await page.screenshot(`${out}/${name}.png`); };
@@ -59,26 +65,25 @@ try {
     workspaceId = (reply.workspace.workspace ?? reply.workspace).workspaceId;
     assert.ok(workspaceId);
   });
-  await step("its own page shows the first message's reply", async () => {
-    const target = { workspaceId, accountId: who.expectedAccountId, organizationId: who.expectedOrganizationId };
-    await page.eval(`(() => { location.hash = "cloud=" + encodeURIComponent(${JSON.stringify(JSON.stringify(target))}); location.reload(); })()`);
-    await new Promise(done => setTimeout(done, 1000));
-    await page.waitFor(`!!document.querySelector('.cmp-input') && ${has("alpha (answered by")}`, 120000);
+  await step("the chat opens from the sidebar and shows the first message's reply", async () => {
+    await page.waitFor(row("single word: alpha"), 60000);
+    await page.eval(`${row("single word: alpha")}.click()`);
+    await page.waitFor(`!!${chat("alpha (answered by")}`, 120000);
     await shot("02-first-reply");
   });
   await step("a message typed in the composer is sent and answered on screen", async () => {
-    await page.eval("document.querySelector('.cmp-input').focus()");
+    await page.eval(`(() => { const input = ${chat("alpha (answered by")}.querySelector(".cmp-input"); input.ownerDocument.defaultView.focus(); input.focus(); })()`);
     await page.type("single word: bravo");
-    await page.waitFor("document.querySelector('.cmp-input').value.includes('single word: bravo')");
+    await page.waitFor(`${chat("alpha (answered by")}.querySelector(".cmp-input").value.includes("single word: bravo")`);
     await page.key("Enter");
-    await page.waitFor(has("bravo (answered by"), 120000);
-    await page.waitFor("Object.keys(localStorage).filter(key => key.startsWith('zuse.web.outbox.')).length === 0");
+    await page.waitFor(`!!${chat("bravo (answered by")}`, 120000);
+    await page.waitFor(`${everywhere}.every(view => Object.keys(view.defaultView.localStorage).filter(key => key.startsWith("zuse.web.outbox.")).length === 0)`);
     await shot("03-second-reply");
   });
   console.log(`Screenshots are in ${out}. Errors the page logged: ${JSON.stringify(page.errors.slice(0, 10))}`);
 } catch (error) {
   await page.screenshot(`${out}/failed.png`).catch(() => {});
-  console.error(`On screen: ${String(await page.eval("document.body.innerText").catch(() => "")).slice(0, 1500)}`);
+  console.error(`On screen: ${String(await page.eval(`${everywhere}.map(view => view.location.pathname + view.location.search + "\\n" + view.body.innerText).join("\\n----\\n")`).catch(() => "")).slice(0, 2500)}`);
   console.error(`Errors the page logged: ${JSON.stringify(page.errors.slice(0, 10))}`);
   throw error;
 } finally { await page.close?.(); }
