@@ -1479,9 +1479,7 @@ fn send_with_no_chat_open_says_so_and_sends_nothing(cx: &mut gpui::TestAppContex
 }
 
 #[gpui::test]
-fn a_refused_read_is_said_with_its_code_and_reference_until_a_read_succeeds(
-    cx: &mut gpui::TestAppContext,
-) {
+fn a_refused_read_is_said_with_its_reason_until_a_read_succeeds(cx: &mut gpui::TestAppContext) {
     let mut f = fixture(cx);
     let open = |f: &mut Fixture, cx: &mut gpui::TestAppContext| {
         f.window
@@ -1498,31 +1496,20 @@ fn a_refused_read_is_said_with_its_code_and_reference_until_a_read_succeeds(
             })
             .unwrap()
     };
-    let refusal = |reference: Value| {
-        let mut refusal =
-            json!({"reason":"conversation-unavailable","code":"cloud_task_session_not_registered"});
-        if !reference.is_null() {
-            refusal["reference"] = reference;
-        }
-        json!({ "refusal": refusal })
-    };
     let call = open(&mut f, cx);
-    f.reply(cx, &call, refusal(json!("7KQ2M9XA")));
+    f.reply(
+        cx,
+        &call,
+        json!({"refusal":{"reason":"conversation-unavailable","code":"cloud_task_session_not_registered"}}),
+    );
+    // The shared table's words and its code, never the server's own code,
+    // and no reference: a read is about no message.
     let sentence = zuse_message_trace::code::lookup("conversation-unavailable")
         .unwrap()
         .text;
     assert_eq!(
         said(&f, cx),
-        Some(format!(
-            "{sentence} (cloud_task_session_not_registered) Reference: 7KQ2M9XA"
-        ))
-    );
-    // Without a reference: the sentence and the code alone.
-    let call = open(&mut f, cx);
-    f.reply(cx, &call, refusal(Value::Null));
-    assert_eq!(
-        said(&f, cx),
-        Some(format!("{sentence} (cloud_task_session_not_registered)"))
+        Some(format!("{sentence} (conversation-unavailable)"))
     );
     // No answer is not a refusal: what is shown stays, and it is read again.
     let call = open(&mut f, cx);

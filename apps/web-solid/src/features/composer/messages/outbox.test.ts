@@ -317,12 +317,12 @@ test("a cancelled message's draft keeps the files the server holds: sending it u
   assert.deepEqual(w.storage.rows, []);
 });
 
-test("a conversation the server does not know says so, with its code and reference, and never reads as empty", async () => {
+test("a conversation the server does not know says so, with its code, and never reads as empty", async () => {
   const w = world();
   w.gone = { reason: "conversation-unavailable", code: "cloud_task_session_not_registered", reference: "0123ABCD" };
   await w.box.read("s");
-  assert.equal(w.view().unavailable, `${codeWords("conversation-unavailable")} Reference: 0123ABCD`);
-  assert.match(w.view().unavailable!, /\(conversation-unavailable\) Reference: 0123ABCD$/);
+  assert.equal(w.view().unavailable, codeWords("conversation-unavailable"));
+  assert.match(w.view().unavailable!, /\(conversation-unavailable\)$/);
   // Once the server knows it, the sentence goes.
   w.gone = null;
   await w.box.read("s");

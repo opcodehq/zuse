@@ -260,9 +260,9 @@ try {
     await refresh("chat.settle()");
   });
   await step("a conversation the server does not know says so instead of looking empty", async () => {
-    await refresh("chat.settle(); chat.server.gone = { reason: 'conversation-unavailable', code: 'cloud_task_session_not_registered', reference: '0123ABCD' }");
-    await page.waitFor(has("(conversation-unavailable) Reference: 0123ABCD"));
-    await page.waitFor(`!!${button("Copy reference")}`);
+    await refresh("chat.settle(); chat.server.gone = { reason: 'conversation-unavailable', code: 'cloud_task_session_not_registered' }");
+    await page.waitFor(has("(conversation-unavailable)"));
+    assert.equal(await page.eval(has("Reference:")), false, "a read is about no message");
     await shot("15-unavailable");
     await refresh("chat.server.gone = null");
     await page.waitFor(`!${has("(conversation-unavailable)")}`);
