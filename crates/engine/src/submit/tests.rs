@@ -616,6 +616,40 @@ fn records_merge_by_id_and_keep_only_the_newest_finished() {
     assert_eq!(held.settings.unwrap().revision, 102);
 }
 
+/// Whether the queue is paused is what the newest read says, and nothing a
+/// record says: paused with nothing waiting, and not paused while a record
+/// still reads held for a person's pause.
+#[test]
+fn a_watcher_hears_that_the_queue_is_paused_from_the_newest_read_alone() {
+    let read = |records: serde_json::Value, paused: bool, revision: i64| -> Records {
+        let settings = json!({"sessionId":"s1","revision":revision});
+        let mut read =
+            json!({"records":records,"revision":revision,"more":false,"settings":settings});
+        if paused {
+            read["paused"] = json!({});
+        }
+        serde_json::from_value(read).unwrap()
+    };
+    let mut held = Held::default();
+    assert!(held.watched().paused.is_none());
+    held.take(read(json!([]), true, 1));
+    assert!(held.watched().paused.is_some());
+    assert_eq!(
+        serde_json::to_value(held.watched()).unwrap()["paused"],
+        json!({})
+    );
+    let waits = json!([{"messageId":"m1","sessionId":"s1","state":"held","attempt":1,
+        "heldReason":"paused-by-person","revision":2,"acceptedAt":2,"input":{"text":""}}]);
+    held.take(read(waits, false, 2));
+    assert!(held.watched().paused.is_none());
+    assert!(
+        serde_json::to_value(held.watched())
+            .unwrap()
+            .get("paused")
+            .is_none()
+    );
+}
+
 /// Remove is a cancel that keeps nothing: once the server confirms it the
 /// row and its files are gone, and no draft gets the text. A cancel to edit
 /// keeps the row for the draft (above).

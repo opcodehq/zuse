@@ -1001,3 +1001,111 @@ fn a_cloud_queue_edit_is_one_act_at_the_revision_it_was_read(cx: &mut gpui::Test
         assert!(c.failure.is_some());
     });
 }
+
+/// A message held as `reason`, placed to run.
+fn held_for(id: &str, reason: &str, at: i64) -> Value {
+    json!({"messageId":id,"sessionId":"session","state":"held","heldReason":reason,"attempt":1,
+        "revision":at,"acceptedAt":at,"intent":"run","origin":"app","input":{"text":id}})
+}
+fn held_notice(chat: &Chat, cx: &mut gpui::TestAppContext) -> Option<(String, String)> {
+    chat.composer.read_with(cx, |c, _| c.cloud_held_notice())
+}
+fn thinks(chat: &Chat, cx: &mut gpui::TestAppContext) -> bool {
+    chat.composer.read_with(cx, |c, _| {
+        crate::turn_activity::cloud::command(c.cloud_records(), &[]).is_some()
+    })
+}
+
+/// A message held for something that does not clear by itself says so under
+/// the chat, with the reason's code and the message's reference, and is
+/// never only a working line. That is every reason but the everyday waits:
+/// also one this app has never heard of.
+#[gpui::test]
+fn a_message_held_for_a_person_shows_why_with_its_code_and_reference(
+    cx: &mut gpui::TestAppContext,
+) {
+    let mut chat = Chat::new(cx);
+    for (reason, title) in [
+        (held::PLAN_OR_CREDITS_NEEDED, "A plan or credits are needed"),
+        (
+            held::COMPUTER_NEEDS_ATTENTION,
+            "The computer needs attention",
+        ),
+        (held::SENDER_ACCESS_CHANGED, "Your access changed"),
+    ] {
+        chat.records = vec![held_for("held-message", reason, 1)];
+        chat.say(cx);
+        let (said, more) = held_notice(&chat, cx).expect(reason);
+        assert_eq!(said, title);
+        let reference = zuse_message_trace::ref_of("held-message");
+        assert!(
+            more.ends_with(&format!(" ({reason}) Reference: {reference}")),
+            "{more}"
+        );
+        assert!(!thinks(&chat, cx), "{reason}");
+    }
+    // An everyday wait in front of it does not hide it.
+    chat.records = vec![
+        held_for("held-message", held::PLAN_OR_CREDITS_NEEDED, 2),
+        held_for("waking", held::COMPUTER_WAKING, 1),
+    ];
+    chat.say(cx);
+    assert!(held_notice(&chat, cx).is_some());
+}
+
+/// A held reason from a newer server is shown as itself, with its code and
+/// reference: never swallowed, never only a working line.
+#[gpui::test]
+fn a_held_reason_this_app_does_not_know_shows_as_itself(cx: &mut gpui::TestAppContext) {
+    let mut chat = Chat::new(cx);
+    chat.records = vec![held_for("held-message", "a-reason-from-a-newer-server", 1)];
+    chat.say(cx);
+    let (said, more) = held_notice(&chat, cx).expect("a notice");
+    assert_eq!(
+        said,
+        "Your message is waiting: a-reason-from-a-newer-server"
+    );
+    let reference = zuse_message_trace::ref_of("held-message");
+    assert!(
+        more.ends_with(&format!(
+            " (a-reason-from-a-newer-server) Reference: {reference}"
+        )),
+        "{more}"
+    );
+    assert!(!thinks(&chat, cx));
+}
+
+/// A wait that clears by itself shows no notice: the working line is all
+/// there is. Which reasons those are is the shared code table's `waiting`
+/// class. A paused queue and a message being edited show in the queue.
+#[gpui::test]
+fn an_everyday_wait_shows_no_notice(cx: &mut gpui::TestAppContext) {
+    use zuse_message_trace::code::{CODES, Class};
+    let mut chat = Chat::new(cx);
+    let waits: Vec<&str> = held::ALL
+        .into_iter()
+        .filter(|reason| {
+            let listed = CODES.iter().find(|listed| listed.code == *reason);
+            listed.is_some_and(|listed| listed.class == Class::Waiting)
+        })
+        .collect();
+    for everyday in [
+        held::COMPUTER_ASLEEP,
+        held::COMPUTER_WAKING,
+        held::COMPUTER_UPDATING,
+        held::TURN_RUNNING,
+    ] {
+        assert!(waits.contains(&everyday), "{everyday}");
+    }
+    for reason in waits {
+        chat.records = vec![held_for("waits", reason, 1)];
+        chat.say(cx);
+        assert_eq!(held_notice(&chat, cx), None, "{reason}");
+        assert!(thinks(&chat, cx), "{reason}");
+    }
+    for queue in [held::PAUSED_BY_PERSON, held::BEING_EDITED] {
+        chat.records = vec![held_for("waits", queue, 1)];
+        chat.say(cx);
+        assert_eq!(held_notice(&chat, cx), None, "{queue}");
+    }
+}

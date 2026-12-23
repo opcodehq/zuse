@@ -14,7 +14,7 @@
 //!
 //! Only the server's contract ([`crate::messages`]) crosses the network; these
 //! shapes stay between an app and its own engine.
-use crate::messages::{MessageRecord, Refusal, SettingsView, Submit};
+use crate::messages::{MessageRecord, Paused, Refusal, SettingsView, Submit};
 use serde::{Deserialize, Serialize};
 
 /// A cloud conversation, and the account it is sent as.
@@ -133,6 +133,10 @@ pub struct Watched {
     /// `None` until the first read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settings: Option<SettingsView>,
+    /// The newest read's [`crate::messages::Records::paused`]: the
+    /// conversation's queue is paused, also when nothing waits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paused: Option<Paused>,
 }
 
 /// `OutboxAck`: the text and files of a refused or cancelled row are saved in

@@ -1,7 +1,7 @@
 //! Presentation follows durable preparation facts, never elapsed guesses.
-use crate::turn_activity::cloud::{NEEDS_INPUT, Report};
+use crate::turn_activity::cloud::{NEEDS_INPUT, Report, queued};
 use serde_json::Value;
-use zuse_protocol::messages::{MessageRecord, MessageState};
+use zuse_protocol::messages::{MessageRecord, MessageState, origin};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Activity {
     pub label: String,
@@ -36,10 +36,11 @@ pub(super) fn status_line(
             .map(|report| report.label.clone()))
         .map(|label| (label, false))
 }
-/// The conversation's first message in the server's records: the oldest
-/// one they hold. In a new conversation that is the message it was started
-/// with.
-pub(super) fn first_message(records: &[MessageRecord]) -> Option<&MessageRecord> {
+/// The message the conversation's computer was started with: the record
+/// the server says a launch sent.
+pub(super) fn launch_message(records: &[MessageRecord]) -> Option<&MessageRecord> {
+    let launch = |record: &&MessageRecord| record.origin.as_deref() == Some(origin::LAUNCH);
+    let _ = launch;
     records.iter().min_by_key(|record| record.accepted_at)
 }
 /// Whether the server still has `record` to give to its computer.
@@ -63,7 +64,7 @@ pub(super) fn pending_initial_prompt(
     if messages.iter().any(user) {
         return None;
     }
-    let Some(record) = first_message(records) else {
+    let Some(record) = launch_message(records) else {
         return first.map(str::to_owned);
     };
     let going = not_delivered(record)
@@ -72,7 +73,7 @@ pub(super) fn pending_initial_prompt(
             MessageState::Delivered | MessageState::Started
         );
     (going
-        && record.position.is_none()
+        && !queued(record)
         && !record.input.text.is_empty()
         && !shown.iter().any(|echo| echo.id == record.message_id))
     .then(|| record.input.text.clone())
@@ -89,6 +90,13 @@ mod status_line_tests {
             "revision": at, "acceptedAt": at, "input": {"text": format!("text of {id}")},
         }))
         .expect("a record")
+    }
+    /// A record sent by `origin`.
+    fn from(origin: &str, id: &str, state: MessageState, at: i64) -> MessageRecord {
+        MessageRecord {
+            origin: Some(origin.into()),
+            ..record(id, state, at)
+        }
     }
     fn entry(id: &str, role: &str) -> zuse_model::SessionMessageEntry {
         serde_json::from_value(json!({"id":id,"role":role,"parts":[],"createdAt":1,"deviceId":"d"}))
@@ -110,7 +118,13 @@ mod status_line_tests {
             MessageState::Delivered,
             MessageState::Started,
         ] {
-            let records = [record("later", state, 5), record("launch", state, 1)];
+            // The launch is the record that says so: here an automation's
+            // message was accepted before it.
+            let records = [
+                from(origin::AUTOMATION, "earlier", state, 1),
+                from(origin::LAUNCH, "launch", state, 3),
+                from(origin::APP, "later", state, 5),
+            ];
             assert_eq!(
                 prompt(&records).as_deref(),
                 Some("text of launch"),
@@ -134,23 +148,38 @@ mod status_line_tests {
             MessageState::Cancelled,
             MessageState::Interrupted,
         ] {
-            assert_eq!(prompt(&[record("old", over, 1)]), None, "{over:?}");
+            let old = [from(origin::LAUNCH, "old", over, 1)];
+            assert_eq!(prompt(&old), None, "{over:?}");
         }
-        // It waits in the queue: the queue lists it.
-        let mut queued = record("launch", MessageState::Held, 1);
-        queued.position = Some(1);
-        assert_eq!(prompt(&[queued]), None);
+        // The server placed it in the queue: the queue lists it.
+        let mut waits = from(origin::LAUNCH, "launch", MessageState::Held, 1);
+        waits.position = Some(1);
+        waits.intent = zuse_protocol::messages::Intent::Queue;
+        assert_eq!(prompt(&[waits.clone()]), None);
+        // Placed to run and waiting for its computer: it shows.
+        waits.intent = zuse_protocol::messages::Intent::Run;
+        assert_eq!(prompt(&[waits]).as_deref(), Some("text of launch"));
+        // No record says it is the launch: nothing is taken for it, whatever
+        // was accepted first, and a word this app does not know is no launch.
+        let others = [
+            record("oldest", MessageState::Accepted, 1),
+            from(origin::APP, "typed", MessageState::Accepted, 2),
+            from("a-new-origin", "new", MessageState::Accepted, 3),
+        ];
+        assert!(launch_message(&others).is_none());
+        assert_eq!(pending_initial_prompt(None, &others, &[], &[]), None);
+        assert_eq!(prompt(&others).as_deref(), Some("typed at launch"));
     }
 
     /// The computer's stage reads as the chat's first start only while the
     /// server still has the first message to give it.
     #[test]
-    fn the_first_message_is_the_oldest_record_and_waits_until_delivered() {
+    fn the_first_message_is_the_launch_record_and_waits_until_delivered() {
         let records = [
-            record("second", MessageState::Accepted, 9),
-            record("launch", MessageState::Held, 2),
+            from(origin::APP, "typed", MessageState::Accepted, 1),
+            from(origin::LAUNCH, "launch", MessageState::Held, 2),
         ];
-        let first = first_message(&records).expect("a first message");
+        let first = launch_message(&records).expect("a first message");
         assert_eq!(first.message_id, "launch");
         assert!(not_delivered(first));
         for state in [
@@ -161,7 +190,7 @@ mod status_line_tests {
         ] {
             assert!(!not_delivered(&record("launch", state, 1)), "{state:?}");
         }
-        assert!(first_message(&[]).is_none());
+        assert!(launch_message(&[]).is_none());
     }
 
     /// A question shows only as its card, like a chat on this computer; an

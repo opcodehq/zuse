@@ -431,9 +431,19 @@ mod tests {
         );
         assert_eq!(rows.len(), 3);
         assert_eq!(rows[2].id, "second");
-        // One that waits in the queue is listed there, never as a bubble.
+        // Held for its computer it is still about to run: its bubble stays,
+        // whatever position the server gives it.
         more[1].state = Held;
         more[1].position = Some(1);
+        let rows = crate::cloud_history::CloudHistory::record_rows(
+            &head(&[], None),
+            &more,
+            transcript.clone(),
+        );
+        assert_eq!(rows.len(), 3);
+        // One the server placed in the queue is listed there, never as a
+        // bubble.
+        more[1].intent = zuse_protocol::messages::Intent::Queue;
         let rows =
             crate::cloud_history::CloudHistory::record_rows(&head(&[], None), &more, transcript);
         assert_eq!(rows.len(), 2);

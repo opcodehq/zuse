@@ -580,7 +580,7 @@ impl CloudConversation {
             return None;
         }
         let state = self.state.read(cx);
-        let launch = activity::first_message(self.composer.read(cx).cloud_records());
+        let launch = activity::launch_message(self.composer.read(cx).cloud_records());
         // Before the first history receipt, this newly admitted session's first
         // canonical user is its launch message. Never credit an older assistant.
         let initial_id = launch.map(|record| record.message_id.as_str()).or_else(|| {

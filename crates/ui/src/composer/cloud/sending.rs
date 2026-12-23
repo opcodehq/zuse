@@ -18,6 +18,7 @@ use super::*;
 use crate::composer::draft_disk;
 use crate::composer::tray::{TrayPill, TrayTone, tray_text_action};
 use crate::submit::{Message, Settings, Taken, refusal_text};
+use crate::turn_activity::cloud::held_needs_notice;
 use futures::channel::oneshot;
 use gpui::{AsyncApp, WeakEntity};
 use std::sync::{LazyLock, Mutex, PoisonError};
@@ -51,6 +52,8 @@ pub(in crate::composer) struct State {
     /// What the engine said last: this device's rows and the server's records.
     rows: Vec<Row>,
     records: Vec<MessageRecord>,
+    /// The read says the conversation's queue is paused.
+    paused: bool,
     /// Refused or cancelled rows another window is returning to its draft.
     elsewhere: HashSet<String>,
     /// Retry or Dismiss on its way.
@@ -75,6 +78,9 @@ impl State {
     }
     pub(super) fn records(&self) -> &[MessageRecord] {
         &self.records
+    }
+    pub(super) fn paused(&self) -> bool {
+        self.paused
     }
     #[cfg(test)]
     pub(super) fn set_records(&mut self, records: Vec<MessageRecord>) {
@@ -126,17 +132,12 @@ fn restaged(file: &LocalFile) -> Result<StagedAttachment, String> {
     Ok(staged)
 }
 
-/// Why the server holds a message, when the person would want to know.
-fn held_wording(reason: &str) -> Option<(&'static str, &'static str)> {
-    Some(match reason {
-        held::COMPUTER_UPDATING | held::AGENT_UPDATING => (
-            "Updating the computer",
-            "Your message runs as soon as the update is done.",
-        ),
-        held::COMPUTER_RECREATING | held::COMPUTER_RESTARTING => (
-            "Restarting the computer",
-            "Your message runs as soon as it is back.",
-        ),
+/// What a notice says of a message held for `reason`: what holds it, and
+/// what happens next. The reasons that clear by themselves have none
+/// ([`held_needs_notice`]). A reason this app does not know reads as itself:
+/// the record carries the word and no sentence.
+fn held_wording(reason: &str) -> (String, &'static str) {
+    let (title, next) = match reason {
         held::COMPUTER_NEEDS_ATTENTION => (
             "The computer needs attention",
             "Your message runs once the computer starts again.",
@@ -149,12 +150,16 @@ fn held_wording(reason: &str) -> Option<(&'static str, &'static str)> {
             "Your access changed",
             "This message can't run with the access you have now.",
         ),
-        held::MOVING => (
-            "Moving to another computer",
-            "Your message runs once the move is done.",
-        ),
-        _ => return None,
-    })
+        _ => {
+            let listed = zuse_message_trace::code::lookup(reason);
+            let title = listed.map_or_else(
+                || format!("Your message is waiting: {reason}"),
+                |listed| listed.text.trim_end_matches('.').to_owned(),
+            );
+            return (title, "Your message runs once that is cleared.");
+        }
+    };
+    (title.to_owned(), next)
 }
 
 impl Composer {
@@ -592,6 +597,7 @@ impl Composer {
         sending.watch = None;
         sending.rows.clear();
         sending.records.clear();
+        sending.paused = false;
         sending.elsewhere.clear();
         let (Some(route), Some(conversation)) = (route, conversation) else {
             cx.notify();
@@ -645,6 +651,7 @@ impl Composer {
         let chat = of.session_id.clone();
         let before = std::mem::replace(&mut sending.rows, watched.sending);
         sending.records = watched.records;
+        sending.paused = watched.paused.is_some();
         let listed = |rows: &[Row], id: &str| rows.iter().any(|row| row.submit.message_id == id);
         sending.handing.retain(|(id, _)| !listed(&sending.rows, id));
         if let Some(view) = &watched.settings {
@@ -870,21 +877,28 @@ impl Composer {
         });
         rows.collect()
     }
-    /// Why the server holds the chat's messages, when it is no everyday wait.
-    pub(in crate::composer) fn cloud_held_row(&self, theme: &Theme) -> Option<TrayPill> {
-        let record = self
-            .cloud
-            .sending
-            .records
-            .iter()
-            .find(|record| record.state == MessageState::Held)?;
-        let reason = record.held_reason.as_deref()?;
-        let (title, next) = held_wording(reason)?;
+    /// The oldest message the server holds for something that does not
+    /// clear by itself, and what a person reads of it: why, the reason's
+    /// code and the message's reference.
+    pub(in crate::composer) fn cloud_held_notice(&self) -> Option<(String, String)> {
+        let held = self.cloud.sending.records.iter().filter_map(|record| {
+            let reason = record.held_reason.as_deref()?;
+            (record.state == MessageState::Held && held_needs_notice(reason))
+                .then_some((record, reason))
+        });
+        let (record, reason) = held.min_by_key(|(record, _)| record.accepted_at)?;
+        let (title, next) = held_wording(reason);
         let tail = zuse_message_trace::reference::suffix(reason, &record.message_id);
-        let said = format!("{title}. {next}{tail}");
+        Some((title, format!("{next}{tail}")))
+    }
+    /// Why the server holds a message of the chat, when it is no everyday
+    /// wait: a notice that can be copied, never only a working line.
+    pub(in crate::composer) fn cloud_held_row(&self, theme: &Theme) -> Option<TrayPill> {
+        let (title, subtitle) = self.cloud_held_notice()?;
+        let said = format!("{title}. {subtitle}");
         Some(
             TrayPill::new("cloud-message-held", title)
-                .subtitle(format!("{next}{tail}"))
+                .subtitle(subtitle)
                 .glyph(crate::icons::CLOUD)
                 .action(copy_action(
                     "copy-cloud-message-held",
