@@ -410,7 +410,8 @@ mod tests {
             antigravity_computer(),
             json!({"harness":"claude-code","sandbox":"auto","plan":false}),
         )
-        .unwrap_err();
+        .err()
+        .unwrap();
         assert_eq!(error.code, "cloud_orchestration_source_config_missing");
     }
     #[tokio::test]
