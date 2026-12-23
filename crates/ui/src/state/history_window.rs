@@ -110,6 +110,15 @@ impl AppState {
         history.has_more.then_some(history.loading)
     }
 
+    /// Extend the open chat's window back to `message` in one request. A host
+    /// that no longer has it answers with its usual window.
+    pub(crate) fn load_native_back_to(&mut self, message: String, cx: &mut Context<Self>) {
+        if self.transcript_history.has_more && !self.transcript_history.loading {
+            self.transcript_history.next_anchor = Some(message);
+            self.load_earlier_native(None, cx);
+        }
+    }
+
     pub(crate) fn load_earlier_native(&mut self, doc: Option<&str>, cx: &mut Context<Self>) {
         let Some(handle) = self.engine.clone() else {
             return;

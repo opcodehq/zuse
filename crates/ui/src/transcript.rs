@@ -63,6 +63,7 @@ use zuse_syntax::LanguageId as Lang;
 mod annotation;
 mod entrance;
 mod find;
+pub(crate) use find::MessageTarget;
 mod image_generation;
 mod inline_images;
 mod row_model;
@@ -4463,6 +4464,8 @@ pub struct Transcript {
     bulk_tool_details: Option<bool>,
     /// The find-in-chat bar, while open.
     find: Option<find::FindBar>,
+    /// A search result still waiting for its message to load.
+    landing: Option<find::Landing>,
     /// Expand/collapse state for user bubbles past [`USER_COLLAPSED_LINES`],
     /// keyed by row id. Render-local like `folds` — never part of the row
     /// fingerprint, so toggling one costs a repaint, not a rebuild.
@@ -5194,6 +5197,7 @@ impl Transcript {
             tool_details: HashMap::new(),
             bulk_tool_details: None,
             find: None,
+            landing: None,
             user_folds: HashMap::new(),
             intern_prompts_open: HashSet::new(),
             user_heights: HashMap::new(),

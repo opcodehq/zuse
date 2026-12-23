@@ -17,6 +17,22 @@ pub(super) struct FindBar {
     _subscriptions: [Subscription; 3],
 }
 
+/// A message to open at, from a search over every chat.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct MessageTarget {
+    pub chat_id: String,
+    pub message_id: String,
+    pub part_id: String,
+    /// Text the message contains, marked there like any other match.
+    pub find: String,
+}
+
+pub(super) struct Landing {
+    target: MessageTarget,
+    /// The window of history reaching back to the message was asked for.
+    requested: bool,
+}
+
 impl FindBar {
     /// An identity for a row's searchable content; `None` for rows that
     /// show no prose of their own (tools, chips, cards).
@@ -60,6 +76,11 @@ impl Transcript {
             window.dispatch_action(Box::new(gpui_base::input::SelectAll), cx);
             return;
         }
+        self.install_find(window, cx);
+        cx.notify();
+    }
+
+    fn install_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let placeholder = tr(cx, msg::chat::find_in_chat_placeholder);
         let input = cx.new(|cx| TextInput::new(&placeholder, window, cx));
         let subscriptions = [
@@ -80,10 +101,124 @@ impl Transcript {
             counts: HashMap::new(),
             _subscriptions: subscriptions,
         });
+    }
+
+    /// Open the bar on a search result's text, at its message. The chat may
+    /// still be loading, or the message may be older than what is loaded:
+    /// [`Self::land_on_target`] finishes the job once it is there.
+    pub(crate) fn open_at_message(
+        &mut self,
+        target: MessageTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_find(window, cx);
+        if let Some(find) = self.find.as_mut() {
+            // Set beside the input, so its change event finds nothing new
+            // and does not move to the first match on screen.
+            find.needle = chat_find::normalize_query(&target.find);
+            find.counts.clear();
+            find.matches.clear();
+            find.active = None;
+            find.input.update(cx, |input, cx| {
+                input.set_value(target.find.clone().into(), cx)
+            });
+        }
+        self.landing = Some(Landing {
+            target,
+            requested: false,
+        });
         cx.notify();
     }
 
+    /// Move to the search result's message once its rows exist.
+    fn land_on_target(&mut self, cx: &mut Context<Self>) {
+        let Some(landing) = &self.landing else {
+            return;
+        };
+        let target = &landing.target;
+        let rows = self.row_model.rows();
+        if self.chat_id.as_deref() != Some(target.chat_id.as_str()) || rows.is_empty() {
+            return;
+        }
+        let Some(row_ix) = rows
+            .iter()
+            .position(|row| row.entry_id.as_ref() == target.message_id)
+        else {
+            let history = self.state.read(cx).native_history_status(None);
+            match history {
+                // Older than the loaded window: ask for everything back to it.
+                Some(false) if !landing.requested => {
+                    let message = target.message_id.clone();
+                    if let Some(landing) = self.landing.as_mut() {
+                        landing.requested = true;
+                    }
+                    let state = self.state.clone();
+                    cx.defer(move |cx| {
+                        state.update(cx, |state, cx| state.load_native_back_to(message, cx));
+                    });
+                }
+                Some(true) => {}
+                // All of it is here, or the host ignored the request.
+                _ => self.landing = None,
+            }
+            return;
+        };
+        // A block's row is `{message}#{part}.{block}`.
+        let part = format!("{}#{}.", target.message_id, target.part_id);
+        let message = target.message_id.clone();
+        self.landing = None;
+        self.refresh_find(false, cx);
+        let of = |ix: usize| self.row_model.rows().get(ix);
+        let found = self.find.as_ref().and_then(|find| {
+            let first = |wanted: &dyn Fn(&Row) -> bool| {
+                find.matches
+                    .iter()
+                    .position(|found| of(found.row_ix).is_some_and(wanted))
+            };
+            first(&|row| row.id.starts_with(&part))
+                .or_else(|| first(&|row| row.entry_id.as_ref() == message))
+        });
+        if let Some(find) = self.find.as_mut() {
+            find.active = found;
+        }
+        if found.is_some() {
+            self.reveal_find_match(cx);
+        } else {
+            // The text reads differently once rendered: the message itself
+            // is still the place to open.
+            self.begin_scroll_navigation();
+            self.list.scroll_to_reveal_item(row_ix);
+            cx.notify();
+        }
+    }
+
+    /// Open what hides a match: a turn's folded work, or a clipped prompt.
+    fn unfold_row(&mut self, row_ix: usize) {
+        let Some(row) = self.row_model.rows().get(row_ix) else {
+            return;
+        };
+        if let Some(work) = row.compact_fold.clone() {
+            if self.fold(&work).open != Some(true) {
+                let fold = self.folds.entry(work).or_default();
+                fold.open = Some(true);
+                fold.toggled_at = None;
+                self.list.remeasure();
+            }
+        } else if let RowKind::User { text, .. } = &row.kind
+            && user_message_needs_collapse(text)
+        {
+            let fold = self.user_folds.entry(row.id.clone()).or_default();
+            if fold.open != Some(true) {
+                fold.open = Some(true);
+                fold.toggled_at = None;
+                self.list.remeasure();
+            }
+        }
+    }
+
     pub fn close_find(&mut self, cx: &mut Context<Self>) {
+        self.landing = None;
         if self.find.take().is_some() {
             chat_find::clear_highlight(cx.entity_id().as_u64());
             cx.emit(TranscriptEvent::FindClosed);
@@ -174,6 +309,7 @@ impl Transcript {
         else {
             return;
         };
+        self.unfold_row(row_ix);
         self.begin_scroll_navigation();
         self.list.scroll_to_reveal_item(row_ix);
         cx.notify();
@@ -185,6 +321,7 @@ impl Transcript {
         if self.find.is_some() {
             // Rows may have changed since the last frame (streaming, replay).
             self.refresh_find(false, cx);
+            self.land_on_target(cx);
         }
         let Some(find) = self.find.as_ref() else {
             chat_find::clear_highlight(surface);

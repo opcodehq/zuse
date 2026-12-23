@@ -4,6 +4,10 @@
 use super::*;
 use crate::appearance::AppearanceMode;
 use crate::files::client::{FilesClientError, FilesRequestContext, WorkspaceFilesClient};
+use crate::transcript::MessageTarget;
+use zuse_protocol::message_search::{
+    MessageHit, SearchMessagesRequest, SearchMessagesResult, long_enough,
+};
 use zuse_protocol::{
     SearchWorkspaceContentRequest, SearchWorkspaceFilesRequest, WorkspaceContentMatch,
     WorkspaceEntryKind, WorkspaceFileSearchMatch, WorkspaceSearchIndexState, WorkspaceTarget,
@@ -14,6 +18,7 @@ pub(super) const KEY_CONTEXT: &str = "CommandPalette";
 /// Rows a section shows under All; its own tab shows the long limit.
 const ALL_TAB_LIMIT: usize = 5;
 const THREADS_TAB_LIMIT: usize = 50;
+const MESSAGES_TAB_LIMIT: usize = 50;
 const FILES_TAB_LIMIT: usize = 50;
 const CONTENT_TAB_LIMIT: usize = 100;
 const CONTENT_MATCHES_PER_FILE: usize = 3;
@@ -51,6 +56,8 @@ pub(super) struct CommandPalette {
     files_ready: Option<WorkspaceTarget>,
     /// Content matches in the focused chat's workspace.
     content: WorkspaceQuery<Vec<WorkspaceContentMatch>>,
+    /// Matches in what was said, across this computer's chats.
+    messages: WorkspaceQuery<Vec<MessageHit>>,
     _search_events: Subscription,
 }
 
@@ -228,6 +235,7 @@ enum Section {
     QuickActions,
     RecentThreads,
     Threads,
+    Messages,
     Commands,
     Files,
     InFiles,
@@ -240,6 +248,7 @@ impl Section {
             Self::QuickActions => "Quick Actions",
             Self::RecentThreads => "Recent Threads",
             Self::Threads => "Threads",
+            Self::Messages => "Messages",
             Self::Commands => "Commands",
             Self::Files => "Files",
             Self::InFiles => "In Files",
@@ -315,6 +324,8 @@ enum RowKind {
     },
     /// A line of a file in the focused chat's workspace.
     Content(WorkspaceContentMatch),
+    /// Something said in one of this computer's chats.
+    Message(MessageHit),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -343,6 +354,7 @@ impl PaletteRow {
             RowKind::Content(found) => {
                 format!("content:{}:{}:{}", found.path, found.line, found.column)
             }
+            RowKind::Message(hit) => format!("message:{}:{}", hit.chat_id, hit.message_id),
         };
         RowKey(self.section, id)
     }
@@ -501,7 +513,11 @@ impl Shell {
         }
         self.close_add_space(cx);
         let search = cx.new(|cx| {
-            ComposerInput::with_context("Search threads, commands and files…", "PaletteSearch", cx)
+            ComposerInput::with_context(
+                "Search threads, messages, commands and files…",
+                "PaletteSearch",
+                cx,
+            )
         });
         let events = cx.subscribe(&search, |this, _, event, cx| {
             if matches!(event, ComposerInputEvent::Edited) {
@@ -510,6 +526,7 @@ impl Shell {
                     palette.scroll.set_offset(gpui::point(px(0.0), px(0.0)));
                 }
                 this.search_palette_workspace(cx);
+                this.search_palette_messages(cx);
                 cx.notify();
             }
         });
@@ -527,6 +544,7 @@ impl Shell {
             files: WorkspaceQuery::default(),
             files_ready: None,
             content: WorkspaceQuery::default(),
+            messages: WorkspaceQuery::default(),
             _search_events: events,
         });
         self.desktop_event(zuse_analytics::desktop::Event::PaletteOpened, cx);
@@ -691,6 +709,62 @@ impl Shell {
         }));
     }
 
+    /// Look the query up in what was said in this computer's chats, once
+    /// typing pauses. The engine ranks, cuts and marks the matches.
+    fn search_palette_messages(&mut self, cx: &mut Context<Self>) {
+        let engine = self.state.read(cx).engine().cloned();
+        let Some(palette) = self.command_palette.as_mut() else {
+            return;
+        };
+        let query = palette.search.read(cx).text().trim().to_owned();
+        let Some(engine) = engine.filter(|_| long_enough(&query)) else {
+            palette.messages.clear();
+            return;
+        };
+        let generation = palette.messages.begin();
+        let params = serde_json::json!(SearchMessagesRequest {
+            query,
+            limit: Some(MESSAGES_TAB_LIMIT as u16),
+        });
+        palette.messages.task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(CONTENT_DEBOUNCE).await;
+            let mut delay = CONTENT_INDEX_RETRY;
+            loop {
+                let result = engine
+                    .client()
+                    .call(methods::SEARCH_MESSAGES, params.clone())
+                    .await
+                    .map_err(FilesClientError::from)
+                    .and_then(|value| {
+                        serde_json::from_value::<SearchMessagesResult>(value)
+                            .map_err(|error| FilesClientError::Decode(error.to_string()))
+                    });
+                let result = match result {
+                    // An engine from before message search has no such group.
+                    Err(FilesClientError::Unsupported(_)) => Ok((Vec::new(), false)),
+                    other => other.map(|found| (found.hits, found.indexing)),
+                };
+                let retry = this
+                    .update(cx, |shell, cx| {
+                        let Some(palette) = shell.command_palette.as_mut() else {
+                            return false;
+                        };
+                        if !palette.messages.finish(generation, result, "message") {
+                            return false;
+                        }
+                        cx.notify();
+                        palette.messages.indexing
+                    })
+                    .unwrap_or(false);
+                if !retry {
+                    break;
+                }
+                cx.background_executor().timer(delay).await;
+                delay = (delay * 2).min(CONTENT_INDEX_RETRY_MAX);
+            }
+        }));
+    }
+
     /// The workspaces the palette can switch to: every one but this.
     fn palette_workspaces(&self, cx: &App) -> Vec<Command> {
         let Some(card) = &self.workspace_card else {
@@ -815,6 +889,23 @@ impl Shell {
             )
             .with_status(palette.content.status())
         };
+        let messages = |limit| {
+            let chats = &self.state.read(cx).chats;
+            PaletteSection::new(
+                Section::Messages,
+                palette
+                    .messages
+                    .results
+                    .iter()
+                    .filter(|hit| chats.iter().any(|chat| chat.id == hit.chat_id))
+                    .take(limit)
+                    .cloned()
+                    .map(RowKind::Message),
+            )
+            .with_status(palette.messages.status())
+        };
+        // Messages arrive after typing pauses, so they go below the rows
+        // that are there at once: nothing moves under the highlight.
         let sections = match (palette.tab, query.is_empty()) {
             (Tab::All, true) => vec![
                 recent_files(ALL_TAB_LIMIT),
@@ -824,11 +915,14 @@ impl Shell {
             (Tab::All, false) => vec![
                 threads(ALL_TAB_LIMIT),
                 commands(Section::Commands),
+                messages(ALL_TAB_LIMIT),
                 files(ALL_TAB_LIMIT),
                 in_files(ALL_TAB_LIMIT),
             ],
             (Tab::Threads, true) => vec![recent_threads(THREADS_TAB_LIMIT)],
-            (Tab::Threads, false) => vec![threads(THREADS_TAB_LIMIT)],
+            (Tab::Threads, false) => {
+                vec![threads(THREADS_TAB_LIMIT), messages(MESSAGES_TAB_LIMIT)]
+            }
             (Tab::Commands, true) => vec![commands(Section::QuickActions)],
             (Tab::Commands, false) => vec![commands(Section::Commands)],
             (Tab::Files, true) => vec![recent_files(FILES_TAB_LIMIT)],
@@ -1016,7 +1110,9 @@ impl Shell {
             RowKind::Command(
                 Command::Workspace { .. } | Command::NextWorkspace | Command::PrevWorkspace,
             ) => None,
-            RowKind::Chat(_) | RowKind::ComputerChat(_) => Some(PaletteAction::Chat),
+            RowKind::Chat(_) | RowKind::ComputerChat(_) | RowKind::Message(_) => {
+                Some(PaletteAction::Chat)
+            }
             RowKind::File { is_dir: true, .. } => Some(PaletteAction::Folder),
             RowKind::File { .. } => Some(PaletteAction::File),
             RowKind::Content(_) => Some(PaletteAction::Content),
@@ -1059,6 +1155,26 @@ impl Shell {
                 let line = u32::try_from(found.line).unwrap_or(u32::MAX);
                 let column = Some(FileColumn::Byte(found.column));
                 self.open_palette_path(found.path, false, Some((line, column)), window, cx)
+            }
+            RowKind::Message(hit) => {
+                let target = super::sidebar_model::ComputerRow {
+                    computer: crate::computers::LOCAL.into(),
+                    row: super::sidebar_model::RowId::Chat(hit.chat_id.clone()),
+                };
+                self.open_computer_chat(target, cx);
+                let transcript = self.chat(cx).transcript().clone();
+                transcript.update(cx, |transcript, cx| {
+                    transcript.open_at_message(
+                        MessageTarget {
+                            chat_id: hit.chat_id,
+                            message_id: hit.message_id,
+                            part_id: hit.part_id,
+                            find: hit.find,
+                        },
+                        window,
+                        cx,
+                    )
+                });
             }
         }
     }
@@ -1260,6 +1376,75 @@ impl Shell {
                     )
                     .into_any_element()
             }
+            RowKind::Message(hit) => {
+                let state = self.state.read(cx);
+                let chat = state.chats.iter().find(|chat| chat.id == hit.chat_id)?;
+                let title = transcript::single_line(chat.title.as_deref().unwrap_or("New session"));
+                let ranges = hit
+                    .ranges
+                    .iter()
+                    .map(|(start, end)| *start as usize..*end as usize)
+                    .collect();
+                let target = row.clone();
+                popover::menu_row(theme, active, format!("command-message-{ix}"))
+                    .id(("command-message", ix))
+                    .rounded(px(popover::PALETTE_ITEM_RADIUS))
+                    .role(gpui::Role::Button)
+                    .aria_label(SharedString::from(format!("{title}: {}", hit.snippet)))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.activate_palette_row(target.clone(), window, cx)
+                    }))
+                    .child(
+                        icon(icons::CHAT_ROUND_LINE)
+                            .size(px(16.0))
+                            .flex_none()
+                            .text_color(theme.text_muted),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .child(div().min_w_0().truncate().child(title))
+                                    .when(chat.archived, |title| {
+                                        title.child(
+                                            div()
+                                                .flex_none()
+                                                .text_size(crate::typography::text_xs())
+                                                .text_color(theme.text_muted)
+                                                .child("Archived"),
+                                        )
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_size(crate::typography::text_xs())
+                                    .text_color(theme.text_muted)
+                                    .child(popover::search_highlight_ranges(
+                                        hit.snippet.clone().into(),
+                                        ranges,
+                                        theme,
+                                    )),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_size(crate::typography::text_xs())
+                            .text_color(theme.text_muted)
+                            .child(format_time_ago(hit.at, Utc::now())),
+                    )
+                    .into_any_element()
+            }
             RowKind::ComputerChat(target) => {
                 let source = self
                     .computer_sources(cx)
@@ -1454,7 +1639,7 @@ impl Shell {
                 el.child(palette_empty(
                     &theme,
                     "No results",
-                    "Try a command, chat title, project, or device.",
+                    "Try a command, chat title, message, project, or device.",
                 ))
             });
         let body = palette_results_fade(body, &scroll);
