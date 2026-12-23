@@ -585,6 +585,12 @@ An unreadable value stops the server at start instead of guessing. The table cha
 
 **A computer is taken over only if its runtime and supervisor announce `rust-computer-controller-v1`.** Until then a `controller` row has the effect of `shadow`, and the report counts it as `waitingForNewBase`. No production computer announces it today: a new base and a runtime that ship with this change come first.
 
+### The removal branch
+
+`swarajbachu/foundation-remove-legacy-computer-paths` removes shadow mode, the rollout table's use, the kill switch, and the older deciders for idle sleep, the quiet limit and unfinished operations. Every computer is then under the controller, also on an older base, where swaps go on without a standing order.
+
+**It is a one-way step per server version:** going back means redeploying the server before it. Merge it only when every computer has run under the controller for long enough to trust it. It keeps the older workers, which carry out the first seconds of a new computer, and drops no table.
+
 ### 5.3 What replaces the long shadow period
 
 - `computer-differences` lists what the controller would have done differently, by kind, with an example computer. Known and wanted differences are marked `expected`.

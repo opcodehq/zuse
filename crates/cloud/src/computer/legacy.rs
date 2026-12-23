@@ -30,25 +30,6 @@ pub(crate) enum Doing {
     Waiting,
     GivingUp,
 }
-impl Doing {
-    pub fn word(self) -> &'static str {
-        match self {
-            Self::Nothing => "nothing",
-            Self::Creating => "creating",
-            Self::Waking => "waking",
-            Self::Starting => "starting",
-            Self::Sleeping => "sleeping",
-            Self::Updating => "updating",
-            Self::Repairing => "repairing",
-            Self::Rebuilding => "rebuilding",
-            Self::Archiving => "archiving",
-            Self::Removing => "removing",
-            Self::Waiting => "waiting",
-            Self::GivingUp => "giving-up",
-        }
-    }
-}
-
 /// The rows `snapshot.sql` returns.
 #[derive(Clone, Debug, Default)]
 pub(super) struct Rows {
