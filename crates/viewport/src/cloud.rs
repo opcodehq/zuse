@@ -2059,7 +2059,7 @@ impl WorkspaceView {
             view.providers = self.providers.clone();
             view.preferences = self.preferences.clone();
             view.connected = false;
-            if view.cloud_server_commands() && (new_child || !view.cloud_records_read()) {
+            if view.cloud_conversation() && (new_child || !view.cloud_records_read()) {
                 view.read_cloud_messages(cx);
             }
             if !view.draft_journal_ready && view.device_id.is_some() {

@@ -144,7 +144,7 @@ impl WorkspaceView {
                                 .text_size(px(11.)),
                             ),
                     )
-                    .when(can_retry, |view| {
+                    .when(can_retry && self.queue_acts(), |view| {
                         view.child(
                             control("cloud-message-retry", "Retry")
                                 .when(blocked, |view| view.opacity(0.35))
@@ -155,15 +155,17 @@ impl WorkspaceView {
                                 }),
                         )
                     })
-                    .child(
-                        control("cloud-message-dismiss", "Dismiss")
-                            .when(blocked, |view| view.opacity(0.35))
-                            .when(!blocked, |view| {
-                                view.on_click(cx.listener(move |this, _, _, cx| {
-                                    this.dismiss_cloud_message(&dismiss, cx)
-                                }))
-                            }),
-                    ),
+                    .when(self.queue_acts(), |view| {
+                        view.child(
+                            control("cloud-message-dismiss", "Dismiss")
+                                .when(blocked, |view| view.opacity(0.35))
+                                .when(!blocked, |view| {
+                                    view.on_click(cx.listener(move |this, _, _, cx| {
+                                        this.dismiss_cloud_message(&dismiss, cx)
+                                    }))
+                                }),
+                        )
+                    }),
             );
         }
         if let Some(why) = self.cloud_held_notice() {

@@ -497,7 +497,12 @@ impl WorkspaceView {
 
     /// Send what the composer holds to the open cloud conversation.
     pub(crate) fn submit_cloud_message(&mut self, cx: &mut Context<Self>) {
-        if !self.cloud_server_commands() || self.uploading > 0 {
+        if !self.cloud_server_commands() {
+            self.error = Some("You can read this conversation, but not send to it.".into());
+            cx.notify();
+            return;
+        }
+        if self.uploading > 0 {
             return;
         }
         if self.queue_edit.is_some() {
@@ -883,7 +888,7 @@ impl WorkspaceView {
         self.request_cloud_records(cx);
     }
     fn request_cloud_records(&mut self, cx: &mut Context<Self>) {
-        if !self.cloud_server_commands() {
+        if !self.cloud_conversation() {
             return;
         }
         let Some(session) = self.cloud_session() else {

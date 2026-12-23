@@ -139,10 +139,11 @@ impl WorkspaceView {
     /// Whether the queue rows have their buttons: not for somebody who may
     /// only read a cloud conversation.
     pub(crate) fn queue_acts(&self) -> bool {
-        !self.cloud.guest || self.cloud_server_commands()
+        !self.cloud_conversation() || self.cloud_server_commands()
     }
     pub(super) fn queue_action_blocked(&self) -> bool {
-        self.queue_pause_request.is_some()
+        !self.queue_acts()
+            || self.queue_pause_request.is_some()
             || self.queue_edit.is_some()
             || self.model_change_pending_for_selection()
             || self.access_change_pending_for_selection()
@@ -169,7 +170,7 @@ impl WorkspaceView {
         position: Option<usize>,
         cx: &mut Context<Self>,
     ) {
-        if (!self.cloud_server_commands() && !self.require_connection(cx))
+        if (!self.cloud_conversation() && !self.require_connection(cx))
             || self.queue_action_blocked()
         {
             return;
@@ -192,7 +193,7 @@ impl WorkspaceView {
         if action == QueueAction::Move && position.is_none() {
             return;
         }
-        if self.cloud_server_commands() {
+        if self.cloud_conversation() {
             let row = current.clone();
             self.cloud_queue_action(action, &row, position, cx);
             return;
@@ -255,7 +256,7 @@ impl WorkspaceView {
         if let Some(id) = chat["id"].as_str() {
             self.queue_unconfirmed.insert(id.to_owned());
         }
-        if self.cloud_server_commands() {
+        if self.cloud_conversation() {
             if self
                 .selected
                 .as_ref()

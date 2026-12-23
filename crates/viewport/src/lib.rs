@@ -2161,7 +2161,7 @@ impl WorkspaceView {
         self.stop_transcript();
         self.clear_workspace(cx);
         // A cloud conversation's queue comes from its records, read below.
-        self.queue_watch = (!self.cloud_server_commands()).then(|| {
+        self.queue_watch = (!self.cloud_conversation()).then(|| {
             self.call(
                 methods::WATCH_QUEUE,
                 zuse_protocol::presentation::chat_request(&chat, json!({})),
@@ -2371,7 +2371,7 @@ impl WorkspaceView {
             self.run_terminal_command(cx);
             return;
         }
-        if self.selected.is_some() && self.cloud_server_commands() {
+        if self.selected.is_some() && self.cloud_conversation() {
             self.submit_cloud_message(cx);
             return;
         }

@@ -336,7 +336,7 @@ impl WorkspaceView {
         }
         if let Some(chat) = self.selected.clone() {
             self.begin_transcript(cx);
-            self.queue_watch = (!self.cloud_server_commands()).then(|| {
+            self.queue_watch = (!self.cloud_conversation()).then(|| {
                 self.call(
                     methods::WATCH_QUEUE,
                     zuse_protocol::presentation::chat_request(&chat, json!({})),

@@ -28,6 +28,7 @@ impl Render for QueueDrag {
 impl WorkspaceView {
     pub(super) fn queue_view(&self, cx: &mut Context<Self>) -> AnyElement {
         let blocked = self.queue_action_blocked();
+        let acts = self.queue_acts();
         column()
             .id("composer-queue-items")
             .w_full()
@@ -43,7 +44,7 @@ impl WorkspaceView {
             .border_b_0()
             .border_color(rgb(0x30312b))
             .bg(rgb(0x1c1d19))
-            .when(self.cloud_server_commands(), |view| {
+            .when(self.cloud_conversation(), |view| {
                 view.child(
                     row()
                         .w_full()
@@ -58,7 +59,8 @@ impl WorkspaceView {
                             })
                             .text_size(px(11.)),
                         )
-                        .child(
+                        .when(acts, |view| {
+                            view.child(
                             control(
                                 "cloud-queue-pause",
                                 if self.queue_paused {
@@ -73,7 +75,8 @@ impl WorkspaceView {
                                     this.pause_cloud_queue(!this.queue_paused, cx)
                                 }))
                             }),
-                        ),
+                        )
+                        }),
                 )
             })
             .children(self.queue.iter().enumerate().map(|(i, item)| {
@@ -179,7 +182,9 @@ impl WorkspaceView {
                                 ),
                         )
                     })
-                    .child(
+                    // Somebody who may only read sees the row and none of its buttons.
+                    .when(acts, |view| {
+                        view.child(
                         icon_button(
                             ("edit-queued", i),
                             "pen",
@@ -235,6 +240,7 @@ impl WorkspaceView {
                             },
                         ),
                     )
+                    })
                     .when(move_enabled, |view| {
                         view.on_drop(cx.listener(move |this, payload: &QueueDrag, _, cx| {
                             this.move_queued_drop(payload, &destination, cx)
