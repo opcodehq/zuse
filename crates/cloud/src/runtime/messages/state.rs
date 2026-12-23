@@ -63,9 +63,11 @@ pub(super) fn state_of(facts: &Facts) -> Shown {
     };
     match attempt.state {
         "queued" if attempt.delivered => at(MessageState::Delivered),
-        // Sealed, but the computer's agent has to update before it takes it.
+        // Sealed, but the computer's agent has to update before it takes it,
+        // or the computer did not start for it.
         "queued" => attempt
             .code
+            .or(facts.held)
             .map_or(at(MessageState::Accepted), |code| held(held::reason(code))),
         "starting" => at(MessageState::Delivered),
         "running" => at(MessageState::Started),

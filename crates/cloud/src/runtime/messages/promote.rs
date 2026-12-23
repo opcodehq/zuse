@@ -64,9 +64,7 @@ impl RuntimeControl {
         let preview: Option<Value> = sqlx::query_scalar("SELECT to_jsonb(q) FROM zuse_rust_task_command_queue q WHERE workspace_id=$1 AND session_id=$2 AND state='queued' ORDER BY position,queue_id LIMIT 1")
             .bind(id).bind(session).fetch_optional(&self.pool).await?;
         let Some(preview) = preview else {
-            sqlx::query("DELETE FROM zuse_rust_task_command_drains WHERE workspace_id=$1 AND session_id=$2 AND revision=$3")
-                .bind(id).bind(session).bind(job.revision).execute(&self.pool).await?;
-            return Ok(());
+            return self.look_at_sealed(&job, now).await;
         };
         // Who wrote it may do is looked up before anything is locked.
         let actor = required(&preview, "actor_id")?;
@@ -106,6 +104,34 @@ impl RuntimeControl {
             self.notify_task_drain();
         } else {
             tx.commit().await?;
+        }
+        Ok(())
+    }
+
+    /// Nothing waits in the conversation's queue. A message sealed for a
+    /// computer that has not begun it is the wake rule's until the computer
+    /// has it: the rule is asked here, on the drain's timer. The job ends
+    /// once there is nothing more to ask for.
+    async fn look_at_sealed(&self, job: &Job<'_>, now: i64) -> Result<(), ApiError> {
+        let (id, session) = (job.workspace, job.session);
+        let mut tx = self.pool.begin().await?;
+        let (workspace, _, _) = locked_workspace_with(&mut tx, id, WorkspaceLock::Command).await?;
+        let sealed: bool = sqlx::query_scalar(&format!("SELECT EXISTS(SELECT 1 FROM zuse_rust_task_command_queue q WHERE q.workspace_id=$1 AND q.session_id=$2 AND {})", wake::SEALED))
+            .bind(id).bind(session).fetch_one(&mut *tx).await?;
+        let wake = if sealed {
+            self.evaluate_tx(&mut tx, &workspace, now).await?
+        } else {
+            wake::Wake::NotWanted
+        };
+        if sealed && wake.again(&workspace) {
+            job.again_tx(&mut *tx, None, now).await?;
+        } else {
+            sqlx::query("DELETE FROM zuse_rust_task_command_drains WHERE workspace_id=$1 AND session_id=$2 AND revision=$3")
+                .bind(id).bind(session).bind(job.revision).execute(&mut *tx).await?;
+        }
+        tx.commit().await?;
+        if wake.started() {
+            self.notify_task_drain();
         }
         Ok(())
     }

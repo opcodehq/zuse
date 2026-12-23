@@ -2204,8 +2204,8 @@ async fn a_wake_that_fails_is_asked_three_times_then_the_computer_needs_attentio
     assert_eq!(wakes(&f).await, 0);
     assert_eq!(wake_tries(&f, "m1").await.0, 3);
     assert_eq!(shown(&f, "m1").await, attention, "still said so");
-    // Removed, its id is spent; the same words sent as a new message are a
-    // new wish.
+    // Removed, its id is spent (`a_removed_message_stays_removed`): the draft
+    // sent again is a new message, and a new wish.
     let revision = stored(&f, "m1").await["revision"].as_i64().unwrap();
     let remove = w::Request {
         command_id: "remove".into(),
@@ -2218,11 +2218,112 @@ async fn a_wake_that_fails_is_asked_three_times_then_the_computer_needs_attentio
         },
     };
     send(&f, remove, f.now + 1_000_001).await.unwrap();
-    send(&f, queue("m2", "Hello again"), f.now + 1_000_002)
-        .await
-        .unwrap();
+    let again = queue("m2", "Hello again");
+    send(&f, again, f.now + 1_000_002).await.unwrap();
     assert_eq!(wakes(&f).await, 1);
     assert_eq!(wake_tries(&f, "m2").await, (1, Some(f.now + 1_030_002)));
+    assert_eq!(
+        wake_tries(&f, "m1").await.0,
+        3,
+        "the removed one stays as it was"
+    );
+    f.close().await;
+}
+
+/// I6, model finding 12: a message sealed for its computer is the rule's as
+/// much as one that waits in the queue. Its computer did not start: it is
+/// asked again after 30 seconds and after 5 minutes, three times in all, and
+/// then the message says that the computer needs attention.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_sealed_message_whose_computer_did_not_start_is_woken_three_times_too() {
+    let f = idle().await;
+    sleep(&f, "pause", "paused").await;
+    // Sent at once: sealed together with the wake that started.
+    send(&f, run("run:sealed", &[]), f.now).await.unwrap();
+    let message = "m:run:sealed";
+    assert_eq!(stored(&f, message).await["state"], "claimed");
+    assert_eq!(wakes(&f).await, 1);
+    assert_eq!(wake_tries(&f, message).await, (1, Some(f.now + 30_000)));
+    // The provider could not start it, and it was put back to sleep.
+    sleep(&f, "pause", "paused").await;
+    drain(&f, f.now + 1).await;
+    assert_eq!(wakes(&f).await, 1, "not before its time");
+    drain(&f, f.now + 31_000).await;
+    assert_eq!(wakes(&f).await, 2);
+    assert_eq!(wake_tries(&f, message).await, (2, Some(f.now + 331_000)));
+    sleep(&f, "pause", "paused").await;
+    drain(&f, f.now + 62_000).await;
+    assert_eq!(wakes(&f).await, 2, "not before its time");
+    let asleep = (w::MessageState::Held, Some("computer-asleep".into()));
+    assert_eq!(shown(&f, message).await, asleep);
+    drain(&f, f.now + 332_000).await;
+    assert_eq!(wakes(&f).await, 3);
+    assert_eq!(stored(&f, message).await["held_reason"], Value::Null);
+    sleep(&f, "pause", "paused").await;
+    for tick in 1..4 {
+        drain(&f, f.now + 332_000 + 400_000 * tick).await;
+    }
+    assert_eq!(wakes(&f).await, 3, "no fourth");
+    assert_eq!(wake_tries(&f, message).await.0, 3);
+    assert_eq!(stored(&f, message).await["state"], "claimed");
+    assert_eq!(
+        stored(&f, message).await["held_reason"],
+        "computer-needs-attention"
+    );
+    let attention = (
+        w::MessageState::Held,
+        Some("computer-needs-attention".into()),
+    );
+    assert_eq!(shown(&f, message).await, attention);
+    assert_eq!(
+        count(
+            &f,
+            "SELECT count(*) FROM zuse_rust_task_command_drains WHERE workspace_id=$1"
+        )
+        .await,
+        0,
+        "nothing left to ask for on a timer"
+    );
+    f.close().await;
+}
+
+/// Model finding 12: a message sealed while its computer was starting gets
+/// its wake when that start failed, whoever noticed.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_message_sealed_while_its_computer_started_is_woken_when_the_start_failed() {
+    let f = idle().await;
+    sqlx::query("UPDATE api_cloud_workspaces SET state='provisioning',desired_state='ready',runtime_state='offline' WHERE workspace_id=$1")
+        .bind(WS).execute(&f.pool).await.unwrap();
+    send(&f, run("run:early", &[]), f.now).await.unwrap();
+    let message = "m:run:early";
+    assert_eq!(stored(&f, message).await["state"], "claimed");
+    assert_eq!(wakes(&f).await, 0, "it was starting already");
+    // The start failed and the computer sleeps again.
+    sleep(&f, "pause", "paused").await;
+    drain(&f, f.now + 31_000).await;
+    assert_eq!(wakes(&f).await, 1);
+    assert_eq!(wake_tries(&f, message).await, (1, Some(f.now + 61_000)));
+    // It started this time and took the message: nothing is asked again.
+    awake(&f).await;
+    execute(
+        &f.control,
+        "run:early",
+        &[E::Starting, E::Completed],
+        f.now + 40_000,
+    )
+    .await;
+    drain(&f, f.now + 62_000).await;
+    assert_eq!(wakes(&f).await, 1);
+    assert_eq!(
+        count(
+            &f,
+            "SELECT count(*) FROM zuse_rust_task_command_drains WHERE workspace_id=$1"
+        )
+        .await,
+        0
+    );
     f.close().await;
 }
 

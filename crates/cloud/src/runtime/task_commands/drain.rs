@@ -33,6 +33,18 @@ impl RuntimeControl {
             .bind(required(row, "workspace_id")?).bind(now).execute(&mut **tx).await?;
         Ok(())
     }
+    /// Messages sealed for this computer that it has not begun are looked at
+    /// again at `at` (`messages/wake.rs`), unless their conversation is
+    /// looked at already.
+    pub(in crate::runtime) async fn watch_sealed_tx(
+        tx: &mut Transaction<'_, Postgres>,
+        workspace: &str,
+        at: i64,
+    ) -> Result<(), ApiError> {
+        sqlx::query(&format!("INSERT INTO zuse_rust_task_command_drains(workspace_id,session_id,revision,next_attempt_at) SELECT DISTINCT q.workspace_id,q.session_id,1,$2::bigint FROM zuse_rust_task_command_queue q WHERE q.workspace_id=$1 AND {} ON CONFLICT(workspace_id,session_id) DO NOTHING", super::super::messages::wake::SEALED))
+            .bind(workspace).bind(at).execute(&mut **tx).await?;
+        Ok(())
+    }
     pub(in crate::runtime) fn notify_task_drain(&self) {
         let _ = self.mailbox_changes.send(std::sync::Arc::from(""));
         super::super::lifecycle::wakeup::send();
