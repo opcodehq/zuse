@@ -152,6 +152,28 @@ fn an_interrupted_message_keeps_its_retry_behind_a_newer_message(cx: &mut gpui::
     assert_eq!(act["params"]["act"], json!({"verb":"retry"}));
 }
 
+/// "Didn't go through" is only for a message that never ran. A turn that
+/// started and then failed says the turn failed, with its code.
+#[gpui::test]
+fn a_turn_that_started_and_then_failed_is_not_called_unsent(cx: &mut gpui::TestAppContext) {
+    let mut chat = Chat::new(cx);
+    let mut ran = failed("m1", 1);
+    ran["startedAt"] = json!(5);
+    ran["outcomeCode"] = json!("managed_inference_provider_stream_error");
+    let mut never = failed("m2", 1);
+    never["acceptedAt"] = json!(2);
+    chat.records = vec![ran, never];
+    chat.say(cx);
+    chat.composer.update(cx, |c, _| {
+        let said: Vec<&str> = c
+            .cloud_notices()
+            .into_iter()
+            .map(|record| super::notice_wording(record).title)
+            .collect();
+        assert_eq!(said, ["The turn failed", "Message didn't go through"]);
+    });
+}
+
 /// Two messages that ended badly each have their own row.
 #[gpui::test]
 fn every_message_that_ended_badly_has_its_own_row(cx: &mut gpui::TestAppContext) {
