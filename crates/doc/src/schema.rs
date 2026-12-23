@@ -435,6 +435,20 @@ impl SessionDoc {
         self.whole.read().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// Commits without cutting another thread's write in two: the document
+    /// has one pending change for all threads, so a commit from here would
+    /// otherwise publish the first half of a message being written there.
+    pub(crate) fn commit_whole(&self) {
+        let _whole = self.writing();
+        self.doc.commit();
+    }
+
+    /// Changes the document itself (an import), as one whole write.
+    pub fn changing<R>(&self, change: impl FnOnce(&LoroDoc) -> R) -> R {
+        let _whole = self.writing();
+        change(&self.doc)
+    }
+
     /// Reads the document itself with no write half done: for exports and for
     /// readers that do not go through this type's own methods.
     pub fn whole<R>(&self, read: impl FnOnce(&LoroDoc) -> R) -> R {
@@ -478,7 +492,7 @@ impl SessionDoc {
         } else {
             meta.delete("threadGoal")?;
         }
-        self.doc.commit();
+        self.commit_whole();
         Ok(())
     }
 
@@ -506,14 +520,14 @@ impl SessionDoc {
             self.doc
                 .get_map("meta")
                 .insert("contextUsage", serde_json::to_string(&next)?)?;
-            self.doc.commit();
+            self.commit_whole();
         }
         Ok(())
     }
 
     pub fn clear_context_usage(&self) -> Result<(), DocError> {
         self.doc.get_map("meta").delete("contextUsage")?;
-        self.doc.commit();
+        self.commit_whole();
         Ok(())
     }
 
@@ -531,7 +545,7 @@ impl SessionDoc {
             self.doc
                 .get_map("meta")
                 .insert("forkHistorySession", session_id)?;
-            self.doc.commit();
+            self.commit_whole();
         }
         Ok(())
     }
@@ -589,7 +603,7 @@ impl SessionDoc {
                 map.delete(id)?;
             }
         }
-        self.doc.commit();
+        self.commit_whole();
         Ok(())
     }
 
