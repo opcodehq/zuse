@@ -326,6 +326,22 @@ class MessageOutboxTests {
     }
 
     @Test
+    fun `a cancel that comes after the answer changes nothing, and the message is taken back as the server's`() = runBlocking {
+        val outbox = outbox()
+        outbox.send(key, row("m1"))
+        until("is answered") { rows().isEmpty() }
+        outbox.cancel(key, "m1")
+        delay(50)
+        assertTrue(rows().isEmpty())
+        assertEquals("", draft())
+        assertEquals("accepted", server.states["m1"])
+        assertTrue(server.asked.none { it.startsWith("CANCEL") })
+        outbox.takeBack(key, "m1", "w", "s", "Text of m1", null)
+        until("is given back") { rows().isEmpty() && draft() == "Text of m1" }
+        assertEquals("cancelled", server.states["m1"])
+    }
+
+    @Test
     fun `a request cancelled under the outbox is one without an answer, not the end of sending`() = runBlocking {
         val calls = java.util.concurrent.atomic.AtomicInteger()
         val outbox =
@@ -447,8 +463,13 @@ class MessageOutboxTests {
                 tapped = true
             }
             again = App()
-            // Dead before the tap was saved: the person taps in the app that came back.
-            if (!tapped) again.outbox.cancel(key, "m2")
+            when {
+                // Answered just before the tap: the tap did nothing (seen once in 200 loaded runs as a
+                // draft that never came), and the person takes it back as the server's message it is.
+                rows().isEmpty() && server.states["m2"] == "accepted" -> again.outbox.takeBack(key, "m2", "w", "s", "Text of m2", null)
+                // Dead before the tap was saved: the person taps in the app that came back.
+                !tapped -> again.outbox.cancel(key, "m2")
+            }
             again.outbox.start("account")
             until("is cancelled at=$at") { rows().isEmpty() }
             again.kill()
