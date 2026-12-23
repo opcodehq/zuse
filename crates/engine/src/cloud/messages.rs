@@ -374,14 +374,19 @@ async fn to_storage(
     } else {
         bytes.chunks(CHUNK_BYTES).collect()
     };
-    futures::stream::iter(chunks.into_iter().enumerate())
+    // The engine seals the bytes and puts them in storage itself: a service
+    // that can't hand out links refuses the file.
+    let size = bytes.len();
+    let parts: Vec<Value> = chunks
+        .into_iter()
+        .enumerate()
         .map(|(seq, chunk)| {
-            // The engine seals the bytes and puts them in storage itself: a
-            // service that can't hand out links refuses the file.
-            let params = json!({"uploadId": upload, "seq": seq, "size": bytes.len(),
-                "data": STANDARD.encode(chunk), "directOnly": true});
-            forward(methods::UPLOAD_CHUNK, params, STORAGE_CHUNK_WAIT)
+            json!({"uploadId": upload, "seq": seq, "size": size,
+                "data": STANDARD.encode(chunk), "directOnly": true})
         })
+        .collect();
+    futures::stream::iter(parts)
+        .map(|params| forward(methods::UPLOAD_CHUNK, params, STORAGE_CHUNK_WAIT))
         .buffer_unordered(STORAGE_AT_ONCE)
         .try_for_each(|_| async { Ok(()) })
         .await?;
