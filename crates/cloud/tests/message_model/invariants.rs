@@ -356,6 +356,16 @@ pub(super) async fn at_rest(world: &World<'_>) -> Result<(), String> {
             ));
         }
     }
+    // A computer whose every lease is refused takes nothing any more: what
+    // waits for it is not looked at until that is fixed.
+    if let Some(code) = &world.lease_refused {
+        if code == "cloud_task_dispatch_execution_fenced" && gaps::open(Gap::LeaseWedge) {
+            return Ok(());
+        }
+        return Err(format!(
+            "liveness: at rest the computer's lease is refused ({code}): nothing reaches it"
+        ));
+    }
     // Liveness: terminal, or held with a reason that is true, or showing Retry.
     let first_waiting = snapshot
         .messages

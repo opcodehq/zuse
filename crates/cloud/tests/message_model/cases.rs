@@ -1442,3 +1442,45 @@ case!(
         )?;
     }
 );
+
+// ------------------------------------------------------- the computer's lease
+
+// The computer is killed with a command it took and had not acknowledged. It
+// starts again, keeps the command and reports that it starts it before it
+// asks the server for more. The server must go on answering its lease:
+// otherwise no message and no answer reaches that computer again.
+case!(
+    command_reported_before_it_is_handed_out_again_does_not_stop_the_lease,
+    old = false,
+    |world| {
+        let launch = world.db.ids.launch_command();
+        world.step(Step::Drain(0)).await?;
+        world.step(Step::Lease).await?;
+        world.step(Step::Tick(301_000)).await?;
+        world.step(Step::Admit(launch.clone())).await?;
+        // Its lease ran out unanswered and is handed out again.
+        world.step(Step::Lease).await?;
+        world.step(Step::Kill).await?;
+        world.step(Step::Tick(332_000)).await?;
+        world.step(Step::Restart).await?;
+        reports(world).await?;
+        world.step(Step::Lease).await?;
+        expect(
+            world,
+            world.lease_refused.is_none(),
+            &format!(
+                "the lease to be answered after the computer reported the command it kept; it was refused: {:?}",
+                world.lease_refused
+            ),
+        )?;
+        let m1 = send(world, 0, false).await?;
+        let first = world.db.ids.launch_message();
+        bring(world, &first, Phase::Ended).await?;
+        bring(world, &m1, Phase::Ended).await?;
+        expect(
+            world,
+            state(world, &m1) == Some(S::Finished),
+            "the next message to run",
+        )?;
+    }
+);

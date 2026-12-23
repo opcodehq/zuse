@@ -164,6 +164,8 @@ pub(super) struct World<'a> {
     pub refused: BTreeMap<String, Vec<String>>,
     /// Times the computer was archived and restored.
     replaces: u32,
+    /// How the computer's last lease was refused, if it was.
+    pub lease_refused: Option<String>,
     /// Turns the computer started itself.
     owns: u32,
     /// Acts pressed so far: each has its own identity.
@@ -234,6 +236,7 @@ impl<'a> World<'a> {
             taken: Default::default(),
             refused: BTreeMap::new(),
             replaces: 0,
+            lease_refused: None,
             owns: 0,
             pressed: 0,
             expired: false,
@@ -1118,6 +1121,7 @@ impl<'a> World<'a> {
             }
             Step::Lease => match server::lease(&self.servers[0], &ids, now).await {
                 Ok(leases) => {
+                    self.lease_refused = None;
                     for lease in &leases {
                         let opened = server::open(&self.servers[0], &ids, lease).await;
                         let command = lease.command.command_id.clone();
@@ -1170,7 +1174,10 @@ impl<'a> World<'a> {
                         self.say("runtime", "lease: nothing".into());
                     }
                 }
-                Err(code) => self.say("runtime", format!("lease refused code={code}")),
+                Err(code) => {
+                    self.say("runtime", format!("lease refused code={code}"));
+                    self.lease_refused = Some(code);
+                }
             },
             Step::Admit(command) => {
                 self.computer.advance(&command, Phase::Admitted, None);

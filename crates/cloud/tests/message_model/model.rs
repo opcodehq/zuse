@@ -318,9 +318,10 @@ impl Model {
     ) -> bool {
         // A turn that said it acts and was lost before it did is not run
         // again either: the server cannot know that it did nothing.
-        let acted = self.known.get(id).is_some_and(|known| {
-            known.acted.contains(&attempt) || known.told.contains(&attempt)
-        });
+        let acted = self
+            .known
+            .get(id)
+            .is_some_and(|known| known.acted.contains(&attempt) || known.told.contains(&attempt));
         cause.is_some_and(|cause| LOST.contains(&cause))
             && (!ran || !acted)
             && self.automatic_retries(id, attempt) < 3

@@ -49,10 +49,21 @@ pub(super) enum Gap {
     /// by the runtime saying that it acts before it does (the model's
     /// computer does); a runtime from before `acted` keeps the plan's rule.
     ActedUnreported,
+    /// Liveness: the computer's lease is answered. Today, when a computer
+    /// that started again reports a command it kept before the server handed
+    /// it out again, every later lease is refused
+    /// (`cloud_task_dispatch_execution_fenced`): no message and no answer
+    /// reaches the computer any more.
+    LeaseWedge,
 }
 
 /// Empty when the server branch implements the plan.
-pub(super) const OPEN: &[Gap] = &[Gap::FileExpiry, Gap::RetryOrder, Gap::SealedWake];
+pub(super) const OPEN: &[Gap] = &[
+    Gap::FileExpiry,
+    Gap::RetryOrder,
+    Gap::SealedWake,
+    Gap::LeaseWedge,
+];
 
 /// Named cases that fail today because of an open gap: the case, the finding
 /// reported to the server stream, and words its failure must contain. A
@@ -61,6 +72,11 @@ pub(super) const OPEN: &[Gap] = &[Gap::FileExpiry, Gap::RetryOrder, Gap::SealedW
 /// here, so a gap that closes is seen. A listed case that fails any other way
 /// fails the test.
 pub(super) const PENDING: &[(&str, &str, &str)] = &[
+    (
+        "command_reported_before_it_is_handed_out_again_does_not_stop_the_lease",
+        "finding 14 (every lease is refused after a restarted computer reports a kept command first)",
+        "the lease to be answered",
+    ),
     (
         "gap_wake_is_tried_three_times_then_asks_for_attention",
         "finding 12 (a sealed message is not woken again after its computer's start failed)",
