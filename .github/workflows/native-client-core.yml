@@ -76,7 +76,11 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
+      # Written from branches too: without it every run of a branch downloads every dependency
+      # again, and Maven Central answers 429 at times (seen as a failed :app:testDebugUnitTest).
       - uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: false
       - uses: dtolnay/rust-toolchain@stable
       - name: The published message contract and the shared code table
         run: |
