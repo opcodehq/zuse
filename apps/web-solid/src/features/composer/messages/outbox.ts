@@ -16,7 +16,7 @@ export interface Row {
   /** `conversation` names the workspace and the chat; only the page decides how. */
   messageId: string; conversation: string; createdAt: number; content: Content; settings: RunSelection | null; intent: Intent;
   draft: unknown; pick: SettingsPick | null;
-  /** Files still on this device. They are uploaded before the request is fixed. */
+  /** Files still on this device. They are uploaded before the request is fixed; from then on `content` names them. */
   files: string[];
   /** The request, fixed once: every attempt sends exactly this. */
   bytes?: string;
@@ -96,8 +96,10 @@ export class Outbox {
       const files = row.files.length ? await this.upload(row, here) : [];
       if (!files) return;
       if ("reason" in files) return this.answered(row, files);
-      const { messageId, content, settings, intent } = row;
-      row = this.edit(messageId, { bytes: JSON.stringify(submitOf(messageId, { ...content, attachments: files }, settings, intent)) }) ?? row;
+      const { messageId, settings, intent } = row;
+      // Files a draft brought along are the server's already: they are named, not uploaded again.
+      const content = { ...row.content, attachments: [...row.content.attachments, ...files] };
+      row = this.edit(messageId, { content, files: [], bytes: JSON.stringify(submitOf(messageId, content, settings, intent)) }) ?? row;
     }
     const answer = await this.insist(() => this.port.submit(row.conversation, row.bytes!), here, readReceipt);
     if (answer) this.answered(row, answer);
@@ -140,7 +142,7 @@ export class Outbox {
     }
     this.edit(row.messageId, null);
     // Until a read brings the record, the receipt and the row say all of it.
-    if (answer.revision > (chat.records.get(row.messageId)?.revision ?? -1)) chat.records.set(row.messageId, { ...answer, sessionId: row.conversation, waitingForPerson: false, noticeOpen: false, canRetry: false, acceptedAt: row.createdAt, input: { ...row.content, ...(row.settings ? { runSelection: row.settings } : {}) } });
+    if (answer.revision > (chat.records.get(row.messageId)?.revision ?? -1)) chat.records.set(row.messageId, { ...answer, sessionId: row.conversation, waitingForPerson: false, noticeOpen: false, canRetry: false, acceptedAt: row.createdAt, input: { ...row.content, ...(row.settings ? { runSelection: row.settings } : {}) } as MessageRecord["input"] });
     // An accepted message's settings are the conversation's from then on.
     if (row.settings && chat.settings) chat.settings = { ...chat.settings, settings: row.settings as SettingsView["settings"] };
     this.port.changed(row.conversation);
@@ -188,9 +190,12 @@ export class Outbox {
     if (answer && !("reason" in answer) && answer.state === "cancelled" && verb.verb === "cancel") {
       const row = this.rows(conversation).find(item => item.messageId === messageId);
       if (row) this.answered(row, answer);
-      else if (discard) { /* Removed: nothing goes back. */ }
-      else if (was) this.port.back(was, "");
-      else if (record && record.state !== "cancelled") this.port.back({ messageId, conversation, createdAt: record.acceptedAt, content: record.input as Content, settings: null, intent: "run", draft: null, pick: null, files: [] }, "");
+      else if (!discard) {
+        // The draft keeps the files the server holds: the record names them, also for a message another device sent.
+        const now = this.chat(conversation).records.get(messageId);
+        const mine = was ?? (record && record.state !== "cancelled" ? { messageId, conversation, createdAt: record.acceptedAt, content: record.input as Content, settings: null, intent: "run" as const, draft: null, pick: null, files: [] } : null);
+        if (mine) this.port.back(now ? { ...mine, content: now.input as Content, files: [] } : mine, "");
+      }
     }
     await this.read(conversation);
     if (!answer) throw new Error("Couldn't reach the cloud. Try again.");

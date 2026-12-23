@@ -171,12 +171,13 @@ try {
     const revision = await page.eval("chat.server.messages.find(item => item.messageId === 'm1').revision");
     await press("Edit");
     await page.waitFor(has("Editing in composer"));
-    assert.equal((await asked("BeginQueuedMessageEdit"))[0].revision, revision);
     await press("Save to queue");
     await page.waitFor("chat.asked('ActOnMessage').some(c => c.act.verb === 'edit')");
     const edit = (await acts()).find(act => act.verb === "edit");
     assert.deepEqual([edit.messageId, edit.revision, edit.content.text], ["m1", revision, "Then update the changelog"]);
     await page.waitFor(`!${has("Editing in composer")}`);
+    // Nothing is locked for an edit: the revision alone guards it.
+    for (const lease of ["BeginQueuedMessageEdit", "RenewQueuedMessageEdit", "FinishQueuedMessageEdit"]) assert.deepEqual(await asked(lease), []);
     await press("Remove");
     await page.waitFor("chat.asked('ActOnMessage').some(c => c.act.verb === 'cancel')");
     assert.deepEqual((await acts()).at(-1), { messageId: "m1", verb: "cancel" });
@@ -185,11 +186,13 @@ try {
     assert.equal(await page.eval("document.querySelector('.cmp-input').value"), "");
     await refresh(waiting("plan-or-credits-needed").replace("'m1'", "'m2'").replace("'q1'", "'q2'"));
     await page.waitFor(has("A plan or more credits are needed to run this. (plan-or-credits-needed) Reference: "));
+    await page.waitFor(`!!${button("Copy reference")}`);
     await shot("12-held");
   });
   await step("an interrupted message offers Retry, as the same message", async () => {
     await refresh("chat.settle(); chat.put('gone', { state: 'interrupted', outcomeCode: 'runtime_lost', attempt: 4, noticeOpen: true, canRetry: true, input: { text: 'Now the tax', attachments: [] } })");
     await page.waitFor(has("Computer lost this turn") + " && " + has("(runtime_lost) Reference: "));
+    await page.waitFor(`!!${button("Copy reference")}`);
     await shot("13-interrupted");
     await press("Retry");
     await page.waitFor("chat.asked('ActOnMessage').some(c => c.act.verb === 'retry')");
@@ -202,6 +205,7 @@ try {
     await write("Refuse this");
     await press("Send message");
     await page.waitFor(`${has("not available on this computer. (model-not-offered) Reference: ")} && document.querySelector('.cmp-input').value === 'Refuse this'`);
+    await page.waitFor(`!!${button("Copy reference")}`);
     await shot("14-refused");
     assert.equal(await page.eval("Object.keys(localStorage).filter(key => key.startsWith('zuse.web.outbox.')).length"), 0);
     await page.eval("(() => { chat.server.refuse = null; const e = document.querySelector('.cmp-input'); e.focus(); e.select(); document.execCommand('delete'); })()");

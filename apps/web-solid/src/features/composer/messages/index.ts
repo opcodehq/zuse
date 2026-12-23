@@ -112,7 +112,7 @@ function begin(mine: Who | null) {
         if (!untrack(() => refs[id])) void referenceOf(id).then(ref => setRefs(draft => { draft[id] = ref; }));
     },
   };
-  for (const row of port.load()) if (row.files.length && here(row.conversation)) held.set(row.messageId, null);
+  for (const row of port.load()) if (here(row.conversation)) held.set(row.messageId, null);
   outbox = new Outbox(port);
   for (const conversation of new Set(port.load().map(row => row.conversation))) port.changed(conversation);
 }

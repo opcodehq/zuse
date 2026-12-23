@@ -67,7 +67,13 @@ export interface Records {
     acceptedAt: number;
     input: {
       text: string;
-      attachments: unknown[];
+      attachments: {
+        assetId: string;
+        mimeType: string;
+        originalName: string;
+        sizeBytes: number;
+        sha256: string;
+      }[];
       fileRefs: unknown[];
       skillRefs: unknown[];
       annotations: unknown[];

@@ -8,10 +8,10 @@ import test, { after, before } from "node:test";
 import { contentOf, type Reply } from "./contract";
 import { Outbox, type Port, type Row } from "./outbox";
 
-interface Step { step: string; label?: string; text?: string; workspace?: string; session?: string; files?: { name: string; bytes: number }[]; intent?: Row["intent"]; verb?: string; toIndex?: number; stale?: boolean; route?: string; count?: number; state?: string; server?: unknown[] }
+interface Step { step: string; label?: string; text?: string; workspace?: string; session?: string; files?: { name: string; bytes: number }[]; intent?: Row["intent"]; verb?: string; toIndex?: number; stale?: boolean; discard?: boolean; of?: string; route?: string; count?: number; state?: string; server?: unknown[] }
 interface Scenario {
   name: string; killAtEachStep: boolean; timing: { attemptMs: number; backoffMs: number[] }; server: unknown[]; client: Step[];
-  expect: { accepted?: string[]; cancelledUnseen?: string[]; states?: Record<string, string>; client?: Record<string, "record" | "draft" | "sending">; uploads?: Record<string, number>; uploadsAtMost?: Record<string, number>; requestsExactly?: Record<string, number>; requestsAtLeast?: Record<string, number> };
+  expect: { accepted?: string[]; cancelledUnseen?: string[]; states?: Record<string, string>; client?: Record<string, "record" | "draft" | "discarded" | "sending">; uploads?: Record<string, number>; uploadsAtMost?: Record<string, number>; requestsExactly?: Record<string, number>; requestsAtLeast?: Record<string, number> };
 }
 interface Log { accepted: { workspace: string; session: string; messageId: string; state: string }[]; cancelledUnseen: string[]; requests: { route: string }[]; uploads: Record<string, number>; violations: string[] }
 
@@ -46,7 +46,7 @@ after(() => { fake?.kill(); });
 async function run(scenario: Scenario, killAfter: number | null) {
   await post("/__fake/reset");
   await post("/__fake/script", { rules: scenario.server });
-  const saved = { rows: [] as Row[], drafts: new Map<string, string>(), files: new Map<string, { name: string; bytes: number }[]>() };
+  const saved = { rows: [] as Row[], drafts: new Map<string, Row>(), files: new Map<string, { name: string; bytes: number }[]>() };
   const ids = new Map<string, { id: string; conversation: string }>();
   let online = true;
   let back: (() => void)[] = [];
@@ -86,7 +86,7 @@ async function run(scenario: Scenario, killAfter: number | null) {
       load: () => structuredClone(saved.rows),
       save: rows => { if (here.alive) saved.rows = structuredClone(rows); },
       here: row => row.conversation.startsWith(`${workspace}/`),
-      back: row => { if (here.alive) saved.drafts.set(row.messageId, row.content.text); },
+      back: row => { if (here.alive) saved.drafts.set(row.messageId, structuredClone(row)); },
       changed: () => {},
     };
     here.box = new Outbox(port, scenario.timing);
@@ -116,7 +116,17 @@ async function run(scenario: Scenario, killAfter: number | null) {
         const revision = page.box.view(conversation).records.find(record => record.messageId === id)?.revision;
         const verb = step.verb === "edit" ? { verb: "edit" as const, content: contentOf(step.text!) } : step.verb === "move" ? { verb: "move" as const, toIndex: step.toIndex! } : { verb: step.verb as "cancel" };
         // A refusal is shown to the person; the scenario's `expect` says what must be true after it.
-        await page.box.act(conversation, id, verb, step.stale ? revision! - 1 : revision).catch(() => {});
+        await page.box.act(conversation, id, verb, step.stale ? revision! - 1 : revision, step.discard).catch(() => {});
+        break;
+      }
+      case "send-draft": {
+        // The draft a cancelled or refused message became, sent as the composer would: a new message with its files.
+        const from = ids.get(step.of!)!;
+        const draft = await until(`${step.of} is a draft`, () => saved.drafts.get(from.id) ?? false);
+        const messageId = crypto.randomUUID();
+        ids.set(step.label!, { id: messageId, conversation: from.conversation });
+        if (draft.files.length) saved.files.set(messageId, saved.files.get(from.id)!);
+        page.box.send({ messageId, conversation: from.conversation, createdAt: Date.now(), content: { ...draft.content, text: step.text! }, settings: null, intent: "run", draft: null, files: draft.files });
         break;
       }
       case "kill": kill(); break;
@@ -134,7 +144,15 @@ async function run(scenario: Scenario, killAfter: number | null) {
 
   const { expect } = scenario;
   const label = (messageId: string) => [...ids].find(([, value]) => value.id === messageId)?.[0] ?? messageId;
-  const client = (name: string) => { const { id } = ids.get(name)!; return sending().includes(id) ? "sending" : saved.drafts.has(id) ? "draft" : saved.rows.some(row => row.messageId === id) ? "handing back" : "record"; };
+  /** Nothing of it is this browser's any more: the server's record is all there is. `discarded` also says that record is no live message. */
+  const client = (name: string, expected: string) => {
+    const { id, conversation } = ids.get(name)!;
+    if (sending().includes(id)) return "sending";
+    if (saved.drafts.has(id)) return "draft";
+    if (saved.rows.some(row => row.messageId === id)) return "handing back";
+    if (expected !== "discarded") return "record";
+    return page.box.view(conversation).records.some(record => record.messageId === id && record.state !== "cancelled") ? "record" : "discarded";
+  };
   const count = (seen: Log, route: string) => seen.requests.filter(request => request.route === route).length;
   // Order is the contract's within a conversation (I5). Across conversations the lanes are independent, so which of
   // two is accepted first is not the sender's to decide: there the same set is asked for.
@@ -144,7 +162,7 @@ async function run(scenario: Scenario, killAfter: number | null) {
     ...(expect.accepted && lanes(seen.accepted.map(item => label(item.messageId))) !== lanes(expect.accepted) ? [`accepted ${seen.accepted.map(item => label(item.messageId))}`] : []),
     ...(expect.cancelledUnseen && JSON.stringify(seen.cancelledUnseen.map(label)) !== JSON.stringify(expect.cancelledUnseen) ? [`cancelledUnseen ${seen.cancelledUnseen.map(label)}`] : []),
     ...Object.entries(expect.states ?? {}).flatMap(([name, state]) => { const now = seen.accepted.find(item => item.messageId === ids.get(name)!.id)?.state; return now === state ? [] : [`${name} is ${now}`]; }),
-    ...Object.entries(expect.client ?? {}).flatMap(([name, state]) => (client(name) === state ? [] : [`${name} is ${client(name)} here`])),
+    ...Object.entries(expect.client ?? {}).flatMap(([name, state]) => (client(name, state) === state ? [] : [`${name} is ${client(name, state)} here`])),
     ...Object.entries(expect.uploads ?? {}).flatMap(([name, times]) => ((seen.uploads[name] ?? 0) === times ? [] : [`${name} uploaded ${seen.uploads[name] ?? 0} times`])),
     ...Object.entries(expect.uploadsAtMost ?? {}).flatMap(([name, times]) => ((seen.uploads[name] ?? 0) <= times ? [] : [`${name} uploaded ${seen.uploads[name]} times`])),
     ...Object.entries(expect.requestsExactly ?? {}).flatMap(([route, times]) => (count(seen, route) === times ? [] : [`${count(seen, route)} ${route} requests`])),

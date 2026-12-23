@@ -17,7 +17,7 @@ type Stored = Record<string, unknown> & { messageId: string; revision: number; s
 function world(storage: { rows: Row[] } = { rows: [] }, server = { records: [] as Stored[], revision: 0, settings: selection }) {
   const w = {
     storage, server, asleep: false, online: true, patience: 30, page: 200, id: 0,
-    submits: [] as string[], acts: [] as { messageId: string; bytes: string }[], reads: [] as (number | null)[], uploads: [] as string[], backs: [] as { text: string; why: string }[],
+    submits: [] as string[], acts: [] as { messageId: string; bytes: string }[], reads: [] as (number | null)[], uploads: [] as string[], backs: [] as { text: string; why: string }[], handed: [] as Row[],
     /** What happens to the next submits: "lost" applies it and drops the reply. */
     faults: [] as ("lost" | "down" | "hang" | Refusal)[],
     refuse: null as Refusal | null, back: () => {},
@@ -67,7 +67,7 @@ function world(storage: { rows: Row[] } = { rows: [] }, server = { records: [] a
     wait: ms => (ms === TIMING.attemptMs || --w.patience < 0 ? HANG : Promise.resolve()),
     load: () => structuredClone(w.storage.rows), save: rows => { w.storage.rows = structuredClone(rows); },
     here: row => !row.conversation.startsWith("elsewhere/"),
-    back: (row, why) => { w.backs.push({ text: row.content.text, why }); },
+    back: (row, why) => { w.backs.push({ text: row.content.text, why }); w.handed.push(row); },
     changed: () => {},
   };
   const box = new Outbox(port);
@@ -300,4 +300,18 @@ test("a message removed while it is still being sent is deleted by its cancelled
   const again = world(w.storage, w.server);
   await settle();
   assert.deepEqual([again.storage.rows, again.backs, w.backs], [[], [], []]);
+});
+
+test("a cancelled message's draft keeps the files the server holds: sending it uploads nothing", async () => {
+  const w = world();
+  const first = w.send("With a file", { files: ["f1"], intent: "queue" });
+  await settle();
+  await w.box.act("s", first, { verb: "cancel" });
+  assert.deepEqual([w.handed[0]!.content.attachments, w.handed[0]!.files], [[{ assetId: "asset-f1" }], []]);
+  // The draft is sent as a new message that names the same file.
+  w.send("With a file, reworded", { content: { ...w.handed[0]!.content, text: "With a file, reworded" }, files: w.handed[0]!.files });
+  await settle();
+  assert.deepEqual(w.uploads, ["f1"]);
+  assert.deepEqual(JSON.parse(w.submits.at(-1)!).content.attachments, [{ assetId: "asset-f1" }]);
+  assert.deepEqual(w.storage.rows, []);
 });

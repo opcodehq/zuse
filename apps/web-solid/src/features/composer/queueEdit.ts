@@ -1,6 +1,6 @@
 import { canonicalText } from "./completion";
 import { frameId } from "@/features/connection/multi/model";
-// Editing a queued message in the composer under the host's edit lease.
+// Editing a queued message in the composer: under the host's edit lease on a device, by the record's revision in the cloud.
 import { chatRequest } from "@/core/chat";
 import { rpc } from "@/core/connection";
 import { M } from "@/core/methods";
@@ -9,8 +9,8 @@ import { view } from "@/core/view";
 import { createEffect, createRoot, createSignal } from "solid-js";
 import { rowRevision } from "./cloudSend";
 import { openCloud } from "./cloudTarget";
-import { act, queuedMessages, remove } from "./messages";
-import { contentOf } from "./messages/contract";
+import { act, conversation, queuedMessages, remove } from "./messages";
+import { contentOf, type Content } from "./messages/contract";
 import { draftFor, fail, holdPersistedDraft, setDraft, snapshotDraft, type Draft } from "./drafts";
 
 export interface QueuedMessage {
@@ -34,13 +34,16 @@ export function queuedRows(chatId: string | null): QueuedMessage[] {
   return openCloud ? queuedMessages(chatId) : ((state.queue[chatId] ?? []) as QueuedMessage[]);
 }
 
-interface Lease { id: string; baseTextHash: string; attachments: string[] }
+interface Lease { id: string; baseTextHash: string }
 interface Edit {
   chatId: string;
   id: string;
   /** The version this edit started from, so saving never overwrites someone else's change. */
   revision?: number;
+  /** A device's host locks the row while it is edited. The cloud locks nothing: the revision decides at save. */
   lease?: Lease;
+  /** The row's files, from when the composer shows its text. */
+  attachments?: string[];
   previous?: Draft;
   finishing: boolean;
 }
@@ -88,6 +91,11 @@ export async function beginQueueEdit(chatId: string, row: QueuedMessage) {
   // Snapshot before the request: the draft may change (or the chat be left) while it is in flight.
   const pending: Edit = { chatId, id: row.id, ...rowRevision(row), previous: snapshotDraft(chatId), finishing: false };
   setEdit(pending);
+  if (openCloud) {
+    holdPersistedDraft(chatId, pending.previous ?? { text: "", mentions: [], skills: [] });
+    setDraft(chatId, { text: queueText(row.text), mentions: [], skills: [], annotations: [] });
+    return void setEdit({ ...pending, attachments: row.attachments ?? [] });
+  }
   try {
     const reply = await rpc.call<Record<string, unknown>>(
       M.BEGIN_QUEUED_MESSAGE_EDIT,
@@ -111,7 +119,7 @@ export async function beginQueueEdit(chatId: string, row: QueuedMessage) {
     holdPersistedDraft(chatId, pending.previous ?? { text: "", mentions: [], skills: [] });
     rememberLease({ chatId, id: row.id, leaseId, hash });
     setDraft(chatId, { text: queueText(typeof reply.text === "string" ? reply.text : row.text), mentions: [], skills: [], annotations: [] });
-    setEdit({ ...pending, lease: { id: leaseId, baseTextHash: hash, attachments: Array.isArray(reply.attachments) ? (reply.attachments as string[]) : [] } });
+    setEdit({ ...pending, lease: { id: leaseId, baseTextHash: hash }, attachments: Array.isArray(reply.attachments) ? (reply.attachments as string[]) : [] });
     clearInterval(renewTimer);
     renewTimer = setInterval(() => void renew(), 20_000);
   } catch (error) {
@@ -140,10 +148,12 @@ async function renew() {
 
 async function finish(action: "commit" | "cancel" | "discard") {
   const current = edit();
-  if (!current?.lease || current.finishing) return false;
+  if (!current?.attachments || current.finishing) return false;
+  if (openCloud && action === "cancel") return leave(), true;
   setEdit({ ...current, finishing: true });
   const text = canonicalText(draftFor(current.chatId));
-  if (openCloud && action !== "cancel") return finishInCloud(current as Edit & { lease: Lease }, action, text);
+  if (openCloud) return finishInCloud(current, action === "commit", text);
+  if (!current.lease) return false;
   try {
     const reply = await rpc.call<Record<string, unknown>>(
       M.FINISH_QUEUED_MESSAGE_EDIT,
@@ -153,7 +163,7 @@ async function finish(action: "commit" | "cancel" | "discard") {
         action,
         ...(action === "cancel" ? {} : rowRevision(current)),
         expectedTextHash: current.lease.baseTextHash,
-        ...(action === "commit" ? { text, attachments: current.lease.attachments } : {}),
+        ...(action === "commit" ? { text, attachments: current.attachments } : {}),
       }),
     );
     const expected = action === "cancel" ? "cancelled" : action === "discard" ? "discarded" : "committed";
@@ -173,13 +183,14 @@ async function finish(action: "commit" | "cancel" | "discard") {
   return true;
 }
 
-/** In the cloud the server changes or removes the message, at the version this edit began from; the lease only kept it from running. */
-async function finishInCloud(current: Edit & { lease: Lease }, action: "commit" | "discard", text: string) {
-  const messageId = queuedMessages(current.chatId).find(row => row.id === current.id)?.messageId ?? current.id;
+/** In the cloud the server changes or removes the message, at the version this edit began from: it refuses when the message changed since. */
+async function finishInCloud(current: Edit, commit: boolean, text: string) {
+  const record = conversation(current.chatId).records.find(item => (item.queueId ?? item.messageId) === current.id);
+  const messageId = record?.messageId ?? current.id;
+  const input = record?.input as Content | undefined;
   try {
-    // An emptied edit removes the message: nothing of it comes back.
-    await (action === "commit" ? act(current.chatId, messageId, { verb: "edit", content: contentOf(text, current.lease.attachments) }, current.revision) : remove(current.chatId, messageId));
-    void release(current.chatId, current.id, current.lease.id, current.lease.baseTextHash);
+    // The message keeps its files. An emptied edit removes the message: nothing of it comes back.
+    await (commit ? act(current.chatId, messageId, { verb: "edit", content: contentOf(text, input?.computerFiles, input?.attachments) }, current.revision) : remove(current.chatId, messageId));
     leave();
   } catch (error) {
     setEdit({ ...current, finishing: false });
@@ -191,12 +202,12 @@ async function finishInCloud(current: Edit & { lease: Lease }, action: "commit" 
 function leave() {
   const current = edit();
   clearInterval(renewTimer);
-  // Without a lease the composer never showed the queued text, so the draft is still the user's own.
-  if (current?.lease) {
+  // Until the composer showed the queued text, the draft is still the user's own.
+  if (current?.attachments) {
     rememberLease(null);
     holdPersistedDraft(current.chatId, null);
   }
-  if (current?.lease) setDraft(current.chatId, current.previous ?? { text: "", mentions: [], skills: [] });
+  if (current?.attachments) setDraft(current.chatId, current.previous ?? { text: "", mentions: [], skills: [] });
   setEdit(null);
 }
 
@@ -204,14 +215,14 @@ function leave() {
 export function commitQueueEdit() {
   const current = edit();
   if (!current) return false;
-  void finish(draftFor(current.chatId).text.trim() || current.lease?.attachments.length ? "commit" : "discard");
+  void finish(draftFor(current.chatId).text.trim() || current.attachments?.length ? "commit" : "discard");
   return true;
 }
 
 export function cancelQueueEdit() {
   const current = edit();
   if (!current) return false;
-  if (!current.lease) leave();
+  if (!current.attachments) leave();
   else void finish("cancel");
   return true;
 }
@@ -225,7 +236,7 @@ createRoot(() => {
   // Another device removed the row: keep both drafts in the composer.
   createEffect(() => {
     const current = edit();
-    if (!current?.lease || current.finishing) return null;
+    if (!current?.attachments || current.finishing) return null;
     const rows = queuedRows(current.chatId);
     if (rows.some(row => row.id === current.id)) return null;
     return { current, text: [current.previous?.text ?? "", draftFor(current.chatId).text].filter(t => t.trim()).join("\n\n") };
@@ -243,7 +254,7 @@ createRoot(() => {
 
 createRoot(() => {
   // A reload mid-edit: the draft in storage is already the user's own; release the old lease once its chat is known.
-  const stale = heldLease();
+  const stale = openCloud ? null : heldLease();
   if (!stale) return;
   let pending = true;
   createEffect(() => state.connection.kind === "connected" && !!state.chats[stale.chatId], (available) => {

@@ -33,6 +33,8 @@ export interface Attachment {
   /** Committed on the connected engine. */
   uploadId?: string;
   path?: string;
+  /** The cloud holds it already, from a message that came back: the next message names it and nothing is uploaded. */
+  asset?: Record<string, unknown>;
   error?: string;
   /** When the file was first staged. A restored file keeps it, so a reload does not extend the expiry. */
   savedAt?: number;
@@ -167,7 +169,7 @@ export const attachmentsFor = (key: string) => composer.attachments[key] ?? [];
 /** Keep the reload copy of a staged file; it lives until the file is removed, sent or expired. */
 function storeAttachment(key: string, a: Attachment) {
   if (a.error) return;
-  void saveAttachment({ id: a.id, key, name: a.name, mime: a.mime, size: a.size, file: a.file, uploadId: a.uploadId, path: a.path, savedAt: a.savedAt! });
+  void saveAttachment({ id: a.id, key, name: a.name, mime: a.mime, size: a.size, file: a.file, uploadId: a.uploadId, path: a.path, asset: a.asset, savedAt: a.savedAt! });
 }
 
 export function addAttachment(key: string, attachment: Attachment) {

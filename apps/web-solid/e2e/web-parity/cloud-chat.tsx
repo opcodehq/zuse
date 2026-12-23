@@ -94,7 +94,6 @@ world.extra = {
   [M.UPLOAD_CHUNK]: () => ({}),
   [M.UPLOAD_COMMIT]: (params: Row) => ({ path: `/data/uploads/${String(params.uploadId)}-${String(params.fileName)}` }),
   [M.REMOVE_QUEUED_MESSAGE]: () => ({}), [M.MOVE_QUEUED_MESSAGE]: () => ({}), [M.STEER_QUEUED_MESSAGE_NOW]: () => ({ sent: true }), [M.SEND_QUEUED_MESSAGE_NOW]: () => ({ sent: true }),
-  [M.BEGIN_QUEUED_MESSAGE_EDIT]: () => ({ outcome: "acquired", leaseId: "l1", text: "Then update the changelog", attachments: [], baseTextHash: "h", expiresAtMs: Date.now() + 60_000 }),
   [M.FINISH_QUEUED_MESSAGE_EDIT]: () => ({ outcome: "committed" }),
 };
 const call = async (method: string, params: unknown) => {
