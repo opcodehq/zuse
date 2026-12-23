@@ -65,7 +65,8 @@ pub fn history_missing(core: &EngineCore, boot: &CloudRuntimeBootstrap) -> Resul
 }
 /// Put a lost conversation back under its own ids, so the computer starts and
 /// the chat goes on. A transcript that survived shows again; an empty one says
-/// what happened. Refusing to start instead left the computer down for good
+/// what happened, without claiming a loss: its first message may still wait on
+/// the server. Refusing to start instead left the computer down for good
 /// (KILL-13).
 pub async fn restore_lost_history(
     core: &EngineCore,
@@ -103,7 +104,7 @@ pub async fn restore_lost_history(
         handle.doc().push_message(&zuse_doc::SessionMessageEntry {
             parts: vec![zuse_doc::MessagePart::Error {
                 id: format!("{id}-note"),
-                message: "This computer stopped before it saved this chat, so messages from before then are missing here. Its files are kept. Send a message to continue.".into(),
+                message: "This computer stopped before it saved this chat. Anything already said here may be missing; a message still on its way arrives as usual. The computer's files are kept.".into(),
             }],
             id,
             role: zuse_doc::MessageRole::Assistant,
@@ -133,6 +134,12 @@ pub fn hold(
             && directive.phase == "quiescing",
         "runtime_lifecycle_directive_invalid"
     );
+    // Recreating, updating and archiving all continue on a new generation,
+    // which no turn may cross. Its question ends here, while this generation
+    // can still report it, and never on the next one.
+    if directive.full_shutdown || directive.action == Action::Archive {
+        core.chat_runtime.end_questions_for_replacement()?;
+    }
     core.chat_runtime.pause_all();
     let mut handles = Vec::new();
     for id in family(core, boot)? {

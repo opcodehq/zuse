@@ -30,6 +30,19 @@ fn boot(session: &str) -> CloudRuntimeBootstrap {
     .unwrap()
 }
 
+fn note(core: &EngineCore, session: &str) -> String {
+    let handle = core.chat_runtime.reopen(session).unwrap();
+    let entries = handle.doc().read_entries().unwrap();
+    entries
+        .iter()
+        .flat_map(|entry| &entry.parts)
+        .find_map(|part| match part {
+            zuse_doc::MessagePart::Error { message, .. } => Some(message.clone()),
+            _ => None,
+        })
+        .unwrap()
+}
+
 fn notes(core: &EngineCore, session: &str) -> usize {
     let handle = core.chat_runtime.reopen(session).unwrap();
     handle
@@ -62,6 +75,11 @@ async fn a_chat_missing_from_the_disk_is_restored_and_says_so() {
                     .contains(&session.to_owned())
             );
             assert_eq!(notes(&core, session), 1);
+            // Nothing here knows whether the first message ran or still waits
+            // on the server, so the note claims neither.
+            let note = note(&core, session);
+            assert!(note.contains("still on its way"), "{note}");
+            assert!(!note.contains("messages from before then are missing"));
             // Killed again at once: no shutdown, no debounced save.
         }
         let core = core(dir.path());

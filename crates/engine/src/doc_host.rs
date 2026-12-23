@@ -1124,6 +1124,31 @@ impl ChatDocHandle {
         Ok(settled)
     }
 
+    /// Close these question cards without an answer. Returns what the entry
+    /// that asked says.
+    pub(crate) fn close_inputs(
+        &self,
+        request_ids: &[String],
+    ) -> Result<Vec<MessagePart>, DocError> {
+        let asked = self
+            .doc
+            .read_entries()?
+            .into_iter()
+            .rev()
+            .find(|entry| {
+                entry.parts.iter().any(|part| {
+                    matches!(part, MessagePart::Input { request_id, .. } if request_ids.contains(request_id))
+                })
+            })
+            .map(|entry| entry.parts)
+            .unwrap_or_default();
+        for request_id in request_ids {
+            self.doc.resolve_input(request_id, &[])?;
+        }
+        self.publish_messages();
+        Ok(asked)
+    }
+
     fn publish_messages(&self) {
         let _import = lock(&self.transcript_import);
         self.publish_messages_locked();
@@ -4723,6 +4748,7 @@ impl DocHost {
         let _drain = handle.drain_lock.lock().await;
         if !sessions.turn_in_flight(&handle.chat_id)
             && !sessions.holds_background_work(&handle.chat_id)
+            && sessions.carried_question_message(&handle.chat_id).is_none()
         {
             return Ok(false);
         }
@@ -6945,6 +6971,8 @@ impl DocHost {
     /// [`SessionsEngine::carry_waiting_questions`]): the agent that asked is
     /// gone, so the answer resumes its conversation as the next turn of the
     /// same message, which the server still shows as waiting for input.
+    /// With several carried, the last answer resumes it with all of them; a
+    /// dismissed card (no answers) ends the turn instead.
     /// `None` when `request_id` is not a carried question still open here.
     async fn answer_carried_question(
         &self,
@@ -6970,11 +6998,17 @@ impl DocHost {
         let Some(questions) = handle.doc.read_entries().ok().and_then(|e| open(&e)) else {
             return Ok(None);
         };
-        let Some(carried) = sessions.take_carried_question(chat_id, request_id) else {
+        if answers.is_empty() {
+            return Ok(sessions
+                .end_carried_question(chat_id, None)?
+                .then_some(Outcome::Applied));
+        }
+        let answer = respond_input_prompt(&questions, answers);
+        let Some(carried) = sessions.take_carried_question(chat_id, request_id, answer)? else {
             return Ok(None);
         };
         let mut request = carried.request;
-        request.prompt = respond_input_prompt(&questions, answers);
+        request.prompt = carried.answered.join("\n\n");
         request.resume = None; // dispatch re-derives the harness session
         request.attachments = Vec::new();
         if let Err(err) = handle.doc.resolve_input(
@@ -6984,15 +7018,35 @@ impl DocHost {
             tracing::warn!(chat = %chat_id, request = %request_id, error = %err,
                 "carried input resolve failed");
         }
+        if !carried.request_ids.is_empty() {
+            return Ok(Some(Outcome::Applied)); // the others still wait
+        }
         let harness = self.harness_for_request(chat_id, &request);
-        self.dispatch_with_source_context(
-            sessions,
-            chat_id,
-            harness,
-            request,
-            Some(carried.message_id),
-        )
-        .await?;
+        let message = carried.message_id;
+        let started = self
+            .dispatch_with_source_context(
+                sessions,
+                chat_id,
+                harness,
+                request,
+                Some(message.clone()),
+            )
+            .await;
+        // The question is spent. A turn that did not start has no run to say
+        // it is over, and would wait for its answer for good.
+        use crate::execution_progress::{FailureClass, State};
+        match &started {
+            Ok(run) if run.is_empty() => {
+                sessions.report_turn_over(chat_id, &message, State::Cancelled)?;
+            }
+            Ok(_) => {}
+            Err(error) => sessions.report_turn_over(
+                chat_id,
+                &message,
+                State::Failed(FailureClass::classify(&error.to_string())),
+            )?,
+        }
+        started?;
         Ok(Some(Outcome::AnsweredAsNewTurn))
     }
 

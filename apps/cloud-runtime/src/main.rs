@@ -2260,3 +2260,63 @@ fn legacy_native_execution(bootstrap: &CloudRuntimeBootstrap) -> bool {
             })
         })
 }
+
+#[cfg(test)]
+mod adoption_tests {
+    use super::*;
+
+    fn core(root: &std::path::Path) -> EngineCore {
+        EngineCore::assemble_with_profile(
+            EngineProfile::legacy_personal(root, "owner")
+                .with_durable_command_commits()
+                .with_managed_recovery(),
+            Arc::new(zuse_engine::HarnessRegistry::new()),
+            HarnessId::Mock,
+            None,
+        )
+        .unwrap()
+    }
+
+    /// INVARIANT KILL-13: the server drops the launch once the chat is
+    /// adopted, so adopting ends with the chat on disk. A computer killed in
+    /// that second comes back with it.
+    #[tokio::test]
+    async fn an_adopted_chat_survives_a_kill_in_the_same_second() {
+        for session in ["chat", "conversation"] {
+            let dir = tempfile::tempdir().unwrap();
+            let boot: CloudRuntimeBootstrap = serde_json::from_value(serde_json::json!({
+                "workspaceId":"task","zuseAccountId":"owner","chatId":"chat","initialSessionId":session,
+                "runtimeCredential":"synthetic","runtimeGeneration":1,"gatewayEpoch":1,
+                "runtimeCredentialExpiresAt":9007199254740000i64,"gatewayUrl":"wss://fixture.invalid",
+                "gatewayProtocol":"fixture","sealedTranscriptKey":"synthetic",
+                "launchIntent":{"commandId":"command","turnId":"turn","title":"Fixture","agent":"mock","model":"fixture","permissions":[]}
+            }))
+            .unwrap();
+            let key = zuse_cloud_runtime::mailbox::CommandKey::parse(
+                "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            )
+            .unwrap();
+            let authority = zuse_cloud_runtime::Authority::new("http://127.0.0.1:9/").unwrap();
+            let first = core(dir.path());
+            adopt(&first, &boot, dir.path(), true, &key, &authority, true)
+                .await
+                .unwrap();
+            // Killed: no shutdown and no debounced save, only what is on disk.
+            let killed = tempfile::tempdir().unwrap();
+            let copied = std::process::Command::new("cp")
+                .arg("-a")
+                .arg(dir.path().join("."))
+                .arg(killed.path())
+                .status()
+                .unwrap();
+            assert!(copied.success());
+            let again = core(killed.path());
+            assert!(
+                !zuse_cloud_runtime::lifecycle::history_missing(&again, &boot).unwrap(),
+                "{session}"
+            );
+            again.shutdown().await;
+            first.shutdown().await;
+        }
+    }
+}

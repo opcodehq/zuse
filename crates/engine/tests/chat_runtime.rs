@@ -822,6 +822,8 @@ async fn review_gated_local_queue_does_not_exclude_update_swap() {
 /// replies and completes. Records each turn's request.
 struct AskingHarness {
     requests: Arc<Mutex<Vec<RunRequest>>>,
+    /// The cards the first turn waits on, each its own request.
+    cards: Vec<zuse_protocol::UserInputQuestion>,
 }
 
 #[async_trait]
@@ -852,6 +854,7 @@ impl Harness for AskingHarness {
         let first = self.requests.lock().unwrap().is_empty();
         self.requests.lock().unwrap().push(request.clone());
         let requests = self.requests.clone();
+        let cards = self.cards.clone();
         let (tx, rx) = tokio::sync::mpsc::channel::<Result<AgentEvent, HarnessError>>(16);
         tokio::spawn(async move {
             let _ = tx
@@ -868,20 +871,14 @@ impl Harness for AskingHarness {
                 // The agent waits on its question; only the process ending
                 // stops it. An answer here is one nobody gave: it counts as
                 // a turn of its own, which the tests refuse.
-                let answered = (controls.request_input)(vec![zuse_protocol::UserInputQuestion {
-                    approval_prompt: None,
-                    approval: None,
-                    id: "q1".into(),
-                    header: "Start".into(),
-                    question: "Where should we start?".into(),
-                    options: vec!["here".into(), "there".into()],
-                    prefill: None,
-                    multiline: false,
-                    multi_select: false,
-                }])
-                .await;
-                if answered.is_ok() {
-                    requests.lock().unwrap().push(request.clone());
+                let mut asked = Vec::new();
+                for card in cards {
+                    asked.push((controls.request_input)(vec![card]));
+                }
+                for answered in asked {
+                    if answered.await.is_ok() {
+                        requests.lock().unwrap().push(request.clone());
+                    }
                 }
                 std::future::pending::<()>().await;
             }
@@ -906,16 +903,46 @@ impl Harness for AskingHarness {
     }
 }
 
+fn question(id: &str, text: &str) -> zuse_protocol::UserInputQuestion {
+    zuse_protocol::UserInputQuestion {
+        approval_prompt: None,
+        approval: None,
+        id: id.into(),
+        header: "Start".into(),
+        question: text.into(),
+        options: vec!["here".into(), "there".into()],
+        prefill: None,
+        multiline: false,
+        multi_select: false,
+    }
+}
+
 fn asking_core(path: &Path, requests: Arc<Mutex<Vec<RunRequest>>>) -> EngineCore {
+    asking_core_with(
+        path,
+        requests,
+        vec![question("q1", "Where should we start?")],
+        true,
+    )
+}
+
+fn asking_core_with(
+    path: &Path,
+    requests: Arc<Mutex<Vec<RunRequest>>>,
+    cards: Vec<zuse_protocol::UserInputQuestion>,
+    cloud: bool,
+) -> EngineCore {
     let registry = HarnessRegistry::new();
-    registry.register(Arc::new(AskingHarness { requests }));
+    registry.register(Arc::new(AskingHarness { requests, cards }));
     let profile = EngineProfile::legacy_personal(path, "owner")
         .with_durable_command_commits()
         .with_managed_recovery();
     let core =
         EngineCore::assemble_with_profile(profile, Arc::new(registry), HarnessId::Mock, None)
             .expect("engine core assembles");
-    core.chat_runtime.require_canonical_commands();
+    if cloud {
+        core.chat_runtime.require_canonical_commands();
+    }
     core
 }
 
@@ -1327,4 +1354,319 @@ async fn a_question_without_a_resumable_conversation_still_holds_the_update() {
     assert!(runtime.try_park_for_update().is_none());
     assert_eq!(runtime.carried_question_message(CHAT), None);
     core.shutdown().await;
+}
+
+/// A turn that asked `cards`, its engine shut down and started again.
+struct Restarted {
+    rig: Rig,
+    requests: Arc<Mutex<Vec<RunRequest>>>,
+    /// What the turn reported while the first engine shut down.
+    ended: Vec<State>,
+    /// What the restarted engine reports.
+    facts: Arc<Mutex<Vec<zuse_engine::execution_progress::Fact>>>,
+    /// The cards' request ids, in the order asked.
+    cards: Vec<String>,
+}
+
+fn input_cards(entries: &[SessionMessageEntry], open_only: bool) -> Vec<String> {
+    entries
+        .iter()
+        .flat_map(|e| &e.parts)
+        .filter_map(|p| match p {
+            zuse_model::MessagePart::Input {
+                request_id,
+                resolved,
+                ..
+            } if !open_only || !resolved => Some(request_id.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+async fn restarted_with(dir: &Path, cards: Vec<zuse_protocol::UserInputQuestion>) -> Restarted {
+    restarted_on(dir, cards, true).await
+}
+
+async fn restarted_on(
+    dir: &Path,
+    cards: Vec<zuse_protocol::UserInputQuestion>,
+    cloud: bool,
+) -> Restarted {
+    let requests: Arc<Mutex<Vec<RunRequest>>> = Default::default();
+    let count = cards.len();
+    let core = asking_core_with(dir, requests.clone(), cards.clone(), cloud);
+    zuse_rpc::memory_client(core.rpc_service())
+        .call(
+            zuse_rpc::methods::MUTATE,
+            serde_json::json!({
+                "op": "createChat",
+                "chatId": CHAT,
+                "deviceId": core.device_id,
+                "cwd": dir,
+                "config": {"harness": "mock", "model": "fixture", "sandbox": "workspace-write"},
+            }),
+        )
+        .await
+        .expect("createChat");
+    core.workspace.rename_chat(CHAT, "Pre-titled").unwrap();
+    let rig = Rig {
+        core,
+        prompts: Default::default(),
+        finish: tokio::sync::broadcast::channel(1).0,
+    };
+    let runtime = &rig.core.chat_runtime;
+    let ended = Arc::new(Mutex::new(Vec::new()));
+    let observed = ended.clone();
+    runtime
+        .set_execution_observer(Arc::new(move |fact| {
+            observed.lock().unwrap().push(fact.state);
+            Ok(())
+        }))
+        .unwrap();
+    runtime
+        .admit(
+            CHAT,
+            mailbox("ask", run("ask-message", "plan the work"), None),
+            None,
+        )
+        .await
+        .unwrap();
+    runtime.drain(CHAT).await.unwrap();
+    wait_for(
+        || {
+            ended
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|state| **state == State::WaitingInput)
+                .count()
+                == count
+        },
+        "every card",
+    )
+    .await;
+    wait_for(
+        || input_cards(&rig.entries(), true).len() == count,
+        "the cards on screen",
+    )
+    .await;
+    ended.lock().unwrap().clear();
+    rig.core.shutdown().await;
+    let ended = ended.lock().unwrap().clone();
+    drop(rig);
+
+    let core = asking_core_with(dir, requests.clone(), cards, cloud);
+    let facts = Arc::new(Mutex::new(Vec::new()));
+    let observed = facts.clone();
+    core.chat_runtime
+        .set_execution_observer(Arc::new(move |fact| {
+            observed.lock().unwrap().push(fact.clone());
+            Ok(())
+        }))
+        .unwrap();
+    let rig = Rig {
+        core,
+        prompts: Default::default(),
+        finish: tokio::sync::broadcast::channel(1).0,
+    };
+    let cards = input_cards(&rig.entries(), false);
+    Restarted {
+        rig,
+        requests,
+        ended,
+        facts,
+        cards,
+    }
+}
+
+impl Restarted {
+    async fn send(&self, command: SessionCommandEntry) -> SessionCommandStatus {
+        let id = command.id.clone();
+        let runtime = &self.rig.core.chat_runtime;
+        runtime.admit(CHAT, command, None).await.unwrap();
+        runtime.drain(CHAT).await.unwrap();
+        wait_for(
+            || {
+                self.rig
+                    .command(&id)
+                    .is_some_and(|c| c.status != SessionCommandStatus::Pending)
+            },
+            "the command's outcome",
+        )
+        .await;
+        self.rig.command(&id).unwrap().status
+    }
+    fn states(&self, message: &str) -> Vec<State> {
+        self.facts
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|fact| fact.message_id == message)
+            .map(|fact| fact.state)
+            .collect()
+    }
+    /// The question is over: its turn cancelled once, no card, no carry, and
+    /// a late answer starts nothing. The next message runs.
+    async fn assert_ended_and_free(&self) {
+        let runtime = &self.rig.core.chat_runtime;
+        assert_eq!(self.states("ask-message"), [State::Cancelled]);
+        assert_eq!(input_cards(&self.rig.entries(), true), [""; 0]);
+        assert_eq!(runtime.carried_question_message(CHAT), None);
+        assert_eq!(
+            self.send(answer("late", &self.cards[0])).await,
+            SessionCommandStatus::Rejected
+        );
+        assert_eq!(self.requests.lock().unwrap().len(), 1, "nothing ran");
+        assert_eq!(
+            self.send(mailbox("next", run("next-message", "go on"), None))
+                .await,
+            SessionCommandStatus::Applied
+        );
+        wait_for(
+            || self.states("next-message").last() == Some(&State::Completed),
+            "the next message's turn",
+        )
+        .await;
+        assert_eq!(self.requests.lock().unwrap().len(), 2);
+    }
+}
+
+/// INVARIANT ZAP-52 (review of 2026-12-23): the user presses Stop on a
+/// question whose computer was shut down in between. No agent runs, yet the
+/// turn ends as cancelled, or the server would show it waiting and hold every
+/// later message.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_ends_a_question_kept_across_a_shutdown() {
+    let dir = tempfile::tempdir().unwrap();
+    let asked = restarted_with(dir.path(), vec![question("q1", "Where?")]).await;
+    assert_eq!(asked.ended, [], "the question is kept");
+    // A Stop bound to another message leaves the question alone.
+    for (stop, command, message) in [
+        ("stop-other", "other", "other-message"),
+        ("stop", "ask", "ask-message"),
+    ] {
+        assert_eq!(asked.states("ask-message"), []);
+        asked
+            .rig
+            .core
+            .chat_runtime
+            .bind_interrupt(CHAT, stop, Some((command, message)))
+            .unwrap();
+        assert_eq!(
+            asked
+                .send(mailbox(stop, SessionCommandPayload::Interrupt {}, None))
+                .await,
+            SessionCommandStatus::Applied
+        );
+    }
+    asked.assert_ended_and_free().await;
+    asked.rig.core.shutdown().await;
+}
+
+/// The same Stop on a device, where it names no message.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_on_a_device_ends_a_question_kept_across_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let asked = restarted_on(dir.path(), vec![question("q1", "Where?")], false).await;
+    assert_eq!(asked.ended, []);
+    assert_eq!(
+        asked
+            .send(mailbox("stop", SessionCommandPayload::Interrupt {}, None))
+            .await,
+        SessionCommandStatus::Applied
+    );
+    asked.assert_ended_and_free().await;
+    asked.rig.core.shutdown().await;
+}
+
+/// INVARIANT ZAP-52: a dismissed card (an answer with nothing in it) ends the
+/// kept question's turn; it does not speak for the user in a new one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_dismiss_ends_a_question_kept_across_a_shutdown() {
+    let dir = tempfile::tempdir().unwrap();
+    let asked = restarted_with(dir.path(), vec![question("q1", "Where?")]).await;
+    let dismiss = SessionCommandPayload::RespondInput {
+        request_id: asked.cards[0].clone(),
+        answers: Vec::new(),
+    };
+    assert_eq!(
+        asked.send(mailbox("dismiss", dismiss, None)).await,
+        SessionCommandStatus::Applied
+    );
+    asked.assert_ended_and_free().await;
+    asked.rig.core.shutdown().await;
+}
+
+/// INVARIANT ZAP-52: a pending request whose answer only the live process can
+/// take is never kept, whichever request came last: an approval would resume
+/// as prompt text, and a private secret's card lost its broker. The turn ends
+/// with the shutdown, as it did before questions were kept.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_shutdown_ends_a_turn_waiting_on_more_than_questions() {
+    let mut approval = question("approve", "Run it?");
+    approval.approval = Some(zuse_protocol::permission::ToolApproval::new(
+        "Bash",
+        serde_json::json!({"command": "deploy"}),
+        "here",
+        "there",
+    ));
+    let secret = question("private-secret:token", "Paste the token");
+    let mut kept = Vec::new();
+    for cards in [
+        vec![approval, question("q1", "Where?")],
+        vec![secret.clone()],
+        vec![secret, question("q1", "Where?")],
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let ids: Vec<_> = cards.iter().map(|card| card.id.clone()).collect();
+        let asked = restarted_with(dir.path(), cards).await;
+        let runtime = &asked.rig.core.chat_runtime;
+        if asked.ended != [State::Cancelled]
+            || !input_cards(&asked.rig.entries(), true).is_empty()
+            || runtime.carried_question_message(CHAT).is_some()
+        {
+            kept.push(ids);
+        }
+        asked.rig.core.shutdown().await;
+    }
+    assert!(kept.is_empty(), "kept: {kept:?}");
+}
+
+/// INVARIANT ZAP-52: several questions kept together each take their answer,
+/// and the turn resumes once, with all of them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn questions_kept_together_resume_the_turn_with_every_answer() {
+    let dir = tempfile::tempdir().unwrap();
+    let asked = restarted_with(
+        dir.path(),
+        vec![question("q1", "Where?"), question("q1", "When?")],
+    )
+    .await;
+    assert_eq!(asked.ended, []);
+    assert_eq!(
+        asked.send(answer("first", &asked.cards[0])).await,
+        SessionCommandStatus::Applied
+    );
+    assert_eq!(asked.requests.lock().unwrap().len(), 1, "one still waits");
+    assert_eq!(
+        input_cards(&asked.rig.entries(), true),
+        asked.cards[1..],
+        "the other card stays"
+    );
+    assert_eq!(asked.states("ask-message"), []);
+    assert_eq!(
+        asked.send(answer("second", &asked.cards[1])).await,
+        SessionCommandStatus::Applied
+    );
+    wait_for(
+        || asked.states("ask-message").last() == Some(&State::Completed),
+        "the resumed turn",
+    )
+    .await;
+    let requests = asked.requests.lock().unwrap().clone();
+    assert_eq!(requests.len(), 2);
+    for line in ["Where? — here", "When? — here"] {
+        assert!(requests[1].prompt.contains(line), "{}", requests[1].prompt);
+    }
+    asked.rig.core.shutdown().await;
 }
