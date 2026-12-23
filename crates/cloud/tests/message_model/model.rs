@@ -316,10 +316,11 @@ impl Model {
         cause: Option<&str>,
         ran: bool,
     ) -> bool {
-        let acted = self
-            .known
-            .get(id)
-            .is_some_and(|known| known.acted.contains(&attempt));
+        // A turn that said it acts and was lost before it did is not run
+        // again either: the server cannot know that it did nothing.
+        let acted = self.known.get(id).is_some_and(|known| {
+            known.acted.contains(&attempt) || known.told.contains(&attempt)
+        });
         cause.is_some_and(|cause| LOST.contains(&cause))
             && (!ran || !acted)
             && self.automatic_retries(id, attempt) < 3
@@ -556,7 +557,9 @@ impl Model {
                 let ahead = match (waits.attempt > 1, left.attempt > 1) {
                     (true, true) => accepted(other) < accepted(id) && !gaps::open(Gap::RetryOrder),
                     (true, false) => {
+                        // A person who moved either of them chose the order.
                         !self.known[id].moved
+                            && !known.moved
                             && !(self.rearranged && gaps::open(Gap::RetryKeepsPlace))
                     }
                     (false, true) => false,

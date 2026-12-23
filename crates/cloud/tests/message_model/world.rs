@@ -269,8 +269,7 @@ impl<'a> World<'a> {
         self.asked
             .iter()
             .filter(|command| {
-                !self.taken.contains(*command)
-                    && self.refused.get(*command).map_or(0, Vec::len) < 2
+                !self.taken.contains(*command) && self.refused.get(*command).map_or(0, Vec::len) < 2
             })
             .cloned()
             .collect()
@@ -279,7 +278,10 @@ impl<'a> World<'a> {
     /// `count` messages run to their end before anything else happens: a
     /// long history (I9). A worker thread's reports, so no client is needed.
     pub(super) async fn history(&mut self, count: u32) -> Result<(), String> {
-        self.say("scheduler", format!("history: {count} finished messages first"));
+        self.say(
+            "scheduler",
+            format!("history: {count} finished messages first"),
+        );
         for n in 0..=count {
             // The launch first, then one message at a time.
             if n > 0 {
@@ -289,7 +291,9 @@ impl<'a> World<'a> {
             self.step(Step::Drain(0)).await?;
             self.step(Step::Lease).await?;
             let Some(command) = self.computer.in_phase(Phase::Leased).first().cloned() else {
-                return Err(format!("history: message {n} was not given to the computer"));
+                return Err(format!(
+                    "history: message {n} was not given to the computer"
+                ));
             };
             self.step(Step::Admit(command.clone())).await?;
             self.step(Step::Ack(command.clone())).await?;
@@ -1256,8 +1260,7 @@ impl<'a> World<'a> {
             Step::Act(command) => {
                 let turn = &self.computer.journal[&command];
                 if !self.computer.old
-                    && (!turn.intends
-                        || self.computer.outbox.iter().any(|r| r.command == command))
+                    && (!turn.intends || self.computer.outbox.iter().any(|r| r.command == command))
                 {
                     return Err(format!(
                         "harness: {command} acts before the server took that it does"
