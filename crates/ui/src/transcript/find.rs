@@ -167,6 +167,30 @@ impl Transcript {
         // A block's row is `{message}#{part}.{block}`.
         let part = format!("{}#{}.", target.message_id, target.part_id);
         let message = target.message_id.clone();
+        // A closed fold has no rows for its text. Open it, and finish once
+        // they are there.
+        let work = format!("{message}#work");
+        if !rows.iter().any(|row| row.id.starts_with(&part))
+            && let Some(work) = rows.iter().find(|row| row.id.as_ref() == work)
+            && self.fold(&work.id).open != Some(true)
+        {
+            let work = work.id.clone();
+            let fold = self.folds.entry(work).or_default();
+            fold.open = Some(true);
+            fold.toggled_at = None;
+            let transcript = cx.weak_entity();
+            cx.defer(move |cx| {
+                transcript
+                    .update(cx, |this, cx| {
+                        this.last_source = None;
+                        this.sync(cx);
+                        this.list.remeasure();
+                        cx.notify();
+                    })
+                    .ok();
+            });
+            return;
+        }
         self.landing = None;
         self.refresh_find(false, cx);
         let of = |ix: usize| self.row_model.rows().get(ix);
@@ -193,19 +217,21 @@ impl Transcript {
         }
     }
 
-    /// Open what hides a match: a turn's folded work, or a clipped prompt.
+    /// Forget a search result whose chat was left before it could be shown.
+    pub(super) fn drop_landing_elsewhere(&mut self) {
+        if (self.landing.as_ref())
+            .is_some_and(|landing| self.chat_id.as_ref() != Some(&landing.target.chat_id))
+        {
+            self.landing = None;
+        }
+    }
+
+    /// Open a clipped prompt that hides a match.
     fn unfold_row(&mut self, row_ix: usize) {
         let Some(row) = self.row_model.rows().get(row_ix) else {
             return;
         };
-        if let Some(work) = row.compact_fold.clone() {
-            if self.fold(&work).open != Some(true) {
-                let fold = self.folds.entry(work).or_default();
-                fold.open = Some(true);
-                fold.toggled_at = None;
-                self.list.remeasure();
-            }
-        } else if let RowKind::User { text, .. } = &row.kind
+        if let RowKind::User { text, .. } = &row.kind
             && user_message_needs_collapse(text)
         {
             let fold = self.user_folds.entry(row.id.clone()).or_default();

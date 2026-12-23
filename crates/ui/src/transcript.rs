@@ -6774,6 +6774,7 @@ impl Transcript {
             self.html_visuals.clear();
             self.clear_strip_images(cx);
             self.chat_id = selected;
+            self.drop_landing_elsewhere();
             self.recent_pdf = None;
             self.row_model = RowModel::default();
             self.tool_images.clear(cx);

@@ -1416,6 +1416,12 @@ impl Shell {
                                         title.child(
                                             div()
                                                 .flex_none()
+                                                .h(px(16.0))
+                                                .px(px(5.0))
+                                                .flex()
+                                                .items_center()
+                                                .rounded(px(4.0))
+                                                .bg(theme.ink(0.05))
                                                 .text_size(crate::typography::text_xs())
                                                 .text_color(theme.text_muted)
                                                 .child("Archived"),
@@ -1440,6 +1446,7 @@ impl Shell {
                         div()
                             .flex_none()
                             .text_size(crate::typography::text_xs())
+                            .font_weight(gpui::FontWeight::MEDIUM)
                             .text_color(theme.text_muted)
                             .child(format_time_ago(hit.at, Utc::now())),
                     )
