@@ -103,13 +103,20 @@ impl Mapper {
             Event::ToolResult {
                 call_id, output, ..
             } => {
+                let mut stopped = false;
                 let text = match output {
-                    zuse_harness::ToolOutput::Text(text) => blocked(&text).unwrap_or(text),
+                    zuse_harness::ToolOutput::Text(text) => match blocked(&text) {
+                        Some((explained, failed)) => {
+                            stopped = failed;
+                            explained
+                        }
+                        None => text,
+                    },
                     other => serde_json::to_string(&other).unwrap_or_default(),
                 };
                 result.push(AgentEvent::ToolResult {
                     id: call_id,
-                    is_error: text.starts_with("Tool failed:"),
+                    is_error: stopped || text.starts_with("Tool failed:"),
                     output: Some(text.chars().take(16000).collect()),
                     diff: None,
                 });
@@ -194,13 +201,17 @@ impl Mapper {
     }
 }
 /// A command the sandbox stopped reads as what it printed and why it failed.
-/// The agent still gets the full process record.
-fn blocked(text: &str) -> Option<String> {
+/// The agent still gets the full process record. Also whether it failed: a
+/// command may shrug off what it was refused.
+fn blocked(text: &str) -> Option<(String, bool)> {
     let output: Value = serde_json::from_str(text).ok()?;
     let why = output["process"]["sandbox"]["message"].as_str()?;
     let printed = output["text"].as_str()?.trim_end();
     // The reason must survive the length limit on what the transcript keeps.
-    Some(format!("{why}\n\n{printed}").trim_end().into())
+    let failed = output["process"]["exitCode"]
+        .as_i64()
+        .is_some_and(|code| code != 0);
+    Some((format!("{why}\n\n{printed}").trim_end().into(), failed))
 }
 fn tool(name: &str, input: Value) -> ToolCall {
     let text = |key: &str| input[key].as_str().unwrap_or_default().to_owned();
@@ -274,7 +285,11 @@ mod tests {
         });
         assert_eq!(
             blocked(&record.to_string()).unwrap(),
-            "The sandbox blocked writing to /etc/x.\n\ntouch: /etc/x: Permission denied"
+            (
+                "The sandbox blocked writing to /etc/x.\n\ntouch: /etc/x: Permission denied"
+                    .into(),
+                true
+            )
         );
         assert_eq!(blocked(r#"{"process":{"exitCode":0},"text":"ok"}"#), None);
         assert_eq!(blocked("plain text"), None);

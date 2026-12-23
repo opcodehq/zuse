@@ -131,7 +131,8 @@ impl Place {
             .await
             .unwrap();
         for _ in 0..5 {
-            let wait = processes.wait(&record.id, "root", 30000, &CancellationToken::new());
+            let cancel = CancellationToken::new();
+            let wait = processes.wait(&record.id, "root", 30000, &cancel);
             if wait.await.unwrap().status != ProcessStatus::Running {
                 break;
             }
@@ -325,11 +326,15 @@ async fn git_works_in_a_linked_worktree_without_opening_the_shared_config() {
             policy.clone(),
         )
         .await;
-    assert_eq!((done.code, done.text.trim()), (Some(0), "3"), "{done:?}");
+    // Git grumbles about its shared list of refs here, and commits all the same.
+    assert_eq!((done.code, &done.blocked[..]), (Some(0), &[][..]), "{done:?}");
+    assert_eq!(done.text.lines().last(), Some("3"), "{done:?}");
     let common = place.neighbour.join(".git");
     for command in [
         "git config --local alias.x '!echo'",
         "echo echo > \"$(git rev-parse --git-common-dir)/hooks/pre-commit\"",
+        // Needs that list, so this one does fail and gets asked about.
+        "git branch -q -D topic",
     ] {
         let done = place.run_in(&tree, command, policy.clone()).await;
         assert_ne!(done.code, Some(0), "{command}");

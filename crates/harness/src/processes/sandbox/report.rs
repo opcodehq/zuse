@@ -129,6 +129,11 @@ impl SandboxReport {
             {
                 for path in paths(line, cwd) {
                     named |= distance == 0;
+                    // Git tidies its shared list of refs after a commit in a
+                    // linked worktree, and carries on when it cannot.
+                    if !failed && path.ends_with("packed-refs.lock") {
+                        continue;
+                    }
                     if outside(&path, &roots) && writable_without_sandbox(&path) {
                         let found = Blocked::Write { path };
                         if blocked.len() < 4 && !blocked.contains(&found) {
