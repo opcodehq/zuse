@@ -173,12 +173,14 @@ export class Outbox {
    */
   async act(conversation: string, messageId: string, verb: Verb, revision = this.chat(conversation).records.get(messageId)?.revision) {
     const bytes = JSON.stringify(actOf(verb, revision));
-    // As it was when the person acted: a read may show it cancelled before this act's own answer is here.
+    // As it was when the person acted: its own answer, or a read, may change it before this act's answer is here.
     const record = this.chat(conversation).records.get(messageId);
+    const was = this.rows(conversation).find(item => item.messageId === messageId);
     const answer = await this.insist(() => this.port.act(conversation, messageId, bytes), () => true, readReceipt, 3);
     if (answer && !("reason" in answer) && answer.state === "cancelled" && verb.verb === "cancel") {
       const row = this.rows(conversation).find(item => item.messageId === messageId);
       if (row) this.answered(row, answer);
+      else if (was) this.port.back(was, "");
       else if (record && record.state !== "cancelled") this.port.back({ messageId, conversation, createdAt: record.acceptedAt, content: record.input as Content, settings: null, intent: "run", draft: null, pick: null, files: [] }, "");
     }
     await this.read(conversation);
