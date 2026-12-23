@@ -52,6 +52,10 @@ impl TaskContext {
             advertised_reported: Default::default(),
         })
     }
+    /// Where this computer reports to, with the credential it holds now.
+    pub(super) fn server(&self) -> (&crate::Authority, &watch::Receiver<CloudRuntimeBootstrap>) {
+        (&self.authority, &self.updates)
+    }
     pub(super) fn effective_boot(&self) -> CloudRuntimeBootstrap {
         let mut boot = self.updates.borrow().clone();
         if let Some(update) = self.catalog_update.lock().unwrap().as_ref()
