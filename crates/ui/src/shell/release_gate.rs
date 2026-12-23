@@ -378,6 +378,18 @@ pub(super) fn run(
     }
 }
 
+/// Cut every string in `value` to what shows a conversation's shape.
+fn shorten(value: &mut Value) {
+    match value {
+        Value::String(text) if text.chars().count() > 160 => {
+            *text = text.chars().take(160).chain(['…']).collect();
+        }
+        Value::Array(items) => items.iter_mut().for_each(shorten),
+        Value::Object(fields) => fields.values_mut().for_each(shorten),
+        _ => {}
+    }
+}
+
 /// Markers scripts/desktop-release-gate.sh reads. A FAILED flow blocks the
 /// release; an INFRA failure (staging or its access down) is reported but
 /// does not; a SKIPPED flow could not run on staging. A KNOWN FAILURE is a
@@ -486,6 +498,7 @@ impl Gate<'_> {
     /// The failure report. While staging itself is down it is labelled an
     /// infra failure: the app was not what failed.
     pub(super) fn failure(&mut self, expected: &str, seen: &str) -> String {
+        self.keep_evidence(expected);
         let ui = self.ui_state();
         let kind = if staging_up() { FAILED } else { INFRA };
         format!(
@@ -494,6 +507,54 @@ impl Gate<'_> {
             self.toasts,
             self.timeline.join("\n  ")
         )
+    }
+
+    /// Keep what the failure stood on, while the conversation still exists:
+    /// the transcript this window holds, then whatever the run's own hook
+    /// collects (the server's rows, the computers' event journals). Only a
+    /// run that names a folder keeps any; the release gate on staging does
+    /// not. Text is cut short: this is for the shape of the conversation.
+    fn keep_evidence(&mut self, expected: &str) {
+        let Some(folder) = std::env::var_os("ZUSE_GATE_EVIDENCE_DIR") else {
+            return;
+        };
+        let folder = std::path::PathBuf::from(folder);
+        let flow = self.flow.split(' ').next().unwrap_or_default().to_owned();
+        let shell = self.shell.clone();
+        let (chat, mut transcript) = self.cx.update(|_, cx| {
+            let state = shell.read(cx).conversation_state(cx);
+            let state = state.read(cx);
+            (
+                state.selected_chat.clone(),
+                serde_json::to_value(&state.transcript).unwrap_or_default(),
+            )
+        });
+        shorten(&mut transcript);
+        let kept = json!({
+            "flow": self.flow,
+            "expected": expected,
+            "chat": chat,
+            "seen": self.screen().brief(),
+            "transcript": transcript,
+            "timeline": self.timeline,
+        });
+        let _ = std::fs::create_dir_all(&folder);
+        let stamp = self.started.elapsed().as_millis();
+        let path = folder.join(format!("flow-{flow}-desktop-{stamp}.json"));
+        if let Err(error) = std::fs::write(&path, format!("{kept:#}\n")) {
+            eprintln!("release gate: evidence not kept: {error}");
+        }
+        if let Some(hook) = std::env::var_os("ZUSE_GATE_EVIDENCE_HOOK") {
+            let ran = std::process::Command::new(hook)
+                .arg(&folder)
+                .arg(&flow)
+                .arg(chat.unwrap_or_default())
+                .stdin(std::process::Stdio::null())
+                .status();
+            if !ran.is_ok_and(|status| status.success()) {
+                eprintln!("release gate: the evidence hook failed");
+            }
+        }
     }
 
     /// The flow can't run on staging: it passes with this warning.

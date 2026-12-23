@@ -57,6 +57,17 @@ impl RunningGuest {
     }
 }
 
+/// What a computer here starts with because it is not alone on its host.
+///
+/// A runtime keeps its agents in one slice of the host's system manager, and
+/// as it starts it stops whatever is still in there: on a real computer, work
+/// a killed runtime left behind. Every computer of a stack, and of the stacks
+/// beside it, is on this one host and would share that slice, so each
+/// starting runtime killed the agents of all the others, mid-turn or under a
+/// question waiting for its answer. Without scopes an agent stays in its
+/// computer's own process tree, which is what sleeps and powers off here.
+const SHARED_HOST: [(&str, &str); 1] = [("ZUSE_NO_AGENT_SCOPES", "1")];
+
 /// `root` and every process below it. A computer's supervisor adopts orphans,
 /// so nothing it started is outside this tree.
 fn process_tree(root: u32) -> Vec<u32> {
@@ -222,6 +233,17 @@ impl LocalComputer {
 
     /// What every process of the computer `id` starts with, and nothing else.
     fn environment(&self, command: &mut Command, id: &str) -> Result<(), ProviderError> {
+        let origin = super::directory_origin().map_err(|_| ProviderError::Rejected)?;
+        self.environment_at(command, id, &origin)
+    }
+
+    /// [`Self::environment`], with the stack's directory at `origin`.
+    fn environment_at(
+        &self,
+        command: &mut Command,
+        id: &str,
+        origin: &reqwest::Url,
+    ) -> Result<(), ProviderError> {
         let path = std::env::join_paths([
             self.harness_path.clone(),
             self.cli.join("bin"),
@@ -229,12 +251,12 @@ impl LocalComputer {
             PathBuf::from("/bin"),
         ])
         .map_err(|_| ProviderError::Unavailable)?;
-        let origin = super::directory_origin().map_err(|_| ProviderError::Rejected)?;
         command
             .env_clear()
             .env("PATH", path)
             .env("HOME", self.root.join(id).join("home"))
             .env("RUST_LOG", "info")
+            .envs(SHARED_HOST)
             .env("ZUSE_LOCAL_DIRECTORY_ORIGIN", origin.as_str())
             .env("ZUSE_DEPLOYMENT_ENVIRONMENT", "local")
             .env("ZUSE_LOCAL_GH_ROOT", &self.cli)
@@ -503,5 +525,41 @@ impl Provider for LocalComputer {
 
     async fn upload(&self, _: &str, _: &str, _: &[u8]) -> Result<(), ProviderError> {
         Err(ProviderError::Rejected)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 2026-12-23: flows 6, 13 and 15 lost an Intern's question, or the reply
+    /// to its answer, whenever another computer of the run started meanwhile:
+    /// that runtime stopped the host's agent slice, and with it this agent.
+    #[test]
+    fn a_computer_keeps_its_agents_out_of_the_slice_the_host_shares() {
+        let root = tempfile::tempdir().unwrap();
+        let computers = LocalComputer {
+            root: root.path().into(),
+            guest: root.path().join("guest"),
+            harness_path: root.path().join("harness"),
+            cli: root.path().join("cli"),
+            supervisor: None,
+            computers: Mutex::new(BTreeMap::new()),
+        };
+        let mut command = Command::new("true");
+        let origin = reqwest::Url::parse("http://127.0.0.1:1/").unwrap();
+        computers
+            .environment_at(&mut command, "computer", &origin)
+            .unwrap();
+        let scopes = command
+            .as_std()
+            .get_envs()
+            .find(|(name, _)| *name == "ZUSE_NO_AGENT_SCOPES")
+            .and_then(|(_, value)| value);
+        assert_eq!(
+            scopes.and_then(|value| value.to_str()),
+            Some("1"),
+            "a starting computer would stop every other computer's agents"
+        );
     }
 }

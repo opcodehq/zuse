@@ -22,7 +22,7 @@ Last updated 2026-12-21 (cloud computer connection survives account blips); the 
    - The Reconnect button appears only for a typed stop.
    - No surface keeps a timer of its own.
 6. **The edge Caddyfile is not deployed by the server deploy.** It is a bind-mounted file on the host. Changing `infra/cloud/single-host/Caddyfile` needs a hand rollout, and `caddy reload` itself drops every websocket (see cause 4).
-7. **API logs are lost on every deploy.** `compose --force-recreate` deletes the container and its json log. Copy `docker logs zuse-<env>-api-1` *before* you deploy if you need the last hours. Fix proposed below (P3).
+7. **API logs are lost on every deploy.** `compose --force-recreate` deletes the container and its json log. Copy `docker logs zuse-<env>-api-1` *before* you deploy if you need the last hours (`scripts/trace.py` reads the same log, so it has the same limit). Still open: the fix (P3 below) is on branch `swarajbachu/server-logs-survive-deploys` and waits for a staging trial.
 8. **Verify in the real app.** Follow `AGENTS.md` "Verification means real usage". This class has been "fixed" five times on unit tests and API scripts.
    - Flow 5 (a server deploy causes no visible reconnect) is the gate for any change here.
    - Also run a team chat (a team computer) and a personal chat.

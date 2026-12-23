@@ -345,6 +345,9 @@ def gate_environment(target):
         "PATH": f"{harness}:{os.environ['PATH']}",
         "NO_PROXY": "127.0.0.1", "HTTP_PROXY": "http://127.0.0.1:1", "HTTPS_PROXY": "http://127.0.0.1:1",
         "DO_NOT_TRACK": "1",
+        # A failed flow keeps what it stood on, at the moment it fails.
+        "ZUSE_GATE_EVIDENCE_DIR": str(STATE / "evidence"),
+        "ZUSE_GATE_EVIDENCE_HOOK": str(HERE / "evidence.py"),
         # As cargo runs a test.
         "CARGO_MANIFEST_DIR": str(UI),
     }
@@ -364,6 +367,19 @@ def keep_runtime_logs(done):
                 pass
         if finished:
             return
+
+
+# What a runtime logs when, starting, it stops the agents in the slice its
+# host keeps them in. A stack's computers share one host: there, that is one
+# computer stopping every other computer's agents (2026-12-23: flows 6, 13
+# and 15 lost an Intern's question, or the reply to its answer, to this).
+SWEPT = "stopped agent work a previous runtime left running"
+
+
+def swept():
+    """The computers of this stack that stopped agents outside themselves."""
+    return {log.stem for log in (STATE / "runtime-logs").glob("*.log")
+            if SWEPT in log.read_text(errors="replace")}
 
 
 def test_of(flow):
@@ -439,9 +455,16 @@ def run_here(flows, args, timings):
                 print(target.read_text())
                 return None
             env = gate_environment(target)
+            known = swept()
             for flow in group:
                 result, seconds, log = run_flow(binary, flow, env, args.attempts)
                 rows.append((flow, test_of(flow), result, seconds, detail(result, log)))
+                # Whatever the flow saw, some other flow's agent was stopped.
+                if crossed := swept() - known:
+                    known |= crossed
+                    rows[-1] = (flow, test_of(flow), "failed", seconds,
+                                f"a computer started here stopped the other computers' agents: {SWEPT!r} in "
+                                f"runtime-logs/{sorted(crossed)[0]}.log")
         finally:
             if args.keep and group[-1] == flows[-1]:
                 print(f"The stack is still running (launcher pid {stack.pid}); state in {STATE}")

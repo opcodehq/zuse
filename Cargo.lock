@@ -15177,6 +15177,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "zuse-message-trace"
+version = "0.29.4"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "sqlx 0.8.6",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "zuse-mobile-bridge"
 version = "0.29.4"
 dependencies = [
