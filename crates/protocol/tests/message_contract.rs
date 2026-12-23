@@ -160,7 +160,8 @@ fn a_refusal_says_why_and_keeps_its_code() {
         if name == "from-a-newer-server" {
             assert_eq!(read.reason, RefusalReason::Other);
         } else {
-            assert_eq!(json!(read.reason), name, "{name}");
+            let reason = name.split('/').next().unwrap();
+            assert_eq!(json!(read.reason), reason, "{name}");
             assert_eq!(json!(read), refusal["body"], "{name}");
         }
         assert!(!held::ALL.contains(&name.as_str()) || name == held::PLAN_OR_CREDITS_NEEDED);
