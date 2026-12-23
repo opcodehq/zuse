@@ -1,0 +1,69 @@
+{
+  "name": "cancel-reply-lost",
+  "about": "The cancel's own reply is lost; it is sent again and answered the same.",
+  "invariants": [
+    "I2",
+    "I3"
+  ],
+  "killAtEachStep": true,
+  "timing": {
+    "attemptMs": 400,
+    "backoffMs": [
+      20,
+      40,
+      80
+    ]
+  },
+  "server": [
+    {
+      "on": {
+        "route": "submit",
+        "text": "Message a"
+      },
+      "do": "hold",
+      "reason": "turn-running"
+    },
+    {
+      "on": {
+        "route": "act",
+        "verb": "cancel"
+      },
+      "nth": [
+        1
+      ],
+      "do": "apply-then-drop"
+    }
+  ],
+  "client": [
+    {
+      "step": "send",
+      "label": "a",
+      "text": "Message a"
+    },
+    {
+      "step": "settle"
+    },
+    {
+      "step": "act",
+      "label": "a",
+      "verb": "cancel"
+    },
+    {
+      "step": "settle"
+    }
+  ],
+  "expect": {
+    "accepted": [
+      "a"
+    ],
+    "states": {
+      "a": "cancelled"
+    },
+    "client": {
+      "a": "draft"
+    },
+    "requestsAtLeast": {
+      "act": 2
+    }
+  }
+}

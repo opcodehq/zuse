@@ -1,0 +1,61 @@
+{
+  "name": "cancel-racing-submit",
+  "about": "The person cancels while the submit is still in flight and has not arrived. The cancel is answered `cancelled`; the late submit is answered `cancelled` too and never runs. The text is a draft again.",
+  "invariants": [
+    "I1",
+    "I2",
+    "I3"
+  ],
+  "killAtEachStep": false,
+  "timing": {
+    "attemptMs": 400,
+    "backoffMs": [
+      20,
+      40,
+      80
+    ]
+  },
+  "server": [
+    {
+      "on": {
+        "route": "submit",
+        "text": "Message a"
+      },
+      "nth": [
+        1,
+        2,
+        3
+      ],
+      "do": "drop"
+    }
+  ],
+  "client": [
+    {
+      "step": "send",
+      "label": "a",
+      "text": "Message a"
+    },
+    {
+      "step": "wait-requests",
+      "route": "submit",
+      "count": 1
+    },
+    {
+      "step": "act",
+      "label": "a",
+      "verb": "cancel"
+    },
+    {
+      "step": "settle"
+    }
+  ],
+  "expect": {
+    "accepted": [],
+    "cancelledUnseen": [
+      "a"
+    ],
+    "client": {
+      "a": "draft"
+    }
+  }
+}

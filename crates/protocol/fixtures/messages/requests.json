@@ -1,20 +1,10 @@
 {
-  "run": {
-    "commandId": "message-1",
-    "sessionId": "session-1",
-    "action": {
-      "type": "queue",
-      "queueId": "message-1",
+  "submit-run": {
+    "method": "POST",
+    "path": "/v1/cloud/workspaces/ws-1/conversations/session-1/messages",
+    "body": {
       "messageId": "message-1",
-      "input": {
-        "runSelection": {
-          "harness": "codex",
-          "model": "gpt-6.3-astra",
-          "reasoning": "high",
-          "modelOptions": {},
-          "sandbox": "workspace-write",
-          "plan": true
-        },
+      "content": {
         "text": "Fix the build",
         "attachments": [],
         "fileRefs": [],
@@ -22,149 +12,194 @@
         "annotations": [],
         "asGoal": false
       },
-      "holdForTurnEnd": false
-    },
-    "wake": "explicit-resume"
-  },
-  "queue": {
-    "commandId": "message-1",
-    "sessionId": "session-1",
-    "action": {
-      "type": "queue",
-      "queueId": "message-1",
-      "messageId": "message-1",
-      "input": {
-        "runSelection": {
-          "harness": "codex",
-          "model": "gpt-6.3-astra",
-          "reasoning": "high",
-          "modelOptions": {},
-          "sandbox": "workspace-write",
-          "plan": true
-        },
-        "text": "Fix the build",
-        "attachments": [],
-        "fileRefs": [],
-        "skillRefs": [],
-        "annotations": [],
-        "asGoal": false
+      "settings": {
+        "harness": "codex",
+        "model": "gpt-6.3-astra",
+        "reasoning": "high",
+        "modelOptions": {},
+        "sandbox": "workspace-write",
+        "plan": true
       },
-      "holdForTurnEnd": true
-    },
-    "wake": "explicit-resume"
-  },
-  "join-turn": {
-    "commandId": "message-1",
-    "sessionId": "session-1",
-    "action": {
-      "type": "queue",
-      "queueId": "message-1",
-      "messageId": "message-1",
-      "input": {
-        "runSelection": {
-          "harness": "codex",
-          "model": "gpt-6.3-astra",
-          "reasoning": "high",
-          "modelOptions": {},
-          "sandbox": "workspace-write",
-          "plan": true
-        },
-        "text": "Fix the build",
-        "attachments": [],
-        "fileRefs": [],
-        "skillRefs": [],
-        "annotations": [],
-        "asGoal": false
-      },
-      "holdForTurnEnd": false,
-      "joinTurn": true
-    },
-    "wake": "explicit-resume"
-  },
-  "retry": {
-    "commandId": "click-1",
-    "sessionId": "session-1",
-    "wake": "explicit-resume",
-    "action": {
-      "type": "retry",
-      "messageId": "message-1"
+      "intent": "run"
     }
   },
-  "dismiss": {
-    "commandId": "click-1",
-    "sessionId": "session-1",
-    "wake": "preserve-sleep",
-    "action": {
-      "type": "dismiss",
-      "messageId": "message-1"
+  "submit-queue": {
+    "method": "POST",
+    "path": "/v1/cloud/workspaces/ws-1/conversations/session-1/messages",
+    "body": {
+      "messageId": "message-1",
+      "content": {
+        "text": "Fix the build",
+        "attachments": [],
+        "fileRefs": [],
+        "skillRefs": [],
+        "annotations": [],
+        "asGoal": false
+      },
+      "settings": {
+        "harness": "codex",
+        "model": "gpt-6.3-astra",
+        "reasoning": "high",
+        "modelOptions": {},
+        "sandbox": "workspace-write",
+        "plan": true
+      },
+      "intent": "queue"
     }
   },
-  "remove": {
-    "commandId": "click-1",
-    "sessionId": "session-1",
-    "wake": "preserve-sleep",
-    "action": {
-      "type": "delete",
-      "queueId": "queue-1",
+  "submit-join-turn": {
+    "method": "POST",
+    "path": "/v1/cloud/workspaces/ws-1/conversations/session-1/messages",
+    "body": {
+      "messageId": "message-1",
+      "content": {
+        "text": "Fix the build",
+        "attachments": [],
+        "fileRefs": [],
+        "skillRefs": [],
+        "annotations": [],
+        "asGoal": false
+      },
+      "settings": {
+        "harness": "codex",
+        "model": "gpt-6.3-astra",
+        "reasoning": "high",
+        "modelOptions": {},
+        "sandbox": "workspace-write",
+        "plan": true
+      },
+      "intent": "join-turn"
+    }
+  },
+  "submit-with-files": {
+    "method": "POST",
+    "path": "/v1/cloud/workspaces/ws-1/conversations/session-1/messages",
+    "body": {
+      "messageId": "message-1",
+      "content": {
+        "text": "Look at this",
+        "attachments": [
+          {
+            "assetId": "asset-1",
+            "mimeType": "image/png",
+            "originalName": "shot.png",
+            "sizeBytes": 2048,
+            "sha256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+          }
+        ],
+        "fileRefs": [],
+        "skillRefs": [],
+        "annotations": [],
+        "asGoal": false,
+        "computerFiles": [
+          "/home/zuse/uploads/trace.log"
+        ]
+      },
+      "settings": {
+        "harness": "codex",
+        "model": "gpt-6.3-astra",
+        "reasoning": "high",
+        "modelOptions": {},
+        "sandbox": "workspace-write",
+        "plan": true
+      },
+      "intent": "run"
+    }
+  },
+  "submit-on-conversation-settings": {
+    "method": "POST",
+    "path": "/v1/cloud/workspaces/ws-1/conversations/session-1/messages",
+    "body": {
+      "messageId": "message-1",
+      "content": {
+        "text": "Fix the build",
+        "attachments": [],
+        "fileRefs": [],
+        "skillRefs": [],
+        "annotations": [],
+        "asGoal": false
+      },
+      "intent": "run"
+    }
+  },
+  "act-cancel": {
+    "method": "POST",
+    "path": "/v1/cloud/workspaces/ws-1/conversations/session-1/messages/message-1/act",
+    "body": {
+      "verb": "cancel"
+    }
+  },
+  "act-retry": {
+    "method": "POST",
+    "path": "/v1/cloud/workspaces/ws-1/conversations/session-1/messages/message-1/act",
+    "body": {
+      "verb": "retry"
+    }
+  },
+  "act-dismiss": {
+    "method": "POST",
+    "path": "/v1/cloud/workspaces/ws-1/conversations/session-1/messages/message-1/act",
+    "body": {
+      "verb": "dismiss"
+    }
+  },
+  "act-edit": {
+    "method": "POST",
+    "path": "/v1/cloud/workspaces/ws-1/conversations/session-1/messages/message-1/act",
+    "body": {
+      "verb": "edit",
+      "content": {
+        "text": "Fix the build and the tests",
+        "attachments": [],
+        "fileRefs": [],
+        "skillRefs": [],
+        "annotations": [],
+        "asGoal": false
+      },
       "revision": 3
     }
   },
-  "move": {
-    "commandId": "click-1",
-    "sessionId": "session-1",
-    "wake": "preserve-sleep",
-    "action": {
-      "type": "move",
-      "queueId": "queue-1",
-      "revision": 3,
-      "toIndex": 0
-    }
-  },
-  "send-now": {
-    "commandId": "click-1",
-    "sessionId": "session-1",
-    "wake": "explicit-resume",
-    "action": {
-      "type": "send-now",
-      "queueId": "queue-1",
+  "act-move": {
+    "method": "POST",
+    "path": "/v1/cloud/workspaces/ws-1/conversations/session-1/messages/message-1/act",
+    "body": {
+      "verb": "move",
+      "toIndex": 0,
       "revision": 3
     }
   },
-  "steer-now": {
-    "commandId": "click-1",
-    "sessionId": "session-1",
-    "wake": "preserve-sleep",
-    "action": {
-      "type": "steer-now",
-      "queueId": "queue-1",
-      "revision": 3,
-      "explicit": true
+  "act-send-now": {
+    "method": "POST",
+    "path": "/v1/cloud/workspaces/ws-1/conversations/session-1/messages/message-1/act",
+    "body": {
+      "verb": "send-now"
     }
   },
-  "edit": {
-    "commandId": "click-1",
-    "sessionId": "session-1",
-    "wake": "preserve-sleep",
-    "action": {
-      "type": "edit",
-      "queueId": "queue-1",
-      "revision": 3,
-      "input": {
-        "runSelection": {
-          "harness": "codex",
-          "model": "gpt-6.3-astra",
-          "reasoning": "high",
-          "modelOptions": {},
-          "sandbox": "workspace-write",
-          "plan": true
-        },
-        "text": "Fix the build",
-        "attachments": [],
-        "fileRefs": [],
-        "skillRefs": [],
-        "annotations": [],
-        "asGoal": false
-      }
+  "act-join-turn": {
+    "method": "POST",
+    "path": "/v1/cloud/workspaces/ws-1/conversations/session-1/messages/message-1/act",
+    "body": {
+      "verb": "join-turn"
+    }
+  },
+  "read-first": {
+    "method": "GET",
+    "path": "/v1/cloud/workspaces/ws-1/conversations/session-1/messages",
+    "query": {}
+  },
+  "read-since": {
+    "method": "GET",
+    "path": "/v1/cloud/workspaces/ws-1/conversations/session-1/messages?since=41",
+    "query": {
+      "since": 41
+    }
+  },
+  "read-ids": {
+    "method": "GET",
+    "path": "/v1/cloud/workspaces/ws-1/conversations/session-1/messages?ids=message-1,message-2&limit=50",
+    "query": {
+      "ids": "message-1,message-2",
+      "limit": 50
     }
   }
 }
