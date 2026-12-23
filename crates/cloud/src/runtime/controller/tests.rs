@@ -173,9 +173,11 @@ impl World {
     async fn run(&self, sql: &str) {
         sqlx::raw_sql(sql).execute(&self.pool).await.unwrap();
     }
-    /// Takes turns, each at once, until none changes anything.
+    /// Takes turns, each at once, until two in a row change nothing: one may
+    /// only have looked after a rebuild before the job behind it.
     async fn turns(&self) {
-        for _ in 0..12 {
+        let mut quiet = 0;
+        for _ in 0..16 {
             let before = self.rows().await;
             self.run("UPDATE zuse_rust_computers SET due_at=0; UPDATE zuse_rust_jobs SET due_at=0 WHERE state='pending'").await;
             assert!(
@@ -184,7 +186,12 @@ impl World {
                     .await
                     .unwrap()
             );
-            if self.rows().await == before {
+            quiet = if self.rows().await == before {
+                quiet + 1
+            } else {
+                0
+            };
+            if quiet == 2 {
                 return;
             }
         }
@@ -509,6 +516,9 @@ fn bob() -> crate::access::Access {
 async fn a_delete_is_carried_out_by_the_controller_alone() {
     let mut w = World::new(0).await;
     w.run(deletion::MIGRATION).await;
+    w.run(allocation::MIGRATION).await;
+    w.run("CREATE TABLE IF NOT EXISTS api_machines(machine_id text,state text)")
+        .await;
     w.runtime.transcript_objects = Some(Arc::new(Bucket));
     w.mode(Mode::Controller).await;
     w.runtime
@@ -636,16 +646,21 @@ async fn a_repair_goes_on_under_whoever_runs_the_computer() {
         .await
         .unwrap();
     tx.commit().await.unwrap();
-    let tries = async || -> i32 {
+    // Waiting for the guest gives the job back, with a new time.
+    let taken = async || -> bool {
+        let due: i64 = sqlx::query_scalar(
+            "SELECT due_at FROM zuse_rust_jobs WHERE kind='workspace-runtime-repair'",
+        )
+        .fetch_one(&w.pool)
+        .await
+        .unwrap();
         w.run("UPDATE zuse_rust_jobs SET due_at=0 WHERE state='pending'")
             .await;
-        sqlx::query_scalar("SELECT attempts FROM zuse_rust_jobs WHERE kind='workspace-repair' OR kind LIKE '%repair%'")
-            .fetch_one(&w.pool)
-            .await
-            .unwrap()
+        due > 0
     };
+    taken().await;
     w.older_round().await;
-    assert_eq!(tries().await, 0, "taken by the older worker");
+    assert!(!taken().await, "taken by the older worker");
     w.run("UPDATE zuse_rust_computers SET due_at=0").await;
     assert!(
         w.runtime
@@ -653,8 +668,7 @@ async fn a_repair_goes_on_under_whoever_runs_the_computer() {
             .await
             .unwrap()
     );
-    let mine = tries().await;
-    assert!(mine >= 1, "{:#}", w.why().await);
+    assert!(taken().await, "{:#}", w.why().await);
     // It was neither idled nor woken around the repair.
     assert_eq!(w.asked(), (0, 0));
     w.controller
@@ -668,7 +682,7 @@ async fn a_repair_goes_on_under_whoever_runs_the_computer() {
             clock(),
         )
         .await;
-    assert!(tries().await > mine, "nobody goes on with it");
+    assert!(taken().await, "nobody goes on with it");
     w.close().await;
 }
 
