@@ -175,7 +175,11 @@ import ZuseCore
     AIConsent.shared.allowed = true
     CloudPreview.answers = { wire.forward($0) }
     var ran = 0
-    for scenario in Self.scenarios {
+    var failed: [String: Int] = [:]
+    let repeats =
+      ProcessInfo.processInfo.environment["ZUSE_SENDER_SUITE_REPEATS"].flatMap(Int.init) ?? 1
+    for _ in 0..<max(repeats, 1) {
+     for scenario in Self.scenarios {
       let name = scenario["name"].string ?? "?"
       let steps = scenario["client"].array
       var kills: [Int?] = [nil]
@@ -185,10 +189,16 @@ import ZuseCore
         try await play(scenario, killAfter: kill, on: wire)
         for failure in failures { XCTFail("\(run): \(failure)") }
         print("sender-suite: \(failures.isEmpty ? "passed" : "FAILED") \(run)")
+        if !failures.isEmpty { failed[run, default: 0] += 1 }
         ran += 1
       }
+     }
     }
-    print("sender-suite: \(Self.scenarios.count) scenarios, \(ran) runs")
+    print("sender-suite: \(Self.scenarios.count) scenarios, \(repeats) times, \(ran) runs")
+    for (run, count) in failed.sorted(by: { $0.key < $1.key }) {
+      print("sender-suite: failed \(count) of \(repeats): \(run)")
+    }
+    print("sender-suite: \(failed.values.reduce(0, +)) failed runs of \(ran)")
   }
 
   private func play(_ scenario: JSONValue, killAfter: Int?, on wire: Wire) async throws {
