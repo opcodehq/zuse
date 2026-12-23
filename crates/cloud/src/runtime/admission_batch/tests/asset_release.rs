@@ -374,6 +374,11 @@ pub(super) async fn fixture_as(
     );
     let (_, wrapped) = master.create_transcript_key(owner, WS).unwrap();
     let mut config = json!({"runtimeGeneration":1,"gatewayEpoch":1,"commandDeliveryMode":"server-admitted-v2","rustCommandAdmissionVersion":2,"runtimeRpcProtocol":zuse_protocol::cloud_gateway::RUST_RPC,"rustCommandMailboxEnabled":true,"agent":"codex","agentConnectionId":"connection","agentConnectionOwnerId":owner,"rustRuntimeStorage":{"storageIncarnationId":DISK}});
+    let mut extra = extra;
+    // What the launch itself says, apart from the computer's settings.
+    let launch = extra
+        .as_object_mut()
+        .and_then(|extra| extra.remove("launchIntent"));
     for (key, value) in extra.as_object().into_iter().flatten() {
         config[key] = value.clone();
     }
@@ -396,6 +401,9 @@ pub(super) async fn fixture_as(
         .collect();
     let mut intent = intent;
     intent["attachments"] = json!(pending);
+    for (key, value) in launch.iter().filter_map(Value::as_object).flatten() {
+        intent[key] = value.clone();
+    }
     let release = json!({"harnesses":[{"agent":"codex","catalog":{"id":"codex","name":"Codex","defaultModel":"fixture","models":[{"id":"fixture","label":"Fixture"}]}}]});
     let plan = json!({
         "workspaceId":WS,"ownerId":owner,"projectId":"project","buildId":"legacy-image","provider":"boxd","chatId":"chat-release","sessionId":SESSION,"branch":"task/release","baseRef":"main","wrappedTranscriptKey":wrapped,"idempotencyKey":"key:release","requestConfig":config,"bootTokenHash":"fixture-hash","bootExpiresAt":now+60000,"commandId":format!("launch:{WS}"),"turnId":format!("turn:{WS}"),"launchCiphertext":"fixture-ciphertext","launchExpiresAt":now+60000,"admissionCiphertext":master.seal_api(&format!("task-admission:{owner}:{WS}"),&intent.to_string()).unwrap(),"operationId":"allocate:release","snapshotId":"fixture-snapshot","machineName":"machine-release","storageIncarnationId":DISK,"sealedBootToken":"fixture-ciphertext","jobId":"job:release","now":now,

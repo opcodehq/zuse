@@ -125,7 +125,7 @@ impl RuntimeControl {
     }
     /// Admit at most one backstop sleep, then report computers the backstop
     /// may not act on (once per transition).
-    pub(super) async fn backstop_sleep_once(&self, now: i64) -> Result<bool, ApiError> {
+    pub(in crate::runtime) async fn backstop_sleep_once(&self, now: i64) -> Result<bool, ApiError> {
         let cutoff = now.saturating_sub(self.max_quiet_awake_ms());
         let candidate: Option<String> = sqlx::query_scalar(&awake(
             "workspace_id",
