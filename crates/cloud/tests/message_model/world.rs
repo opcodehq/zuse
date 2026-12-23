@@ -69,6 +69,8 @@ pub(super) enum Step {
     Ack(String),
     Begin(String),
     Run(String),
+    /// The agent is launched: the server took the turn's start.
+    Launch(String),
     /// The turn says that it is about to act (a runtime that knows `acted`).
     Intend(String),
     Act(String),
@@ -121,6 +123,19 @@ pub(super) enum Step {
     OwnStart,
     OwnBeat,
     OwnEnd,
+    /// The computer tells the server of a turn it started itself: before
+    /// its first report about it, and (a duplicate) again later.
+    OwnTell(String),
+    /// A resume in flight finds the computer archived and restores it: it
+    /// comes up on a new disk.
+    WakeRestored,
+    /// A request of a released app that is no message: pause, or an edit
+    /// lease.
+    OldApp {
+        command: String,
+        /// The request's action, as that app words it.
+        action: Value,
+    },
     /// An agent sends a message into the conversation: a worker thread's
     /// report to its Intern, or an agent of another conversation.
     Agent {
@@ -168,6 +183,8 @@ pub(super) struct World<'a> {
     pub lease_refused: Option<String>,
     /// Turns the computer started itself.
     owns: u32,
+    /// Times it told the server again of one the server already has.
+    retold: u32,
     /// Acts pressed so far: each has its own identity.
     pressed: u32,
     /// The clock passed the age at which today's server deletes a file.
@@ -179,6 +196,8 @@ pub(super) struct World<'a> {
     answered: Option<(String, Act, Reply)>,
     /// The server's answer to each answer a person gave, by its command.
     pub answers: BTreeMap<String, Result<Value, String>>,
+    /// The server's answer to the last request of a released app.
+    pub old_app: Option<Result<Value, String>>,
 }
 
 impl<'a> World<'a> {
@@ -238,11 +257,13 @@ impl<'a> World<'a> {
             replaces: 0,
             lease_refused: None,
             owns: 0,
+            retold: 0,
             pressed: 0,
             expired: false,
             disk: None,
             answered: None,
             answers: BTreeMap::new(),
+            old_app: None,
         }
     }
 
@@ -266,6 +287,14 @@ impl<'a> World<'a> {
                 .messages
                 .values()
                 .all(|seen| !seen.state.attempt_open() || seen.asks)
+    }
+
+    /// The turn at the head of the computer's reports that the server has no
+    /// record of yet: one the computer started itself.
+    fn untold(&self) -> Option<String> {
+        let head = self.computer.outbox.front()?;
+        let turn = self.computer.journal.get(&head.command)?;
+        (turn.own && !turn.told).then(|| turn.command.clone())
     }
 
     /// Questions a person may answer now: asked, not taken yet, tried at
@@ -375,7 +404,11 @@ impl<'a> World<'a> {
                 }
             }
             for (id, seen) in &self.last.messages {
-                if matches!(seen.state, S::Failed | S::Interrupted) && seen.notice {
+                // A turn the computer started itself offers no Retry.
+                if matches!(seen.state, S::Failed | S::Interrupted)
+                    && seen.notice
+                    && seen.origin.as_deref() != Some("self-started")
+                {
                     steps.push((
                         3,
                         Step::Retry {
@@ -499,6 +532,13 @@ impl<'a> World<'a> {
             }
             for command in self.computer.in_phase(Phase::Running) {
                 let turn = &self.computer.journal[&command];
+                if !turn.launched {
+                    // It launches only once the server took its start.
+                    if !self.computer.outbox.iter().any(|r| r.command == command) {
+                        steps.push((8, Step::Launch(command)));
+                    }
+                    continue;
+                }
                 if self.computer.old {
                     steps.push((5, Step::Act(command.clone())));
                 } else if !turn.intends {
@@ -545,9 +585,21 @@ impl<'a> World<'a> {
                     },
                 ));
             }
-            if !self.computer.outbox.is_empty() {
-                steps.push((10, Step::Report { heard: true }));
-                steps.push((1, Step::Report { heard: false }));
+            match self.untold() {
+                // The server hears of the turn before any report about it.
+                Some(command) => steps.push((10, Step::OwnTell(command))),
+                None if !self.computer.outbox.is_empty() => {
+                    steps.push((10, Step::Report { heard: true }));
+                    steps.push((1, Step::Report { heard: false }));
+                }
+                None => {}
+            }
+            if self.retold < 2 {
+                for turn in self.computer.journal.values() {
+                    if turn.own && turn.told {
+                        steps.push((1, Step::OwnTell(turn.command.clone())));
+                    }
+                }
             }
             steps.push((2, Step::Kill));
             if self.idle() && self.sleeps < 3 {
@@ -569,6 +621,9 @@ impl<'a> World<'a> {
         if machine == Machine::Waking {
             steps.push((8, Step::WakeDone { ok: true }));
             steps.push((2, Step::WakeDone { ok: false }));
+            if self.replaces < 2 {
+                steps.push((1, Step::WakeRestored));
+            }
         }
         steps.push((3, Step::Tick(1_000)));
         steps.push((3, Step::Tick(31_000)));
@@ -635,7 +690,13 @@ impl<'a> World<'a> {
         if let Step::Press { client, .. } = &picked {
             let client = *client;
             // Half the time an id the server never saw, else any message.
-            let ids: Vec<String> = self.last.messages.keys().cloned().collect();
+            let ids: Vec<String> = self
+                .last
+                .messages
+                .iter()
+                .filter(|(_, seen)| seen.origin.as_deref() != Some("self-started"))
+                .map(|(id, _)| id.clone())
+                .collect();
             let id = if self.rng.percent(50) || ids.is_empty() {
                 format!("never-sent-{}", self.pressed)
             } else {
@@ -931,6 +992,20 @@ impl<'a> World<'a> {
                 };
                 let died = !answer && self.fault.lock().unwrap().is_none();
                 *self.fault.lock().unwrap() = before;
+                // An act may name a message by the queue id an older app
+                // gave it: the books are kept under the message's id.
+                let sent = packet;
+                let mut packet = sent.clone();
+                if let Packet::Act { message, .. } = &mut packet
+                    && !self.last.messages.contains_key(message.as_str())
+                    && let Some((id, _)) = self
+                        .last
+                        .messages
+                        .iter()
+                        .find(|(_, seen)| seen.row["queue_id"] == message.as_str())
+                {
+                    *message = id.clone();
+                }
                 if died {
                     // It had its answer when it died. What that was is read
                     // back for the model's books; no client hears it.
@@ -1013,10 +1088,10 @@ impl<'a> World<'a> {
                 };
                 self.say(
                     &format!("api-{server}"),
-                    format!("handled {} -> {text}", packet.label()),
+                    format!("handled {} -> {text}", sent.label()),
                 );
                 if answer {
-                    self.replies.push(Answer { to: packet, reply });
+                    self.replies.push(Answer { to: sent, reply });
                 } else {
                     // The process died after its commit: the reply is lost and
                     // a new process has none of the old one's memory.
@@ -1139,6 +1214,39 @@ impl<'a> World<'a> {
                         let opened = server::open(&self.servers[0], &ids, lease).await;
                         let command = lease.command.command_id.clone();
                         let (kind, request) = server::kind(&opened);
+                        if kind == "steer" && self.computer.journal.contains_key(&command) {
+                            self.computer.take(lease, &opened);
+                            self.say("runtime", format!("handed_again command={command}"));
+                            continue;
+                        }
+                        if kind == "steer" {
+                            // A message for the running turn: the computer
+                            // hands it to that turn and says it is done.
+                            self.computer.take(lease, &opened);
+                            let owner: Option<(String, i32)> = sqlx::query_as("SELECT message_id,attempt FROM zuse_rust_task_command_queue WHERE workspace_id=$1 AND claimed_command_id=$2")
+                                .bind(&ids.workspace).bind(&command).fetch_optional(&self.db.pool).await.unwrap();
+                            let Some((message, attempt)) = owner else {
+                                return Err(format!(
+                                    "I1/I10: the computer was given the steer {command}, which is no message's current attempt"
+                                ));
+                            };
+                            let turn = &self.computer.journal[&command];
+                            if turn.text != self.model.known[&message].text {
+                                return Err(format!(
+                                    "I8/I1: {message} joins the turn with the text {:?}; it was sent as {:?}",
+                                    turn.text, self.model.known[&message].text
+                                ));
+                            }
+                            self.model
+                                .attempt_of
+                                .insert(command.clone(), (message.clone(), attempt as i64));
+                            self.computer.join(&command);
+                            self.say(
+                                "runtime",
+                                format!("joined_turn message={message} attempt={attempt} command={command}"),
+                            );
+                            continue;
+                        }
                         if kind != "run" {
                             // Not a turn: an answer or another control. The
                             // computer takes it and says so at once.
@@ -1163,6 +1271,16 @@ impl<'a> World<'a> {
                                 ),
                             );
                             continue;
+                        }
+                        if self
+                            .computer
+                            .journal
+                            .get(&command)
+                            .is_some_and(|turn| turn.own)
+                        {
+                            return Err(format!(
+                                "I1: the server sent the computer {command}, a turn the computer started itself: it would run twice"
+                            ));
                         }
                         if self.computer.journal.contains_key(&command) {
                             // A lease that ran out unanswered is named again
@@ -1242,9 +1360,38 @@ impl<'a> World<'a> {
                 self.computer.advance(&command, Phase::Starting, None);
                 self.say("runtime", format!("starting command={command}"));
             }
+            Step::Run(command) if !self.computer.old => {
+                // It says that the turn starts, and launches after the answer.
+                self.computer.advance(&command, Phase::Running, None);
+                self.say("runtime", format!("start_announced command={command}"));
+            }
+            Step::Launch(command) => {
+                let turn = &self.computer.journal[&command];
+                if turn.phase != Phase::Running
+                    || turn.launched
+                    || self.computer.outbox.iter().any(|r| r.command == command)
+                {
+                    // The server said the attempt is over, or has not answered.
+                    return Ok(did);
+                }
+                invariants::may_start(self, &command)?;
+                self.computer.journal.get_mut(&command).unwrap().launched = true;
+                let (message, attempt) = self.model.attempt_of[&command].clone();
+                self.model
+                    .known
+                    .get_mut(&message)
+                    .unwrap()
+                    .starts
+                    .push((attempt, command.clone()));
+                self.say(
+                    "runtime",
+                    format!("started message={message} attempt={attempt} command={command}"),
+                );
+            }
             Step::Run(command) => {
                 invariants::may_start(self, &command)?;
                 self.computer.advance(&command, Phase::Running, None);
+                self.computer.journal.get_mut(&command).unwrap().launched = true;
                 let (message, attempt) = self.model.attempt_of[&command].clone();
                 self.model
                     .known
@@ -1270,6 +1417,100 @@ impl<'a> World<'a> {
             Step::Intend(command) => {
                 self.computer.intend(&command);
                 self.say("runtime", format!("acting_announced command={command}"));
+            }
+            Step::OwnStart if !self.computer.old => {
+                self.owns += 1;
+                let message = format!("own-{}", self.owns);
+                let text = format!("automation run {}", self.owns);
+                let command = self.computer.start_own(self.owns, &message, &text);
+                self.model.known.insert(
+                    message.clone(),
+                    Known {
+                        text,
+                        ..Known::default()
+                    },
+                );
+                self.model
+                    .attempt_of
+                    .insert(command.clone(), (message.clone(), 1));
+                self.say(
+                    "runtime",
+                    format!("own_turn_started message={message} command={command}"),
+                );
+            }
+            Step::OwnTell(command) => {
+                let Some(turn) = self.computer.journal.get(&command).cloned() else {
+                    return Ok(did);
+                };
+                let message = turn.seen_as.clone();
+                did.own = Some(message.clone());
+                let said = server::self_started(&self.servers[1], &ids, &turn, now).await;
+                match &said {
+                    Ok(answer) if turn.told && answer["recorded"] != false => {
+                        return Err(format!(
+                            "I1: the server was told again of {message}, a turn it has, and recorded it again: {answer}"
+                        ));
+                    }
+                    Ok(_) if turn.told => self.retold += 1,
+                    Ok(_) => {
+                        self.computer.journal.get_mut(&command).unwrap().told = true;
+                        self.model.known.get_mut(&message).unwrap().accepted = true;
+                    }
+                    Err(code) if turn.told => {
+                        self.retold += 1;
+                        let _ = code;
+                    }
+                    Err(code) if code == "fault_after_write" => {}
+                    Err(_) => {
+                        // Refused for good: nothing is reported about it.
+                        self.computer.outbox.retain(|r| r.command != command);
+                        self.computer.journal.get_mut(&command).unwrap().phase = Phase::Ended;
+                    }
+                }
+                self.say(
+                    "runtime",
+                    format!(
+                        "own_turn_told message={message} command={command} again={} -> {}",
+                        turn.told,
+                        match &said {
+                            Ok(answer) => answer.to_string(),
+                            Err(code) => format!("error {code}"),
+                        }
+                    ),
+                );
+            }
+            Step::OldApp { command, action } => {
+                let said = server::old_app(&self.servers[0], &ids, &command, action, now).await;
+                self.say(
+                    "api-0",
+                    format!(
+                        "handled old app request {command} -> {}",
+                        match &said {
+                            Ok(answer) => answer.to_string(),
+                            Err(code) => format!("refused code={code}"),
+                        }
+                    ),
+                );
+                self.old_app = Some(said);
+            }
+            Step::WakeRestored => {
+                if lifecycle::waking(self.db).await.is_none() {
+                    return Ok(did);
+                }
+                self.replaces += 1;
+                let disk = format!("{}:restored-{}", self.db.ids.disk, self.replaces);
+                if let Some(generation) =
+                    lifecycle::wake_done(self.db, true, Some(&disk), self.computer.old, now).await
+                {
+                    self.disk = Some(disk.clone());
+                    self.computer.replace(generation);
+                    self.say(
+                        "lifecycle",
+                        format!(
+                            "wake succeeded generation={generation}; restored from the archive: disk={disk}"
+                        ),
+                    );
+                }
             }
             Step::OwnStart => {
                 self.owns += 1;
@@ -1323,6 +1564,10 @@ impl<'a> World<'a> {
                 let Some(report) = self.computer.outbox.front().cloned() else {
                     return Ok(did);
                 };
+                if self.untold().is_some() {
+                    // No report goes before the server has the turn's record.
+                    return Ok(did);
+                }
                 let fingerprint = self.computer.journal[&report.command].fingerprint.clone();
                 let answer =
                     server::report(&self.servers[1], &ids, &report, &fingerprint, now).await;
@@ -1414,7 +1659,7 @@ impl<'a> World<'a> {
             }
             Step::WakeDone { ok } => {
                 let resume = lifecycle::waking(self.db).await;
-                match lifecycle::wake_done(self.db, ok, self.computer.old, now).await {
+                match lifecycle::wake_done(self.db, ok, None, self.computer.old, now).await {
                     Some(generation) => {
                         let said = self.computer.restart(generation);
                         self.say(
@@ -1597,7 +1842,7 @@ impl<'a> World<'a> {
             }
             Step::Replace => {
                 self.replaces += 1;
-                let disk = format!("{}:restored", self.db.ids.disk);
+                let disk = format!("{}:restored-{}", self.db.ids.disk, self.replaces);
                 let generation = lifecycle::replace(self.db, &disk, self.computer.old, now).await;
                 self.disk = Some(disk.clone());
                 self.computer.replace(generation);
@@ -1691,6 +1936,9 @@ impl<'a> World<'a> {
                 for command in unacked {
                     self.step(Step::Ack(command)).await?;
                 }
+                if let Some(command) = self.untold() {
+                    self.step(Step::OwnTell(command)).await?;
+                }
                 for _ in 0..self.computer.outbox.len() {
                     self.step(Step::Report { heard: true }).await?;
                 }
@@ -1705,8 +1953,17 @@ impl<'a> World<'a> {
                         self.step(Step::Run(command)).await?;
                     }
                 }
+                for _ in 0..self.computer.outbox.len() {
+                    self.step(Step::Report { heard: true }).await?;
+                }
                 for command in self.computer.in_phase(Phase::Running) {
-                    if !self.computer.old && !self.computer.journal[&command].intends {
+                    if !self.computer.journal[&command].launched {
+                        self.step(Step::Launch(command)).await?;
+                    }
+                }
+                for command in self.computer.in_phase(Phase::Running) {
+                    let turn = &self.computer.journal[&command];
+                    if !self.computer.old && turn.launched && !turn.intends {
                         self.step(Step::Intend(command)).await?;
                     }
                 }
@@ -1714,6 +1971,9 @@ impl<'a> World<'a> {
                     self.step(Step::Report { heard: true }).await?;
                 }
                 for command in self.computer.in_phase(Phase::Running) {
+                    if !self.computer.journal[&command].launched {
+                        continue;
+                    }
                     if self.computer.old
                         || (self.computer.journal[&command].intends
                             && !self.computer.outbox.iter().any(|r| r.command == command))
@@ -1784,8 +2044,14 @@ impl<'a> World<'a> {
             .values()
             .map(|turn| {
                 format!(
-                    "{}:{:?}:{}:{:?}:{}",
-                    turn.command, turn.phase, turn.acked, turn.asking, turn.intends
+                    "{}:{:?}:{}:{:?}:{}:{}:{}",
+                    turn.command,
+                    turn.phase,
+                    turn.acked,
+                    turn.asking,
+                    turn.intends,
+                    turn.told,
+                    turn.launched
                 )
             })
             .collect();

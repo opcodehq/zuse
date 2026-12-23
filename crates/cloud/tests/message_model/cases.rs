@@ -151,7 +151,14 @@ async fn bring(world: &mut World<'_>, id: &str, phase: Phase) -> Result<String, 
                 world.step(Step::Ack(command.clone())).await?;
             }
             Phase::Starting => world.step(Step::Begin(command.clone())).await?,
-            Phase::Running => world.step(Step::Run(command.clone())).await?,
+            Phase::Running => {
+                world.step(Step::Run(command.clone())).await?;
+                if !world.computer.old {
+                    // It launches once the server took its start.
+                    reports(world).await?;
+                    world.step(Step::Launch(command.clone())).await?;
+                }
+            }
             Phase::Acted => {
                 if !world.computer.old {
                     // It says that it acts, and acts once the server knows.
@@ -265,36 +272,93 @@ case!(flow_18_runtime_killed_mid_turn, old = false, |world| {
     )?;
 });
 
-// Flow 18b: killed before the first tool call. M1 runs again by itself,
-// ahead of M2, at most three times; then it shows Retry.
+/// The computer dies and does not come back: the server gives up on it and
+/// puts it to sleep.
+async fn lose(world: &mut World<'_>) -> Result<(), String> {
+    world.step(Step::Kill).await?;
+    world.step(Step::Tick(db::CREDENTIAL_MS + 181_000)).await?;
+    world.step(Step::Backstop(0)).await?;
+    if machine(world) == Machine::Pausing {
+        world.step(Step::PauseDone).await?;
+    }
+    Ok(())
+}
+
+/// The server starts the sleeping computer for what waits, and it comes up.
+async fn woken(world: &mut World<'_>) -> Result<(), String> {
+    for _ in 0..3 {
+        world.step(Step::Drain(0)).await?;
+        if machine(world) == Machine::Waking {
+            world.step(Step::WakeDone { ok: true }).await?;
+        }
+    }
+    Ok(())
+}
+
+// Flow 18b: the computer is lost before M1's turn started on it. M1 runs
+// again by itself, once, ahead of M2. (Plan amendment: only an attempt that
+// never started runs again by itself.)
 case!(flow_18b_killed_before_it_acted, old = false, |world| {
+    launch_done(world).await?;
+    let m1 = send(world, 0, false).await?;
+    bring(world, &m1, Phase::Starting).await?;
+    let m2 = send(world, 1, false).await?;
+    lose(world).await?;
+    expect(
+        world,
+        attempt(world, &m1) == 2,
+        &format!(
+            "M1 to run again by itself (attempt 2): its turn never started; it is {:?}, attempt {}",
+            state(world, &m1),
+            attempt(world, &m1)
+        ),
+    )?;
+    woken(world).await?;
+    expect(
+        world,
+        state(world, &m2) == Some(S::Waiting),
+        "M2 to keep waiting behind M1",
+    )?;
+    bring(world, &m1, Phase::Ended).await?;
+    expect(
+        world,
+        state(world, &m1) == Some(S::Finished) && attempt(world, &m1) == 2,
+        "M1 to finish as attempt 2",
+    )?;
+    bring(world, &m2, Phase::Ended).await?;
+    expect(
+        world,
+        state(world, &m2) == Some(S::Finished),
+        "M2 to finish",
+    )?;
+});
+
+// The turn started, made no tool call, and its runtime was killed. A started
+// turn is never run again by itself: M1 shows Retry, the conversation is
+// idle, M2 runs.
+case!(flow_18c_killed_after_it_started, old = false, |world| {
     launch_done(world).await?;
     let m1 = send(world, 0, false).await?;
     bring(world, &m1, Phase::Running).await?;
     let m2 = send(world, 1, false).await?;
-    for retry in 1..=3 {
-        kill_and_restart(world).await?;
-        expect(
-            world,
-            attempt(world, &m1) == retry + 1,
-            &format!("M1 to run again by itself (attempt {})", retry + 1),
-        )?;
-        expect(
-            world,
-            state(world, &m2) == Some(S::Waiting),
-            "M2 to keep waiting behind M1",
-        )?;
-        bring(world, &m1, Phase::Running).await?;
-    }
     kill_and_restart(world).await?;
-    expect(world, attempt(world, &m1) == 4, "no fourth automatic retry")?;
     expect(
         world,
-        state(world, &m1) == Some(S::Interrupted),
-        "M1 to end interrupted",
+        state(world, &m1) == Some(S::Interrupted) && attempt(world, &m1) == 1,
+        &format!(
+            "M1 to end interrupted on attempt 1; it is {:?}, attempt {}",
+            state(world, &m1),
+            attempt(world, &m1)
+        ),
     )?;
     expect(world, world.last.messages[&m1].notice, "M1 to show Retry")?;
     bring(world, &m2, Phase::Ended).await?;
+    expect(
+        world,
+        state(world, &m2) == Some(S::Finished),
+        "M2 to finish",
+    )?;
+    expect(world, !world.last.busy(), "the conversation to be idle")?;
 });
 
 // Flow 18 on a runtime without `acted`: absent means acted, so M1 ends at
@@ -659,29 +723,25 @@ case!(bug_killed_runtime_leaves_chat_busy, old = false, |world| {
             state(world, &m1)
         ),
     )?;
-    // It had not acted: it runs again by itself, on a computer started for it.
-    for _ in 0..3 {
-        world.step(Step::Drain(0)).await?;
-        if machine(world) == Machine::Waking {
-            world.step(Step::WakeDone { ok: true }).await?;
-        }
-    }
-    bring(world, &m1, Phase::Ended).await?;
+    // It had started: it is not run again by itself and shows Retry. The
+    // next message starts the computer and runs.
     expect(
         world,
-        state(world, &m1) == Some(S::Finished) && attempt(world, &m1) == 2,
+        attempt(world, &m1) == 1 && world.last.messages[&m1].notice,
         &format!(
-            "M1 to finish as attempt 2; it is {:?}, attempt {}",
+            "M1 to stay on attempt 1 and show Retry; it is {:?}, attempt {}",
             state(world, &m1),
             attempt(world, &m1)
         ),
     )?;
+    woken(world).await?;
     bring(world, &m2, Phase::Ended).await?;
     expect(
         world,
         state(world, &m2) == Some(S::Finished),
         "M2 to finish",
     )?;
+    expect(world, !world.last.busy(), "the conversation to be idle")?;
 });
 
 // A turn waits for an answer; its computer is archived while asleep and
@@ -1187,14 +1247,14 @@ case!(
     |world| {
         launch_done(world).await?;
         let m1 = send(world, 0, false).await?;
-        bring(world, &m1, Phase::Running).await?;
+        bring(world, &m1, Phase::Starting).await?;
         let m2 = send(world, 1, false).await?;
         let m3 = send(world, 0, false).await?;
-        kill_and_restart(world).await?;
+        lose(world).await?;
         expect(
             world,
-            attempt(world, &m1) == 2 && state(world, &m1) == Some(S::Waiting),
-            "M1 to wait to run again by itself: it had not acted",
+            attempt(world, &m1) == 2,
+            "M1 to run again by itself: its turn had not started",
         )?;
         let reply = press(world, 0, &m3, 3).await?;
         expect(
@@ -1205,7 +1265,7 @@ case!(
                 said(&reply)
             ),
         )?;
-        world.step(Step::Drain(0)).await?;
+        woken(world).await?;
         expect(
             world,
             state(world, &m1) != Some(S::Waiting)
@@ -1230,14 +1290,14 @@ case!(
     |world| {
         launch_done(world).await?;
         let m1 = send(world, 0, false).await?;
-        bring(world, &m1, Phase::Running).await?;
+        bring(world, &m1, Phase::Starting).await?;
         let m2 = send(world, 1, false).await?;
         let m3 = send(world, 0, false).await?;
-        kill_and_restart(world).await?;
+        lose(world).await?;
         expect(
             world,
-            attempt(world, &m1) == 2 && state(world, &m1) == Some(S::Waiting),
-            "M1 to wait to run again by itself: it had not acted",
+            attempt(world, &m1) == 2,
+            "M1 to run again by itself: its turn had not started",
         )?;
         world
             .step(Step::Move {
@@ -1255,7 +1315,7 @@ case!(
                 said(&reply)
             ),
         )?;
-        world.step(Step::Drain(0)).await?;
+        woken(world).await?;
         expect(
             world,
             state(world, &m1) != Some(S::Waiting) && state(world, &m2) == Some(S::Waiting),
@@ -1511,6 +1571,9 @@ case!(
         let row = world.clients[1].row(&steer);
         row.intent = Intent::JoinTurn;
         row.frozen.as_mut().unwrap().intent = Intent::JoinTurn;
+        // What it carries becomes the conversation's, not its own: it joins
+        // a turn that keeps the settings it runs with.
+        world.model.known.get_mut(&steer).unwrap().plan = None;
         world.step(Step::Send { client: 1 }).await?;
         let reply = deliver(world).await?;
         let stands = world.last.messages.get(&steer);
@@ -1523,6 +1586,18 @@ case!(
                 said(&reply),
                 stands.map(|seen| seen.state),
                 stands.and_then(|seen| seen.held.clone())
+            ),
+        )?;
+        world.step(Step::Lease).await?;
+        let joined = command(world, &steer)?;
+        world.step(Step::Ack(joined)).await?;
+        reports(world).await?;
+        expect(
+            world,
+            state(world, &steer) == Some(S::Finished),
+            &format!(
+                "the steer to be done once the computer handed it to the turn; it is {:?}",
+                state(world, &steer)
             ),
         )?;
         bring(world, &m1, Phase::Ended).await?;
@@ -1542,6 +1617,7 @@ case!(
             .as_mut()
             .unwrap()
             .settings = None;
+        world.model.known.get_mut(&next).unwrap().plan = None;
         world.step(Step::Send { client: 0 }).await?;
         deliver(world).await?;
         let command = bring(world, &next, Phase::Running).await?;
@@ -1554,5 +1630,457 @@ case!(
             ),
         )?;
         bring(world, &next, Phase::Ended).await?;
+    }
+);
+
+// The computer starts a turn itself (a project automation). The server keeps
+// its record once it is told, told again it is the same turn, it is never
+// handed back to the computer, a person's message keeps its turn behind it,
+// and when the computer dies under it nobody runs it again.
+case!(
+    turn_the_computer_started_itself_is_recorded_once_and_never_sent_back,
+    old = false,
+    |world| {
+        launch_done(world).await?;
+        world.step(Step::OwnStart).await?;
+        let own = "own-1".to_owned();
+        expect(
+            world,
+            state(world, &own).is_none(),
+            "no record of the turn before the server is told of it",
+        )?;
+        world.step(Step::OwnTell("own:1".into())).await?;
+        expect(
+            world,
+            state(world, &own) == Some(S::Delivered),
+            &format!(
+                "the turn's record, delivered and not yet running; it is {:?}",
+                state(world, &own)
+            ),
+        )?;
+        world.step(Step::OwnTell("own:1".into())).await?;
+        reports(world).await?;
+        world.step(Step::Run("own:1".into())).await?;
+        reports(world).await?;
+        world.step(Step::Launch("own:1".into())).await?;
+        expect(
+            world,
+            state(world, &own) == Some(S::Started),
+            &format!(
+                "the turn to read as running; it is {:?}",
+                state(world, &own)
+            ),
+        )?;
+        let m1 = send(world, 0, false).await?;
+        world.step(Step::Lease).await?;
+        expect(
+            world,
+            !world.computer.journal.values().any(|turn| {
+                !turn.own && turn.phase >= Phase::Starting && turn.phase < Phase::Ended
+            }),
+            "no other turn to start while the computer's own turn runs",
+        )?;
+        kill_and_restart(world).await?;
+        reports(world).await?;
+        world.step(Step::Drain(0)).await?;
+        expect(
+            world,
+            state(world, &own) == Some(S::Interrupted) && attempt(world, &own) == 1,
+            &format!(
+                "the lost turn to end as interrupted, attempt 1; it is {:?}, attempt {}",
+                state(world, &own),
+                attempt(world, &own)
+            ),
+        )?;
+        bring(world, &m1, Phase::Ended).await?;
+        expect(
+            world,
+            state(world, &m1) == Some(S::Finished),
+            "the person's message to run once the turn is over",
+        )?;
+        expect(
+            world,
+            attempt(world, &own) == 1,
+            "the computer's own turn never to be run again by the server",
+        )?;
+    }
+);
+
+// A message waits for a sleeping computer. The resume finds the computer
+// archived and restores it onto a new disk: the message runs there, once.
+case!(
+    computer_restored_while_it_wakes_runs_the_waiting_message,
+    old = false,
+    |world| {
+        launch_done(world).await?;
+        world.step(Step::Sleep).await?;
+        let m1 = send(world, 0, false).await?;
+        world.step(Step::Drain(0)).await?;
+        expect(
+            world,
+            machine(world) == Machine::Waking,
+            &format!(
+                "the server to start the sleeping computer for M1; the computer is {:?}",
+                machine(world)
+            ),
+        )?;
+        world.step(Step::WakeRestored).await?;
+        bring(world, &m1, Phase::Ended).await?;
+        expect(
+            world,
+            state(world, &m1) == Some(S::Finished) && attempt(world, &m1) == 1,
+            &format!(
+                "M1 to finish as attempt 1 on the restored computer; it is {:?}, attempt {}",
+                state(world, &m1),
+                attempt(world, &m1)
+            ),
+        )?;
+    }
+);
+
+// A message for the running turn that carries a file. Until every runtime
+// can stage a steer's files it is accepted and runs as the next turn: not
+// joined, not refused.
+case!(
+    steer_with_a_file_runs_as_the_next_turn,
+    old = false,
+    |world| {
+        launch_done(world).await?;
+        let m1 = send(world, 0, false).await?;
+        bring(world, &m1, Phase::Running).await?;
+        world
+            .step(Step::Compose {
+                client: 1,
+                file: true,
+                plan: false,
+                queue: false,
+            })
+            .await?;
+        let steer = world.clients[1].outbox.last().unwrap().id.clone();
+        world
+            .step(Step::Upload {
+                client: 1,
+                commit: true,
+            })
+            .await?;
+        let row = world.clients[1].row(&steer);
+        row.intent = Intent::JoinTurn;
+        row.frozen.as_mut().unwrap().intent = Intent::JoinTurn;
+        world.step(Step::Send { client: 1 }).await?;
+        let reply = deliver(world).await?;
+        expect(
+            world,
+            receipt(&reply) == Some(MessageState::Held) && state(world, &steer) == Some(S::Waiting),
+            &format!(
+                "the steer with a file to be accepted and held until the turn ends; the answer was {}, the record is {:?}",
+                said(&reply),
+                state(world, &steer)
+            ),
+        )?;
+        bring(world, &m1, Phase::Ended).await?;
+        bring(world, &steer, Phase::Ended).await?;
+        expect(
+            world,
+            state(world, &steer) == Some(S::Finished),
+            "the steer with a file to run as the next turn and finish",
+        )?;
+    }
+);
+
+/// A released app's request that is no message, and the server's answer.
+async fn old_app(
+    world: &mut World<'_>,
+    command: &str,
+    action: Value,
+) -> Result<Result<Value, String>, String> {
+    world
+        .step(Step::OldApp {
+            command: command.into(),
+            action,
+        })
+        .await?;
+    Ok(world.old_app.clone().unwrap())
+}
+
+async fn reads_paused(world: &World<'_>) -> Result<bool, String> {
+    server::paused(&world.servers[0], &world.db.ids).await
+}
+
+// A person pauses the queue (a released app's request). The read says so,
+// nothing that waits is sent when the turn ends, and the next message a
+// person sends ends the pause: everything runs, in order.
+case!(
+    paused_queue_sends_nothing_until_a_person_sends,
+    old = false,
+    |world| {
+        launch_done(world).await?;
+        let m1 = send(world, 0, false).await?;
+        bring(world, &m1, Phase::Running).await?;
+        let m2 = send(world, 1, false).await?;
+        expect(
+            world,
+            !reads_paused(world).await?,
+            "a queue that is not paused to read so",
+        )?;
+        let said = old_app(
+            world,
+            "pause-1",
+            json!({"type":"pause-queue","paused":true}),
+        )
+        .await?;
+        expect(
+            world,
+            said.is_ok() && reads_paused(world).await?,
+            &format!("the pause to be taken and the read to say paused; the answer was {said:?}"),
+        )?;
+        bring(world, &m1, Phase::Ended).await?;
+        world.step(Step::Drain(0)).await?;
+        world.step(Step::Lease).await?;
+        expect(
+            world,
+            state(world, &m2) == Some(S::Waiting),
+            &format!(
+                "M2 to wait while the queue is paused; it is {:?}",
+                state(world, &m2)
+            ),
+        )?;
+        let m3 = send(world, 0, false).await?;
+        expect(
+            world,
+            !reads_paused(world).await?,
+            "a message a person sends to end the pause",
+        )?;
+        bring(world, &m2, Phase::Ended).await?;
+        bring(world, &m3, Phase::Ended).await?;
+        expect(
+            world,
+            state(world, &m2) == Some(S::Finished) && state(world, &m3) == Some(S::Finished),
+            "M2, then M3, to run once the pause ended",
+        )?;
+    }
+);
+
+// A released app holds a waiting message open for editing. A person on a
+// new app edits it: that act wins at once, and the released app's finish is
+// refused by the lease it no longer has.
+case!(
+    act_of_a_new_app_ends_a_released_apps_edit,
+    old = false,
+    |world| {
+        launch_done(world).await?;
+        let m1 = send(world, 0, false).await?;
+        bring(world, &m1, Phase::Running).await?;
+        let m2 = send(world, 1, false).await?;
+        let revision = world.last.messages[&m2].row["revision"].clone();
+        let begun = old_app(
+            world,
+            "begin-edit-1",
+            json!({"type":"begin-edit","queueId":m2,"revision":revision,
+                "editorDeviceId":"old-device","editorInstanceId":"old-instance"}),
+        )
+        .await?;
+        let lease = begun
+            .as_ref()
+            .ok()
+            .and_then(|answer| {
+                answer
+                    .to_string()
+                    .split("\"leaseId\":\"")
+                    .nth(1)
+                    .map(str::to_owned)
+            })
+            .and_then(|rest| rest.split('"').next().map(str::to_owned));
+        expect(
+            world,
+            lease.is_some() && world.last.messages[&m2].row["edit_lease_hash"].is_string(),
+            &format!("the released app to hold the edit; the answer was {begun:?}"),
+        )?;
+        let reply = press(world, 0, &m2, 3).await?;
+        expect(
+            world,
+            receipt(&reply).is_some() && world.last.messages[&m2].row["edit_lease_hash"].is_null(),
+            &format!(
+                "the new app's edit to be taken and to end the released app's edit; the answer was {}",
+                said(&reply)
+            ),
+        )?;
+        let edited = world.model.known[&m2].text.clone();
+        expect(
+            world,
+            edited.contains("(edit"),
+            &format!("M2 to carry the new app's text; the model has {edited:?}"),
+        )?;
+        let revision = world.last.messages[&m2].row["revision"].clone();
+        let finish = old_app(
+            world,
+            "finish-edit-1",
+            json!({"type":"edit","queueId":m2,"revision":revision,"leaseId":lease,
+                "input":{"text":"the released app's text"}}),
+        )
+        .await?;
+        expect(
+            world,
+            finish.is_err(),
+            &format!("the released app's finish to be refused; the answer was {finish:?}"),
+        )?;
+        bring(world, &m1, Phase::Ended).await?;
+        let command = bring(world, &m2, Phase::Ended).await?;
+        expect(
+            world,
+            world.computer.journal[&command].text == edited,
+            &format!(
+                "M2 to run with the new app's text; it ran with {:?}",
+                world.computer.journal[&command].text
+            ),
+        )?;
+    }
+);
+
+// An older app queued a message under a queue id of its own. An act that
+// names the queue id reaches that message.
+case!(act_names_a_message_by_its_queue_id, old = false, |world| {
+    launch_done(world).await?;
+    let m1 = send(world, 0, false).await?;
+    bring(world, &m1, Phase::Running).await?;
+    let m2 = send(world, 1, false).await?;
+    world
+        .step(Step::Compose {
+            client: 0,
+            file: false,
+            plan: false,
+            queue: true,
+        })
+        .await?;
+    let m3 = world.clients[0].outbox.last().unwrap().id.clone();
+    world.step(Step::Send { client: 0 }).await?;
+    if let Some(Packet::Submit { shape, .. }) = world.requests.last_mut() {
+        *shape = server::OWN_QUEUE_ID;
+    }
+    deliver(world).await?;
+    let queue = format!("q:{m3}");
+    expect(
+        world,
+        state(world, &m3) == Some(S::Waiting)
+            && world.last.messages[&m3].row["queue_id"] == queue.as_str(),
+        &format!(
+            "M3 to wait under its own queue id; it is {:?}, queue id {}",
+            state(world, &m3),
+            world
+                .last
+                .messages
+                .get(&m3)
+                .map_or(Value::Null, |seen| seen.row["queue_id"].clone())
+        ),
+    )?;
+    // Move it to the head of the line, naming it by its queue id.
+    world
+        .step(Step::Press {
+            client: 0,
+            id: m3.clone(),
+            verb: 2,
+        })
+        .await?;
+    if let Some(Packet::Act { message, .. }) = world.requests.last_mut() {
+        *message = queue.clone();
+    }
+    let reply = deliver(world).await?;
+    expect(
+        world,
+        receipt(&reply).is_some()
+            && world.last.messages[&m3].position < world.last.messages[&m2].position,
+        &format!(
+            "the move that names the queue id to be taken; the answer was {}, M3 is at {}, M2 at {}",
+            said(&reply),
+            world.last.messages[&m3].position,
+            world.last.messages[&m2].position
+        ),
+    )?;
+    bring(world, &m1, Phase::Ended).await?;
+    bring(world, &m3, Phase::Ended).await?;
+    bring(world, &m2, Phase::Ended).await?;
+});
+
+// The computer says that M1's turn starts and is lost before the server took
+// that report: the agent was never launched. M1 runs again by itself, once.
+case!(
+    start_report_lost_before_the_server_took_it_means_the_turn_has_not_launched,
+    old = false,
+    |world| {
+        launch_done(world).await?;
+        let m1 = send(world, 0, false).await?;
+        let first = bring(world, &m1, Phase::Starting).await?;
+        world.step(Step::Run(first.clone())).await?;
+        expect(
+            world,
+            !world.computer.journal[&first].launched && world.model.known[&m1].starts.is_empty(),
+            "no agent to be launched before the server took the turn's start",
+        )?;
+        lose(world).await?;
+        expect(
+            world,
+            attempt(world, &m1) == 2,
+            &format!(
+                "M1 to run again by itself: its start never reached the server; it is {:?}, attempt {}",
+                state(world, &m1),
+                attempt(world, &m1)
+            ),
+        )?;
+        woken(world).await?;
+        bring(world, &m1, Phase::Ended).await?;
+        expect(
+            world,
+            state(world, &m1) == Some(S::Finished)
+                && attempt(world, &m1) == 2
+                && world.model.known[&m1].starts.len() == 1,
+            &format!(
+                "M1 to finish as attempt 2, launched once; it is {:?}, attempt {}, launched {} times",
+                state(world, &m1),
+                attempt(world, &m1),
+                world.model.known[&m1].starts.len()
+            ),
+        )?;
+    }
+);
+
+// The server took the turn's start and the runtime restarts before it
+// launched the agent. A started attempt is never run again by itself: M1
+// ends with Retry, the agent was never launched, M2 runs.
+case!(
+    restart_between_the_start_taken_and_the_launch_ends_with_retry,
+    old = false,
+    |world| {
+        launch_done(world).await?;
+        let m1 = send(world, 0, false).await?;
+        let first = bring(world, &m1, Phase::Starting).await?;
+        world.step(Step::Run(first.clone())).await?;
+        reports(world).await?;
+        let m2 = send(world, 1, false).await?;
+        kill_and_restart(world).await?;
+        reports(world).await?;
+        world.step(Step::Launch(first.clone())).await?;
+        expect(
+            world,
+            matches!(state(world, &m1), Some(S::Failed | S::Interrupted))
+                && attempt(world, &m1) == 1
+                && world.last.messages[&m1].notice,
+            &format!(
+                "M1 to end with Retry on attempt 1; it is {:?}, attempt {}, notice {}",
+                state(world, &m1),
+                attempt(world, &m1),
+                world.last.messages[&m1].notice
+            ),
+        )?;
+        expect(
+            world,
+            world.model.known[&m1].starts.is_empty(),
+            "the agent of M1 never to be launched",
+        )?;
+        bring(world, &m2, Phase::Ended).await?;
+        expect(
+            world,
+            state(world, &m2) == Some(S::Finished),
+            "M2 to finish",
+        )?;
+        expect(world, !world.last.busy(), "the conversation to be idle")?;
     }
 );
