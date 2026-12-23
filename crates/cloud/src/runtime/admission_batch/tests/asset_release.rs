@@ -1175,6 +1175,15 @@ async fn cancel(f: &Fixture, id: &str, now: i64) -> zuse_protocol::messages::Rec
         .await
         .unwrap()
 }
+/// The computer's runtime fetches files straight from object storage.
+async fn reads_links(f: &Fixture) {
+    sqlx::query("UPDATE api_cloud_workspaces SET request_config=jsonb_set(request_config,'{runtimeBootstrapReceipt,capabilities}',COALESCE(request_config#>'{runtimeBootstrapReceipt,capabilities}','[]'::jsonb)||$2) WHERE workspace_id=$1")
+        .bind(WS)
+        .bind(json!([w::ASSET_LINKS_CAPABILITY]))
+        .execute(&f.pool)
+        .await
+        .unwrap();
+}
 /// The command a message was sealed as.
 async fn sealed_as(f: &Fixture, id: &str) -> String {
     super::message_record::stored(f, id).await["claimed_command_id"]
@@ -1194,6 +1203,7 @@ async fn a_cancelled_messages_files_stay_for_the_next_message_that_names_them() 
     use w::ExecutionState::{Completed, Running, Starting};
     use zuse_protocol::messages::MessageState as S;
     let f = super::message_record::idle().await;
+    reads_links(&f).await;
     let now = f.now;
     let bytes = b"private bytes of kept".to_vec();
     let file = upload_direct(&f.control, &f.objects, "kept", &bytes, None, now)
@@ -1284,6 +1294,7 @@ async fn a_file_goes_seven_days_after_its_upload_unless_a_message_still_needs_it
     use w::ExecutionState::{Completed, Running, Starting};
     use zuse_protocol::messages::{MessageState as S, RefusalReason};
     let f = super::message_record::idle().await;
+    reads_links(&f).await;
     let now = f.now;
     let mut files = Vec::new();
     for name in ["unsent", "dropped", "wanted"] {
@@ -1303,10 +1314,12 @@ async fn a_file_goes_seven_days_after_its_upload_unless_a_message_still_needs_it
         .await
         .unwrap();
     assert_eq!(cancel(&f, "draft", now + 2).await.state, S::Cancelled);
-    f.control
+    let running = f
+        .control
         .message_submit(WS, &access(), SESSION, with_files("turn", "run", &[]), now + 3)
         .await
         .unwrap();
+    assert_eq!((running.state, running.held_reason.as_deref()), (S::Accepted, None));
     let turn = sealed_as(&f, "turn").await;
     execute(&f.control, &turn, &[Starting, Running], now + 4).await;
     let behind = f
