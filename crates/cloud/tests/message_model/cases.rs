@@ -1165,6 +1165,45 @@ case!(
     }
 );
 
+// Flow 18b after an edit: a person edits a waiting message, then the running
+// turn is lost before it acted. It runs again ahead of everything behind it.
+case!(
+    gap_message_that_runs_again_keeps_its_place_after_an_edit,
+    old = false,
+    |world| {
+        launch_done(world).await?;
+        let m1 = send(world, 0, false).await?;
+        bring(world, &m1, Phase::Running).await?;
+        let m2 = send(world, 1, false).await?;
+        let m3 = send(world, 0, false).await?;
+        let reply = press(world, 0, &m3, 3).await?;
+        expect(
+            world,
+            receipt(&reply).is_some(),
+            &format!("the edit of a waiting message to be taken; the answer was {}", said(&reply)),
+        )?;
+        kill_and_restart(world).await?;
+        expect(
+            world,
+            attempt(world, &m1) == 2,
+            "M1 to run again by itself: it had not acted",
+        )?;
+        world.step(Step::Drain(0)).await?;
+        expect(
+            world,
+            state(world, &m1) != Some(S::Waiting) && state(world, &m2) == Some(S::Waiting),
+            &format!(
+                "the message that runs again to be sent first; M1 is {:?} and M2 is {:?}",
+                state(world, &m1),
+                state(world, &m2)
+            ),
+        )?;
+        bring(world, &m1, Phase::Ended).await?;
+        bring(world, &m2, Phase::Ended).await?;
+        bring(world, &m3, Phase::Ended).await?;
+    }
+);
+
 // Every act can be repeated: one that no longer applies answers the current
 // receipt; only an id the server never saw is refused, as message-changed.
 case!(

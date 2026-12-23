@@ -30,6 +30,10 @@ pub(super) enum Gap {
     /// I7: a file is kept while a message that names it is not terminal.
     /// Today a file is deleted seven days after upload whoever waits for it.
     FileExpiry,
+    /// Flow 18b: a message that runs again by itself goes ahead of those
+    /// behind it. Today an edit or a move of any waiting message renumbers
+    /// the line, and the one that runs again loses its place.
+    RetryKeepsPlace,
 }
 
 /// Empty when the server branch implements the plan.
@@ -41,6 +45,7 @@ pub(super) const OPEN: &[Gap] = &[
     Gap::RecordsRead,
     Gap::ActsRepeatable,
     Gap::FileExpiry,
+    Gap::RetryKeepsPlace,
 ];
 
 /// Named cases that fail today because of an open gap: the case, the finding
@@ -109,6 +114,11 @@ pub(super) const PENDING: &[(&str, &str, &str)] = &[
         "file_is_kept_while_its_message_shows_retry",
         "finding 9 (a file is deleted after seven days while its message shows Retry)",
         "to be kept past seven days",
+    ),
+    (
+        "gap_message_that_runs_again_keeps_its_place_after_an_edit",
+        "finding 10 (after an edit or a move, a message that runs again by itself is passed)",
+        "the message that runs again to be sent first",
     ),
     (
         "file_is_kept_while_its_message_waits",

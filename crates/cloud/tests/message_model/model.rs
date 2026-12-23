@@ -217,6 +217,8 @@ pub(super) struct Model {
     /// Answers the server took that no computer has been given yet: an
     /// answer may start a sleeping computer, as a message may.
     pub answers_owed: u32,
+    /// A person edited or moved a waiting message in this run.
+    pub rearranged: bool,
 }
 
 fn legal(from: S, to: S) -> bool {
@@ -508,7 +510,10 @@ impl Model {
                 let revived = known.cancelled && gaps::open(Gap::CancelReceipt);
                 let ahead = match (waits.attempt > 1, left.attempt > 1) {
                     (true, true) => accepted(other) < accepted(id),
-                    (true, false) => !self.known[id].moved,
+                    (true, false) => {
+                        !self.known[id].moved
+                            && !(self.rearranged && gaps::open(Gap::RetryKeepsPlace))
+                    }
                     (false, true) => false,
                     (false, false) => waits.position < left.position,
                 };
