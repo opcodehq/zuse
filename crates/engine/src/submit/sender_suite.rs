@@ -420,7 +420,17 @@ impl Client {
         };
         let accepted = log["accepted"].as_array().unwrap();
         let order: Vec<String> = accepted.iter().map(|m| label(&m["messageId"])).collect();
-        if order != expect.accepted {
+        // The server's accept order is a promise within a conversation (I5):
+        // two conversations are sent to at the same time.
+        let within = |labels: &[String], to: &Conversation| -> Vec<String> {
+            let of = |label: &&String| self.sent.iter().any(|s| s.label == **label && s.to == *to);
+            labels.iter().filter(of).cloned().collect()
+        };
+        let mut sorted = (order.clone(), expect.accepted.clone());
+        sorted.0.sort();
+        sorted.1.sort();
+        let ordered = |sent: &Sent| within(&order, &sent.to) == within(&expect.accepted, &sent.to);
+        if sorted.0 != sorted.1 || !self.sent.iter().all(ordered) {
             return Some(format!("accepted {order:?}"));
         }
         let unseen = log["cancelledUnseen"].as_array().unwrap();
