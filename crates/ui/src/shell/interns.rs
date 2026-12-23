@@ -3962,11 +3962,21 @@ impl Shell {
     /// Where a cloud Intern's chat (its coordinator or a thread) runs.
     fn cloud_intern_chat_target(&self, chat: &str, cx: &App) -> CloudInternChat {
         let state = self.state.read(cx);
-
-        let Some(intern) = state.interns.iter().find(|z| {
+        let holds = |z: &&Intern| {
             z.coordinator_chat_id == chat
                 || z.previous_coordinator_chats.iter().any(|id| id == chat)
                 || z.workers.iter().any(|worker| worker.chat_id == chat)
+        };
+        // This computer's copy of a cloud Intern is read now and then; the
+        // Intern's own computer lists a thread the moment it is delegated.
+        // Read from the copy alone, a new thread was "not a cloud Intern's"
+        // and opened as an empty chat on the wrong computer (ZUSE-314).
+        let Some(intern) = state.interns.iter().find(holds).or_else(|| {
+            self.computers
+                .cloud_clients()
+                .flat_map(|client| client.read(cx).interns.iter())
+                .filter(|z| state.cloud_intern_workspaces.contains_key(&z.id))
+                .find(holds)
         }) else {
             return CloudInternChat::NotCloud;
         };
@@ -4103,6 +4113,17 @@ impl Shell {
                     .map(|thread| &thread.workspace_id),
             )
             .map(|workspace| crate::computers::cloud_key(workspace))
+            // A thread the account lists before its Intern's snapshot does.
+            .chain(
+                self.state
+                    .read(cx)
+                    .cloud_intern_workspaces
+                    .keys()
+                    .flat_map(|id| self.state.read(cx).cloud_intern_thread_rows(id, cx))
+                    .filter_map(|(_, row)| {
+                        row["workspaceId"].as_str().map(crate::computers::cloud_key)
+                    }),
+            )
             .collect();
         self.computers
             .retain_cloud(|known| known == key || live.contains(known));
