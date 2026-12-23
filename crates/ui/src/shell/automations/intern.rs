@@ -93,7 +93,7 @@ fn limit_line(
     limits: &LimitInputs,
     busy: bool,
     save: impl Fn(&mut Shell, Vec<Option<i64>>, &mut Context<Shell>) + 'static,
-    cx: &mut Context<Shell>,
+    cx: &Context<Shell>,
 ) -> gpui::Div {
     let typed = limits.typed(cx);
     let small = |color: gpui::Hsla, text: &'static str| {

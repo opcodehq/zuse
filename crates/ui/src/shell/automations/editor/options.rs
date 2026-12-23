@@ -353,6 +353,7 @@ impl Shell {
         let queue_error = editor.shown("queue");
         let spend_error = editor.shown("spendLimit");
         let cloud = editor.config.cloud_machine.is_some();
+        let limited = editor.config.spend_limit.is_some() && !cloud;
         let spend = [
             (editor.spend_per_run.clone(), "a run"),
             (editor.spend_per_day.clone(), "a day"),
@@ -416,7 +417,7 @@ impl Shell {
             .when_some(spend_error.clone(), |el, e| {
                 el.child(c::field_error(theme, e))
             })
-            .when(editor.config.spend_limit.is_some() && !cloud, |el| {
+            .when(limited, |el| {
                 el.child(muted(
                     theme,
                     "Estimated from tokens at published prices. A run that reaches it stops, and the automation turns off.",
