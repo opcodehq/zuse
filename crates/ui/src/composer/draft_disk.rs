@@ -338,7 +338,6 @@ struct CaptureRecord {
 
 /// One change to a draft's folder.
 struct Change {
-    key: String,
     folder: PathBuf,
     sequence: u64,
     what: What,
@@ -773,7 +772,6 @@ fn changes(
         }
         disk.sequence += 1;
         changes.push(Change {
-            key,
             folder,
             sequence: disk.sequence,
             what,

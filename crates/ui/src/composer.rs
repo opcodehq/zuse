@@ -11862,34 +11862,21 @@ impl Composer {
                         })
                         .ok();
                     }
-                    if let Some(target) = engine.cloud_target() {
-                        attachment_paths = cloud::send_upload::upload_for_engine(
-                            &this, cx, &engine, &target, &staged, progress,
-                        )
+                    let executor = cx.background_executor().clone();
+                    let upload = uploads::for_chat(
+                        &executor,
+                        &engine,
+                        host_device_id.as_deref(),
+                        &staged,
+                        &upload_ids,
+                        progress,
+                    );
+                    attachment_paths = cloud::send_upload::painting(&this, cx, upload)
                         .await
+                        .map_err(|_| "This chat closed before its files uploaded.".to_owned())?
                         .inspect_err(|error| {
                             tracing::warn!(%error, "attachment upload failed");
                         })?;
-                    } else {
-                        for (att, upload_id) in staged.iter().zip(&upload_ids) {
-                            match uploads::upload_attachment(
-                                &engine,
-                                cx.background_executor(),
-                                uploads::Destination::device(host_device_id.as_deref()),
-                                upload_id,
-                                att,
-                                Some(progress.clone()),
-                            )
-                            .await
-                            {
-                                Ok(path) => attachment_paths.push(path),
-                                Err(err) => {
-                                    tracing::warn!(name = %att.name, error = %err, "attachment upload failed");
-                                    return Err(format!("{} couldn't be uploaded: {err}", att.name));
-                                }
-                            }
-                        }
-                    }
                     // Seed the transcript cache from local bytes so the sent
                     // bubble's thumbnails never round-trip (seedTranscript-
                     // Attachment in the original send path).

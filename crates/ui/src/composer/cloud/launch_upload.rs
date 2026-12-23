@@ -16,7 +16,7 @@
 use super::*;
 use crate::uploads::digest;
 pub(super) use crate::uploads::{
-    Failure, PAINT_INTERVAL, Progress, STORAGE_ROUTE, asset_call, direct_call, upload_files,
+    Failure, PAINT_INTERVAL, Progress,
 };
 use zuse_protocol::cloud_assets::{committed_name, mime_for_name};
 
@@ -42,7 +42,7 @@ pub(super) fn pending_attachments(files: &[StagedAttachment]) -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::uploads::{ATTEMPTS, CHUNK_TIMEOUT, backoff};
+    use crate::uploads::{ATTEMPTS, CHUNK_TIMEOUT, STORAGE_ROUTE, backoff, upload_files};
     use futures::FutureExt as _;
     use std::cell::RefCell;
     use std::rc::Rc;

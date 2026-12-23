@@ -94,18 +94,7 @@ impl State {
 /// Ask the server to delete an upload no message took.
 fn discard(target: crate::state::CloudTarget, upload: String, cx: &mut Context<Composer>) {
     cx.spawn(async move |_, _| {
-        let call = launch_upload::asset_call(
-            &target.controller,
-            &target.workspace,
-            &target.subject,
-            target.organization.as_deref(),
-        );
-        if let Err(error) = call(
-            zuse_protocol::cloud_assets::DISCARD,
-            json!({"uploadId": upload}),
-        )
-        .await
-        {
+        if let Err(error) = uploads::discard(&target, &upload).await {
             // It expires on the server instead.
             tracing::warn!(%error, "a removed attachment's upload wasn't discarded");
         }
@@ -328,16 +317,10 @@ fn start(
             ring.sent.clone(),
             stopped,
         );
-        // Straight to object storage only, never through the server.
-        let direct = launch_upload::direct_call(&target);
         let result = {
-            let upload = launch_upload::upload_files(
-                &direct,
-                &executor,
-                &launch_upload::STORAGE_ROUTE,
-                std::slice::from_ref(&file),
-                &progress,
-            );
+            let files = std::slice::from_ref(&file);
+            let upload =
+                uploads::to_cloud(&executor, &target, None, files, |_| Some(progress.clone()));
             futures::pin_mut!(upload);
             loop {
                 if progress.stopped() {
@@ -358,22 +341,17 @@ fn start(
             }
         };
         let outcome = match result {
-            Ok(()) if !progress.stopped() => progress
+            Ok(_) if !progress.stopped() => progress
                 .assets(std::slice::from_ref(&file))
                 .pop()
                 .ok_or_else(|| "the file wasn't recorded".into()),
-            Ok(()) => Err(UploadError::Stopped),
+            Ok(_) => Err(UploadError::Stopped),
             Err(failure) => Err(failure.error),
         };
         *settled.borrow_mut() = Some(outcome.clone());
         if progress.stopped() {
             // Nobody needs it: delete what reached storage.
-            if let Err(error) = direct(
-                zuse_protocol::cloud_assets::DISCARD,
-                json!({"uploadId": upload}),
-            )
-            .await
-            {
+            if let Err(error) = uploads::discard(&target, &upload).await {
                 tracing::warn!(%error, "a removed attachment's upload wasn't discarded");
             }
             let _ = sender.send(Err(UploadError::Stopped));
