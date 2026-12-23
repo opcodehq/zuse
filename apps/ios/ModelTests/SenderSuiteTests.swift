@@ -16,6 +16,7 @@ import ZuseCore
   private final class Wire: @unchecked Sendable {
     private let lock = NSLock()
     private var isOffline = false
+    private var isDead = false
     private var flying = 0
     private var limit = 0.4
     let port: Int
@@ -23,6 +24,11 @@ import ZuseCore
     var offline: Bool {
       get { lock.withLock { isOffline } }
       set { lock.withLock { isOffline = newValue } }
+    }
+    /// The app is gone: a request of its that had not left yet never does.
+    var dead: Bool {
+      get { lock.withLock { isDead } }
+      set { lock.withLock { isDead = newValue } }
     }
     var attempt: Double {
       get { lock.withLock { limit } }
@@ -58,7 +64,7 @@ import ZuseCore
       guard let url = request.url else { return nil }
       if url.path.hasSuffix("/task-history") { return (200, #"{"source":"admission"}"#) }
       guard url.path.contains("/conversations/"), url.path.contains("/messages") else { return nil }
-      if offline { return (0, "") }
+      if offline || dead { return (0, "") }
       lock.withLock { flying += 1 }
       defer { lock.withLock { flying -= 1 } }
       return call(
@@ -239,11 +245,12 @@ import ZuseCore
     _ = wire.call("POST", "/__fake/reset")
     _ = wire.json("POST", "/__fake/script", .object(["rules": scenario["server"]]))
     model = WorkspaceModel()
+    wire.dead = false
     for (index, step) in scenario["client"].array.enumerated() {
       guard await perform(step, on: wire) else { break }
       if index == killAfter, failures.isEmpty {
         await kill(wire)
-        await restart()
+        await restart(wire)
       }
     }
     if failures.isEmpty { await expect(scenario["expect"], killed: killAfter != nil, on: wire) }
@@ -252,12 +259,14 @@ import ZuseCore
 
   /// The app is gone, with no chance to finish anything: what was on its way has arrived or not.
   private func kill(_ wire: Wire) async {
+    wire.dead = true
     await model.stopOutboxes()
     _ = await until { wire.inFlight == 0 }
   }
   /// The app again, from what it saved, as a launch does it: no chat is opened.
-  private func restart() async {
+  private func restart(_ wire: Wire) async {
     model = WorkspaceModel()
+    wire.dead = false
     opened = []
     await model.refreshCloud(reportErrors: false)
   }
@@ -389,7 +398,7 @@ import ZuseCore
       await model.cancelMessage(
         message.id, in: message.session, text: message.text, toEdit: !step["discard"].bool)
     case "kill": await kill(wire)
-    case "restart": await restart()
+    case "restart": await restart(wire)
     case "offline": wire.offline = true
     case "online": wire.offline = false
     case "open-workspace": await open(step["workspace"].string ?? "ws-1", "session-1")

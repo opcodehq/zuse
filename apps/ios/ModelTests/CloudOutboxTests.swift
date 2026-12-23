@@ -69,7 +69,7 @@ import ZuseCore
           #"{"source":"admission","queuePaused":false,"messageRecordVersion":1,"messages":[{"messageId":"from-history","sessionId":"s","state":"held","heldReason":"turn-running","revision":1,"acceptedAt":1,"input":{"text":"From the history"}}]}"#
         )
       }
-      guard path.contains("/conversations/s/messages") else { return nil }
+      guard path.contains("/conversations/"), path.contains("/messages") else { return nil }
       return lock.withLock {
         if case .down = current { return (503, "{}") }
         if request.httpMethod == "GET" {
@@ -334,6 +334,46 @@ import ZuseCore
     let body = try JSONDecoder().decode(JSONValue.self, from: Data(cloud.submits[0].utf8))
     XCTAssertEqual(body["settings"]["reasoning"].string, "high")
     XCTAssertEqual(body["settings"]["model"].string, "opus")
+  }
+
+  /// A turn is running in the open chat, as its transcript says.
+  private func startTurn(in sessionID: String) throws {
+    try model.transcript.apply(
+      .object([
+        "sessionId": .string(sessionID), "kind": .string("snapshot"),
+        "projection": .object([
+          "messages": .array([]), "status": .string("working"),
+          "activeTurn": .object(["id": .string("turn-1")]),
+        ]),
+      ]), sessionID: sessionID)
+    XCTAssertNotNil(model.transcript.activeTurnID)
+  }
+  private func sentIntent() async throws -> String? {
+    try await until("is sent") { !cloud.submits.isEmpty }
+    return try JSONDecoder().decode(JSONValue.self, from: Data(cloud.submits[0].utf8))["intent"]
+      .string
+  }
+
+  func testAMessageToAnInternWhileItWorksJoinsTheTurnWhateverIsPicked() async throws {
+    model.openCloud(workspaceID: "w", sessionID: "intern-x-0")
+    if model.selectedSession == nil { model.selectSession(chat("intern-x-0")) }
+    try await until("the chat opens") { model.canSend }
+    try await until("shows the chat's settings") { model.openChatSettings?.reasoning == "low" }
+    // Picked differently from what the chat runs with.
+    model.selectedModelOptions = ["reasoning": "high"]
+    try startTurn(in: "intern-x-0")
+    try await send("Also check the logs")
+    let intent = try await sentIntent()
+    XCTAssertEqual(intent, "join-turn", "a steer, never demoted to the queue")
+    XCTAssertTrue(model.queuedMessages.isEmpty, "not shown as waiting for the turn to end")
+  }
+
+  func testAMessageToAnyOtherChatWhileItWorksWaitsForTheTurn() async throws {
+    try await open(model)
+    try startTurn(in: "s")
+    try await send("Also check the logs")
+    let intent = try await sentIntent()
+    XCTAssertEqual(intent, "queue")
   }
 
   func testARefusalLooksDifferentFromUncertainty() async throws {
