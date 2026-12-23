@@ -7,6 +7,8 @@ use zuse_cloud::runtime::lifecycle::RetainedProvider;
 struct MemoryFixture {
     inner: RetainedFixture,
     data: std::path::PathBuf,
+    /// Operations whose wake the guest has acknowledged.
+    delivered: std::sync::Mutex<std::collections::HashSet<String>>,
 }
 struct TerminalCleanup(i32);
 impl Drop for TerminalCleanup {
@@ -89,7 +91,13 @@ impl RetainedProvider for MemoryFixture {
                 .status()
                 .await
                 .map_err(|_| ProviderError::Unavailable)?;
+        // The computer's supervisor accepts a repeated delivery of a wake the
+        // guest already took: by then the guest has closed its wake socket.
+        let mut delivered = self.delivered.lock().unwrap();
         if status.success() {
+            delivered.insert(directive.operation_id.clone());
+            Ok(())
+        } else if delivered.contains(&directive.operation_id) {
             Ok(())
         } else {
             Err(ProviderError::Unavailable)
@@ -211,6 +219,7 @@ async fn packaged_memory_resume_preserves_process_terminal_dirty_work_and_recove
             fail_pause: std::sync::atomic::AtomicBool::new(false),
         },
         data: data.clone(),
+        delivered: Default::default(),
     };
     tokio::time::timeout(Duration::from_secs(30), async {
         loop {
