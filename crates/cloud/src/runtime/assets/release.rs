@@ -144,7 +144,16 @@ impl RuntimeControl {
         // One that is not over may still have been the last to hold a file
         // another command delivered.
         let assets: Vec<String> = sqlx::query_scalar("SELECT asset_id FROM zuse_rust_launch_asset_holds WHERE workspace_id=$1 AND kind='command' AND holder=$2").bind(workspace).bind(command).fetch_all(&mut **tx).await?;
-        self.release_delivered_tx(tx, workspace, &assets, now).await
+        let released = self
+            .release_delivered_tx(tx, workspace, &assets, now)
+            .await?;
+        if !released.is_empty() {
+            use crate::runtime::messages::trace::{Detail, Event, Of, note_with_tx};
+            let files = Detail::new().number("files", released.len() as i64);
+            let (of, event) = (Of::Command(command), Event::FilesReleased);
+            note_with_tx(&mut **tx, workspace, of, event, None, None, files, now).await;
+        }
+        Ok(released)
     }
 
     /// Mark delivered assets that no live command or queued message needs.

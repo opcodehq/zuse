@@ -504,6 +504,9 @@ impl RuntimeControl {
                 .message_receipt_tx(tx, id, &request.session_id, key)
                 .await?
         {
+            if messages::is_message(&request.action) {
+                messages::trace::waits_tx(&mut **tx, id, &request.session_id, &message, now).await;
+            }
             acceptance["message"] = json!(message);
         }
         if thaws_queue(&request.action) {

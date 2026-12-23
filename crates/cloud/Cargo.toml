@@ -53,6 +53,7 @@ rsa = "0.9"
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+zuse-message-trace = { path = "../message-trace", features = ["postgres"] }
 subtle.workspace = true
 sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "tls-rustls-ring", "postgres", "json"] }
 tokio.workspace = true

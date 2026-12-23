@@ -66,7 +66,7 @@ impl RuntimeControl {
         let input = match opened {
             Ok(input) => input,
             Err(error) => {
-                tracing::warn!(workspace = %id, message = %source["message_id"], code = error.code, "Message record left out: it can't be opened");
+                tracing::warn!(workspace = %id, message_id = %source["message_id"], code = error.code, "Message record left out: it can't be opened");
                 return Ok(None);
             }
         };
