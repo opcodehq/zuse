@@ -261,7 +261,7 @@ impl RuntimeControl {
             command: id.clone(),
             id: format!("{id}-message"),
             input: wire::Input::text(text),
-            origin: super::messages::Origin::Thread,
+            origin: super::messages::Origin::Report,
         };
         let result = match Self::computer_access(&row) {
             Ok(access) => match self.accept_message(&parent, &access, message, now).await {

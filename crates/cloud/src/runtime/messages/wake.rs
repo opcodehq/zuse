@@ -40,11 +40,12 @@ const NO_PLAN: &str = "cloud_entitlement_required";
 
 /// Which origins may start a sleeping computer. An agent in another
 /// conversation never does; an Intern starts its own worker thread.
-const ORIGINS: [(Origin, bool); 7] = [
+const ORIGINS: [(Origin, bool); 8] = [
     (Origin::App, true),
     (Origin::Chat, true),
     (Origin::Launch, true),
     (Origin::OwnThread, true),
+    (Origin::Report, true),
     (Origin::Automation, true),
     (Origin::PullRequest, true),
     (Origin::Thread, false),
@@ -365,6 +366,7 @@ mod tests {
             | Origin::Chat
             | Origin::Thread
             | Origin::OwnThread
+            | Origin::Report
             | Origin::PullRequest
             | Origin::Launch
             | Origin::Automation => ORIGINS.iter().filter(|(o, _)| *o == origin).count(),

@@ -152,6 +152,11 @@ impl RuntimeConfig {
 /// renewal for 20s locally, always inside this window.
 pub(crate) const GATEWAY_LEASE_MS: i64 = 25_000;
 
+/// Asked after each durable write of the message path with the write's name:
+/// true makes the call fail as if the server died before it answered.
+#[cfg(test)]
+pub(crate) type Fault = Arc<dyn Fn(&'static str) -> bool + Send + Sync>;
+
 mod model_proxy;
 pub struct RuntimeControl {
     preview_provider: Option<crate::tunnels::previews::PreviewProvider>,
@@ -163,6 +168,9 @@ pub struct RuntimeControl {
     inference: std::sync::OnceLock<Arc<crate::inference::Inference>>,
     pool: PgPool,
     admission_batch_schema: tokio::sync::OnceCell<bool>,
+    /// Test seam ([`RuntimeControl::with_fault`]).
+    #[cfg(test)]
+    fault: Option<Fault>,
     /// Set once the attachment release schema is seen; never cached as absent.
     asset_release_schema: std::sync::atomic::AtomicBool,
     startup_schema: tokio::sync::OnceCell<(bool, bool, bool)>,
@@ -236,6 +244,24 @@ struct Receipt {
     acknowledged_at_ms: Option<i64>,
 }
 
+impl RuntimeControl {
+    /// Test seam for the message model: one hook, no production switch.
+    #[cfg(test)]
+    pub(crate) fn with_fault(mut self, fault: Fault) -> Self {
+        self.fault = Some(fault);
+        self
+    }
+    /// A durable write of the message path just committed. Outside tests
+    /// this is nothing.
+    #[inline]
+    pub(in crate::runtime) fn wrote(&self, _write: &'static str) -> Result<(), ApiError> {
+        #[cfg(test)]
+        if self.fault.as_ref().is_some_and(|fault| fault(_write)) {
+            return Err(ApiError::unavailable("fault_after_write"));
+        }
+        Ok(())
+    }
+}
 impl RuntimeControl {
     /// The scope Drive, on the same object storage as transcripts.
     pub fn drive(&self) -> Result<crate::drive::Drive<'_>, ApiError> {
@@ -372,6 +398,8 @@ impl RuntimeControl {
             inference: std::sync::OnceLock::new(),
             recreation_schema_ready: tokio::sync::OnceCell::new(),
             admission_batch_schema: tokio::sync::OnceCell::new(),
+            #[cfg(test)]
+            fault: None,
             asset_release_schema: std::sync::atomic::AtomicBool::new(false),
             startup_schema: tokio::sync::OnceCell::new(),
             task_command_schema_ready: tokio::sync::OnceCell::new(),

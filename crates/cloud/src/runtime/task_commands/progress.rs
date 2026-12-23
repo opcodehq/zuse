@@ -273,6 +273,7 @@ impl RuntimeControl {
             .await?;
         }
         tx.commit().await?;
+        self.wrote("report")?;
         self.notify_task_drain();
         // Object deletes run after commit; the sweep retries a failure.
         if !release.is_empty()

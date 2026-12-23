@@ -236,6 +236,7 @@ impl RuntimeControl {
             .task_command_submit_tx(&mut tx, &row, authorized, &request, origin, now)
             .await?;
         tx.commit().await?;
+        self.wrote("accept")?;
         self.notify_task_drain();
         Ok(result)
     }

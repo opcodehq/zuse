@@ -138,6 +138,7 @@ impl RuntimeControl {
             .act_tx(&mut tx, &row, sender, session, message, act, now)
             .await?;
         tx.commit().await?;
+        self.wrote("act")?;
         self.notify_task_drain();
         tracing::info!(workspace = %id, message = %reference(message), state = ?receipt.state, "Message act answered");
         Ok(receipt)

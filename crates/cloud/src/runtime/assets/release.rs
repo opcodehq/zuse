@@ -233,6 +233,7 @@ impl RuntimeControl {
             worked = true;
         }
         tx.commit().await?;
+        self.wrote("release")?;
         // A delivered asset may have waited on another command that has since
         // ended without fetching it, or on a queued message since removed.
         let live = self.live_hold();

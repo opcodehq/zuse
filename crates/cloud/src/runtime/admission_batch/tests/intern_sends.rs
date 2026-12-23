@@ -240,6 +240,26 @@ async fn an_agents_message_does_not_wake_the_computer(env: &Env<'_>) {
     assert!(wakes(env.pool, id).await.is_empty());
 }
 
+/// The Intern asked for that work: its worker thread's report starts the
+/// Intern's sleeping computer, by the same rule as a person's message.
+async fn a_worker_threads_report_wakes_its_interns_computer(env: &Env<'_>) {
+    let id = "intern-queue-report";
+    env.asleep(id, "paused").await;
+    let session = format!("session:{id}");
+    let request = queued(&session, "report-queue", w::WakePolicy::PreserveSleep);
+    env.control
+        .task_command_submit_with(
+            id,
+            env.access,
+            request,
+            crate::runtime::messages::Origin::Report,
+            env.now,
+        )
+        .await
+        .unwrap();
+    assert_eq!(wakes(env.pool, id).await.len(), 1);
+}
+
 /// Capacity comes first: without it no computer starts. The message is kept
 /// whatever its request asks for, says what is needed, and has used none of
 /// its wakes.
@@ -550,6 +570,7 @@ pub(super) async fn exercise(
         "intern-wake-later",
         "intern-queue-review",
         "intern-queue-agent",
+        "intern-queue-report",
         "intern-no-capacity",
         "intern-steer-late",
         "intern-new",
@@ -592,6 +613,7 @@ pub(super) async fn exercise(
     case!(a_message_is_kept_when_its_computer_cannot_wake_yet);
     case!(a_message_after_an_interrupted_one_wakes_the_computer);
     case!(an_agents_message_does_not_wake_the_computer);
+    case!(a_worker_threads_report_wakes_its_interns_computer);
     case!(a_send_without_capacity_starts_no_computer);
     case!(a_steer_on_a_message_already_sent_is_answered);
     case!(a_new_intern_takes_messages_before_its_computer_is_up);

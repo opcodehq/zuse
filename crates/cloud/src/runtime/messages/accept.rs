@@ -16,11 +16,12 @@ pub enum Origin {
     /// A chat app the server reads. The only origin whose message may carry
     /// that app's label; clients may never set one.
     Chat,
-    /// Another conversation: a worker thread's report, or an agent on another
-    /// computer.
+    /// An agent on another computer that is not this conversation's Intern.
     Thread,
     /// An Intern to one of its own worker threads.
     OwnThread,
+    /// A worker thread's report to the Intern that asked for the work.
+    Report,
     PullRequest,
     /// The first message of a new computer.
     Launch,
@@ -34,6 +35,7 @@ impl Origin {
             Self::Chat => "chat",
             Self::Thread => "thread",
             Self::OwnThread => "own-thread",
+            Self::Report => "report",
             Self::PullRequest => "pull-request",
             Self::Launch => "launch",
             Self::Automation => "automation",

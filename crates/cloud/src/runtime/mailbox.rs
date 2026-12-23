@@ -611,6 +611,7 @@ impl RuntimeControl {
         let (count, revision):(i64,i64)=sqlx::query_as(&format!("SELECT (SELECT COUNT(*) FROM zuse_rust_mailbox_commands WHERE workspace_id=$1 AND state NOT IN {TERMINAL}),revision FROM zuse_rust_mailboxes WHERE workspace_id=$1"))
             .bind(id).fetch_one(&mut *tx).await?;
         tx.commit().await?;
+        self.wrote("lease")?;
         if !leases.is_empty() || completed_swap {
             let _ = self.mailbox_changes.send(Arc::from(id));
         }
@@ -650,6 +651,7 @@ impl RuntimeControl {
         }
         if terminal(current["state"].as_str().unwrap_or("")) {
             tx.commit().await?;
+            self.wrote("ack")?;
             return Ok(current);
         }
         let lease=sqlx::query("SELECT lease_token,runtime_generation,provider_sandbox_id,storage_incarnation_id FROM zuse_rust_mailbox_commands WHERE workspace_id=$1 AND command_id=$2")
@@ -687,6 +689,7 @@ impl RuntimeControl {
         }
         let result = status_row(&mut tx, id, &ack.command_id).await?;
         tx.commit().await?;
+        self.wrote("ack")?;
         if super::task_commands::command_mode(&row) {
             self.notify_task_drain();
         } else {
