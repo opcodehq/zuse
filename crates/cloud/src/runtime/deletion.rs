@@ -312,7 +312,7 @@ impl RuntimeControl {
         self.delete_claimed(&provider, &job, now).await?;
         Ok(true)
     }
-    async fn delete_claimed(
+    pub(in crate::runtime) async fn delete_claimed(
         &self,
         provider: &dyn DeletionProvider,
         job: &jobs::Job,

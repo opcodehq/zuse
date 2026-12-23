@@ -138,6 +138,7 @@ pub mod simulators;
 pub mod slack;
 pub mod submit;
 
+pub mod computer_control;
 pub mod computer_tasks;
 pub mod workspace_automation;
 

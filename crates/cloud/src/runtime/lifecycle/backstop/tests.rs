@@ -39,7 +39,7 @@ fn config() -> Value {
     })
 }
 
-fn control(pool: PgPool) -> RuntimeControl {
+pub(in crate::runtime) fn control(pool: PgPool) -> RuntimeControl {
     let signing = ed25519_dalek::SigningKey::from_bytes(&[71; 32]);
     let jwk = json!({"kty":"OKP","crv":"Ed25519","d":URL_SAFE_NO_PAD.encode([71;32]),"x":URL_SAFE_NO_PAD.encode(signing.verifying_key().as_bytes())});
     let control = RuntimeControl::from_pool(
@@ -53,7 +53,7 @@ fn control(pool: PgPool) -> RuntimeControl {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Expect {
+pub(in crate::runtime) enum Expect {
     /// The ordinary idle path sleeps it one idle window after T0.
     Normal,
     /// Only the backstop sleeps it, after the max quiet bound.
@@ -71,8 +71,8 @@ enum Expect {
 }
 use Expect::*;
 
-struct Case {
-    name: &'static str,
+pub(in crate::runtime) struct Case {
+    pub(in crate::runtime) name: &'static str,
     state: &'static str,
     desired: &'static str,
     runtime: &'static str,
@@ -85,7 +85,7 @@ struct Case {
     intent: bool,
     /// A stuck lifecycle operation (action, phase) with a pending job.
     op: Option<(&'static str, &'static str)>,
-    expect: Expect,
+    pub(in crate::runtime) expect: Expect,
 }
 
 fn case(name: &'static str, expect: Expect) -> Case {
@@ -104,7 +104,7 @@ fn case(name: &'static str, expect: Expect) -> Case {
     }
 }
 
-fn matrix() -> Vec<Case> {
+pub(in crate::runtime) fn matrix() -> Vec<Case> {
     let mut rows = vec![
         case("plain idle on boxd", Normal),
         Case {
@@ -305,7 +305,7 @@ fn matrix() -> Vec<Case> {
     rows
 }
 
-async fn reset(pool: &PgPool, row: &Case) {
+pub(in crate::runtime) async fn reset(pool: &PgPool, row: &Case) {
     sqlx::raw_sql("DELETE FROM zuse_rust_task_command_execution; DELETE FROM api_cloud_workspace_launch_intents; DELETE FROM zuse_rust_lifecycle_operations; DELETE FROM zuse_rust_jobs; DELETE FROM zuse_rust_account_event_outbox;")
         .execute(pool).await.unwrap();
     let mut config = config();
@@ -345,7 +345,7 @@ async fn reset(pool: &PgPool, row: &Case) {
 
 /// The workspace, if a new sleep (any pause other than the fixture's own
 /// stuck operation) was admitted.
-async fn slept(pool: &PgPool) -> Option<Value> {
+pub(in crate::runtime) async fn slept(pool: &PgPool) -> Option<Value> {
     sqlx::query_scalar("SELECT to_jsonb(w) FROM api_cloud_workspaces w WHERE workspace_id='ws-bob' AND state='pausing' AND desired_state='paused' AND EXISTS(SELECT 1 FROM zuse_rust_lifecycle_operations o WHERE o.workspace_id=w.workspace_id AND o.operation_id<>$1 AND o.action='pause')")
         .bind(OP).fetch_optional(pool).await.unwrap()
 }

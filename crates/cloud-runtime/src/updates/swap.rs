@@ -409,6 +409,8 @@ pub fn start_recovery(config: &Config, journal: &Path, own: &str) -> Result<Opti
             entry.error_code = Some(SWAP_FAILED.into());
             write_journal(journal, &mut entry)?;
         }
+        // Its supervisor counts the starts and decides.
+        Phase::Probation if own == entry.sha256 && ordered(config, own) => {}
         Phase::Probation if own == entry.sha256 => {
             return rollback(config, journal, &mut entry).map(Some);
         }
@@ -420,6 +422,14 @@ pub fn start_recovery(config: &Config, journal: &Path, own: &str) -> Result<Opti
         _ => {}
     }
     Ok(None)
+}
+#[cfg(unix)]
+fn ordered(config: &Config, own: &str) -> bool {
+    super::order::governs(config, own)
+}
+#[cfg(not(unix))]
+fn ordered(_: &Config, _: &str) -> bool {
+    false
 }
 pub fn commit_with(config: &Config, own: &str) -> Result<()> {
     if let Layout::Root { .. } = &config.layout {
@@ -453,6 +463,9 @@ fn in_probation(config: &Config) -> bool {
     }
 }
 pub fn rollback_with(config: &Config, own: &str) -> Result<Option<PathBuf>> {
+    if ordered(config, own) {
+        return Ok(None);
+    }
     if let Layout::Root { .. } = &config.layout {
         let Some(committed) = root_unproven(config, own) else {
             return Ok(None);
@@ -546,7 +559,7 @@ pub fn root_start(config: &Config, own: &str, wait: Duration) -> Result<Option<P
     };
     let started_before = read_json::<RootProbation>(&probation_path(config))
         .is_some_and(|p| p.sha256 == own && p.update_id == committed.update_id);
-    if started_before {
+    if started_before && !ordered(config, own) {
         let restored = root_rollback(config, &committed.update_id, own, wait)?;
         if restored.is_none() {
             // Not restored in time: withdraw, keep serving, retry next start.

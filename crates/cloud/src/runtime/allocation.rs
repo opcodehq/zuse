@@ -358,7 +358,7 @@ impl RuntimeControl {
         self.allocation_claimed(&provider, &job, now).await?;
         Ok(true)
     }
-    async fn allocation_claimed(
+    pub(in crate::runtime) async fn allocation_claimed(
         &self,
         provider: &dyn AllocationProvider,
         job: &jobs::Job,

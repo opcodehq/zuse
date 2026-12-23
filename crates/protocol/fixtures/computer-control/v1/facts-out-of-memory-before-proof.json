@@ -1,0 +1,20 @@
+{
+  "kind": "facts",
+  "cause": "out-of-memory",
+  "frame": {
+    "version": 1,
+    "bootNonce": "nonce",
+    "generation": 3,
+    "epoch": 41,
+    "runtime": {
+      "state": "exited",
+      "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "startedAt": 1766400000000,
+      "exit": {
+        "signal": 9,
+        "outOfMemory": true
+      },
+      "startsThisBoot": 1
+    }
+  }
+}

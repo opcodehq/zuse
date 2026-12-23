@@ -356,7 +356,7 @@ impl RuntimeUpdates {
                 lease,
                 boundary,
             } = permit;
-            if let Some(binary) = updater.install(cancel).await {
+            if let Some(binary) = updater.install(cancel, lease.order.clone()).await {
                 let error = zuse_cloud_runtime::updates::exec_after_swap(&binary, &lease.token);
                 tracing::warn!(%error,"runtime_update_exec_failed");
                 updater.exec_failed().await;

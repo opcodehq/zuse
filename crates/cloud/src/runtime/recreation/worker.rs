@@ -7,7 +7,7 @@ impl RuntimeControl {
         if !ready {
             return Ok(false);
         }
-        let operations:Vec<String>=sqlx::query_scalar("SELECT operation_id FROM zuse_rust_computer_recreations WHERE phase NOT IN ('ready','cancelled','attention-required') AND due_at<=$1 ORDER BY due_at,operation_id LIMIT 8").bind(now).fetch_all(&self.pool).await?;
+        let operations:Vec<String>=sqlx::query_scalar("SELECT operation_id FROM zuse_rust_computer_recreations r WHERE phase NOT IN ('ready','cancelled','attention-required') AND due_at<=$1 AND NOT EXISTS(SELECT 1 FROM api_cloud_workspaces w WHERE w.workspace_id=r.workspace_id AND w.request_config->'rustComputerController' IS NOT NULL) ORDER BY due_at,operation_id LIMIT 8").bind(now).fetch_all(&self.pool).await?;
         for operation in &operations {
             if let Err(error) = self.recreation_step(operation, now).await {
                 self.recreation_attention(operation, error.code, now)
@@ -48,7 +48,11 @@ impl RuntimeControl {
         tx.commit().await?;
         Ok(())
     }
-    async fn recreation_step(&self, operation: &str, now: i64) -> Result<(), ApiError> {
+    pub(in crate::runtime) async fn recreation_step(
+        &self,
+        operation: &str,
+        now: i64,
+    ) -> Result<(), ApiError> {
         let workspace:Option<String>=sqlx::query_scalar("SELECT workspace_id FROM zuse_rust_computer_recreations WHERE operation_id=$1 AND phase NOT IN ('ready','cancelled','attention-required')").bind(operation).fetch_optional(&self.pool).await?;
         let Some(workspace) = workspace else {
             return Ok(());
