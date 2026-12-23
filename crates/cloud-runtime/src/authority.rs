@@ -839,6 +839,10 @@ impl Authority {
                 if bootstrap.extra.get("rustOrganizationExecutionVersion") == Some(&json!(1)) {
                     capabilities.push("rust-organization-execution-v1".into());
                 }
+                #[cfg(unix)]
+                if crate::updates::order::supervisor_carries_out_orders() {
+                    capabilities.push(zuse_protocol::computer_control::CAPABILITY.into());
+                }
                 capabilities
             }),
         })

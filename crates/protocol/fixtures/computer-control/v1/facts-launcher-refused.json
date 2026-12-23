@@ -1,0 +1,20 @@
+{
+  "kind": "facts",
+  "cause": "binary-cannot-start",
+  "frame": {
+    "version": 1,
+    "bootNonce": "nonce",
+    "generation": 3,
+    "epoch": 41,
+    "runtime": {
+      "state": "exited",
+      "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "startedAt": 1766400000000,
+      "exit": {
+        "code": 1,
+        "refusal": "launcher_harness_release_refused"
+      },
+      "startsThisBoot": 1
+    }
+  }
+}
