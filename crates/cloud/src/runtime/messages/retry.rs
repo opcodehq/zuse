@@ -50,8 +50,7 @@ impl RuntimeControl {
     /// started has given up what it had, and says nothing more about it.
     pub(in crate::runtime) fn keeps_unstarted(&self, workspace: &Value) -> bool {
         let config = &workspace["request_config"];
-        self.message_parts.on(Part::Redelivery)
-            && self.retries_messages(workspace)
+        self.retries_messages(workspace)
             && config[KEEPS].is_i64()
             && config[KEEPS] == config["runtimeGeneration"]
     }
@@ -101,10 +100,7 @@ impl RuntimeControl {
         commands: &[String],
         now: i64,
     ) -> Result<Vec<String>, ApiError> {
-        if commands.is_empty()
-            || !self.message_parts.on(Part::Retries)
-            || !self.retries_messages(workspace)
-        {
+        if commands.is_empty() || !self.retries_messages(workspace) {
             return Ok(vec![]);
         }
         let id = required(workspace, "workspace_id")?;
@@ -183,17 +179,12 @@ impl RuntimeControl {
         &self,
         tx: &mut Transaction<'_, Postgres>,
         workspace: &Value,
-        sender: &crate::access::Access,
         request: &wire::Request,
-        origin: Origin,
         now: i64,
     ) -> Result<Accepted, ApiError> {
         let wire::Action::Retry { message_id } = &request.action else {
             return Err(error("cloud_task_message_not_retryable"));
         };
-        if !self.message_parts.on(Part::Retries) {
-            return Err(error("cloud_task_message_not_retryable"));
-        }
         let (id, session) = (required(workspace, "workspace_id")?, &request.session_id);
         let message: Option<Value> = sqlx::query_scalar("SELECT to_jsonb(q) FROM zuse_rust_task_command_queue q WHERE workspace_id=$1 AND session_id=$2 AND message_id=$3 AND state<>'deleted' FOR UPDATE")
             .bind(id).bind(session).bind(message_id).fetch_optional(&mut **tx).await?;
@@ -202,19 +193,16 @@ impl RuntimeControl {
             self.again_tx(tx, workspace, session, &message, now)
                 .await??;
         }
+        // A person asks: it may wake its computer as a new message may.
+        transitions::wake_anew_tx(&mut **tx, id, session, message_id).await?;
         let mut acceptance = json!({"id":message["queue_id"],"messageId":message_id,"state":"queued","queuedItemId":message["queue_id"]});
         let mut held = self.not_now_tx(tx, workspace, session).await?;
-        match self
-            .wake_for_message_tx(tx, workspace, sender, request, origin, now)
-            .await
-        {
-            Ok(Some(wake)) => acceptance["wake"] = wake,
-            Ok(None) => {}
-            Err(refused) => {
-                transitions::wake_owed_tx(&mut **tx, id, session, message_id).await?;
-                acceptance["wake"] = json!({"state":"held","reason":refused.code});
-                held = Some(refused.code);
-            }
+        let wake = self.evaluate_tx(tx, workspace, now).await?;
+        if let Some(reply) = wake.reply() {
+            acceptance["wake"] = reply;
+        }
+        if let Some(code) = wake.held() {
+            held = Some(code);
         }
         if held.is_some() {
             transitions::hold_first_tx(&mut **tx, id, session, held, now).await?;

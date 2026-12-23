@@ -22,7 +22,6 @@ pub const UNDELIVERED_ASSET_TTL_MS: i64 = 7 * 86_400_000;
 pub const STALE_CHUNK_CIPHERTEXT_MS: i64 = 86_400_000;
 const SWEEP_BATCH: i64 = 16;
 /// A command that may still fetch its files: admitted but not yet running.
-const FETCHES: &str = "e.state IN ('queued','starting')";
 /// Or one whose message can run again: a retry fetches them once more, maybe
 /// on another disk.
 const FETCHES_OR_RETRIES: &str = "(e.state IN ('queued','starting') OR (e.message_id IS NOT NULL AND (e.state IN ('running','waiting-input') OR (e.state IN ('failed','outcome-unknown') AND e.notice_open))))";
@@ -39,12 +38,7 @@ pub(in crate::runtime) enum Holder<'a> {
 impl RuntimeControl {
     /// The hold `h` keeps its file.
     fn live_hold(&self) -> String {
-        use crate::runtime::messages::Part;
-        let command = if self.message_parts.on(Part::Retries) {
-            FETCHES_OR_RETRIES
-        } else {
-            FETCHES
-        };
+        let command = FETCHES_OR_RETRIES;
         format!(
             "h.delivered_at IS NULL AND ((h.kind='queue' AND EXISTS(SELECT 1 FROM zuse_rust_task_command_queue q WHERE q.workspace_id=h.workspace_id AND q.session_id=h.session_id AND q.queue_id=h.holder AND q.state IN ('queued','carried'))) OR (h.kind='command' AND EXISTS(SELECT 1 FROM zuse_rust_task_command_execution e WHERE e.workspace_id=h.workspace_id AND e.command_id=h.holder AND {command})))"
         )

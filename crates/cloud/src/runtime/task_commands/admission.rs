@@ -214,7 +214,8 @@ impl RuntimeControl {
         ) {
             self.require_workspace_plan(&access.owner_id, now).await?;
         }
-        if request.wake == wire::WakePolicy::ExplicitResume {
+        // A sender that may wake a computer also brings an archived one back.
+        if messages::wake::may_wake(origin) && messages::wake::needs_computer(&request.action) {
             self.restore_archived_computer_for_task(id, access, &request.command_id, now)
                 .await?;
         }
@@ -236,9 +237,6 @@ impl RuntimeControl {
             .await?;
         tx.commit().await?;
         self.notify_task_drain();
-        if request.wake == wire::WakePolicy::ExplicitResume {
-            super::super::lifecycle::wakeup::send();
-        }
         Ok(result)
     }
     /// A message to an unarchived chat whose computer was deleted after its
@@ -478,8 +476,7 @@ impl RuntimeControl {
                     .await?
             }
             wire::Action::Retry { .. } => {
-                self.retry_message_tx(tx, row, access, request, origin, now)
-                    .await?
+                self.retry_message_tx(tx, row, request, now).await?
             }
             _ => messages::Accepted {
                 acceptance: self
@@ -596,33 +593,32 @@ impl RuntimeControl {
                 .await?
                 .ok_or_else(|| error("cloud_task_queue_delivery_update_required"))?,
         };
-        // An answer may wake its computer in this same transaction; when that
-        // can't be done nothing is admitted.
-        if request.wake == wire::WakePolicy::ExplicitResume {
-            acceptance["wake"] = self
-                .task_command_wake_tx(tx, row, &access.actor.account_id, &request.command_id, now)
-                .await?;
-        } else if matches!(request.action, wire::Action::ReviewUnknown { .. })
-            && sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM zuse_rust_task_command_execution WHERE workspace_id=$1 AND session_id=$2 AND state='queued') OR EXISTS(SELECT 1 FROM zuse_rust_task_command_queue WHERE workspace_id=$1 AND session_id=$2 AND state='queued')")
-                .bind(id).bind(&request.session_id).fetch_one(&mut **tx).await?
-        {
-            // The computer that lost the message may be asleep with others
-            // still waiting on it: they wake it, as when they were sent. The
-            // review itself stands either way (a savepoint).
-            let mut attempt = sqlx::Acquire::begin(&mut **tx).await?;
-            match self
-                .task_command_wake_tx(&mut attempt, row, &access.actor.account_id, &request.command_id, now)
-                .await
-            {
-                Ok(wake) => {
-                    attempt.commit().await?;
-                    acceptance["wake"] = wake;
-                }
-                Err(error) => {
-                    attempt.rollback().await?;
-                    tracing::info!(workspace = %id, code = error.code, "Waiting messages stay for the next wake")
-                }
+        // An answer resumes the turn that asked it, so its computer wakes for
+        // it in this same transaction; when that can't be done nothing is
+        // admitted. Everything else here may have changed what waits (an
+        // edit, a move, a removal, a queue that runs again): the wake rule
+        // looks again.
+        let wake = if matches!(
+            &request.action,
+            wire::Action::Submit {
+                payload: SessionCommandPayload::RespondInput { .. },
+                ..
             }
+        ) {
+            self.wake_for_answer_tx(
+                tx,
+                row,
+                &access.actor.account_id,
+                &request.command_id,
+                origin,
+                now,
+            )
+            .await?
+        } else {
+            self.evaluate_tx(tx, row, now).await?.reply()
+        };
+        if let Some(wake) = wake {
+            acceptance["wake"] = wake;
         }
         Ok(acceptance)
     }
@@ -888,7 +884,7 @@ impl RuntimeControl {
             if request.sandbox != sandbox || request.auto_approve != auto {
                 // Access belongs to the conversation, so a different, valid
                 // mode runs as sent.
-                let mode = requested_runtime_mode(request.sandbox, request.auto_approve)
+                requested_runtime_mode(request.sandbox, request.auto_approve)
                     .ok_or_else(|| error("cloud_task_permission_policy_invalid"))?;
                 // An unchanged mode is admitted as before, so plain messages
                 // keep working on computers that predate per-message access.
@@ -896,14 +892,6 @@ impl RuntimeControl {
                     return Err(self
                         .demand_runtime_update(tx, row, wire::MESSAGE_ACCESS_MODE_CAPABILITY, now)
                         .await);
-                }
-                // Without conversation settings it is the whole computer's
-                // from this message on.
-                if !self.message_parts.on(messages::Part::Settings) {
-                    let mut updated = policy.clone();
-                    updated.runtime_mode = mode;
-                    self.save_task_policy_tx(tx, row, &updated, revision, revision, now)
-                        .await?;
                 }
             }
             let billing = zuse_protocol::cloud_launch::Billing::of(

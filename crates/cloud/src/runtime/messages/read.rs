@@ -120,7 +120,6 @@ impl RuntimeControl {
                     .map(str::to_owned),
                 notice_open: attempt.is_some_and(|attempt| attempt["notice_open"] == true),
                 can_retry: message.is_some()
-                    && self.message_parts.on(Part::Retries)
                     && !input.as_goal
                     && matches!(
                         shown.state,

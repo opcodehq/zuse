@@ -93,7 +93,7 @@ impl RuntimeControl {
         row: &Value,
         session: &str,
     ) -> Result<Option<SettingsView>, ApiError> {
-        if !self.message_parts.on(Part::Settings) || !command_mode(row) {
+        if !command_mode(row) {
             return Ok(None);
         }
         match self.conversation_tx(tx, row, session).await {
@@ -104,12 +104,7 @@ impl RuntimeControl {
     }
 
     fn settings_on(&self) -> Result<(), ApiError> {
-        if self.message_parts.on(Part::Settings) {
-            Ok(())
-        } else {
-            // An app reads this as a server without the endpoint.
-            Err(ApiError::not_found("cloud_conversation_settings_off"))
-        }
+        Ok(())
     }
 
     pub async fn conversation_settings(
@@ -359,7 +354,7 @@ impl RuntimeControl {
         after: Option<i64>,
     ) -> Result<Vec<SettingsView>, ApiError> {
         let Some(after) =
-            after.filter(|_| self.message_parts.on(Part::Settings) && command_mode(row))
+            after.filter(|_| command_mode(row))
         else {
             return Ok(vec![]);
         };

@@ -172,7 +172,8 @@ async fn a_message_is_kept_when_its_computer_cannot_wake_yet(env: &Env<'_>) {
     env.drain(id, env.now + 60_000).await;
     assert_eq!(wakes(env.pool, id).await.len(), 1);
     assert_eq!(env.ran(id, "wake-later-message").await, 1);
-    // Paused again with the second message still queued: no second wake.
+    // Paused again with the second message still queued: it has used two of
+    // its wakes, and its third is not due yet.
     sqlx::query("UPDATE zuse_rust_lifecycle_operations SET phase='ready' WHERE workspace_id=$1")
         .bind(id)
         .execute(env.owner)
@@ -180,7 +181,7 @@ async fn a_message_is_kept_when_its_computer_cannot_wake_yet(env: &Env<'_>) {
         .unwrap();
     env.asleep_again(id).await;
     env.drain(id, env.now + 120_000).await;
-    assert_eq!(wakes(env.pool, id).await.len(), 1, "one wake per message");
+    assert_eq!(wakes(env.pool, id).await.len(), 1, "not before it is due");
     assert_eq!(row(env.pool, id).await["desired_state"], "paused");
 }
 
@@ -239,8 +240,9 @@ async fn an_agents_message_does_not_wake_the_computer(env: &Env<'_>) {
     assert!(wakes(env.pool, id).await.is_empty());
 }
 
-/// Capacity comes first: without it no computer starts, a send that asks to
-/// wake is refused with the reason, and nothing is left behind.
+/// Capacity comes first: without it no computer starts. The message is kept
+/// whatever its request asks for, says what is needed, and has used none of
+/// its wakes.
 async fn a_send_without_capacity_starts_no_computer(env: &Env<'_>) {
     let id = "intern-no-capacity";
     env.asleep(id, "paused").await;
@@ -269,15 +271,23 @@ async fn a_send_without_capacity_starts_no_computer(env: &Env<'_>) {
         .await;
     let woke = wakes(env.pool, id).await;
     shift(-away).await.unwrap();
-    assert_eq!(
-        explicit.unwrap_err().status,
-        axum::http::StatusCode::FORBIDDEN
-    );
-    assert!(!admitted(env.pool, id, "broke-explicit").await);
-    // Queued while the app thought the computer was busy: kept, as before.
+    assert_eq!(explicit.unwrap()["wake"]["state"], "held");
+    assert!(admitted(env.pool, id, "broke-explicit").await);
     assert_eq!(implicit.unwrap()["wake"]["state"], "held");
     assert!(woke.is_empty());
-    // Capacity is back: the kept message starts its one wake.
+    let held: Vec<Option<String>> = sqlx::query_scalar(
+        "SELECT held_reason FROM zuse_rust_task_command_queue WHERE workspace_id=$1 AND wake_attempts=0 ORDER BY position",
+    )
+    .bind(id)
+    .fetch_all(env.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        held,
+        [Some("cloud_billing_period_missing".to_owned()), None],
+        "the first that waits says why"
+    );
+    // Capacity is back: the kept messages start a wake at once.
     env.drain(id, env.now + 60_000).await;
     assert_eq!(wakes(env.pool, id).await.len(), 1);
 }

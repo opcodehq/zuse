@@ -19,19 +19,18 @@ use zuse_protocol::cloud_task_commands as wire;
 
 mod accept;
 pub(in crate::runtime) mod held;
-mod parts;
 mod promote;
 mod read;
 mod retry;
 mod settings;
 mod state;
 pub(in crate::runtime) mod transitions;
+pub(in crate::runtime) mod wake;
 #[cfg(test)]
 mod writers_lint;
 
 pub(in crate::runtime) use accept::{Accepted, input_of, is_message, named};
 pub use accept::{NewMessage, Origin};
-pub(in crate::runtime) use parts::{Part, Parts};
 pub const MIGRATION: &str = concat!(
     include_str!("../../migrations/0116_message_record.sql"),
     include_str!("../../migrations/0117_conversation_settings.sql"),
