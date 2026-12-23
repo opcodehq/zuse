@@ -196,7 +196,14 @@ pub(in crate::runtime) async fn self_started_tx(
     let added = sqlx::query("WITH message AS (INSERT INTO zuse_rust_task_command_queue(workspace_id,session_id,queue_id,message_id,actor_id,actor,revision,position,state,claimed_command_id,hold_for_turn_end,ciphertext,origin,created_at,updated_at) SELECT $1,$2,$3,$4,$5,$6,1,0,'claimed',$7,false,$8,$9,$10,$10 WHERE NOT EXISTS(SELECT 1 FROM zuse_rust_task_command_queue WHERE workspace_id=$1 AND session_id=$2 AND (message_id=$4 OR queue_id=$3)) ON CONFLICT DO NOTHING RETURNING 1) INSERT INTO zuse_rust_task_command_execution(workspace_id,command_id,session_id,message_id,fingerprint,state,runtime_generation,storage_incarnation_id,presentation_ciphertext,delivered_at,created_at,updated_at) SELECT $1,$7,$2,$4,$11,'starting',$12,$13,$14,$10,$10,$10 FROM message ON CONFLICT DO NOTHING")
         .bind(row.workspace).bind(row.session).bind(row.queue_id).bind(row.message_id).bind(row.actor_id).bind(&row.actor)
         .bind(attempt.command).bind(&row.ciphertext).bind(row.origin).bind(row.now)
-        .bind(attempt.fingerprint).bind(generation).bind(disk).bind(&attempt.presentation).execute(conn).await?;
+        .bind(attempt.fingerprint).bind(generation).bind(disk).bind(&attempt.presentation).execute(&mut *conn).await?;
+    if added.rows_affected() == 1 {
+        let of = trace::Of::Message {
+            session: row.session,
+            message: row.message_id,
+        };
+        trace::note_tx(conn, row.workspace, of, Event::Accepted, None, row.now).await;
+    }
     Ok(added.rows_affected() == 1)
 }
 /// A waiting message removed by a person.
@@ -398,8 +405,13 @@ pub(in crate::runtime) async fn report_tx(
 }
 
 /// The same computer started again on the same disk and says itself what became
-/// of each attempt: none is over yet. One it leased but never answered for is
-/// handed out again. The digest of its last report named the old generation.
+/// of each attempt it had not started, and of a turn that waits for a
+/// person's answer: those are not over yet. One it leased but never answered
+/// for is handed out again. The digest of its last report named the old
+/// generation. A turn whose start the server took (`running`) is not kept:
+/// no process carries a running turn across its own restart, and one that
+/// had not launched yet must not launch now, so it stays the old start's and
+/// ends with it ([`lost_tx`], `Lost::Replaced`), offered to the person again.
 pub(in crate::runtime) async fn restarted_tx(
     tx: &mut Transaction<'_, Postgres>,
     workspace: &str,
@@ -407,7 +419,7 @@ pub(in crate::runtime) async fn restarted_tx(
     disk: &str,
     now: i64,
 ) -> Result<(), ApiError> {
-    let kept: Vec<String> = sqlx::query_scalar(&format!("UPDATE zuse_rust_task_command_execution SET runtime_generation=$2,runtime_report_digest=NULL,updated_at=$4 WHERE workspace_id=$1 AND runtime_generation<$2 AND storage_incarnation_id=$3 AND state IN {OPEN} RETURNING command_id"))
+    let kept: Vec<String> = sqlx::query_scalar("UPDATE zuse_rust_task_command_execution SET runtime_generation=$2,runtime_report_digest=NULL,updated_at=$4 WHERE workspace_id=$1 AND runtime_generation<$2 AND storage_incarnation_id=$3 AND state IN ('queued','starting','waiting-input') RETURNING command_id")
         .bind(workspace).bind(generation).bind(disk).bind(now).fetch_all(&mut **tx).await?;
     let unanswered: Vec<String> = sqlx::query_scalar("SELECT command_id FROM zuse_rust_mailbox_commands WHERE workspace_id=$1 AND command_id=ANY($2) AND state IN ('leased','lease-expired-awaiting-fence') AND runtime_generation<$3")
         .bind(workspace).bind(&kept).bind(generation).fetch_all(&mut **tx).await?;
@@ -430,6 +442,10 @@ pub(in crate::runtime) enum Lost<'a> {
     Replaced { generation: i64, disk: &'a str },
     /// The computer's process is gone.
     ProcessGone,
+    /// The computer was put to sleep by force and sleeps now: no turn works
+    /// on it, and what it took and had not begun it does not have any more.
+    /// A turn that waits for a person's answer sleeps with it.
+    ForcedAsleep,
     /// A live turn stopped showing any progress.
     Stalled { command: &'a str },
 }
@@ -447,7 +463,7 @@ pub(in crate::runtime) async fn lost_tx(
     const RETURNING: &str = "RETURNING command_id,session_id";
     let (event, code) = match cause {
         Lost::Replaced { .. } => (Event::Interrupted, "runtime-execution-replaced"),
-        Lost::ProcessGone => (Event::Interrupted, "runtime-process-lost"),
+        Lost::ProcessGone | Lost::ForcedAsleep => (Event::Interrupted, "runtime-process-lost"),
         Lost::Stalled { .. } => (Event::Failed, FailureClass::Stalled.as_str()),
     };
     let lost: Vec<(String, String)> = match cause {
@@ -457,6 +473,14 @@ pub(in crate::runtime) async fn lost_tx(
         }
         Lost::ProcessGone => {
             sqlx::query_as(&format!("{INTERRUPTED} state IN ('starting','running','waiting-input') {RETURNING}"))
+                .bind(workspace).bind(now).bind("runtime-process-lost").fetch_all(&mut *conn).await?
+        }
+        // A message the computer took and had not begun is over with it too,
+        // whether or not it ever answered for it (the end of a lease ends
+        // nothing by itself): nothing else takes it back from a computer
+        // that sleeps.
+        Lost::ForcedAsleep => {
+            sqlx::query_as(&format!("{INTERRUPTED} (state IN ('starting','running') OR (state='queued' AND runtime_generation IS NOT NULL)) {RETURNING}"))
                 .bind(workspace).bind(now).bind("runtime-process-lost").fetch_all(&mut *conn).await?
         }
         Lost::Stalled { command } => {

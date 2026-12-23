@@ -163,7 +163,7 @@ try {
     await refresh("chat.settle(); chat.server.settings = { ...chat.server.settings, revision: ++chat.server.revision, settings: { ...chat.server.settings.settings, model: 'gpt-5.5' } }");
     await page.waitFor("!document.querySelector('.cmp-model').getAttribute('aria-label').includes('Mini')");
   });
-  const waiting = reason => `chat.put('m1', { queueId: 'q1', state: 'held', heldReason: '${reason}', position: 1, input: { text: 'Then update the changelog', attachments: [] } })`;
+  const waiting = reason => `chat.put('m1', { queueId: 'q1', state: 'held', intent: 'queue', heldReason: '${reason}', position: 1, input: { text: 'Then update the changelog', attachments: [] } })`;
   await step("the queue changes a message at the version on screen and says why it waits", async () => {
     await refresh(waiting("turn-running"));
     await page.waitFor(has("Then update the changelog"));
@@ -188,6 +188,11 @@ try {
     await page.waitFor(has("A plan or more credits are needed to run this. (plan-or-credits-needed) Reference: "));
     await page.waitFor(`!!${button("Copy reference")}`);
     await shot("12-held");
+    // Placed to run and held for a person: no queue row, and its reason under the message, to copy.
+    await refresh("chat.settle(); chat.put('m3', { state: 'held', intent: 'run', heldReason: 'computer-needs-attention', input: { text: 'And the footer', attachments: [] } })");
+    await page.waitFor(has("Waiting for you") + " && " + has("(computer-needs-attention) Reference: "));
+    await page.waitFor(`!!${button("Copy reference")} && !${button("Edit")} && !${button("Remove")}`);
+    await shot("12-needs-person");
   });
   await step("an interrupted message offers Retry, as the same message", async () => {
     await refresh("chat.settle(); chat.put('gone', { state: 'interrupted', outcomeCode: 'runtime_lost', attempt: 4, noticeOpen: true, canRetry: true, input: { text: 'Now the tax', attachments: [] } })");

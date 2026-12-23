@@ -133,6 +133,11 @@ pub trait Executor: Send + Sync {
     }
 
     /// Read proof only. A missing proof must never execute work without a fresh lease.
+    /// Whether this command's admission ended while its launch still waited
+    /// for the server to take its start: it never launched, and never will.
+    async fn never_launched(&self, _command: &str) -> Result<bool> {
+        Ok(false)
+    }
     async fn admitted(&self, payload: &MessageSend, fingerprint: &str) -> Result<bool>;
     async fn native_admitted(
         &self,
@@ -661,7 +666,20 @@ impl Mailbox {
                                 "Message admission failed; outcome unknown"
                             );
                             ack.state = AcknowledgmentState::OutcomeUnknown;
-                            ack.category = Some("runtime-admission-not-proven".into());
+                            // Unlaunched, it reads as lost before it started:
+                            // the server runs the message again by itself.
+                            let unlaunched = self
+                                .executor
+                                .never_launched(&lease.command.command_id)
+                                .await?;
+                            ack.category = Some(
+                                if unlaunched {
+                                    "runtime-process-lost-before-terminal-ack"
+                                } else {
+                                    "runtime-admission-not-proven"
+                                }
+                                .into(),
+                            );
                         }
                     },
                 }

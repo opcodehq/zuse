@@ -141,6 +141,18 @@ impl RuntimeControl {
         Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM zuse_rust_task_command_sessions WHERE workspace_id=$1 AND session_id=$2)")
             .bind(id).bind(session).fetch_one(&mut **tx).await?)
     }
+    /// Whether this computer has `session`: it is registered, or it is one
+    /// the computer starts with (its first conversation, its launched
+    /// Intern's coordinator), which exists before anything registers it.
+    pub(in crate::runtime) async fn conversation_known_tx(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        row: &Value,
+        session: &str,
+    ) -> Result<bool, ApiError> {
+        Ok(runs_on_launch(row, session)
+            || Self::session_known_tx(tx, required(row, "workspace_id")?, session).await?)
+    }
     /// Record a new Intern's coordinator before its computer registers it, so
     /// messages to it are kept. `false` for any other conversation.
     pub(in crate::runtime) async fn expect_coordinator_tx(

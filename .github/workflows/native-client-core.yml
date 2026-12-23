@@ -62,21 +62,34 @@ jobs:
           swiftc -frontend -parse -target arm64-apple-ios18.0 apps/ios/App/*.swift
 
   android:
-    # The cloud API of the staging profile is this machine, where the tests answer for it.
+    # Builds the Android app and runs its unit tests. The cloud API of the staging profile is
+    # this machine, where the tests answer for it. Runs on main keep the Gradle cache that
+    # every branch reads, so a branch's first run does not download everything from Maven
+    # Central, which answers 429 at times.
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '21'
+      # Written on main, and read by every branch when it has none of its own.
       - uses: gradle/actions/setup-gradle@v4
-      - name: Android core and view model tests
+      - name: Android unit tests and the app itself
         working-directory: apps/android
-        run: >-
-          ./gradlew --console=plain -PdeploymentProfile=staging
-          :core:test :app:testDebugUnitTest -x buildPairingNative
+        shell: bash
+        # Only a refused download is asked for again; a failed test ends the job at once.
+        run: |
+          for attempt in 1 2 3 4 5; do
+            ./gradlew --console=plain -PdeploymentProfile=staging \
+              :core:test :app:testDebugUnitTest :app:assembleDebug -x buildPairingNative \
+              2>&1 | tee "$RUNNER_TEMP/gradle.log" && exit 0
+            grep -Fq 'Received status code 429' "$RUNNER_TEMP/gradle.log" || exit 1
+            grep -Eq '^[A-Za-z.]+Tests? > .* FAILED' "$RUNNER_TEMP/gradle.log" && exit 1
+            sleep $((attempt * 60))
+          done
+          exit 1
 
   apple-integration:
     # Full SDK and RPC integration validation is opt-in through Run workflow.

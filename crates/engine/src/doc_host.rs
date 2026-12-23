@@ -42,7 +42,7 @@ use crate::http_error::describe_http_error;
 use crate::project_actions::{
     ProjectActionSetupHandoff, ProjectActionsStore, launch_project_setup_action,
 };
-use crate::sessions::{SessionsEngine, SteerOutcome};
+use crate::sessions::{SessionsEngine, SteerOutcome, TurnReading};
 use crate::workspace_host::WorkspaceHost;
 use crate::{EngineError, Terminals, new_id, now_ms};
 
@@ -4539,9 +4539,14 @@ impl DocHost {
             // Explicit send-now/steer and fresh prompt paths bypass this drain
             // and start a new turn before thawing the queue, so Errored does
             // not permanently prevent deliberate recovery.
-            if sessions
-                .session_status(&handle.chat_id)
-                .is_some_and(|session| session.status == zuse_protocol::SessionStatus::Errored)
+            //
+            // The turn is read ONCE per pass. Asking "failed?" here and "in
+            // flight?" below as two readings let a turn fail between them:
+            // the first saw it running, the second saw it over, and the next
+            // row went out behind the failure. A turn that ends after this
+            // reading is the status watcher's to drain.
+            let turn = sessions.turn_reading(&handle.chat_id);
+            if turn == TurnReading::Failed
                 && handle.doc.read_queue().is_ok_and(|rows| !rows.is_empty())
             {
                 handle.set_queue_paused(true);
@@ -4549,6 +4554,8 @@ impl DocHost {
                 self.save_snapshot(handle);
                 return;
             }
+            #[cfg(test)]
+            queue_drain_tests::after_turn_read(&handle.chat_id);
             let head = chat_queue::ready(chat_queue::head(&mut DocQueue::new(handle), now_ms()));
             let head = match head {
                 Ok(chat_queue::Head::Ready(row)) => row.stored,
@@ -4575,7 +4582,7 @@ impl DocHost {
             // the turn too, and the composer queues on the same reading. Taking
             // `AwaitingInput` for idle would send the follow-up as a fresh turn
             // and abandon the question.
-            if sessions.turn_in_flight(&handle.chat_id) {
+            if turn == TurnReading::InFlight {
                 return; // All queued messages wait, including rows from older clients.
             }
             // A row from another device names its images by `pending://` ref
@@ -8207,6 +8214,185 @@ mod queue_hold_tests {
         handle.thaw_queue_unless_held_since(starting);
         assert!(handle.queue_paused());
         host.shutdown_workers().await;
+    }
+}
+
+#[cfg(test)]
+mod queue_drain_tests {
+    use super::*;
+    use futures::StreamExt;
+    use zuse_protocol::{AgentEvent, DoneStatus, SessionStatus};
+
+    type Step = Box<dyn FnOnce() + Send>;
+
+    /// One armed step: the next drain of this chat runs it after reading the
+    /// turn and before reading the queue.
+    static AFTER_TURN_READ: Mutex<Option<(String, Step)>> = Mutex::new(None);
+
+    pub(super) fn after_turn_read(chat: &str) {
+        let armed = {
+            let mut slot = lock(&AFTER_TURN_READ);
+            if slot.as_ref().is_some_and(|(armed, _)| armed == chat) {
+                slot.take()
+            } else {
+                None
+            }
+        };
+        if let Some((_, step)) = armed {
+            step();
+        }
+    }
+
+    /// A turn that runs until the test fails it.
+    struct FailsOnCue {
+        fail: tokio::sync::broadcast::Sender<()>,
+        prompts: Arc<Mutex<Vec<String>>>,
+    }
+
+    #[async_trait::async_trait]
+    impl zuse_providers::Harness for FailsOnCue {
+        fn id(&self) -> HarnessId {
+            HarnessId::Mock
+        }
+        fn display_name(&self) -> &str {
+            "Fails on cue"
+        }
+        fn supports_steering(&self) -> bool {
+            true
+        }
+        fn steering_mode(&self) -> zuse_protocol::SteeringMode {
+            zuse_protocol::SteeringMode::TurnBoundary
+        }
+        fn reasoning_levels(&self) -> &[zuse_protocol::ReasoningLevel] {
+            &[zuse_protocol::ReasoningLevel::Medium]
+        }
+        async fn models(&self) -> Result<Vec<zuse_protocol::Model>, zuse_providers::HarnessError> {
+            Ok(vec![])
+        }
+        async fn run(
+            &self,
+            request: zuse_protocol::RunRequest,
+            _controls: zuse_providers::RunControls,
+        ) -> Result<
+            futures::stream::BoxStream<'static, Result<AgentEvent, zuse_providers::HarnessError>>,
+            zuse_providers::HarnessError,
+        > {
+            let mut fail = self.fail.subscribe();
+            lock(&self.prompts).push(request.prompt.clone());
+            let started = futures::stream::iter(vec![Ok(AgentEvent::SessionStarted {
+                harness: HarnessId::Mock,
+                model: "mock-1".into(),
+                tools: vec![],
+                cwd: request.cwd.clone(),
+                session_id: "sess-fails-on-cue".into(),
+                assistant_message_id: format!("a-{}", request.prompt),
+            })]);
+            let failed = futures::stream::once(async move {
+                let _ = fail.recv().await;
+                Ok(AgentEvent::Done {
+                    status: DoneStatus::Errored,
+                    result: None,
+                    error: None,
+                    session_id: Some("sess-fails-on-cue".into()),
+                })
+            });
+            Ok(started.chain(failed).boxed())
+        }
+    }
+
+    async fn wait_for(what: &str, done: impl Fn() -> bool) {
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !done() {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "timed out waiting for {what}"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    }
+
+    /// 2026-12-23: `failed_turn_pauses_queue_until_an_explicit_send_then_preserves_order`
+    /// timed out once in 32 CI runs, and 3 times in 7,680 loaded runs: the
+    /// message queued behind a failed turn was sent as the next turn. The
+    /// drain asked "did the turn fail?" and then "is a turn in flight?" as
+    /// two readings. The turn failed between them, so the first said no (it
+    /// was still running) and the second said no (it was over), and the row
+    /// went out.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_turn_that_fails_while_the_queue_is_drained_still_holds_the_queue() {
+        const CHAT: &str = "chat-fails-mid-drain";
+        let dir = tempfile::tempdir().unwrap();
+        let (fail, _) = tokio::sync::broadcast::channel(4);
+        let prompts = Arc::new(Mutex::new(Vec::new()));
+        let registry = crate::HarnessRegistry::new();
+        registry.register(Arc::new(FailsOnCue {
+            fail: fail.clone(),
+            prompts: prompts.clone(),
+        }));
+        let core =
+            crate::EngineCore::assemble(dir.path(), Arc::new(registry), HarnessId::Mock, None)
+                .unwrap();
+        zuse_rpc::memory_client(core.rpc_service())
+            .call(
+                zuse_rpc::methods::MUTATE,
+                serde_json::json!({
+                    "op": "createChat",
+                    "chatId": CHAT,
+                    "deviceId": core.device_id,
+                }),
+            )
+            .await
+            .unwrap();
+        // Pre-titled, so the titler never asks the harness for a run of its own.
+        core.workspace.rename_chat(CHAT, "Pre-titled").unwrap();
+        let handle = core.doc_host.open(CHAT).unwrap();
+
+        core.doc_host
+            .queue_message(CHAT, "opening", vec![])
+            .unwrap();
+        wait_for("the opening turn", || lock(&prompts).len() == 1).await;
+        core.doc_host.queue_message(CHAT, "second", vec![]).unwrap();
+
+        // The next drain reads the turn as running; the turn then fails
+        // before that drain reads the queue.
+        let sessions = core.sessions.clone();
+        let step: Step = Box::new(move || {
+            fail.send(()).unwrap();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while sessions
+                .session_status(CHAT)
+                .is_none_or(|session| session.status != SessionStatus::Errored)
+            {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "the turn never failed"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+        });
+        *lock(&AFTER_TURN_READ) = Some((CHAT.into(), step));
+        core.doc_host.drain_queue(&handle).await;
+
+        wait_for(
+            "the failed turn to hold the queue, or the row to go out",
+            || handle.queue_paused() || lock(&prompts).len() > 1,
+        )
+        .await;
+        assert_eq!(
+            *lock(&prompts),
+            vec!["opening"],
+            "the queued message was sent after the turn failed"
+        );
+        assert!(handle.queue_paused());
+        let queued: Vec<String> = handle
+            .doc
+            .read_queue()
+            .unwrap()
+            .into_iter()
+            .map(|row| row.text)
+            .collect();
+        assert_eq!(queued, vec!["second"]);
+        core.shutdown().await;
     }
 }
 

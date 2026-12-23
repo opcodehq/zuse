@@ -17,7 +17,7 @@ import { beginQueueEdit, cancelQueueEdit, commitQueueEdit, queueEdit, queuedRows
 import { classifyError, providerErrorMessage, type ErrorKind } from "./failureClass";
 import { goalPill, queueHeader } from "./cloudSend";
 import { act, conversation, reference, resumeQueue } from "./messages";
-import { codeWords, heldLabel, notice } from "./messages/contract";
+import { codeWords, heldLabel, needsPerson, notice } from "./messages/contract";
 import { openCloud } from "./cloudCatalog";
 import { useUsageResume } from "./usageResume";
 import { draftKey, hasContent, lastPrompt, queueAction, retry, runLive } from "./send";
@@ -177,6 +177,9 @@ function DeliveryRow() {
     const item = notice(conversation(id).records);
     // The transcript's own error says more, and a running turn has moved on.
     if (item && !(runLive(id) || (item.failed && latestError()))) return { ...item, subtitle: [item.subtitle, `(${item.code})${reference(item.messageId)}`].filter(Boolean).join(" "), dismiss: "Dismiss", verb: "dismiss" as const };
+    // About to run and held for a person: the reason, under the message, where a thinking indicator alone would say nothing.
+    const person = needsPerson(conversation(id).records);
+    if (person) return { messageId: person.messageId, title: "Waiting for you", subtitle: `${codeWords(person.heldReason ?? "")}${reference(person.messageId)}`, retry: false, dismiss: null, verb: null };
     const slow = conversation(id).sending.find(message => now() - message.createdAt > SLOW_SEND);
     return slow ? { messageId: slow.messageId, title: "Still sending", subtitle: `${codeWords("no-answer")}${reference(slow.messageId)}`, retry: false, dismiss: "Cancel", verb: "cancel" as const } : null;
   };
@@ -192,7 +195,7 @@ function DeliveryRow() {
         <TrayPill role="alert" tone="warning" icon="alert-circle" title={item().title} subtitle={item().subtitle}>
           <CopyReference from={item().subtitle} />
           <Show when={item().retry}><button type="button" class="cmp-text-action" onClick={() => run(item().messageId, "retry")}>Retry</button></Show>
-          <button type="button" class="cmp-text-action" onClick={() => run(item().messageId, item().verb)}>{item().dismiss}</button>
+          <Show when={item().verb}>{verb => <button type="button" class="cmp-text-action" onClick={() => run(item().messageId, verb())}>{item().dismiss}</button>}</Show>
         </TrayPill>
       )}
     </Show>
@@ -507,7 +510,7 @@ function QueuePanel() {
         <div class="cmp-queue-head">
           <span>{held() ?? queueHeader({ degraded: (!openCloud && state.connection.kind !== "connected") || deliveryDegraded(), ...queueHold(chatId()!) })}</span>
           <CopyReference from={held()} />
-          <Show when={openCloud && (queueHold(chatId()!).paused || rows()[0]?.heldReason === "paused-by-person")}>
+          <Show when={openCloud && (queueHold(chatId()!).paused || conversation(chatId()).paused || rows()[0]?.heldReason === "paused-by-person")}>
             <button type="button" class="cmp-text-action" disabled={resuming()} onClick={() => void resume()}>Resume</button>
           </Show>
         </div>

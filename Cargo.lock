@@ -15758,6 +15758,7 @@ dependencies = [
  "zuse-i18n",
  "zuse-icons",
  "zuse-markdown",
+ "zuse-message-trace",
  "zuse-model",
  "zuse-orb",
  "zuse-protocol",

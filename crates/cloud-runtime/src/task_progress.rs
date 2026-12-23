@@ -58,6 +58,9 @@ pub struct Publisher {
     /// By command: what its running turn's agent has done since the last
     /// report, until the turn acts or ends ([`Self::watch`]).
     unacted: Mutex<HashMap<String, broadcast::Receiver<JournaledEvent>>>,
+    /// Commands whose launch waits for the server to take their start
+    /// ([`Self::started`]).
+    unlaunched: std::sync::Mutex<std::collections::BTreeSet<String>>,
 }
 impl Publisher {
     /// Open after a cold start: see [`Self::open_with`].
@@ -93,6 +96,7 @@ impl Publisher {
             disk,
             changed: Notify::new(),
             fatal: AtomicBool::new(false),
+            unlaunched: Default::default(),
             core: Arc::downgrade(core),
             background_live: AtomicBool::new(false),
             unconfirmed: std::sync::Mutex::default(),
@@ -139,6 +143,11 @@ impl Publisher {
         // turn did is not known.
         db.execute_batch(
             "CREATE TABLE IF NOT EXISTS zuse_task_execution_acted(command_id TEXT PRIMARY KEY,acted INTEGER NOT NULL);",
+        )?;
+        // Which attempt at its message a command is, as the server said, for
+        // this computer's log lines. Its own table, like `acted`.
+        db.execute_batch(
+            "CREATE TABLE IF NOT EXISTS zuse_task_execution_attempt(command_id TEXT PRIMARY KEY,attempt INTEGER NOT NULL);",
         )?;
         // Turns this computer started itself that the server has not been
         // told of yet ([`Self::announce`]).
@@ -263,7 +272,17 @@ impl Publisher {
         let mut db = self.connect()?;
         let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         for (command, ..) in &carried {
-            self.append_report_tx(&tx, command, ExecutionState::Starting, None, None, true)?;
+            // Starting, or one whose start the server took before the crash.
+            let state: String = tx.query_row(
+                "SELECT state FROM zuse_task_execution_progress WHERE command_id=?1",
+                [command],
+                |r| r.get(0),
+            )?;
+            let state = match state.as_str() {
+                "running" => ExecutionState::Running,
+                _ => ExecutionState::Starting,
+            };
+            self.append_report_tx(&tx, command, state, None, None, true)?;
         }
         tx.commit()?;
         let asked = async {
@@ -294,7 +313,7 @@ impl Publisher {
                 [&row.0],
                 |r| r.get(0),
             )?;
-            if !answered || state != "starting" {
+            if !answered || !matches!(state.as_str(), "starting" | "running") {
                 tracing::warn!(command = %row.0, state, answered, "Message left before a restart does not run");
                 self.give_up(row)?;
             }
@@ -400,6 +419,12 @@ impl Publisher {
             "INSERT INTO zuse_task_execution_acted VALUES(?1,0)",
             [&payload.command_id],
         )?;
+        if let Some(attempt) = binding.attempt {
+            tx.execute(
+                "INSERT OR REPLACE INTO zuse_task_execution_attempt VALUES(?1,?2)",
+                params![payload.command_id, attempt],
+            )?;
+        }
         self.append_tx(
             &tx,
             &payload.command_id,
@@ -414,6 +439,83 @@ impl Publisher {
             let _ = self.listen(&payload.session_id);
         }
         Ok(())
+    }
+    /// Tell the server that the turn of `command` starts, and come back only
+    /// once the server has taken it: the agent is launched after this, never
+    /// before. A start the server never got is then a turn that never
+    /// launched, so the server may run its message again; one it got is
+    /// never run again by itself. While the server cannot be reached the
+    /// turn waits. `false`: the server says the attempt is over (cancelled,
+    /// given up, sent elsewhere), and it must not launch. A fence is an
+    /// error, and no launch either.
+    pub async fn started(
+        &self,
+        command: &str,
+        authority: &Authority,
+        updates: &watch::Receiver<CloudRuntimeBootstrap>,
+    ) -> Result<bool> {
+        {
+            let mut db = self.connect()?;
+            let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            self.append_tx(&tx, command, ExecutionState::Running, None, None)?;
+            tx.commit()?;
+        }
+        self.unlaunched.lock().unwrap().insert(command.into());
+        let taken = self.start_taken(command, authority, updates).await;
+        self.unlaunched.lock().unwrap().remove(command);
+        taken
+    }
+    /// Whether `command`'s admission ended while it still waited for the
+    /// server to take its start (its lease ran out): it never launched. It is
+    /// over here, and a start report not yet sent is withdrawn, so the server
+    /// takes no start for a turn that will not launch.
+    pub fn never_launched(&self, command: &str) -> Result<bool> {
+        if !self.unlaunched.lock().unwrap().remove(command) {
+            return Ok(false);
+        }
+        let mut db = self.connect()?;
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        tx.execute(
+            "DELETE FROM zuse_task_execution_outbox WHERE command_id=?1",
+            [command],
+        )?;
+        tx.execute(
+            "UPDATE zuse_task_execution_progress SET state='outcome-unknown' WHERE command_id=?1",
+            [command],
+        )?;
+        tx.commit()?;
+        Ok(true)
+    }
+    async fn start_taken(
+        &self,
+        command: &str,
+        authority: &Authority,
+        updates: &watch::Receiver<CloudRuntimeBootstrap>,
+    ) -> Result<bool> {
+        loop {
+            ensure!(
+                !self.fatal.load(Ordering::Acquire),
+                "runtime_execution_progress_unavailable"
+            );
+            let boot = updates.borrow().clone();
+            ensure!(
+                boot.workspace_id == self.workspace && boot.runtime_generation == self.generation,
+                "task_progress_runtime_fenced"
+            );
+            match self.flush(authority, &boot).await {
+                Ok(()) => break,
+                Err(error) if crate::supervisor::retryable(&error) || renewal_fence(&error) => {
+                    tokio::time::sleep(Duration::from_secs(1)).await
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        let state: String = self.connect()?.query_row(
+            "SELECT state FROM zuse_task_execution_progress WHERE command_id=?1",
+            [command],
+            |r| r.get(0),
+        )?;
+        Ok(state == "running")
     }
     fn record(self: &Arc<Self>, fact: &Fact) -> Result<()> {
         let mut db = self.connect()?;
@@ -696,7 +798,13 @@ impl Publisher {
                 .chat_runtime
                 .run_alive_at(&session)
                 .is_some_and(|at| now.saturating_sub(at) <= HEARTBEAT_FRESH_MS);
-            if !heartbeat_due(&state, alive, preparing) {
+            // One whose start the server took and whose agent is not
+            // launched yet (no reply of its own) still waits to start.
+            let phase = match (state.as_str(), &assistant) {
+                ("running", None) => "starting",
+                (state, _) => state,
+            };
+            if !heartbeat_due(phase, alive, preparing) {
                 continue;
             }
             let state: ExecutionState = serde_json::from_value(json!(state))?;
@@ -1103,15 +1211,35 @@ fn event_of(state: ExecutionState) -> Option<Event> {
 /// names every hop uses (`zuse_message_trace::line`). A command that is no
 /// message's logs nothing, and nothing here can fail a report.
 fn trace_tx(tx: &rusqlite::Transaction<'_>, command: &str, event: Event, code: Option<&str>) {
-    let ids = tx.query_row(
-        "SELECT workspace_id,session_id,message_id FROM zuse_task_execution_progress WHERE command_id=?1",
-        [command],
-        |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?)),
-    );
-    if let Ok((workspace, session, Some(message))) = ids {
-        let ids = Ids::new(&workspace, &session, &message).command(command);
+    if let Some((workspace, session, message, attempt)) = traced_tx(tx, command) {
+        let mut ids = Ids::new(&workspace, &session, &message).command(command);
+        if let Some(attempt) = attempt {
+            ids = ids.attempt(attempt);
+        }
         zuse_message_trace::line::emit(event, ids, code, None);
     }
+}
+/// The message a command's log lines are about, and which attempt at it the
+/// server said this is. `None`: the command carries no message.
+fn traced_tx(
+    tx: &rusqlite::Transaction<'_>,
+    command: &str,
+) -> Option<(String, String, String, Option<i32>)> {
+    let (workspace, session, message) = tx
+        .query_row(
+            "SELECT workspace_id,session_id,message_id FROM zuse_task_execution_progress WHERE command_id=?1",
+            [command],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?)),
+        )
+        .ok()?;
+    let attempt = tx
+        .query_row(
+            "SELECT attempt FROM zuse_task_execution_attempt WHERE command_id=?1",
+            [command],
+            |r| r.get(0),
+        )
+        .ok();
+    Some((workspace, session, message?, attempt))
 }
 fn execution_report(fact: &Fact) -> (ExecutionState, Option<&'static str>) {
     match fact.state {
@@ -2608,5 +2736,12 @@ mod trace_tests {
         tx.execute_batch("CREATE TABLE zuse_task_execution_progress(command_id TEXT PRIMARY KEY,workspace_id TEXT,session_id TEXT,message_id TEXT);INSERT INTO zuse_task_execution_progress VALUES('control','w','s',NULL),('run','w','s','m');").unwrap();
         trace_tx(&tx, "control", Event::Started, None);
         trace_tx(&tx, "run", Event::Failed, Some("stalled"));
+        // A line names the attempt the server said the command is; one from
+        // a server that says none, or a store without the table, names none.
+        assert_eq!(traced_tx(&tx, "control"), None);
+        let run = |attempt| Some(("w".into(), "s".into(), "m".into(), attempt));
+        assert_eq!(traced_tx(&tx, "run"), run(None));
+        tx.execute_batch("CREATE TABLE zuse_task_execution_attempt(command_id TEXT PRIMARY KEY,attempt INTEGER NOT NULL);INSERT INTO zuse_task_execution_attempt VALUES('run',3);").unwrap();
+        assert_eq!(traced_tx(&tx, "run"), run(Some(3)));
     }
 }

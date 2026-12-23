@@ -1,7 +1,7 @@
 //! The timeline a message leaves behind (`zuse_rust_message_events`): one
 //! row for each change of its state, findable by the reference on a
 //! person's screen. Real PG under the restricted role.
-use super::asset_release::{Fixture, SESSION, WS, access, execute};
+use super::asset_release::{DISK, Fixture, SESSION, WS, access, execute};
 use super::message_record::{drain, idle, progress};
 use super::*;
 use crate::runtime::messages::refusal;
@@ -132,5 +132,28 @@ async fn a_refusal_carries_the_reference_of_its_row() {
     assert_eq!(events(&rows), [("refused", Some("model-not-offered"))]);
     assert_eq!(Some(&rows[0].reference), body.reference.as_ref());
     assert_eq!(rows[0].detail["cause"], error.code);
+    f.close().await;
+}
+
+/// A turn the computer started itself is accepted like any message: its
+/// timeline begins with that, once, however often the computer tells.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_turn_the_computer_started_itself_is_on_the_timeline_as_accepted() {
+    let f = idle().await;
+    let message = "automation-message:timeline";
+    let turn: crate::runtime::messages::SelfStarted = serde_json::from_value(json!({
+        "commandId":"automation-command:timeline","sessionId":"automation-chat","messageId":message,
+        "automationId":"automation-1","text":"Sweep the inbox","fingerprint":"self-started",
+        "storageIncarnationId":DISK}))
+    .unwrap();
+    for at in [1, 2] {
+        f.control
+            .self_started_turn(WS, "runtime-fixture", &turn, f.now + at)
+            .await
+            .unwrap();
+    }
+    let rows = timeline(&f, message).await;
+    assert_eq!(events(&rows), [("accepted", None)]);
     f.close().await;
 }

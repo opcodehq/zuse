@@ -244,7 +244,13 @@ impl RuntimeControl {
             )
             .await?
             {
-                lifecycle::backstop::settle_lost_turns_tx(&mut tx, &row, now).await?;
+                lifecycle::backstop::settle_lost_turns_tx(
+                    &mut tx,
+                    &row,
+                    crate::runtime::messages::transitions::Lost::ProcessGone,
+                    now,
+                )
+                .await?;
             }
             sqlx::query("UPDATE api_cloud_workspaces SET state='archiving',desired_state='archived',runtime_state='offline',runtime_boot_token_hash=NULL,runtime_boot_token_expires_at=NULL,runtime_credential_hash=NULL,request_config=$2,status_code='archive-retiring-computer',archive_requested_at=$3,archive_delete_at=$4,revision=revision+1,updated_at=GREATEST(updated_at+1,$3) WHERE workspace_id=$1")
                 .bind(id).bind(config).bind(now).bind(now.saturating_add(zuse_protocol::cloud::ARCHIVE_RETENTION_MS)).execute(&mut *tx).await?;

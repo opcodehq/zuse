@@ -212,6 +212,7 @@ async fn a_self_started_turn_lost_with_its_computer_ends_and_is_never_run_again(
                 let lost = crate::runtime::lifecycle::backstop::settle_lost_turns_tx(
                     &mut tx,
                     &row,
+                    crate::runtime::messages::transitions::Lost::ProcessGone,
                     now + 1,
                 )
                 .await

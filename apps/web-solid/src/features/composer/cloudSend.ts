@@ -67,14 +67,18 @@ export function goalPill(goal: unknown): { title: string; objective: string } | 
  * nothing uploaded. When the cloud says a file is gone (`gone`, the words to show), the ones this device still has are
  * uploaded again with the next message, and the others are marked expired: shown, and left out of what is sent.
  */
-export function filesBack(held: Record<string, unknown>[], here: Attachment[], waiting: string, gone: string | null): Attachment[] {
+export function filesBack(held: Record<string, unknown>[], here: Attachment[], waiting: string, gone: string | null, missing?: string[]): Attachment[] {
   const local = [...here];
+  // The refusal names the files that are gone when it can; otherwise any of them may be.
+  const lost = (asset: Record<string, unknown> | undefined) => gone !== null && (!asset || !missing || missing.includes(String(asset.assetId)));
+  // A file that goes up again does so as a new one: the place of the old upload is taken.
+  const again = (file: Attachment): Attachment => ({ ...file, id: crypto.randomUUID(), asset: undefined });
   const back = held.map((asset): Attachment => {
     const name = String(asset.originalName ?? "file");
     const mine = local.findIndex(file => file.name === name && file.size === asset.sizeBytes);
-    if (mine >= 0) return { ...local.splice(mine, 1)[0]!, path: waiting, uploadId: undefined, asset: gone === null ? asset : undefined };
+    if (mine >= 0) return (file => (lost(asset) ? again(file) : { ...file, asset }))({ ...local.splice(mine, 1)[0]!, path: waiting, uploadId: undefined });
     const file = { id: String(asset.assetId ?? name), name, mime: String(asset.mimeType ?? ""), size: Number(asset.sizeBytes ?? 0), file: new File([], name), savedAt: Date.now(), path: waiting };
-    return gone === null ? { ...file, asset } : { ...file, error: gone, expired: true };
+    return lost(asset) ? { ...file, error: gone!, expired: true } : { ...file, asset };
   });
-  return [...back, ...local.map(file => (gone === null ? file : { ...file, asset: undefined }))];
+  return [...back, ...local.map(file => (lost(file.asset) ? again(file) : file))];
 }

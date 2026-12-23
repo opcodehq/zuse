@@ -103,8 +103,8 @@ impl WorkspaceView {
             || self.is_working()
             || self.provider_update_notice()
             || self.has_cloud_creation_notice()
-            || self.cloud_unreviewed_command().is_some()
             || self.cloud_ended_badly().is_some()
+            || self.cloud_held_notice().is_some()
     }
     pub(super) fn composer_notices(&self, cx: &mut Context<Self>) -> AnyElement {
         let alert = self
@@ -144,7 +144,7 @@ impl WorkspaceView {
                                 .text_size(px(11.)),
                             ),
                     )
-                    .when(can_retry, |view| {
+                    .when(can_retry && self.queue_acts(), |view| {
                         view.child(
                             control("cloud-message-retry", "Retry")
                                 .when(blocked, |view| view.opacity(0.35))
@@ -155,25 +155,43 @@ impl WorkspaceView {
                                 }),
                         )
                     })
-                    .child(
-                        control("cloud-message-dismiss", "Dismiss")
-                            .when(blocked, |view| view.opacity(0.35))
-                            .when(!blocked, |view| {
-                                view.on_click(cx.listener(move |this, _, _, cx| {
-                                    this.dismiss_cloud_message(&dismiss, cx)
-                                }))
-                            }),
-                    ),
+                    .when(self.queue_acts(), |view| {
+                        view.child(
+                            control("cloud-message-dismiss", "Dismiss")
+                                .when(blocked, |view| view.opacity(0.35))
+                                .when(!blocked, |view| {
+                                    view.on_click(cx.listener(move |this, _, _, cx| {
+                                        this.dismiss_cloud_message(&dismiss, cx)
+                                    }))
+                                }),
+                        )
+                    }),
             );
         }
-        if self.cloud_unreviewed_command().is_some() {
-            let pending = self.unknown_review_request.is_some();
-            view=view.child(row().min_h(px(38.)).px_3().gap_2()
-                .child(column().flex_1().min_w_0().child(label("Check the earlier action before continuing"))
-                    .child(label("It may have executed. Check files and running commands first. This review allows new messages; it never retries the earlier action.").text_size(px(11.))))
-                .child(control("cloud-review-unknown",if pending{"Reviewing…"}else{"Allow new messages"})
-                    .when(pending,|view|view.opacity(0.35))
-                    .when(!pending,|view|view.on_click(cx.listener(|this,_,_,cx|this.review_unknown_command(cx))))));
+        if let Some(why) = self.cloud_held_notice() {
+            // Held for something that does not clear by itself: the reason,
+            // its code and the reference, to read out or copy.
+            let said = why.clone();
+            view = view.child(
+                row()
+                    .id("cloud-message-held")
+                    .role(Role::Status)
+                    .min_h(px(38.))
+                    .px_3()
+                    .gap_2()
+                    .child(
+                        column()
+                            .flex_1()
+                            .min_w_0()
+                            .child(label("Your message is waiting"))
+                            .child(label(why).text_size(px(11.))),
+                    )
+                    .child(
+                        control("cloud-message-held-copy", "Copy").on_click(move |_, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(said.clone()))
+                        }),
+                    ),
+            );
         }
 
         if self.has_cloud_creation_notice() {
@@ -332,7 +350,7 @@ impl WorkspaceView {
                             })))
                         },
                     )
-                    .when(retry, |view| {
+                    .when(retry && !self.cloud_read_only(), |view| {
                         view.child(
                             control(
                                 "retry-cloud-connection",

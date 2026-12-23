@@ -385,7 +385,7 @@ pub(super) async fn at_rest(world: &World<'_>) -> Result<(), String> {
                 });
                 if seen.notice
                     && files
-                    && seen.origin.as_deref() != Some("chat")
+                    && !matches!(seen.origin.as_deref(), Some("chat" | "self-started"))
                     && !gaps::open(Gap::RetryRule)
                     && world
                         .model
@@ -393,7 +393,7 @@ pub(super) async fn at_rest(world: &World<'_>) -> Result<(), String> {
                     && world.model.plan
                 {
                     return Err(format!(
-                        "liveness: {id} was lost (code {lost:?}, ran={}) before it acted, has retries left, and was not run again",
+                        "liveness: {id} was lost (code {lost:?}, ran={}) before it started, has retries left, and was not run again",
                         seen.ran
                     ));
                 }
@@ -504,13 +504,33 @@ pub(super) async fn at_rest(world: &World<'_>) -> Result<(), String> {
                 record.state, seen.state
             ));
         }
+        if record.origin != seen.origin {
+            return Err(format!(
+                "records: {id} reads origin {:?} and is stored with {:?}",
+                record.origin, seen.origin
+            ));
+        }
+        if record.intent == zuse_protocol::messages::Intent::JoinTurn {
+            return Err(format!(
+                "records: {id} reads intent join-turn; a record says where it was placed, run or queue"
+            ));
+        }
+        if record.can_retry && seen.origin.as_deref() == Some("self-started") {
+            return Err(format!(
+                "records: {id}, a turn the computer started itself, offers Retry"
+            ));
+        }
         if record.attempt as i64 != seen.attempt {
             return Err(format!(
                 "records: {id} reads attempt {} and is stored as attempt {}",
                 record.attempt, seen.attempt
             ));
         }
-        if seen.state == S::Interrupted && seen.notice && !record.can_retry {
+        if seen.state == S::Interrupted
+            && seen.notice
+            && !record.can_retry
+            && seen.origin.as_deref() != Some("self-started")
+        {
             let files = world.model.known[id]
                 .file
                 .as_ref()
@@ -556,13 +576,15 @@ pub(super) async fn at_rest(world: &World<'_>) -> Result<(), String> {
             }
         }
     }
-    // I7, second half: files of messages that are done are released.
+    // I7, second half: the files of a message that finished are released.
+    // Those of a cancelled or dismissed message are kept until their age:
+    // the next message that names them may still need them.
     for (id, known) in &world.model.known {
         let (Some(file), Some(seen)) = (&known.file, snapshot.messages.get(id)) else {
             continue;
         };
         if done_with_files(seen)
-            && seen.state != S::Cancelled
+            && seen.state == S::Finished
             && (snapshot.files.get(file).map(String::as_str) == Some("ready")
                 || world.objects.holds(file))
         {

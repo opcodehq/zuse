@@ -13,7 +13,7 @@ use zuse_protocol::messages::{
     RefusalReason, Submit, answer_of,
 };
 
-fn contract(name: &str) -> Value {
+pub(super) fn contract(name: &str) -> Value {
     let path = format!(
         "{}/../protocol/fixtures/messages/{name}",
         env!("CARGO_MANIFEST_DIR")
@@ -1211,5 +1211,118 @@ async fn a_steer_with_files_waits_as_an_ordinary_queued_message() {
         .unwrap();
     drain(&f, now + 40_000).await;
     assert_eq!(attempts(&f, "with-file").await, 1);
+    f.close().await;
+}
+
+/// W1: a message that names a model this computer does not offer is refused
+/// when it is sent, whichever way it is sent and whatever the computer is
+/// doing. Nothing waits for a model that is not there; a message this
+/// computer can run still waits for a turn, a sleeping computer or a pause.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_model_that_is_not_offered_is_refused_for_every_intent() {
+    let f = idle().await;
+    let other = |id: &str, intent: &str| {
+        let mut sent = message(id, "Hello", intent);
+        sent.settings.as_mut().unwrap().model = "another".into();
+        sent
+    };
+    let kept = "SELECT count(*) FROM zuse_rust_task_command_queue WHERE workspace_id=$1 AND message_id LIKE 'other-%'";
+    let mut now = f.now;
+    for doing in ["idle", "running", "paused", "asleep"] {
+        match doing {
+            "running" => {
+                let turn = submit(&f, message("turn", "Run", "run"), now)
+                    .await
+                    .unwrap();
+                assert_eq!(turn.state, S::Accepted, "{turn:?}");
+                execute(&f.control, "send:turn", &[E::Starting, E::Running], now).await;
+            }
+            "paused" => {
+                progress(&f, "send:turn", 3, E::Completed, None, now)
+                    .await
+                    .unwrap();
+                sqlx::query("UPDATE zuse_rust_task_command_sessions SET queue_paused=true WHERE workspace_id=$1 AND session_id=$2")
+                    .bind(WS).bind(SESSION).execute(&f.pool).await.unwrap();
+            }
+            "asleep" => super::message_record::sleep(&f, "op-sleep", "paused").await,
+            _ => {}
+        }
+        for intent in ["run", "queue", "join-turn"] {
+            now += 1;
+            let id = format!("other-{doing}-{intent}");
+            let outcome = submit(&f, other(&id, intent), now).await;
+            assert_eq!(
+                outcome
+                    .as_ref()
+                    .map(|receipt| receipt.state)
+                    .map_err(|e| e.code),
+                Err("cloud_task_model_not_installed"),
+                "{intent} while {doing}"
+            );
+            let Answer::Refused(body) = answer(outcome, &id).await else {
+                panic!("{intent} while {doing} is a refusal");
+            };
+            assert_eq!(body.reason, RefusalReason::ModelNotOffered);
+            assert_eq!(count(&f, kept).await, 0, "{intent} while {doing}");
+        }
+        // A message this computer can run still waits for what is in its way.
+        if doing != "idle" {
+            now += 1;
+            let id = format!("offered-{doing}");
+            let waits = submit(&f, message(&id, "Hello", "queue"), now)
+                .await
+                .unwrap_or_else(|refused| panic!("while {doing}: {}", refused.code));
+            assert_eq!(waits.state, S::Held, "while {doing}");
+        }
+    }
+    f.close().await;
+}
+
+/// W2: a read of a conversation this computer does not have is refused, so a
+/// wrong id is never read as an empty chat. A conversation that has no
+/// message yet still reads empty.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_read_of_an_unknown_conversation_is_refused_and_an_empty_one_reads_empty() {
+    let f = idle().await;
+    let records = async |session: &str| {
+        f.control
+            .message_records(WS, &access(), session, &ReadQuery::default())
+            .await
+    };
+    // The computer's first conversation.
+    records(SESSION).await.unwrap();
+    // A new chat opened empty.
+    let opened = w::Request {
+        command_id: "c:open".into(),
+        session_id: "opened-empty".into(),
+        action: w::Action::CreateSession { title: None },
+        wake: Default::default(),
+    };
+    send(&f, opened, f.now).await.unwrap();
+    assert!(records("opened-empty").await.unwrap().records.is_empty());
+    let unknown = records("never-opened").await.map(|read| read.records.len());
+    assert_eq!(
+        unknown.as_ref().map_err(|refused| refused.code),
+        Err("cloud_task_session_not_registered")
+    );
+    let response = refusal::reply(unknown.unwrap_err(), None);
+    let status = response.status().as_u16();
+    let body = axum::body::to_bytes(response.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    let Answer::Refused(body) = answer_of(status, &body) else {
+        panic!("an unknown conversation is a refusal");
+    };
+    assert_eq!(body.reason, RefusalReason::ConversationUnavailable);
+    // The read released apps use answers as it always has.
+    let legacy = f
+        .control
+        .task_history(&access(), WS, "never-opened", None)
+        .await
+        .map(|page| page["messages"].clone())
+        .map_err(|refused| (refused.status.as_u16(), refused.code));
+    assert_eq!(legacy, Err((404, "cloud_task_session_not_registered")));
     f.close().await;
 }

@@ -18,7 +18,7 @@ import { createAgentsStructuredData } from "@/lib/structured-data/agents-structu
 
 const PATH = "/cloud-coding-agents";
 const TITLE = "Cloud coding agents, compared";
-const SEO_TITLE = "Cloud Coding Agents Compared: Pricing & PR Support";
+const SEO_TITLE = "Cloud Coding Agents: Compare Pricing, Features & Plans";
 const DESCRIPTION = `Compare ${AGENT_ROWS.length} hosted cloud coding agents, agent workspaces and coding CLIs side by side on pricing, GitHub and pull request support, self-hosted runs, parallel agents, bring-your-own plans, MCP, plugins, platforms, license and reputation. Updated ${CHECKED_ON_LABEL}.`;
 
 const seo = getSEO({
@@ -51,7 +51,8 @@ const structuredData = [createAgentsStructuredData({ rows: AGENT_ROWS, path: PAT
 					Cloud coding agents, <span class="text-muted">compared.</span>
 				</h1>
 				<p class="text-ink-2 mt-5 max-w-[60ch] text-lg">
-					Compare products that run coding agents in the cloud, on your own machines, or side by side on your laptop.
+					This directory compares {AGENT_ROWS.length} tools for running coding agents: hosted cloud coding agents, agent workspaces and coding CLIs. Use it to see which ones run agents on hosted machines, which you can self-host, and what each one costs.
+					The tools run coding agents in the cloud, on your own machines, or side by side on your laptop.
 					Each row links to the product's own site. A dash means we couldn't confirm the feature from the product's own
 					pages, not that it definitely lacks it.
 				</p>

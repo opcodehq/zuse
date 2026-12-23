@@ -308,7 +308,6 @@ pub struct WorkspaceView {
     queue: Vec<Value>,
     queue_paused: bool,
     queue_pause_request: Option<(u64, String)>,
-    unknown_review_request: Option<(u64, String, String)>,
     queue_watch: Option<u64>,
     queue_edit: Option<queue_edit::QueueEdit>,
     queue_actions: HashMap<u64, queue::PendingQueueAction>,
@@ -972,7 +971,6 @@ impl WorkspaceView {
             queue: vec![],
             queue_paused: false,
             queue_pause_request: None,
-            unknown_review_request: None,
             queue_watch: None,
             queue_edit: None,
             queue_actions: HashMap::new(),
@@ -1598,9 +1596,6 @@ impl WorkspaceView {
         if self.receive_queue_edit(id, &frame, cx) {
             return;
         }
-        if self.receive_unknown_review(id, &frame, cx) {
-            return;
-        }
         if self.receive_queue_pause(id, &frame, cx) {
             return;
         }
@@ -2166,7 +2161,7 @@ impl WorkspaceView {
         self.stop_transcript();
         self.clear_workspace(cx);
         // A cloud conversation's queue comes from its records, read below.
-        self.queue_watch = (!self.cloud_server_commands()).then(|| {
+        self.queue_watch = (!self.cloud_conversation()).then(|| {
             self.call(
                 methods::WATCH_QUEUE,
                 zuse_protocol::presentation::chat_request(&chat, json!({})),
@@ -2296,11 +2291,23 @@ impl WorkspaceView {
         if self.project_archive.project.is_some() || self.usage_open {
             return;
         }
+        if self.cloud_conversation() && self.selected.is_none() {
+            // A cloud computer's conversations are started by its own
+            // controls; there is none to send to here.
+            self.error = Some("Open a chat to send a message.".into());
+            cx.notify();
+            return;
+        }
         if self.cloud.cached && self.cloud_server_commands() {
             self.submit_cloud_message(cx);
             return;
         }
         if self.cloud.cached {
+            if self.cloud_read_only() {
+                self.error = Some(crate::cloud::commands::READ_ONLY.into());
+                cx.notify();
+                return;
+            }
             if !self.input.read(cx).value(cx).trim().is_empty() || !self.attachments.is_empty() {
                 let _ = self
                     .requests
@@ -2376,7 +2383,7 @@ impl WorkspaceView {
             self.run_terminal_command(cx);
             return;
         }
-        if self.selected.is_some() && self.cloud_server_commands() {
+        if self.selected.is_some() && self.cloud_conversation() {
             self.submit_cloud_message(cx);
             return;
         }
@@ -2441,6 +2448,7 @@ impl WorkspaceView {
             message_id: None,
             host_id: self.draft_host(),
             not_sent: false,
+            submit: None,
         };
         self.drafts.remove(&draft.key);
         if self.is_working() {
