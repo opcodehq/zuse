@@ -352,6 +352,11 @@ impl Lab {
         rows.as_array_mut().unwrap().push(json!(self.hw.calls()));
         rows
     }
+    /// Where every operation stands.
+    async fn phases(&self) -> Value {
+        sqlx::query_scalar("SELECT jsonb_build_array((SELECT jsonb_agg(jsonb_build_array(state,runtime_state,provider_sandbox_id,request_config#>'{rustLifecycleOperation,phase}',request_config#>'{rustRecreation,phase}',request_config#>'{rustRuntimeRepair,phase}')) FROM api_cloud_workspaces),(SELECT jsonb_agg(jsonb_build_array(phase,helper_stopped,provider_effects) ORDER BY operation_id) FROM zuse_rust_recovery_operations))")
+            .fetch_one(&self.w.pool).await.unwrap()
+    }
     /// Everything is made due, so that only a fence keeps a worker away.
     async fn due(&self) {
         self.w.run("UPDATE zuse_rust_jobs SET due_at=0 WHERE state='pending'; UPDATE zuse_rust_computer_recreations SET due_at=0; UPDATE zuse_rust_computers SET due_at=0").await;
@@ -421,21 +426,21 @@ impl Lab {
     ) -> impl Future<Output = ()> + 'a {
         let place = std::panic::Location::caller();
         async move {
+            let mut same = 0;
             for _ in 0..150 {
                 if so(&self.w.row().await) {
                     return;
                 }
-                let before = self.everything().await;
+                let before = self.phases().await;
                 self.work().await;
-                if self.everything().await == before {
-                    self.pass(10_000).await;
-                }
+                same = if self.phases().await == before {
+                    same + 1
+                } else {
+                    0
+                };
+                self.pass(if same < 5 { 5_000 } else { 60_000 }).await;
             }
-            panic!(
-                "{place}: never {what}: {:#}\n{:?}",
-                self.w.why().await,
-                self.hw.calls()
-            );
+            panic!("{place}: never {what}: {:#}", self.everything().await);
         }
     }
     /// Lets it come to rest, and proves that it stays there.
@@ -458,17 +463,17 @@ impl Lab {
             .fetch_all(pool).await.unwrap();
         let now = clock();
         let is_time = near(now);
+        let (from, to) = (now - 60 * DAY, now + 60 * DAY);
+        let plain: Vec<String> = columns
+            .iter()
+            .filter(|(_, _, kind, _)| kind == "bigint")
+            .map(|(table, column, _, _)| {
+                format!("UPDATE {table} SET {column}={column}-{ms} WHERE {column} BETWEEN {from} AND {to}")
+            })
+            .collect();
+        self.w.run(&plain.join(";")).await;
         for (table, column, kind, key) in columns {
             if kind == "bigint" {
-                sqlx::query(&format!(
-                    "UPDATE {table} SET {column}={column}-$1 WHERE {column} BETWEEN $2 AND $3"
-                ))
-                .bind(ms)
-                .bind(now - 60 * DAY)
-                .bind(now + 60 * DAY)
-                .execute(pool)
-                .await
-                .unwrap();
                 continue;
             }
             let rows: Vec<(String, Value)> = sqlx::query_as(&format!(

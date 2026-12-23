@@ -118,6 +118,30 @@ async fn a_record_alone_does_not_let_the_controller_act() {
     lab.close().await;
 }
 
+/// The same in the middle of a rebuild, whose steps are not jobs.
+#[tokio::test]
+#[ignore = "requires isolated localhost PostgreSQL"]
+async fn a_record_alone_does_not_let_the_controller_go_on_with_a_rebuild() {
+    let lab = Lab::new(Who::Legacy, false).await;
+    lab.recreate().await;
+    lab.until("told to stop", |row| {
+        row["request_config"]["rustLifecycleOperation"]["phase"] == "quiescing"
+    })
+    .await;
+    lab.guest_says(true).await;
+    lab.until("asleep", |row| row["state"] == "paused").await;
+    lab.w.mode(Mode::Controller).await;
+    lab.w
+        .run("UPDATE zuse_rust_computers SET mode='controller'")
+        .await;
+    let before = lab.everything().await;
+    for _ in 0..4 {
+        lab.controller_turn().await;
+    }
+    assert_eq!(lab.everything().await, before, "two act on this computer");
+    lab.close().await;
+}
+
 /// A backup that stopped for a person: the machine is kept, nothing is asked
 /// of it again and again, and it does not cost anything meanwhile.
 #[tokio::test]
