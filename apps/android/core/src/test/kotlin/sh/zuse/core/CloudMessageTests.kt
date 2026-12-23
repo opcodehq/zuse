@@ -71,7 +71,7 @@ class CloudMessageTests {
         assertEquals(listOf("queue-1"), read.queue.rows.map { it.id })
         assertEquals(41L, read.settings?.revision)
         assertEquals(listOf("access"), read.settings?.fixed)
-        assertEquals(page.field("conversationSettings").field("settings"), read.settings?.settings)
+        assertEquals<JsonElement?>(page.field("conversationSettings").field("settings"), read.settings?.settings)
         val noRecords = CloudConversation.parse(page.setting("messageRecordVersion", JsonNull))
         assertNull(noRecords.records)
         assertEquals(41L, noRecords.settings?.revision)

@@ -61,6 +61,8 @@ do, waits with nobody to move it, or runs twice. The delivery half of
 | MSG-12 | A message an agent may have started is reported interrupted, never run again by its computer. | `task_progress.rs` `a_crash_after_the_claim_reports_the_message_interrupted` | ADDED |
 | MSG-13 | A conversation's settings are its latest pick or accepted message, in one order. A queued message keeps its own, and promoting it changes nothing. A pick wakes no computer. | `message_record.rs` `a_conversations_settings_are_its_latest_pick_or_message` | ADDED |
 | MSG-14 | A pick made on the computer reaches the server, and a change from the server is never sent back. | `message_record.rs` `a_pick_made_on_the_computer_is_the_conversations_until_the_part_is_off`; `crates/cloud-runtime/src/engine/settings.rs` `a_pick_made_here_goes_to_the_server_and_a_change_from_there_does_not` | ADDED |
+| MSG-20 | The web and the phones send, act on and read messages in the contract's shapes, checked against the same fixture files as the server. | `apps/web-solid/src/features/composer/messages/contract.test.ts`; `apps/ios/Tests/ZuseCoreTests/CloudMessageTests.swift`; `apps/android/core/src/test/kotlin/sh/zuse/core/CloudMessageTests.kt` (no CI job runs the Android one) | ADDED |
+| MSG-21 | On the web and the phones, waiting for a computer is never shown as a failure or a queue, and only a clear refusal is final. | same files; `apps/web-solid/src/features/composer/messages/client.test.ts` | ADDED |
 
 ## Before you touch X, read this
 

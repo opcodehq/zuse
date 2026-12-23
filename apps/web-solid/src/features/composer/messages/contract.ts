@@ -125,11 +125,11 @@ export interface Refusal { reason: RefusalReason; code: string }
 const REFUSALS: Record<string, RefusalReason> = {
   cloud_task_input_invalid: "invalid", cloud_task_input_too_large: "invalid", cloud_task_command_too_large: "invalid", cloud_task_command_identity_invalid: "invalid",
   cloud_task_message_invalid: "invalid", cloud_task_assets_too_large: "invalid", cloud_task_queue_identity_invalid: "invalid", cloud_task_queue_full: "invalid",
-  cloud_task_message_source_not_allowed: "not-allowed", workspace_sharing_changed: "not-allowed", agent_connection_personal_only: "not-allowed",
+  cloud_task_message_source_not_allowed: "not-allowed", workspace_sharing_changed: "not-allowed", agent_connection_personal_only: "not-allowed", cloud_task_settings_fixed: "not-allowed",
   cloud_task_session_not_registered: "conversation-unavailable", cloud_workspace_unavailable: "conversation-unavailable",
   cloud_handoff_in_progress: "conversation-unavailable", cloud_chat_moved: "conversation-unavailable",
   cloud_task_model_not_installed: "model-not-offered", cloud_task_model_required: "model-not-offered", cloud_task_model_reasoning_invalid: "model-not-offered",
-  cloud_task_model_option_invalid: "model-not-offered", cloud_task_agent_required: "model-not-offered", cloud_task_agent_not_installed: "model-not-offered",
+  cloud_task_model_option_invalid: "model-not-offered", cloud_task_agent_required: "model-not-offered", cloud_task_agent_not_installed: "model-not-offered", workspace_agent_switch_update_required: "model-not-offered",
   agent_connection_required: "agent-not-connected", workspace_model_connection_required_for_shared_edit: "agent-not-connected",
   cloud_task_queue_identity_conflict: "same-id-different-content", cloud_task_command_idempotency_conflict: "same-id-different-content",
   workspace_plan_required: "plan-or-credits-needed", cloud_entitlement_required: "plan-or-credits-needed", cloud_billing_hold: "plan-or-credits-needed",
