@@ -11379,23 +11379,31 @@ impl Composer {
             // Busy: keep the message queued until the current turn ends, or
             // steer it into the live turn when this submit asks for that.
             SendButtonMode::Queue => {
-                let steer = self.in_intern_chat(cx) || submit_steers(intent, self.enter_steers(cx));
+                let steer = submit_steers(intent, self.enter_steers(cx));
                 self.send(text, true, steer, false, cx);
                 self.focus_pending = true;
             }
         }
     }
 
-    /// An Intern's chat reads like texting someone: whatever is sent while
-    /// the Intern works reaches it now, never waiting behind its turn.
+    /// An Intern's chat reads like texting someone: what is sent while the
+    /// Intern works reaches it now. Only the queue chord makes it wait.
     fn in_intern_chat(&self, cx: &App) -> bool {
         self.state.read(cx).selected_chat_is_intern_coordinator()
     }
+    /// The queue chord: the message waits behind the running turn.
+    #[cfg(test)]
+    pub(crate) fn queue_for_test(&mut self, cx: &mut Context<Self>) {
+        self.submit_with(SubmitIntent::Queue, cx);
+    }
 
-    /// Whether Enter reaches a running agent instead of waiting behind its
-    /// turn.
-    fn enter_steers(&self, cx: &App) -> bool {
-        self.in_intern_chat(cx) || crate::settings::direct_steer_enabled(cx)
+    /// Whether a plain send reaches a running agent instead of waiting
+    /// behind its turn: in an Intern's chat, in a cloud chat, and with direct
+    /// steer on.
+    pub(crate) fn enter_steers(&self, cx: &App) -> bool {
+        self.in_intern_chat(cx)
+            || self.native_cloud_task()
+            || crate::settings::direct_steer_enabled(cx)
     }
 
     /// Cmd/Ctrl+Enter remains an ordinary submit while the composer carries
@@ -11423,15 +11431,14 @@ impl Composer {
     }
 
     /// Send `text` as the user's next message without touching the draft:
-    /// queued behind a running turn, like a normal busy send (an Intern takes
-    /// it into its turn, as it takes everything). Returns false
+    /// behind or into a running turn, like a normal busy send. Returns false
     /// when nothing was sent.
     pub(crate) fn send_reply(&mut self, text: String, cx: &mut Context<Self>) -> bool {
         if text.trim().is_empty() || self.send_blocked(cx) {
             return false;
         }
         let queue = self.button_mode(cx) != SendButtonMode::Send;
-        self.send(text, queue, self.in_intern_chat(cx), true, cx)
+        self.send(text, queue, self.enter_steers(cx), true, cx)
     }
 
     /// Queue a Run doc command with an optimistic echo — or, with the agent

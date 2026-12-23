@@ -304,7 +304,7 @@ fn plain_cloud_followup_steers_without_catalog_or_picker_override(cx: &mut gpui:
     chat.composer.update(cx, |c, cx| {
         let choice = c.pickers.read(cx).cloud_task_choice().unwrap();
         assert_eq!(choice.model.as_deref(), Some("gpt-6.1-sol"));
-        assert!(c.send_cloud_task_as("keep going".into(), true, false, cx));
+        assert!(c.send_cloud_task_as("keep going".into(), true, true, cx));
     });
     assert_eq!(chat.handed_over(cx).1.submit.intent, Intent::JoinTurn);
 }
@@ -325,9 +325,7 @@ fn a_pick_goes_with_the_next_message_and_nowhere_else(cx: &mut gpui::TestAppCont
         });
     });
     assert!(chat.next(cx).is_none(), "a pick asks nobody");
-    // A file can't join a running turn: the message waits behind it.
-    attach(&chat, cx);
-    chat.send("Keep this queued draft", true, cx);
+    chat.queue("Keep this queued draft", cx);
     assert_eq!(
         chat.draft(cx),
         "",
@@ -411,6 +409,72 @@ fn a_cloud_message_with_another_model_joins_the_running_turn(cx: &mut gpui::Test
     assert_eq!(chat.failure(cx), None);
 }
 
+/// The calls asked of the engine from now on that send, queue or act on a
+/// message, each answered.
+fn message_calls(chat: &mut Chat, cx: &mut gpui::TestAppContext) -> Vec<(String, Value)> {
+    let about_messages = [
+        methods::OUTBOX_SEND,
+        methods::ACT_ON_MESSAGE,
+        methods::QUEUE_COMMAND,
+        methods::QUEUE_MESSAGE,
+        methods::STEER_QUEUED_MESSAGE_NOW,
+        methods::SEND_QUEUED_MESSAGE_NOW,
+    ];
+    let mut calls = Vec::new();
+    while let Some(request) = chat.next(cx) {
+        let method = request["method"].as_str().unwrap_or_default().to_owned();
+        if !about_messages.contains(&method.as_str()) {
+            continue;
+        }
+        match method.as_str() {
+            methods::OUTBOX_SEND => chat.take(&request, cx),
+            methods::QUEUE_MESSAGE => chat.answer(&request, json!({"id":"q1"}), cx),
+            _ => chat.answer(&request, json!({"commandId":"c"}), cx),
+        }
+        calls.push((method, request["params"].clone()));
+    }
+    calls
+}
+fn one_call(chat: &mut Chat, cx: &mut gpui::TestAppContext) -> (String, Value) {
+    let mut calls = message_calls(chat, cx);
+    assert_eq!(calls.len(), 1, "one call: {calls:?}");
+    calls.remove(0)
+}
+
+/// One message is one call. A plain send while a turn runs joins it; the
+/// queue chord makes it wait. Nothing acts on either afterwards.
+#[gpui::test]
+fn a_message_sent_while_a_turn_runs_is_one_call(cx: &mut gpui::TestAppContext) {
+    let mut chat = Chat::new(cx);
+    chat.send("Join it", true, cx);
+    let (method, params) = one_call(&mut chat, cx);
+    assert_eq!(method, methods::OUTBOX_SEND);
+    assert_eq!(params["submit"]["intent"], "join-turn");
+
+    let mut chat = Chat::new(cx);
+    chat.queue("Wait for it", cx);
+    let (method, params) = one_call(&mut chat, cx);
+    assert_eq!(method, methods::OUTBOX_SEND);
+    assert_eq!(params["submit"]["intent"], "queue");
+
+    // The same on this computer's engine: the queue chord, then a steer.
+    let mut chat = Chat::local(cx);
+    chat.queue("Wait for it", cx);
+    let (method, params) = one_call(&mut chat, cx);
+    assert_eq!(method, methods::QUEUE_MESSAGE);
+    assert_eq!(params["text"], "Wait for it");
+
+    let mut chat = Chat::local(cx);
+    chat.composer.update(cx, |c, cx| {
+        c.input
+            .update(cx, |input, cx| input.set_text("Join it", cx));
+        assert!(c.send("Join it".into(), true, true, false, cx));
+    });
+    let (method, params) = one_call(&mut chat, cx);
+    assert_eq!(method, methods::QUEUE_COMMAND);
+    assert_eq!(params["command"]["kind"], "steer");
+}
+
 #[gpui::test]
 fn cloud_model_pick_survives_reopening_and_joins_the_turn(cx: &mut gpui::TestAppContext) {
     let mut chat = Chat::new(cx);
@@ -490,13 +554,6 @@ fn a_message_to_a_working_intern_is_a_steer_with_no_queue_row(cx: &mut gpui::Tes
     assert_eq!(chat.draft(cx), "");
 }
 
-/// Stage a file on the draft in front.
-fn attach(chat: &Chat, cx: &mut gpui::TestAppContext) {
-    chat.composer.update(cx, |c, cx| {
-        let file = StagedAttachment::from_file("notes.txt", b"hello".to_vec());
-        c.adopt_staged_attachments(c.current_key.clone(), vec![file], cx)
-    });
-}
 fn annotation(note: &str) -> crate::context_items::ContextItem {
     crate::context_items::chat_annotation("session", "Quoted answer", note)
 }
@@ -570,9 +627,7 @@ fn annotations_stay_with_their_own_message(cx: &mut gpui::TestAppContext) {
 fn a_queued_cloud_message_is_in_the_queue_at_once(cx: &mut gpui::TestAppContext) {
     for sent in [true, false] {
         let mut chat = Chat::new(cx);
-        // A file can't join a running turn: the message waits behind it.
-        attach(&chat, cx);
-        chat.send("and also this", true, cx);
+        chat.queue("and also this", cx);
         // Before anything answers: in the queue, out of the draft.
         assert_eq!(chat.draft(cx), "");
         assert_eq!(chat.queued(cx), ["and also this"]);

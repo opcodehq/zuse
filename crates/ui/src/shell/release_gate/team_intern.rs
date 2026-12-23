@@ -395,10 +395,11 @@ pub(super) fn queue_and_send_next(gate: &mut Gate) -> Result<String, String> {
         },
     )?;
     let nonce = nonce();
-    let how = gate.send(&format!(
+    // The queue chord: a plain send would join the Intern's turn.
+    gate.queue_behind_turn(&format!(
         "Queued {nonce}: when you read this, reply with the single word: queued"
-    ))?;
-    gate.note(format!("sent a message while it works: {how}"));
+    ));
+    gate.note("queued a message while it works: typed it and pressed the queue chord");
     let row = gate.wait_clean(
         "the message waits in the queue with its send action",
         Duration::from_secs(60),

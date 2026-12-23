@@ -223,12 +223,7 @@ mod tests {
             let mut chat = Chat::new(cx);
             chat.records = vec![sent("earlier", "held", Some(1), 2)];
             chat.say(cx);
-            // A file can't join the running turn: it can only wait.
-            chat.composer.update(cx, |c, cx| {
-                let file = crate::attachments::StagedAttachment::from_file("notes.txt", vec![1]);
-                c.adopt_staged_attachments(c.current_key.clone(), vec![file], cx)
-            });
-            chat.send("and this", true, cx);
+            chat.queue("and this", cx);
             assert_eq!(chat.queued(cx), ["earlier", "and this"]);
             let (request, message) = chat.handed_over(cx);
             let id = message.submit.message_id.clone();

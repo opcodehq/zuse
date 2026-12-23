@@ -234,6 +234,21 @@ impl Gate<'_> {
         self.tick();
         how
     }
+    /// Type `text` and press the queue chord: it waits behind the running
+    /// turn.
+    pub(super) fn queue_behind_turn(&mut self, text: &str) {
+        let shell = self.shell.clone();
+        let composer = self
+            .cx
+            .update(|_, cx| shell.read(cx).conversation_composer(cx));
+        composer.update(self.cx, |composer, cx| {
+            composer
+                .input
+                .update(cx, |input, cx| input.set_text(text, cx));
+            composer.queue_for_test(cx);
+        });
+        self.tick();
+    }
 }
 
 /// A thread open beside the chat, as [`Gate::side_thread`] reads it.

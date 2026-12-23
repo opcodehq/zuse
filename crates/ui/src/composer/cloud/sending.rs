@@ -213,9 +213,9 @@ impl Composer {
         let outgoing = Outgoing {
             text: &text,
             busy: queue,
-            // A message sent while a turn runs joins it, whatever settings
-            // it carries: they are the conversation's from the next turn.
-            steer: steer || queue,
+            // A steer joins the running turn whatever settings it carries:
+            // they are the conversation's from the next turn.
+            steer,
             files: if alone { 0 } else { self.staged().len() },
             file_bytes: if alone {
                 0

@@ -229,11 +229,19 @@ impl Chat {
         }
         self.settle(cx);
     }
-    /// Type `text` and press Send (`queue`: behind the running turn).
+    /// Type `text` and press Send (`queue`: a turn runs).
     pub(in crate::composer) fn send(&self, text: &str, queue: bool, cx: &mut gpui::TestAppContext) {
         self.composer.update(cx, |c, cx| {
             c.input.update(cx, |input, cx| input.set_text(text, cx));
-            assert!(c.send(text.into(), queue, false, false, cx));
+            let steer = c.enter_steers(cx);
+            assert!(c.send(text.into(), queue, steer, false, cx));
+        });
+    }
+    /// Type `text` and press the queue chord while a turn runs.
+    pub(in crate::composer) fn queue(&self, text: &str, cx: &mut gpui::TestAppContext) {
+        self.composer.update(cx, |c, cx| {
+            c.input.update(cx, |input, cx| input.set_text(text, cx));
+            assert!(c.send(text.into(), true, false, false, cx));
         });
     }
     /// The next message handed to the engine: the request and what it carries.
