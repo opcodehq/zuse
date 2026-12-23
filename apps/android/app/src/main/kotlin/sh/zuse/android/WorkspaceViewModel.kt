@@ -2595,7 +2595,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         if (carrying?.isActive == true) return
         carrying =
             viewModelScope.launch {
-                while (!carryReleased(owner)) delay(5_000)
+                // RED ON PURPOSE for one CI run: without the carry-over.
             }
     }
 
