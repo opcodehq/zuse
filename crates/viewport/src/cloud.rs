@@ -6,6 +6,7 @@ mod commands;
 mod computer_controls;
 mod computer_menu;
 mod creation;
+pub(crate) mod messages;
 pub(super) mod models;
 pub(crate) mod preparation;
 mod project_start;
