@@ -247,7 +247,7 @@ test("Retry after a reload carries the chat's settings, and asks for them before
   const w = world({ commandAdmissions: [admission("lost", "outcome-unknown")] });
   await w.chat.refresh();
   await assert.rejects(w.chat.act("m-lost", { verb: "retry" }), /model/);
-  assert.deepEqual(w.requests, []);
+  assert.equal(w.requests.length, 0);
   w.selection = selection;
   await w.chat.act("m-lost", { verb: "retry" });
   await settle();
