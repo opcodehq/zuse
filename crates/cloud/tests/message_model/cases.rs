@@ -138,8 +138,12 @@ async fn bring(world: &mut World<'_>, id: &str, phase: Phase) -> Result<String, 
         Phase::Acted,
         Phase::Ended,
     ] {
-        if world.computer.journal[&command].phase >= phase {
+        let at = world.computer.journal[&command].phase;
+        if at >= phase {
             break;
+        }
+        if next <= at {
+            continue;
         }
         match next {
             Phase::Admitted => {

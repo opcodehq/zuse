@@ -164,6 +164,15 @@ pub(super) fn act_answered(
             S::Started | S::Finished | S::Failed | S::Interrupted
         )
     });
+    // A computer was handed this attempt: from then on it is the computer's,
+    // and the server cannot know that it will not start.
+    let handed = was.is_some_and(|seen| {
+        world
+            .model
+            .attempt_of
+            .values()
+            .any(|(id, attempt)| id == message && *attempt == seen.attempt)
+    });
     match reply {
         server::Reply::None(_) => Ok(()),
         server::Reply::Receipt(receipt) => {
@@ -187,9 +196,9 @@ pub(super) fn act_answered(
             }
             if cancel && !gaps::open(Gap::CancelReceipt) {
                 let cancelled = receipt.state == MessageState::Cancelled;
-                if !started && !cancelled {
+                if !started && !handed && !cancelled {
                     return Err(format!(
-                        "cancel: {message} had not started and its cancel was answered {:?}",
+                        "cancel: no computer had {message} and its cancel was answered {:?}",
                         receipt.state
                     ));
                 }
@@ -393,7 +402,9 @@ pub(super) async fn at_rest(world: &World<'_>) -> Result<(), String> {
             S::Sealed | S::Waiting => {
                 let asleep = lifecycle::machine(&snapshot.workspace) != Machine::Up;
                 let behind = seen.state == S::Waiting && first_waiting.as_ref() != Some(id);
-                let wake_spent = if gaps::open(Gap::WakeRule) {
+                let wake_spent = if gaps::open(Gap::WakeRule)
+                    || (seen.state == S::Sealed && gaps::open(Gap::SealedWake))
+                {
                     known.wakes >= 1
                 } else {
                     known.wakes >= 3

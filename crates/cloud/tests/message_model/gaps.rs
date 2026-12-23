@@ -34,10 +34,19 @@ pub(super) enum Gap {
     /// behind it. Today an edit or a move of any waiting message renumbers
     /// the line, and the one that runs again loses its place.
     RetryKeepsPlace,
+    /// I5: records start in accept order. Two messages lost one after the
+    /// other and run again by themselves come back in reverse: each goes to
+    /// the head of the line, so the later one is ahead of the earlier.
+    RetryOrder,
+    /// Plan 3 "Wake rule": a message that was sealed while its computer was
+    /// starting is looked at again when its next wake is due. Today nothing
+    /// looks at a sealed message on a timer: when that start fails it stays
+    /// sealed on a sleeping computer after one wake.
+    SealedWake,
 }
 
 /// Empty when the server branch implements the plan.
-pub(super) const OPEN: &[Gap] = &[Gap::FileExpiry];
+pub(super) const OPEN: &[Gap] = &[Gap::FileExpiry, Gap::RetryOrder, Gap::SealedWake];
 
 /// Named cases that fail today because of an open gap: the case, the finding
 /// reported to the server stream, and words its failure must contain. A
@@ -46,6 +55,11 @@ pub(super) const OPEN: &[Gap] = &[Gap::FileExpiry];
 /// here, so a gap that closes is seen. A listed case that fails any other way
 /// fails the test.
 pub(super) const PENDING: &[(&str, &str, &str)] = &[
+    (
+        "gap_wake_is_tried_three_times_then_asks_for_attention",
+        "finding 12 (a sealed message is not woken again after its computer's start failed)",
+        "wake 2 for M1",
+    ),
     (
         "file_is_kept_while_its_message_shows_retry",
         "finding 9 (a file is deleted after seven days while its message shows Retry)",

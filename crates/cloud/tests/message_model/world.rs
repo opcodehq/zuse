@@ -860,7 +860,7 @@ impl<'a> World<'a> {
                     }
                     _ => {}
                 }
-                if let (Packet::Act { message, act, .. }, false) = (&packet, died) {
+                if let Packet::Act { message, act, .. } = &packet {
                     self.answered = Some((message.clone(), act.clone(), reply.clone()));
                 }
                 let text = match &reply {
@@ -1211,7 +1211,10 @@ impl<'a> World<'a> {
                             }
                             _ => "no resume in flight".into(),
                         };
-                        self.say("lifecycle", format!("wake_failed ok={ok}; settled {settled}"));
+                        self.say(
+                            "lifecycle",
+                            format!("wake_failed ok={ok}; settled {settled}"),
+                        );
                     }
                 }
             }

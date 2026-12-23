@@ -509,7 +509,9 @@ impl Model {
                 let asked = known.retries_asked > 0;
                 let revived = known.cancelled && gaps::open(Gap::CancelReceipt);
                 let ahead = match (waits.attempt > 1, left.attempt > 1) {
-                    (true, true) => accepted(other) < accepted(id),
+                    (true, true) => {
+                        accepted(other) < accepted(id) && !gaps::open(Gap::RetryOrder)
+                    }
                     (true, false) => {
                         !self.known[id].moved
                             && !(self.rearranged && gaps::open(Gap::RetryKeepsPlace))
