@@ -1214,7 +1214,11 @@ async fn in_thread_agent_question_is_posted_and_answered_with_reactions() {
             id: zuse_protocol::HarnessId::ClaudeCode,
             name: "Claude Code".into(),
             default_model: "claude-sonnet-4-6".into(),
-            models: vec![],
+            // A computer offers the model it was launched with.
+            models: vec![serde_json::from_value(
+                json!({"id":"claude-sonnet-4-6","label":"Claude Sonnet 4.6"}),
+            )
+            .unwrap()],
         },
     });
     let sealed_policy = f

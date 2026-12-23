@@ -1232,9 +1232,10 @@ async fn a_model_that_is_not_offered_is_refused_for_every_intent() {
     for doing in ["idle", "running", "paused", "asleep"] {
         match doing {
             "running" => {
-                submit(&f, message("turn", "Run", "run"), now)
+                let turn = submit(&f, message("turn", "Run", "run"), now)
                     .await
                     .unwrap();
+                assert_eq!(turn.state, S::Accepted, "{turn:?}");
                 execute(&f.control, "send:turn", &[E::Starting, E::Running], now).await;
             }
             "paused" => {
@@ -1313,12 +1314,13 @@ async fn a_read_of_an_unknown_conversation_is_refused_and_an_empty_one_reads_emp
         panic!("an unknown conversation is a refusal");
     };
     assert_eq!(body.reason, RefusalReason::ConversationUnavailable);
-    // The read released apps use answers as it always has: an empty page.
+    // The read released apps use answers as it always has.
     let legacy = f
         .control
         .task_history(&access(), WS, "never-opened", None)
         .await
+        .map(|page| page["messages"].clone())
         .map_err(|refused| (refused.status.as_u16(), refused.code));
-    assert_eq!(legacy.map(|page| page["messages"].clone()), Ok(json!([])));
+    assert_eq!(legacy, Err((404, "cloud_task_session_not_registered")));
     f.close().await;
 }
