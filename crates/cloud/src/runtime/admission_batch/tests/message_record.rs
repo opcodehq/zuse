@@ -1589,21 +1589,21 @@ async fn a_computer_from_before_server_messages_refuses_a_chat_app_like_anyone()
 #[tokio::test]
 #[ignore = "requires explicit isolated localhost PostgreSQL"]
 async fn a_forced_sleep_wakes_again_for_what_still_waits() {
-    for (case, lost_origin, waiting, woken) in [
-        // Nothing retries the lost turn; a person's message waits behind it.
-        ("person", "chat", true, true),
-        // An Intern's follow-up in its own worker thread.
-        ("thread", "own-thread", false, true),
+    for (case, lost_origin, lifecycle, waiting, woken) in [
+        // A person's message waits behind the lost turn.
+        ("person", "chat", true, true, true),
+        // An Intern's follow-up in its own worker thread, run again by itself.
+        ("thread", "own-thread", true, false, true),
         // Another agent's message never starts this computer.
-        ("agent", "thread", false, false),
-        // Nobody waits for anything.
-        ("nobody", "chat", false, false),
+        ("agent", "thread", true, false, false),
+        // An older runtime's lost turn is not run again: nobody waits.
+        ("nobody", "chat", false, false, false),
     ] {
         let mut f = idle().await;
         std::sync::Arc::get_mut(&mut f.control)
             .unwrap()
             .creation_accounts = vec!["user-test".to_owned()].into();
-        restarted(&f, 1, true).await;
+        restarted(&f, 1, lifecycle).await;
         send(&f, run("run:lost", &[]), f.now).await.unwrap();
         sqlx::query("UPDATE zuse_rust_task_command_queue SET origin=$2 WHERE workspace_id=$1 AND message_id='m:run:lost'")
             .bind(WS).bind(lost_origin).execute(&f.pool).await.unwrap();
