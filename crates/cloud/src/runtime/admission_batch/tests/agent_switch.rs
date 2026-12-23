@@ -478,7 +478,8 @@ async fn queued_selection(
             sqlx::query("UPDATE cloud_agent_connections SET state='connected' WHERE connection_id='switch-grok'").execute(pool).await.unwrap();
         }
     }
-    // Exact active evidence wins over later mutable registered defaults.
+    // A message with other settings joins the running turn like one with the
+    // same: the turn keeps what it runs with.
     sqlx::query(
         "UPDATE zuse_rust_task_command_execution SET state='completed' WHERE workspace_id=$1",
     )
@@ -510,7 +511,7 @@ async fn queued_selection(
         )
         .await
         .unwrap();
-    let denied = control
+    control
         .task_command_submit(
             id,
             access,
@@ -525,22 +526,20 @@ async fn queued_selection(
             ),
             now + 7,
         )
-        .await;
-    assert_eq!(
-        denied.err().unwrap().code,
-        "cloud_task_steer_selection_changed"
-    );
+        .await
+        .unwrap();
     control
         .task_command_submit(
             id,
             access,
             req(
-                "steer-selected-edit",
-                w::Action::Edit {
-                    queue_id: "steer-selected".into(),
-                    revision: 1,
+                "steer-same-q",
+                w::Action::Queue {
+                    queue_id: "steer-same".into(),
+                    message_id: "steer-same-mid".into(),
                     input: input(Some(selected.clone())),
-                    lease_id: None,
+                    hold_for_turn_end: false,
+                    join_turn: false,
                 },
             ),
             now + 8,
@@ -555,8 +554,8 @@ async fn queued_selection(
                 "steer-selection-same",
                 w::Action::SteerNow {
                     explicit: false,
-                    queue_id: "steer-selected".into(),
-                    revision: 2,
+                    queue_id: "steer-same".into(),
+                    revision: 1,
                     based_on: None,
                 },
             ),
