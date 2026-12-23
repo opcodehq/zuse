@@ -977,9 +977,10 @@ async fn a_record_says_its_origin_and_intent_and_a_read_says_paused() {
     };
     assert_eq!(of("runs"), (origin::APP.to_owned(), Intent::Run));
     assert_eq!(of("waits"), (origin::APP.to_owned(), Intent::Queue));
+    // It waits behind the turn, whatever its sender asked.
     assert_eq!(
         of("from-chat-message"),
-        (origin::CHAT.to_owned(), Intent::Run)
+        (origin::CHAT.to_owned(), Intent::Queue)
     );
     assert_eq!(
         of(&format!("turn:{WS}")),
