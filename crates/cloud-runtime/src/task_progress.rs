@@ -722,7 +722,12 @@ mod tests {
                 session_id: "asking".into(),
                 assistant_message_id: uuid::Uuid::new_v4().to_string(),
             }));
+            // The engine asks for the next event once it has read the start;
+            // a real agent asks nothing before that.
+            let started = Arc::new(Notify::new());
+            let read = started.clone();
             tokio::spawn(async move {
+                started.notified().await;
                 if first {
                     let question = serde_json::from_value(json!([{"id":"q1","header":"Start","question":"Where?","options":["here"]}])).unwrap();
                     let _ = (controls.request_input)(question).await;
@@ -735,8 +740,14 @@ mod tests {
                     session_id: None,
                 }));
             });
-            Ok(futures::stream::unfold(rx, |mut rx| async move {
-                rx.recv().await.map(|event| (event, rx))
+            Ok(futures::stream::unfold((rx, 0), move |(mut rx, seen)| {
+                let read = read.clone();
+                async move {
+                    if seen == 1 {
+                        read.notify_one();
+                    }
+                    rx.recv().await.map(|event| (event, (rx, seen + 1)))
+                }
             })
             .boxed())
         }

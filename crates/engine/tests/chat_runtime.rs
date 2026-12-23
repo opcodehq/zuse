@@ -856,6 +856,10 @@ impl Harness for AskingHarness {
         let requests = self.requests.clone();
         let cards = self.cards.clone();
         let (tx, rx) = tokio::sync::mpsc::channel::<Result<AgentEvent, HarnessError>>(16);
+        // The engine asks for the next event once it has read the start; a
+        // real agent asks nothing before that.
+        let started = Arc::new(tokio::sync::Notify::new());
+        let read = started.clone();
         tokio::spawn(async move {
             let _ = tx
                 .send(Ok(AgentEvent::SessionStarted {
@@ -867,6 +871,7 @@ impl Harness for AskingHarness {
                     assistant_message_id: uuid::Uuid::new_v4().to_string(),
                 }))
                 .await;
+            started.notified().await;
             if first {
                 // The agent waits on its question; only the process ending
                 // stops it. An answer here is one nobody gave: it counts as
@@ -896,8 +901,14 @@ impl Harness for AskingHarness {
                 }))
                 .await;
         });
-        Ok(futures::stream::unfold(rx, |mut rx| async move {
-            rx.recv().await.map(|event| (event, rx))
+        Ok(futures::stream::unfold((rx, 0), move |(mut rx, seen)| {
+            let read = read.clone();
+            async move {
+                if seen == 1 {
+                    read.notify_one();
+                }
+                rx.recv().await.map(|event| (event, (rx, seen + 1)))
+            }
         })
         .boxed())
     }
