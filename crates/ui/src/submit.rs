@@ -86,23 +86,17 @@ impl Message {
     }
 }
 
-/// What a refusal says to the person.
-pub(crate) fn refusal_text(refusal: &Refusal) -> String {
-    let said = match refusal.code.as_str() {
-        outbox::FILE_TOO_LARGE => Some("A file is too large to send."),
-        outbox::FILE_UNREADABLE => Some("A file couldn't be read. Attach it again."),
-        outbox::FILE_REFUSED => Some("A file couldn't be uploaded. Attach it again."),
-        code => zuse_engine::cloud::task_commands::refusal_message(code),
+/// What a refusal of message `id` says to the person: the sentence, its
+/// code and the message's reference, which support can look up.
+pub(crate) fn refusal_text(refusal: &Refusal, id: &str) -> String {
+    let own = match refusal.code.as_str() {
+        outbox::FILE_TOO_LARGE => "A file is too large to send.",
+        outbox::FILE_UNREADABLE => "A file couldn't be read. Attach it again.",
+        outbox::FILE_REFUSED => "A file couldn't be uploaded. Attach it again.",
+        code => return zuse_message_trace::code::user_text(code, id),
     };
-    let reference = refusal
-        .reference
-        .as_ref()
-        .map(|reference| format!(" Reference: {reference}"))
-        .unwrap_or_default();
-    match said {
-        Some(said) => format!("{said} ({}){reference}", refusal.code),
-        None => format!("Something went wrong ({}).{reference}", refusal.code),
-    }
+    let tail = zuse_message_trace::reference::suffix(&refusal.code, id);
+    format!("{own}{tail}")
 }
 
 /// What the server answered to an act.
@@ -294,7 +288,7 @@ impl Route {
             return Ok(Acted::Outbox);
         }
         if let Ok(refusal) = serde_json::from_value::<Refusal>(reply["refusal"].clone()) {
-            return Err(RpcError::Failed(refusal_text(&refusal)));
+            return Err(RpcError::Failed(refusal_text(&refusal, id)));
         }
         serde_json::from_value(reply["receipt"].clone())
             .map(|receipt| Acted::Receipt(Box::new(receipt)))

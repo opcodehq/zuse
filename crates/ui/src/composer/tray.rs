@@ -1088,7 +1088,7 @@ impl Composer {
             rows.push(TrayRow::Pill(notice));
         }
         rows.extend(self.cloud_outcome_row(&theme, cx).map(TrayRow::Pill));
-        rows.extend(self.cloud_held_row().map(TrayRow::Pill));
+        rows.extend(self.cloud_held_row(&theme).map(TrayRow::Pill));
         rows.extend(self.cloud_runtime_update_row(&theme, cx).map(TrayRow::Pill));
         rows.extend(self.live_cloud_row(&theme, cx).map(TrayRow::Pill));
         rows.extend(

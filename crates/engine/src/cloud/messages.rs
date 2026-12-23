@@ -99,7 +99,7 @@ impl CloudApi {
         submit: Value,
     ) -> (u16, Vec<u8>) {
         let message = submit["messageId"].as_str().unwrap_or_default().to_owned();
-        tracing::info!(event = "submit_sent", workspace = %to.workspace_id, session = %to.session_id, %message);
+        tracing::info!(event = "submit_sent", workspace = %to.workspace_id, session = %to.session_id, message_id = %message, "ref" = %zuse_message_trace::ref_of(message));
         let path = messages_path(&to.workspace_id, &to.session_id);
         self.message_reply(auth, to, &path, Some(submit), &[]).await
     }
@@ -281,35 +281,35 @@ pub(crate) async fn upload(
         .await
         .map_err(|error| UploadFailed::NoAnswer(error.to_string()))?
         .map_err(|error| {
-            tracing::error!(event = "upload_failed", %message, %error, code = FILE_UNREADABLE, "a message's file could not be read");
+            tracing::error!(event = "upload_failed", message_id = %message, "ref" = %zuse_message_trace::ref_of(message), %error, code = FILE_UNREADABLE, "a message's file could not be read");
             UploadFailed::Refused(FILE_UNREADABLE)
         })?;
     if bytes.len() > zuse_protocol::cloud_assets::MAX_BYTES {
         return Err(UploadFailed::Refused(FILE_TOO_LARGE));
     }
-    tracing::info!(event = "upload_started", %message, bytes = bytes.len());
+    tracing::info!(event = "upload_started", message_id = %message, "ref" = %zuse_message_trace::ref_of(message), bytes = bytes.len());
     let organization = to.organization_id.as_deref();
     let computer =
         super::environment::connected(api, &to.account_id, organization, &to.workspace_id);
     if let Some(computer) = computer {
         match to_computer(&computer, upload, &file.name, &bytes).await {
             Ok(path) => {
-                tracing::info!(event = "upload_finished", %message, route = "computer");
+                tracing::info!(event = "upload_finished", message_id = %message, "ref" = %zuse_message_trace::ref_of(message), route = "computer");
                 return Ok(Placed::Path(path));
             }
             Err(error) => {
-                tracing::warn!(%message, %error, "a file goes to object storage instead of its computer");
+                tracing::warn!(message_id = %message, %error, "a file goes to object storage instead of its computer");
             }
         }
     }
     match to_storage(api, auth, to, upload, &file.name, &bytes).await {
         Ok(asset) => {
-            tracing::info!(event = "upload_finished", %message, route = "storage");
+            tracing::info!(event = "upload_finished", message_id = %message, "ref" = %zuse_message_trace::ref_of(message), route = "storage");
             Ok(Placed::Held(asset))
         }
         Err(error) => {
             let failed = upload_failure(&error);
-            tracing::warn!(event = "upload_failed", %message, error = %format!("{error:#}"), ?failed);
+            tracing::warn!(event = "upload_failed", message_id = %message, "ref" = %zuse_message_trace::ref_of(message), error = %format!("{error:#}"), ?failed);
             Err(failed)
         }
     }

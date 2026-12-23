@@ -668,7 +668,7 @@ impl Composer {
         let reason = match &row.state {
             RowState::Refused { refusal } => {
                 tracing::warn!(%chat, message = %id, code = %refusal.code, "a message was refused");
-                Some(refusal_text(refusal))
+                Some(refusal_text(refusal, &id))
             }
             _ => None,
         };
@@ -776,8 +776,10 @@ impl Composer {
         }
         let Wording { title, next } = notice_wording(record);
         let code = record.outcome_code.as_deref().unwrap_or("interrupted");
+        let tail = zuse_message_trace::reference::suffix(code, &record.message_id);
+        let said = format!("{title}. {next}{tail}");
         let pill = TrayPill::new("cloud-message-outcome", title)
-            .subtitle(format!("{next} ({code})"))
+            .subtitle(format!("{next}{tail}"))
             .tone(TrayTone::Warning)
             .glyph(crate::icons::ALERT_CIRCLE);
         let button = |id: &'static str, label: &'static str, verb: Verb| {
@@ -790,10 +792,11 @@ impl Composer {
         } else {
             pill
         };
-        Some(pill.action(button("dismiss-cloud-message", "Dismiss", Verb::Dismiss)))
+        let pill = pill.action(button("dismiss-cloud-message", "Dismiss", Verb::Dismiss));
+        Some(pill.action(copy_action("copy-cloud-message-outcome", said, theme)))
     }
     /// Why the server holds the chat's messages, when it is no everyday wait.
-    pub(in crate::composer) fn cloud_held_row(&self) -> Option<TrayPill> {
+    pub(in crate::composer) fn cloud_held_row(&self, theme: &Theme) -> Option<TrayPill> {
         let record = self
             .cloud
             .sending
@@ -802,10 +805,13 @@ impl Composer {
             .find(|record| record.state == MessageState::Held)?;
         let reason = record.held_reason.as_deref()?;
         let (title, next) = held_wording(reason)?;
+        let tail = zuse_message_trace::reference::suffix(reason, &record.message_id);
+        let said = format!("{title}. {next}{tail}");
         Some(
             TrayPill::new("cloud-message-held", title)
-                .subtitle(format!("{next} ({reason})"))
-                .glyph(crate::icons::CLOUD),
+                .subtitle(format!("{next}{tail}"))
+                .glyph(crate::icons::CLOUD)
+                .action(copy_action("copy-cloud-message-held", said, theme)),
         )
     }
     /// Retry or dismiss the message the row is about. Retry runs the same
@@ -848,6 +854,15 @@ impl Composer {
         .detach();
         cx.notify();
     }
+}
+
+/// Copies what a row says, with its code and reference, for support.
+fn copy_action(id: &'static str, said: String, theme: &Theme) -> impl IntoElement {
+    tray_text_action(id, "Copy", None, theme)
+        .debug_selector(move || id.into())
+        .on_click(move |_, _, cx| {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(said.clone()));
+        })
 }
 
 fn notice_wording(record: &MessageRecord) -> Wording {
