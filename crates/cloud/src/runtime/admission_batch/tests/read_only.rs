@@ -27,13 +27,12 @@ async fn everything(f: &Fixture) -> (std::collections::BTreeMap<String, i64>, Va
             .unwrap();
         rows.insert(table, count);
     }
-    let computer = sqlx::query_scalar(
-        "SELECT to_jsonb(w) FROM api_cloud_workspaces w WHERE workspace_id=$1",
-    )
-    .bind(WS)
-    .fetch_one(&f.pool)
-    .await
-    .unwrap();
+    let computer =
+        sqlx::query_scalar("SELECT to_jsonb(w) FROM api_cloud_workspaces w WHERE workspace_id=$1")
+            .bind(WS)
+            .fetch_one(&f.pool)
+            .await
+            .unwrap();
     (rows, computer)
 }
 async fn wakes(f: &Fixture) -> i64 {
@@ -76,9 +75,16 @@ async fn a_read_only_member_cannot_wake_a_computer() {
         .await
         .unwrap();
     execute(&f.control, "run:lost", &[E::Starting], now + 2).await;
-    progress(&f, "run:lost", 2, E::OutcomeUnknown, Some("unknown"), now + 3)
-        .await
-        .unwrap();
+    progress(
+        &f,
+        "run:lost",
+        2,
+        E::OutcomeUnknown,
+        Some("unknown"),
+        now + 3,
+    )
+    .await
+    .unwrap();
     let lost = "m:run:lost";
     sleep(&f, "pause", "paused").await;
     let before = everything(&f).await;
@@ -88,20 +94,50 @@ async fn a_read_only_member_cannot_wake_a_computer() {
     let run_payload = |id: &str| json!({"kind":"run","messageId":id,"request":{"prompt":"Wake up","harness":"codex","model":"fixture","cwd":".","sandbox":"workspace-write"}});
     // What released apps send, and the controls of a running turn.
     let commands = [
-        ("interrupt", json!({"type":"submit","messageId":"bob-stop","payload":{"kind":"interrupt"}})),
-        ("respond-input", json!({"type":"submit","messageId":"bob-answer","payload":{"kind":"respondInput","requestId":"request","answers":[]}})),
-        ("run", json!({"type":"submit","messageId":"bob-run","payload":run_payload("bob-run")})),
-        ("queue", json!({"type":"queue","queueId":"bob-queue","messageId":"bob-queue","input":text,"holdForTurnEnd":true})),
-        ("join", json!({"type":"queue","queueId":"bob-join","messageId":"bob-join","input":text,"joinTurn":true})),
-        ("send-now", json!({"type":"send-now","queueId":lost,"revision":1})),
-        ("steer-now", json!({"type":"steer-now","queueId":lost,"revision":1})),
+        (
+            "interrupt",
+            json!({"type":"submit","messageId":"bob-stop","payload":{"kind":"interrupt"}}),
+        ),
+        (
+            "respond-input",
+            json!({"type":"submit","messageId":"bob-answer","payload":{"kind":"respondInput","requestId":"request","answers":[]}}),
+        ),
+        (
+            "run",
+            json!({"type":"submit","messageId":"bob-run","payload":run_payload("bob-run")}),
+        ),
+        (
+            "queue",
+            json!({"type":"queue","queueId":"bob-queue","messageId":"bob-queue","input":text,"holdForTurnEnd":true}),
+        ),
+        (
+            "join",
+            json!({"type":"queue","queueId":"bob-join","messageId":"bob-join","input":text,"joinTurn":true}),
+        ),
+        (
+            "send-now",
+            json!({"type":"send-now","queueId":lost,"revision":1}),
+        ),
+        (
+            "steer-now",
+            json!({"type":"steer-now","queueId":lost,"revision":1}),
+        ),
         ("retry", json!({"type":"retry","messageId":lost})),
         ("dismiss", json!({"type":"dismiss","messageId":lost})),
-        ("review", json!({"type":"review-unknown","interruptedCommandId":"run:lost"})),
+        (
+            "review",
+            json!({"type":"review-unknown","interruptedCommandId":"run:lost"}),
+        ),
         ("resume-queue", json!({"type":"pause-queue","paused":false})),
         ("pause-queue", json!({"type":"pause-queue","paused":true})),
-        ("delete", json!({"type":"delete","queueId":lost,"revision":1})),
-        ("move", json!({"type":"move","queueId":lost,"revision":1,"toIndex":0})),
+        (
+            "delete",
+            json!({"type":"delete","queueId":lost,"revision":1}),
+        ),
+        (
+            "move",
+            json!({"type":"move","queueId":lost,"revision":1,"toIndex":0}),
+        ),
         ("session", json!({"type":"create-session","title":"Bob's"})),
     ];
     let mut refused: Vec<(String, ApiError)> = vec![];
@@ -115,7 +151,10 @@ async fn a_read_only_member_cannot_wake_a_computer() {
         let id = format!("bob-message-{intent}");
         let submit: Submit = serde_json::from_value(json!({"messageId":id,"content":{"text":"Wake up"},"intent":intent,
             "settings":{"harness":"codex","model":"fixture","reasoning":null,"modelOptions":{},"sandbox":"workspace-write"}})).unwrap();
-        let answer = f.control.message_submit(WS, &bob, SESSION, submit, at).await;
+        let answer = f
+            .control
+            .message_submit(WS, &bob, SESSION, submit, at)
+            .await;
         refused.push((format!("submit {intent}"), answer.map(|_| ()).unwrap_err()));
     }
     for act in [
