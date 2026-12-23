@@ -1359,6 +1359,99 @@ fn a_viewer_who_may_not_act_reads_the_records_and_sends_nothing(cx: &mut gpui::T
     f.nothing_old_was_sent();
 }
 
+#[gpui::test]
+fn somebody_who_may_only_read_never_wakes_the_computer(cx: &mut gpui::TestAppContext) {
+    let mut f = fixture(cx);
+    // The saved-history view of a sleeping computer.
+    let rights = |f: &Fixture, cx: &mut gpui::TestAppContext, may: Value| {
+        f.window
+            .update(cx, |view, _, _| {
+                view.cloud.cached = true;
+                view.cloud.guest_status["state"] = json!("paused");
+                view.cloud.guest_status["taskCommandCanEdit"] = may;
+                view.error = None;
+            })
+            .unwrap();
+    };
+    rights(&f, cx, json!(false));
+    f.type_text(cx, "hello");
+    f.drain();
+    let before = f.sent.len();
+    f.press_send(cx);
+    f.window
+        .update(cx, |view, _, cx| {
+            assert_eq!(
+                view.error.as_deref(),
+                Some("You can read this conversation, but not send to it.")
+            );
+            // Nor does anything else that would need the computer.
+            assert!(!view.require_connection(cx));
+            view.set_panel("files", cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(f.composer(cx), "hello", "the draft stays");
+    f.drain();
+    for frame in &f.sent[before..] {
+        assert!(
+            frame["ui"] == "saveDrafts",
+            "somebody who may only read asked for {frame}"
+        );
+    }
+    // Before the server has said what this person may do, Send asks for
+    // the computer as it always did: the server refuses whoever may not.
+    rights(&f, cx, Value::Null);
+    f.press_send(cx);
+    f.drain();
+    assert!(
+        f.sent[before..]
+            .iter()
+            .any(|frame| frame["ui"] == "resumeCloud" && frame["send"] == true)
+    );
+    f.nothing_old_was_sent();
+}
+
+/// Whatever asks the outer view to connect, it never wakes a computer for
+/// somebody who may only read: it attaches to one that runs, and no more.
+#[gpui::test]
+fn the_outer_view_attaches_without_waking_for_somebody_who_may_only_read(
+    cx: &mut gpui::TestAppContext,
+) {
+    cx.update(initialize);
+    let (requests, mut outgoing) = futures::channel::mpsc::unbounded();
+    let (_events, incoming) = futures::channel::mpsc::unbounded();
+    let window = cx.add_window(|window, cx| {
+        WorkspaceView::new(
+            Transport {
+                requests,
+                events: incoming,
+            },
+            window,
+            cx,
+        )
+    });
+    let mut resumes = |may: Value| {
+        window
+            .update(cx, |view, _, _| {
+                view.connected = true;
+                view.cloud.target = Some(json!({"workspaceId":"workspace","taskCommandCanEdit":may}));
+                view.cloud.status = json!({"state":"paused"});
+                view.connect_cloud();
+            })
+            .unwrap();
+        let mut asked = vec![];
+        while let Ok(frame) = outgoing.try_recv() {
+            if frame["method"] == methods::CLOUD_ENVIRONMENT {
+                asked.push(frame["params"]["interactiveResume"].clone());
+            }
+        }
+        asked
+    };
+    assert_eq!(resumes(json!(false)), [json!(false)]);
+    assert_eq!(resumes(json!(true)), [json!(true)]);
+    assert_eq!(resumes(Value::Null), [json!(true)]);
+}
+
 fn history() -> Value {
     json!({"accountId":"owner","workspace":{"workspaceId":"workspace","state":"paused"},
         "head":{"schemaVersion":1,"payloadFormat":"zuse-cloud-admission-v1",
