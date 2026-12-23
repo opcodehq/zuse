@@ -381,6 +381,7 @@ impl ReviewLoopControl {
                 }))
             },
         )
+        .id("review-loop-rounds-list")
         .role(Role::TabList)
         .aria_label(tr(cx, msg::native::review_loop_rounds))
         .into_any_element()

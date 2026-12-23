@@ -113,6 +113,8 @@ try {
     },
   });
   const { deviceId } = await engine.rpc("EngineInfo");
+  // Automatic would pick another agent installed on this machine, and that one is no fixture.
+  for (const { id, enabled } of await engine.rpc("ListHarnesses")) if (enabled !== false && id !== "claude-code") await engine.rpc("SetHarnessEnabled", { harness: id, enabled: false }).catch(() => {});
   await engine.rpc("Mutate", { op: "createSpace", spaceId: "photo-app", deviceId, path: project, name: "photo-app", gitDetected: true });
   page = await openBrowser(engine.url, { width: 1440, height: 900 });
   await page.waitFor(`window.__zuse?.state.connection.kind === "connected" && window.__zuse.state.workspaceSynced && window.__zuse.state.spaces["photo-app"]`);
