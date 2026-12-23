@@ -15,7 +15,9 @@ const home = join(work, "home");
 const tools = join(work, "tools");
 for (const dir of [shots, home, tools]) mkdirSync(dir, { recursive: true });
 // A GitHub login that only says who it is, so no real one shows up here.
-writeFileSync(join(tools, "gh"), '#!/bin/sh\ncase "$*" in "config get user"*) echo ana ;; "auth status"*) ;; *) exit 1 ;; esac\n');
+// It is signed in while this file is there.
+const signedIn = join(home, "gh-signed-in");
+writeFileSync(join(tools, "gh"), '#!/bin/sh\n[ -f "$HOME/gh-signed-in" ] || exit 1\ncase "$*" in "config get user"*) echo ana ;; "auth status"*) ;; *) exit 1 ;; esac\n');
 chmodSync(join(tools, "gh"), 0o755);
 
 const git = (cwd, ...args) => execFileSync("git", ["-c", "user.name=Ana", "-c", "user.email=ana@acme.dev", ...args], { cwd, env: { ...process.env, HOME: home, GIT_CONFIG_NOSYSTEM: "1" }, stdio: ["ignore", "pipe", "ignore"] }).toString().trim();
@@ -96,25 +98,25 @@ try {
     await engine.rpc("Mutate", { op: "renameChat", chatId: id, title });
   }
 
-  // Nothing connected yet but GitHub, which the computer is signed in to.
   const settings = async () => {
     await press("Settings", ".sb");
     await press("Pull requests", ".st-nav");
-    await text(".st-pane", "Signed in as ana");
+    await text(".st-pane", "Code hosts");
+    await page.waitFor(`!document.querySelector(".st-pane")?.innerText.includes("Checking sign-ins")`, 20000);
   };
   await settings();
-  await shot("01-only-github-connected");
+  assert.equal(await page.eval(`document.querySelectorAll(".st-pane .st-card").length`), 0);
+  await shot("01-nothing-connected");
 
   // GitLab: a bad token explains itself and saves nothing, then a good one connects.
   const dialog = "[role=dialog]";
   await press("Connect", ".st-pane");
   await text(dialog, "Access token");
-  await shot("02-connect-gitlab");
   await fill("#code-host-address", hosts.gitlab.origin);
   await fill("#code-host-token", "not-the-right-token");
   await press("Connect", dialog);
   await text(dialog, "didn't accept this token");
-  await shot("03-gitlab-refuses-the-token");
+  await shot("02-gitlab-refuses-the-token");
   assert.equal((await engine.rpc("GetCodeHosts")).connections.filter((c) => c.kind === "gitlab").length, 0);
   await fill("#code-host-token", TOKEN);
   await press("Connect", dialog);
@@ -129,10 +131,17 @@ try {
     await press("Connect", dialog);
     await page.waitFor(`!document.querySelector(${q(dialog)})`);
   };
-  await connect("Gitea or Forgejo", [["#code-host-address", hosts.gitea.origin], ["#code-host-token", TOKEN]], "04-a-self-hosted-address");
-  await connect("Bitbucket", [["#code-host-username", "ana@acme.dev"], ["#code-host-token", TOKEN]]);
-  await connect("Azure DevOps", [["#code-host-address", `${hosts.azure.origin}/acme`], ["#code-host-token", TOKEN]]);
-  await page.waitFor(`document.querySelectorAll(".st-pane .st-row").length === 5`);
+  await connect("Gitea or Forgejo", [["#code-host-address", hosts.gitea.origin], ["#code-host-token", TOKEN]]);
+  await connect("Bitbucket", [["#code-host-username", "ana@acme.dev"], ["#code-host-token", TOKEN]], "03-connect-bitbucket");
+  await connect("Azure DevOps", [["#code-host-address", `${hosts.azure.origin}/acme`], ["#code-host-token", TOKEN]], "04-connect-azure-devops");
+  // Signed in with gh meanwhile, which shows on the next visit.
+  writeFileSync(signedIn, "");
+  await press("General", ".st-nav");
+  await press("Pull requests", ".st-nav");
+  await page.waitFor(`document.querySelectorAll(".st-pane .st-row").length === 5`, 90000);
+  await text(".st-pane", "Forgejo");
+  // GitHub signs out where it signed in.
+  assert.equal(await page.eval(`[...document.querySelectorAll(".st-pane button")].filter((e) => e.innerText === "Disconnect").length`), 4);
   await shot("05-every-host-connected");
   assert.ok(!(await page.eval("document.body.innerHTML")).includes(TOKEN));
 
@@ -167,14 +176,16 @@ try {
   await text("body", "Fixture reply.");
   await request("gitlab", "!42");
   await text(".ws-pr-detail", "browser tests");
+  // Allowed to fail, so it neither passed nor blocks.
+  assert.match(await page.eval(`[...document.querySelectorAll(".ws-check-row")].find((e) => e.innerText.includes("lint")).innerText`), /Neutral/);
   await shot("06-gitlab-merge-request");
   await press("Activity 3", ".ws-pr-detail");
   await text(".ws-pr-detail", "Posts to GitLab as you.");
-  await shot("07-gitlab-comments");
   await press("Merge", ".ws-pr");
   await page.waitFor(`!!document.querySelector("[role=menu]")`);
   // The project only fast-forwards, so a merge commit isn't offered.
   assert.deepEqual(await page.eval(`[...document.querySelectorAll("[role=menu] [role=menuitem]")].map((e) => e.innerText.trim())`), ["Squash and merge", "Rebase and merge"]);
+  await shot("07-gitlab-merge-menu");
   await page.key("Escape", "Escape", 27);
 
   // From a branch with a commit to an open merge request.
@@ -191,26 +202,26 @@ try {
   await shot("08-create-a-merge-request");
   await press("Create", ".ws-git");
   await text(".ws-git", "Merge request created.");
-  await shot("09-merge-request-created");
   const made = hosts.gitlab.requests.find((r) => r.method === "POST" && r.path.endsWith("/merge_requests"));
   assert.deepEqual([made.body.title, made.body.source_branch, made.body.target_branch], ["Draft: Show what is in stock", "ana/show-stock", "main"]);
 
   await request("bitbucket", "#118");
   await text(".ws-pr-detail", "Pipeline #31");
-  await shot("10-bitbucket-pull-request");
+  await shot("09-bitbucket-pull-request");
   await request("azure", "!205");
   await text(".ws-pr-detail", "Build and test");
-  await shot("11-azure-devops-pull-request");
+  await text(".ws-pr-detail", "Ben Cole");
+  await shot("10-azure-devops-pull-request");
   await page.call("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: "light" }] });
   await request("gitlab", "!42");
   await text(".ws-pr-detail", "browser tests");
-  await shot("12-gitlab-merge-request-light");
-  await page.call("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: "dark" }] });
+  await shot("11-gitlab-merge-request-light");
 
   // Signing out of one leaves the rest.
   await settings();
   await press(`Disconnect ${hosts.gitea.origin.replace("http://", "")}`);
   await page.waitFor(`document.querySelectorAll(".st-pane .st-row").length === 4`);
+  await shot("12-after-disconnecting-light");
   if (page.errors.length) throw new Error(`page errors:\n${page.errors.join("\n")}`);
   console.log("code hosts ok", shots);
 } catch (error) {

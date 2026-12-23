@@ -2,11 +2,10 @@
 // feedback grouped into open and resolved items, each with a prompt the chat agent can act on.
 import type { ChangeRequestCheck, ChangeRequestComment, ChangeRequestDetail } from "./types";
 
-export type CheckTone = "running" | "failed" | "passed" | "skipped";
+export type CheckTone = "running" | "failed" | "passed" | "neutral" | "skipped";
 
 const FAILED = /FAILURE|ERROR|TIMED_OUT|ACTION_REQUIRED|CANCELLED|STARTUP_FAILURE/;
-const SETTLED = /SUCCESS|NEUTRAL/;
-const ORDER: Record<CheckTone, number> = { running: 0, failed: 1, passed: 2, skipped: 3 };
+const ORDER: Record<CheckTone, number> = { running: 0, failed: 1, passed: 2, neutral: 3, skipped: 4 };
 
 export function checkStatus(check: ChangeRequestCheck) {
   return (check.conclusion || check.state || check.status || "").toUpperCase();
@@ -16,11 +15,13 @@ export function checkTone(check: ChangeRequestCheck): CheckTone {
   const status = checkStatus(check);
   if (FAILED.test(status)) return "failed";
   if (status === "SKIPPED") return "skipped";
-  if (SETTLED.test(status)) return "passed";
+  // Finished without passing, and doesn't block, such as a job that is allowed to fail.
+  if (status === "NEUTRAL") return "neutral";
+  if (status === "SUCCESS") return "passed";
   return "running";
 }
 
-/** Running checks first, then failed, then passed and skipped; ties keep GitHub's order. */
+/** Running checks first, then failed, then passed, neutral and skipped; ties keep GitHub's order. */
 export function sortChecks(checks: readonly ChangeRequestCheck[]) {
   return checks
     .map((check, index) => ({ check, index, tone: checkTone(check) }))
@@ -29,7 +30,7 @@ export function sortChecks(checks: readonly ChangeRequestCheck[]) {
 }
 
 export function checkCounts(checks: readonly ChangeRequestCheck[]) {
-  const counts: Record<CheckTone, number> = { running: 0, failed: 0, passed: 0, skipped: 0 };
+  const counts: Record<CheckTone, number> = { running: 0, failed: 0, passed: 0, neutral: 0, skipped: 0 };
   for (const check of checks) counts[checkTone(check)]++;
   return counts;
 }
@@ -43,7 +44,7 @@ export function checksSummary(checks: readonly ChangeRequestCheck[]) {
 /** The tone that leads the checks row: anything running, else anything failed, else passed. */
 export function checksTone(checks: readonly ChangeRequestCheck[]): CheckTone {
   const counts = checkCounts(checks);
-  return counts.running ? "running" : counts.failed ? "failed" : counts.passed ? "passed" : "skipped";
+  return counts.running ? "running" : counts.failed ? "failed" : counts.passed ? "passed" : counts.neutral ? "neutral" : "skipped";
 }
 
 export interface StatusLine {
@@ -69,6 +70,7 @@ export function statusLine(detail: ChangeRequestDetail): StatusLine {
   if (counts.running) return open("Waiting on checks");
   if (review === "CHANGES_REQUESTED") return open("Changes requested");
   if (review === "REVIEW_REQUIRED") return open("Review required");
+  if (detail.policyBlocked) return open("Blocked by policy");
   return open("Ready to merge", true);
 }
 

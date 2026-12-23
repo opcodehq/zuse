@@ -270,6 +270,8 @@ export interface ChangeRequestDetail {
   isDraft: boolean;
   reviewDecision: string;
   mergeable: string;
+  /** A rule of the repository stands in the way, not conflicts. */
+  policyBlocked?: boolean;
   additions: number;
   deletions: number;
   comments: ChangeRequestComment[];

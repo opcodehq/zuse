@@ -808,9 +808,9 @@ textarea.st-field { height: auto; min-height: 60px; padding: 6px 10px; resize: v
 .au-row-meter.pc-dither { width: 56px; }
 .au-share-meter.pc-dither { width: 88px; }
 
-/* Pull requests: a code host's mark beside its name, and the connect form. */
-.st-host { display: inline-flex; align-items: center; gap: 8px; }
-.st-host-error { color: var(--danger); }
-.st-host-form { display: flex; flex-direction: column; gap: 14px; margin-top: 16px; }
-.st-host-form :is(.st-error, .dialog-footer) { margin-top: 0; }
-.st-host-form .st-select { width: 100%; }
+/* Pull requests: the token field's label shares its line with where to make one. */
+.st-token { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 4px; }
+.st-token :is(.st-field, .st-desc) { grid-column: 1 / -1; }
+.st-form .st-select { width: 100%; }
+.st-token .st-add-link { height: 15px; }
+.dialog-title + .st-form { margin-top: 12px; }

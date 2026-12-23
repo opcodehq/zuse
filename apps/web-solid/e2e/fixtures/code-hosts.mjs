@@ -159,11 +159,11 @@ export function bitbucket({ base, head }) {
   });
 }
 
-/** Sign-in only: enough for the list of connected hosts. */
-export const gitea = () => serve(({ path }) => (path === "/api/v1/user" ? json({ id: 1, login: "ana" }) : null));
+/** A Forgejo server's sign-in only: enough for the list of connected hosts. */
+export const gitea = () => serve(({ path }) => (path === "/api/v1/user" ? json({ id: 1, login: "ana" }) : path === "/api/v1/version" ? json({ version: "12.0.1+gitea-1.22.0" }) : null));
 
 export function azure({ base, head }) {
-  const person = (name, id) => ({ id, displayName: name, uniqueName: `${name}@acme.dev` });
+  const person = (name, id) => ({ id, displayName: name === "ana" ? "Ana Ruiz" : "Ben Cole", uniqueName: `${name}@acme.dev` });
   const pr = {
     pullRequestId: 205, title: "Keep each cart's total", description: DESCRIPTION, status: "active", isDraft: false, mergeStatus: "succeeded", createdBy: person("ana", "a"), creationDate: day(2),
     sourceRefName: "refs/heads/ana/cart-total", targetRefName: "refs/heads/main", lastMergeSourceCommit: { commitId: head }, lastMergeTargetCommit: { commitId: base },
@@ -173,7 +173,7 @@ export function azure({ base, head }) {
   const policy = (status, type, settings) => ({ status, configuration: { isEnabled: true, isBlocking: true, type: { id: type, displayName: "Build" }, settings } });
   const at = "/acme/Storefront/_apis/git/repositories/web";
   return serve(({ path }) => {
-    if (path === "/acme/_apis/connectionData") return json({ authenticatedUser: { id: "a", providerDisplayName: "ana", properties: { Account: { $value: "ana@acme.dev" } } } });
+    if (path === "/acme/_apis/connectionData") return json({ authenticatedUser: { id: "a", providerDisplayName: "Ana Ruiz", properties: { Account: { $value: "ana@acme.dev" } } } });
     if (path === "/acme/Storefront/_apis/policy/evaluations") return json({ value: [
       policy("approved", "0609b952-1397-4640-95ec-e00a01b2c241", { displayName: "Build and test" }),
       policy("approved", "fa4e907d-c16b-4a4c-9dfa-4916e5d171ab", { allowSquash: true, allowNoFastForward: true }),

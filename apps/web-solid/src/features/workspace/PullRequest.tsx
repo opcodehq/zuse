@@ -210,7 +210,7 @@ function PullRequestList(props: { target: Target; active: boolean; ownUrl: strin
         <Banner tone="danger" actions={<Button size="sm" variant="ghost" onClick={refresh}>Retry</Button>}>{error()}</Banner>
       </Show>
       <Show when={loaded() && !repository() && !error()}>
-        <Empty icon="pull-request" title="No code host" detail="This project has no remote on GitHub or a code host connected in Settings, so it has no pull requests to show." />
+        <Empty icon="pull-request" title="No repository found" detail="This project's remote isn't on GitHub or a connected code host." />
       </Show>
       <Show when={repository()}>
         <div class="ws-pr-list" role="list" aria-label="Pull requests">
@@ -835,7 +835,7 @@ function SectionHead(props: { label: string; count: number; open: boolean; onTog
   );
 }
 
-const CHECK_LABELS: Record<CheckTone, string> = { running: "Running", failed: "Failed", passed: "Passed", skipped: "Skipped" };
+const CHECK_LABELS: Record<CheckTone, string> = { running: "Running", failed: "Failed", passed: "Passed", neutral: "Neutral", skipped: "Skipped" };
 
 function CheckMark(props: { tone: CheckTone }) {
   return (
@@ -843,7 +843,7 @@ function CheckMark(props: { tone: CheckTone }) {
       <Switch fallback={<Icon name="check" size={14} label={CHECK_LABELS[props.tone]} />}>
         <Match when={props.tone === "running"}><TerminalSpinner size={13} label={CHECK_LABELS.running} /></Match>
         <Match when={props.tone === "failed"}><Icon name="close" size={14} label={CHECK_LABELS.failed} /></Match>
-        <Match when={props.tone === "skipped"}><span class="ws-check-skip" role="img" aria-label={CHECK_LABELS.skipped} /></Match>
+        <Match when={props.tone === "skipped" || props.tone === "neutral"}><span class="ws-check-skip" role="img" aria-label={CHECK_LABELS[props.tone]} /></Match>
       </Switch>
     </span>
   );
