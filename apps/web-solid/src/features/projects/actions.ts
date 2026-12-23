@@ -306,6 +306,8 @@ export interface ActionTerminal {
   terminalId: string;
   title: string;
   startedAt: number;
+  /** Show the terminal as soon as its chat is open. */
+  reveal?: boolean;
 }
 
 const [terminals, setTerminals] = createStore<{ list: ActionTerminal[] }>({ list: [] });
@@ -322,12 +324,21 @@ function addTerminal(terminal: Omit<ActionTerminal, "startedAt">) {
   setTerminals(draft => { draft["list"] = [...draft["list"], { ...terminal, startedAt: Date.now() }]; });
 }
 
+// A new chat's row arrives after the request that made it, and opening the chat resets its panels.
+createRoot(() => {
+  createEffect(() => {
+    const id = view.selectedChatId;
+    return id && state.chats[id] && terminals.list.some((terminal) => terminal.chatId === id && terminal.reveal) ? id : null;
+  }, (id) => {
+    if (id) queueMicrotask(() => openPanel("terminal"));
+  });
+});
+
 /** Show how the setup action of a chat's new worktree is doing: its output, or why it did not start. */
 export function showWorktreeSetup(chatId: string, deviceId: string, setup: WorktreeSetup) {
   const run = setup.setupAction;
   if (run) {
-    addTerminal({ chatId, deviceId, terminalId: run.terminal.id, title: run.terminal.title ?? `${run.actionName} (setup)` });
-    if (view.selectedChatId === chatId) openPanel("terminal");
+    addTerminal({ chatId, deviceId, terminalId: run.terminal.id, title: run.terminal.title ?? `${run.actionName} (setup)`, reveal: true });
   }
   if (setup.setupError) toast(`Worktree setup failed: ${setup.setupError}`, "danger");
 }

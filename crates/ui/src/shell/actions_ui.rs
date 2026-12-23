@@ -930,7 +930,9 @@ impl ChatSurface {
             .as_ref()
             .and_then(|snapshot| snapshot.environment.as_ref())
             .is_some_and(|settings| settings.saved && settings.in_project_file);
-        let actions = snapshot.map(|snapshot| snapshot.actions).unwrap_or_default();
+        let actions = snapshot
+            .map(|snapshot| snapshot.actions)
+            .unwrap_or_default();
         let setup = actions
             .iter()
             .find(|action| action.run_on_worktree_create)
@@ -970,9 +972,7 @@ impl ChatSurface {
                     .mt(px(5.0))
                     .text_size(crate::typography::text_xs())
                     .text_color(theme.text_muted)
-                    .child(
-                        "One path per line, from the project folder. Only files Git ignores are copied.",
-                    ),
+                    .child("One path per line. Only files Git ignores are copied."),
             );
         for (label, action, removal) in [("Setup", setup, false), ("Teardown", teardown, true)] {
             let row = match &action {
@@ -995,7 +995,14 @@ impl ChatSurface {
                             .font_family(theme.font_mono.clone())
                             .text_size(crate::typography::text_xs())
                             .text_color(theme.text_muted)
-                            .child(action.command.lines().next().unwrap_or_default().to_string()),
+                            .child(
+                                action
+                                    .command
+                                    .lines()
+                                    .next()
+                                    .unwrap_or_default()
+                                    .to_string(),
+                            ),
                     ),
                 None => div()
                     .text_color(theme.text_muted)

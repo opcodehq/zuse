@@ -26,8 +26,8 @@ impl EngineRpc {
             }
             Ok(teardown)
         })
-            .await
-            .map_err(|error| RpcError::Failed(format!("Delete interrupted: {error}")))?
+        .await
+        .map_err(|error| RpcError::Failed(format!("Delete interrupted: {error}")))?
     }
 
     async fn force_delete_chat_inner(&self, chat_id: &str) -> Result<(), RpcError> {

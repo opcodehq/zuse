@@ -9,5 +9,5 @@ export { ProjectArchive } from "./ProjectArchive";
 export { actionTerminals,claimActionTerminal,type ActionTerminal } from "./actions";
 export { CreationBadge,ProjectCreationNotice } from "./CreationNotice";
 export { creationBlocks,creationForSpace } from "./creations";
-export { ActionEditor,ProjectActions } from "./ProjectActions";
+export { ActionDialogs,ProjectActions } from "./ProjectActions";
 export { openNewProject } from "./setup";

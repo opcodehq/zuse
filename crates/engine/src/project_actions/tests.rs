@@ -40,7 +40,10 @@ fn saved_settings_replace_the_project_file_until_they_are_cleared() {
         let settings = snapshot.environment.unwrap();
         (settings.environment.port_count, settings.saved)
     };
-    assert_eq!(shown(store.snapshot("space", &project).unwrap()), (4, false));
+    assert_eq!(
+        shown(store.snapshot("space", &project).unwrap()),
+        (4, false)
+    );
     let saved = ProjectEnvironment {
         port_count: 2,
         copy_files: vec![],

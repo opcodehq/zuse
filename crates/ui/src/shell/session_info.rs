@@ -788,7 +788,12 @@ impl ChatSurface {
         // ── What the worktree has of its own: ports, variables, copied files.
         let worktree = git && checkout_path.as_ref() != project_path.as_ref();
         let environment_rows = if worktree {
-            self.render_session_info_environment(&chat, (!local).then(|| chat.device_id.clone()), &theme, cx)
+            self.render_session_info_environment(
+                &chat,
+                (!local).then(|| chat.device_id.clone()),
+                &theme,
+                cx,
+            )
         } else {
             Vec::new()
         };

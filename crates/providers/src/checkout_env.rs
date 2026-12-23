@@ -8,8 +8,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{PoisonError, RwLock};
 
-static CHECKOUTS: RwLock<BTreeMap<PathBuf, HashMap<String, String>>> =
-    RwLock::new(BTreeMap::new());
+static CHECKOUTS: RwLock<BTreeMap<PathBuf, HashMap<String, String>>> = RwLock::new(BTreeMap::new());
 
 fn resolved(path: &Path) -> PathBuf {
     std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())

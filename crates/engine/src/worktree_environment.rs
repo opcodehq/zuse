@@ -80,9 +80,9 @@ pub fn validate(environment: ProjectEnvironment) -> Result<ProjectEnvironment, E
 fn relative(path: &str) -> Option<&Path> {
     let path = Path::new(path);
     let inside = path.components().next().is_some()
-        && path.components().all(|part| {
-            matches!(part, Component::Normal(name) if !name.eq_ignore_ascii_case(".git"))
-        });
+        && path.components().all(
+            |part| matches!(part, Component::Normal(name) if !name.eq_ignore_ascii_case(".git")),
+        );
     inside.then_some(path)
 }
 
@@ -123,10 +123,7 @@ impl Record {
 
     fn variables(&self) -> Vec<EnvironmentVariable> {
         let mut variables = vec![
-            (
-                "ZUSE_PROJECT_ROOT".to_string(),
-                display_path(&self.project),
-            ),
+            ("ZUSE_PROJECT_ROOT".to_string(), display_path(&self.project)),
             (
                 "ZUSE_WORKTREE_PATH".to_string(),
                 self.path.to_string_lossy().into_owned(),
@@ -480,9 +477,9 @@ fn copy_file(
         Err(error) => return Err(unreadable(error)),
     };
     let inside = source.strip_prefix(&project).is_ok_and(|path| {
-        !path.components().any(|part| {
-            matches!(part, Component::Normal(name) if name.eq_ignore_ascii_case(".git"))
-        })
+        !path.components().any(
+            |part| matches!(part, Component::Normal(name) if name.eq_ignore_ascii_case(".git")),
+        )
     });
     if !inside {
         return Err("links to a place outside the project".into());

@@ -155,9 +155,7 @@ impl EngineRpc {
             let kept = in_checkout.iter().any(|row| {
                 !family.contains(&row.id) && (removal == Removal::Delete || !row.archived)
             });
-            if kept
-                || (removal == Removal::Delete && self.terminals.has_live_checkout(&checkout))
-            {
+            if kept || (removal == Removal::Delete && self.terminals.has_live_checkout(&checkout)) {
                 return None;
             }
             let ending = family.iter().chain(in_checkout.iter().map(|row| &row.id));

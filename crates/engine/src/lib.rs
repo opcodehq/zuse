@@ -123,7 +123,6 @@ pub mod plugins;
 pub mod pr_watch;
 pub mod profile;
 pub mod project_actions;
-pub mod worktree_environment;
 pub mod project_creation;
 pub mod pull_request_links;
 pub mod registry;
@@ -150,6 +149,7 @@ pub mod workspace_files;
 pub mod workspace_folders;
 pub mod workspace_host;
 pub mod workspace_search;
+pub mod worktree_environment;
 mod worktree_settings;
 
 pub use agent_accounts::{AgentAccounts, AgentAccountsConfig};

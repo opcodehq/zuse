@@ -162,7 +162,13 @@ fn local_files_are_copied_once_and_never_become_git_changes() {
     let worktree = project.worktree("wt", ".env\nconfig/local.toml\n");
     let results = project.copy(
         &worktree,
-        &[".env", "config/local.toml", "notes.txt", ".env.local", "config"],
+        &[
+            ".env",
+            "config/local.toml",
+            "notes.txt",
+            ".env.local",
+            "config",
+        ],
     );
     assert_eq!(results[0], None);
     assert_eq!(results[1], None);
@@ -241,7 +247,10 @@ fn links_never_lead_a_copy_out_of_the_project_or_the_worktree() {
     );
     for index in 0..3 {
         assert!(
-            results[index].as_ref().unwrap().contains("outside the project"),
+            results[index]
+                .as_ref()
+                .unwrap()
+                .contains("outside the project"),
             "{results:?}"
         );
     }

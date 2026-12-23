@@ -6,11 +6,14 @@ import { SidebarGlyph } from "@/ui/SidebarGlyph";
 import { Icon } from "@/ui/Icon";
 import { IconButton } from "@/ui/primitives";
 import { Popover } from "@kobalte/core/popover";
-import { createMemo, Show } from "solid-js";
+import { createMemo, lazy, Show } from "solid-js";
+import { editor, environmentEditor } from "@/features/projects/actions";
 import { quietLabel, reopenChat } from "@/features/sidebar/attention";
 import { SessionInfo } from "./SessionInfo";
 import { selectedTarget, setWorkspace, targetMemoOptions, toggleTerminal, toggleRightPanel, workspace } from "./store";
 import { ConversationTabs } from "@/features/transcript/Tabs";
+
+const ActionDialogs = lazy(() => import("@/features/projects/ProjectActions").then((m) => ({ default: m.ActionDialogs })));
 
 export function TopBar(props: { sidebarButton?: boolean; usage?: boolean } = {}) {
   const target = createMemo(selectedTarget, targetMemoOptions);
@@ -41,6 +44,7 @@ export function TopBar(props: { sidebarButton?: boolean; usage?: boolean } = {})
               .map(chat => [chat.id, state.sessions[chat.id]]))}
           />}</Show>
           <SessionInfoToggle />
+          <Show when={editor() || environmentEditor()}><ActionDialogs /></Show>
           <IconButton
             icon="panel-bottom"
             label="Toggle terminal"

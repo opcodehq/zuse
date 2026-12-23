@@ -33,6 +33,7 @@ case "$*" in *--version*) echo '2.1.0'; exit 0;; esac
 IFS= read -r prompt
 reply="ZUSE_PORT is \${ZUSE_PORT:-not set here}."
 printf '%s\\n' '{"type":"system","subtype":"init","session_id":"fixture","model":"fixture","tools":[]}'
+printf '{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"%s"}}}\\n' "$reply"
 printf '{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"%s"}]}}\\n' "$reply"
 printf '{"type":"result","subtype":"success","session_id":"fixture","is_error":false,"result":"%s"}\\n' "$reply"
 `);
@@ -58,7 +59,7 @@ const send = async (text) => {
 };
 const card = `[aria-label="Environment summary"]`;
 const openCard = async () => { await page.press(`[aria-label="Toggle environment summary"]`); await page.waitFor(`!!document.querySelector(${q(card)})`); };
-const closeCard = async () => { if (await page.eval(`!!document.querySelector(${q(card)})`)) { await page.key("Escape", "Escape", 27); await page.waitFor(`!document.querySelector(${q(card)})`); } };
+const closeCard = async () => { if (await page.eval(`!!document.querySelector(${q(card)})`)) { await page.press(`[aria-label="Toggle environment summary"]`); await page.waitFor(`!document.querySelector(${q(card)})`); } };
 const terminalText = `[...document.querySelectorAll(".ws-term-view:not([hidden]) .xterm-rows > div")].map((e) => e.textContent).join("\\n")`;
 const environment = (id) => engine.rpc("GetWorktreeEnvironment", { chatId: id });
 const saveAction = async (label, name, command) => {
@@ -128,7 +129,7 @@ try {
   await page.waitFor(`document.querySelectorAll(".ws-term-tab").length === 2`);
   await sleep(1500);
   await page.eval(`(document.querySelector(".ws-term-view:not([hidden]) textarea").focus(), true)`);
-  await page.type("env | grep ^ZUSE_ | sort");
+  await page.type("clear; env | grep -E '^ZUSE_(PORT|PROJECT_|WORKTREE_)' | sort");
   await page.key("Enter", "Enter", 13);
   await page.waitFor(`${terminalText}.includes("ZUSE_PORT_4=${own.ports[4]}")`);
   await send("Which port do you have now?");
@@ -169,7 +170,8 @@ try {
   console.log("ok", { first: own.ports, second: other.ports, shots });
 } catch (error) {
   await page.screenshot(join(shots, "failure.png")).catch(() => {});
-  console.error(page.errors.join("\n"));
+  console.error(page.errors.join("\n"), engine.log().slice(-4000));
+  console.error(await page.eval(`JSON.stringify({ session: window.__zuse.state.sessions[window.__zuse.view.selectedChatId], transcript: window.__zuse.state.transcript })`).catch(String));
   throw error;
 } finally {
   await page.close();

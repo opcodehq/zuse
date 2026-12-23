@@ -554,9 +554,12 @@ impl Terminals {
 
         // A worktree's own variables, then the caller's.
         let mut variables = zuse_providers::checkout_env::for_directory(cwd);
-        variables.extend(environment.into_iter().flatten().map(|(name, value)| {
-            (name.clone(), value.clone())
-        }));
+        variables.extend(
+            environment
+                .into_iter()
+                .flatten()
+                .map(|(name, value)| (name.clone(), value.clone())),
+        );
 
         let shell = shell.map(str::to_string).unwrap_or_else(selected_shell);
         let shell_name = std::path::Path::new(&shell)
@@ -576,10 +579,7 @@ impl Terminals {
         let (initial_script, bootstrap) = if let Some(command) = command {
             let (suffix, source) = match (shell_name.as_str(), one_shot.is_some()) {
                 ("fish", false) => (".fish", "source \"$ZUSE_ACTION_SCRIPT\"\r"),
-                ("fish", true) => (
-                    ".fish",
-                    "source \"$ZUSE_ACTION_SCRIPT\"; exit $status\r",
-                ),
+                ("fish", true) => (".fish", "source \"$ZUSE_ACTION_SCRIPT\"; exit $status\r"),
                 (_, false) => (".sh", ". \"$ZUSE_ACTION_SCRIPT\"\r"),
                 (_, true) => (".sh", ". \"$ZUSE_ACTION_SCRIPT\"; exit $?\r"),
             };
@@ -595,9 +595,8 @@ impl Terminals {
         };
 
         #[cfg(windows)]
-        let (master, mut child) =
-            windows::open(&shell, cwd, clamp_size(cols, rows), &variables)
-                .map_err(|e| EngineError::Other(format!("could not open Windows terminal: {e}")))?;
+        let (master, mut child) = windows::open(&shell, cwd, clamp_size(cols, rows), &variables)
+            .map_err(|e| EngineError::Other(format!("could not open Windows terminal: {e}")))?;
         #[cfg(not(windows))]
         let (master, mut child) = {
             let pty = native_pty_system();

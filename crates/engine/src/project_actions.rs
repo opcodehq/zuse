@@ -218,9 +218,13 @@ impl ProjectActionsStore {
         project_root: &Path,
         worktree: &Path,
     ) -> Result<WorktreeEnvironment, EngineError> {
-        self.on_environments(project_root, worktree, |environments, project, worktree, settings| {
-            environments.prepare(project, worktree, settings)
-        })
+        self.on_environments(
+            project_root,
+            worktree,
+            |environments, project, worktree, settings| {
+                environments.prepare(project, worktree, settings)
+            },
+        )
         .await
     }
 
@@ -231,9 +235,13 @@ impl ProjectActionsStore {
         project_root: &Path,
         worktree: &Path,
     ) -> Result<WorktreeEnvironment, EngineError> {
-        self.on_environments(project_root, worktree, |environments, project, worktree, settings| {
-            environments.ensure(project, worktree, settings)
-        })
+        self.on_environments(
+            project_root,
+            worktree,
+            |environments, project, worktree, settings| {
+                environments.ensure(project, worktree, settings)
+            },
+        )
         .await
     }
 
@@ -246,10 +254,10 @@ impl ProjectActionsStore {
                     continue;
                 }
                 let settings = self.environment_for(&project);
-                if let Err(error) =
-                    self.inner
-                        .environments
-                        .ensure(&project, &worktree, &settings)
+                if let Err(error) = self
+                    .inner
+                    .environments
+                    .ensure(&project, &worktree, &settings)
                 {
                     tracing::warn!(worktree = %worktree.display(), %error, "worktree has no ports");
                 }
@@ -274,7 +282,12 @@ impl ProjectActionsStore {
         let (project_root, worktree) = (project_root.to_path_buf(), worktree.to_path_buf());
         tokio::task::spawn_blocking(move || {
             let settings = store.environment_for(&project_root);
-            work(&store.inner.environments, &project_root, &worktree, &settings)
+            work(
+                &store.inner.environments,
+                &project_root,
+                &worktree,
+                &settings,
+            )
         })
         .await
         .map_err(|error| EngineError::Other(error.to_string()))?
@@ -621,12 +634,16 @@ async fn run_teardown_within(
         .await;
     let (terminal_id, error) = match result {
         Ok((terminal, CommandEnd::Exited(0))) => (Some(terminal.id), None),
-        Ok((terminal, CommandEnd::Exited(code))) => {
-            (Some(terminal.id), Some(format!("it exited with status {code}")))
-        }
+        Ok((terminal, CommandEnd::Exited(code))) => (
+            Some(terminal.id),
+            Some(format!("it exited with status {code}")),
+        ),
         Ok((terminal, CommandEnd::TimedOut)) => (
             Some(terminal.id),
-            Some(format!("it was stopped after {} seconds", timeout.as_secs())),
+            Some(format!(
+                "it was stopped after {} seconds",
+                timeout.as_secs()
+            )),
         ),
         Err(error) => (None, Some(error.to_string())),
     };
@@ -854,7 +871,9 @@ fn read_project_file(project_root: &Path) -> ProjectFileContents {
     let path = project_root.join(PROJECT_FILE);
     let file = match open_project_file(&path) {
         Ok(file) => file,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return ProjectFileContents::default(),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return ProjectFileContents::default();
+        }
         Err(err) => return project_file_issue(format!("could not read file: {err}")),
     };
     let bytes = match read_project_file_bytes(file) {

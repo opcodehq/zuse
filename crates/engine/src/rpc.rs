@@ -77,7 +77,6 @@ mod voice_chat;
 mod voice_remote;
 mod workspace_authority;
 mod worktree_environment;
-use worktree_environment::{Removal, chat_family};
 use async_trait::async_trait;
 use base64::Engine as _;
 use futures::StreamExt;
@@ -86,6 +85,7 @@ use serde::Deserialize;
 use std::collections::HashSet;
 use std::time::Duration;
 use tokio::sync::watch;
+use worktree_environment::{Removal, chat_family};
 
 use zuse_doc::{MessagePart, SessionCommandPayload};
 use zuse_protocol::chat_queue;

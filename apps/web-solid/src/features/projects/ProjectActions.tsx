@@ -117,9 +117,17 @@ export function ProjectActions(props: {
           </Show>
         </Show>
       </section>
+    </Show>
+  );
+}
+
+/** The dialogs the section opens. Mounted outside the summary card, which closes when a dialog takes focus. */
+export function ActionDialogs() {
+  return (
+    <>
       <EnvironmentEditor />
       <ActionEditor />
-    </Show>
+    </>
   );
 }
 
@@ -171,7 +179,7 @@ function EnvironmentEditor() {
               disabled={draft().saving}
               onInput={(e) => updateEnvironment({ copyFiles: e.currentTarget.value, error: null })}
             />
-            <div class="pj-field-hint">One path per line, from the project folder. Only files Git ignores are copied.</div>
+            <div class="pj-field-hint">One path per line. Only files Git ignores are copied.</div>
             <For each={automatic()}>
               {(row) => (
                 <>
@@ -226,7 +234,7 @@ function EnvironmentEditor() {
   );
 }
 
-/** Add, edit and delete one action. Mounted with the section; also usable on its own. */
+/** Add, edit and delete one action. */
 export function ActionEditor() {
   const current = () => editor();
   return (
