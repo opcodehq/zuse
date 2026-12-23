@@ -1271,9 +1271,14 @@ fn simulate(seed: u64, trail: &mut Vec<String>) -> Vec<StepKind> {
             }
             _ => taken.push(next.kind()),
         }
-        if next == Step::Remove && record.desired.presence == Presence::Archived {
+        // The rule is about a machine that sleeps with the archived work; one
+        // half rebuilt from an archive holds nothing worth keeping.
+        if next == Step::Remove
+            && record.desired.presence == Presence::Archived
+            && world.machine == Machine::Asleep
+        {
             assert!(
-                record.observed.maybe_working || now >= record.desired.keep_until,
+                now >= record.desired.keep_until,
                 "seed {seed}: an archived machine was removed too early"
             );
         }
@@ -1312,6 +1317,7 @@ fn simulate(seed: u64, trail: &mut Vec<String>) -> Vec<StepKind> {
             0 | 1 => continue,
             _ => {}
         }
+        let deleted = record.desired.presence == Presence::Deleted;
         let result = world.act(&next, &mut dice, trouble, deleted);
         let answer = match result {
             Err(cause) => Sighting::StepFailed { id, cause },
