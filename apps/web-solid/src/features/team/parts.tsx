@@ -40,6 +40,29 @@ export function RoleMenu(props: { name: string; role: string; actor: string | nu
   );
 }
 
+/** A small select: the value on its button, the choices in a menu. */
+export function Choice(props: { label: string; value: string; items: { value: string; label: string }[]; onChange: (value: string) => void; disabled?: boolean }) {
+  const current = () => props.items.find(item => item.value === props.value)?.label ?? props.items[0]?.label ?? "";
+  return (
+    <DropdownMenu placement="bottom-start" gutter={4} modal={false}>
+      <DropdownMenu.Trigger class="ws-select" aria-label={`${props.label}: ${current()}`} disabled={props.disabled}>
+        <span>{current()}</span><Icon name="alt-arrow-down" size={12} />
+      </DropdownMenu.Trigger>
+      <DropdownMenu.Portal>
+        <DropdownMenu.Content class="menu ws-choice-menu">
+          <For each={props.items}>
+            {item => (
+              <DropdownMenu.Item class="menu-item" onSelect={() => { if (item.value !== props.value) props.onChange(item.value); }}>
+                <span class="ws-choice">{item.label}</span><Show when={item.value === props.value}><Icon name="check" size={13} /></Show>
+              </DropdownMenu.Item>
+            )}
+          </For>
+        </DropdownMenu.Content>
+      </DropdownMenu.Portal>
+    </DropdownMenu>
+  );
+}
+
 /** A centred state in place of rows: loading, empty, failed or off. */
 export function Blank(props: { title: string; body: string; action?: { label: string; run: () => void; disabled?: boolean } }) {
   return (

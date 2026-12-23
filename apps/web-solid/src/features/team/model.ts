@@ -5,8 +5,8 @@
 export const LEGACY_PERSONAL = "personal";
 export type Role = "owner" | "admin" | "developer" | "billing" | "member";
 
-export interface WorkspaceRow { id: string; name?: string | null; role?: string | null; legacy?: boolean; billingRequired?: boolean }
-export interface Member { id: string; displayName?: string | null; email?: string | null; role: string; status?: string | null }
+export interface WorkspaceRow { id: string; name?: string | null; role?: string | null; legacy?: boolean; billingRequired?: boolean; /** This session has to sign in through the workspace's identity provider. */ ssoRequired?: boolean }
+export interface Member { id: string; userId?: string; displayName?: string | null; email?: string | null; role: string; status?: string | null }
 export interface SentInvitation { id: string; email: string; role?: string | null; state?: string | null; expiresAt?: string | null }
 export interface ReceivedInvitation { id: string; workspaceName?: string | null; inviterName?: string | null; role?: string | null; expiresAt?: string | null }
 export type NewChatSharing = "private" | "workspace-view";

@@ -2,7 +2,8 @@
 // keeps under Cloud and Billing.
 import { navigate } from "@/core/view";
 import { state } from "@/core/store";
-import { owner, ownerKey, signedIn } from "@/features/plugins-cloud/account";
+import { account, owner, ownerKey, signedIn } from "@/features/plugins-cloud/account";
+import { AuditLog } from "./Audit";
 import { Action, ErrorStrip, Group, PageTitle, Row, Segmented } from "@/features/plugins-cloud/ui";
 import { Icon } from "@/ui/Icon";
 import { createEffect, createSignal, For, Match, onCleanup, Show, Switch } from "solid-js";
@@ -16,6 +17,7 @@ import { KeySections } from "./ModelKeys";
 import { PolicySection } from "./ModelPolicy";
 import { loadModels } from "./models-state";
 import { Avatar, Blank } from "./parts";
+import { SecuritySection, SsoRequired, useSsoReturn } from "./Security";
 import { canInvite, currentWorkspaceName, loadInvitations, loadTeam, loadWorkspaceList, role, selectedId, selectedRow, selectWorkspace, setTeam, team, workspaceName } from "./state";
 import "./workspace.css";
 
@@ -25,6 +27,8 @@ const reload = () => { setTeam(draft => { draft.error = null; }); void loadWorks
 
 export function WorkspaceSettings() {
   const [open, setOpen] = createSignal<Open>(null);
+  const [log, setLog] = createSignal(false);
+  useSsoReturn(() => !!account()?.login);
   // Other people join, leave and accept while this page is open.
   const timer = setInterval(() => { if (!team.busy && !document.hidden) void loadTeam(true); }, REFRESH);
   onCleanup(() => clearInterval(timer));
@@ -40,21 +44,25 @@ export function WorkspaceSettings() {
     if (current === "owner") void loadDeletion();
   });
   const none = () => !owner()?.organizationId && !team.rows.length;
+  // An owner still gets the settings, so a broken identity provider can be fixed.
+  const blocked = () => !!owner()?.organizationId && selectedRow()?.ssoRequired === true && role() !== "owner";
   return (
+    <Show when={!(log() && canManage(role()) && !blocked())} fallback={<AuditLog onBack={() => setLog(false)} />}>
     <div class="pc-page">
       <PageTitle title="Workspace" subtitle="Its name, members, defaults and the models people can use." />
       <div class="pc-stack">
         <Show when={team.notice}>{notice => <div class="ws-notice" role="status"><Icon name="check-circle" size={14} />{notice()}</div>}</Show>
-        <Show when={signedIn() && team.loaded && !manage.confirm && !open() ? team.error : null}>
+        <Show when={signedIn() && team.loaded && !blocked() && !manage.confirm && !open() ? team.error : null}>
           {error => <ErrorStrip onDismiss={() => setTeam(draft => { draft.error = null; })}>{error()} <button type="button" class="pc-link-button" onClick={reload}>Try again</button></ErrorStrip>}
         </Show>
-        <Switch fallback={<Page onOpen={setOpen} />}>
+        <Switch fallback={<Page onOpen={setOpen} onAudit={() => setLog(true)} />}>
           <Match when={!signedIn()}>
             <div class="pc-card"><Blank title="Sign in to use workspaces" body="Workspaces share repositories, agents and billing with your team. Sign in from General to create or join one." /></div>
           </Match>
           <Match when={!team.loaded}>
             <div class="pc-card"><Blank title="Loading your workspace" body="Checking your workspaces and invitations…" /></div>
           </Match>
+          <Match when={blocked()}><SsoRequired /><Workspaces onCreate={() => setOpen("create")} /></Match>
           <Match when={none() && team.error && team.available}>
             <div class="pc-card"><Blank title="Couldn't load your workspaces" body={team.error!} action={{ label: "Try again", run: reload }} /></div>
           </Match>
@@ -77,10 +85,11 @@ export function WorkspaceSettings() {
       <Show when={open() === "invite"}><InviteDialog onClose={() => setOpen(null)} /></Show>
       <Show when={open() === "create"}><CreateDialog onClose={() => setOpen(null)} /></Show>
     </div>
+    </Show>
   );
 }
 
-function Page(props: { onOpen: (open: Open) => void }) {
+function Page(props: { onOpen: (open: Open) => void; onAudit: () => void }) {
   const inTeam = () => !!owner()?.organizationId;
   const admin = () => canManage(role());
   const members = () => team.team?.members?.length ?? 0;
@@ -105,6 +114,7 @@ function Page(props: { onOpen: (open: Open) => void }) {
           <Defaults />
           <Show when={canRun(role())}><PolicySection /><KeySections /></Show>
           <Show when={canBill(role())}><LimitsSection /></Show>
+          <Show when={admin()}><SecuritySection onAudit={() => props.onAudit()} /></Show>
         </Show>
       </Show>
       <Workspaces onCreate={() => props.onOpen("create")} />
