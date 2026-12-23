@@ -315,7 +315,7 @@ fn open_cloud_here(
     cx: &mut TestAppContext,
 ) -> (super::super::cloud::test_chat::Chat, Entity<AppState>) {
     let chat = super::super::cloud::test_chat::Chat::new(cx);
-    let engine = chat.engine.clone();
+    let engine = chat.controller.engine();
     let here = cx.new(|_| {
         let mut state = AppState::new();
         state.set_test_engine(engine);
@@ -354,7 +354,7 @@ fn a_crash_between_handing_over_and_hearing_back_leaves_one_message_and_no_draft
 
     // It crashes here: the engine has the message, the app never heard.
     launch(dir.path(), cx);
-    let (mut chat, _here) = open_cloud_here(cx);
+    let (mut chat, here) = open_cloud_here(cx);
     let (request, again) = chat.handed_over(cx);
     assert_eq!(again.submit.message_id, sent.submit.message_id);
     assert_eq!(again.submit.content.text, "Ship it");
@@ -367,11 +367,10 @@ fn a_crash_between_handing_over_and_hearing_back_leaves_one_message_and_no_draft
     assert_eq!((records(dir.path()), messages(dir.path())), (1, 0));
 
     // The run after that has nothing to hand over.
-    for f in draft_folders(&dir.path().join(DIRECTORY)) { eprintln!("DBG before {:?} {:?}", f, std::fs::read_dir(&f).unwrap().flatten().map(|e| e.file_name()).collect::<Vec<_>>()); if let Ok(t)=std::fs::read_to_string(f.join(FILE)) { eprintln!("DBG {t}"); } }
+    drop(here);
+    cx.run_until_parked();
     launch(dir.path(), cx);
     let (mut chat, _here) = open_cloud_here(cx);
-    for f in draft_folders(&dir.path().join(DIRECTORY)) { eprintln!("DBG after {:?} {:?}", f, std::fs::read_dir(&f).unwrap().flatten().map(|e| e.file_name()).collect::<Vec<_>>()); }
-    chat.composer.read_with(cx, |c, _| { eprintln!("DBG home {:?} key {:?}", c.kept.home, c.current_key); for (k,p) in &c.kept.places { eprintln!("DBG place {k:?} folder {:?} reading {:?}", p.folder, p.reading); } });
     let asked = std::iter::from_fn(|| chat.next(cx)).collect::<Vec<_>>();
     assert!(
         asked

@@ -25,8 +25,8 @@ pub(crate) fn refused(params: &Value, code: &str) -> Value {
 pub(in crate::composer) struct Chat {
     pub(in crate::composer) composer: Entity<Composer>,
     pub(in crate::composer) state: Entity<AppState>,
-    /// The engine the test plays.
-    pub(in crate::composer) engine: crate::state::EngineHandle,
+    /// The engine the test plays, as cloud work holds it.
+    pub(in crate::composer) controller: crate::state::Controller,
     requests: tokio::sync::mpsc::Receiver<String>,
     replies: tokio::sync::mpsc::Sender<String>,
     /// The read of what the engine says of the chat, which stays open.
@@ -167,7 +167,7 @@ impl Chat {
         let chat = Self {
             composer,
             state,
-            engine: engine.clone(),
+            controller: engine.clone().into(),
             requests,
             replies,
             runtime,
