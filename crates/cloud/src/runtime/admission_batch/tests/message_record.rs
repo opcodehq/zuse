@@ -206,6 +206,30 @@ async fn a_message_sent_at_once_has_a_record_and_the_same_one_again_is_not_a_sec
     f.close().await;
 }
 
+/// A person stopped a turn, which pauses the queue, and the computer fell
+/// asleep. The message they send next is what resumes the queue: it starts
+/// the computer too, and is never sealed for one that stays asleep.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_message_sent_after_a_stop_wakes_its_sleeping_computer() {
+    let f = idle().await;
+    sqlx::query(
+        "UPDATE zuse_rust_task_command_sessions SET queue_paused=true WHERE workspace_id=$1",
+    )
+    .bind(WS)
+    .execute(&f.pool)
+    .await
+    .unwrap();
+    sleep(&f, "pause", "paused").await;
+    let mut request = run("run:after-stop", &[]);
+    request.wake = w::WakePolicy::ExplicitResume;
+    let accepted = send(&f, request, f.now).await.unwrap();
+    assert_eq!(wakes(&f).await, 1, "{accepted}");
+    assert_eq!(accepted["wake"]["state"], "waking");
+    assert_eq!(count(&f, "SELECT count(*) FROM zuse_rust_task_command_sessions WHERE workspace_id=$1 AND queue_paused").await, 0);
+    f.close().await;
+}
+
 #[tokio::test]
 #[ignore = "requires explicit isolated localhost PostgreSQL"]
 async fn a_message_whose_wake_fails_waits_and_wakes_the_computer_once_it_can() {
@@ -2009,7 +2033,8 @@ async fn a_wake_that_fails_is_asked_three_times_then_the_computer_needs_attentio
     assert_eq!(wakes(&f).await, 0);
     assert_eq!(wake_tries(&f, "m1").await.0, 3);
     assert_eq!(shown(&f, "m1").await, attention, "still said so");
-    // Removed and sent again, it is a new wish.
+    // Removed, its id is spent; the same words sent as a new message are a
+    // new wish.
     let revision = stored(&f, "m1").await["revision"].as_i64().unwrap();
     let remove = w::Request {
         command_id: "remove".into(),
@@ -2022,11 +2047,11 @@ async fn a_wake_that_fails_is_asked_three_times_then_the_computer_needs_attentio
         },
     };
     send(&f, remove, f.now + 1_000_001).await.unwrap();
-    let mut again = queue("m1", "Hello again");
-    again.command_id = "c:m1:again".into();
-    send(&f, again, f.now + 1_000_002).await.unwrap();
+    send(&f, queue("m2", "Hello again"), f.now + 1_000_002)
+        .await
+        .unwrap();
     assert_eq!(wakes(&f).await, 1);
-    assert_eq!(wake_tries(&f, "m1").await, (1, Some(f.now + 1_030_002)));
+    assert_eq!(wake_tries(&f, "m2").await, (1, Some(f.now + 1_030_002)));
     f.close().await;
 }
 

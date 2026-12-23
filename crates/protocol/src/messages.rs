@@ -240,6 +240,10 @@ pub struct Refusal {
     /// As [`Receipt::reference`], when the refusal is about one message.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reference: Option<String>,
+    /// For [`RefusalReason::FileMissing`]: the asset ids of the message's
+    /// files the server no longer holds. Empty when it can't say which.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub missing: Vec<String>,
 }
 /// What a reply to a [`Submit`] or an [`Act`] is.
 #[derive(Clone, Debug, PartialEq, Eq)]
