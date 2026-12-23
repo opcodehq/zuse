@@ -1620,7 +1620,7 @@ async fn an_interrupted_message_with_files_runs_again_with_them() {
     }
 
     // Expired while it was interrupted: it says so and offers no Retry.
-    let gone = "UPDATE zuse_rust_launch_assets SET state='released' WHERE workspace_id=$1";
+    let gone = "UPDATE zuse_rust_launch_assets SET state='released',release_reason='expired',released_at=1 WHERE workspace_id=$1 AND state='ready'";
     let file = upload(&f.control, "expired", f.now).await;
     send(&f, run("run:old", &[&file]), f.now + 6).await.unwrap();
     execute(&f.control, "run:old", &[E::Starting, E::Running], f.now + 6).await;
