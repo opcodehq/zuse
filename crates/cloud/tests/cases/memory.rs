@@ -96,13 +96,24 @@ impl RetainedProvider for MemoryFixture {
         }
     }
 }
+/// One worker look, as the product worker takes it: a job runs when it is due.
+///
+/// Every claim is one of the job's attempts. Forcing the job due before each
+/// look spent the pause's 120 attempts in about six seconds, less than the
+/// gateway lease renewal that tells the guest to park can take.
 async fn memory_tick(api: &GuestApi, provider: &MemoryFixture) {
-    sqlx::query("UPDATE zuse_rust_jobs SET due_at=0 WHERE kind='workspace-lifecycle' AND state NOT IN ('completed','cancelled')")
-        .execute(&api.pool).await.unwrap();
-    api.control
+    let step = api
+        .control
         .lifecycle_once(provider, chrono::Utc::now().timestamp_millis())
-        .await
-        .unwrap();
+        .await;
+    let Err(error) = step else { return };
+    // The guest's own receipt completes the operation's job. A step that was
+    // in flight then loses its lease, which is the fence working: the product
+    // worker drops that step too.
+    assert_eq!(error.code, "cloud_lifecycle_fenced", "{error:?}");
+    let job: String = sqlx::query_scalar("SELECT j.state FROM zuse_rust_jobs j JOIN api_cloud_workspaces w ON w.workspace_id=j.resource_id WHERE w.workspace_id='ws-bob' AND j.kind='workspace-lifecycle' AND j.payload->>'operationId'=w.request_config#>>'{rustLifecycleOperation,id}'")
+        .fetch_one(&api.pool).await.unwrap();
+    assert_eq!(job, "completed", "only a completed operation fences its step");
 }
 #[tokio::test]
 #[ignore = "requires isolated localhost PostgreSQL and current packaged guest"]
