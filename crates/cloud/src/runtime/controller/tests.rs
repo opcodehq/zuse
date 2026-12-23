@@ -21,6 +21,7 @@ struct Box1 {
     sleeps: AtomicUsize,
     wakes: AtomicUsize,
     launches: AtomicUsize,
+    deletes: AtomicUsize,
     /// The next wake happens, and its answer is lost.
     lose_wake: AtomicBool,
     launch_exit: AtomicI32,
@@ -32,6 +33,9 @@ impl Provider for Box1 {
         ProviderId::Boxd
     }
     async fn inspect(&self, id: &str) -> Result<Option<Machine>, ProviderError> {
+        if self.deletes.load(SeqCst) > 0 {
+            return Ok(None);
+        }
         Ok(Some(Machine {
             id: id.into(),
             name: id.into(),
@@ -59,8 +63,9 @@ impl Provider for Box1 {
         }
         Ok(done(id, DesiredState::Running))
     }
-    async fn delete(&self, _: &str) -> Result<ProviderOperation, ProviderError> {
-        unreachable!()
+    async fn delete(&self, id: &str) -> Result<ProviderOperation, ProviderError> {
+        self.deletes.fetch_add(1, SeqCst);
+        Ok(done(id, DesiredState::Deleted))
     }
     async fn operation(&self, o: &ProviderOperation) -> Result<OperationState, ProviderError> {
         // Without its id it cannot say what became of an operation.
@@ -148,6 +153,7 @@ impl World {
                 sleeps: AtomicUsize::new(0),
                 wakes: AtomicUsize::new(0),
                 launches: AtomicUsize::new(0),
+                deletes: AtomicUsize::new(0),
                 lose_wake: AtomicBool::new(false),
                 launch_exit: AtomicI32::new(0),
             }),
@@ -192,6 +198,7 @@ impl World {
         let _ = r.idle_sleep_once(clock()).await.unwrap();
         r.settle_stale_lifecycle(clock()).await.unwrap();
         r.recreation_once(clock()).await.unwrap();
+        r.runtime_repair_once(&adapter, clock()).await.unwrap();
         r.recovery_once(&adapter, clock()).await.unwrap();
         let _ = r.lifecycle_once(&adapter, clock()).await.unwrap();
         let _ = r.delete_once(&adapter, clock()).await.unwrap();
@@ -444,6 +451,194 @@ async fn an_older_supervisor_leaves_its_computer_with_the_older_code() {
             .await
             .unwrap()
     );
+    w.close().await;
+}
+
+struct Bucket;
+#[async_trait::async_trait]
+impl crate::objects::Objects for Bucket {
+    async fn get(&self, _: &str) -> Result<Option<Vec<u8>>, ApiError> {
+        Ok(None)
+    }
+    async fn put(&self, _: &str, _: &[u8]) -> Result<(), ApiError> {
+        Ok(())
+    }
+    fn supports_purge(&self) -> bool {
+        true
+    }
+    async fn purge_prefix(&self, _: &str) -> Result<bool, ApiError> {
+        Ok(true)
+    }
+}
+fn bob() -> crate::access::Access {
+    crate::access::Access {
+        actor: crate::auth::Principal {
+            account_id: "user-bob".into(),
+        },
+        scope: crate::access::Scope::Personal,
+        owner_id: "user-bob".into(),
+        membership: None,
+    }
+}
+
+/// Delete, from the owner's click to the tombstone, without the older worker.
+#[tokio::test]
+#[ignore = "requires isolated localhost PostgreSQL"]
+async fn a_delete_is_carried_out_by_the_controller_alone() {
+    let mut w = World::new(0).await;
+    w.run(deletion::MIGRATION).await;
+    w.runtime.transcript_objects = Some(Arc::new(Bucket));
+    w.mode(Mode::Controller).await;
+    w.runtime
+        .delete_workspace("ws-bob", &bob(), None, clock())
+        .await
+        .unwrap();
+    let before = w.rows().await;
+    w.older_round().await;
+    assert_eq!(w.rows().await, before);
+    assert_eq!(
+        w.machine.deletes.load(SeqCst),
+        0,
+        "deleted by the older code"
+    );
+    w.turns().await;
+    assert_eq!(w.row().await["state"], "deleted");
+    assert_eq!((w.machine.deletes.load(SeqCst), w.asked()), (1, (0, 0)));
+    // And stays so.
+    w.turns().await;
+    assert_eq!(w.machine.deletes.load(SeqCst), 1);
+    w.close().await;
+}
+
+/// An archived computer keeps its machine asleep until its retention ends;
+/// then its backup begins, once.
+#[tokio::test]
+#[ignore = "requires isolated localhost PostgreSQL"]
+async fn an_archived_computer_is_backed_up_when_its_retention_ends() {
+    let w = World::new(2 * HOUR).await;
+    w.run("ALTER TABLE api_cloud_workspaces ADD COLUMN IF NOT EXISTS machine_delete_due_at bigint")
+        .await;
+    w.mode(Mode::Controller).await;
+    w.asleep().await;
+    let backups = async || -> i64 {
+        sqlx::query_scalar("SELECT count(*) FROM zuse_rust_recovery_operations")
+            .fetch_one(&w.pool)
+            .await
+            .unwrap()
+    };
+    let archived = async |due: i64| {
+        sqlx::query("UPDATE api_cloud_workspaces SET state='archived',desired_state='archived',archive_requested_at=$1-1000,archive_delete_at=$1,machine_delete_due_at=$1,revision=revision+1")
+            .bind(due).execute(&w.pool).await.unwrap();
+    };
+    archived(clock() + HOUR).await;
+    w.turns().await;
+    assert_eq!((backups().await, w.asked()), (0, (1, 0)));
+    archived(clock() - 1_000).await;
+    w.older_round().await;
+    assert_eq!(backups().await, 0, "backed up by the older code");
+    w.turns().await;
+    assert_eq!(backups().await, 1);
+    assert_eq!(
+        w.machine.deletes.load(SeqCst),
+        0,
+        "removed before its backup"
+    );
+    w.close().await;
+}
+
+/// A rebuild and a repair run their own phases. Only the controller moves
+/// them on, and a computer goes back to the older code in the middle of one.
+#[tokio::test]
+#[ignore = "requires isolated localhost PostgreSQL"]
+async fn a_rebuild_goes_on_under_whoever_runs_the_computer() {
+    let w = World::new(0).await;
+    w.mode(Mode::Controller).await;
+    let phase = async || -> String {
+        sqlx::query_scalar("SELECT phase FROM zuse_rust_computer_recreations")
+            .fetch_one(&w.pool)
+            .await
+            .unwrap()
+    };
+    let key = uuid::Uuid::new_v4().to_string();
+    w.runtime
+        .recreate_computer("ws-bob", &bob(), &key, None, clock())
+        .await
+        .unwrap();
+    w.turns().await;
+    assert_eq!((phase().await.as_str(), w.asked()), ("quiescing", (0, 0)));
+    w.guest("quiesced").await;
+    let before = w.rows().await;
+    w.run("UPDATE zuse_rust_computer_recreations SET due_at=0")
+        .await;
+    w.older_round().await;
+    assert_eq!(w.rows().await, before);
+    for _ in 0..4 {
+        w.run("UPDATE zuse_rust_computer_recreations SET due_at=0")
+            .await;
+        w.turns().await;
+    }
+    assert_eq!(w.asked().0, 1, "asleep before its backup");
+    assert_eq!(phase().await, "archiving");
+    w.controller
+        .apply_rollout(Switch::Off, clock())
+        .await
+        .unwrap();
+    let before = w.rows().await;
+    w.run("UPDATE zuse_rust_computer_recreations SET due_at=0")
+        .await;
+    w.older_round().await;
+    assert_ne!(w.rows().await, before, "nobody goes on with it");
+    w.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires isolated localhost PostgreSQL"]
+async fn a_repair_goes_on_under_whoever_runs_the_computer() {
+    let w = World::new(0).await;
+    w.run(include_str!("../../../migrations/0021_runtime_repairs.sql"))
+        .await;
+    w.run("UPDATE api_cloud_workspaces SET request_config=request_config||'{\"rustRuntimeRepairVersion\":1,\"rustRuntimeSupervisorVersion\":1}'").await;
+    w.mode(Mode::Controller).await;
+    let mut tx = w.pool.begin().await.unwrap();
+    let (row, generation, _) = locked_workspace(&mut tx, "ws-bob").await.unwrap();
+    w.runtime
+        .start_runtime_repair_tx(&mut tx, &row, generation, "user-bob", "again", clock())
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let tries = async || -> i32 {
+        w.run("UPDATE zuse_rust_jobs SET due_at=0 WHERE state='pending'")
+            .await;
+        sqlx::query_scalar("SELECT attempts FROM zuse_rust_jobs WHERE kind='workspace-repair' OR kind LIKE '%repair%'")
+            .fetch_one(&w.pool)
+            .await
+            .unwrap()
+    };
+    w.older_round().await;
+    assert_eq!(tries().await, 0, "taken by the older worker");
+    w.run("UPDATE zuse_rust_computers SET due_at=0").await;
+    assert!(
+        w.runtime
+            .controller_once(&w.controller, &w.machine, clock)
+            .await
+            .unwrap()
+    );
+    let mine = tries().await;
+    assert!(mine >= 1);
+    // It was neither idled nor woken around the repair.
+    assert_eq!(w.asked(), (0, 0));
+    w.controller
+        .apply_rollout(Switch::Off, clock())
+        .await
+        .unwrap();
+    let _ = w
+        .runtime
+        .runtime_repair_once(
+            &provider::RuntimeProvider::new(w.machine.clone(), "default".into()),
+            clock(),
+        )
+        .await;
+    assert!(tries().await > mine, "nobody goes on with it");
     w.close().await;
 }
 

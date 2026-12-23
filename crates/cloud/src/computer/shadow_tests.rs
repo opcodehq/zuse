@@ -210,6 +210,71 @@ fn a_rebuild_is_one_thing_through_all_its_phases() {
     assert_eq!(rows.read(IDLE, NOW).reference, "x");
 }
 
+/// 2026-11-24 and 2026-12-21: an update that works at first, and a wake after
+/// it that fails. Only a version that cannot start is replaced.
+#[test]
+fn a_failed_update_is_restored_for_the_same_reasons_only() {
+    let mut rows = serving();
+    // The swap, and the new version serving.
+    rows.swapping = Some(NEWER.into());
+    agrees(&rows, NOW, Doing::Updating);
+    rows.swapping = None;
+    configure(
+        &mut rows,
+        "runtimeRelease",
+        json!({"sha256": NEWER, "previousSha256": RELEASE}),
+    );
+    agrees(&rows, NOW + 1_000, Doing::Nothing);
+
+    // It slept; a message wakes it, and its start fails.
+    let sent = NOW + 60 * MINUTE;
+    operation(&mut rows, "r", "message", "resume", "launching", sent);
+    set(
+        &mut rows,
+        json!({"state": "provisioning", "runtime_state": "offline", "last_activity_at": sent}),
+    );
+    rows.commands = json!({"queuedAt": sent, "lastAt": sent});
+    let step_after = |rows: &mut Rows, code: &str| {
+        rows.jobs = json!([{"kind": "workspace-lifecycle", "state": "pending", "attempts": 1,
+            "error": code, "createdAt": sent, "updatedAt": sent + 1_000}]);
+        let now = sent + 10_000;
+        agrees(rows, now, Doing::Starting);
+        let reading = rows.read(IDLE, now);
+        step(&reading.record.desired, &reading.record.observed, now).step
+    };
+    let restore = Some(Step::Restore {
+        to: Sha256::try_from(RELEASE.to_owned()).unwrap(),
+    });
+    for code in ["launcher_harness_release_refused", "launcher_exit_126"] {
+        assert_eq!(step_after(&mut rows, code), restore, "{code}");
+    }
+    for code in [
+        "runtime_supervisor_resume_unconfirmed",
+        "launcher_exit_137",
+        "cloud_retained_provider_failed",
+        "a_code_from_the_future",
+    ] {
+        assert!(
+            matches!(step_after(&mut rows, code), Some(Step::Start { .. })),
+            "{code}"
+        );
+    }
+    // The previous version is back and serves: nothing is left to do.
+    configure(&mut rows, "runtimeRelease", json!({"sha256": RELEASE}));
+    configure(
+        &mut rows,
+        "runtimeCredentialExpiresAtMs",
+        json!(sent + 30 * MINUTE),
+    );
+    rows.operation["phase"] = json!("ready");
+    rows.jobs = json!([]);
+    set(
+        &mut rows,
+        json!({"state": "ready", "runtime_state": "online"}),
+    );
+    agrees(&rows, sent + MINUTE, Doing::Nothing);
+}
+
 /// Whatever the rows say, reading them neither panics nor invents work.
 #[test]
 fn any_row_can_be_read() {
