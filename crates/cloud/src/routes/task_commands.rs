@@ -1,7 +1,8 @@
 //! Authenticated API command plane. No handler acquires a runtime connection.
 use super::*;
 use axum::extract::rejection::QueryRejection;
-use zuse_protocol::messages::{Act, ReadQuery, Receipt, Records, Submit};
+use crate::runtime::messages::refusal;
+use zuse_protocol::messages::{Act, ReadQuery, Receipt, Records, RefusalReason, Submit, Verb};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -126,6 +127,14 @@ impl IntoResponse for NotTaken {
 fn not_taken(message: Option<&str>) -> impl FnOnce(ApiError) -> NotTaken + '_ {
     move |error| NotTaken(crate::runtime::messages::refusal::reply(error, message))
 }
+/// The asset ids of the files a message carries.
+fn files_of(content: &zuse_protocol::messages::Content) -> Vec<String> {
+    content
+        .attachments
+        .iter()
+        .map(|file| file.asset_id.clone())
+        .collect()
+}
 /// What every sender reads as malformed, never as a reason to send again.
 fn malformed<T>(body: Result<Json<T>, JsonRejection>) -> Result<T, ApiError> {
     body.map(|Json(body)| body)
@@ -153,8 +162,9 @@ pub(super) async fn message_submit(
         .map_err(not_taken(None))?;
     let submit = malformed(body).map_err(not_taken(None))?;
     let message = submit.message_id.clone();
-    let receipt = runtime(&state)
-        .map_err(not_taken(Some(&message)))?
+    let files = files_of(&submit.content);
+    let control = runtime(&state).map_err(not_taken(Some(&message)))?;
+    let receipt = match control
         .message_submit(
             &id,
             &access,
@@ -163,7 +173,13 @@ pub(super) async fn message_submit(
             chrono::Utc::now().timestamp_millis(),
         )
         .await
-        .map_err(not_taken(Some(&message)))?;
+    {
+        Ok(receipt) => receipt,
+        Err(error) => {
+            let refusal = control.refusal(&id, &error, Some(&message), &files).await;
+            return Err(NotTaken(refusal::reply_with(error, refusal)));
+        }
+    };
     after_message(&state, &id, &session, &receipt);
     Ok(Json(receipt))
 }
@@ -179,8 +195,8 @@ pub(super) async fn message_act(
         .await
         .map_err(not_taken(None))?;
     let act = malformed(body).map_err(not_taken(Some(&message)))?;
-    let receipt = runtime(&state)
-        .map_err(not_taken(Some(&message)))?
+    let control = runtime(&state).map_err(not_taken(Some(&message)))?;
+    let receipt = match control
         .message_act(
             &id,
             &access,
@@ -190,7 +206,42 @@ pub(super) async fn message_act(
             chrono::Utc::now().timestamp_millis(),
         )
         .await
-        .map_err(not_taken(Some(&message)))?;
+    {
+        Ok(receipt) => receipt,
+        Err(error) => {
+            let files = match &act.verb {
+                Verb::Edit { content } => files_of(content),
+                // The files the message already has, when one of them is
+                // why it can't run again.
+                _ if refusal::refusal_of(&error, None)
+                    .is_some_and(|refusal| refusal.reason == RefusalReason::FileMissing) =>
+                {
+                    let named = ReadQuery {
+                        since: None,
+                        ids: Some(message.clone()),
+                        limit: None,
+                    };
+                    control
+                        .message_records(&id, &access, &session, &named)
+                        .await
+                        .ok()
+                        .and_then(|read| read.records.into_iter().next())
+                        .map(|record| {
+                            record
+                                .input
+                                .attachments
+                                .into_iter()
+                                .map(|file| file.asset_id)
+                                .collect()
+                        })
+                        .unwrap_or_default()
+                }
+                _ => vec![],
+            };
+            let refusal = control.refusal(&id, &error, Some(&message), &files).await;
+            return Err(NotTaken(refusal::reply_with(error, refusal)));
+        }
+    };
     after_message(&state, &id, &session, &receipt);
     Ok(Json(receipt))
 }
