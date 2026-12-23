@@ -539,7 +539,9 @@ pub(super) fn trigger_detail(t: &a::AutomationTrigger) -> String {
                 .events
                 .iter()
                 .map(|event| match event.as_str() {
+                    "labeled" if rules.labels.is_empty() => "labeled".to_owned(),
                     "labeled" => format!("labeled {}", rules.labels.join(" or ")),
+                    "status" if rules.statuses.is_empty() => "moved to a status".to_owned(),
                     "status" => format!("moved to {}", rules.statuses.join(" or ")),
                     _ => "assigned to me".to_owned(),
                 })
@@ -770,6 +772,10 @@ mod status_tests {
         assert_eq!(
             issue_error(&rules),
             Some("Enter the statuses that start a run.")
+        );
+        assert_eq!(
+            describe_trigger(&a::AutomationTrigger::Jira(rules.clone())),
+            "Jira issue assigned to me or moved to a status"
         );
         rules.statuses = vec!["To Do".into()];
         rules.projects = vec!["WEB".into()];

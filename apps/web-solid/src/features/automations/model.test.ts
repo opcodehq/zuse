@@ -10,6 +10,7 @@ const row = (patch: Partial<Automation>): Automation => ({ id: "a", revision: 1,
 describe("issue triggers", () => {
   test("read as a sentence", () => {
     assert.equal(describeTriggers([{ ...(newTrigger("jira") as IssueTrigger), events: ["assigned", "status"], statuses: ["To Do"], projects: ["WEB"] }]), "Jira issue assigned to me or moved to To Do in WEB");
+    assert.equal(describeTriggers([{ ...(newTrigger("linear") as IssueTrigger), events: ["labeled", "status"], labels: [], statuses: [] }]), "Linear issue labeled or moved to a status");
     assert.equal(describeTriggers([{ ...(newTrigger("linear") as IssueTrigger), events: ["labeled"], labels: ["bug", "agent"] }]), "Linear issue labeled bug or agent");
   });
   test("comment on the issue unless turned off", () => {

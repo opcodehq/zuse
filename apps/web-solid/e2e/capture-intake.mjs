@@ -105,6 +105,8 @@ try {
   await engine.rpc("Mutate", { op: "createSpace", spaceId: "storefront", deviceId, path: project, name: "storefront", gitDetected: true });
 
   const shot = async (name) => { await sleep(500); await page.screenshot(join(out, `${name}.png`)); console.log(name); };
+  // A row offers its account; a chat in the sidebar may carry the same words.
+  const offers = (label) => `[...document.querySelectorAll(".am-page button")].some(e => e.textContent.trim() === ${JSON.stringify(label)})`;
   const has = (text) => `document.body.innerText.includes(${JSON.stringify(text)})`;
   const button = (label) => `[...document.querySelectorAll('button,[role=menuitem],[role=menuitemcheckbox],[role=option],[role=switch],a')].filter(e => e.offsetParent !== null || e.closest('[role=dialog]')).findLast(e => (e.getAttribute('aria-label') ?? e.textContent).trim() === ${JSON.stringify(label)} || e.textContent.trim() === ${JSON.stringify(label)})`;
   const press = async (label) => {
@@ -148,6 +150,7 @@ try {
   await page.waitFor(has("Start on My Jira Issues"));
   await press("Template category");
   await press("Project Management");
+  await page.call("Input.dispatchMouseEvent", { type: "mouseMoved", x: 836, y: 780, button: "none" });
   await shot("01-templates-for-linear-and-jira");
 
   // 2. A Jira trigger in the automation editor.
@@ -162,7 +165,7 @@ try {
 
   // 3. No account yet: the row offers to connect one and says why when pointed at.
   await until(async () => (await row("Start on My Jira Issues"))?.problemAccount === "jira", "the missing account");
-  await page.waitFor(has("Connect Jira"), 30000);
+  await page.waitFor(offers("Connect Jira"), 30000);
   await hover("Connect Jira");
   await shot("03-the-automation-asks-for-the-account");
 
@@ -244,7 +247,7 @@ try {
   trackers.signOut("jira");
   await press("Automations");
   await until(async () => /sign in again/.test(await problem("Start on My Jira Issues") ?? ""), "the expired account", 150);
-  await page.waitFor(has("Connect Jira"), 30000);
+  await page.waitFor(offers("Connect Jira"), 30000);
   await hover("Connect Jira");
   await shot("11-the-account-needs-signing-in-again");
   trackers.signIn();

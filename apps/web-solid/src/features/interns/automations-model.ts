@@ -102,7 +102,7 @@ export function triggerDetail(trigger: Trigger, here = localTimezone()): string 
     }
     case "linear":
     case "jira": {
-      const when = trigger.events.map(event => event === "labeled" ? `labeled ${trigger.labels.join(" or ")}` : event === "status" ? `moved to ${trigger.statuses.join(" or ")}` : "assigned to me").join(" or ");
+      const when = trigger.events.map(event => event === "labeled" ? `labeled ${trigger.labels.join(" or ")}`.trim() : event === "status" ? `moved to ${trigger.statuses.join(" or ") || "a status"}` : "assigned to me").join(" or ");
       return `issue ${when}${trigger.projects.length ? ` in ${trigger.projects.join(", ")}` : ""}`;
     }
     case "manual": return "Started by hand";
