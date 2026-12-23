@@ -2512,6 +2512,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
                         if (current == sessionGeneration && draftRevision == submittedInputs.draftRevision) {
                             draft = text
                             attachments.addAll(0, refs)
+                            scheduleInputs()
                         }
                         throw failure
                     }
