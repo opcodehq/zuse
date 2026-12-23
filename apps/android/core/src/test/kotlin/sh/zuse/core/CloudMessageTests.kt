@@ -172,6 +172,7 @@ class CloudMessageTests {
     @Test
     fun `every code reads as the shared table says, with its code and reference`() {
         assertEquals(trace("codes").associate { it.text("code")!! to it.text("text")!! }, MessageCodes.texts)
+        assertEquals(trace("codes").filter { it.text("class") == "waiting" }.map { it.text("code")!! }.toSet(), MessageCodes.waiting)
         val reference = CloudMessages.reference("m-1")
         val refused = OutboxRow("m-1", "w", "s", "{}", "Hi", refusal = OutboxRow.Refusal("file-missing", "cloud_asset_not_found"))
         assertEquals("An attached file is no longer available. Attach it again. (file-missing) Reference: $reference", refused.detail)

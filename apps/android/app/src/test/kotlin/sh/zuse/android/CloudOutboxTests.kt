@@ -421,6 +421,11 @@ class CloudOutboxTests {
             "A plan or more credits are needed to run this. (plan-or-credits-needed) Reference: ${CloudMessages.reference("m1")}",
             model.recordedMessages.single().personNotice,
         )
+        // A reason this app has never heard of is still said, in the server's word.
+        needs["m1"] = "solar-flare"
+        until("says the new reason") {
+            model.recordedMessages.singleOrNull()?.personNotice == "Something went wrong (solar-flare) Reference: ${CloudMessages.reference("m1")}"
+        }
         // Waiting for nothing but its computer, it says nothing.
         needs["m1"] = "computer-asleep"
         states["m2"] = "accepted"

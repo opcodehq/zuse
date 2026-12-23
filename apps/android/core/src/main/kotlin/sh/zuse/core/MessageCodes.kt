@@ -43,6 +43,9 @@ object MessageCodes {
             "signed-out" to "You are signed out. Sign in to send this.",
         )
 
+    /** The held reasons that clear by themselves (class `waiting` of the same table): nothing for a person to do. */
+    val waiting: Set<String> = emptySet()
+
     /** Shaped like a code: anything else is some error's text and is never shown as one. */
     fun valid(code: String): Boolean = code.length in 1..64 && code.all { it in 'a'..'z' || it in '0'..'9' || it == '_' || it == '-' }
 
