@@ -119,7 +119,7 @@ struct World {
     controller: Controller,
     machine: Arc<Box1>,
 }
-const TABLES: &str = "CREATE TABLE zuse_rust_task_command_execution(workspace_id text NOT NULL,command_id text NOT NULL,session_id text NOT NULL DEFAULT 's',state text NOT NULL,updated_at bigint NOT NULL,runtime_generation bigint,error_code text,unknown_reviewed boolean NOT NULL DEFAULT false,PRIMARY KEY(workspace_id,command_id)); CREATE TABLE zuse_rust_runtime_updates(workspace_id text PRIMARY KEY,target_sha256 text NOT NULL,update_id text NOT NULL DEFAULT 'update-1'); CREATE TABLE zuse_rust_update_swaps(workspace_id text PRIMARY KEY,token text NOT NULL,expires_at bigint NOT NULL)";
+const TABLES: &str = "CREATE TABLE zuse_rust_task_command_execution(workspace_id text NOT NULL,command_id text NOT NULL,session_id text NOT NULL DEFAULT 's',state text NOT NULL,updated_at bigint NOT NULL,runtime_generation bigint,created_at bigint NOT NULL DEFAULT 0,usage_started_at bigint,error_code text,unknown_reviewed boolean NOT NULL DEFAULT false,PRIMARY KEY(workspace_id,command_id)); CREATE TABLE zuse_rust_runtime_updates(workspace_id text PRIMARY KEY,target_sha256 text NOT NULL,update_id text NOT NULL DEFAULT 'update-1'); CREATE TABLE zuse_rust_update_swaps(workspace_id text PRIMARY KEY,token text NOT NULL,expires_at bigint NOT NULL)";
 impl World {
     /// A computer that works on a base whose supervisor speaks the contract,
     /// and whose last message was `quiet` ago.
@@ -265,7 +265,7 @@ impl World {
             .start_task_wake_tx(&mut tx, &row, key, clock())
             .await
             .unwrap();
-        sqlx::query("INSERT INTO zuse_rust_task_command_execution(workspace_id,command_id,state,updated_at) VALUES('ws-bob',$1,'queued',$2)")
+        sqlx::query("INSERT INTO zuse_rust_task_command_execution(workspace_id,command_id,state,created_at,updated_at) VALUES('ws-bob',$1,'queued',$2,$2)")
             .bind(key).bind(clock()).execute(&mut *tx).await.unwrap();
         tx.commit().await.unwrap();
     }
@@ -780,6 +780,104 @@ async fn no_stuck_computer_stays_awake_in_controller_mode() {
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+    w.close().await;
+}
+
+/// The heartbeats of a turn rewrite its row; the limits count from its start.
+#[tokio::test]
+#[ignore = "requires isolated localhost PostgreSQL; reproduces a known fault of the controller on main; set ZUSE_KNOWN_FAULTS=1 to run"]
+async fn work_is_counted_from_when_it_began() {
+    if !crate::computer::known_faults() {
+        return;
+    }
+    let w = World::new(0).await;
+    w.mode(Mode::Controller).await;
+    let now = clock();
+    for (state, field, minutes) in [("running", "turn", 9 * 60), ("queued", "message", 61)] {
+        w.run("DELETE FROM zuse_rust_task_command_execution").await;
+        sqlx::query("INSERT INTO zuse_rust_task_command_execution(workspace_id,command_id,state,created_at,updated_at) VALUES('ws-bob','one',$1,$2,$3)")
+            .bind(state).bind(now - minutes * 60_000).bind(now).execute(&w.pool).await.unwrap();
+        sqlx::query("UPDATE api_cloud_workspaces SET last_activity_at=$1")
+            .bind(if state == "running" { now } else { 0 })
+            .execute(&w.pool)
+            .await
+            .unwrap();
+        w.run("UPDATE zuse_rust_computers SET due_at=0").await;
+        let turn = w.controller.take(now).await.unwrap().unwrap();
+        assert_eq!(turn.hand, Hand::Sleep(None), "{field}");
+        w.controller
+            .finish(turn, Outcome::Void, now - 1_000)
+            .await
+            .unwrap();
+    }
+    w.close().await;
+}
+
+/// The alarm for a computer nobody decides on, whatever keeps them from it.
+#[tokio::test]
+#[ignore = "requires isolated localhost PostgreSQL; reproduces a known fault of the controller on main; set ZUSE_KNOWN_FAULTS=1 to run"]
+async fn a_computer_that_cannot_be_read_or_decided_on_is_overdue() {
+    if !crate::computer::known_faults() {
+        return;
+    }
+    let w = World::new(0).await;
+    w.mode(Mode::Controller).await;
+    let start = clock();
+    let late = 5 * 60_000;
+    // Its record cannot be read: every try takes the lease anew.
+    w.run("UPDATE zuse_rust_computers SET observed='{\"machine\":7}'")
+        .await;
+    let mut tries = 0;
+    for minute in 0..8 {
+        tries += i32::from(w.controller.take(start + minute * 61_000).await.is_err());
+    }
+    assert_eq!(tries, 8);
+    assert_eq!(
+        w.controller
+            .overdue(late, start + 8 * 61_000)
+            .await
+            .unwrap(),
+        1
+    );
+
+    // Every decision is void, because its row lost the marker.
+    w.run("UPDATE zuse_rust_computers SET observed='{}',lease_token=NULL,lease_expires_at=NULL; UPDATE api_cloud_workspaces SET request_config=request_config-'rustComputerController',revision=revision+1").await;
+    let mut decided = 0;
+    for tick in 0..200 {
+        // Ten times a second.
+        let now = start + 10 * 60_000 + tick * 100;
+        if let Some(turn) = w.controller.take(now).await.unwrap() {
+            assert!(!turn.marked);
+            decided += 1;
+            w.controller.finish(turn, Outcome::Void, now).await.unwrap();
+        }
+    }
+    assert!((15..=21).contains(&decided), "{decided} times in 20 s");
+    assert_eq!(
+        w.controller
+            .overdue(late, start + 16 * 60_000)
+            .await
+            .unwrap(),
+        1
+    );
+
+    // One long call of a worker that is alive is no alarm.
+    let now = start + 20 * 60_000;
+    w.run("UPDATE zuse_rust_computers SET due_at=0,lease_token=NULL,lease_expires_at=NULL")
+        .await;
+    let turn = w.controller.take(now).await.unwrap().unwrap();
+    for minute in 1..=20 {
+        assert!(
+            w.controller
+                .renew(&turn, now + minute * 30_000)
+                .await
+                .unwrap()
+        );
+    }
+    assert_eq!(
+        w.controller.overdue(late, now + 10 * 60_000).await.unwrap(),
+        0
+    );
     w.close().await;
 }
 

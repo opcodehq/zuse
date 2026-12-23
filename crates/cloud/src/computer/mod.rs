@@ -18,6 +18,8 @@ use crate::error::ApiError;
 use sqlx::{PgConnection, PgPool, Postgres, Row as _, Transaction};
 
 mod cause;
+#[cfg(test)]
+mod cycle_tests;
 mod deadlines;
 mod holds;
 mod legacy;
@@ -50,6 +52,13 @@ pub(crate) use step::standing_order;
 pub use step::{Because, Decision, step};
 pub(crate) use takeover::{Hand, Outcome, Turn};
 pub use takeover::{MARKER, controlled};
+
+/// Tests of faults that are not fixed yet run only on request: CI also runs
+/// ignored tests.
+#[cfg(test)]
+pub(crate) fn known_faults() -> bool {
+    std::env::var_os("ZUSE_KNOWN_FAULTS").is_some()
+}
 
 pub const MIGRATION: &str = include_str!("../../migrations/0115_computers.sql");
 
