@@ -27,8 +27,17 @@ pub(crate) struct DraftStore {
     /// Chip numbers that taken drafts still hold, so a file staged while one
     /// is out never gets the same number. Each lapses when its take is gone.
     out: Vec<Reserved>,
+    /// Drafts out for a send, until it settles. Theirs stay on disk that long.
+    sending: Vec<(String, Weak<()>)>,
     /// The draft a queued message's edit displaced, with its key.
     set_aside: Option<(String, Draft)>,
+}
+
+/// What a draft holds now, for keeping it on disk.
+pub(super) struct Held<'a> {
+    pub(super) text: &'a str,
+    pub(super) files: &'a [StagedAttachment],
+    pub(super) captures: &'a [CapturedAppshot],
 }
 
 struct Reserved {
@@ -74,6 +83,20 @@ pub(crate) struct CarriedDraft {
 }
 
 impl CarriedDraft {
+    /// A draft read back from disk. Its files go by the names they were
+    /// attached with; placing it numbers them again.
+    pub(super) fn restored(
+        text: String,
+        files: Vec<StagedAttachment>,
+        captures: Vec<CapturedAppshot>,
+    ) -> Self {
+        Self {
+            text,
+            files,
+            captures,
+        }
+    }
+
     pub(crate) fn is_empty(&self) -> bool {
         self.text.is_empty() && self.files.is_empty() && self.captures.is_empty()
     }
@@ -133,7 +156,8 @@ impl DraftTake {
     }
 
     /// Keep a sent message (it may be sent or returned later) without
-    /// holding its chip numbers.
+    /// holding its chip numbers. Its draft leaves the disk, so call this once
+    /// the message itself is safe across a restart.
     pub(crate) fn settled(mut self) -> Self {
         self._hold = None;
         self
@@ -215,6 +239,32 @@ impl DraftStore {
 
     pub(crate) fn keys(&self) -> impl Iterator<Item = &str> {
         self.drafts.keys().map(String::as_str)
+    }
+
+    /// `key`'s own draft: the one set aside while a queued message's edit has
+    /// the editor, otherwise the one here with `live`, the editor's text when
+    /// it is in front.
+    pub(super) fn held<'a>(&'a self, key: &str, live: Option<&'a str>) -> Option<Held<'a>> {
+        let aside = self.set_aside.iter().find(|(aside, _)| aside == key);
+        let (draft, live) = match aside {
+            Some((_, draft)) => (Some(draft), None),
+            None => (self.drafts.get(key), live),
+        };
+        let text = live.unwrap_or_else(|| draft.map_or("", |draft| draft.text.as_str()));
+        let files = draft.map_or(&[][..], |draft| &draft.files);
+        let captures = draft.map_or(&[][..], |draft| &draft.captures);
+        (!text.trim().is_empty() || !files.is_empty() || !captures.is_empty()).then_some(Held {
+            text,
+            files,
+            captures,
+        })
+    }
+
+    /// Whether a draft taken from `key` is still being sent.
+    pub(super) fn sending(&self, key: &str) -> bool {
+        self.sending
+            .iter()
+            .any(|(from, take)| from == key && take.strong_count() > 0)
     }
 
     pub(crate) fn original_name(&self, id: &str) -> Option<&SharedString> {
@@ -450,6 +500,11 @@ impl DraftStore {
                 reserved.key = to.to_owned();
             }
         }
+        for (key, _) in &mut self.sending {
+            if key == from {
+                *key = to.to_owned();
+            }
+        }
         if let Some((aside, _)) = &mut self.set_aside
             && aside == from
         {
@@ -465,6 +520,7 @@ impl DraftStore {
             }
         }
         self.out.retain(|reserved| reserved.key != key);
+        self.sending.retain(|(from, _)| from != key);
         if self
             .set_aside
             .as_ref()
@@ -480,6 +536,8 @@ impl DraftStore {
     pub(crate) fn take(&mut self, key: &str, text: String) -> DraftTake {
         let draft = self.drafts.remove(key).unwrap_or_default();
         let hold = Rc::new(());
+        self.sending.retain(|(_, take)| take.strong_count() > 0);
+        self.sending.push((key.to_owned(), Rc::downgrade(&hold)));
         if let Some(highest) = draft.files.iter().filter_map(|file| file.mention).max() {
             self.out.push(Reserved {
                 key: key.to_owned(),

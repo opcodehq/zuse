@@ -671,6 +671,11 @@ impl Pickers {
             })
         })
     }
+    /// The user's own pick no message has carried yet.
+    pub(super) fn unsent_cloud_task_choice(&self) -> Option<ChatConfig> {
+        let binding = self.cloud.task_binding.as_ref()?;
+        binding.explicit_change.then(|| binding.choice.clone())?
+    }
     pub(crate) fn cloud_task_choice(&self) -> Option<ResolvedRunConfig> {
         let choice = self.cloud.task_binding.as_ref()?.choice.as_ref()?;
         Some(ResolvedRunConfig::from_cloud_choice(
