@@ -296,7 +296,7 @@ impl<'a> World<'a> {
                 steps.push((8, Step::Admit(command)));
             }
             for turn in self.computer.journal.values() {
-                if turn.phase >= Phase::Admitted && !turn.acked && turn.phase != Phase::Ended {
+                if turn.phase >= Phase::Admitted && !turn.acked {
                     steps.push((6, Step::Ack(turn.command.clone())));
                 }
             }
@@ -976,7 +976,7 @@ impl<'a> World<'a> {
                     .journal
                     .values()
                     .filter(|turn| {
-                        turn.phase >= Phase::Admitted && turn.phase != Phase::Ended && !turn.acked
+                        turn.phase >= Phase::Admitted && !turn.acked
                     })
                     .map(|turn| turn.command.clone())
                     .collect();

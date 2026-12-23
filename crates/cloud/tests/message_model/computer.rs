@@ -81,11 +81,10 @@ impl Computer {
     ) {
         let command = lease.command.command_id.clone();
         if let Some(turn) = self.journal.get_mut(&command) {
-            // Handed out again after a restart: the newest lease answers it.
+            // Handed out again, after a restart or because its lease ran out
+            // unanswered: the newest lease answers it.
             turn.token = lease.lease_token.clone();
-            if turn.phase == Phase::Leased {
-                turn.acked = false;
-            }
+            turn.acked = false;
             return;
         }
         let request = &opened["payload"]["request"];

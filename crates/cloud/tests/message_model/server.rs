@@ -301,7 +301,8 @@ pub(super) async fn lease(
     control
         .command_lease(&ids.workspace, &ids.credential, &lease_request(ids), now)
         .await
-        .map(|page| page.leases)
+        // Leases that ran out unanswered are named again, to be answered.
+        .map(|page| page.leases.into_iter().chain(page.expired).collect())
         .map_err(|error| error.code.to_owned())
 }
 
