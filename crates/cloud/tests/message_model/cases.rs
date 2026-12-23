@@ -2101,7 +2101,11 @@ case!(
         let first = command(world, &m1)?;
         expect(
             world,
-            world.computer.journal.get(&first).is_some_and(|turn| turn.phase == Phase::Leased),
+            world
+                .computer
+                .journal
+                .get(&first)
+                .is_some_and(|turn| turn.phase == Phase::Leased),
             "the computer to have taken M1 and said nothing",
         )?;
         world.step(Step::Quiet).await?;
