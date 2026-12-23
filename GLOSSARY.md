@@ -28,6 +28,11 @@ _Avoid_: Personal connection
 
 **Conversation**: A message history and agent session on a computer. Multiple conversations on the same computer share its files.
 
+**Run group**: One prompt sent to several models at once, each in its own conversation and worktree from the same commit, so their results can be compared and one kept.
+_Avoid_: Best of N, race, ensemble
+
+**Candidate**: One model's conversation in a run group.
+
 **Cloud thread**: Work on a separate cloud computer, with its own checkout and conversations.
 
 **Cloud preview**: A private HTTPS link to an app running on a cloud computer. Access ends when the app stops or the computer's authorization expires.

@@ -5,6 +5,7 @@
 ### Added
 
 - Claude Fable 5.2, Sonnet 5.6 and Sonnet 5.5.
+- Send a new chat's first message to up to five models at once. Each works on its own copy of the project. Compare their answers, time, cost and changes, then keep the one you want. The other chats go to the archive.
 
 ### Changed
 

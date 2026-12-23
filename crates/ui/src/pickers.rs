@@ -7548,7 +7548,7 @@ impl Render for Pickers {
         let several = self.picks_chip(cx);
         let model_label = match &several {
             Some((count, _, _)) => {
-                tr(cx, |l| msg::native::run_group_picks_plural(l, *count)).into()
+                SharedString::from(tr(cx, |l| msg::native::run_group_picks_plural(l, *count)))
             }
             None => model_label,
         };
