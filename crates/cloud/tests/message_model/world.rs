@@ -164,6 +164,8 @@ pub(super) struct World<'a> {
     pub refused: BTreeMap<String, Vec<String>>,
     /// Times the computer was archived and restored.
     replaces: u32,
+    /// How the computer's last lease was refused, if it was.
+    pub lease_refused: Option<String>,
     /// Turns the computer started itself.
     owns: u32,
     /// Acts pressed so far: each has its own identity.
@@ -234,6 +236,7 @@ impl<'a> World<'a> {
             taken: Default::default(),
             refused: BTreeMap::new(),
             replaces: 0,
+            lease_refused: None,
             owns: 0,
             pressed: 0,
             expired: false,
@@ -256,6 +259,8 @@ impl<'a> World<'a> {
     fn idle(&self) -> bool {
         !self.computer.working()
             && self.computer.outbox.is_empty()
+            // An answer the server took is on its way to the computer.
+            && self.model.answers_owed == 0
             && self
                 .last
                 .messages
@@ -269,8 +274,7 @@ impl<'a> World<'a> {
         self.asked
             .iter()
             .filter(|command| {
-                !self.taken.contains(*command)
-                    && self.refused.get(*command).map_or(0, Vec::len) < 2
+                !self.taken.contains(*command) && self.refused.get(*command).map_or(0, Vec::len) < 2
             })
             .cloned()
             .collect()
@@ -279,7 +283,10 @@ impl<'a> World<'a> {
     /// `count` messages run to their end before anything else happens: a
     /// long history (I9). A worker thread's reports, so no client is needed.
     pub(super) async fn history(&mut self, count: u32) -> Result<(), String> {
-        self.say("scheduler", format!("history: {count} finished messages first"));
+        self.say(
+            "scheduler",
+            format!("history: {count} finished messages first"),
+        );
         for n in 0..=count {
             // The launch first, then one message at a time.
             if n > 0 {
@@ -289,7 +296,9 @@ impl<'a> World<'a> {
             self.step(Step::Drain(0)).await?;
             self.step(Step::Lease).await?;
             let Some(command) = self.computer.in_phase(Phase::Leased).first().cloned() else {
-                return Err(format!("history: message {n} was not given to the computer"));
+                return Err(format!(
+                    "history: message {n} was not given to the computer"
+                ));
             };
             self.step(Step::Admit(command.clone())).await?;
             self.step(Step::Ack(command.clone())).await?;
@@ -807,10 +816,21 @@ impl<'a> World<'a> {
                         );
                     }
                     Ok(None) => self.clients[client].chunked = Some(name),
-                    Err(code) => self.say(
-                        &format!("client-{client}"),
-                        format!("upload_failed message={} code={code}", row.id),
-                    ),
+                    Err(code) => {
+                        self.say(
+                            &format!("client-{client}"),
+                            format!("upload_failed message={} code={code}", row.id),
+                        );
+                        if code == "launch_asset_released" {
+                            // Final: the server no longer takes this upload
+                            // (it sat unfinished past its age). The message
+                            // was refused before it was sent: a draft again.
+                            let unsent = self.clients[client].row(&row.id);
+                            unsent.state = client::RowState::Refused(code);
+                            unsent.draft_cause = Some("refusal");
+                            self.clients[client].chunked = None;
+                        }
+                    }
                 }
             }
             Step::Send { client } => {
@@ -1114,6 +1134,7 @@ impl<'a> World<'a> {
             }
             Step::Lease => match server::lease(&self.servers[0], &ids, now).await {
                 Ok(leases) => {
+                    self.lease_refused = None;
                     for lease in &leases {
                         let opened = server::open(&self.servers[0], &ids, lease).await;
                         let command = lease.command.command_id.clone();
@@ -1143,6 +1164,14 @@ impl<'a> World<'a> {
                             );
                             continue;
                         }
+                        if self.computer.journal.contains_key(&command) {
+                            // A lease that ran out unanswered is named again
+                            // for the computer to answer, whatever became of
+                            // its turn since.
+                            self.computer.take(lease, &opened);
+                            self.say("runtime", format!("handed_again command={command}"));
+                            continue;
+                        }
                         self.computer.take(lease, &opened);
                         let owner: Option<(String, i32)> = sqlx::query_as("SELECT message_id,attempt FROM zuse_rust_task_command_queue WHERE workspace_id=$1 AND claimed_command_id=$2")
                             .bind(&ids.workspace).bind(&command).fetch_optional(&self.db.pool).await.unwrap();
@@ -1166,7 +1195,10 @@ impl<'a> World<'a> {
                         self.say("runtime", "lease: nothing".into());
                     }
                 }
-                Err(code) => self.say("runtime", format!("lease refused code={code}")),
+                Err(code) => {
+                    self.say("runtime", format!("lease refused code={code}"));
+                    self.lease_refused = Some(code);
+                }
             },
             Step::Admit(command) => {
                 self.computer.advance(&command, Phase::Admitted, None);
@@ -1256,8 +1288,7 @@ impl<'a> World<'a> {
             Step::Act(command) => {
                 let turn = &self.computer.journal[&command];
                 if !self.computer.old
-                    && (!turn.intends
-                        || self.computer.outbox.iter().any(|r| r.command == command))
+                    && (!turn.intends || self.computer.outbox.iter().any(|r| r.command == command))
                 {
                     return Err(format!(
                         "harness: {command} acts before the server took that it does"
@@ -1593,6 +1624,7 @@ impl<'a> World<'a> {
     /// order, until a whole round and every timer change nothing.
     pub(super) async fn settle(&mut self) -> Result<(), String> {
         self.say("scheduler", "settling: no more faults".into());
+        *self.fault.lock().unwrap() = None;
         let mut quiet = 0;
         for _round in 0..400 {
             let before = self.fingerprint();
