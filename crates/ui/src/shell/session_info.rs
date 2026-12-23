@@ -601,7 +601,9 @@ impl ChatSurface {
         let target = if shown { 1.0 } else { 0.0 };
         if shown != self.chat.session_info_shown {
             // Each opening reads the worktree's ports and files again.
-            self.chat.worktree_environment = None;
+            if shown {
+                self.chat.worktree_environment = None;
+            }
             let from = self.eval_tween(self.chat.session_info_tween, 1.0 - target);
             self.chat.session_info_tween = Some(WidthTween::new(from, target));
             self.chat.session_info_shown = shown;
