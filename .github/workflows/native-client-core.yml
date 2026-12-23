@@ -116,6 +116,7 @@ jobs:
           key: robolectric-android-all-15-12650502-i7
       - name: Android core, view model and sender suite tests, and the app itself
         working-directory: apps/android
+        shell: bash
         # Only a refused download is asked for again (run 51414822178: Maven Central answered 429
         # for a test dependency, so no test had started). A failed test ends the job at once.
         run: |
