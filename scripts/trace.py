@@ -89,9 +89,9 @@ DIAGNOSTIC_KEY = re.compile(r"^(?:error|reason|cause|because|panic|msg|outcome|s
 # Names whose long values are digests or ids, not secrets.
 HASH_KEY = re.compile(r"(?:sha256|sha|digest|fingerprint|hash|checksum|revision|commit|etag|id|ref|command|queue|launch|turn"
                       r"|session|conversation|workspace|operation|machine|thread|subject|generation|sandbox|incarnation)$", re.I)
-# A value: quoted, parenthesised, or everything up to the next `name=` or the
-# end of the line (an unquoted value may have spaces).
-VALUE = r'"(?:[^"\\]|\\.)*"|\'[^\']*\'|\([^)\n]*\)|[^\n]*?(?=[ \t]+[A-Za-z_][\w.-]*=|[ \t]*$)'
+# A value: already removed, quoted, parenthesised, or everything up to the next
+# `name=` or the end of the line (an unquoted value may have spaces).
+VALUE = r'<redacted[^>\n]*>|"(?:[^"\\]|\\.)*"|\'[^\']*\'|\([^)\n]*\)|[^\n]*?(?=[ \t]+[A-Za-z_][\w.-]*=|[ \t]*$)'
 FILE_ENDINGS = r"docx?|xlsx?|pptx?|pdf|png|jpe?g|gif|csv|txt|zip|pem|env|mov|mp4|heic|webp|svg|sql|key|p12|pages|numbers"
 
 

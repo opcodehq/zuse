@@ -39,12 +39,40 @@ pub const MAX_BYTES: usize = 256 * 1024;
 
 /// Fields kept when their value is an id-shaped word.
 pub const WORDS: &[&str] = &[
-    "event", "workspace", "session", "message_id", "ref", "command", "command_id", "request", "operation", "turn",
-    "code", "error_code", "reason", "state", "phase", "method", "outcome", "stage", "kind", "lane", "category",
-    "role", "site",
+    "event",
+    "workspace",
+    "session",
+    "message_id",
+    "ref",
+    "command",
+    "command_id",
+    "request",
+    "operation",
+    "turn",
+    "code",
+    "error_code",
+    "reason",
+    "state",
+    "phase",
+    "method",
+    "outcome",
+    "stage",
+    "kind",
+    "lane",
+    "category",
+    "role",
+    "site",
 ];
 /// Fields kept when their value is a number; also every name ending `_ms`.
-pub const NUMBERS: &[&str] = &["status", "attempt", "repeats", "generation", "bytes", "size", "count"];
+pub const NUMBERS: &[&str] = &[
+    "status",
+    "attempt",
+    "repeats",
+    "generation",
+    "bytes",
+    "size",
+    "count",
+];
 /// A route template (`/v1/cloud/workspaces/{id}/task-commands`), kept when
 /// it is lowercase letters, digits, `/ _ - { }` only: no dot, so no file name.
 const ROUTE: &str = "route";
@@ -52,7 +80,9 @@ const LEVELS: &[&str] = &["TRACE", "DEBUG", "INFO", "WARN", "ERROR"];
 
 fn word(value: &str) -> bool {
     (1..=128).contains(&value.len())
-        && value.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b':' | b'-'))
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b':' | b'-'))
 }
 
 fn number(value: &str) -> bool {
@@ -63,7 +93,11 @@ fn number(value: &str) -> bool {
 fn route(value: &str) -> bool {
     value.starts_with('/')
         && value.len() <= 200
-        && value.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'/' | b'_' | b'-' | b'{' | b'}'))
+        && value.bytes().all(|byte| {
+            byte.is_ascii_lowercase()
+                || byte.is_ascii_digit()
+                || matches!(byte, b'/' | b'_' | b'-' | b'{' | b'}')
+        })
 }
 
 fn kept(name: &str, value: &str) -> bool {
@@ -74,10 +108,16 @@ fn kept(name: &str, value: &str) -> bool {
 
 fn name_at(text: &str) -> Option<usize> {
     let bytes = text.as_bytes();
-    if !bytes.first().is_some_and(|byte| byte.is_ascii_alphabetic() || *byte == b'_') {
+    if !bytes
+        .first()
+        .is_some_and(|byte| byte.is_ascii_alphabetic() || *byte == b'_')
+    {
         return None;
     }
-    let end = bytes.iter().position(|byte| !(byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.'))).unwrap_or(bytes.len());
+    let end = bytes
+        .iter()
+        .position(|byte| !(byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.')))
+        .unwrap_or(bytes.len());
     (bytes.get(end) == Some(&b'=')).then_some(end)
 }
 
@@ -117,7 +157,10 @@ fn pairs<'a>(mut text: &'a str, in_span: bool, out: &mut Vec<(&'a str, &'a str)>
                 let token = &rest[..end];
                 // The last field of a span is followed by `}:`.
                 let value = match in_span {
-                    true => token.strip_suffix("}:").or(token.strip_suffix('}')).unwrap_or(token),
+                    true => token
+                        .strip_suffix("}:")
+                        .or(token.strip_suffix('}'))
+                        .unwrap_or(token),
                     false => token,
                 };
                 (value, &rest[value.len()..])
@@ -142,7 +185,10 @@ fn reduce(line: &str, stamp: &str) -> Option<String> {
     // Spans come first: `name{field=value …}: `.
     loop {
         rest = rest.trim_start();
-        let name_end = rest.bytes().position(|byte| !(byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.'))).unwrap_or(rest.len());
+        let name_end = rest
+            .bytes()
+            .position(|byte| !(byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.')))
+            .unwrap_or(rest.len());
         if name_end == 0 || rest.as_bytes().get(name_end) != Some(&b'{') {
             break;
         }
@@ -156,7 +202,9 @@ fn reduce(line: &str, stamp: &str) -> Option<String> {
     let mut target = "";
     if let Some((first, after)) = rest.split_once(": ")
         && !first.is_empty()
-        && first.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b':'))
+        && first
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b':'))
     {
         target = first;
         rest = after;
@@ -172,11 +220,19 @@ fn reduce(line: &str, stamp: &str) -> Option<String> {
     }
     pairs(words, false, &mut fields);
     // A line written through `line::emit` names a known event; its sentence is fixed.
-    let event = fields.iter().any(|(name, value)| *name == "event" && Event::parse(value).is_some());
+    let event = fields
+        .iter()
+        .any(|(name, value)| *name == "event" && Event::parse(value).is_some());
     finish(stamp, level, target, event, &fields)
 }
 
-fn finish(stamp: &str, level: &str, target: &str, event: bool, fields: &[(&str, &str)]) -> Option<String> {
+fn finish(
+    stamp: &str,
+    level: &str,
+    target: &str,
+    event: bool,
+    fields: &[(&str, &str)],
+) -> Option<String> {
     if target.is_empty() && fields.is_empty() {
         return None;
     }
@@ -197,17 +253,27 @@ fn finish(stamp: &str, level: &str, target: &str, event: bool, fields: &[(&str, 
 /// A frame of a panic's stack: `   3: zuse_engine::submit::send`.
 fn frame(line: &str) -> Option<&str> {
     let (index, symbol) = line.trim().split_once(": ")?;
-    let named = !symbol.is_empty() && symbol.len() <= 200 && symbol.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b':' | b'<' | b'>' | b'$'));
+    let named = !symbol.is_empty()
+        && symbol.len() <= 200
+        && symbol.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b':' | b'<' | b'>' | b'$')
+        });
     (number(index) && named && symbol.contains("::")).then_some(line.trim())
 }
 
 fn plain(value: &str) -> &str {
-    let fine = (1..=64).contains(&value.len()) && value.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b' ' | b'.' | b'_' | b'-' | b'(' | b')'));
+    let fine = (1..=64).contains(&value.len())
+        && value.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric() || matches!(byte, b' ' | b'.' | b'_' | b'-' | b'(' | b')')
+        });
     if fine { value } else { "?" }
 }
 
 fn time(value: &str) -> &str {
-    let fine = (1..=40).contains(&value.len()) && value.bytes().all(|byte| byte.is_ascii_digit() || matches!(byte, b'T' | b'Z' | b':' | b'.' | b'-' | b'+'));
+    let fine = (1..=40).contains(&value.len())
+        && value.bytes().all(|byte| {
+            byte.is_ascii_digit() || matches!(byte, b'T' | b'Z' | b':' | b'.' | b'-' | b'+')
+        });
     if fine { value } else { "-" }
 }
 
@@ -228,7 +294,15 @@ pub fn bundle(about: &About<'_>, logs: &[&str], since: &str, now: &str) -> Strin
                     if keeping {
                         let end = line.find(char::is_whitespace).unwrap_or(line.len());
                         let whole = &line[..end];
-                        let stamp = if whole.len() <= 40 && whole.bytes().all(|byte| byte.is_ascii_digit() || matches!(byte, b'T' | b'Z' | b':' | b'.' | b'-' | b'+')) { whole } else { stamp };
+                        let stamp = if whole.len() <= 40
+                            && whole.bytes().all(|byte| {
+                                byte.is_ascii_digit()
+                                    || matches!(byte, b'T' | b'Z' | b':' | b'.' | b'-' | b'+')
+                            }) {
+                            whole
+                        } else {
+                            stamp
+                        };
                         if let Some(reduced) = reduce(&line, stamp) {
                             body.push(reduced);
                             lines += 1;
@@ -265,7 +339,10 @@ pub fn bundle(about: &About<'_>, logs: &[&str], since: &str, now: &str) -> Strin
         out.push_str(&format!("workspace: {workspace}\n"));
     }
     for message in about.messages.iter().filter(|id| word(id)) {
-        out.push_str(&format!("message: {message} reference: {}\n", ref_of(message)));
+        out.push_str(&format!(
+            "message: {message} reference: {}\n",
+            ref_of(message)
+        ));
     }
     out.push_str("Only times, levels, module names, ids, codes and numbers are included. Message text, file names, links and error text are not.\n");
     if start > 0 {
@@ -330,7 +407,13 @@ mod tests {
     const SINCE: &str = "2026-12-23T11:00:00";
 
     fn about<'a>() -> About<'a> {
-        About { app: "desktop", version: "0.29.4", os: "macOS 26.1", workspaces: &["workspace_1"], messages: &["m-1"] }
+        About {
+            app: "desktop",
+            version: "0.29.4",
+            os: "macOS 26.1",
+            workspaces: &["workspace_1"],
+            messages: &["m-1"],
+        }
     }
 
     fn made(log: &str) -> String {
@@ -351,7 +434,9 @@ mod tests {
 
     #[test]
     fn a_message_event_line_keeps_its_fixed_sentence_and_span_fields() {
-        let out = made("2026-12-23T11:05:00.000000Z  INFO submit{workspace=workspace_1 session=s-1}: zuse_message_trace::line: message event event=\"submit_sent\" message_id=\"m-1\" ref=MHGV8WPB attempt=1 duration_ms=12\n");
+        let out = made(
+            "2026-12-23T11:05:00.000000Z  INFO submit{workspace=workspace_1 session=s-1}: zuse_message_trace::line: message event event=\"submit_sent\" message_id=\"m-1\" ref=MHGV8WPB attempt=1 duration_ms=12\n",
+        );
         assert!(out.contains("INFO  zuse_message_trace::line message event workspace=workspace_1 session=s-1 event=submit_sent message_id=m-1 ref=MHGV8WPB attempt=1 duration_ms=12\n"), "{out}");
     }
 
@@ -359,7 +444,10 @@ mod tests {
     /// must remove, must be absent here without any rule naming it.
     #[test]
     fn nothing_secret_or_personal_can_be_in_a_bundle() {
-        let cases: serde_json::Value = serde_json::from_str(include_str!("../../../scripts/fixtures/trace-redaction.json")).unwrap();
+        let cases: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../scripts/fixtures/trace-redaction.json"
+        ))
+        .unwrap();
         let removed = cases["removed"].as_array().unwrap();
         assert!(removed.len() >= 30);
         for case in removed {
@@ -367,12 +455,20 @@ mod tests {
             for shape in [
                 format!("2026-12-23T11:05:00.000000Z  WARN zuse: {line}\n"),
                 format!("2026-12-23T11:05:00.000000Z  WARN zuse: failed error={line}\n"),
-                format!("2026-12-23T11:05:00.000000Z  WARN zuse: failed code=x error=\"{line}\" status=500\n"),
-                format!("2026-12-23T11:05:00.000000Z ERROR zuse: application panic panic={line}\n{line}\n"),
+                format!(
+                    "2026-12-23T11:05:00.000000Z  WARN zuse: failed code=x error=\"{line}\" status=500\n"
+                ),
+                format!(
+                    "2026-12-23T11:05:00.000000Z ERROR zuse: application panic panic={line}\n{line}\n"
+                ),
             ] {
                 let out = made(&shape);
                 for piece in case["forbidden"].as_array().unwrap() {
-                    assert!(!out.contains(piece.as_str().unwrap()), "{}: {out}", case["name"]);
+                    assert!(
+                        !out.contains(piece.as_str().unwrap()),
+                        "{}: {out}",
+                        case["name"]
+                    );
                 }
             }
         }
@@ -392,7 +488,10 @@ mod tests {
             "2026-12-23T11:05:00.000000Z  WARN zuse: failed status=500 error=connection refused code=typed\n\
              2026-12-23T11:05:01.000000Z  WARN zuse: failed status=501 error=\"never closed code=typed\n",
         );
-        assert!(out.contains("status=500\n") && out.contains("status=501\n"), "{out}");
+        assert!(
+            out.contains("status=500\n") && out.contains("status=501\n"),
+            "{out}"
+        );
         assert!(!out.contains("typed"));
     }
 
@@ -401,13 +500,26 @@ mod tests {
         let out = made(
             "2026-12-23T11:05:01.000000Z ERROR zuse_commands::logging: application panic panic=panicked at crates/x.rs:1:1:\nthe secret words\n   3: zuse_engine::submit::send\n             at /Users/sam/zuse/crates/engine/src/submit.rs:12:5\n   4: my private note\n",
         );
-        assert!(out.contains("ERROR zuse_commands::logging\n    3: zuse_engine::submit::send\n"), "{out}");
-        assert!(!out.contains("secret words") && !out.contains("/Users/sam") && !out.contains("private note"));
+        assert!(
+            out.contains("ERROR zuse_commands::logging\n    3: zuse_engine::submit::send\n"),
+            "{out}"
+        );
+        assert!(
+            !out.contains("secret words")
+                && !out.contains("/Users/sam")
+                && !out.contains("private note")
+        );
     }
 
     #[test]
     fn the_header_holds_only_plain_values_and_ids() {
-        let about = About { app: "desktop", version: "0.29.4 https://x/?token=abc", os: "macOS 26.1", workspaces: &["workspace_1", "not an id"], messages: &["m-1", "see salary.xlsx"] };
+        let about = About {
+            app: "desktop",
+            version: "0.29.4 https://x/?token=abc",
+            os: "macOS 26.1",
+            workspaces: &["workspace_1", "not an id"],
+            messages: &["m-1", "see salary.xlsx"],
+        };
         let out = bundle(&about, &[], SINCE, "2026-12-23T11:06:00Z");
         assert!(out.contains("app: desktop ?\n") && out.contains("workspace: workspace_1\n"));
         assert!(!out.contains("token") && !out.contains("not an id") && !out.contains("salary"));
@@ -418,16 +530,29 @@ mod tests {
     fn the_newest_lines_win_when_it_is_too_large() {
         let mut text = String::new();
         for second in 0..9000 {
-            text.push_str(&format!("2026-12-23T11:{:02}:{:02}.000000Z  INFO zuse_engine::cloud: line count={second}\n", second / 60 % 60, second % 60));
+            text.push_str(&format!(
+                "2026-12-23T11:{:02}:{:02}.000000Z  INFO zuse_engine::cloud: line count={second}\n",
+                second / 60 % 60,
+                second % 60
+            ));
         }
         let out = bundle(&about(), &[&text], "2026-12-23T00:00:00", "now");
         assert!(out.len() <= MAX_BYTES + 1024);
-        assert!(out.contains("count=8999\n") && !out.contains("count=0\n") && out.contains("older lines left out"));
+        assert!(
+            out.contains("count=8999\n")
+                && !out.contains("count=0\n")
+                && out.contains("older lines left out")
+        );
     }
 
     #[test]
     fn coloured_lines_read_the_same() {
-        let out = made("\u{1b}[2m2026-12-23T11:05:00.000000Z\u{1b}[0m \u{1b}[33m WARN\u{1b}[0m \u{1b}[2mzuse_cloud::gateway\u{1b}[0m\u{1b}[2m:\u{1b}[0m Gateway socket closed \u{1b}[3mrole\u{1b}[0m\u{1b}[2m=\u{1b}[0m\"client\" \u{1b}[3mreason\u{1b}[0m\u{1b}[2m=\u{1b}[0m\"peer_closed\"\n");
-        assert!(out.contains("WARN  zuse_cloud::gateway role=client reason=peer_closed\n"), "{out}");
+        let out = made(
+            "\u{1b}[2m2026-12-23T11:05:00.000000Z\u{1b}[0m \u{1b}[33m WARN\u{1b}[0m \u{1b}[2mzuse_cloud::gateway\u{1b}[0m\u{1b}[2m:\u{1b}[0m Gateway socket closed \u{1b}[3mrole\u{1b}[0m\u{1b}[2m=\u{1b}[0m\"client\" \u{1b}[3mreason\u{1b}[0m\u{1b}[2m=\u{1b}[0m\"peer_closed\"\n",
+        );
+        assert!(
+            out.contains("WARN  zuse_cloud::gateway role=client reason=peer_closed\n"),
+            "{out}"
+        );
     }
 }

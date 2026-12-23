@@ -44,7 +44,17 @@ impl<'a> Ids<'a> {
 /// The field names [`emit`] writes. A line may carry others; these mean one
 /// thing everywhere. `message_id`, not `message`: that name is the text of a
 /// `tracing` line.
-pub const FIELDS: &[&str] = &["event", "workspace", "session", "message_id", "ref", "attempt", "command", "code", "duration_ms"];
+pub const FIELDS: &[&str] = &[
+    "event",
+    "workspace",
+    "session",
+    "message_id",
+    "ref",
+    "attempt",
+    "command",
+    "code",
+    "duration_ms",
+];
 
 fn failure(event: Event) -> bool {
     matches!(
@@ -84,14 +94,21 @@ mod tests {
     #[test]
     fn the_bundle_keeps_every_field_emit_writes() {
         for field in FIELDS {
-            let listed = crate::bundle::WORDS.contains(field) || crate::bundle::NUMBERS.contains(field) || field.ends_with("_ms");
+            let listed = crate::bundle::WORDS.contains(field)
+                || crate::bundle::NUMBERS.contains(field)
+                || field.ends_with("_ms");
             assert!(listed, "{field}");
         }
     }
 
     #[test]
     fn ids_build_up() {
-        let ids = Ids::new("workspace_1", "s-1", "m-1").attempt(2).command("c-1");
-        assert_eq!((ids.attempt, ids.command, ids.message), (Some(2), Some("c-1"), "m-1"));
+        let ids = Ids::new("workspace_1", "s-1", "m-1")
+            .attempt(2)
+            .command("c-1");
+        assert_eq!(
+            (ids.attempt, ids.command, ids.message),
+            (Some(2), Some("c-1"), "m-1")
+        );
     }
 }
