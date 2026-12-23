@@ -273,6 +273,8 @@ data class CloudConversation(
     fun with(view: CloudSettings): CloudConversation =
         if (settingsKept && view.revision > (settings?.revision ?: -1)) copy(settings = view) else this
 
+    fun has(messageId: String): Boolean = records?.any { it.messageId == messageId } == true
+
     /** This read with a message the server has just accepted, until the next read has it. */
     fun accepted(message: PendingMessage): CloudConversation {
         if (records == null || records.any { it.messageId == message.messageId }) return this
@@ -385,13 +387,15 @@ fun PendingMessage.cloudRequest(settings: JsonElement?): JsonObject {
 
 /**
  * Sends one request until the cloud answers it, for as long as a message gets (the numbers of
- * crates/protocol/src/message_budget.rs). Throws a [CloudSendFailure].
+ * crates/protocol/src/message_budget.rs). Throws a [CloudSendFailure]. [arrived] says that the cloud
+ * turned out to have it already, which is an answer too.
  */
 suspend fun CloudClient.deliver(
     workspaceId: String,
     body: JsonObject,
     attempts: Int = 12,
     wait: suspend (Long) -> Unit = { delay(it) },
+    arrived: () -> Boolean = { false },
 ) {
     var attempt = 1
     while (true) {
@@ -403,6 +407,7 @@ suspend fun CloudClient.deliver(
             val failure = CloudSendFailure.of(error)
             if (failure !is CloudSendFailure.NoAnswer || attempt >= attempts) throw failure
             wait(minOf(500L shl minOf(attempt - 1, 4), 5_000L))
+            if (arrived()) return
             attempt++
         }
     }
