@@ -14,7 +14,7 @@ import { attachmentOnlyText, withAttachments } from "./attachmentNote";
 import { cloudTarget, openCloud } from "./cloudCatalog";
 import { rowRevision, runSelection, sendIntent, steersInto } from "./cloudSend";
 import { act, fileKey, queuedMessages, remove, sendCloudMessage, startMessages, type Row } from "./messages";
-import { contentOf, type Verb } from "./messages/contract";
+import { contentOf, referenceOf, type Verb } from "./messages/contract";
 import { catalog, chatConfig, cloudPayer, draftSpace, resolve, selectedChat, setCatalog, targetDeviceId } from "./catalog";
 import { canonicalText, workspaceCommandFor, type WorkspaceCommand } from "./completion";
 import { addAttachment, attachmentsFor, removeAttachment, clearDraft, clearFailure, composer, draftFor, fail, restoreAttachments, setComposer, setDraft, snapshotDraft, takeAttachments, updateAttachment, type Attachment, type Draft, } from "./drafts";
@@ -222,7 +222,7 @@ async function restoreMessage(row: Row, why: string) {
   const typed = draftFor(chatId).text.trim() ? snapshotDraft(chatId) : null;
   // The page died after the draft was written and before the row was dropped.
   if (!typed?.text.includes(draft.text) || !draft.text) setDraft(chatId, typed ? { ...draft, text: `${draft.text}\n\n${typed.text}`, mentions: [...draft.mentions, ...typed.mentions], skills: [...draft.skills, ...typed.skills] } : draft);
-  if (why) fail(chatId, why);
+  if (why) fail(chatId, `${why} Reference: ${await referenceOf(row.messageId)}`);
   const files = sent.get(row.messageId) ?? (await loadAttachments()).filter(file => file.key === fileKey(row.messageId)).map(file => ({ ...file, preview: filePreviewUrl(file.file), path: AWAITING_CHAT }));
   sent.delete(row.messageId);
   restoreAttachments(chatId, files);

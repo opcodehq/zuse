@@ -142,7 +142,7 @@ test("a refusal gives the text back with the reason, and the next message still 
   w.send("One");
   w.send("Two");
   await settle();
-  assert.deepEqual(w.backs, [{ text: "One", why: "This computer doesn't offer that model. Pick another one." }]);
+  assert.deepEqual(w.backs, [{ text: "One", why: "The chosen model is not available on this computer. (model-not-offered)" }]);
   assert.deepEqual(w.server.records.map(record => record.input), [{ ...contentOf("Two"), runSelection: selection }]);
   assert.deepEqual(w.storage.rows, []);
 });
@@ -200,7 +200,7 @@ test("files go up before the request is fixed, and never twice", async () => {
   gone.port.upload = async () => { throw no({ reason: "file-missing", code: "local" }); };
   gone.send("See this", { files: ["shot.png"] });
   await settle();
-  assert.deepEqual([gone.backs.map(back => back.why), gone.submits], [["An attached file is no longer available. Attach it again."], []]);
+  assert.deepEqual([gone.backs.map(back => back.why), gone.submits], [["An attached file is no longer available. Attach it again. (file-missing)"], []]);
 });
 
 test("a queued message is edited, moved, sent now, cancelled, retried and dismissed by acts", async () => {
@@ -235,7 +235,7 @@ test("a queued message is edited, moved, sent now, cancelled, retried and dismis
   await w.box.act("s", "m3", { verb: "cancel" }, undefined, true);
   assert.deepEqual([w.server.records.find(record => record.messageId === "m3")!.state, w.backs.length], ["cancelled", 1], "removed, it is gone: nothing goes back to the composer");
   w.refuse = { reason: "message-changed", code: "cloud_task_queue_changed" };
-  await assert.rejects(w.box.act("s", "m2", { verb: "move", toIndex: 1 }), /changed meanwhile/);
+  await assert.rejects(w.box.act("s", "m2", { verb: "move", toIndex: 1 }), /changed elsewhere.*\(message-changed\)/);
 });
 
 test("cancelling a message that is still being sent gives it back, once", async () => {

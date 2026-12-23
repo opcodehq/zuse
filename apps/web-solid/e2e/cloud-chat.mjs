@@ -184,12 +184,12 @@ try {
     await page.waitFor(`!${has("Then update the changelog")}`);
     assert.equal(await page.eval("document.querySelector('.cmp-input').value"), "");
     await refresh(waiting("plan-or-credits-needed").replace("'m1'", "'m2'").replace("'q1'", "'q2'"));
-    await page.waitFor(has("needs a paid plan or credits"));
+    await page.waitFor(has("A plan or more credits are needed to run this. (plan-or-credits-needed) Reference: "));
     await shot("12-held");
   });
   await step("an interrupted message offers Retry, as the same message", async () => {
     await refresh("chat.settle(); chat.put('gone', { state: 'interrupted', outcomeCode: 'runtime_lost', attempt: 4, noticeOpen: true, canRetry: true, input: { text: 'Now the tax', attachments: [] } })");
-    await page.waitFor(has("Computer lost this turn"));
+    await page.waitFor(has("Computer lost this turn") + " && " + has("(runtime_lost) Reference: "));
     await shot("13-interrupted");
     await press("Retry");
     await page.waitFor("chat.asked('ActOnMessage').some(c => c.act.verb === 'retry')");
@@ -201,7 +201,7 @@ try {
     await page.eval("chat.server.refuse = { reason: 'model-not-offered', code: 'cloud_task_model_not_installed' }");
     await write("Refuse this");
     await press("Send message");
-    await page.waitFor(`${has("doesn't offer that model")} && document.querySelector('.cmp-input').value === 'Refuse this'`);
+    await page.waitFor(`${has("not available on this computer. (model-not-offered) Reference: ")} && document.querySelector('.cmp-input').value === 'Refuse this'`);
     await shot("14-refused");
     assert.equal(await page.eval("Object.keys(localStorage).filter(key => key.startsWith('zuse.web.outbox.')).length"), 0);
     await page.eval("(() => { chat.server.refuse = null; const e = document.querySelector('.cmp-input'); e.focus(); e.select(); document.execCommand('delete'); })()");

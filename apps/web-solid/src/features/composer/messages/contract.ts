@@ -3,6 +3,7 @@
 // writes to the same fixtures. Every set of strings can grow: an unknown held reason reads as waiting, an unknown state
 // as sent, an unknown refusal keeps the general wording.
 import { failureClass, failureWording } from "../failureClass";
+import { CODES } from "./codes";
 import type { Act, Receipt, Records, Refusal } from "./wire";
 
 export type { Receipt, Refusal, Records } from "./wire";
@@ -63,23 +64,24 @@ export function heldKind(reason: string | undefined): HeldKind {
     default: return "turn";
   }
 }
-/** What a held queue waits for, when that isn't simply the running turn. */
-export function heldLabel(reason: string | undefined): string | null {
-  switch (reason) {
-    case "plan-or-credits-needed": return "Waiting: this workspace needs a paid plan or credits";
-    case "sender-access-changed": return "Waiting: the sender's access to this chat changed";
-    case "computer-needs-attention": return "Waiting: this computer needs attention";
-    case "paused-by-person": return "Queue paused";
-    default: return null;
-  }
+/** What a code says to a person, with the code: every failed or waiting message shows both, and its reference. */
+export const codeWords = (code: string) => `${CODES[code]?.text ?? "Something went wrong."} (${code})`;
+/** The reference a person can quote for a message: the first 40 bits of its id's SHA-256, as on the server and the computer. */
+export async function referenceOf(messageId: string) {
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(messageId)));
+  let bits = 0n;
+  for (const byte of digest.subarray(0, 5)) bits = (bits << 8n) | BigInt(byte);
+  return Array.from({ length: 8 }, (_, index) => "0123456789ABCDEFGHJKMNPQRSTVWXYZ"[Number((bits >> BigInt(35 - 5 * index)) & 31n)]).join("");
 }
+/** What a held queue waits for, when that isn't simply the running turn. */
+export const heldLabel = (reason: string | undefined) => (reason && (heldKind(reason) === "attention" || reason === "paused-by-person") ? codeWords(reason) : null);
 /** On its way to the computer, or there and not in the transcript yet. */
 export const onItsWay = (record: MessageRecord) => ["accepted", "delivered", "started"].includes(record.state) || (record.state === "held" && heldKind(record.heldReason) === "computer");
 /** Waiting for the turn before it, or for a person. */
 export const queuedRecords = (records: MessageRecord[]) => records.filter(record => record.state === "held" && heldKind(record.heldReason) !== "computer")
   .sort((a, b) => (a.position ?? Infinity) - (b.position ?? Infinity) || a.acceptedAt - b.acceptedAt);
 
-export interface Notice { messageId: string; title: string; subtitle?: string; retry: boolean; failed: boolean }
+export interface Notice { messageId: string; title: string; subtitle?: string; retry: boolean; failed: boolean; code: string }
 /** The newest message that ended failed or interrupted with nobody having dealt with it. */
 export function notice(records: MessageRecord[]): Notice | null {
   const record = records.filter(item => item.noticeOpen).sort((a, b) => b.acceptedAt - a.acceptedAt)[0];
@@ -87,18 +89,8 @@ export function notice(records: MessageRecord[]): Notice | null {
   const wording = failureWording(failureClass(record.outcomeCode));
   const failed = record.state === "failed";
   const quoted = record.input.text.trim() ? `“${record.input.text.trim()}”` : undefined;
-  return { messageId: record.messageId, title: wording?.title ?? (failed ? "This message failed" : "This message was interrupted"), subtitle: wording?.next ?? quoted, retry: record.canRetry, failed };
+  return { messageId: record.messageId, title: wording?.title ?? (failed ? "This message failed" : "This message was interrupted"), subtitle: wording?.next ?? quoted, retry: record.canRetry, failed, code: record.outcomeCode ?? record.state };
 }
 
-const REFUSED: Record<string, string> = {
-  invalid: "This message can't be sent as it is.",
-  "not-allowed": "You can't send messages to this chat.",
-  "conversation-unavailable": "This chat isn't available right now.",
-  "model-not-offered": "This computer doesn't offer that model. Pick another one.",
-  "agent-not-connected": "Connect this agent's account first.",
-  "file-missing": "An attached file is no longer available. Attach it again.",
-  "plan-or-credits-needed": "This workspace needs a paid plan or credits.",
-  "message-changed": "This message changed meanwhile.",
-};
-/** The words for a refusal. The server names the reason; an unknown one still says the message was not taken. */
-export const refusalWords = (refusal: Refusal) => REFUSED[refusal.reason] ?? "The cloud didn't take this message.";
+/** The words for a refusal. The server names the reason; an unknown one still says something went wrong, and which. */
+export const refusalWords = (refusal: Refusal) => codeWords(refusal.reason);

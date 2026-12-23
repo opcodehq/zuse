@@ -13,7 +13,7 @@ import { deleteAttachments, loadAttachments } from "../attachmentStore";
 import { cloudParams, openCloud } from "../cloudTarget";
 import { digest, startProgress, uploadFiles } from "../cloudUpload";
 import type { QueuedMessage } from "../queueEdit";
-import { onItsWay, queuedRecords, type Content, type Reply, type SettingsPick, type Verb } from "./contract";
+import { onItsWay, queuedRecords, referenceOf, type Content, type Reply, type SettingsPick, type Verb } from "./contract";
 import { Outbox, OUTBOX, type Port, type Row, type View } from "./outbox";
 
 export type { Row } from "./outbox";
@@ -21,6 +21,12 @@ export type { Row } from "./outbox";
 const NOTHING: View = { records: [], sending: [], settings: null, pick: null };
 const [views, setViews] = createStore<Record<string, View>>({});
 export const conversation = (chatId: string | null | undefined): View => (chatId && views[chatId]) || NOTHING;
+
+/** The references of the messages on screen that failed, wait or are still being sent, for a person to quote. */
+const [refs, setRefs] = createStore<Record<string, string>>({});
+export const reference = (messageId: string | undefined) => (messageId && refs[messageId] ? ` Reference: ${refs[messageId]}` : "");
+/** One line a log reader can find a message by. */
+const log = (event: string, messageId: string, more: Record<string, unknown> = {}) => void referenceOf(messageId).then(ref => console.info(JSON.stringify({ event, message_id: messageId, ref, ...more })));
 
 /** Puts a message the cloud didn't take back in the composer. `why` is empty when the person cancelled it. */
 let handBack: (row: Row, why: string) => void = () => {};
@@ -60,7 +66,11 @@ function begin(mine: Who | null) {
   const port: Port = {
     online: () => live() && !!link(),
     whenOnline: () => (live() && link() ? Promise.resolve() : new Promise(resolve => waiting.add(resolve))),
-    submit: async (conversation, bytes) => answer(await call(MESSAGES.submit, { ...of(conversation), submit: JSON.parse(bytes) })),
+    submit: async (conversation, bytes) => {
+      const submit = JSON.parse(bytes) as { messageId: string };
+      log("submit_sent", submit.messageId);
+      return answer(await call(MESSAGES.submit, { ...of(conversation), submit }));
+    },
     act: async (conversation, messageId, bytes) => answer(await call(MESSAGES.act, { ...of(conversation), messageId, act: JSON.parse(bytes) })),
     read: async (conversation, since) => ({ status: 200, body: await call(MESSAGES.read, { ...of(conversation), ...(since === null ? {} : { since }) }) }),
     upload: async row => {
@@ -70,8 +80,15 @@ function begin(mine: Who | null) {
         if (!file) throw { status: 409, body: { reason: "file-missing", code: "file_not_on_this_device" } } satisfies Reply;
         return { uploadId: id.replace(/-/g, ""), name: file.name, file: file.file, sha256: await digest(file.file) };
       }));
-      const assets = await uploadFiles(async (method, params, timeoutMs) => (await call<{ data?: unknown } | null>(M.CLOUD_TASK_ASSET, { ...of(row.conversation), method, params }, timeoutMs))?.data, files, startProgress(files), () => {});
-      return files.map(file => assets.get(file.uploadId)!);
+      log("upload_started", row.messageId, { files: files.length });
+      try {
+        const assets = await uploadFiles(async (method, params, timeoutMs) => (await call<{ data?: unknown } | null>(M.CLOUD_TASK_ASSET, { ...of(row.conversation), method, params }, timeoutMs))?.data, files, startProgress(files), () => {});
+        log("upload_finished", row.messageId, { files: files.length });
+        return files.map(file => assets.get(file.uploadId)!);
+      } catch (error) {
+        log("upload_failed", row.messageId, { code: "upload-failed" });
+        throw error;
+      }
     },
     wait: ms => new Promise(resolve => setTimeout(resolve, ms)),
     load: () => {
@@ -91,6 +108,8 @@ function begin(mine: Who | null) {
       const now = outbox!.view(conversation);
       for (const id of held.keys()) if (!outbox!.sending(id)) { held.delete(id); void deleteAttachments(fileKey(id)); }
       setViews(draft => { draft[chatOf(conversation)] = now; });
+      for (const id of [...now.sending.map(row => row.messageId), ...now.records.filter(record => record.noticeOpen || record.state === "held").map(record => record.messageId)])
+        if (!untrack(() => refs[id])) void referenceOf(id).then(ref => setRefs(draft => { draft[id] = ref; }));
     },
   };
   for (const row of port.load()) if (row.files.length && here(row.conversation)) held.set(row.messageId, null);
