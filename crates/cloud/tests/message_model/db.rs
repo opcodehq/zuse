@@ -91,6 +91,10 @@ fn migrations() -> Vec<(String, String)> {
     files
 }
 
+/// Dropping a schema locks every table in it at once. Tests that start
+/// together take turns, or the database runs out of lock space.
+const SCHEMA_LOCK: i64 = 7_305_519_001;
+
 impl Db {
     /// A fresh schema named after `tag`. Each test function has its own tag,
     /// so parallel test processes never share a schema, a computer or an
@@ -104,7 +108,7 @@ impl Db {
             .unwrap();
         let schema = format!("message_model_{tag}");
         sqlx::raw_sql(&format!(
-            "DROP SCHEMA IF EXISTS {schema} CASCADE; CREATE SCHEMA {schema};"
+            "SELECT pg_advisory_lock({SCHEMA_LOCK}); DROP SCHEMA IF EXISTS {schema} CASCADE; CREATE SCHEMA {schema}; SELECT pg_advisory_unlock({SCHEMA_LOCK});"
         ))
         .execute(&admin)
         .await
@@ -190,7 +194,10 @@ impl Db {
 
     pub(super) async fn close(self) {
         self.pool.close().await;
-        sqlx::raw_sql(&format!("DROP SCHEMA {} CASCADE", self.schema))
+        sqlx::raw_sql(&format!(
+            "SELECT pg_advisory_lock({SCHEMA_LOCK}); DROP SCHEMA {} CASCADE; SELECT pg_advisory_unlock({SCHEMA_LOCK});",
+            self.schema
+        ))
             .execute(&self.admin)
             .await
             .unwrap();
