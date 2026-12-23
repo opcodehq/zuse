@@ -324,12 +324,23 @@ fn queue_attachment_labels(text: &str, paths: &[String]) -> Vec<String> {
         .collect()
 }
 
-/// A cloud chat's edit being saved behind the composer: its lease and what
+/// A cloud chat's waiting message as it was read for an edit. Nothing is
+/// held on the server while it is edited: the save names `revision` and is
+/// refused when the message changed meanwhile.
+#[derive(Clone)]
+pub(crate) struct CloudRow {
+    pub(crate) message: String,
+    /// What it said: the edit changes its text and files and keeps the rest.
+    pub(crate) input: zuse_protocol::cloud_task_commands::Input,
+    /// Its files already on the computer, by the id each has in the editor.
+    pub(crate) kept: Vec<(String, String)>,
+}
+
+/// A cloud chat's edit being saved behind the composer: the message and what
 /// the user wrote, so a failed save can bring it back.
 pub(crate) struct CloudQueueEdit {
     id: String,
-    lease_id: String,
-    base_text_hash: Option<String>,
+    row: CloudRow,
     revision: Option<i64>,
     chat_id: String,
     host_device_id: String,
@@ -1604,6 +1615,9 @@ impl Composer {
         {
             return;
         }
+        if self.is_native_cloud() {
+            return self.begin_cloud_queue_edit(id, cx);
+        }
         let Some(engine) = self.state.read(cx).engine().cloned() else {
             return;
         };
@@ -1790,6 +1804,103 @@ impl Composer {
         self.queue_edit_task = Some(task);
     }
 
+    /// Edit a cloud chat's waiting message. Its text is the record's; its
+    /// files are read back from the computer. No lease is taken: the save
+    /// names the revision read here.
+    fn begin_cloud_queue_edit(&mut self, id: String, cx: &mut Context<Self>) {
+        let Some(record) = self.cloud_queue_record(&id).cloned() else {
+            self.failure = Some("That queued message is no longer available".into());
+            cx.notify();
+            return;
+        };
+        let state = self.state.read(cx);
+        let (Some(chat_id), Some(host_device_id)) = (
+            state.selected_chat.clone(),
+            state.selected_chat_row().map(|chat| chat.device_id.clone()),
+        ) else {
+            return;
+        };
+        let paths = record.input.computer_files.clone();
+        let engine = state.engine().cloned();
+        if !paths.is_empty() && engine.is_none() {
+            self.failure = Some("Connect to the computer to edit this message's files".into());
+            cx.notify();
+            return;
+        }
+        self.queue_edit_pending_id = Some(id.clone());
+        self.queue_drag = None;
+        cx.notify();
+        let task = cx.spawn(async move |this, cx| {
+            let mut files = Vec::new();
+            for path in &paths {
+                let Some(engine) = &engine else { break };
+                let host = Some(host_device_id.as_str());
+                let executor = cx.background_executor();
+                let loaded = if crate::attachments::is_image_path(path) {
+                    crate::attachments::read_attachment_image(engine, executor, host, path, None)
+                        .await
+                        .map(|loaded| crate::attachments::StagedAttachment {
+                            id: uuid::Uuid::new_v4().to_string(),
+                            mention: None,
+                            workspace_handoff: false,
+                            source: None,
+                            name: loaded.name,
+                            content: crate::attachments::AttachmentContent::Image(loaded.image),
+                        })
+                } else {
+                    crate::attachments::read_attachment_file(engine, executor, host, path).await
+                };
+                match loaded {
+                    Some(file) => files.push(file),
+                    None => break,
+                }
+            }
+            let restored = (files.len() == paths.len())
+                .then(|| {
+                    let kept: Vec<_> = files.iter().map(|file| file.id.clone()).collect();
+                    let restored = crate::appshots::restore_queued_appshots(
+                        &record.input.text,
+                        &paths,
+                        &files,
+                    );
+                    restored.ok().map(|(files, shots)| (kept, files, shots))
+                })
+                .flatten();
+            let _ = this.update(cx, |composer, cx| {
+                composer.queue_edit_pending_id = None;
+                cx.notify();
+                let Some((kept, files, shots)) = restored else {
+                    composer.failure =
+                        Some("Couldn't load the queued attachments. Check the connection.".into());
+                    return;
+                };
+                let selected =
+                    composer.state.read(cx).selected_chat.as_deref() == Some(chat_id.as_str());
+                if !selected || !composer.can_edit_queue_in_composer() {
+                    return;
+                }
+                let text = queue_visible_text(&record.input.text, &paths);
+                let text =
+                    if !paths.is_empty() && crate::attachments::is_attachment_only_text(&text) {
+                        String::new()
+                    } else {
+                        text
+                    };
+                composer.editing_queued = Some(id.clone());
+                composer.queue_edit_revision = Some(record.revision);
+                composer.queue_edit_chat_id = Some(chat_id.clone());
+                composer.queue_edit_host_device_id = Some(host_device_id.clone());
+                composer.queue_edit_record = Some(CloudRow {
+                    message: record.message_id.clone(),
+                    kept: kept.into_iter().zip(paths.clone()).collect(),
+                    input: record.input.clone(),
+                });
+                composer.swap_in_queued_draft(text, files, shots, cx);
+            });
+        });
+        self.queue_edit_task = Some(task);
+    }
+
     /// Set the draft aside and fill the composer with a queued message.
     /// Restored attachments take the numbers of the chips that name them, so
     /// those chips stay live; the draft's own numbering waits with the draft.
@@ -1833,7 +1944,14 @@ impl Composer {
         if !self.check_reference_delivery(&text, cx) {
             return true;
         }
-        if text.trim().is_empty() && self.staged().is_empty() && self.staged_appshots().is_empty() {
+        let empty =
+            text.trim().is_empty() && self.staged().is_empty() && self.staged_appshots().is_empty();
+        if empty && self.queue_edit_record.is_some() {
+            // Emptied: the message is removed, as its Remove does.
+            let id = self.editing_queued.clone().unwrap_or_default();
+            self.clear_queue_edit_local(cx);
+            self.remove_queued(id, cx);
+        } else if empty {
             self.finish_queue_edit("discard", None, cx);
         } else if self.is_native_cloud() {
             self.save_cloud_queue_edit(text, cx);
@@ -1849,7 +1967,12 @@ impl Composer {
             return false;
         }
         self.input.update(cx, |input, _| input.cancel_dictation());
-        self.finish_queue_edit("cancel", None, cx);
+        if self.queue_edit_record.is_some() {
+            // Nothing is held for a cloud edit: leaving it is all.
+            self.clear_queue_edit_local(cx);
+        } else {
+            self.finish_queue_edit("cancel", None, cx);
+        }
         true
     }
 
@@ -1861,6 +1984,7 @@ impl Composer {
     pub(crate) fn clear_queue_edit_local(&mut self, cx: &mut Context<Self>) {
         self.editing_queued = None;
         self.queue_edit_lease_id = None;
+        self.queue_edit_record = None;
         self.queue_edit_base_text_hash = None;
         self.queue_edit_revision = None;
         self.queue_edit_chat_id = None;
@@ -1987,50 +2111,41 @@ impl Composer {
         self.queue_edit_task = Some(task);
     }
 
-    /// Save a cloud chat's edit. Its files go straight to the computer, never
+    /// Save a cloud chat's edit. New files go straight to the computer, never
     /// to server storage, which can mean waking it first; so the edit leaves
-    /// the composer at once (the row shows the new text, the draft returns and
-    /// Send stays free) and the lease keeps renewing behind it. If the files
-    /// or the save fail, the edit comes back with its text and files and the
-    /// error, under the same lease.
+    /// the composer at once (the row shows the new text, the draft returns
+    /// and Send stays free). The save names the revision the message was
+    /// read at: one that changed meanwhile is refused. If the files or the
+    /// save fail, the edit comes back with its text and files and the error.
     pub(crate) fn save_cloud_queue_edit(&mut self, text: String, cx: &mut Context<Self>) {
         if self.queue_edit_finishing || self.queue_edit_saving.is_some() {
             return;
         }
-        let (Some(id), Some(lease_id), Some(chat_id), Some(host_device_id)) = (
+        let (Some(id), Some(row), Some(chat_id), Some(host_device_id), Some(route)) = (
             self.editing_queued.clone(),
-            self.queue_edit_lease_id.clone(),
+            self.queue_edit_record.clone(),
             self.queue_edit_chat_id.clone(),
             self.queue_edit_host_device_id.clone(),
+            self.route(cx),
         ) else {
-            self.failure = Some("The edit lease was lost; your text is still in the editor".into());
+            self.failure = Some("This edit was lost; your text is still in the editor".into());
             cx.notify();
             return;
         };
-        let lease = CloudQueueEdit {
+        let edit = CloudQueueEdit {
             id: id.clone(),
-            lease_id: lease_id.clone(),
-            base_text_hash: self.queue_edit_base_text_hash.clone(),
+            row: row.clone(),
             revision: self.queue_edit_revision,
             chat_id: chat_id.clone(),
-            host_device_id: host_device_id.clone(),
+            host_device_id,
             text: text.clone(),
             files: self.staged().to_vec(),
             appshots: self.staged_appshots().to_vec(),
         };
-        let mut params = serde_json::json!({
-            "chatId": chat_id,
-            "id": id,
-            "leaseId": lease_id,
-            "action": "commit",
-            "text": text,
-            "expectedTextHash": lease.base_text_hash,
-            "revision": lease.revision,
-            "targetDeviceId": host_device_id,
-        });
-        let mut staged = lease.files.clone();
-        staged.extend(lease.appshots.iter().map(|shot| shot.screenshot.clone()));
-        let appshots = lease.appshots.clone();
+        let mut staged = edit.files.clone();
+        staged.extend(edit.appshots.iter().map(|shot| shot.screenshot.clone()));
+        let appshots = edit.appshots.clone();
+        let revision = edit.revision;
         // The row shows the edit now; the queue's next update confirms it.
         if !text.trim().is_empty() {
             self.state.update(cx, |state, _| {
@@ -2039,18 +2154,31 @@ impl Composer {
                 }
             });
         }
-        let renewal = self.queue_edit_renew_task.take();
         self.failure = None;
         self.clear_queue_edit_local(cx);
         let profile_epoch = self.profile_epoch;
         let chat = self.current_key.clone();
         self.queue_edit_saving = Some(cx.spawn(async move |this, cx| {
-            // Renewal keeps the row out of delivery while the files travel.
-            let renewal = renewal;
-            let result: Result<serde_json::Value, String> = async {
-                let engine =
-                    match crate::composer::cloud::computer_engine(&this, profile_epoch, &chat, cx)
-                        .await
+            let result: Result<(), String> = async {
+                // Files the message already had stay where they are.
+                let on_computer = |file: &crate::attachments::StagedAttachment| {
+                    let kept = row.kept.iter().find(|(id, _)| *id == file.id);
+                    kept.map(|(_, path)| path.clone())
+                };
+                let fresh: Vec<_> = staged
+                    .iter()
+                    .filter(|file| on_computer(file).is_none())
+                    .cloned()
+                    .collect();
+                let mut uploaded = Vec::new();
+                if !fresh.is_empty() {
+                    let engine = match crate::composer::cloud::computer_engine(
+                        &this,
+                        profile_epoch,
+                        &chat,
+                        cx,
+                    )
+                    .await
                     {
                         Ok(engine) => engine,
                         Err(crate::composer::cloud::ComputerWait::Gone) => {
@@ -2060,42 +2188,43 @@ impl Composer {
                             return Err(crate::composer::cloud::COMPUTER_TIMEOUT.into());
                         }
                     };
-                let paths = crate::uploads::to_computer(
-                    &engine,
-                    cx.background_executor(),
-                    &staged,
-                    &crate::uploads::Progress::new(&staged),
-                )
-                .await
-                .map_err(|error| format!("The files couldn't reach the computer: {error}"))?;
+                    uploaded = crate::uploads::to_computer(
+                        &engine,
+                        cx.background_executor(),
+                        &fresh,
+                        &crate::uploads::Progress::new(&fresh),
+                    )
+                    .await
+                    .map_err(|error| format!("The files couldn't reach the computer: {error}"))?;
+                }
+                let mut uploaded = uploaded.into_iter();
+                let paths: Vec<String> = staged
+                    .iter()
+                    .filter_map(|file| on_computer(file).or_else(|| uploaded.next()))
+                    .collect();
                 let appshot_paths = staged
                     .iter()
                     .zip(&paths)
                     .map(|(attachment, path)| (attachment.id.clone(), path.clone()))
                     .collect();
-                params["text"] = crate::appshots::with_appshots(
-                    params["text"].as_str().unwrap_or_default(),
-                    &appshots,
-                    &appshot_paths,
-                )
-                .into();
-                if params["text"]
-                    .as_str()
-                    .is_some_and(|text| text.trim().is_empty())
-                    && !paths.is_empty()
-                {
-                    params["text"] = crate::attachments::attachment_only_text(&paths).into();
+                let mut content = zuse_protocol::messages::Content::of(&row.input);
+                content.text = crate::appshots::with_appshots(&text, &appshots, &appshot_paths);
+                if content.text.trim().is_empty() && !paths.is_empty() {
+                    content.text = crate::attachments::attachment_only_text(&paths).into();
                 }
-                params["attachments"] = serde_json::json!(paths);
-                crate::attachments::call_with_timeout(
-                    &engine,
-                    cx.background_executor(),
-                    methods::FINISH_QUEUED_MESSAGE_EDIT,
-                    params,
-                    std::time::Duration::from_secs(30),
-                )
-                .await
-                .map_err(|err| format!("Couldn't save the edit: {err}"))
+                content.computer_files = paths;
+                let act = zuse_protocol::messages::Act {
+                    verb: zuse_protocol::messages::Verb::Edit {
+                        content: Box::new(content),
+                    },
+                    revision,
+                };
+                let executor = cx.background_executor().clone();
+                route
+                    .act(&executor, &chat_id, &row.message, act)
+                    .await
+                    .map(|_| ())
+                    .map_err(|error| format!("Couldn't save the edit: {error}"))
             }
             .await;
             let _ = this.update(cx, |composer, cx| {
@@ -2103,36 +2232,23 @@ impl Composer {
                 if composer.profile_epoch != profile_epoch {
                     return;
                 }
-                let error = match result {
-                    Ok(reply) => match reply.get("outcome").and_then(|v| v.as_str()) {
-                        Some("committed") => {
-                            cx.notify();
-                            return;
-                        }
-                        Some("conflict") => {
-                            "This message changed on another device; your edit was kept locally"
-                                .to_owned()
-                        }
-                        Some("missing") => {
-                            "The queued message was removed; your edit was kept locally".to_owned()
-                        }
-                        _ => "The edit lease changed; your text is still in the editor".to_owned(),
-                    },
-                    Err(error) if error.is_empty() => return,
-                    Err(error) => error,
-                };
-                tracing::warn!(error = %error, "cloud queue edit save failed");
-                composer.restore_cloud_queue_edit(lease, renewal, error, cx);
+                match result {
+                    Ok(()) => cx.notify(),
+                    Err(error) if error.is_empty() => {}
+                    Err(error) => {
+                        tracing::warn!(error = %error, "cloud queue edit save failed");
+                        composer.restore_cloud_queue_edit(edit, error, cx);
+                    }
+                }
             });
         }));
     }
 
     /// Bring a cloud edit that couldn't be saved back into the composer, with
-    /// its text, files and lease, and say why.
+    /// its text and files, and say why.
     pub(crate) fn restore_cloud_queue_edit(
         &mut self,
         edit: CloudQueueEdit,
-        renewal: Option<gpui::Task<()>>,
         error: String,
         cx: &mut Context<Self>,
     ) {
@@ -2145,20 +2261,11 @@ impl Composer {
             return;
         }
         self.editing_queued = Some(edit.id);
-        self.queue_edit_lease_id = Some(edit.lease_id);
-        self.queue_edit_base_text_hash = edit.base_text_hash;
+        self.queue_edit_record = Some(edit.row);
         self.queue_edit_revision = edit.revision;
         self.queue_edit_chat_id = Some(edit.chat_id);
         self.queue_edit_host_device_id = Some(edit.host_device_id);
         self.swap_in_queued_draft(edit.text, edit.files, edit.appshots, cx);
-        match renewal {
-            Some(task) => self.queue_edit_renew_task = Some(task),
-            None => {
-                if let Some(engine) = self.state.read(cx).engine().cloned() {
-                    self.start_queue_edit_renewal(engine, cx);
-                }
-            }
-        }
         cx.notify();
     }
 
@@ -2636,8 +2743,11 @@ mod cloud_edit_tests {
             c.input
                 .update(cx, |input, cx| input.set_text("my own draft", cx));
             c.editing_queued = Some("row".into());
-            c.queue_edit_lease_id = Some("lease".into());
-            c.queue_edit_base_text_hash = Some("hash".into());
+            c.queue_edit_record = Some(CloudRow {
+                message: "message".into(),
+                input: serde_json::from_value(json!({"text":"old text"})).unwrap(),
+                kept: Vec::new(),
+            });
             c.queue_edit_revision = Some(3);
             c.queue_edit_chat_id = Some("session".into());
             c.queue_edit_host_device_id = Some("cloud:task".into());
@@ -2676,9 +2786,6 @@ mod cloud_edit_tests {
                 let reply = match frame.method.as_deref() {
                     Some(methods::UPLOAD_CHUNK) => json!({"id":frame.id,"ok":{}}),
                     Some(methods::UPLOAD_COMMIT) => commit(&frame),
-                    Some(methods::FINISH_QUEUED_MESSAGE_EDIT) => {
-                        json!({"id":frame.id,"ok":{"outcome":"committed"}})
-                    }
                     _ => json!({"id":frame.id,"err":"unexpected"}),
                 };
                 replies.try_send(reply.to_string()).unwrap();
@@ -2691,7 +2798,7 @@ mod cloud_edit_tests {
     }
 
     #[gpui::test]
-    fn a_cloud_queue_edit_whose_file_fails_comes_back_with_its_text_files_and_lease(
+    fn a_cloud_queue_edit_whose_file_fails_comes_back_with_its_text_and_files(
         cx: &mut TestAppContext,
     ) {
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -2709,14 +2816,17 @@ mod cloud_edit_tests {
             |frame| json!({"id":frame.id,"err":"disk full"}),
         );
         assert!(
-            seen.iter()
-                .all(|f| f.method.as_deref() != Some(methods::FINISH_QUEUED_MESSAGE_EDIT)),
-            "an edit whose file didn't land isn't saved"
+            seen.iter().all(|f| {
+                let method = f.method.as_deref();
+                method == Some(methods::UPLOAD_CHUNK) || method == Some(methods::UPLOAD_COMMIT)
+            }),
+            "an edit whose file didn't land isn't saved, and takes no lease"
         );
         composer.update(cx, |c, cx| {
             assert!(c.queue_edit_saving.is_none());
             assert_eq!(c.editing_queued.as_deref(), Some("row"));
-            assert_eq!(c.queue_edit_lease_id.as_deref(), Some("lease"));
+            assert!(c.queue_edit_lease_id.is_none());
+            assert_eq!(c.queue_edit_record.as_ref().unwrap().message, "message");
             assert_eq!(c.queue_edit_revision, Some(3));
             assert_eq!(c.input.read(cx).text(), "new text");
             assert_eq!(c.staged().len(), 1);

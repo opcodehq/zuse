@@ -898,6 +898,12 @@ impl Composer {
                 .action(copy_action("copy-cloud-message-held", said, theme)),
         )
     }
+    /// The server's record of the waiting message the queue lists as `id`.
+    pub(crate) fn cloud_queue_record(&self, id: &str) -> Option<&MessageRecord> {
+        let records = self.cloud.sending.records.iter();
+        let mut waiting = records.filter(|record| record.position.is_some());
+        waiting.find(|record| record.queue_id.as_deref().unwrap_or(&record.message_id) == id)
+    }
     /// A sent message whose files are still going up: how far they are.
     pub(in crate::composer) fn cloud_uploading_row(&self) -> Option<TrayPill> {
         let uploading = self.cloud.sending.rows.iter().filter(|row| {

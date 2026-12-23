@@ -6997,6 +6997,9 @@ pub struct Composer {
     /// Host-issued generation protecting `editing_queued` from automatic
     /// delivery. The text buffer is kept until Finish receives an ACK.
     pub(crate) queue_edit_lease_id: Option<String>,
+    /// A cloud chat's queued message being edited: no lease, the edit names
+    /// the revision it was read at (see [`crate::queue::CloudRow`]).
+    pub(crate) queue_edit_record: Option<crate::queue::CloudRow>,
     pub(crate) queue_edit_base_text_hash: Option<String>,
     pub(crate) queue_edit_revision: Option<i64>,
     pub(crate) queue_edit_chat_id: Option<String>,
@@ -7977,6 +7980,7 @@ impl Composer {
             interrupt_tasks: HashMap::new(),
             editing_queued: None,
             queue_edit_lease_id: None,
+            queue_edit_record: None,
             queue_edit_base_text_hash: None,
             queue_edit_revision: None,
             queue_edit_chat_id: None,
