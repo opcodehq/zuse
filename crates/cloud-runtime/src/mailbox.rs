@@ -1026,6 +1026,10 @@ impl Mailbox {
                 }
                 Err(error) => return Err(error),
             };
+            // More may follow a full page.
+            if !page.settings.is_empty() {
+                pacer.wake();
+            }
             settings
                 .apply(&*self.executor, std::mem::take(&mut page.settings))
                 .await;

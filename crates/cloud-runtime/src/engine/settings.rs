@@ -163,3 +163,85 @@ impl EngineExecutor {
         Ok(true)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{Json, Router, extract::State, routing::post};
+    use zuse_engine::{EngineProfile, HarnessRegistry};
+    use zuse_protocol::HarnessId;
+
+    type Taken = Arc<std::sync::Mutex<Vec<Value>>>;
+
+    /// SKEW-12: a released app picks on the computer. The server learns it once,
+    /// and what the server sends back is written without being sent again.
+    #[tokio::test]
+    async fn a_pick_made_here_goes_to_the_server_and_a_change_from_there_does_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Arc::new(
+            EngineCore::assemble_with_profile(
+                EngineProfile::legacy_personal(dir.path(), "owner"),
+                Arc::new(HarnessRegistry::new()),
+                HarnessId::Codex,
+                None,
+            )
+            .unwrap(),
+        );
+        let config =
+            |sandbox: &str| json!({"harness":"codex","model":"fixture","reasoning":null,"sandbox":sandbox});
+        core.rpc_service()
+            .handle(methods::MUTATE, json!({"op":"createChat","chatId":"thread","deviceId":core.device_id,"cwd":dir.path(),"config":config("workspace-write")}))
+            .await
+            .unwrap();
+        let taken = Taken::default();
+        let app = Router::new()
+            .route(
+                "/v1/cloud/workspaces/task/runtime/conversation-settings",
+                post(|State(taken): State<Taken>, Json(body): Json<Value>| async move {
+                    taken.lock().unwrap().push(body);
+                    Json(json!({}))
+                }),
+            )
+            .with_state(taken.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let authority =
+            crate::Authority::new(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let boot: CloudRuntimeBootstrap = serde_json::from_value(json!({"workspaceId":"task","zuseAccountId":"owner","chatId":"thread","initialSessionId":"thread","runtimeCredential":"synthetic","runtimeGeneration":1,"gatewayEpoch":1,"runtimeCredentialExpiresAt":9007199254740000i64,"gatewayUrl":"wss://fixture.invalid","gatewayProtocol":"fixture","sealedTranscriptKey":"synthetic"})).unwrap();
+        let (_credentials, updates) = watch::channel(boot);
+        let rpc = SettingsRpc::new(core.rpc_service(), core.clone(), authority, updates);
+
+        let expected = core.workspace.chat_config("thread");
+        rpc.handle(methods::MUTATE, json!({"op":"setChatConfig","chatId":"thread","config":config("auto"),"expectedConfig":{"deviceId":core.device_id,"config":expected}}))
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while taken.lock().unwrap().is_empty() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let sent = json!({"sessionId":"thread","pick":{"access":"auto"}});
+        assert_eq!(*taken.lock().unwrap(), [sent.clone()]);
+
+        let executor = EngineExecutor {
+            core: core.clone(),
+            thread: "thread".into(),
+            checkout: dir.path().into(),
+            allow_test: false,
+            task_context: None,
+            progress: None,
+        };
+        let mut view: SettingsView = serde_json::from_value(json!({"sessionId":"thread","revision":7,"settings":config("danger-full-access")})).unwrap();
+        assert!(executor.write_settings(&view).await.unwrap());
+        assert_eq!(
+            core.workspace.chat_config("thread").unwrap().sandbox,
+            SandboxLevel::DangerFullAccess
+        );
+        view.session_id = "not-here-yet".into();
+        assert!(!executor.write_settings(&view).await.unwrap());
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(*taken.lock().unwrap(), [sent], "no loop");
+    }
+}

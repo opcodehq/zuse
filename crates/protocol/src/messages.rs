@@ -506,3 +506,27 @@ pub struct ComputerPick {
     pub session_id: String,
     pub pick: SettingsPick,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_changed_chat_config_is_a_pick_of_what_changed() {
+        let before: crate::ChatConfig = serde_json::from_value(
+            serde_json::json!({"harness":"codex","model":"a","reasoning":null,"sandbox":"auto"}),
+        )
+        .unwrap();
+        assert!(SettingsPick::between(&before, &before).is_empty());
+        let mut after = before.clone();
+        after.plan = true;
+        assert_eq!(
+            serde_json::json!(SettingsPick::between(&before, &after)),
+            serde_json::json!({"plan":true})
+        );
+        after.model = Some("b".into());
+        let pick = SettingsPick::between(&before, &after);
+        assert_eq!(pick.model.unwrap().model, "b");
+        assert_eq!(pick.access, None);
+    }
+}
