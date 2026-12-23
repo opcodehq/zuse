@@ -5,6 +5,7 @@
 ### Added
 
 - Claude Fable 5.2, Sonnet 5.6 and Sonnet 5.5.
+- Zuse Review can start by itself when a chat opens a pull request and after each push, and send what it finds back to the chat to fix, up to 3 times. Turn it on in Settings → Pull requests, for everything or per repository.
 
 ### Changed
 

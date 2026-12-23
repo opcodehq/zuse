@@ -10,8 +10,8 @@ use gpui::{
 use serde_json::json;
 use zuse_protocol::code_review::ReviewBackend;
 use zuse_protocol::pull_request_settings::{
-    BranchNaming, PullRequestOpenAs, PullRequestSettings, RepositoryReviewSettings,
-    ReviewSettings, ReviewSettingsChange, ReviewSettingsView, ReviewerChoice, normalize_prefix,
+    BranchNaming, PullRequestOpenAs, PullRequestSettings, RepositoryReviewSettings, ReviewSettings,
+    ReviewSettingsChange, ReviewSettingsView, ReviewerChoice, normalize_prefix,
 };
 use zuse_protocol::{AgentAccount, AgentAuthKind, HarnessId, Model};
 use zuse_rpc::methods;
@@ -234,10 +234,9 @@ impl PullRequestsPage {
 
     /// Show the change at once; the engine's answer is what stays.
     fn change_review(&mut self, change: ReviewSettingsChange, cx: &mut Context<Self>) {
-        let (Some(engine), Some(view)) = (
-            self.state.read(cx).engine().cloned(),
-            self.review.as_mut(),
-        ) else {
+        let (Some(engine), Some(view)) =
+            (self.state.read(cx).engine().cloned(), self.review.as_mut())
+        else {
             return;
         };
         let before = view.clone();
@@ -1036,8 +1035,12 @@ impl Render for PullRequestsPage {
                     false,
                 ));
             }
-            widgets::group(&theme, "Repositories", "Use something else for a repository")
-                .child(card)
+            widgets::group(
+                &theme,
+                "Repositories",
+                "Use something else for a repository",
+            )
+            .child(card)
         });
 
         let github_app_section =

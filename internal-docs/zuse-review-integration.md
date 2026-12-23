@@ -28,6 +28,51 @@ engine decides what a finding is (see "Findings" below).
    selected in the warning colour. The library loads on first use and falls back to the
    plain `DiffView` if it fails to load.
 
+## Automatic review
+
+`crates/engine/src/pr_watch/auto_review.rs` decides on the pull request watch's own
+observations (`review_step`, once per watch poll), so it adds no polling. Everything is off
+until turned on in Settings → Pull requests.
+
+- **Which pull requests:** the ones a watch follows. One a chat opens is reviewed as it is;
+  any other (already open when the setting was turned on, or linked by hand) from its next
+  push. The first head seen for those is recorded as already dealt with.
+- **When:** the head isn't the one last reviewed or started, the pull request is open and not
+  a draft, and the chat isn't in a turn (a turn often pushes more than once). A review
+  someone started by hand counts for its commit.
+- **Bounds:** one automatic review per head commit, one active review per pull request (this
+  also holds for reviews started by hand), three automatic reviews active on the device, six
+  starts per repository an hour. Over a bound, the pull request waits and says so.
+- **Skipped, with a reason:** the reviewer isn't installed, or the chosen account isn't signed
+  in to a plan. API-key accounts never run reviews. Checked again as the watch polls (a result
+  is trusted for a minute), so installing or signing in is enough to continue.
+- **Failures:** a review that fails or is cancelled is not retried for that commit; the next
+  push, or Review, starts one.
+
+With **Fix what the review finds** on, a finished review's open findings (posted, thread not
+resolved) go to the chat as the same kind of follow-up failing checks get, with the same rules
+(normal push only, untrusted data quoted). The chat must be idle, writable, and its checkout on
+the reviewed commit. Each review is handed over once. The next push is reviewed again; after
+three rounds with findings still open it stops for a person. A clear review, or one started by
+hand, starts the count again. If the chat finishes without pushing, that is shown and nothing
+more happens until a push. While this is on, the watch's review-feedback follow-up and cloud
+event delivery leave Zuse Review's own comments alone, so a chat never gets them twice.
+
+State is in the `pr_reviews` table of `pr-watches.sqlite`, saved before anything starts, so a
+restart never repeats a review or a hand-over.
+
+**Settings** (`ReviewSettings`, `crates/protocol/src/pull_request_settings.rs`) live with that
+state in the engine, so web and desktop show the same ones: both switches, the account and
+model, and per repository `autoReview` / `fixReviewFindings` that are on, off, or absent to
+follow the default.
+
+**In the pane** the status line gets a suffix: "started automatically", "fixing, round 1 of 3",
+"the chat pushed no fix", "stopped after 3 rounds of fixes", "fixed in 1 round". Why something
+waits or was skipped shows in the note under the button.
+
+Device RPC: GetAutoReview (`{url}` → `AutoReviewStatus`), GetReviewSettings, SetReviewSettings
+(a partial change; answers with the new settings).
+
 ## Findings
 
 The engine module `crates/engine/src/code_reviews.rs` is the one place that reads
@@ -144,9 +189,9 @@ finished ones are pruned. Run metadata and the report JSON live under the engine
 
 ## Not yet
 
-Automatic reviews on push (the App's `synchronize` webhook routed to the device that owns
-the PR, like PR links), per-repo on/off settings, and reconciling comments across review
-rounds.
+Starting from the App's `synchronize` webhook (routed to the device that owns the PR, like PR
+links) instead of the watch's poll, reviewing pull requests no chat follows, and reconciling
+comments across review rounds (threads of fixed findings stay open on GitHub).
 
 ## Verification
 
@@ -161,6 +206,12 @@ rounds.
 - `cargo test -p zuse-engine code_reviews`: progress parsing, plan hand-off to the App publisher, an invalid plan refused, publish failure,
   idempotent start, cancellation and restart recovery, and the typed findings (posted IDs
   from the plan, Low not posted or counted, side, headline, the old-run fallback).
+- `cargo test -p zuse-engine --lib pr_watch::auto_review`: the triggers, bounds, skips, rounds
+  and restart behavior above, with a fixture reviewer.
+- `apps/web-solid/e2e/capture-auto-pr-review.mjs`: settings to a clean pull request in the web
+  client. Needs `zuse-cli` built with `--features local-acceptance`, which lets
+  `ZUSE_LOCAL_GITHUB_ORIGIN` point GitHub reads at a loopback fixture. The reviewer, agent,
+  GitHub and Cloud are fixtures; shipped builds have no such setting.
 - Desktop screenshots: `crates/ui/examples/zuse-review-fixture.rs` (real engine seeded with a
   finished run, real PR through `gh`).
 - Web: `bun run typecheck`.

@@ -83,7 +83,10 @@ impl ReviewStore {
     fn open(path: &Path) -> Result<Self, EngineError> {
         let db = rusqlite::Connection::open(path).map_err(other)?;
         db.busy_timeout(Duration::from_secs(5)).map_err(other)?;
-        db.execute_batch("CREATE TABLE IF NOT EXISTS pr_reviews (key TEXT PRIMARY KEY, state TEXT NOT NULL);").map_err(other)?;
+        db.execute_batch(
+            "CREATE TABLE IF NOT EXISTS pr_reviews (key TEXT PRIMARY KEY, state TEXT NOT NULL);",
+        )
+        .map_err(other)?;
         // Unreadable settings turn automatic review off rather than guessing.
         let settings = Self::load(&db, "settings").unwrap_or_default();
         let states = Self::load(&db, "states").unwrap_or_default();
@@ -243,10 +246,9 @@ impl AutoReviews {
     /// still needs looking at.
     pub(super) fn pending(&self, url: &str) -> bool {
         self.active(url)
-            && self
-                .store()
-                .state(url)
-                .is_none_or(|s| s.fix.is_some() || matches!(s.phase, Phase::Waiting | Phase::Skipped))
+            && self.store().state(url).is_none_or(|s| {
+                s.fix.is_some() || matches!(s.phase, Phase::Waiting | Phase::Skipped)
+            })
     }
 
     /// Changes whenever local progress (a finished review or turn, a changed
@@ -608,7 +610,11 @@ impl PrWatches {
             }
         }
         if state.fix.is_some() {
-            if state.fix.take().is_some_and(|f| f.head == detail.head_ref_oid) {
+            if state
+                .fix
+                .take()
+                .is_some_and(|f| f.head == detail.head_ref_oid)
+            {
                 state.say(Phase::NotFixed, None);
             } else {
                 state.say(Phase::Idle, None);
@@ -689,8 +695,10 @@ impl PrWatches {
             let spent = store
                 .states
                 .iter()
-                .filter(|s| repository(&s.url).map(|r| r.to_ascii_lowercase())
-                    == repo.as_ref().map(|r| r.to_ascii_lowercase()))
+                .filter(|s| {
+                    repository(&s.url).map(|r| r.to_ascii_lowercase())
+                        == repo.as_ref().map(|r| r.to_ascii_lowercase())
+                })
                 .flat_map(|s| s.started.iter())
                 .filter(|at| recent(at))
                 .count();
@@ -736,10 +744,9 @@ impl PrWatches {
             account_id: settings.review_account_id,
             model: settings.review_model,
         };
-        if let Err(error) =
-            reviewer
-                .reviews
-                .start_automatic(request, home, reviews.publisher())
+        if let Err(error) = reviewer
+            .reviews
+            .start_automatic(request, home, reviews.publisher())
         {
             // Nothing started (a full queue, or a person was faster): this
             // commit is still due.
@@ -1013,9 +1020,7 @@ json.dump(control['plan'],open(args[args.index('--publish-plan')+1],'w'))
                 .unwrap();
         }
         fn open(&self) {
-            self.watches
-                .adopt("chat", &request().url, true)
-                .unwrap();
+            self.watches.adopt("chat", &request().url, true).unwrap();
         }
         fn runs(&self) -> Vec<ReviewRun> {
             self.watches.inner.reviews.runs(&request().url)
@@ -1141,8 +1146,7 @@ json.dump(control['plan'],open(args[args.index('--publish-plan')+1],'w'))
         rig.step().await;
         assert_eq!(rig.runs().len(), 1);
         // Kept across a restart.
-        let reopened =
-            AutoReviews::open(&rig._temp.path().join("pr-watches.sqlite")).unwrap();
+        let reopened = AutoReviews::open(&rig._temp.path().join("pr-watches.sqlite")).unwrap();
         assert!(reopened.active(&request().url));
         assert!(
             rig.watches
@@ -1175,7 +1179,12 @@ json.dump(control['plan'],open(args[args.index('--publish-plan')+1],'w'))
         rig.step().await;
         assert!(rig.runs().is_empty());
         assert_eq!(rig.status().phase, Phase::Skipped);
-        assert!(rig.status().reason.unwrap().contains("Codex isn't signed in"));
+        assert!(
+            rig.status()
+                .reason
+                .unwrap()
+                .contains("Codex isn't signed in")
+        );
         rig.close().await;
     }
 

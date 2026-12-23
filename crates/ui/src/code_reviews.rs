@@ -946,16 +946,10 @@ impl Render for PullRequestReview {
                         } else {
                             theme.text_muted
                         })
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .child(format!(
-                                    "{}{suffix}",
-                                    status_line(latest.as_ref(), self.head.as_deref())
-                                )),
-                        )
+                        .child(div().flex_1().min_w_0().truncate().child(format!(
+                            "{}{suffix}",
+                            status_line(latest.as_ref(), self.head.as_deref())
+                        )))
                         .when(running, |row| {
                             row.child(
                                 div()
