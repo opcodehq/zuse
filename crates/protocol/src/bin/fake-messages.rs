@@ -853,6 +853,8 @@ mod scenario {
             to_index: Option<usize>,
             #[serde(default)]
             stale: bool,
+            #[serde(default)]
+            discard: bool,
         },
         Kill,
         Restart,
@@ -1102,7 +1104,7 @@ mod tests {
             // I2: a record or a draft, never both, never neither.
             for (label, end) in &read.expect.client {
                 assert!(
-                    matches!(end.as_str(), "record" | "draft" | "sending"),
+                    matches!(end.as_str(), "record" | "draft" | "discarded" | "sending"),
                     "{}: {end}",
                     read.name
                 );
@@ -1111,7 +1113,7 @@ mod tests {
                 let stands = read.expect.accepted.contains(label) && !cancelled;
                 match end.as_str() {
                     "record" => assert!(stands, "{}: {label}", read.name),
-                    "draft" => assert!(!stands, "{}: {label}", read.name),
+                    "draft" | "discarded" => assert!(!stands, "{}: {label}", read.name),
                     _ => {}
                 }
             }
