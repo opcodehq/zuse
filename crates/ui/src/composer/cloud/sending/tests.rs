@@ -390,23 +390,27 @@ fn a_message_looks_the_same_in_a_local_and_a_cloud_chat(cx: &mut gpui::TestAppCo
     assert_eq!(*refused, ("Look at this".to_owned(), vec![], true));
 }
 
+/// A message sent while a turn runs joins it, whatever was picked since:
+/// no queue row, no notice. The pick goes with it, for the next turn.
 #[gpui::test]
-fn cloud_model_pick_reverted_to_running_model_steers(cx: &mut gpui::TestAppContext) {
+fn a_cloud_message_with_another_model_joins_the_running_turn(cx: &mut gpui::TestAppContext) {
     let mut chat = Chat::new(cx);
     chat.composer.update(cx, |c, cx| {
         c.pickers.update(cx, |p, cx| {
             p.change_cloud_task_model_for_test("another-model", cx);
-            assert!(p.cloud_task_selection_changed());
-            p.change_cloud_task_model_for_test("gpt-6.1-sol", cx);
-            assert!(!p.cloud_task_selection_changed());
         });
     });
     chat.send("Follow up", true, cx);
-    assert_eq!(chat.handed_over(cx).1.submit.intent, Intent::JoinTurn);
+    let (request, message) = chat.handed_over(cx);
+    assert_eq!(message.submit.intent, Intent::JoinTurn);
+    assert_eq!(message.submit.settings.unwrap().model, "another-model");
+    chat.take(&request, cx);
+    assert!(chat.queued(cx).is_empty(), "a steer is no queue row");
+    assert_eq!(chat.failure(cx), None);
 }
 
 #[gpui::test]
-fn cloud_model_pick_survives_reopening_and_queues(cx: &mut gpui::TestAppContext) {
+fn cloud_model_pick_survives_reopening_and_joins_the_turn(cx: &mut gpui::TestAppContext) {
     let mut chat = Chat::new(cx);
     let target = chat.composer.update(cx, |c, cx| {
         c.pickers.update(cx, |p, cx| {
@@ -420,13 +424,68 @@ fn cloud_model_pick_survives_reopening_and_queues(cx: &mut gpui::TestAppContext)
         c.set_cloud_task(target.clone(), config.clone(), cx);
         // Repeated history refreshes must also preserve the unsent pick.
         c.set_cloud_task(target, config, cx);
-        assert!(c.pickers.read(cx).cloud_task_selection_changed());
     });
     chat.asked(methods::OUTBOX_WATCH, cx);
     chat.send("Follow up", true, cx);
     let (_, message) = chat.handed_over(cx);
-    assert_eq!(message.submit.intent, Intent::Queue);
+    assert_eq!(message.submit.intent, Intent::JoinTurn);
     assert_eq!(message.submit.settings.unwrap().model, "another-model");
+}
+
+/// An Intern on this computer's engine takes what is sent while it works
+/// into its turn: the engine is asked to steer, never to queue, and nothing
+/// waits in the queue or is said about it.
+#[gpui::test]
+fn a_message_to_a_working_intern_is_a_steer_with_no_queue_row(cx: &mut gpui::TestAppContext) {
+    let mut chat = Chat::local(cx);
+    chat.state.update(cx, |state, _| {
+        state.interns = vec![
+            serde_json::from_value(json!({
+                "id":"release","revision":1,"status":"active",
+                "config":{"name":"Release","purpose":"","homeDeviceId":"here",
+                    "repositories":[],"coordinatorModel":{"harness":"codex","model":"gpt-6.1-sol"},
+                    "workerDeviceId":"here","maxConcurrentWorkers":1,"maxFollowups":1},
+                "coordinatorChatId":"session","previousCoordinatorChats":[],"workers":[],
+                "decisions":[]
+            }))
+            .unwrap(),
+        ];
+        let now = chrono::Utc::now();
+        state.apply_sessions(vec![
+            serde_json::from_value(json!({
+                "chatId":"session","deviceId":"here","status":"working",
+                "startedAt": now, "updatedAt": now,
+                "runningSubagents": 0, "backgroundTasks": [],
+            }))
+            .unwrap(),
+        ]);
+    });
+    chat.composer.update(cx, |c, cx| {
+        assert!(c.run_live(cx), "the Intern works");
+        c.input
+            .update(cx, |input, cx| input.set_text("Do this instead", cx));
+        c.submit_for_test(cx);
+    });
+    let request = chat.asked(methods::QUEUE_COMMAND, cx);
+    let command = &request["params"]["command"];
+    assert_eq!(command["kind"], "steer");
+    assert_eq!(command["prompt"], "Do this instead");
+    chat.answer(&request, json!({"commandId":"c"}), cx);
+    while let Some(later) = chat.next(cx) {
+        let method = later["method"].as_str().unwrap_or_default();
+        assert!(
+            ![
+                methods::QUEUE_MESSAGE,
+                methods::STEER_QUEUED_MESSAGE_NOW,
+                methods::QUEUE_COMMAND
+            ]
+            .contains(&method),
+            "nothing follows the steer: {later}"
+        );
+    }
+    assert!(chat.queued(cx).is_empty(), "a steer is no queue row");
+    assert_eq!(chat.failure(cx), None);
+    assert_eq!(chat.draft(cx), "");
 }
 
 fn annotation(note: &str) -> crate::context_items::ContextItem {
