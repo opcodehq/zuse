@@ -181,7 +181,9 @@ struct Sent {
 /// What a composer saved of a message that came back.
 struct Draft {
     text: String,
-    files: Vec<Vec<u8>>,
+    /// Its files as this device kept them; `None` for a record the person
+    /// cancelled, whose files the server had.
+    files: Option<Vec<Vec<u8>>>,
 }
 /// The client: the outbox, what the person sent, and their drafts.
 struct Client {
@@ -256,7 +258,7 @@ impl Client {
             let files = row.files.iter().map(|file| std::fs::read(&file.path));
             let draft = Draft {
                 text: row.submit.content.text.clone(),
-                files: files.collect::<Result<_, _>>().expect("a draft's files"),
+                files: Some(files.collect::<Result<_, _>>().expect("a draft's files")),
             };
             self.drafts.insert(self.sent[index].label.clone(), draft);
             let ack = Ack {
@@ -358,8 +360,20 @@ impl Client {
                 }
                 // An act is the person's one click, repeated until answered.
                 let body = act.to_string();
-                while self.wire.act(&to, &id, &body).await == Answer::None {
-                    tokio::time::sleep(Duration::from_millis(20)).await;
+                let answer = loop {
+                    match self.wire.act(&to, &id, &body).await {
+                        Answer::None => tokio::time::sleep(Duration::from_millis(20)).await,
+                        answer => break answer,
+                    }
+                };
+                // A waiting message the person removed: the composer takes
+                // its text back from the record.
+                if let Answer::Receipt(receipt) = answer
+                    && verb == "cancel"
+                    && receipt.state == MessageState::Cancelled
+                {
+                    let (label, text) = (sent.label.clone(), sent.text.clone());
+                    self.drafts.insert(label, Draft { text, files: None });
                 }
             }
             "kill" => self.kill().await,
@@ -434,7 +448,11 @@ impl Client {
             let is = match (&row, draft, recorded) {
                 (None, None, true) => "record",
                 (None, Some(draft), false)
-                    if draft.text == sent.text && draft.files.len() == sent.files.len() =>
+                    if draft.text == sent.text
+                        && draft
+                            .files
+                            .as_ref()
+                            .is_none_or(|files| files.len() == sent.files.len()) =>
                 {
                     "draft"
                 }

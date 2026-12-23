@@ -19,6 +19,8 @@ enum Next {
 #[derive(Default)]
 struct Fake {
     script: Mutex<VecDeque<Next>>,
+    /// While set, no submit is taken or answered.
+    silent: std::sync::atomic::AtomicBool,
     /// Every submit as it arrived: its id and its bytes.
     sent: Mutex<Vec<(String, String)>>,
     accepted: Mutex<Vec<String>>,
@@ -74,6 +76,9 @@ impl Server for Fake {
         let message: Message = serde_json::from_str(body).unwrap();
         let id = message.message_id;
         self.sent.lock().unwrap().push((id.clone(), body.to_owned()));
+        if self.silent.load(std::sync::atomic::Ordering::SeqCst) {
+            return Answer::None;
+        }
         let next = self.script.lock().unwrap().pop_front();
         match next {
             Some(Next::Hang) => std::future::pending().await,
@@ -231,17 +236,30 @@ fn state(rows: &[Row], id: &str) -> Option<RowState> {
 /// one id and every attempt is the same bytes.
 #[tokio::test(start_paused = true)]
 async fn an_unanswered_message_never_becomes_a_draft_or_another_message() {
-    let server = Fake::new(vec![Next::Lost; 500]);
+    let server = Fake::new(vec![]);
+    server.silent.store(true, std::sync::atomic::Ordering::SeqCst);
     let device = Device::new();
     let submit = device.start(server.clone());
     submit.send(message("m1")).await.unwrap();
-    while server.sent().len() < 500 {
+    // An hour, and a restart in the middle of it.
+    for _ in 0..30 {
         tokio::time::sleep(Duration::from_secs(60)).await;
         assert_eq!(
             state(&rows(&submit, "s1").await, "m1"),
             Some(RowState::Sending)
         );
     }
+    kill(submit).await;
+    let submit = device.start(server.clone());
+    for _ in 0..30 {
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        assert_eq!(
+            state(&rows(&submit, "s1").await, "m1"),
+            Some(RowState::Sending)
+        );
+    }
+    assert!(server.sent().len() > 1_000);
+    server.silent.store(false, std::sync::atomic::Ordering::SeqCst);
     let sent = server.sent.lock().unwrap().clone();
     assert!(sent.iter().all(|attempt| attempt == &sent[0]), "same bytes");
     assert_eq!(sent[0].0, "m1");
