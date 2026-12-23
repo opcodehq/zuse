@@ -128,6 +128,7 @@ fn harness(root: &std::path::Path, fixture: Arc<ModelFixture>) -> NativeHarness 
         command_host: std::env::current_exe().unwrap(),
         uploads: crate::Uploads::from_root(&root.join("uploads")),
         interns: None,
+        sandboxes: None,
     }
 }
 fn request(root: &std::path::Path) -> RunRequest {

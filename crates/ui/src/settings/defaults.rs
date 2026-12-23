@@ -7,17 +7,20 @@ use zuse_i18n::messages as msg;
 use zuse_protocol::presentation::PermissionMode;
 
 pub struct DefaultsPage {
+    state: Entity<AppState>,
     picker: Entity<Pickers>,
     permission: widgets::SelectState,
     scroll: widgets::PageScroll,
 }
 impl DefaultsPage {
     pub fn new(state: Entity<AppState>, cx: &mut Context<Self>) -> Self {
-        let picker = cx.new(|cx| Pickers::new_for_defaults(state, cx));
+        crate::command_sandbox::refresh(&state, None, cx);
+        let picker = cx.new(|cx| Pickers::new_for_defaults(state.clone(), cx));
         cx.observe(&picker, |_, _, cx| cx.notify()).detach();
         cx.observe_global::<super::SettingsStore>(|_: &mut Self, cx| cx.notify())
             .detach();
         Self {
+            state,
             picker,
             permission: Default::default(),
             scroll: Default::default(),
@@ -35,6 +38,49 @@ impl DefaultsPage {
             return true;
         }
         false
+    }
+}
+impl DefaultsPage {
+    /// One switch for every chat on this computer, once its engine says there
+    /// is a sandbox to talk about.
+    fn command_sandbox(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<Div> {
+        let status = crate::command_sandbox::status(&self.state, None, cx)?;
+        let title = tr(cx, msg::settings::command_sandbox);
+        let on = status.enabled && status.unavailable.is_none();
+        let enabled = status.unavailable.is_none() && !crate::command_sandbox::saving(cx);
+        let description = match &status.unavailable {
+            Some(why) => format!("{} {why}", tr(cx, msg::settings::command_sandbox_unavailable)),
+            None => tr(cx, msg::settings::command_sandbox_description).to_string(),
+        };
+        let accent = theme.accent;
+        let switch = div()
+            .id("command-sandbox")
+            .role(Role::Switch)
+            .aria_label(title.clone())
+            .aria_toggled(if on { Toggled::True } else { Toggled::False })
+            .rounded_full()
+            .child(widgets::toggle_switch(theme, on, "command-sandbox"))
+            .when(!enabled, |switch| switch.opacity(0.5))
+            .when(enabled, |switch| {
+                switch
+                    .tab_index(0)
+                    .focus_visible(move |style| style.border_2().border_color(accent))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |page, _, _, cx| {
+                        crate::command_sandbox::save(&page.state, !on, cx);
+                        cx.notify();
+                    }))
+            });
+        Some(
+            widgets::group(theme, tr(cx, msg::settings::command_sandbox_group), "").child(
+                widgets::section_card(theme).mt_0().child(
+                    widgets::card_row(theme, true)
+                        .items_start()
+                        .child(details(theme, &title, &description))
+                        .child(switch),
+                ),
+            ),
+        )
     }
 }
 impl Render for DefaultsPage {
@@ -116,7 +162,8 @@ impl Render for DefaultsPage {
                     tr(cx, msg::settings::settings_page_these_choices_apply_when_you_start_a_new_chat_you_can_still_change_eit),
                 )
                 .child(rows),
-            ));
+            )
+            .children(self.command_sandbox(&theme, cx)));
         let area = div()
             .id("default-models-page")
             .size_full()

@@ -20,7 +20,10 @@ impl Composer {
         let question = wizard.current().unwrap().clone();
         let prompt = question.approval_prompt.as_ref().unwrap();
         let theme = Theme::of(cx).clone();
-        let (headline, detail) = if matches!(prompt.action, PermissionAction::Other { .. }) {
+        let reason = prompt.reason.clone();
+        let (headline, detail) = if let Some(title) = &prompt.title {
+            (title.clone(), prompt.action.detail().to_owned())
+        } else if matches!(prompt.action, PermissionAction::Other { .. }) {
             (question.header.clone(), question.question.clone())
         } else {
             (prompt.action.headline(), prompt.action.detail().to_owned())
@@ -124,6 +127,16 @@ impl Composer {
                         )
                     }),
             );
+        if let Some(reason) = reason {
+            card = card.child(
+                div()
+                    .mt(px(4.))
+                    .text_size(px(12.))
+                    .line_height(px(17.))
+                    .text_color(theme.text_muted)
+                    .child(reason),
+            );
+        }
         if inline {
             // Keep the action and choices together even for a long command.
             // The full, unmodified request stays available before approval.

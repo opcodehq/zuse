@@ -5,10 +5,11 @@ import { Icon } from "@/ui/Icon";
 import { toast } from "@/ui/primitives";
 import { DropdownMenu } from "@kobalte/core/dropdown-menu";
 import { Popover } from "@kobalte/core/popover";
-import { createMemo, createSignal, For, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import { Glyph } from "./assets";
-import { automaticReviewSupported, catalog, changeConfig, planAvailable, resolve, SANDBOXES, selectedChat, type Sandbox } from "./catalog";
+import { automaticReviewSupported, catalog, changeConfig, planAvailable, resolve, SANDBOXES, selectedChat, targetDeviceId, type Sandbox } from "./catalog";
 import { cloudTarget, openCloud } from "./cloudCatalog";
+import { accessDescription, commandSandbox, loadCommandSandbox } from "./commandSandbox";
 import { focusComposer } from "./drafts";
 
 const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
@@ -101,8 +102,14 @@ export function AccessPicker() {
   const saving = () => !!selectedChat() && !!catalog.saving[selectedChat()!.id];
   const details = () => ACCESS[r().sandbox];
   const unavailable = (level: Sandbox) => (level === "auto" && !automaticReviewSupported(r().harness) ? "Not available for this agent" : null);
+  const cloud = () => !!openCloud || cloudTarget();
+  const device = () => selectedChat()?.deviceId ?? targetDeviceId();
+  createEffect(() => (cloud() || state.connection.kind !== "connected" ? null : { device: device(), epoch: state.epoch }), (target) => {
+    if (target) void loadCommandSandbox(target.device);
+  });
+  const described = (level: Sandbox) => (cloud() ? undefined : accessDescription(level, r().harness, commandSandbox(device()))) ?? ACCESS[level].description;
   return (
-    <DropdownMenu placement="top-start" gutter={8} modal={false}>
+    <DropdownMenu placement="top-start" gutter={8} modal={false} onOpenChange={(open) => { if (open && !cloud()) void loadCommandSandbox(device()); }}>
       <DropdownMenu.Trigger
         class="cmp-key"
         data-tone={r().sandbox === "danger-full-access" ? "warning" : r().sandbox === "auto" ? "accent" : undefined}
@@ -123,7 +130,7 @@ export function AccessPicker() {
                     <Glyph name={ACCESS[level].icon} size={16} style={{ color: r().sandbox === level ? "var(--text)" : "var(--text-muted)" }} />
                     <span class="cmp-menu-text">
                       <span class="cmp-menu-title">{ACCESS[level].label}</span>
-                      <span class="cmp-menu-desc">{unavailable(level) ?? ACCESS[level].description}</span>
+                      <span class="cmp-menu-desc">{unavailable(level) ?? described(level)}</span>
                     </span>
                     <span class="cmp-menu-check">
                       <DropdownMenu.ItemIndicator><Icon name="check" size={14} /></DropdownMenu.ItemIndicator>

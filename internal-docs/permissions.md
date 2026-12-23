@@ -8,10 +8,42 @@ The canonical run contract is `RunRequest.sandbox` plus `autoApprove`. Approval 
 
 | Selection | Codex adapter | Claude adapter | Zuse harness |
 | --- | --- | --- | --- |
-| Ask for approval | Workspace-write sandbox, network restricted, on-request approvals | Default CLI permission mode; permission callbacks ask through Zuse's input bridge | Approval-required tool policy |
+| Ask for approval | Workspace-write sandbox, network restricted, on-request approvals | Default CLI permission mode; permission callbacks ask through Zuse's input bridge | Approval-required tool policy; commands run in the command sandbox |
 | Approve for me | Workspace-write sandbox with the native `auto_review` reviewer | Native CLI `auto` permission mode | Not advertised; choose Ask instead |
-| Full access | Danger-full-access sandbox and no wire approvals when explicitly opted in | Bypass permission mode when explicitly opted in | Full-access tool policy when explicitly opted in; sensitive-path checks still apply |
+| Full access | Danger-full-access sandbox and no wire approvals when explicitly opted in | Bypass permission mode when explicitly opted in | Full-access tool policy when explicitly opted in; sensitive-path checks still apply; no sandbox |
 | Read only (legacy) | Read-only sandbox; escalation approval requests declined | Plan permission mode; permission callbacks for tools are denied | Plan tool policy |
+
+## Command sandbox
+
+Commands that Zuse's own agent runs (`exec_command`, plus the processes behind `grep` and `glob`) are sandboxed by the operating system. The chat's access level stays the only choice a chat makes:
+
+| Access level | Command sandbox |
+| --- | --- |
+| Read only (legacy) and plan mode | Commands stay denied; searches read and cannot write or use the network |
+| Ask for approval | Write to the worktree, temp folders and tool caches; read anywhere the user can; no network |
+| Full access | None |
+
+The sandbox adds to approvals and replaces none: Ask for approval still asks before a command. Its job is to hold an approved command to what the user could reasonably have expected of it.
+
+**Writable places.** The worktree, `$TMPDIR` and `/tmp`, Cargo's registry and git caches, and the npm and Bun caches when they exist. In a linked git worktree, also that worktree's own git folder and the repository's shared `objects`, `refs`, `logs` and `lfs`; shared hooks and config stay closed, because they run code in other checkouts. Roots are resolved when the chat's session opens, so a symlink swapped in later widens nothing.
+
+**Network.** Off below Full access, the same rule the Codex adapter already sends. Loopback TCP works, so a command can talk to a server it started. DNS, UDP and connections elsewhere are refused. So is Zuse's own local port, even after the network is allowed: its API could switch the sandbox off.
+
+**When something is blocked.** The command ends as it would have, then the harness works out what was refused, asks through the ordinary permission prompt with the reason, and runs the command again if the user agrees. The permission is the narrowest that helps: the network, one folder or file, or that exact command without the sandbox. A path directly in the home folder or `/` is never offered as a folder. Allow for this chat and Always allow save an ordinary rule under the tool `zuse:sandbox`, read again for every command, so revoking it in Saved permission rules applies to the next one. A command that was blocked and declined tells the agent so. A command whose sandbox cannot start does not run.
+
+A refused write is recognized from the command's own error output, then checked: the path must be outside the writable places and writable by this user without the sandbox. A command that swallows its error is reported as failed without a cause, and one that exits 0 is not questioned.
+
+**Where it is not available.** Linux needs Landlock (Linux 5.13 or later, and enabled in the kernel); macOS uses Seatbelt; Windows has none. The engine tries a real sandboxed process once instead of reading a version number. Where that fails, the access menu says "Sandbox unavailable", Settings → Default models says why, and commands run after the usual approvals, as before.
+
+**Existing chats** use the sandbox too. The level name in the menu has to mean the same thing in every chat, the change only tightens, and whatever it blocks can be allowed from the prompt. The first client that connects to a computer with affected chats says so once.
+
+**The setting** is per computer (`command-sandbox.json`, `GetCommandSandbox` / `SetCommandSandbox`). It is not in the control API agents can call. Interns' chats are not sandboxed: their policy approves escalations by itself, so a sandbox would only run commands twice.
+
+**Limits.** Landlock does not cover `chmod`, `chown`, timestamps or extended attributes outside the writable places, or signals to other processes. Its first version (Linux 5.13 to 5.18) refuses renames across folders. A command can change hooks and config in its own checkout, and shared tool caches are read by later unsandboxed builds. Commands that receive a private value through `request_secret` run outside the sandbox, behind their own approval. Go, Gradle and pnpm caches are not in the writable list; they ask the first time.
+
+**Other agents.** Codex gets its own sandbox from the same levels. Zuse passes Claude no sandbox setting and changes none the user made. The access menu says "No sandbox" for agents where Zuse sets none.
+
+## Adapters
 
 Claude's ordinary permission rules still apply before its callback. Its plan mode and permission callback are provider controls, rather than a uniform OS sandbox supplied by Zuse. The CLI sends write requests through the callback in plan mode; Zuse denies those requests. The adapter targets CLI 2.1.228, which is newer than the documented shell-write callback change in 2.1.212. See [Claude's permission evaluation and plan-mode documentation](https://code.claude.com/docs/en/agent-sdk/permissions).
 
@@ -27,7 +59,7 @@ The native Pi adapter installs a per-process access extension through its public
 
 Restricted Pi runs disable ambient extension discovery because those extensions can replace inspection tools or execute arbitrary startup code outside the approval hooks. The explicitly installed Zuse access/MCP bridges still load; global extension settings remain unchanged. Full access retains the user's installed extension discovery. A per-process readiness nonce must appear in Pi's extension command catalog before Zuse admits a prompt, and that internal command is omitted from the product's available-command list. A failed guard load stops the run. Actual Pi 0.85.1, using a local mock model and the real file-writing tool, verifies approval, rejection, dropped answers, explicit bypass, stale flags and read-only denial without API usage. This does not establish the permission behavior of arbitrary trusted extensions in Full access.
 
-Automatic approval judging uses the native Codex and Claude reviewers already wired by `SandboxLevel::Auto`; unsupported harnesses disable that choice, and provider escalations still ask. Uniform OS isolation for Zuse tools, the remaining native SDK adapter permission audit, and physical desktop/live installed-provider acceptance remain open gates. Subprocess fixture coverage verifies wire policies, callback routing and decisions; it does not prove OS isolation of installed tools or every provider integration.
+Automatic approval judging uses the native Codex and Claude reviewers already wired by `SandboxLevel::Auto`; unsupported harnesses disable that choice, and provider escalations still ask. The remaining native SDK adapter permission audit, and physical desktop/live installed-provider acceptance remain open gates. Subprocess fixture coverage verifies wire policies, callback routing and decisions; it does not prove OS isolation of installed tools or every provider integration.
 
 Saved approval rules live on the execution host, in `journals/permission-rules.sqlite` inside the active engine profile. A typed `ToolApproval` marks provider approval callbacks; content questions and private-secret questions carry no authority to create a rule. Eligible prompts offer **Always allow in this chat** and **Always allow in project**. A grant matches the provider-qualified tool, canonical checkout directory and exact resource key. Known file-write/edit schemas for Claude, Pi and Zuse bind to their file-write capability and target path across later write/edit operations and content changes; content, replacement text and file-version preconditions do not become permission keys. Known command schemas omit display descriptions, reasons and timeout hints while retaining the command, working directory and other execution options. Unknown schemas retain complete structured inputs. JSON object key order is canonicalized; shell prefixes, wildcards and truncated display previews never match. Project IDs share a rule collection across project chats, with a canonical-directory fallback for project-less chats; exact checkout matching keeps relative actions in different worktrees separate.
 

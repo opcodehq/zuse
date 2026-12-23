@@ -20,6 +20,7 @@ use zuse_harness::{
     native_tools::{
         ApprovalRequest, NativeCallbacks, PlanStep,
         permission::{self, RuntimeMode, Verdict},
+        sandboxed,
     },
     processes::{ProcessNotice, ProcessNotifier},
     *,
@@ -158,16 +159,22 @@ impl NativeCallbacks for Callbacks {
             }),
             id: format!("{}:{}", context.agent_id, context.call_id),
             header: "Permission".into(),
-            question: format!(
-                "Allow {}?\n{}",
-                request.tool,
-                request
-                    .input
-                    .to_string()
-                    .chars()
-                    .take(8000)
-                    .collect::<String>()
-            ),
+            question: if request.tool == sandboxed::TOOL {
+                [&request.input["reason"], &request.input["command"]]
+                    .map(|text| text.as_str().unwrap_or_default())
+                    .join("\n")
+            } else {
+                format!(
+                    "Allow {}?\n{}",
+                    request.tool,
+                    request
+                        .input
+                        .to_string()
+                        .chars()
+                        .take(8000)
+                        .collect::<String>()
+                )
+            },
             options: vec!["Allow once".into(), "Deny".into()],
             multi_select: false,
             prefill: None,

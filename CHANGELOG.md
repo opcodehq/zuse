@@ -5,6 +5,7 @@
 ### Added
 
 - Claude Fable 5.2, Sonnet 5.6 and Sonnet 5.5.
+- Commands from Zuse's own agent run in a sandbox on macOS and on Linux with Landlock. They can change the chat's folder and can't use the network. If something is blocked, Zuse says what and asks you to allow it. Full access has no sandbox, and you can turn it off in Settings → Default models.
 
 ### Changed
 

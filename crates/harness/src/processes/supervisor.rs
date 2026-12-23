@@ -86,6 +86,14 @@ fn read_output(reader: impl AsyncRead + Unpin + Send + 'static, tx: mpsc::Sender
         }
     });
 }
+/// A command that asked for a sandbox never runs without one.
+#[cfg(unix)]
+async fn refuse_unsandboxed(error: io::Error) -> io::Result<()> {
+    let text = format!("The sandbox could not start, so this command did not run: {error}\n");
+    frame(serde_json::json!({"kind":"started"})).await?;
+    frame(serde_json::json!({"kind":"output","data":STANDARD.encode(text)})).await?;
+    frame(serde_json::json!({"kind":"exit","status":"failed","code":126})).await
+}
 pub async fn run() -> io::Result<()> {
     #[cfg(not(unix))]
     return Err(io::Error::new(
@@ -202,28 +210,31 @@ pub async fn run() -> io::Result<()> {
         // Recovery can safely probe the lease even if the parent dies mid-launch.
         frame(serde_json::json!({"kind":"ready"})).await?;
         tokio::select! {biased;_=stop_rx.recv()=>return Ok(()),result=launch_rx=>result.map_err(|_|invalid())?,}
-        let mut command = match super::sandbox::build_command(spec.file, spec.args, &spec.sandbox) {
-            Ok(command) => command,
-            Err(_) => {
-                frame(serde_json::json!({"kind":"exit","status":"failed","code":126})).await?;
-                return Ok(());
-            }
+        let mut prepared = match super::sandbox::build_command(spec.file, spec.args, &spec.sandbox)
+        {
+            Ok(prepared) => prepared,
+            Err(error) => return refuse_unsandboxed(error).await,
         };
-        command
+        prepared
+            .command
             .current_dir(spec.cwd)
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
             .kill_on_drop(true);
         if let Some(env) = spec.env {
-            command.env_clear().envs(env);
+            prepared.command.env_clear().envs(env);
         }
-        let mut child = match command.spawn() {
+        let mut child = match prepared.command.spawn() {
             Ok(child) => child,
             Err(_) => {
                 frame(serde_json::json!({"kind":"exit","status":"failed","code":127})).await?;
                 return Ok(());
             }
+        };
+        let refused = match prepared.watch() {
+            Ok(refused) => refused,
+            Err(error) => return refuse_unsandboxed(error).await,
         };
         *stdin.lock().await = child.stdin.take();
         frame(serde_json::json!({"kind":"started"})).await?;
@@ -257,7 +268,14 @@ pub async fn run() -> io::Result<()> {
                 frame(serde_json::json!({"kind":"output","data":STANDARD.encode(bytes)})).await?;
             }
         }
-        frame(serde_json::json!({"kind":"exit","status":status,"code":code})).await?;
+        let mut blocked = Vec::<String>::new();
+        for target in refused.iter().flat_map(|refused| refused.try_iter()) {
+            if blocked.len() < 16 && !blocked.contains(&target) {
+                blocked.push(target);
+            }
+        }
+        frame(serde_json::json!({"kind":"exit","status":status,"code":code,"blocked":blocked}))
+            .await?;
         Ok(())
     }
 }

@@ -574,6 +574,11 @@ impl SessionsEngine {
         })
     }
 
+    /// A handle that does not keep the engine alive.
+    pub(crate) fn downgrade(&self) -> impl Fn() -> Option<Self> + Send + Sync + 'static {
+        let inner = Arc::downgrade(&self.inner);
+        move || inner.upgrade().map(|inner| Self { inner })
+    }
     pub(crate) fn permission_failure(&self, chat: &str, run: &str, message: &str) {
         if let Some(handle) = lock(&self.inner.runs)
             .get(chat)
@@ -8414,6 +8419,8 @@ mod permission_display_secret_merge_tests {
                     action,
                     allow_label: "Allow".into(),
                     deny_label: "Deny".into(),
+                    title: None,
+                    reason: None,
                 }),
             }];
             assert!(

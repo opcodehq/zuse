@@ -5,7 +5,7 @@ use crate::{Error, ToolContext};
 use async_trait::async_trait;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use futures::StreamExt;
-pub use sandbox::{SandboxMode, SandboxPolicy};
+pub use sandbox::{Blocked, SandboxGrant, SandboxMode, SandboxPolicy, SandboxReport};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -66,6 +66,9 @@ pub struct ProcessRecord {
     pub ready: bool,
     pub ready_notified: bool,
     pub completion_notified: bool,
+    /// What the sandbox refused, once the command has ended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox: Option<SandboxReport>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -92,7 +95,6 @@ pub struct ProcessOptions {
     pub max_running: usize,
     pub max_retained: usize,
     pub max_output_bytes: u64,
-    pub sandbox: SandboxPolicy,
 }
 impl ProcessOptions {
     pub fn new(
@@ -109,7 +111,6 @@ impl ProcessOptions {
             max_running: 8,
             max_retained: 128,
             max_output_bytes: 64 * 1024 * 1024,
-            sandbox: SandboxPolicy::default(),
         })
     }
 }
@@ -121,6 +122,7 @@ pub struct ProcessStart {
     pub timeout_ms: u64,
     pub notify_on_output: Option<String>,
     pub notify: bool,
+    pub sandbox: SandboxPolicy,
 }
 #[derive(Debug, Serialize)]
 pub struct ProcessOutput {
@@ -474,6 +476,7 @@ impl Processes {
                 ready: false,
                 ready_notified: !input.notify,
                 completion_notified: !input.notify,
+                sandbox: None,
             }),
             input: AsyncMutex::new(None),
             stop: CancellationToken::new(),
@@ -495,7 +498,7 @@ impl Processes {
             env: self.0.options.env.clone(),
             timeout_ms: input.timeout_ms,
             lease: self.0.options.directory.join(format!("{id}.lease")),
-            sandbox: self.0.options.sandbox.clone(),
+            sandbox: input.sandbox,
         };
         let mut entries = lock(&self.0.entries);
         if self.0.closed.load(Ordering::Acquire) || context.cancel.is_cancelled() {
@@ -748,6 +751,8 @@ async fn run_process(
         cancel,
         started,
     } = launch;
+    let (policy, cwd) = (spec.sandbox.clone(), spec.cwd.clone());
+    let mut refused = Vec::new();
     let spec = serde_json::to_value(spec).map_err(|_| failed("Invalid command specification"))?;
     write_control(&entry.input, spec).await?;
     let mut started = Some(started);
@@ -847,6 +852,7 @@ async fn run_process(
                     };
                 }
                 record.exit_code = value["code"].as_i64().and_then(|code| code.try_into().ok());
+                refused = serde_json::from_value(value["blocked"].clone()).unwrap_or_default();
                 break;
             }
             _ => return Err(failed("Unknown supervisor response")),
@@ -854,7 +860,29 @@ async fn run_process(
     }
     output.flush().await.map_err(|_| Error::Storage)?;
     output.sync_all().await.map_err(|_| Error::Storage)?;
+    if policy.is_enabled() {
+        let (id, exit_code) = {
+            let record = lock(&entry.record);
+            (record.id.clone(), record.exit_code)
+        };
+        let end = tail_of(&artifact(&options.directory, &id)).await;
+        let report = sandbox::SandboxReport::explain(&policy, &cwd, exit_code, &end, refused);
+        lock(&entry.record).sandbox = report;
+    }
     Ok(())
+}
+/// The last lines a command printed, where it says why it stopped.
+async fn tail_of(path: &Path) -> String {
+    const TAIL: u64 = 64 * 1024;
+    let mut bytes = Vec::new();
+    if let Ok(mut file) = File::open(path).await {
+        let size = file.metadata().await.map_or(0, |metadata| metadata.len());
+        let start = std::io::SeekFrom::Start(size.saturating_sub(TAIL));
+        if file.seek(start).await.is_ok() {
+            let _ = file.take(TAIL).read_to_end(&mut bytes).await;
+        }
+    }
+    String::from_utf8_lossy(&bytes).into_owned()
 }
 
 async fn wait_for_prior_command(directory: &Path, id: &str) -> Result<(), Error> {

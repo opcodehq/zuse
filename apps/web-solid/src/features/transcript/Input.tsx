@@ -20,7 +20,7 @@ interface Question {
   multiSelect?: boolean;
   prefill?: string | null;
   multiline?: boolean;
-  approvalPrompt?: { persistentAllowed?: boolean; action: Action; allowLabel: string; denyLabel: string } | null;
+  approvalPrompt?: { persistentAllowed?: boolean; action: Action; allowLabel: string; denyLabel: string; title?: string; reason?: string } | null;
   approval?: { tool: string; input: unknown; allowLabel: string; denyLabel: string } | null;
 }
 
@@ -120,7 +120,8 @@ function InputPanel(props: { chatId: string; part: InputPart }) {
 }
 
 function headline(question: Question): [string, string] {
-  const action = question.approvalPrompt!.action;
+  const { action, title } = question.approvalPrompt!;
+  if (title) return [title, action.kind === "fileWrite" ? action.path : action.kind === "command" ? action.command : action.kind === "network" ? action.url : action.summary];
   switch (action.kind) {
     case "fileWrite": return ["Write file?", action.path];
     case "command": return ["Run shell command?", action.command];
@@ -181,6 +182,7 @@ function Permission(props: { question: Question; remaining: number; onAnswer: (l
         <span class="t-permission-title">{text()[0]}</span>
         <Show when={props.remaining > 1}><span class="t-badge">+{props.remaining - 1} more</span></Show>
       </div>
+      <Show when={prompt().reason}>{(reason) => <div class="t-permission-reason">{reason()}</div>}</Show>
       <Show when={plan()} fallback={<div class="t-permission-detail" tabindex={0}>{text()[1]}</div>}>
         {(markdown) => (
           <div class="t-permission-plan" tabindex={0} aria-label="Plan">

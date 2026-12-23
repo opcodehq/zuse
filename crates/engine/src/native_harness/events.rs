@@ -104,7 +104,7 @@ impl Mapper {
                 call_id, output, ..
             } => {
                 let text = match output {
-                    zuse_harness::ToolOutput::Text(text) => text,
+                    zuse_harness::ToolOutput::Text(text) => blocked(&text).unwrap_or(text),
                     other => serde_json::to_string(&other).unwrap_or_default(),
                 };
                 result.push(AgentEvent::ToolResult {
@@ -193,6 +193,15 @@ impl Mapper {
             .collect()
     }
 }
+/// A command the sandbox stopped reads as what it printed and why it failed.
+/// The agent still gets the full process record.
+fn blocked(text: &str) -> Option<String> {
+    let output: Value = serde_json::from_str(text).ok()?;
+    let why = output["process"]["sandbox"]["message"].as_str()?;
+    let printed = output["text"].as_str()?.trim_end();
+    // The reason must survive the length limit on what the transcript keeps.
+    Some(format!("{why}\n\n{printed}").trim_end().into())
+}
 fn tool(name: &str, input: Value) -> ToolCall {
     let text = |key: &str| input[key].as_str().unwrap_or_default().to_owned();
     match name {
@@ -250,5 +259,24 @@ fn tool(name: &str, input: Value) -> ToolCall {
             name: name.into(),
             input: Some(input),
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_blocked_command_says_why_before_what_it_printed() {
+        let record = serde_json::json!({
+            "process": {"exitCode": 1, "sandbox": {"blocked": [], "message": "The sandbox blocked writing to /etc/x."}},
+            "text": "touch: /etc/x: Permission denied\n",
+        });
+        assert_eq!(
+            blocked(&record.to_string()).unwrap(),
+            "The sandbox blocked writing to /etc/x.\n\ntouch: /etc/x: Permission denied"
+        );
+        assert_eq!(blocked(r#"{"process":{"exitCode":0},"text":"ok"}"#), None);
+        assert_eq!(blocked("plain text"), None);
     }
 }

@@ -1,13 +1,17 @@
 import { setView, view } from "@/core/view";
 // Default models: how new chats start (crates/ui/src/settings/defaults.rs). The composer reads the same
 // remembered defaults, so a choice here is what the next new chat offers.
-import { Show } from "solid-js";
+import { state } from "@/core/store";
+import { toast } from "@/ui/primitives";
+import { createEffect, createSignal, Show } from "solid-js";
 import { automaticReviewSupported, defaults, pinnedDefault, rememberHarness, type Sandbox, updateDefaults } from "@/features/composer/catalog";
+import { commandSandbox, loadCommandSandbox, saveCommandSandbox } from "@/features/composer/commandSandbox";
+import { message } from "../data";
 import { providerName } from "../harness";
 import { t } from "../i18n";
 import { ModelPicker, offeredAgents, offeredModels } from "../ModelPicker";
 import { PERMISSION_MODES } from "../prefs";
-import { Card, Group, Row, SectionTitle, Select, WarningStrip } from "../widgets";
+import { Card, Group, Row, SectionTitle, Select, Switch, WarningStrip } from "../widgets";
 
 export function Defaults() {
   const harness = () => view.preferences.defaultModel?.provider ?? null;
@@ -77,7 +81,51 @@ export function Defaults() {
             <WarningStrip>{harnessName()} can't review actions on its own, so its new chats ask for approval instead.</WarningStrip>
           </Show>
         </Group>
+        <CommandSandbox />
       </div>
     </>
+  );
+}
+
+/** One switch for every chat on this computer. Hidden until the engine says it has a sandbox to talk about. */
+function CommandSandbox() {
+  const [saving, setSaving] = createSignal(false);
+  const title = () => t("settings-command_sandbox", "Sandbox commands");
+  createEffect(() => (state.connection.kind === "connected" ? state.epoch : null), (epoch) => {
+    if (epoch !== null) void loadCommandSandbox(null);
+  });
+  const save = async (enabled: boolean) => {
+    setSaving(true);
+    try {
+      await saveCommandSandbox(enabled);
+    } catch (error) {
+      toast(`Couldn't change the sandbox: ${message(error)}`, "danger");
+    } finally {
+      setSaving(false);
+    }
+  };
+  return (
+    <Show when={commandSandbox(null)}>
+      {(status) => (
+        <Group title={t("settings-command_sandbox_group", "All chats on this computer")}>
+          <Card>
+            <Row
+              top
+              title={title()}
+              description={status().unavailable
+                ? `${t("settings-command_sandbox_unavailable", "Not available on this computer.")} ${status().unavailable}`
+                : t("settings-command_sandbox_description", "Keeps Zuse's agent inside the chat's folder and off the network until you allow more. Full access is never sandboxed.")}
+            >
+              <Switch
+                label={title()}
+                checked={status().enabled && !status().unavailable}
+                disabled={saving() || !!status().unavailable}
+                onChange={(enabled) => void save(enabled)}
+              />
+            </Row>
+          </Card>
+        </Group>
+      )}
+    </Show>
   );
 }

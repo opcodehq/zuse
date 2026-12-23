@@ -16,8 +16,11 @@ use tokio::{io::AsyncReadExt, sync::mpsc, task::JoinHandle};
 use zuse_harness::{
     Engine, Error, Event, Host, Image, SendOutcome,
     native::RootStore,
-    native_tools::{NativeOptions, NativeTools},
-    processes::{ProcessOptions, ProcessStatus},
+    native_tools::{NativeOptions, NativeTools, sandboxed::CommandSandbox},
+    processes::{
+        ProcessOptions, ProcessStatus,
+        sandbox::{self, workspace_roots},
+    },
 };
 use zuse_protocol::{AgentEvent, DoneStatus, HarnessId, RunRequest};
 use zuse_providers::{HarnessError, RunControls, RunIdentity};
@@ -60,6 +63,16 @@ fn session_id(
             Ok(format!("zuse:{id}"))
         }
     }
+}
+/// The chat this run belongs to, when it belongs to one.
+fn originating_chat(request: &RunRequest, identity: Option<&RunIdentity>) -> Option<String> {
+    identity.map(|identity| identity.chat_id.clone()).or_else(|| {
+        request
+            .mcp
+            .as_ref()
+            .and_then(|mcp| mcp.env.get("ZUSE_CHAT_ID"))
+            .cloned()
+    })
 }
 async fn checkout_manifest(directory: &Path, cwd: &Path, recovered: bool) -> Result<(), Error> {
     let manifest = directory.join("checkout.json");
@@ -383,6 +396,22 @@ pub(super) async fn start(
         cwd.clone(),
         Arc::new(move || format!("{:?}", *host::lock(&extension_mode))),
     );
+    let sandboxes = harness.sandboxes.clone();
+    let chat = originating_chat(&request, identity.as_ref());
+    // Interns approve their own routine work, so asking them to leave the
+    // sandbox would only run the same command twice.
+    let intern = chat.as_deref().is_some_and(|chat| {
+        harness
+            .interns
+            .as_ref()
+            .is_some_and(|interns| interns.runs_chat(chat))
+    });
+    let closed_ports = request
+        .mcp
+        .as_ref()
+        .and_then(|mcp| mcp.env.get("ZUSE_IPC_PORT")?.parse().ok())
+        .into_iter()
+        .collect::<Vec<u16>>();
     let engine = Engine::open_native_owned(store, options, move |directory| async move {
         let mut processes = ProcessOptions::new(root_id, directory.join("artifacts"), notice_host)?;
         processes.command_host = command_host;
@@ -402,9 +431,27 @@ pub(super) async fn start(
                 );
             }
         }
+        // Resolved once, before the agent's first command can rearrange them.
+        let roots = workspace_roots(&host_app.cwd, &environment);
+        if sandboxes.is_some() {
+            // The first check on a computer starts a process.
+            let _ = tokio::task::spawn_blocking(sandbox::support).await;
+        }
         processes.env = Some(environment);
+        let sandbox_cwd = host_app.cwd.to_string_lossy().into_owned();
         let native = Arc::new(
             NativeTools::open(NativeOptions {
+                sandbox: Arc::new(move || {
+                    let sandboxes = sandboxes.as_ref().filter(|s| !intern && s.active())?;
+                    Some(CommandSandbox {
+                        roots: roots.clone(),
+                        allowed: chat
+                            .as_deref()
+                            .map(|chat| sandboxes.grants(chat, &sandbox_cwd))
+                            .unwrap_or_default(),
+                        closed_ports: closed_ports.clone(),
+                    })
+                }),
                 extensions,
                 cwd: host_app.cwd.clone(),
                 linked,

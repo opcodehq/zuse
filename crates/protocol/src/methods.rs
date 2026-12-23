@@ -193,6 +193,9 @@ pub const SWITCH_REF: &str = "SwitchRef";
 pub const LIST_FOLDERS: &str = "ListFolders";
 /// Whether a folder is empty or a Git checkout, and of which repository.
 pub const INSPECT_FOLDER: &str = "InspectFolder";
+/// Whether this computer sandboxes commands (`command_sandbox::CommandSandboxStatus`).
+pub const GET_COMMAND_SANDBOX: &str = "GetCommandSandbox";
+pub const SET_COMMAND_SANDBOX: &str = "SetCommandSandbox";
 pub const GET_WORKTREE_SETTINGS: &str = "GetWorktreeSettings";
 pub const SET_WORKTREE_SETTINGS: &str = "SetWorktreeSettings";
 /// The device's browse roots: home plus mounted drives/volumes.

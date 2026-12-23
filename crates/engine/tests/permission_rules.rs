@@ -66,6 +66,8 @@ impl Harness for Approvals {
                         },
                         allow_label: "Yes".into(),
                         deny_label: "No".into(),
+                        title: None,
+                        reason: None,
                     }),
                     approval: (!content).then_some(approval),
                     header: "Approval".into(),

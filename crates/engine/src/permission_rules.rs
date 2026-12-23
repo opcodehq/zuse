@@ -356,6 +356,20 @@ fn rule_input(approval: &ToolApproval) -> serde_json::Value {
     } else {
         &mut input
     };
+    // A sandbox permission is for the network or a folder, whichever command
+    // first needed it. Only leaving the sandbox is for one command.
+    if approval.tool == zuse_protocol::command_sandbox::TOOL {
+        if let Some(payload) = payload.as_object_mut() {
+            payload.remove("reason");
+            if payload
+                .get("allow")
+                .is_some_and(|allow| allow != "unsandboxed")
+            {
+                payload.remove("command");
+            }
+        }
+        return input;
+    }
     let fields = file_body_fields(approval).or_else(|| {
         let command = payload.get("command")?;
         if !(command.is_string()
@@ -486,7 +500,18 @@ impl crate::sessions::SessionsEngine {
                 action: PermissionAction::from_tool_input(&approval.tool, &approval.input),
                 allow_label: approval.allow_label.clone(),
                 deny_label: approval.deny_label.clone(),
+                title: None,
+                reason: None,
             });
+            #[cfg(unix)]
+            if let (Some(approval), Some(prompt)) =
+                (&question.approval, question.approval_prompt.as_mut())
+                && approval.tool == zuse_protocol::command_sandbox::TOOL
+                && let Some((title, reason)) = crate::command_sandbox::prompt(&approval.input)
+            {
+                prompt.title = Some(title);
+                prompt.reason = Some(reason);
+            }
             let Some(approval) = question.approval.as_mut() else {
                 return true;
             };

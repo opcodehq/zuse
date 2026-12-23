@@ -30,6 +30,7 @@ export function pageReply(method: string): unknown {
     case M.LIST_HARNESSES: return [{ id: "codex", name: "Codex", installed: true, enabled: true }, { id: "claude-code", name: "Claude Code", installed: true, enabled: true }];
     case M.GET_ANALYTICS_SETTINGS: return { enabled: false, configured: true };
     case M.GET_TITLE_SETTINGS: return { harness: "codex", model: null };
+    case M.GET_COMMAND_SANDBOX: return { enabled: true };
     case M.GET_WORKTREE_SETTINGS: return { settings: { useCustomDirectory: false }, defaultDirectory: "/workspace/worktrees", effectiveDirectory: "/workspace/worktrees" };
     case M.GET_CUSTOM_ACP_AGENTS: return { revision: 1, agents: [] };
     case M.GET_CLAUDE_CONNECTION: return { enabled: false, status: "disconnected" };

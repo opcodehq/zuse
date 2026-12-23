@@ -177,6 +177,40 @@ impl Composer {
         let selected = effective(resolved.sandbox, harness.as_ref());
         let pending = self.state.read(cx).configuration_saving();
         let hover_key: SharedString = format!("composer-permission-{}", cx.entity_id()).into();
+        // A cloud chat's computer answers for itself once it is awake.
+        let sandbox = if self.native_cloud_task() {
+            None
+        } else {
+            let state = self.state.read(cx);
+            let device = state
+                .selected_chat
+                .as_ref()
+                .and_then(|id| state.chats.iter().find(|chat| &chat.id == id))
+                .map(|chat| chat.device_id.clone())
+                .or_else(|| state.effective_device_id());
+            crate::command_sandbox::ensure(&self.state, device.clone(), cx);
+            Some((
+                crate::command_sandbox::status(&self.state, device.clone(), cx),
+                device,
+            ))
+        };
+        let device = sandbox.as_ref().map(|(_, device)| device.clone());
+        let described = {
+            let harness = harness.clone();
+            move |level: SandboxLevel| {
+                sandbox
+                    .as_ref()
+                    .zip(harness.as_ref())
+                    .and_then(|((status, _), harness)| {
+                        zuse_protocol::command_sandbox::access_description(
+                            level,
+                            harness,
+                            status.as_ref(),
+                        )
+                    })
+                    .unwrap_or_else(|| description(level))
+            }
+        };
         let tint = level_tint(selected, theme)
             .unwrap_or_else(|| motion::hover_blend(&hover_key, theme.text_muted, theme.text));
         div()
@@ -236,6 +270,9 @@ impl Composer {
                                 .position(|level| *level == selected)
                                 .unwrap_or(0);
                             this.permission_open = !this.permission_open;
+                            if let Some(device) = device.clone().filter(|_| this.permission_open) {
+                                crate::command_sandbox::refresh(&this.state, device, cx);
+                            }
                             window.focus(&this.permission_focus, cx);
                             cx.notify();
                         }
@@ -257,7 +294,7 @@ impl Composer {
                     .role(Role::ListBoxOption)
                     .aria_label(label(level))
                     .aria_selected(checked)
-                    .aria_description(blocked.unwrap_or(description(level)))
+                    .aria_description(blocked.unwrap_or(described(level)))
                     .h(px(40.))
                     .py(px(0.))
                     .gap(px(10.))
@@ -291,7 +328,7 @@ impl Composer {
                                     .line_height(px(15.))
                                     .text_size(crate::typography::text_xs())
                                     .text_color(popup_theme.text_muted)
-                                    .child(blocked.unwrap_or(description(level))),
+                                    .child(blocked.unwrap_or(described(level))),
                             ),
                     )
                     .child(div().flex_none().size(px(14.)).when(checked, |slot| {

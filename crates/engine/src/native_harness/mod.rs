@@ -73,6 +73,8 @@ pub(crate) struct NativeHarness {
     scheduling: zuse_harness::settings::Scheduling,
     /// Says which folders a run reaches beside its checkout.
     interns: Option<crate::interns::Interns>,
+    /// `None` in tests that are not about it.
+    sandboxes: Option<crate::command_sandbox::CommandSandboxes>,
 }
 /// A credit model was asked for but Zuse credits could not be reached.
 const CREDITS_UNREACHABLE: &str =
@@ -137,6 +139,7 @@ impl NativeHarness {
         models: HarnessModels,
         uploads: crate::Uploads,
         interns: crate::interns::Interns,
+        sandboxes: crate::command_sandbox::CommandSandboxes,
     ) -> Result<Self, HarnessError> {
         let extensions = zuse_harness_extensions::Registry::load(&profile).map_err(failure)?;
         let scheduling = zuse_harness::settings::Scheduling::load(&profile).map_err(failure)?;
@@ -149,6 +152,7 @@ impl NativeHarness {
             command_host: std::env::current_exe()?,
             uploads,
             interns: Some(interns),
+            sandboxes: Some(sandboxes),
         })
     }
     /// The model list, or, when no list could be read at all, why the

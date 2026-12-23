@@ -6,16 +6,18 @@ mod outline;
 mod patch;
 mod pdf;
 pub mod permission;
+pub mod sandboxed;
 pub(crate) mod schema;
 mod skills;
 use crate::{
-    processes::{ProcessOptions, ProcessStart, Processes},
+    processes::{ProcessOptions, ProcessStart, Processes, SandboxPolicy},
     *,
 };
 use async_trait::async_trait;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use files::{CheckoutFiles, check};
 use permission::{RuntimeMode, Verdict};
+use sandboxed::CommandSandbox;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -121,6 +123,9 @@ pub struct NativeOptions {
     pub callbacks: Option<Arc<dyn NativeCallbacks>>,
     pub ripgrep: PathBuf,
     pub extensions: Option<Arc<dyn Extensions>>,
+    /// Asked before every command, so a changed setting or permission applies
+    /// to the next one.
+    pub sandbox: Arc<dyn Fn() -> Option<CommandSandbox> + Send + Sync>,
 }
 pub struct NativeTools {
     files: Arc<CheckoutFiles>,
@@ -136,6 +141,9 @@ pub struct NativeTools {
     closed: AtomicBool,
     approval_gate: AsyncMutex<()>,
     coordination: coordination::Coordination,
+    sandbox: Arc<dyn Fn() -> Option<CommandSandbox> + Send + Sync>,
+    unfinished: sandboxed::Unfinished,
+    home: Option<PathBuf>,
 }
 struct CancelOnDrop {
     token: CancellationToken,
@@ -174,6 +182,10 @@ impl NativeTools {
         if options.extensions.is_some() {
             definitions.extend(schema::extension_definitions());
         }
+        let home = match &options.processes.env {
+            Some(env) => env.get("HOME").map(PathBuf::from),
+            None => std::env::var_os("HOME").map(PathBuf::from),
+        };
         let processes = Processes::open(options.processes).await?;
         let coordination = coordination::Coordination::new(files.root().to_owned());
         Ok(Self {
@@ -190,6 +202,9 @@ impl NativeTools {
             shutdown: CancellationToken::new(),
             closed: AtomicBool::new(false),
             approval_gate: AsyncMutex::new(()),
+            sandbox: options.sandbox,
+            unfinished: Default::default(),
+            home,
         })
     }
     pub fn definitions(&self) -> Tools {
@@ -581,35 +596,15 @@ impl NativeTools {
                 Ok(ToolOutput::Text(outcome.summary.to_string()))
             }
             "exec_command" => {
-                let process = self
-                    .processes
-                    .start(
-                        ProcessStart {
-                            file: "/bin/bash".into(),
-                            args: vec!["-lc".into(), text(&input, "command").into()],
-                            cwd: path.unwrap(),
-                            label: input["label"].as_str().unwrap_or("Bash command").into(),
-                            timeout_ms: number(&input, "timeout_ms"),
-                            notify_on_output: input["notify_on_output"].as_str().map(str::to_owned),
-                            notify: true,
-                        },
-                        &context,
-                    )
-                    .await?;
-                self.processes
-                    .wait(
-                        &process.id,
-                        &context.agent_id,
-                        number(&input, "yield_time_ms"),
-                        &context.cancel,
-                    )
-                    .await?;
-                let output = self
-                    .process_output(&process.id, &context.agent_id, 0, 16000)
-                    .await?;
-                self.processes
-                    .handoff(&process.id, &context.agent_id, &context.cancel)?;
-                Ok(output)
+                let command = sandboxed::Command {
+                    text: text(&input, "command").into(),
+                    cwd: path.unwrap(),
+                    label: input["label"].as_str().unwrap_or("Bash command").into(),
+                    timeout_ms: number(&input, "timeout_ms"),
+                    yield_ms: number(&input, "yield_time_ms"),
+                    notify_on_output: input["notify_on_output"].as_str().map(str::to_owned),
+                };
+                self.run_command(command, &context).await
             }
             "grep" | "glob" => {
                 let pattern = text(&input, "pattern");
@@ -647,6 +642,12 @@ impl NativeTools {
                             timeout_ms: 30000,
                             notify_on_output: None,
                             notify: false,
+                            // Searching only reads, whatever the chat may write.
+                            sandbox: if self.command_policy(&context, "").is_enabled() {
+                                SandboxPolicy::read_only()
+                            } else {
+                                SandboxPolicy::default()
+                            },
                         },
                         &context,
                     )
@@ -752,10 +753,8 @@ impl NativeTools {
         cursor: u64,
         max: usize,
     ) -> Result<ToolOutput, Error> {
-        let value = self.processes.output(id, agent, cursor, max).await?;
-        Ok(ToolOutput::Text(
-            serde_json::to_string(&value).map_err(|_| error("Could not encode process output"))?,
-        ))
+        self.process_output_with(id, agent, cursor, max, false)
+            .await
     }
     async fn bounded(
         &self,

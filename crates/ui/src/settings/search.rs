@@ -499,6 +499,13 @@ pub const ENTRIES: &[SettingEntry] = &[
             "sandbox",
         ],
     },
+    SettingEntry {
+        section: SettingsSection::Defaults,
+        group: "All chats on this computer",
+        title: "Sandbox commands",
+        description: "Keep the commands Zuse's agent runs inside the chat's folder and off the network.",
+        keywords: &["sandbox", "network", "permissions", "safety", "commands", "isolation"],
+    },
     // ---- Devices / Remote access ----
     SettingEntry {
         section: SettingsSection::Devices,

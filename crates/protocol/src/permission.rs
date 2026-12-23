@@ -49,6 +49,27 @@ impl PermissionAction {
         } else {
             input
         };
+        // A sandbox permission names the command it came up in, but only
+        // covers it alone when it leaves the sandbox.
+        if tool == crate::command_sandbox::TOOL {
+            match input["allow"].as_str() {
+                Some("write") => {
+                    return Self::FileWrite {
+                        path: input["path"].as_str().unwrap_or_default().into(),
+                    };
+                }
+                Some("network") => {
+                    return Self::Other {
+                        tool: "network".into(),
+                        summary: input["command"]
+                            .as_str()
+                            .unwrap_or("Network access")
+                            .into(),
+                    };
+                }
+                _ => {}
+            }
+        }
         if let Some(command) = input.get("command") {
             let command = command.as_str().map(str::to_owned).or_else(|| {
                 let parts = command.as_array()?;
@@ -123,6 +144,12 @@ pub struct ApprovalPrompt {
     pub action: PermissionAction,
     pub allow_label: String,
     pub deny_label: String,
+    /// Replaces the action's own headline.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// Why this is asked, when the action alone does not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

@@ -36,6 +36,7 @@ pub use zuse_engine::cloud_ssh;
 mod background_work;
 pub mod code_reviews;
 mod comment_ui;
+mod command_sandbox;
 pub mod comments;
 pub mod composer;
 mod composer_dock;

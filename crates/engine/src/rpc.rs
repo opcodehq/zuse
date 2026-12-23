@@ -792,6 +792,8 @@ pub struct EngineRpc {
     direct_access: Option<crate::direct_access::DirectAccess>,
     tailscale_access: Option<crate::tailscale_access::TailscaleAccess>,
     interns: Option<crate::interns::Interns>,
+    #[cfg(unix)]
+    command_sandboxes: Option<crate::command_sandbox::CommandSandboxes>,
     mcp_access: Option<mcp_access::Access>,
     slack_links: Option<crate::slack_links::SlackLinks>,
     pull_request_links: Option<crate::pull_request_links::PullRequestLinks>,
@@ -881,6 +883,8 @@ impl EngineRpc {
             direct_access: None,
             tailscale_access: None,
             interns: None,
+            #[cfg(unix)]
+            command_sandboxes: None,
             mcp_access: None,
             slack_links: None,
             pull_request_links: None,
@@ -938,6 +942,15 @@ impl EngineRpc {
 
     pub fn with_analytics(mut self, analytics: zuse_analytics::Analytics) -> Self {
         self.analytics = Some(analytics);
+        self
+    }
+
+    #[cfg(unix)]
+    pub fn with_command_sandboxes(
+        mut self,
+        sandboxes: crate::command_sandbox::CommandSandboxes,
+    ) -> Self {
+        self.command_sandboxes = Some(sandboxes);
         self
     }
 
@@ -6696,6 +6709,30 @@ impl EngineRpc {
                 self.change_requests.invalidate();
                 self.diff_sync.sync_all();
                 RpcReply::value(&serde_json::json!({ "branch": branch }))
+            }
+            #[cfg(unix)]
+            methods::GET_COMMAND_SANDBOX | methods::SET_COMMAND_SANDBOX => {
+                let sandboxes = self
+                    .command_sandboxes
+                    .clone()
+                    .ok_or_else(|| RpcError::Failed("Command sandbox is unavailable".into()))?;
+                if method == methods::SET_COMMAND_SANDBOX {
+                    sandboxes.change(&parse_params(params)?).map_err(failed)?;
+                }
+                let chats = self.workspace.read_chats().map_err(failed)?;
+                let status = tokio::task::spawn_blocking(move || sandboxes.status(&chats))
+                    .await
+                    .map_err(failed)?;
+                RpcReply::value(&status)
+            }
+            // Zuse's own agent, whose commands this is about, needs macOS or Linux.
+            #[cfg(not(unix))]
+            methods::GET_COMMAND_SANDBOX => {
+                RpcReply::value(&zuse_protocol::command_sandbox::CommandSandboxStatus {
+                    enabled: true,
+                    unavailable: zuse_harness::processes::sandbox::support().err(),
+                    introduce: false,
+                })
             }
             methods::GET_WORKTREE_SETTINGS => RpcReply::value(&self.repos.worktree_settings()),
             methods::SET_WORKTREE_SETTINGS => {

@@ -77,6 +77,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     ProcessOptions::new(root, directory.join("artifacts"), Arc::new(Notices))?;
                 let tools = Arc::new(
                     NativeTools::open(NativeOptions {
+                        sandbox: Arc::new(|| None),
                         linked: Vec::new(),
                         cwd,
                         lock_directory: locks,

@@ -39,6 +39,12 @@ Choosing a level in the composer also saves it as the default for future chats. 
 
 Full access uses the agent's unrestricted mode. It is not a sandbox. Questions the agent asks you stay interactive even in Full access.
 
+## Command sandbox
+
+Below Full access, commands that Zuse's own agent runs are sandboxed. They can write to the chat's folder, temporary folders, and common tool caches, and they can't use the network. When something is blocked, Zuse says what it was and asks whether to allow it, once or for the chat.
+
+The sandbox needs macOS, or Linux with Landlock (5.13 or later). Where it isn't available, the access menu says so and commands run after the usual approvals. Turn it off for the whole computer with **Settings → Default models → Sandbox commands**. Codex uses its own sandbox at the same levels.
+
 ## Permission prompts and saved rules
 
 When an action needs approval, Zuse shows the request at the composer with its operation and target. Choose to allow it once, **Allow for this chat**, **Always allow in this project**, or **Deny this action**. Denying returns control to the agent so it can explain or choose another approach.

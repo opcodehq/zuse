@@ -4084,3 +4084,8 @@ settings-keybindings_editor_custom_rule_plural0_active_sentence-plural =
        [one] { $userRulesCount }{ " " }custom rule active.
        *[other] { $userRulesCount }{ " " }custom rules active.
     }
+
+settings-command_sandbox_group = All chats on this computer
+settings-command_sandbox = Sandbox commands
+settings-command_sandbox_description = Keeps Zuse's agent inside the chat's folder and off the network until you allow more. Full access is never sandboxed.
+settings-command_sandbox_unavailable = Not available on this computer.

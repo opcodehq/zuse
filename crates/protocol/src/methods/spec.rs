@@ -548,6 +548,8 @@ pub const METHODS: &[Method] = &[
         .feature("reference switched"),
     m(LIST_FOLDERS).device().read(),
     m(INSPECT_FOLDER).device().read(),
+    m(GET_COMMAND_SANDBOX).device().read(),
+    m(SET_COMMAND_SANDBOX).device(),
     m(GET_WORKTREE_SETTINGS).device(),
     m(SET_WORKTREE_SETTINGS).device(),
     m(LIST_DRIVES).device(),

@@ -161,6 +161,13 @@ export const SETTING_SEARCH_ENTRIES: readonly SettingSearchEntry[] = [
     description: "Choose how new chats handle tool calls and approvals by default.",
     keywords: ["permissions", "approval", "auto-approve", "tools", "safety", "sandbox"],
   },
+  {
+    section: "defaults",
+    group: "All chats on this computer",
+    title: "Sandbox commands",
+    description: "Keep the commands Zuse's agent runs inside the chat's folder and off the network.",
+    keywords: ["sandbox", "network", "permissions", "safety", "commands", "isolation"],
+  },
   // ---- Plugins ----
   {
     section: "plugins",

@@ -70,6 +70,8 @@ pub use chat_runtime::{ChatRuntime, ParkedExecution};
 pub mod chat_commands;
 mod chat_persistence;
 mod code_reviews;
+#[cfg(unix)]
+pub mod command_sandbox;
 pub mod desktop_import;
 pub mod desktop_shutdown;
 pub mod diff_sync;
@@ -246,6 +248,8 @@ pub struct EngineCore {
     pub direct_access: direct_access::Owner,
     pub tailscale_access: tailscale_access::Owner,
     pub interns: interns::Interns,
+    #[cfg(unix)]
+    pub command_sandboxes: command_sandbox::CommandSandboxes,
     mcp_access: rpc::mcp_access::Access,
     _intern_supervisor: Option<interns::InternSupervisor>,
     _memory_watchdog: Option<memory_watchdog::MemoryWatchdog>,
@@ -423,6 +427,10 @@ impl EngineCore {
         let journal = Arc::new(RunJournal::open(profile.store_root().join("journals"))?);
         boot.mark("interns_journals");
         let sessions = SessionsEngine::new(device_id.clone(), journal, registry.clone());
+        #[cfg(unix)]
+        let command_sandboxes = command_sandbox::CommandSandboxes::open(data_dir);
+        #[cfg(unix)]
+        command_sandboxes.read_permissions_from(&sessions);
         if profile.preparation_pending() {
             sessions.require_preparation();
         }
@@ -730,6 +738,7 @@ impl EngineCore {
                 harness_models.clone(),
                 uploads.clone(),
                 interns.clone(),
+                command_sandboxes.clone(),
             )
             .map_err(|error| EngineError::Other(error.to_string()))?,
         ));
@@ -869,6 +878,8 @@ impl EngineCore {
             slack_links,
             pull_request_links,
             interns,
+            #[cfg(unix)]
+            command_sandboxes,
             mcp_access,
             harness_models,
             model_connections,
@@ -1118,6 +1129,10 @@ impl EngineCore {
         .with_pull_request_links(self.pull_request_links.clone())
         .with_previews(self.previews.clone())
         .with_harness_updates(self.harness_updates.clone());
+        #[cfg(unix)]
+        {
+            rpc = rpc.with_command_sandboxes(self.command_sandboxes.clone());
+        }
         if let Some(links) = self.links() {
             rpc = rpc.with_links(links);
         }
