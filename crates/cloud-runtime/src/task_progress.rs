@@ -5,20 +5,22 @@ use anyhow::{Result, ensure};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 use std::{
+    collections::HashMap,
     path::{Path, PathBuf},
     sync::{
-        Arc, LazyLock,
+        Arc, LazyLock, Mutex,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
 };
-use tokio::sync::{Notify, watch};
+use tokio::sync::{Notify, broadcast, watch};
 use tokio_util::sync::CancellationToken;
 use zuse_engine::{
-    EngineCore,
+    EngineCore, JournaledEvent,
     execution_progress::{Fact, State},
 };
 use zuse_protocol::{
+    AgentEvent,
     cloud::CloudRuntimeBootstrap,
     cloud_commands::CloudSessionCommand,
     cloud_task_commands::{ExecutionState, Progress},
@@ -41,6 +43,12 @@ pub struct Publisher {
     /// Commands a crashed process left that no agent got: they run once the
     /// server confirms it still wants them ([`Self::confirm_carried`]).
     unconfirmed: std::sync::Mutex<Vec<(String, String, String)>>,
+    /// One listener per conversation on its agent's events, opened once: each
+    /// turn's listeners start from it at no cost.
+    events: Mutex<HashMap<String, broadcast::Receiver<JournaledEvent>>>,
+    /// By command: what its running turn's agent has done since the last
+    /// report, until the turn acts or ends ([`Self::watch`]).
+    unacted: Mutex<HashMap<String, broadcast::Receiver<JournaledEvent>>>,
 }
 impl Publisher {
     /// Open after a cold start: see [`Self::open_with`].
@@ -79,6 +87,8 @@ impl Publisher {
             core: Arc::downgrade(core),
             background_live: AtomicBool::new(false),
             unconfirmed: std::sync::Mutex::default(),
+            events: Mutex::default(),
+            unacted: Mutex::default(),
         });
         // No turn on a cloud computer runs unwatched: one whose agent goes
         // quiet with nothing in flight ends as `stalled` (a long tool call is
@@ -92,6 +102,13 @@ impl Publisher {
         // no end or an unsent report: this generation settles and reports them.
         db.execute_batch(
             "CREATE TABLE IF NOT EXISTS zuse_task_execution_adopted(command_id TEXT PRIMARY KEY);",
+        )?;
+        // Whether a command's turn has acted (see `Progress::acted`). Its own
+        // table, so a runtime from before it still reads and writes this
+        // store; a command without a row was registered by one, and what its
+        // turn did is not known.
+        db.execute_batch(
+            "CREATE TABLE IF NOT EXISTS zuse_task_execution_acted(command_id TEXT PRIMARY KEY,acted INTEGER NOT NULL);",
         )?;
         if start == Start::Redeliver {
             let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -342,6 +359,10 @@ impl Publisher {
             tx.execute("UPDATE zuse_task_execution_progress SET message_id=NULL WHERE workspace_id=?1 AND session_id=?2 AND message_id=?3 AND state IN ('completed','failed','cancelled','outcome-unknown')",params![self.workspace,payload.session_id,message])?;
         }
         tx.execute("INSERT INTO zuse_task_execution_progress VALUES(?1,?2,?3,?4,?5,?6,?7,?8,'queued',0,NULL)",params![payload.command_id,self.workspace,payload.session_id,message,fingerprint,self.generation,self.disk,PROCESS.as_str()])?;
+        tx.execute(
+            "INSERT INTO zuse_task_execution_acted VALUES(?1,0)",
+            [&payload.command_id],
+        )?;
         self.append_tx(
             &tx,
             &payload.command_id,
@@ -351,9 +372,13 @@ impl Publisher {
         )?;
         tx.commit()?;
         self.changed.notify_one();
+        if message.is_some() {
+            // Opened here, off the turn's own path.
+            let _ = self.listen(&payload.session_id);
+        }
         Ok(())
     }
-    fn record(&self, fact: &Fact) -> Result<()> {
+    fn record(self: &Arc<Self>, fact: &Fact) -> Result<()> {
         let mut db = self.connect()?;
         let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let command: Option<String> = if let Some(command) = &fact.command_id {
@@ -371,13 +396,142 @@ impl Publisher {
             return Ok(());
         };
         let (state, code) = execution_report(fact);
-        self.append_tx(
+        // What the agent did since the last report belongs in this one: a
+        // turn that acts and ends in one breath still ends as acted.
+        let acted = self.acted_since(&command, state.terminal()) && acted_tx(&tx, &command)?;
+        self.append_report_tx(
             &tx,
             &command,
             state,
             fact.assistant_message_id.as_deref(),
             code,
+            acted,
         )?;
+        if !state.terminal() {
+            self.watch_tx(&tx, &command, &fact.chat_id)?;
+        }
+        tx.commit()?;
+        self.changed.notify_one();
+        Ok(())
+    }
+    /// A new listener on the conversation's agent events from now on. `None`:
+    /// they cannot be read.
+    fn listen(&self, chat: &str) -> Option<broadcast::Receiver<JournaledEvent>> {
+        let mut events = self.events.lock().unwrap();
+        if let Some(open) = events.get(chat) {
+            return Some(open.resubscribe());
+        }
+        let (_, open) = self
+            .core
+            .upgrade()?
+            .sessions
+            .subscribe(chat, u64::MAX)
+            .ok()?;
+        let listener = open.resubscribe();
+        events.insert(chat.to_owned(), open);
+        Some(listener)
+    }
+    /// Start watching a running turn for the first thing its agent does.
+    /// Called from the turn's own fact, before the agent's next event is
+    /// handled, so nothing it does is missed. A no-op on a turn that has
+    /// acted, is watched, or whose record an earlier runtime left unknown.
+    fn watch_tx(
+        self: &Arc<Self>,
+        tx: &rusqlite::Transaction<'_>,
+        command: &str,
+        chat: &str,
+    ) -> Result<()> {
+        let unacted: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM zuse_task_execution_acted WHERE command_id=?1 AND acted=0)",
+            [command],
+            |r| r.get(0),
+        )?;
+        let mut watched = self.unacted.lock().unwrap();
+        if !unacted || watched.contains_key(command) {
+            return Ok(());
+        }
+        let Some(mut events) = self.listen(chat) else {
+            // Unwatched, so unknown, which the server reads as acted.
+            tx.execute(
+                "DELETE FROM zuse_task_execution_acted WHERE command_id=?1",
+                [command],
+            )?;
+            return Ok(());
+        };
+        watched.insert(command.to_owned(), events.resubscribe());
+        drop(watched);
+        // Tell the server at once, not at the turn's next state: it must know
+        // before this computer can be lost.
+        let (publisher, command) = (Arc::downgrade(self), command.to_owned());
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return Ok(());
+        };
+        runtime.spawn(async move {
+            loop {
+                let (acted, ended) = match events.recv().await {
+                    Ok(event) => (
+                        acts(&event.event),
+                        matches!(event.event, AgentEvent::Done { .. }),
+                    ),
+                    Err(broadcast::error::RecvError::Lagged(_)) => (true, false),
+                    Err(broadcast::error::RecvError::Closed) => return,
+                };
+                let Some(publisher) = publisher.upgrade() else {
+                    return;
+                };
+                if !publisher.unacted.lock().unwrap().contains_key(&command) {
+                    return;
+                }
+                if acted && publisher.acted(&command).is_err() {
+                    publisher.fatal.store(true, Ordering::Release);
+                    publisher.changed.notify_one();
+                }
+                if ended {
+                    publisher.unacted.lock().unwrap().remove(&command);
+                }
+                if acted || ended {
+                    return;
+                }
+            }
+        });
+        Ok(())
+    }
+    /// Whether the watched turn of `command` acted since it was last asked.
+    /// The watch ends when it did, or when the turn is `over`.
+    fn acted_since(&self, command: &str, over: bool) -> bool {
+        let mut watched = self.unacted.lock().unwrap();
+        let Some(events) = watched.get_mut(command) else {
+            return false;
+        };
+        let mut acted = false;
+        loop {
+            match events.try_recv() {
+                Ok(event) => acted |= acts(&event.event),
+                Err(broadcast::error::TryRecvError::Lagged(_)) => acted = true,
+                Err(_) => break,
+            }
+        }
+        if acted || over {
+            watched.remove(command);
+        }
+        acted
+    }
+    /// The turn of `command` did its first thing: keep that, and report it
+    /// under the next revision with the state unchanged.
+    fn acted(&self, command: &str) -> Result<()> {
+        self.unacted.lock().unwrap().remove(command);
+        let mut db = self.connect()?;
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let (state, assistant): (String, Option<String>) = tx.query_row(
+            "SELECT state,assistant_id FROM zuse_task_execution_progress WHERE command_id=?1",
+            [command],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        let state: ExecutionState = serde_json::from_value(json!(state))?;
+        if state.terminal() || !acted_tx(&tx, command)? {
+            return Ok(());
+        }
+        self.append_report_tx(&tx, command, state, assistant.as_deref(), None, true)?;
         tx.commit()?;
         self.changed.notify_one();
         Ok(())
@@ -413,7 +567,8 @@ impl Publisher {
             .as_str()
             .ok_or_else(|| anyhow::anyhow!("task_progress_state_invalid"))?;
         // A heartbeat repeats the current state with the next revision: the
-        // server reads it as proof the turn is still alive.
+        // server reads it as proof the turn is still alive. So does the
+        // report that the turn has acted.
         if !heartbeat && prior == state_str && prior_assistant.as_deref() == assistant {
             return Ok(());
         }
@@ -433,7 +588,13 @@ impl Publisher {
             state,
             turn_id: assistant.map(str::to_owned),
             error_code: code.map(str::to_owned),
-            acted: None,
+            acted: tx
+                .query_row(
+                    "SELECT acted FROM zuse_task_execution_acted WHERE command_id=?1",
+                    [command],
+                    |r| r.get(0),
+                )
+                .optional()?,
         };
         tx.execute(
             "INSERT INTO zuse_task_execution_outbox(command_id,revision,body) VALUES(?1,?2,?3)",
@@ -715,6 +876,38 @@ fn heartbeat_due(state: &str, run_alive: bool, preparing: bool) -> bool {
         "running" => run_alive,
         _ => false,
     }
+}
+/// Keep that the turn of `command` has acted. `false`: it already had, or an
+/// earlier runtime left what it did unknown.
+fn acted_tx(tx: &rusqlite::Transaction<'_>, command: &str) -> Result<bool> {
+    Ok(tx.execute(
+        "UPDATE zuse_task_execution_acted SET acted=1 WHERE command_id=?1 AND acted=0",
+        [command],
+    )? == 1)
+}
+/// Whether an agent event is the turn doing something: a tool call or any
+/// output. Bookkeeping around the turn is not. An event this list does not
+/// know counts, so a lost turn is never retried by mistake.
+fn acts(event: &AgentEvent) -> bool {
+    !matches!(
+        event,
+        AgentEvent::SessionStarted { .. }
+            | AgentEvent::RequestUsage { .. }
+            | AgentEvent::ContextUsage { .. }
+            | AgentEvent::Usage { .. }
+            | AgentEvent::AvailableCommands { .. }
+            | AgentEvent::McpServers { .. }
+            | AgentEvent::ThreadGoal { .. }
+            | AgentEvent::Notice { .. }
+            | AgentEvent::PromptSuggestion { .. }
+            | AgentEvent::UsageLimit { .. }
+            | AgentEvent::Error { .. }
+            | AgentEvent::InputResolved { .. }
+            | AgentEvent::DeliveryAcknowledged { .. }
+            | AgentEvent::SteerBoundary { .. }
+            | AgentEvent::Steered { .. }
+            | AgentEvent::Done { .. }
+    )
 }
 /// The state and error code a turn fact reports. A failed or unknown turn
 /// carries its fixed failure class, never the provider's text.
