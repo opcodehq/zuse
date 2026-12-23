@@ -9,7 +9,9 @@ use zuse_doc::{
     MessagePart, MessageRole, MessageStatus, SegmentWriter, SessionDoc, SessionMessageEntry,
 };
 
-const ROUNDS: usize = 1500;
+/// Every write waits for a read of all messages so far, so the cost grows with
+/// the square of this.
+const ROUNDS: usize = 300;
 
 fn text(id: &str, text: &str) -> MessagePart {
     MessagePart::Text {
