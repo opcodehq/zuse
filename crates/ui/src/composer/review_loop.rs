@@ -80,7 +80,7 @@ pub(super) async fn apply_draft(
     chat_id: &str,
     target: &Option<String>,
     settings: ReviewLoopSettings,
-    cx: &mut AsyncApp,
+    cx: &mut gpui::AsyncApp,
 ) {
     let mut params = serde_json::to_value(settings).unwrap_or_default();
     params["chatId"] = chat_id.into();

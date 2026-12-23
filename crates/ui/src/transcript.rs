@@ -13988,7 +13988,7 @@ fn review_row(
     id: &SharedString,
     round: &zuse_protocol::review_loop::ReviewRound,
     theme: &Theme,
-    open: Option<impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static>,
+    open: Option<impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static>,
 ) -> AnyElement {
     let agent = zuse_doc::parts::AgentIdentity {
         harness: round.reviewer.harness,

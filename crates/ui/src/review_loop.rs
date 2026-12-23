@@ -5,11 +5,12 @@ use crate::settings::widgets;
 use crate::{icons, motion, popover, state::AppState, theme::Theme};
 use gpui::{prelude::*, *};
 use std::time::Duration;
+use zuse_engine::HarnessDescriptor;
 use zuse_i18n::messages as msg;
+use zuse_protocol::Model;
 use zuse_protocol::review_loop::{
     MAX_ROUNDS, ReviewLoopPhase, ReviewLoopSettings, ReviewLoopStatus, Reviewer, can_review,
 };
-use zuse_protocol::{HarnessDescriptor, Model};
 use zuse_rpc::methods;
 
 /// Whose settings a control edits.
