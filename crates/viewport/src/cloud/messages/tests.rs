@@ -1,7 +1,6 @@
 use super::*;
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender};
 use std::prelude::v1::test;
-use std::time::Duration;
 use zuse_protocol::presentation::QueueAction;
 
 /// Every call a cloud conversation made before the three message calls.

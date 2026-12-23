@@ -2,30 +2,10 @@
 use super::*;
 
 impl WorkspaceView {
-    /// A confirmed foreground admission owns compute wake. This only attaches
-    /// the current view to that operation; it never sends a lifecycle command.
-    pub(super) fn attach_admitted_cloud_run(&mut self, reply: &Value, cx: &mut Context<Self>) {
-        let reply = reply.get("data").unwrap_or(reply);
-        let hint = &reply["passiveAttachment"];
-        if reply["durablyAdmitted"] != true
-            || hint["mode"] != "passive"
-            || hint["commandId"] != reply["commandId"]
-            || hint["commandId"].as_str().is_none_or(str::is_empty)
-            || hint["accountId"].as_str() != self.cloud.account.as_deref()
-            || self.cloud.account.is_none()
-            || hint["organizationId"].as_str() != self.cloud.organization.as_deref()
-            || self
-                .cloud
-                .target
-                .as_ref()
-                .is_none_or(|target| target["workspaceId"] != hint["workspaceId"])
-            || self.cloud.child.as_ref().is_none_or(|child| {
-                child
-                    .read(cx)
-                    .selected
-                    .as_ref()
-                    .is_none_or(|chat| chat["id"] != hint["sessionId"])
-            })
+    /// The server took a message and owns waking its computer. This only
+    /// attaches the view to the turn; it is never an interactive resume.
+    pub(super) fn attach_accepted_cloud_message(&mut self) {
+        if self.cloud.account.is_none() || self.cloud.target.is_none() || self.cloud.child.is_none()
         {
             return;
         }
@@ -379,7 +359,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn passive_admission_attachment_rejects_other_scope_and_is_noop_when_already_live(
+    fn only_an_accepted_message_attaches_the_view_and_never_when_it_is_already_live(
         cx: &mut TestAppContext,
     ) {
         cx.update(initialize);
@@ -400,23 +380,22 @@ mod tests {
             view.cloud.target=Some(json!({"workspaceId":"workspace","chatId":"thread","initialSessionId":"initial"}));
             view.cloud.head=Some(serde_json::from_value(history()["head"].clone()).unwrap());view.cloud.status=json!({"state":"paused"});
             view.prepare_cloud_workspace(window,cx);
-            let valid=json!({"durablyAdmitted":true,"commandId":"once","passiveAttachment":{"mode":"passive","accountId":"owner","organizationId":"org-a","workspaceId":"workspace","sessionId":"initial","commandId":"once"}});
-            for (pointer,value) in [
-                ("/durablyAdmitted",json!(false)),("/passiveAttachment/accountId",json!("other")),
-                ("/passiveAttachment/organizationId",json!("org-b")),("/passiveAttachment/workspaceId",json!("other")),
-                ("/passiveAttachment/sessionId",json!("other")),("/passiveAttachment/commandId",json!("other")),
-            ] {
-                let mut changed=valid.clone();*changed.pointer_mut(pointer).unwrap()=value;
-                view.attach_admitted_cloud_run(&changed,cx);assert!(view.cloud.status_request.is_none(),"scope fence {pointer}");
+            let receipt=|state:&str|json!({"receipt":{"messageId":"m","state":state,"attempt":1,"revision":1}});
+            // A refusal, a cancelled receipt, an act's receipt and a read took no message.
+            for (i,(method,reply)) in [
+                (methods::SUBMIT_MESSAGE,json!({"refusal":{"reason":"invalid","code":"cloud_task_invalid"}})),
+                (methods::SUBMIT_MESSAGE,receipt("cancelled")),
+                (methods::ACT_ON_MESSAGE,receipt("accepted")),
+                (methods::READ_MESSAGES,json!({"records":[],"revision":1,"settings":{"sessionId":"initial","revision":1}})),
+            ].into_iter().enumerate(){
+                let id=900+i as u64;view.cloud.forwards.insert(id,(id+10,method.into()));
+                assert!(view.receive_cloud(&json!({"id":id,"ok":reply}),cx));
+                assert!(view.cloud.status_request.is_none(),"{method} reply {i} never attaches");
             }
             let (events,_)=futures::channel::mpsc::unbounded();view.cloud.events=Some(events);view.cloud.status=json!({"state":"ready","epoch":3});
-            view.attach_admitted_cloud_run(&valid,cx);assert!(view.cloud.status_request.is_none(),"already live cannot reopen");
-            view.cloud.status=json!({"state":"paused"});
-            for (i,method)in [methods::QUEUE_MESSAGE,methods::UPDATE_QUEUED_MESSAGE,methods::WATCH_DOC_MESSAGES].into_iter().enumerate(){
-                let id=900+i as u64;view.cloud.forwards.insert(id,(id+10,method.into()));
-                assert!(view.receive_cloud(&json!({"id":id,"item":{"id":id+10,"ok":valid}}),cx));
-                assert!(view.cloud.status_request.is_none(),"background/history never attach");
-            }
+            view.cloud.forwards.insert(950,(960,methods::SUBMIT_MESSAGE.into()));
+            assert!(view.receive_cloud(&json!({"id":950,"ok":receipt("accepted")}),cx));
+            assert!(view.cloud.status_request.is_none(),"already live cannot reopen");
         }).unwrap();
         cx.run_until_parked();
         while let Ok(frame) = outgoing.try_recv() {

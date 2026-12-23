@@ -15,6 +15,9 @@ pub(super) struct UiBlocks {
     memory: RefCell<HashMap<String, (String, UiBlockMemory)>>,
 }
 
+/// Not a request id: the reply was saved as a cloud message on its way.
+const SAVED: u64 = 0;
+
 impl WorkspaceView {
     pub(super) fn ui_block_part(
         &self,
@@ -68,6 +71,9 @@ impl WorkspaceView {
                     UiBlockEvent::MachineSetup(_) => return,
                 };
                 match this.send_ui_block_reply(text.clone(), cx) {
+                    // Saved for a cloud conversation: it is sent until the
+                    // server answers, and a refusal returns it as a draft.
+                    Some(SAVED) => view.update(cx, |view, cx| view.mark_sent(cx)),
                     Some(request) => {
                         this.ui_blocks.replies.insert(request, view);
                     }
@@ -171,7 +177,8 @@ impl WorkspaceView {
     /// [`Self::submit`] checks before a send, and returns the request id, or
     /// `None` when nothing went out.
     fn send_ui_block_reply(&mut self, text: String, cx: &mut Context<Self>) -> Option<u64> {
-        if !self.require_connection(cx) || self.transcript_blocked() {
+        let cloud = self.cloud_server_commands();
+        if (!cloud && !self.require_connection(cx)) || self.transcript_blocked() {
             return None;
         }
         let chat = self.selected.clone()?;
@@ -190,6 +197,11 @@ impl WorkspaceView {
         if !self.workspace_synced || !self.chats.iter().any(|row| row["id"] == chat["id"]) {
             self.error = Some("Wait for the conversation list to refresh before sending.".into());
             return None;
+        }
+        if cloud {
+            let saved = self.send_cloud_message(text, vec![], cx);
+            self.persist_drafts(cx);
+            return saved.then_some(SAVED);
         }
         let request = if self.is_working() {
             self.call(

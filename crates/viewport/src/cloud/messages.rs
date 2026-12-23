@@ -1,10 +1,114 @@
 //! A cloud conversation's messages, over the three message calls
-//! ([`zuse_protocol::messages`]). Not built yet: the tests beside this file
-//! say what it has to do.
+//! ([`zuse_protocol::messages`]).
+//!
+//! ```text
+//! Send     saved in the draft journal ─▶ SubmitMessage, the same bytes until
+//!          a receipt (it is a record now) or a refusal (it is a draft again)
+//! Queue    ActOnMessage with the revision on screen: edit, move, send-now,
+//!          join-turn, cancel; retry and dismiss for one that ended badly
+//! Read     ReadMessages since the last revision ─▶ the queue list, the
+//!          messages the transcript does not hold yet, the activity line
+//! ```
+//!
+//! Any reply that is neither a receipt nor a refusal is no answer: the same
+//! call goes again. One message of a conversation is in flight at a time.
 use super::*;
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use zuse_protocol::cloud_assets::Asset;
+use zuse_protocol::cloud_task_commands::RunSelection;
+use zuse_protocol::messages::{
+    self as wire, Act, Content, Intent, MessageRecord, MessageState, Receipt, Records, Refusal,
+    RefusalReason, Verb, held,
+};
+use zuse_protocol::presentation::QueueAction;
 
 /// The clock of everything here: resend delays, attempt timeouts, the poll.
 pub(crate) const TICK: std::time::Duration = std::time::Duration::from_millis(500);
+/// An attempt without a reply is given up after 20 s and sent again.
+const ATTEMPT_TICKS: u32 = 40;
+/// While a record is on its way the records are read every 2 s.
+const POLL_TICKS: u32 = 4;
+const ASSET_PREFIX: &str = "cloud-asset://";
+
+/// Ticks before the next attempt: 0.5 s, doubling to 5 s.
+fn backoff(tries: u32) -> u32 {
+    match tries {
+        0 | 1 => 1,
+        2 => 2,
+        3 => 4,
+        4 => 8,
+        _ => 10,
+    }
+}
+
+/// One call whose bytes never change between attempts.
+struct Call {
+    method: &'static str,
+    params: Value,
+    request: Option<u64>,
+    age: u32,
+    wait: u32,
+    tries: u32,
+}
+impl Call {
+    fn new(method: &'static str, params: Value) -> Self {
+        Self {
+            method,
+            params,
+            request: None,
+            age: 0,
+            wait: 0,
+            tries: 0,
+        }
+    }
+    fn no_answer(&mut self) {
+        self.request = None;
+        self.age = 0;
+        self.tries += 1;
+        self.wait = backoff(self.tries);
+    }
+}
+/// A message between its saved row and the server's answer.
+struct Sending {
+    call: Call,
+    session: String,
+    draft: Draft,
+    submit: wire::Submit,
+    at: i64,
+}
+/// What an answered act still has to do here.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Then {
+    Nothing,
+    /// It saved the queued message open in the composer.
+    CloseEdit,
+}
+struct Acting {
+    call: Call,
+    session: String,
+    then: Then,
+}
+#[derive(Default)]
+pub(crate) struct State {
+    sending: Vec<Sending>,
+    acting: Vec<Acting>,
+    /// The conversation the records are of.
+    session: Option<String>,
+    records: Vec<MessageRecord>,
+    revision: Option<i64>,
+    /// What the conversation runs with, as the last read said.
+    settings: Option<RunSelection>,
+    read: Option<u64>,
+    read_age: u32,
+    /// Something changed while a read was in flight, or it said `more`.
+    read_again: bool,
+    /// The last read had no answer.
+    read_failed: bool,
+    poll: u32,
+    /// Messages shown from here because the transcript does not hold them.
+    overlay: std::collections::HashSet<String>,
+    ticker: Option<Task<()>>,
+}
 
 pub(crate) fn is_message_call(method: &str) -> bool {
     matches!(
@@ -13,12 +117,834 @@ pub(crate) fn is_message_call(method: &str) -> bool {
     )
 }
 
+fn now_ms() -> i64 {
+    web_time::SystemTime::now()
+        .duration_since(web_time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_millis() as i64)
+        .unwrap_or_default()
+}
+
+/// A running agent reads new text mid-turn; files and changed settings wait
+/// for the next turn. An Intern is always steered: whatever the message
+/// carries joins the running turn, and changed settings apply from the next.
+pub(crate) fn intent(busy: bool, files: bool, changed: bool, intern: bool) -> Intent {
+    if !busy {
+        Intent::Run
+    } else if !intern && (files || changed) {
+        Intent::Queue
+    } else {
+        Intent::JoinTurn
+    }
+}
+
+fn asset_ref(asset: &Asset) -> Option<String> {
+    let bytes = serde_json::to_vec(asset).ok()?;
+    (bytes.len() <= 3072).then(|| {
+        format!(
+            "{ASSET_PREFIX}{}/{}",
+            URL_SAFE_NO_PAD.encode(bytes),
+            asset.original_name.replace(['/', '\\'], "_")
+        )
+    })
+}
+fn asset_of(path: &str) -> Option<Asset> {
+    let encoded = path.strip_prefix(ASSET_PREFIX)?.split('/').next()?;
+    serde_json::from_slice(&URL_SAFE_NO_PAD.decode(encoded).ok()?).ok()
+}
+/// What the composer holds, as the contract's content: a file the server
+/// holds by its asset, a file on the computer by its path there.
+pub(crate) fn content(text: &str, attachments: &[Value]) -> Result<Content, &'static str> {
+    let mut content = Content::text(text);
+    for file in attachments {
+        let path = file["path"].as_str().unwrap_or_default();
+        if path.starts_with(ASSET_PREFIX) {
+            content
+                .attachments
+                .push(asset_of(path).ok_or("A file of this message is unreadable. Attach it again.")?);
+        } else if path.starts_with('/') {
+            content.computer_files.push(path.to_owned());
+        } else {
+            return Err("Upload this attachment to the selected cloud computer first.");
+        }
+    }
+    Ok(content)
+}
+/// The files of a record, as the composer and the queue list name them.
+fn file_paths(record: &MessageRecord) -> Vec<String> {
+    record
+        .input
+        .attachments
+        .iter()
+        .filter_map(asset_ref)
+        .chain(record.input.computer_files.iter().cloned())
+        .collect()
+}
+fn on_its_way(record: &MessageRecord) -> bool {
+    matches!(
+        record.state,
+        MessageState::Accepted | MessageState::Held | MessageState::Delivered | MessageState::Started
+    )
+}
+fn ended_badly(record: &MessageRecord) -> bool {
+    matches!(record.state, MessageState::Failed | MessageState::Interrupted) && record.notice_open
+}
+/// Whether the agent's turn for `message` has ended in the transcript: the
+/// newest assistant entry after it is complete or aborted.
+fn turn_ended(messages: &[SessionMessageEntry], message: &str) -> bool {
+    use zuse_model::{MessageRole, MessageStatus};
+    let Some(start) = messages.iter().position(|entry| entry.id == message) else {
+        return false;
+    };
+    messages[start + 1..]
+        .iter()
+        .rev()
+        .find(|entry| entry.role == MessageRole::Assistant)
+        .is_some_and(|entry| {
+            matches!(
+                entry.status,
+                Some(MessageStatus::Complete | MessageStatus::Aborted)
+            )
+        })
+}
+/// What the records say the agent does about the newest message, and whether
+/// that is work in progress.
+///
+/// ```text
+/// delivered         Starting agent turn…   (busy)
+/// started           Agent working…         (busy)
+/// started, waiting  Agent needs your input
+/// accepted          Waiting for agent…     (busy)
+/// with a position   nothing: it waits in the queue
+/// held              nothing: the queue or the computer's row says why
+/// any ended state   nothing: one that ended badly has its own row
+/// ```
+pub(crate) fn activity(
+    records: &[MessageRecord],
+    messages: &[SessionMessageEntry],
+) -> Option<(&'static str, bool)> {
+    use MessageState::{Accepted, Delivered, Started};
+    let eligible = |record: &&MessageRecord| {
+        let id = record.message_id.as_str();
+        record.position.is_none()
+            && !turn_ended(messages, id)
+            && (record.state == Started
+                || !crate::cloud::preparation::response_started(messages, id))
+    };
+    let newest = |states: &[MessageState]| {
+        records
+            .iter()
+            .filter(eligible)
+            .filter(|record| states.contains(&record.state))
+            .max_by_key(|record| record.accepted_at)
+    };
+    let record = newest(&[Delivered, Started]).or_else(|| newest(&[Accepted]))?;
+    Some(match record.state {
+        Delivered => ("Starting agent turn…", true),
+        Started if record.waiting_for_person => ("Agent needs your input", false),
+        Started => ("Agent working…", true),
+        _ => ("Waiting for agent…", true),
+    })
+}
+/// Why a waiting message waits, for its row in the queue list.
+pub(crate) fn held_label(reason: &str) -> Option<&'static str> {
+    Some(match reason {
+        held::COMPUTER_ASLEEP | held::COMPUTER_WAKING | held::COMPUTER_STARTING => {
+            "Sends when the computer wakes"
+        }
+        held::COMPUTER_UPDATING | held::AGENT_UPDATING | held::COMPUTER_RECREATING => {
+            "Updating computer · message kept"
+        }
+        held::COMPUTER_RESTARTING => "Restarting computer · message kept",
+        held::COMPUTER_NEEDS_ATTENTION => "The computer needs attention · message kept",
+        held::PAUSED_BY_PERSON => "Queue paused · Resume to send",
+        held::MOVING => "Moving to another computer · message kept",
+        held::PLAN_OR_CREDITS_NEEDED => "Needs a plan or credits · message kept",
+        held::SENDER_ACCESS_CHANGED => "Check account access · message kept",
+        held::TURN_RUNNING | held::EARLIER_MESSAGE | held::BEING_EDITED => return None,
+        _ => "Waiting · message kept",
+    })
+}
+/// Why the server did not take a message or an act, with its own code.
+pub(crate) fn refusal_text(refusal: &Refusal, act: bool) -> String {
+    let why = match refusal.reason {
+        RefusalReason::Invalid => "It is not valid, or the queue is full.",
+        RefusalReason::NotAllowed => "You are not allowed to do this in this conversation.",
+        RefusalReason::ConversationUnavailable => {
+            "This conversation is no longer available on this computer."
+        }
+        RefusalReason::ModelNotOffered => "This model is not offered. Choose another model.",
+        RefusalReason::AgentNotConnected => "The agent of this model is not connected.",
+        RefusalReason::FileMissing => "A file is no longer available. Attach it again.",
+        RefusalReason::PlanOrCreditsNeeded => "This workspace needs a plan or credits.",
+        RefusalReason::MessageChanged => "The message changed since you saw it.",
+        RefusalReason::Other => "The server refused it.",
+    };
+    if act {
+        format!("Not done. {why} ({})", refusal.code)
+    } else {
+        format!(
+            "Not sent. {why} Your draft is back in the composer. ({})",
+            refusal.code
+        )
+    }
+}
+
 impl WorkspaceView {
-    pub(crate) fn read_cloud_messages(&mut self, _cx: &mut Context<Self>) {}
-    pub(crate) fn retry_cloud_message(&mut self, _message: &str, _cx: &mut Context<Self>) {}
-    pub(crate) fn dismiss_cloud_message(&mut self, _message: &str, _cx: &mut Context<Self>) {}
-    pub(crate) fn clear_cloud_record_overlay(&mut self) {}
-    pub(crate) fn show_cloud_records(&mut self) {}
+    /// The drafts of messages still on their way: the journal keeps them.
+    pub(crate) fn cloud_sending_drafts(&self) -> impl Iterator<Item = &Draft> {
+        self.cloud.messages.sending.iter().map(|row| &row.draft)
+    }
+    pub(crate) fn cloud_sending(&self, session: &str) -> bool {
+        self.cloud
+            .messages
+            .sending
+            .iter()
+            .any(|row| row.session == session)
+    }
+    pub(crate) fn cloud_acting(&self, session: &str) -> bool {
+        self.cloud
+            .messages
+            .acting
+            .iter()
+            .any(|row| row.session == session)
+    }
+    /// The open conversation's records have been read at least once.
+    pub(crate) fn cloud_records_read(&self) -> bool {
+        let messages = &self.cloud.messages;
+        messages.session == self.cloud_session()
+            && (messages.revision.is_some() || messages.read.is_some())
+    }
+    fn cloud_session(&self) -> Option<String> {
+        self.selected
+            .as_ref()
+            .and_then(|chat| chat["id"].as_str())
+            .map(str::to_owned)
+    }
+    fn cloud_records_of_selection(&self) -> &[MessageRecord] {
+        if self.cloud.messages.session.is_some() && self.cloud.messages.session == self.cloud_session()
+        {
+            &self.cloud.messages.records
+        } else {
+            &[]
+        }
+    }
+    /// What the records say the agent does about the newest message.
+    pub(crate) fn cloud_activity(&self) -> Option<(&'static str, bool)> {
+        activity(self.cloud_records_of_selection(), &self.messages)
+    }
+    /// A turn of this conversation runs, or waits for the person.
+    pub(crate) fn cloud_turn_running(&self) -> bool {
+        self.cloud_activity().is_some()
+    }
+    /// A message of this conversation has no response on screen yet.
+    pub(crate) fn cloud_awaiting_response(&self) -> bool {
+        let Some(session) = self.cloud_session() else {
+            return false;
+        };
+        self.cloud_sending(&session)
+            || self.cloud_records_of_selection().iter().any(|record| {
+                record.position.is_none()
+                    && matches!(
+                        record.state,
+                        MessageState::Accepted | MessageState::Delivered | MessageState::Started
+                    )
+                    && !crate::cloud::preparation::response_started(
+                        &self.messages,
+                        &record.message_id,
+                    )
+            })
+    }
+    /// The message that ended badly and still says so: its id, whether it
+    /// was interrupted, and whether the server takes a retry.
+    pub(crate) fn cloud_ended_badly(&self) -> Option<(String, bool, bool)> {
+        self.cloud_records_of_selection()
+            .iter()
+            .filter(|record| ended_badly(record))
+            .max_by_key(|record| record.accepted_at)
+            .map(|record| {
+                (
+                    record.message_id.clone(),
+                    record.state == MessageState::Interrupted,
+                    record.can_retry,
+                )
+            })
+    }
+    /// What a queued message says, for the composer that edits it.
+    pub(crate) fn cloud_queued_content(&self, message: &str) -> Option<(String, Vec<Value>)> {
+        let record = self
+            .cloud_records_of_selection()
+            .iter()
+            .find(|record| record.message_id == message)?;
+        let files = file_paths(record)
+            .into_iter()
+            .map(|path| {
+                let name = asset_of(&path).map(|asset| asset.original_name).unwrap_or_else(|| {
+                    path.rsplit(['/', '\\']).next().unwrap_or(&path).to_owned()
+                });
+                json!({"path":path,"name":name})
+            })
+            .collect();
+        Some((record.input.text.clone(), files))
+    }
+
+    // ------------------------------------------------------------ send
+
+    /// Send what the composer holds to the open cloud conversation.
+    pub(crate) fn submit_cloud_message(&mut self, cx: &mut Context<Self>) {
+        if !self.cloud_server_commands() || self.uploading > 0 {
+            return;
+        }
+        if self.queue_edit.is_some() {
+            self.commit_queue_edit(cx);
+            return;
+        }
+        let text = self.input.read(cx).value(cx);
+        if text.trim().is_empty() && self.attachments.is_empty() {
+            return;
+        }
+        let key = self.draft_key();
+        if self.send_cloud_message(text, self.attachments.clone(), cx) {
+            self.drafts.remove(&key);
+            self.input
+                .update(cx, |input, cx| input.set_value(String::new(), cx));
+            self.attachments.clear();
+            // The journal now holds the row alone, not a second copy as the
+            // composer's draft.
+            self.persist_drafts(cx);
+        }
+        cx.notify();
+    }
+    /// Save one message for the open cloud conversation and start sending
+    /// it. `false`: nothing was saved, and `error` says why.
+    pub(crate) fn send_cloud_message(
+        &mut self,
+        text: String,
+        attachments: Vec<Value>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(session) = self.cloud_session().filter(|_| self.cloud_server_commands()) else {
+            return false;
+        };
+        let Some(selection) = self.selected_cloud_run_selection() else {
+            self.error=Some("Choose an available agent and model, and wait for its settings to finish saving. Your draft is preserved.".into());
+            return false;
+        };
+        let content = match content(&text, &attachments) {
+            Ok(content) => content,
+            Err(error) => {
+                self.error = Some(error.into());
+                return false;
+            }
+        };
+        let files = !content.attachments.is_empty() || !content.computer_files.is_empty();
+        let busy = self.is_working() || self.cloud_turn_running();
+        let intent = intent(
+            busy,
+            files,
+            busy && self.cloud_settings_changed(&selection),
+            self.selected_intern().is_some(),
+        );
+        let message = uuid::Uuid::new_v4().to_string();
+        let draft = Draft {
+            text,
+            attachments,
+            key: self.draft_key(),
+            chat_id: Some(session.clone()),
+            message_id: Some(message.clone()),
+            host_id: self.draft_host(),
+            not_sent: false,
+        };
+        let submit = wire::Submit {
+            message_id: message,
+            content,
+            settings: Some(selection),
+            intent,
+        };
+        // The row is saved before anything is sent.
+        self.persist_outgoing_draft(draft.clone(), cx);
+        let params = json!({"sessionId":session,"submit":submit});
+        self.cloud.messages.sending.push(Sending {
+            call: Call::new(methods::SUBMIT_MESSAGE, params),
+            session,
+            draft,
+            submit,
+            at: now_ms(),
+        });
+        self.error = None;
+        self.show_cloud_records();
+        self.pump_cloud_messages(cx);
+        true
+    }
+    /// Whether a message with `selection` cannot join the running turn: the
+    /// agent does not read mid-turn, or the turn runs with other settings.
+    fn cloud_settings_changed(&self, selection: &RunSelection) -> bool {
+        let steers = self.composer_provider().is_some_and(|provider| {
+            provider["supportsSteering"] == true && provider["steeringMode"] == "step-boundary"
+        });
+        let running = self
+            .cloud
+            .messages
+            .settings
+            .clone()
+            .filter(|_| self.cloud.messages.session == self.cloud_session())
+            .or_else(|| {
+                let config = &self.selected.as_ref()?["config"];
+                serde_json::from_value(json!({"harness":config["harness"],"model":config["model"],"reasoning":config["reasoning"],"modelOptions":config["modelOptions"].as_object().cloned().unwrap_or_default(),"sandbox":config["sandbox"]})).ok()
+            });
+        !steers || running.is_none_or(|running| !selection.steers_into(&running, None))
+    }
+
+    // ------------------------------------------------------------ acts
+
+    fn cloud_act(&mut self, message: &str, verb: Verb, revision: Option<i64>, then: Then, cx: &mut Context<Self>) {
+        let Some(session) = self.cloud_session() else {
+            return;
+        };
+        let params =
+            json!({"sessionId":session,"messageId":message,"act":Act { verb, revision }});
+        self.cloud.messages.acting.push(Acting {
+            call: Call::new(methods::ACT_ON_MESSAGE, params),
+            session,
+            then,
+        });
+        self.pump_cloud_messages(cx);
+        cx.notify();
+    }
+    /// A queue row's action, as an act that names the revision on screen.
+    pub(crate) fn cloud_queue_action(
+        &mut self,
+        action: QueueAction,
+        row: &Value,
+        position: Option<usize>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(message) = row["id"].as_str().map(str::to_owned) else {
+            return;
+        };
+        let verb = match action {
+            QueueAction::Move => {
+                let Some(to_index) = position else {
+                    return;
+                };
+                Verb::Move { to_index }
+            }
+            // Remove: a cancel whose draft is not kept.
+            QueueAction::Remove => Verb::Cancel,
+            QueueAction::Steer => Verb::JoinTurn,
+            QueueAction::SendNow => Verb::SendNow,
+        };
+        self.cloud_act(&message, verb, row["revision"].as_i64(), Then::Nothing, cx);
+    }
+    /// Save the queued message open in the composer: an edit guarded by the
+    /// revision the person saw, or a cancel when nothing is left of it.
+    pub(crate) fn cloud_save_queue_edit(
+        &mut self,
+        message: &str,
+        revision: Option<i64>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let text = self.input.read(cx).value(cx);
+        let verb = if text.trim().is_empty() && self.attachments.is_empty() {
+            Verb::Cancel
+        } else {
+            match content(&text, &self.attachments) {
+                Ok(content) => Verb::Edit {
+                    content: Box::new(content),
+                },
+                Err(error) => {
+                    self.error = Some(error.into());
+                    cx.notify();
+                    return false;
+                }
+            }
+        };
+        self.cloud_act(message, verb, revision, Then::CloseEdit, cx);
+        true
+    }
+    /// Run a message that failed or was interrupted again, under its own id.
+    pub(crate) fn retry_cloud_message(&mut self, message: &str, cx: &mut Context<Self>) {
+        if self.cloud_server_commands() {
+            self.cloud_act(message, Verb::Retry, None, Then::Nothing, cx);
+        }
+    }
+    /// Stop showing a message that failed or was interrupted.
+    pub(crate) fn dismiss_cloud_message(&mut self, message: &str, cx: &mut Context<Self>) {
+        if self.cloud_server_commands() {
+            self.cloud_act(message, Verb::Dismiss, None, Then::Nothing, cx);
+        }
+    }
+
+    // ------------------------------------------------------------ read
+
+    /// Read the open conversation's records: everything on the first read,
+    /// then what changed since the last revision.
+    pub(crate) fn read_cloud_messages(&mut self, cx: &mut Context<Self>) {
+        if !self.cloud_server_commands() {
+            return;
+        }
+        let Some(session) = self.cloud_session() else {
+            return;
+        };
+        if self.cloud.messages.session.as_deref() != Some(session.as_str()) {
+            if let Some(id) = self.cloud.messages.read.take() {
+                self.cancel(id);
+            }
+            self.clear_cloud_record_overlay();
+            let messages = &mut self.cloud.messages;
+            messages.session = Some(session.clone());
+            messages.records.clear();
+            messages.revision = None;
+            messages.settings = None;
+            messages.read_again = false;
+            messages.read_failed = false;
+        }
+        if self.cloud.messages.read.is_some() {
+            self.cloud.messages.read_again = true;
+            return;
+        }
+        let mut params = json!({"sessionId":session});
+        if let Some(since) = self.cloud.messages.revision {
+            params["since"] = json!(since);
+        }
+        let id = self.call(methods::READ_MESSAGES, params);
+        let messages = &mut self.cloud.messages;
+        messages.read = Some(id);
+        messages.read_age = 0;
+        messages.read_again = false;
+        messages.poll = POLL_TICKS;
+        self.ensure_cloud_ticker(cx);
+    }
+    fn receive_cloud_records(&mut self, value: &Value, cx: &mut Context<Self>) {
+        let Ok(read) = serde_json::from_value::<Records>(value.clone()) else {
+            self.cloud.messages.read_failed = true;
+            return;
+        };
+        let messages = &mut self.cloud.messages;
+        messages.read_failed = false;
+        if messages.revision.is_none() {
+            messages.records.clear();
+        }
+        for record in read.records {
+            if Some(record.session_id.as_str()) != messages.session.as_deref() {
+                continue;
+            }
+            messages
+                .records
+                .retain(|known| known.message_id != record.message_id);
+            messages.records.push(record);
+        }
+        // Only what is on its way, waits or still says how it ended is shown.
+        messages
+            .records
+            .retain(|record| on_its_way(record) || ended_badly(record));
+        messages.revision = Some(read.revision);
+        if read.settings.settings.is_some() {
+            messages.settings = read.settings.settings;
+        }
+        messages.read_again |= read.more;
+        self.show_cloud_records();
+        if let Some(session) = self.cloud.messages.session.clone() {
+            self.queue_unconfirmed.remove(&session);
+        }
+        if std::mem::take(&mut self.cloud.messages.read_again) {
+            self.read_cloud_messages(cx);
+        }
+    }
+    /// Remove the messages shown from the records: the transcript's own
+    /// indices hold only what the computer wrote.
+    pub(crate) fn clear_cloud_record_overlay(&mut self) {
+        let shown = std::mem::take(&mut self.cloud.messages.overlay);
+        self.messages.retain(|message| !shown.contains(&message.id));
+    }
+    /// The queue list and the messages the transcript does not hold yet,
+    /// from the records and from what is still being sent.
+    pub(crate) fn show_cloud_records(&mut self) {
+        self.clear_cloud_record_overlay();
+        let Some(session) = self.cloud_session() else {
+            return;
+        };
+        if self.cloud.messages.session.as_deref() == Some(session.as_str()) {
+            let mut waiting = self
+                .cloud
+                .messages
+                .records
+                .iter()
+                .filter(|record| record.position.is_some() && on_its_way(record))
+                .collect::<Vec<_>>();
+            waiting.sort_by_key(|record| (record.position, record.accepted_at));
+            self.queue = waiting
+                .into_iter()
+                .map(|record| {
+                    let mut row = json!({"id":record.message_id,"text":record.input.text,"revision":record.revision,"attachments":file_paths(record)});
+                    if let Some(reason) = record.held_reason.as_deref() {
+                        row["heldReason"] = json!(reason);
+                        if reason == held::BEING_EDITED {
+                            row["deliveryGate"] = json!({"kind":"editing"});
+                        }
+                    }
+                    row
+                })
+                .collect();
+        }
+        let mut seen: std::collections::HashSet<String> =
+            self.messages.iter().map(|m| m.id.clone()).collect();
+        let entry = |id: &str, text: &str, files: &[String], at: i64, device: &str| {
+            SessionMessageEntry {
+                id: id.into(),
+                role: zuse_model::MessageRole::User,
+                parts: vec![zuse_model::MessagePart::Text {
+                    id: format!("record:{id}"),
+                    text: zuse_protocol::message_attachments::with_attachments(text, files),
+                }],
+                created_at: at,
+                device_id: device.into(),
+                status: None,
+                continuation_of: None,
+                duration_ms: None,
+            }
+        };
+        let device = self.device_id.clone().unwrap_or_default();
+        let mut shown = Vec::new();
+        for record in self.cloud_records_of_selection() {
+            if record.position.is_some() || !seen.insert(record.message_id.clone()) {
+                continue;
+            }
+            shown.push(entry(
+                &record.message_id,
+                &record.input.text,
+                &file_paths(record),
+                record.accepted_at,
+                &device,
+            ));
+        }
+        for row in &self.cloud.messages.sending {
+            if row.session != session
+                || row.submit.intent == Intent::Queue
+                || !seen.insert(row.submit.message_id.clone())
+            {
+                continue;
+            }
+            let files = row
+                .draft
+                .attachments
+                .iter()
+                .filter_map(|file| file["path"].as_str().map(str::to_owned))
+                .collect::<Vec<_>>();
+            shown.push(entry(
+                &row.submit.message_id,
+                &row.submit.content.text,
+                &files,
+                row.at,
+                &device,
+            ));
+        }
+        shown.sort_by(|a, b| {
+            a.created_at
+                .cmp(&b.created_at)
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        self.cloud.messages.overlay = shown.iter().map(|entry| entry.id.clone()).collect();
+        self.messages.extend(shown);
+    }
+
+    // ------------------------------------------------------------ the loop
+
+    fn cloud_messages_busy(&self) -> bool {
+        let messages = &self.cloud.messages;
+        !messages.sending.is_empty()
+            || !messages.acting.is_empty()
+            || messages.read.is_some()
+            || messages.read_failed
+            || messages.records.iter().any(on_its_way)
+    }
+    fn ensure_cloud_ticker(&mut self, cx: &mut Context<Self>) {
+        if self.cloud.messages.ticker.is_some() || !self.cloud_messages_busy() {
+            return;
+        }
+        self.cloud.messages.ticker = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(TICK).await;
+                match this.update(cx, |this, cx| this.cloud_messages_tick(cx)) {
+                    Ok(true) => {}
+                    _ => break,
+                }
+            }
+        }));
+    }
+    fn cloud_messages_tick(&mut self, cx: &mut Context<Self>) -> bool {
+        let mut silent = Vec::new();
+        let messages = &mut self.cloud.messages;
+        for call in messages
+            .sending
+            .iter_mut()
+            .map(|row| &mut row.call)
+            .chain(messages.acting.iter_mut().map(|row| &mut row.call))
+        {
+            if let Some(request) = call.request {
+                call.age += 1;
+                if call.age >= ATTEMPT_TICKS {
+                    silent.push(request);
+                    call.no_answer();
+                }
+            } else {
+                call.wait = call.wait.saturating_sub(1);
+            }
+        }
+        if let Some(request) = messages.read {
+            messages.read_age += 1;
+            if messages.read_age >= ATTEMPT_TICKS {
+                silent.push(request);
+                messages.read = None;
+                messages.read_failed = true;
+            }
+        }
+        for request in silent {
+            self.cancel(request);
+        }
+        self.pump_cloud_messages(cx);
+        let messages = &mut self.cloud.messages;
+        if messages.read.is_none()
+            && (messages.read_failed || messages.records.iter().any(on_its_way))
+        {
+            messages.poll = messages.poll.saturating_sub(1);
+            if messages.poll == 0 {
+                self.read_cloud_messages(cx);
+            }
+        }
+        let busy = self.cloud_messages_busy();
+        if !busy {
+            self.cloud.messages.ticker = None;
+        }
+        busy
+    }
+    /// Send what is due: the first unanswered message of each conversation
+    /// (the next one waits for its answer) and every act.
+    pub(crate) fn pump_cloud_messages(&mut self, cx: &mut Context<Self>) {
+        if !self.cloud_server_commands() {
+            self.ensure_cloud_ticker(cx);
+            return;
+        }
+        let mut conversations = std::collections::HashSet::new();
+        for index in 0..self.cloud.messages.sending.len() {
+            let row = &self.cloud.messages.sending[index];
+            if !conversations.insert(row.session.clone())
+                || row.call.request.is_some()
+                || row.call.wait > 0
+            {
+                continue;
+            }
+            let id = self.call(row.call.method, row.call.params.clone());
+            self.cloud.messages.sending[index].call.request = Some(id);
+        }
+        for index in 0..self.cloud.messages.acting.len() {
+            let call = &self.cloud.messages.acting[index].call;
+            if call.request.is_some() || call.wait > 0 {
+                continue;
+            }
+            let id = self.call(call.method, call.params.clone());
+            self.cloud.messages.acting[index].call.request = Some(id);
+        }
+        self.ensure_cloud_ticker(cx);
+    }
+    /// The reply to one of the three message calls.
+    pub(crate) fn receive_cloud_messages(
+        &mut self,
+        id: u64,
+        frame: &Value,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let messages = &self.cloud.messages;
+        let read = messages.read == Some(id);
+        let send = messages
+            .sending
+            .iter()
+            .position(|row| row.call.request == Some(id));
+        let act = messages
+            .acting
+            .iter()
+            .position(|row| row.call.request == Some(id));
+        if !read && send.is_none() && act.is_none() {
+            return false;
+        }
+        if frame.get("ok").is_none() && frame.get("err").is_none() && frame["done"] != true {
+            return true;
+        }
+        self.pending.remove(&id);
+        let receipt = serde_json::from_value::<Receipt>(frame["ok"]["receipt"].clone()).ok();
+        let refusal = serde_json::from_value::<Refusal>(frame["ok"]["refusal"].clone()).ok();
+        if read {
+            self.cloud.messages.read = None;
+            match frame.get("ok") {
+                Some(value) => self.receive_cloud_records(value, cx),
+                None => self.cloud.messages.read_failed = true,
+            }
+        } else if let Some(index) = send {
+            if receipt.is_none() && refusal.is_none() {
+                // No answer: the same bytes go again.
+                self.cloud.messages.sending[index].call.no_answer();
+            } else {
+                let row = self.cloud.messages.sending.remove(index);
+                match receipt.filter(|receipt| receipt.state != MessageState::Cancelled) {
+                    Some(receipt) => self.cloud_message_accepted(&row, &receipt),
+                    None => {
+                        // A refusal, or a receipt that says cancelled: the
+                        // only two ways a sent message is a draft again.
+                        self.error = Some(match &refusal {
+                            Some(refusal) => refusal_text(refusal, false),
+                            None => "This message was cancelled before it ran. Your draft is back in the composer.".into(),
+                        });
+                        let mut draft = row.draft;
+                        draft.message_id = None;
+                        draft.not_sent = true;
+                        self.show_cloud_records();
+                        self.restore_failed_draft(draft, cx);
+                    }
+                }
+                self.persist_drafts(cx);
+                self.read_cloud_messages(cx);
+            }
+        } else if let Some(index) = act {
+            if receipt.is_none() && refusal.is_none() {
+                self.cloud.messages.acting[index].call.no_answer();
+            } else {
+                let row = self.cloud.messages.acting.remove(index);
+                if let Some(refusal) = &refusal {
+                    self.error = Some(refusal_text(refusal, true));
+                }
+                if row.then == Then::CloseEdit && self.queue_edit.is_some() {
+                    // Leaving the editor reads the queue as it is now.
+                    self.cloud_queue_edit_answered(refusal.is_none(), cx);
+                } else {
+                    self.read_cloud_messages(cx);
+                }
+            }
+        }
+        self.pump_cloud_messages(cx);
+        cx.notify();
+        true
+    }
+    /// The server has the message. Until the next read shows its record, it
+    /// is shown from its receipt and the bytes that were sent.
+    fn cloud_message_accepted(&mut self, row: &Sending, receipt: &Receipt) {
+        if row.submit.intent != Intent::Queue
+            && self.cloud.messages.session.as_deref() == Some(row.session.as_str())
+            && !self
+                .cloud
+                .messages
+                .records
+                .iter()
+                .any(|record| record.message_id == receipt.message_id)
+            && let Ok(record) = serde_json::from_value::<MessageRecord>(json!({
+                "messageId":receipt.message_id,"sessionId":row.session,"state":receipt.state,
+                "heldReason":receipt.held_reason,"attempt":receipt.attempt,"revision":receipt.revision,
+                "acceptedAt":row.at,
+                "input":row.submit.content.clone().into_input(row.submit.settings.clone()),
+            }))
+        {
+            self.cloud.messages.records.push(record);
+        }
+        self.show_cloud_records();
+    }
 }
 
 #[cfg(test)]
