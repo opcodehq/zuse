@@ -1150,6 +1150,87 @@ async fn a_restarted_computer_that_reports_a_kept_command_first_still_gets_its_l
     f.close().await;
 }
 
+/// The server took a turn's start and the runtime starts again before it
+/// launched the agent. A started attempt is never run again by itself: the
+/// new process is told the attempt is over, the message shows Retry on the
+/// same attempt, it is not handed out again, and what waits behind it runs.
+/// The same process asking again, its answer lost, is told to go on.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_runtime_that_restarts_after_its_start_was_taken_does_not_run_the_turn() {
+    let f = idle().await;
+    restarted(&f, 1, true).await;
+    send(&f, run("run:taken", &[]), f.now).await.unwrap();
+    starts(&f, "run:taken", f.now).await;
+    // It asks before it launches, and again when it did not hear the answer.
+    for _ in 0..2 {
+        let go = says(&f, "run:taken", 2, E::Running, None, Some(false), f.now + 1)
+            .await
+            .unwrap();
+        assert_eq!(go["state"], "running");
+        assert!(go["terminal"].is_null(), "the same process may launch");
+    }
+    send(&f, queue("m2", "And then this"), f.now + 2)
+        .await
+        .unwrap();
+
+    // Killed before the launch. The process that starts in its place asks
+    // for the start it finds, before it asks for anything else.
+    restarted(&f, 2, true).await;
+    let over = says(&f, "run:taken", 3, E::Running, None, Some(false), f.now + 3)
+        .await
+        .unwrap();
+    assert_eq!(over["terminal"], true, "it must not launch: {over}");
+    let taken = record(&f, "m:run:taken").await;
+    assert_eq!(
+        (taken.state, taken.attempt),
+        (w::MessageState::Interrupted, 1)
+    );
+    assert!(taken.notice_open && taken.can_retry, "it shows Retry");
+    assert_eq!(attempt(&f, "run:taken").await["state"], "outcome-unknown");
+
+    // Nothing hands it out again; the message behind it runs.
+    drain(&f, f.now + 4).await;
+    let states = [E::Starting, E::Running, E::Completed];
+    execute(&f.control, "m2:1", &states, f.now + 5).await;
+    assert_eq!(shown(&f, "m2").await.0, w::MessageState::Finished);
+    drain(&f, f.now + 6).await;
+    assert!(lease(&f, f.now + 6).await.is_empty());
+    let still = record(&f, "m:run:taken").await;
+    assert_eq!(
+        (still.state, still.attempt),
+        (w::MessageState::Interrupted, 1)
+    );
+
+    // The same when the new process asks for work first: the turn it would
+    // have confirmed is over by then.
+    send(&f, run("run:leased-first", &[]), f.now + 7)
+        .await
+        .unwrap();
+    runs_idle(&f, "run:leased-first", f.now + 7).await;
+    restarted(&f, 3, true).await;
+    assert!(lease(&f, f.now + 8).await.is_empty());
+    let over = says(
+        &f,
+        "run:leased-first",
+        3,
+        E::Running,
+        None,
+        Some(false),
+        f.now + 8,
+    )
+    .await
+    .unwrap();
+    assert_eq!(over["terminal"], true);
+    let first = record(&f, "m:run:leased-first").await;
+    assert_eq!(
+        (first.state, first.attempt),
+        (w::MessageState::Interrupted, 1)
+    );
+    assert!(first.notice_open && first.can_retry);
+    f.close().await;
+}
+
 /// MSG-10: what ended on the server while its computer was away never runs on
 /// its return: the computer asks first, and is told.
 #[tokio::test]
