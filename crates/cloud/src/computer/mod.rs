@@ -39,12 +39,12 @@ mod tests;
 pub use holds::{Hold, HoldReason, Limits, Span, Work, holds};
 pub(crate) use legacy::Doing;
 use record::Record;
-#[cfg(test)]
-pub(crate) use replay_tests::merge;
 pub use record::{
     Desired, Effect, Fact, Failure, GuestAbility, InProgress, Machine, Millis, Observed, Presence,
     Runtime, Seen, Sha256, Sighting, Source, Step, StepKind, Storage, Subject, SwapSafety, Version,
 };
+#[cfg(test)]
+pub(crate) use replay_tests::merge;
 pub use rollout::{Difference, Report, Scope, Switch};
 pub(crate) use step::standing_order;
 pub use step::{Because, Decision, step};
