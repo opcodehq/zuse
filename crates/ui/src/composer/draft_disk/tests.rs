@@ -12,12 +12,20 @@ fn launch(root: &Path, cx: &mut TestAppContext) {
     });
 }
 
+fn home(workspace: &str) -> Home {
+    Home {
+        account: "ana".into(),
+        workspace: workspace.into(),
+        computer: String::new(),
+    }
+}
+
 /// `workspace`'s composer, showing `chat` (or a new chat), once its draft
 /// was read.
 fn open(workspace: &str, chat: Option<&str>, cx: &mut TestAppContext) -> Entity<Composer> {
     let state = cx.new(|_| {
         let mut state = AppState::new();
-        state.draft_home = Some(workspace.into());
+        state.draft_home = Some(home(workspace));
         state.selected_chat = chat.map(str::to_owned);
         state
     });
@@ -70,17 +78,8 @@ fn staged(composer: &Entity<Composer>, cx: &mut TestAppContext) -> Vec<StagedAtt
 }
 
 fn records(root: &Path) -> usize {
-    let folders = |path: &Path| {
-        std::fs::read_dir(path)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .map(|entry| entry.path())
-            .collect::<Vec<_>>()
-    };
-    folders(&root.join(DIRECTORY))
+    draft_folders(&root.join(DIRECTORY))
         .iter()
-        .flat_map(|workspace| folders(workspace))
         .filter(|draft| draft.join(FILE).exists())
         .count()
 }
@@ -132,10 +131,10 @@ fn each_chat_and_workspace_gets_its_own_draft_back(cx: &mut TestAppContext) {
     write(&work, "for one", cx);
     select(&work, Some("two"), cx);
     write(&work, "for two", cx);
-    let home = open("home", None, cx);
-    write(&home, "for home", cx);
+    let private = open("home", None, cx);
+    write(&private, "for home", cx);
     // Closed right after the last key, before the pause that saves.
-    drop((work, home));
+    drop((work, private));
     cx.run_until_parked();
 
     launch(dir.path(), cx);
@@ -145,8 +144,8 @@ fn each_chat_and_workspace_gets_its_own_draft_back(cx: &mut TestAppContext) {
     assert_eq!(text(&work, cx), "for two");
     select(&work, Some("one"), cx);
     assert_eq!(text(&work, cx), "for one");
-    let home = open("home", None, cx);
-    assert_eq!(text(&home, cx), "for home");
+    let private = open("home", None, cx);
+    assert_eq!(text(&private, cx), "for home");
 }
 
 #[gpui::test]
@@ -277,10 +276,10 @@ fn a_workspace_that_comes_back_under_a_new_engine_keeps_its_draft(cx: &mut TestA
     launch(dir.path(), cx);
     let composer = open("work", None, cx);
     write(&composer, "Half a thought", cx);
-    let switch = |scope: &str, home: &str, cx: &mut TestAppContext| {
+    let switch = |scope: &str, workspace: &str, cx: &mut TestAppContext| {
         composer.update(cx, |composer, cx| {
             composer.state.update(cx, |state, _| {
-                state.draft_home = Some(home.into());
+                state.draft_home = Some(home(workspace));
             });
             composer.switch_profile_scope(scope.into(), cx);
             composer.sync_draft_disk(cx);
@@ -301,6 +300,36 @@ fn a_workspace_that_comes_back_under_a_new_engine_keeps_its_draft(cx: &mut TestA
     let composer = open("work", None, cx);
     assert_eq!(text(&composer, cx), "Half a thought");
     assert_eq!(records(dir.path()), 1);
+}
+
+#[gpui::test]
+fn an_account_that_signs_out_takes_its_drafts_along(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    launch(dir.path(), cx);
+    let composer = open("work", Some("chat"), cx);
+    write(&composer, "Private", cx);
+    rest(cx);
+    assert_eq!(records(dir.path()), 1);
+    write(&composer, "Private, and typed just before", cx);
+    cx.update(|cx| {
+        account_is(Some("ana"), cx);
+        account_is(None, cx);
+    });
+    composer.update(cx, |composer, cx| {
+        composer.state.update(cx, |state, _| {
+            state.draft_home = Some(Home {
+                account: String::new(),
+                workspace: "local".into(),
+                computer: String::new(),
+            })
+        });
+        composer.sync_draft_disk(cx);
+    });
+    rest(cx);
+    assert_eq!(records(dir.path()), 0);
+    drop(composer);
+    cx.run_until_parked();
+    assert_eq!(records(dir.path()), 0);
 }
 
 #[test]

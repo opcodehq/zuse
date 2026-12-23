@@ -2,8 +2,8 @@
 //! and a workspace switch.
 //!
 //! ```text
-//! <data dir>/drafts/<workspace>/<chat>/draft.json    text, files, settings
-//!                                     /<sha256>       a copy of a pasted file
+//! <data dir>/drafts/<account>/<workspace>/<chat>/draft.json    text, files, settings
+//!                                               /<sha256>      a copy of a pasted file
 //! ```
 //!
 //! A file attached from this computer is kept by path and content hash, never
@@ -11,6 +11,10 @@
 //! after a restart, a file that is gone or has changed stays on the draft as
 //! missing and says why. Nothing here knows how a message is sent: a draft
 //! taken for a send stays on disk until its [`DraftTake`] is dropped.
+//!
+//! Kept like the workspace snapshots (`state/foreground.rs`): per account and
+//! workspace, private to the user, and deleted when the account signs out or
+//! loses the workspace.
 //!
 //! This is the app's own store, not one of the engine's: a draft must be
 //! readable before an engine is attached, and the engine may be another
@@ -55,6 +59,8 @@ struct DraftDisk {
     shared: Arc<Shared>,
     /// New-chat drafts some composer has open, so no other one offers them.
     claimed: HashSet<PathBuf>,
+    /// Accounts whose drafts this run opened.
+    accounts: HashSet<String>,
     sequence: u64,
 }
 
@@ -65,9 +71,21 @@ struct Shared {
     /// The newest change each draft's folder saw: a save that runs late never
     /// undoes a newer one. Held while a change is made.
     done: Mutex<HashMap<PathBuf, u64>>,
+    /// Accounts and workspaces that left, and when: what was saved for them
+    /// before that is gone and stays gone.
+    forgotten: Mutex<Vec<(PathBuf, u64)>>,
     /// Content hashes by file id and size: a file is hashed once, not on
     /// every pause in typing.
     hashes: Mutex<HashMap<(String, usize), String>>,
+}
+
+impl Shared {
+    /// Whether what `folder` held at `sequence` was forgotten since.
+    fn forgot(&self, folder: &Path, sequence: u64) -> bool {
+        lock(&self.forgotten)
+            .iter()
+            .any(|(gone, at)| *at > sequence && folder.starts_with(gone))
+    }
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -84,6 +102,7 @@ pub(crate) fn init(data_dir: &Path, cx: &mut App) {
         root: root.clone(),
         shared: shared.clone(),
         claimed: HashSet::new(),
+        accounts: HashSet::new(),
         sequence: 0,
     });
     cx.background_executor()
@@ -91,9 +110,19 @@ pub(crate) fn init(data_dir: &Path, cx: &mut App) {
         .detach();
 }
 
-/// Whose drafts `state`'s chats hold: this account in this workspace, on
-/// that computer when it is another one. `None` until that is known.
-pub(crate) fn home_of(state: &Entity<AppState>, cx: &App) -> Option<String> {
+/// Whose drafts they are: an account's (empty when signed out) in one of its
+/// workspaces, on `computer` when that isn't this one.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Home {
+    account: String,
+    workspace: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    computer: String,
+}
+
+/// The home of the drafts of `state`'s chats, once it is known. `None` too
+/// when the account lost access to the workspace.
+pub(crate) fn home_of(state: &Entity<AppState>, cx: &App) -> Option<Home> {
     let read = state.read(cx);
     if read.workspace_content_revoked {
         return None;
@@ -101,20 +130,94 @@ pub(crate) fn home_of(state: &Entity<AppState>, cx: &App) -> Option<String> {
     if let Some(home) = &read.draft_home {
         return Some(home.clone());
     }
-    let workspace = read.workspace_identity()?;
-    let user = read.cloud_user_id().unwrap_or_default();
-    let computer = if crate::computers::is_this_computer(state.entity_id(), cx) {
-        ""
-    } else {
-        read.local_device_id.as_deref()?
+    read.workspace_identity()?;
+    let account = read.cloud_user_id();
+    Some(Home {
+        account: account.unwrap_or_default().to_owned(),
+        workspace: match account {
+            Some(_) => crate::state::workspace_name(read.cloud_organization_id()),
+            None => "local".into(),
+        },
+        computer: if crate::computers::is_this_computer(state.entity_id(), cx) {
+            String::new()
+        } else {
+            read.local_device_id.clone()?
+        },
+    })
+}
+
+/// The account signed in on this computer, after every account status: the
+/// drafts of one that left go with it.
+pub(crate) fn account_is(user: Option<&str>, cx: &mut App) {
+    let Some(disk) = cx.try_global::<DraftDisk>() else {
+        return;
     };
-    Some(format!("{user}\n{workspace}\n{computer}"))
+    let gone: Vec<String> = disk
+        .accounts
+        .iter()
+        .filter(|account| !account.is_empty() && Some(account.as_str()) != user)
+        .cloned()
+        .collect();
+    for account in gone {
+        let disk = cx.global_mut::<DraftDisk>();
+        disk.accounts.remove(&account);
+        let folder = disk.root.join(hashed(&account));
+        forget(folder, cx);
+    }
+}
+
+/// Delete every draft under `folder`, and whatever is still being saved.
+fn forget(folder: PathBuf, cx: &mut App) {
+    let disk = cx.global_mut::<DraftDisk>();
+    disk.sequence += 1;
+    let sequence = disk.sequence;
+    disk.claimed.retain(|claimed| !claimed.starts_with(&folder));
+    let shared = disk.shared.clone();
+    lock(&shared.forgotten).push((folder.clone(), sequence));
+    cx.background_executor()
+        .spawn(async move {
+            let done = lock(&shared.done);
+            for draft in draft_folders(&folder) {
+                // Saved since: the account is back.
+                if done.get(&draft).is_some_and(|done| *done > sequence) {
+                    continue;
+                }
+                if let Err(error) = remove(&draft) {
+                    tracing::warn!(%error, "a draft of a former account wasn't removed");
+                }
+            }
+        })
+        .detach();
+}
+
+/// The drafts anywhere under `folder`.
+fn draft_folders(folder: &Path) -> Vec<PathBuf> {
+    let (mut drafts, mut open) = (Vec::new(), vec![(folder.to_owned(), 0)]);
+    while let Some((folder, depth)) = open.pop() {
+        let mut inside = Vec::new();
+        let mut files = false;
+        for entry in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
+            match entry.file_type() {
+                Ok(kind) if kind.is_dir() => inside.push(entry.path()),
+                _ => files = true,
+            }
+        }
+        // A folder a crash left empty is a draft's too.
+        if files || (inside.is_empty() && depth > 0) {
+            drafts.push(folder);
+        } else if depth < 3 {
+            open.extend(inside.into_iter().map(|folder| (folder, depth + 1)));
+        }
+    }
+    drafts
 }
 
 /// What the drafts of one profile know of their files on disk.
 #[derive(Default)]
 pub(super) struct Kept {
-    home: Option<String>,
+    home: Option<Home>,
+    /// When it opened: forgetting its account later ends it.
+    opened: u64,
     places: HashMap<String, Place>,
     /// The draft last in front, for bringing its settings back with it.
     front: Option<String>,
@@ -183,7 +286,7 @@ fn hashed(name: &str) -> String {
 #[serde(rename_all = "camelCase")]
 struct Record {
     version: u32,
-    home: String,
+    home: Home,
     /// The chat it is written in; empty for a new chat.
     chat: String,
     saved_at: chrono::DateTime<chrono::Utc>,
@@ -243,7 +346,7 @@ struct Change {
 
 enum What {
     Write {
-        home: String,
+        home: Home,
         chat: String,
         text: String,
         files: Vec<(StagedAttachment, String)>,
@@ -260,6 +363,9 @@ impl Change {
             .get(&self.folder)
             .is_some_and(|done| *done >= self.sequence)
         {
+            return Ok(());
+        }
+        if shared.forgot(&self.folder, self.sequence) {
             return Ok(());
         }
         match self.what {
@@ -412,7 +518,7 @@ fn remove(folder: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-fn read_record(folder: &Path, home: &str) -> Option<Record> {
+fn read_record(folder: &Path, home: &Home) -> Option<Record> {
     let path = folder.join(FILE);
     let metadata = std::fs::symlink_metadata(&path).ok()?;
     if !metadata.is_file() || metadata.len() > MAX_RECORD_BYTES {
@@ -425,7 +531,7 @@ fn read_record(folder: &Path, home: &str) -> Option<Record> {
             return None;
         }
     };
-    (record.version == VERSION && record.home == home).then_some(record)
+    (record.version == VERSION && record.home == *home).then_some(record)
 }
 
 fn restore_file(record: FileRecord, folder: &Path) -> StagedAttachment {
@@ -530,7 +636,7 @@ fn restore(record: Record, folder: PathBuf) -> Found {
 }
 
 /// The newest new-chat draft in `workspace` that no composer has.
-fn newest_canvas(workspace: &Path, home: &str, claimed: &HashSet<PathBuf>) -> Option<Found> {
+fn newest_canvas(workspace: &Path, home: &Home, claimed: &HashSet<PathBuf>) -> Option<Found> {
     let (record, folder) = std::fs::read_dir(workspace)
         .ok()?
         .flatten()
@@ -545,24 +651,16 @@ fn newest_canvas(workspace: &Path, home: &str, claimed: &HashSet<PathBuf>) -> Op
 /// Drop drafts past their age and the oldest past the store's size.
 fn sweep(root: &Path, shared: &Shared, now: std::time::SystemTime) {
     let mut drafts = Vec::new();
-    let workspaces = std::fs::read_dir(root).into_iter().flatten().flatten();
-    for workspace in workspaces {
-        for entry in std::fs::read_dir(workspace.path())
+    for folder in draft_folders(root) {
+        let saved = std::fs::metadata(folder.join(FILE)).and_then(|file| file.modified());
+        let bytes: u64 = std::fs::read_dir(&folder)
             .into_iter()
             .flatten()
             .flatten()
-        {
-            let folder = entry.path();
-            let saved = std::fs::metadata(folder.join(FILE)).and_then(|file| file.modified());
-            let bytes: u64 = std::fs::read_dir(&folder)
-                .into_iter()
-                .flatten()
-                .flatten()
-                .filter_map(|file| Some(file.metadata().ok()?.len()))
-                .sum();
-            // A folder without a record is what a crash left mid-write.
-            drafts.push((saved.unwrap_or(std::time::UNIX_EPOCH), bytes, folder));
-        }
+            .filter_map(|file| Some(file.metadata().ok()?.len()))
+            .sum();
+        // A folder without a record is what a crash left mid-write.
+        drafts.push((saved.unwrap_or(std::time::UNIX_EPOCH), bytes, folder));
     }
     drafts.sort_by_key(|(saved, ..)| std::cmp::Reverse(*saved));
     let mut total = 0;
@@ -600,6 +698,9 @@ fn changes(
     let Some(home) = kept.home.clone() else {
         return (changes, unread);
     };
+    if disk.forgot(kept) {
+        return (changes, unread);
+    }
     let mut keys: HashSet<String> = drafts.keys().map(str::to_owned).collect();
     keys.extend(kept.places.keys().cloned());
     keys.extend(live.map(|(key, _)| key.to_owned()));
@@ -682,36 +783,44 @@ fn changes(
 }
 
 impl DraftDisk {
-    fn workspace(&self, home: &str) -> PathBuf {
-        self.root.join(hashed(home))
+    fn workspace(&self, home: &Home) -> PathBuf {
+        self.root
+            .join(hashed(&home.account))
+            .join(hashed(&home.workspace))
+    }
+
+    /// Whether the account behind `kept` left since it opened.
+    fn forgot(&self, kept: &Kept) -> bool {
+        kept.home
+            .as_ref()
+            .is_some_and(|home| self.shared.forgot(&self.workspace(home), kept.opened))
     }
 
     /// A chat's folder follows from its key, so any later run finds it. A new
     /// chat has no lasting key: its folder is found by looking.
-    fn folder(&self, home: &str, key: &str) -> PathBuf {
+    fn folder(&self, home: &Home, key: &str) -> PathBuf {
         let name = if is_canvas(key) {
             format!("{CANVAS}{}", uuid::Uuid::new_v4())
         } else {
-            hashed(key)
+            hashed(&format!("{}\n{key}", home.computer))
         };
         self.workspace(home).join(name)
     }
 }
 
 impl Composer {
-    fn draft_home(&self, cx: &App) -> Option<String> {
+    fn draft_home(&self, cx: &App) -> Option<Home> {
         if self.cloud.read_only() {
             return None;
         }
         match self.cloud.chat_target() {
             // A cloud chat opens before its computer does, so its drafts go
             // by the account and the computer it is on.
-            Some(target) => Some(format!(
-                "cloud\n{}\n{}\n{}",
-                target.subject,
-                target.organization.as_deref().unwrap_or_default(),
-                target.workspace
-            )),
+            Some(target) => Some(Home {
+                account: target.subject.clone(),
+                workspace: crate::state::workspace_name(target.organization.as_deref()),
+                computer: crate::computers::cloud_key(&target.workspace),
+            }),
             None => home_of(&self.state, cx),
         }
     }
@@ -735,11 +844,41 @@ impl Composer {
         if !cx.has_global::<DraftDisk>() {
             return;
         }
+        if self.state.read(cx).workspace_content_revoked {
+            // The account lost the workspace; so did its drafts.
+            let lost = self.state.read(cx).workspace_name_open();
+            for kept in self.profile_drafts.values().map(|bin| &bin.kept) {
+                let Some(home) = &kept.home else { continue };
+                if Some((home.account.as_str(), home.workspace.as_str()))
+                    == lost
+                        .as_ref()
+                        .map(|(user, name)| (user.as_str(), name.as_str()))
+                    && !cx.global::<DraftDisk>().forgot(kept)
+                {
+                    let folder = cx.global::<DraftDisk>().workspace(home);
+                    forget(folder, cx);
+                }
+            }
+            return;
+        }
+        if cx.global::<DraftDisk>().forgot(&self.kept) {
+            // Signed out. What is in the editor is that account's until the
+            // composer moves on; only the same account keeps it again.
+            let account = |home: Option<&Home>| home.map(|home| home.account.clone());
+            if account(self.draft_home(cx).as_ref()) != account(self.kept.home.as_ref()) {
+                return;
+            }
+            self.kept = Kept::default();
+        }
         if self.kept.home.is_none() {
             let Some(home) = self.draft_home(cx) else {
                 return;
             };
             self.join_same_home(&home, cx);
+            let disk = cx.global_mut::<DraftDisk>();
+            disk.sequence += 1;
+            disk.accounts.insert(home.account.clone());
+            self.kept.opened = disk.sequence;
             self.kept.home = Some(home);
         }
         let key = self.current_key.clone();
@@ -766,11 +905,12 @@ impl Composer {
     /// One workspace can come up under a second profile scope (its engine was
     /// replaced). Its drafts are the same drafts: take them over as they are,
     /// followed by what was typed here meanwhile.
-    fn join_same_home(&mut self, home: &str, cx: &mut Context<Self>) {
+    fn join_same_home(&mut self, home: &Home, cx: &mut Context<Self>) {
+        let disk = cx.global::<DraftDisk>();
         let Some(bin) = self
             .profile_drafts
             .values_mut()
-            .find(|bin| bin.kept.home.as_deref() == Some(home))
+            .find(|bin| bin.kept.home.as_ref() == Some(home) && !disk.forgot(&bin.kept))
         else {
             return;
         };
