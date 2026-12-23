@@ -3,8 +3,7 @@ use super::*;
 use crate::access::Access;
 use sqlx::Row;
 use zuse_protocol::cloud_commands::{
-    self as wire, CommandActor, CommandEnvelope, LeasePage, LeaseRequest, RuntimeAcknowledgment,
-    RuntimeLease,
+    self as wire, CommandActor, LeasePage, LeaseRequest, RuntimeAcknowledgment, RuntimeLease,
 };
 
 pub const MIGRATION: &str = include_str!("../../migrations/0003_command_mailbox.sql");
@@ -669,10 +668,6 @@ fn terminal(state: &str) -> bool {
         state,
         "applied" | "rejected" | "expired" | "cancelled" | "outcome-unknown"
     )
-}
-fn acceptance(row: &sqlx::postgres::PgRow) -> Value {
-    let state: String = row.get("state");
-    json!({"commandId":row.get::<String,_>("command_id"),"workspaceSequence":row.get::<i64,_>("workspace_sequence"),"revision":row.get::<i64,_>("revision"),"acceptedAt":row.get::<i64,_>("accepted_at"),"state":if matches!(state.as_str(),"waiting-for-runtime"|"blocked"){state.as_str()}else{"accepted"}})
 }
 async fn mailbox(tx: &mut Transaction<'_, Postgres>, id: &str) -> Result<(), ApiError> {
     sqlx::query("INSERT INTO zuse_rust_mailboxes(workspace_id) VALUES ($1) ON CONFLICT DO NOTHING")

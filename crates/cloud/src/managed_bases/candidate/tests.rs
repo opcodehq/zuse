@@ -1,5 +1,21 @@
 use super::*;
 use zuse_protocol::cloud_connections::{AgentConnection, ConnectionMethod, ConnectionState};
+/// The base a pinned owner's new computer boots, as creation reads it: from
+/// the candidate's locked record.
+async fn source_for(
+    tx: &mut Transaction<'_, Postgres>,
+    pin: &StagingBasePin,
+    owner: &str,
+    agent: &str,
+    now: i64,
+) -> Result<Value, ApiError> {
+    let record = super::super::admission_lock::record(tx, "boxd", &pin.release_id)
+        .await?
+        .ok_or_else(|| ApiError::conflict("staging_managed_base_candidate_unavailable"))?;
+    pin.source_from_locked_record(
+        &record, owner, "boxd", agent, "fixture", "default", false, now,
+    )
+}
 pub(super) fn candidate() -> ManagedBaseCandidate {
     let r = super::super::tests::release();
     let harnesses = [
@@ -282,31 +298,11 @@ async fn staging_candidate_is_owner_only_uncertified_and_fenced() {
     readonly.pool.close().await;
     let mut tx = pool.begin().await.unwrap();
     assert!(
-        source_for(
-            &mut tx,
-            Some(&pin),
-            "other",
-            "boxd",
-            "codex",
-            "fixture",
-            "default",
-            false,
-            now
-        )
+        source_for(&mut tx, &pin, "other", "codex", now)
         .await
         .is_err()
     );
-    let source = source_for(
-        &mut tx,
-        Some(&pin),
-        "owner",
-        "boxd",
-        "codex",
-        "fixture",
-        "default",
-        false,
-        now,
-    )
+    let source = source_for(&mut tx, &pin, "owner", "codex", now)
     .await
     .unwrap();
     assert_eq!(source["snapshot_id"], c.artifact_id);
@@ -352,17 +348,7 @@ async fn staging_candidate_is_owner_only_uncertified_and_fenced() {
         1
     );
     let mut tx = pool.begin().await.unwrap();
-    let revised_source = source_for(
-        &mut tx,
-        Some(&revision_pin),
-        "owner",
-        "boxd",
-        "claude",
-        "fixture",
-        "default",
-        false,
-        now,
-    )
+    let revised_source = source_for(&mut tx, &revision_pin, "owner", "claude", now)
     .await
     .unwrap();
     assert_eq!(revised_source["snapshot_id"], c.artifact_id);
