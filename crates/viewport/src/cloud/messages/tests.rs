@@ -1301,7 +1301,12 @@ fn a_viewer_who_may_not_act_reads_the_records_and_sends_nothing(cx: &mut gpui::T
                 4,
                 json!({"heldReason":"plan-or-credits-needed","intent":"run"}),
             ),
-            record("bad", "failed", 3, json!({"noticeOpen":true,"canRetry":true})),
+            record(
+                "bad",
+                "failed",
+                3,
+                json!({"noticeOpen":true,"canRetry":true}),
+            ),
         ],
     );
     let row = f
@@ -1372,6 +1377,8 @@ struct Outer {
     child_ids: [u64; 3],
     /// The same three calls as the outer view sent them on.
     passed: Vec<Value>,
+    /// The guest view's own reads of its records, on opening.
+    opening: Vec<Value>,
 }
 /// An outer cloud view whose computer is in `state`, and its guest view's
 /// three message calls. Each must leave as it is, named with the computer
@@ -1435,6 +1442,12 @@ fn outer(cx: &mut gpui::TestAppContext, state: &str) -> Outer {
         params["expectedOrganizationId"] = json!("org-a");
         params
     };
+    // The guest view reads its records by itself when it opens, whatever
+    // its viewer may do: that read is passed on the same way.
+    let (opening, passed): (Vec<Value>, Vec<Value>) = passed.into_iter().partition(|frame| {
+        frame["method"] == methods::READ_MESSAGES && frame["params"].get("since").is_none()
+    });
+    assert!(opening.len() <= 1, "{opening:?}");
     assert_eq!(passed.len(), 3, "{passed:?}");
     assert_eq!(passed[0]["method"], methods::SUBMIT_MESSAGE);
     assert_eq!(passed[0]["params"], named(submit));
@@ -1448,6 +1461,7 @@ fn outer(cx: &mut gpui::TestAppContext, state: &str) -> Outer {
         _events: events,
         child_ids,
         passed,
+        opening,
     }
 }
 
@@ -1460,12 +1474,18 @@ fn the_outer_view_passes_the_three_calls_through_named_with_the_conversation(
         mut outgoing,
         child_ids,
         passed,
+        opening,
         ..
     } = outer(cx, "paused");
+    assert_eq!(opening.len(), 1, "a saved-history view reads its records");
     // Each answer reaches the guest view under its own request id, and so
     // does an error (no answer).
     window
         .update(cx, |view, _, cx| {
+            assert!(view.receive_cloud(
+                &json!({"id":opening[0]["id"],"ok":records(3, vec![])}),
+                cx
+            ));
             assert!(view.receive_cloud(
                 &json!({"id":passed[1]["id"],"err":"cloud_message_no_answer"}),
                 cx
