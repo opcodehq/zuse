@@ -1478,6 +1478,77 @@ fn send_with_no_chat_open_says_so_and_sends_nothing(cx: &mut gpui::TestAppContex
     }
 }
 
+#[gpui::test]
+fn a_refused_read_is_said_with_its_code_and_reference_until_a_read_succeeds(
+    cx: &mut gpui::TestAppContext,
+) {
+    let mut f = fixture(cx);
+    let open = |f: &mut Fixture, cx: &mut gpui::TestAppContext| {
+        f.window
+            .update(cx, |view, _, cx| view.read_cloud_messages(cx))
+            .unwrap();
+        f.one(methods::READ_MESSAGES)
+    };
+    let said = |f: &Fixture, cx: &mut gpui::TestAppContext| {
+        f.window
+            .update(cx, |view, _, _| {
+                let said = view.cloud_read_refused();
+                assert_eq!(view.has_composer_notices(), said.is_some());
+                said
+            })
+            .unwrap()
+    };
+    let refusal = |reference: Value| {
+        let mut refusal =
+            json!({"reason":"conversation-unavailable","code":"cloud_task_session_not_registered"});
+        if !reference.is_null() {
+            refusal["reference"] = reference;
+        }
+        json!({ "refusal": refusal })
+    };
+    let call = open(&mut f, cx);
+    f.reply(cx, &call, refusal(json!("7KQ2M9XA")));
+    let sentence = zuse_message_trace::code::lookup("conversation-unavailable")
+        .unwrap()
+        .text;
+    assert_eq!(
+        said(&f, cx),
+        Some(format!(
+            "{sentence} (cloud_task_session_not_registered) Reference: 7KQ2M9XA"
+        ))
+    );
+    // Without a reference: the sentence and the code alone.
+    let call = open(&mut f, cx);
+    f.reply(cx, &call, refusal(Value::Null));
+    assert_eq!(
+        said(&f, cx),
+        Some(format!("{sentence} (cloud_task_session_not_registered)"))
+    );
+    // No answer is not a refusal: what is shown stays, and it is read again.
+    let call = open(&mut f, cx);
+    let id = call["id"].as_u64().unwrap();
+    f.window
+        .update(cx, |view, _, cx| {
+            view.receive(json!({"id":id,"err":"cloud_message_no_answer"}), cx)
+        })
+        .unwrap();
+    assert!(said(&f, cx).is_some());
+    f.tick(cx, 4);
+    // The next read that succeeds clears it.
+    f.read(cx, 1, vec![]);
+    assert_eq!(said(&f, cx), None);
+    // And no answer alone shows nothing.
+    let call = open(&mut f, cx);
+    let id = call["id"].as_u64().unwrap();
+    f.window
+        .update(cx, |view, _, cx| {
+            view.receive(json!({"id":id,"err":"cloud_message_no_answer"}), cx)
+        })
+        .unwrap();
+    assert_eq!(said(&f, cx), None);
+    f.nothing_old_was_sent();
+}
+
 fn history() -> Value {
     json!({"accountId":"owner","workspace":{"workspaceId":"workspace","state":"paused"},
         "head":{"schemaVersion":1,"payloadFormat":"zuse-cloud-admission-v1",

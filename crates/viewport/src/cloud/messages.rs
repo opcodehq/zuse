@@ -475,6 +475,9 @@ impl WorkspaceView {
     pub(crate) fn cloud_held_notice(&self) -> Option<String> {
         held_notice(self.cloud_records_of_selection())
     }
+    pub(crate) fn cloud_read_refused(&self) -> Option<String> {
+        None
+    }
     /// What a queued message says, for the composer that edits it.
     pub(crate) fn cloud_queued_content(&self, message: &str) -> Option<(String, Vec<Value>)> {
         let record = self
