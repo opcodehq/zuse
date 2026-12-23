@@ -5,7 +5,6 @@
 #
 #   scripts/fast-flows.sh            # the flows every pull request runs
 #   scripts/fast-flows.sh 2 6 12     # these flows
-#   scripts/fast-flows.sh 18 18b     # the runtime killed mid-turn, both ways
 #   ZUSE_GATE_ATTEMPTS=2 scripts/fast-flows.sh
 #   scripts/fast-flows.sh --build-only                       # build, run nothing
 #   ZUSE_FAST_FLOWS_NO_BUILD=1 scripts/fast-flows.sh --no-build 2   # already built

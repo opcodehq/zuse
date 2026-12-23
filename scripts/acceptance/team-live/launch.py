@@ -85,7 +85,10 @@ def local_environment(closure_workspaces=()):
     repository = STATE / "repo.git"
     if not repository.exists():
         checkout = STATE / "fixture-repo"
-        checkout.mkdir(exist_ok=True)
+        # A run that stopped between the commit and the clone left this
+        # behind; a second commit in it has nothing to add and fails.
+        shutil.rmtree(checkout, ignore_errors=True)
+        checkout.mkdir()
         subprocess.run(["git", "init", "-b", "main", str(checkout)], check=True, stdout=subprocess.DEVNULL)
         (checkout / "README.md").write_text("# Team Live test repository\n")
         run("git", "-C", str(checkout), "add", "README.md")

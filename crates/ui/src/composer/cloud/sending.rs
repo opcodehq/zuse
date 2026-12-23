@@ -803,21 +803,22 @@ impl Composer {
         cx.notify();
     }
 
-    /// The newest message, when it ended badly and nobody acted on it.
+    /// Every message that ended badly and nobody acted on, oldest first. A
+    /// newer message never hides one.
     fn cloud_notices(&self) -> Vec<&MessageRecord> {
         let sending = &self.cloud.sending;
-        sending
+        let mut open: Vec<&MessageRecord> = sending
             .records
             .iter()
-            .max_by_key(|record| record.accepted_at)
             .filter(|record| record.notice_open)
             .filter(|record| {
                 !sending
                     .settled
                     .contains(&(record.message_id.clone(), record.attempt))
             })
-            .into_iter()
-            .collect()
+            .collect();
+        open.sort_by_key(|record| record.accepted_at);
+        open
     }
     #[cfg(all(test, feature = "release-gate"))]
     pub(in crate::composer) fn cloud_outcome_title(&self) -> Option<&'static str> {

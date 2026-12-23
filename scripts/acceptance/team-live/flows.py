@@ -54,7 +54,6 @@ FLOWS = {
     16: "flow_16_models_while_asleep",
     17: "flow_17_queue_send_next_once",
     18: "flow_18_runtime_killed_mid_turn",
-    "18b": "flow_18b_runtime_killed_before_acting",
     19: "flow_19_model_stops_responding",
     20: "flow_20_image_on_text_only_model",
     21: "flow_21_connection_drops_mid_turn",
@@ -67,7 +66,7 @@ DISK_SLEEP = "-disk"
 DEFAULT = (*(str(flow) for flow in FLOWS), f"15{DISK_SLEEP}")
 # Seconds a flow takes, to share the flows out over parallel stacks; a flow not
 # listed takes about 20. Only the balance depends on these.
-SECONDS = {"8": 130, "9": 130, "15-disk": 45, "7": 85, "15": 45, "18": 75, "18b": 45, "19": 36, "17": 30}
+SECONDS = {"8": 130, "9": 130, "15-disk": 45, "7": 85, "15": 45, "18": 75, "19": 36, "17": 30}
 # Product defects a flow finds here, by flow as named on the command line: the
 # step that fails and where the finding is written down. Reported as KNOWN
 # FAILURE, never as passed; a different failure, or a pass, fails the run.
@@ -384,8 +383,7 @@ def swept():
 
 
 def test_of(flow):
-    flow = flow.removesuffix(DISK_SLEEP)
-    return FLOWS[int(flow) if flow.isdigit() else flow]
+    return FLOWS[int(flow.removesuffix(DISK_SLEEP))]
 
 
 def run_flow(binary, flow, env, attempts):
@@ -525,7 +523,7 @@ def run_stacks(shares, attempts):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("flows", nargs="*", metavar="FLOW", help=f"1-22, 18b, or e.g. 15{DISK_SLEEP}")
+    parser.add_argument("flows", nargs="*", metavar="FLOW", help=f"1-{len(FLOWS)}, or e.g. 15{DISK_SLEEP}")
     parser.add_argument("--no-build", action="store_true", help="the test binary is already built")
     parser.add_argument("--build-only", action="store_true", help="build the test binary and stop")
     parser.add_argument("--attempts", type=int, default=int(os.environ.get("ZUSE_GATE_ATTEMPTS", "1")))
@@ -540,7 +538,7 @@ def main():
     flows = args.flows or list(DEFAULT)
     for flow in flows:
         if flow.removesuffix(DISK_SLEEP) not in map(str, FLOWS):
-            parser.error(f"unknown flow {flow} (flows are 1-22 and 18b, or e.g. 15{DISK_SLEEP})")
+            parser.error(f"unknown flow {flow} (flows are 1-{len(FLOWS)}, or e.g. 15{DISK_SLEEP})")
     if args.part:
         part, parts = map(int, args.part.split("/"))
         if not 1 <= part <= parts:

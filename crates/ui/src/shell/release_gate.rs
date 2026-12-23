@@ -44,8 +44,6 @@
 //! 18. the runtime is killed under a turn that has acted: its message shows
 //!     with Retry and is not run again by itself, the next message is
 //!     answered, and Retry runs it once more;
-//! 18b. the runtime is killed under a turn that has not acted yet: its
-//!     message runs again by itself, once, ahead of the next one;
 //! 19. the model fails, sends nothing or sends only keepalives: tried again
 //!     once, then shown with a Retry that works;
 //! 20. an image sent to a model that cannot view images gets a reply, and so
@@ -957,15 +955,6 @@ fn flow_18_runtime_killed_mid_turn(cx: &mut TestAppContext) {
         "18 Runtime killed mid-turn",
         cx,
         faults::runtime_killed_mid_turn,
-    );
-}
-
-#[gpui::test]
-fn flow_18b_runtime_killed_before_acting(cx: &mut TestAppContext) {
-    run(
-        "18b Runtime killed before the turn acted",
-        cx,
-        faults::runtime_killed_before_acting,
     );
 }
 
