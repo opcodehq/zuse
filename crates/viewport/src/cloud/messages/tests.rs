@@ -1330,10 +1330,15 @@ fn outer(cx: &mut gpui::TestAppContext, state: &str) -> Outer {
     cx.run_until_parked();
     let mut passed: Vec<Value> = vec![];
     while let Ok(frame) = outgoing.try_recv() {
-        assert!(
-            !OLD.iter().any(|old| frame["method"] == *old),
-            "an old call left for a cloud conversation: {frame}"
-        );
+        // A live guest view's other calls leave wrapped; a message never does.
+        let method = frame["method"].as_str().unwrap_or_default();
+        let wrapped = frame["params"]["method"].as_str().unwrap_or_default();
+        let old = if method == methods::CLOUD_RPC {
+            is_message_call(wrapped) || OLD.contains(&wrapped)
+        } else {
+            OLD.contains(&method)
+        };
+        assert!(!old, "an old call left for a cloud conversation: {frame}");
         if is_message_call(frame["method"].as_str().unwrap_or_default()) {
             passed.push(frame);
         }
