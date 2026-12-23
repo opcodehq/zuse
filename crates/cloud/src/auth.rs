@@ -29,9 +29,22 @@ pub struct MembershipRole {
     pub slug: String,
 }
 
+/// How a session was started.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SignIn {
+    /// The workspace whose identity provider the person signed in with.
+    /// `None` for every other method.
+    pub sso_organization: Option<String>,
+}
+
 #[async_trait]
 pub trait Identity: Send + Sync {
     async fn verify(&self, token: &str) -> Result<Principal, ApiError>;
+    /// How the session of an already verified `token` was started. `None`
+    /// when it can't be told, which never counts as single sign-on.
+    async fn sign_in(&self, _account: &str, _token: &str) -> Result<Option<SignIn>, ApiError> {
+        Ok(None)
+    }
     async fn membership(&self, account: &str, organization: &str) -> Result<Membership, ApiError>;
     async fn organization_members(&self, _organization: &str) -> Result<Vec<Membership>, ApiError> {
         Err(ApiError::unavailable("organization_members_unavailable"))
@@ -89,6 +102,8 @@ pub struct WorkosIdentity {
     refresh: Mutex<Option<Instant>>,
     /// Accounts being deleted; read on every request, never across an await.
     refused: std::sync::RwLock<std::collections::HashSet<String>>,
+    /// How each session was started, by session id. It never changes.
+    sign_ins: std::sync::Mutex<HashMap<String, SignIn>>,
 }
 
 impl WorkosIdentity {
@@ -115,6 +130,7 @@ impl WorkosIdentity {
             keys: std::sync::RwLock::new(None),
             refresh: Mutex::new(None),
             refused: Default::default(),
+            sign_ins: Default::default(),
         }))
     }
 
@@ -199,6 +215,17 @@ struct Claims {
     client_id: String,
 }
 
+/// The session an access token belongs to. Reads a token `verify` accepted.
+fn session_id(token: &str) -> Option<String> {
+    use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+    let payload = URL_SAFE_NO_PAD.decode(token.split('.').nth(1)?).ok()?;
+    let claims: serde_json::Value = serde_json::from_slice(&payload).ok()?;
+    claims["sid"]
+        .as_str()
+        .filter(|id| !id.is_empty() && id.len() <= 256)
+        .map(str::to_owned)
+}
+
 /// WorkOS permits its base issuer, a trailing slash, and user-management issuers.
 fn issuer_matches(issuer: &str, configured: &str) -> bool {
     let base = configured.trim_end_matches('/');
@@ -251,6 +278,34 @@ impl Identity for WorkosIdentity {
         Ok(Principal {
             account_id: claims.sub,
         })
+    }
+
+    async fn sign_in(&self, account: &str, token: &str) -> Result<Option<SignIn>, ApiError> {
+        let Some(id) = session_id(token) else {
+            return Ok(None);
+        };
+        if let Some(known) = self
+            .sign_ins
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&id)
+        {
+            return Ok(Some(known.clone()));
+        }
+        let Some(session) = self.session(account, &id).await? else {
+            return Ok(None);
+        };
+        let sign_in = SignIn {
+            sso_organization: (session["auth_method"] == "sso")
+                .then(|| session["organization_id"].as_str().map(str::to_owned))
+                .flatten(),
+        };
+        let mut known = self.sign_ins.lock().unwrap_or_else(|e| e.into_inner());
+        if known.len() > 10_000 {
+            known.clear();
+        }
+        known.insert(id, sign_in.clone());
+        Ok(Some(sign_in))
     }
 
     fn refuse(&self, account: &str) {
@@ -400,6 +455,61 @@ impl Identity for WorkosIdentity {
 }
 
 impl WorkosIdentity {
+    /// One session of `account`, newest first through its list.
+    async fn session(
+        &self,
+        account: &str,
+        id: &str,
+    ) -> Result<Option<serde_json::Value>, ApiError> {
+        let unavailable = || ApiError::unavailable("workos_auth_unavailable");
+        let key = self
+            .api_key
+            .as_ref()
+            .ok_or_else(|| ApiError::unavailable("workos_auth_not_configured"))?;
+        let mut url = self
+            .directory_origin
+            .join("user_management/users/")
+            .map_err(|_| unavailable())?;
+        url.path_segments_mut()
+            .map_err(|_| unavailable())?
+            .pop_if_empty()
+            .extend([account, "sessions"]);
+        let mut cursor: Option<String> = None;
+        for _ in 0..10 {
+            let mut request = self
+                .http
+                .get(url.clone())
+                .query(&[("limit", "100")])
+                .bearer_auth(key);
+            if let Some(cursor) = &cursor {
+                request = request.query(&[("after", cursor)]);
+            }
+            let response = request.send().await.map_err(|_| unavailable())?;
+            if !response.status().is_success() {
+                return Err(unavailable());
+            }
+            let body: serde_json::Value = serde_json::from_slice(&bounded_body(response).await?)
+                .map_err(|_| ApiError::unavailable("workos_auth_invalid_response"))?;
+            let rows = body["data"]
+                .as_array()
+                .ok_or_else(|| ApiError::unavailable("workos_auth_invalid_response"))?;
+            if let Some(row) = rows
+                .iter()
+                .find(|row| row["id"] == id && row["user_id"] == account)
+            {
+                return Ok(Some(row.clone()));
+            }
+            match body["list_metadata"]["after"]
+                .as_str()
+                .filter(|next| !next.is_empty() && next.len() <= 256)
+            {
+                Some(next) => cursor = Some(next.to_owned()),
+                None => return Ok(None),
+            }
+        }
+        Ok(None)
+    }
+
     /// Every membership matching one filter, all pages. A row that does not
     /// match the filter makes the whole answer invalid.
     async fn memberships(

@@ -168,6 +168,8 @@ async fn remove_computer(
     control
         .delete_workspace(&id, &access, Some(&format!("zapper-delete-{intern}")), now)
         .await?;
+    let event = crate::audit::Event::new("computer.delete").target(&id);
+    crate::audit::record(&state, &access, event).await;
     Ok((
         [("x-zuse-reconcile-cloud-workspace", id.clone())],
         Json(json!({"zapperId": intern, "workspaceId": id, "deleted": true})),

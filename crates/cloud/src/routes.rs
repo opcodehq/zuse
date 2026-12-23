@@ -25,14 +25,17 @@ mod recreations;
 mod refusal_log;
 mod task_commands;
 pub(crate) mod workspace_administration;
+mod workspace_audit;
 mod workspace_automations;
 mod workspace_defaults;
 pub(crate) mod workspace_members;
 pub(crate) mod workspace_model_controls;
 mod workspace_models;
+pub(crate) mod workspace_security;
 use crate::{
     access::{self, Access, AccessKind},
     archive,
+    audit::{self, Event},
     auth::Identity,
     error::ApiError,
     gateway::Hub,
@@ -70,6 +73,28 @@ impl AppState {
         kind: AccessKind,
     ) -> Result<Access, ApiError> {
         let access = self.setup_access(headers, kind).await?;
+        self.admit(&access, kind).await?;
+        Ok(access)
+    }
+    /// Content access for work on the member's own computer. Requiring single
+    /// sign-on protects what Zuse Cloud holds; it never stops local work.
+    pub(crate) async fn access_on_own_computer(
+        &self,
+        headers: &HeaderMap,
+    ) -> Result<Access, ApiError> {
+        let kind = AccessKind::Content;
+        let access = access::authorize(
+            self.identity.as_ref(),
+            headers,
+            kind,
+            self.organizations_enabled,
+        )
+        .await?;
+        self.admit(&access, kind).await?;
+        Ok(access)
+    }
+    /// Checks beyond the role: departures, seats and enrollment.
+    async fn admit(&self, access: &Access, kind: AccessKind) -> Result<(), ApiError> {
         if matches!(kind, AccessKind::Content) {
             if let (access::Scope::Organization { organization_id }, Some(member)) =
                 (&access.scope, &access.membership)
@@ -98,10 +123,10 @@ impl AppState {
                 .as_ref()
                 .filter(|r| r.scope_authority_configured())
             {
-                runtime.scope_admission(&access).await?;
+                runtime.scope_admission(access).await?;
             }
         }
-        Ok(access)
+        Ok(())
     }
     async fn setup_access(
         &self,
@@ -115,6 +140,7 @@ impl AppState {
             self.organizations_enabled,
         )
         .await?;
+        crate::sso::enforce(self, headers, &access, kind).await?;
         Ok(access)
     }
 }
@@ -480,6 +506,8 @@ pub fn router(state: AppState, origins: Vec<HeaderValue>) -> Router {
         .merge(workspace_members::routes())
         .merge(chat_sharing::routes())
         .merge(workspace_administration::routes())
+        .merge(workspace_audit::routes())
+        .merge(workspace_security::routes())
         .merge(workspace_models::routes())
         .merge(workspace_model_controls::routes())
         .merge(workspace_automations::routes())
@@ -947,6 +975,7 @@ pub fn router(state: AppState, origins: Vec<HeaderValue>) -> Router {
             },
         ))
         .merge(crate::plugins::routes::router(origins.clone()))
+        .layer(middleware::from_fn(crate::audit::origin_layer))
         .layer(middleware::from_fn(mark_uncompressible))
         .layer(
             tower_http::compression::CompressionLayer::new()
@@ -1640,6 +1669,10 @@ async fn configure_agent_connection(
         )
         .await?;
     connection.owner = Some(ownership);
+    let event = Event::new("connection.agent.save")
+        .target(&connection.connection_id)
+        .detail(json!({"provider": connection.agent, "scope": ownership}));
+    audit::record(&state, &access, event).await;
     Ok(Json(connection))
 }
 async fn start_agent_login(
@@ -1755,6 +1788,9 @@ async fn disconnect_agent(
     control
         .disconnect(&owner, &id, chrono::Utc::now().timestamp_millis())
         .await?;
+    let access = state.access(&headers, AccessKind::Membership).await?;
+    let event = Event::new("connection.agent.remove").target(&id);
+    audit::record(&state, &access, event).await;
     Ok(Json(json!({"ok":true})))
 }
 
@@ -1891,12 +1927,15 @@ async fn save_machine(
     // developer); personal skills and instructions any chat-capable member.
     let access = state.access(&headers, AccessKind::Content).await?;
     let Json(request) = body.map_err(|_| ApiError::bad_request("invalid_machine_recipe"))?;
-    Ok(Json(
-        state
-            .store
-            .save_machine_scoped(&access, request, chrono::Utc::now().timestamp_millis())
-            .await?,
-    ))
+    let shared = request.scope.is_workspace();
+    let saved = state
+        .store
+        .save_machine_scoped(&access, request, chrono::Utc::now().timestamp_millis())
+        .await?;
+    if shared {
+        audit::record(&state, &access, Event::new("settings.machine.update")).await;
+    }
+    Ok(Json(saved))
 }
 async fn rebuild_machine(
     State(state): State<AppState>,
@@ -2061,17 +2100,18 @@ async fn save_project_environment(
 ) -> Result<Json<zuse_protocol::cloud_computers::EnvironmentVersion>, ApiError> {
     let access = state.access(&headers, AccessKind::Environment).await?;
     let Json(request) = body.map_err(|_| ApiError::bad_request("invalid_environment_recipe"))?;
-    Ok(Json(
-        state
-            .store
-            .save_project_environment_scoped(
-                &access,
-                &id,
-                request,
-                chrono::Utc::now().timestamp_millis(),
-            )
-            .await?,
-    ))
+    let saved = state
+        .store
+        .save_project_environment_scoped(
+            &access,
+            &id,
+            request,
+            chrono::Utc::now().timestamp_millis(),
+        )
+        .await?;
+    let event = Event::new("settings.environment.update").target(&id);
+    audit::record(&state, &access, event).await;
+    Ok(Json(saved))
 }
 #[derive(Deserialize)]
 struct EntitlementQuery {
@@ -2726,6 +2766,9 @@ async fn workspace_create(
         .as_str()
         .unwrap_or_default()
         .to_owned();
+    if created {
+        audit::record(&state, &access, Event::new("computer.create").target(&id)).await;
+    }
     let mut response = (
         if created {
             StatusCode::CREATED
@@ -3157,6 +3200,7 @@ async fn workspace_delete(
             chrono::Utc::now().timestamp_millis(),
         )
         .await?;
+    audit::record(&state, &access, Event::new("computer.delete").target(&id)).await;
     Ok(([("x-zuse-reconcile-cloud-workspace", id)], Json(value)).into_response())
 }
 
@@ -3206,16 +3250,17 @@ async fn billing_cap(
 ) -> Result<Json<zuse_protocol::cloud_billing::BillingSummary>, ApiError> {
     let access = state.access(&headers, AccessKind::Billing).await?;
     let Json(body) = body.map_err(|_| ApiError::bad_request("invalid_billing_cap"))?;
-    Ok(Json(
-        state
-            .store
-            .billing_set_cap(
-                &access.owner_id,
-                body,
-                chrono::Utc::now().timestamp_millis(),
-            )
-            .await?,
-    ))
+    let event = Event::new("billing.cap.update").detail(json!({"capMicros": body.overage_cap_micros}));
+    let summary = state
+        .store
+        .billing_set_cap(
+            &access.owner_id,
+            body,
+            chrono::Utc::now().timestamp_millis(),
+        )
+        .await?;
+    audit::record(&state, &access, event).await;
+    Ok(Json(summary))
 }
 
 /// Per-member monthly machine-minute limits. Reading and changing them both
@@ -3239,17 +3284,21 @@ async fn member_limits_post(
 ) -> Result<Json<zuse_protocol::cloud_billing::MemberLimits>, ApiError> {
     let access = state.access(&headers, AccessKind::Billing).await?;
     let Json(body) = body.map_err(|_| ApiError::bad_request("invalid_member_limits"))?;
-    Ok(Json(
-        state
-            .store
-            .set_member_limits(
-                &access.owner_id,
-                &access.actor.account_id,
-                body,
-                chrono::Utc::now().timestamp_millis(),
-            )
-            .await?,
-    ))
+    let event = Event::new("billing.member_limits.update").detail(json!({
+        "defaultMinutes": body.default_machine_minutes,
+        "members": body.overrides.len(),
+    }));
+    let limits = state
+        .store
+        .set_member_limits(
+            &access.owner_id,
+            &access.actor.account_id,
+            body,
+            chrono::Utc::now().timestamp_millis(),
+        )
+        .await?;
+    audit::record(&state, &access, event).await;
+    Ok(Json(limits))
 }
 
 async fn billing_portal(
@@ -3257,9 +3306,9 @@ async fn billing_portal(
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
     let access = state.access(&headers, AccessKind::Billing).await?;
-    Ok(Json(
-        json!({"portalUrl":state.store.billing_portal(&access.owner_id).await?}),
-    ))
+    let url = state.store.billing_portal(&access.owner_id).await?;
+    audit::record(&state, &access, Event::new("billing.portal.open")).await;
+    Ok(Json(json!({"portalUrl":url})))
 }
 
 async fn billing_webhook(
@@ -3300,23 +3349,23 @@ async fn billing_checkout(
 ) -> Result<Json<Value>, ApiError> {
     let access = state.access(&headers, AccessKind::Billing).await?;
     let Json(body) = body.map_err(|_| ApiError::bad_request("invalid_machine_offer"))?;
-    Ok(Json(
-        match state
-            .store
-            .billing_checkout_outcome(
-                &access.owner_id,
-                &body.offer_id,
-                chrono::Utc::now().timestamp_millis(),
-                body.idempotency_key.as_deref(),
-            )
-            .await?
-        {
-            crate::billing::CheckoutOutcome::Url(url) => json!({"checkoutUrl":url}),
-            crate::billing::CheckoutOutcome::TrialConverted => {
-                json!({"checkoutUrl":null,"trialConverted":true})
-            }
-        },
-    ))
+    let outcome = state
+        .store
+        .billing_checkout_outcome(
+            &access.owner_id,
+            &body.offer_id,
+            chrono::Utc::now().timestamp_millis(),
+            body.idempotency_key.as_deref(),
+        )
+        .await?;
+    let event = Event::new("billing.checkout.start").detail(json!({"plan": body.offer_id}));
+    audit::record(&state, &access, event).await;
+    Ok(Json(match outcome {
+        crate::billing::CheckoutOutcome::Url(url) => json!({"checkoutUrl":url}),
+        crate::billing::CheckoutOutcome::TrialConverted => {
+            json!({"checkoutUrl":null,"trialConverted":true})
+        }
+    }))
 }
 #[derive(Deserialize)]
 struct CheckoutReturn {
@@ -3461,9 +3510,18 @@ async fn prepaid_checkout(
 ) -> Result<Json<Value>, ApiError> {
     let access = state.access(&headers, AccessKind::Billing).await?;
     let Json(body) = body.map_err(|_| ApiError::bad_request("invalid_prepaid_amount"))?;
-    Ok(Json(
-        json!({"checkoutUrl":state.store.prepaid_checkout_with_key(&access.owner_id,body.amount_cents,chrono::Utc::now().timestamp_millis(),body.idempotency_key.as_deref()).await?}),
-    ))
+    let url = state
+        .store
+        .prepaid_checkout_with_key(
+            &access.owner_id,
+            body.amount_cents,
+            chrono::Utc::now().timestamp_millis(),
+            body.idempotency_key.as_deref(),
+        )
+        .await?;
+    let event = Event::new("billing.credits.start").detail(json!({"amountCents": body.amount_cents}));
+    audit::record(&state, &access, event).await;
+    Ok(Json(json!({"checkoutUrl":url})))
 }
 async fn prepaid_complete() -> Response {
     browser_page_response(zuse_browser_page::receipt(&zuse_browser_page::Receipt {
@@ -3510,20 +3568,20 @@ async fn project_connect(
 > {
     let access = state.access(&headers, AccessKind::Administration).await?;
     let Json(request) = body.map_err(|_| ApiError::bad_request("invalid_request"))?;
-    Ok((
-        StatusCode::CREATED,
-        Json(
-            state
-                .store
-                .project_connect_conditionally(
-                    &access.owner_id,
-                    request,
-                    chrono::Utc::now().timestamp_millis(),
-                    project_create_precondition(&headers)?,
-                )
-                .await?,
-        ),
-    ))
+    let project = state
+        .store
+        .project_connect_conditionally(
+            &access.owner_id,
+            request,
+            chrono::Utc::now().timestamp_millis(),
+            project_create_precondition(&headers)?,
+        )
+        .await?;
+    let event = Event::new("settings.project.connect")
+        .target(&project.project_id)
+        .named(&project.display_name);
+    audit::record(&state, &access, event).await;
+    Ok((StatusCode::CREATED, Json(project)))
 }
 async fn project_remove(
     State(state): State<AppState>,
@@ -3531,12 +3589,15 @@ async fn project_remove(
     Path(id): Path<String>,
 ) -> Result<Json<zuse_protocol::cloud_projects::CloudProject>, ApiError> {
     let access = state.access(&headers, AccessKind::Administration).await?;
-    Ok(Json(
-        state
-            .store
-            .project_remove(&access.owner_id, &id, chrono::Utc::now().timestamp_millis())
-            .await?,
-    ))
+    let project = state
+        .store
+        .project_remove(&access.owner_id, &id, chrono::Utc::now().timestamp_millis())
+        .await?;
+    let event = Event::new("settings.project.remove")
+        .target(&id)
+        .named(&project.display_name);
+    audit::record(&state, &access, event).await;
+    Ok(Json(project))
 }
 
 async fn github_catalog(
@@ -4092,11 +4153,12 @@ async fn github_remove(
     Json(request): Json<GithubInstallationRemoval>,
 ) -> Result<Json<Value>, ApiError> {
     let access = state.setup_access(&headers, AccessKind::Content).await?;
-    Ok(Json(
-        native_github(&state)?
-            .remove_installation(&access, request.installation_id)
-            .await?,
-    ))
+    let removed = native_github(&state)?
+        .remove_installation(&access, request.installation_id)
+        .await?;
+    let event = Event::new("connection.github.remove").target(request.installation_id.to_string());
+    audit::record(&state, &access, event).await;
+    Ok(Json(removed))
 }
 async fn github_disconnect(
     State(state): State<AppState>,
@@ -4104,6 +4166,7 @@ async fn github_disconnect(
 ) -> Result<StatusCode, ApiError> {
     let access = state.setup_access(&headers, AccessKind::Content).await?;
     native_github(&state)?.disconnect(&access).await?;
+    audit::record(&state, &access, Event::new("connection.github.disconnect")).await;
     Ok(StatusCode::NO_CONTENT)
 }
 async fn github_webhook(
@@ -4245,16 +4308,25 @@ async fn save_workload_secret(
         .runtime
         .as_ref()
         .ok_or_else(|| ApiError::unavailable("cloud_runtime_disabled"))?;
-    Ok(Json(
-        runtime
-            .save_workload_secret(
-                &access,
-                &project,
-                request,
-                chrono::Utc::now().timestamp_millis(),
-            )
-            .await?,
-    ))
+    let (name, first) = (request.name.clone(), request.expected_revision == 0);
+    let saved = runtime
+        .save_workload_secret(
+            &access,
+            &project,
+            request,
+            chrono::Utc::now().timestamp_millis(),
+        )
+        .await?;
+    // A member's own secret is theirs; only shared ones are the workspace's.
+    if saved["scope"] == "shared" {
+        let action = if first { "secret.create" } else { "secret.update" };
+        let event = Event::new(action)
+            .target(saved["secretId"].as_str().unwrap_or(""))
+            .named(name)
+            .detail(json!({"projectId": project}));
+        audit::record(&state, &access, event).await;
+    }
+    Ok(Json(saved))
 }
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -4272,17 +4344,22 @@ async fn revoke_workload_secret(
         .runtime
         .as_ref()
         .ok_or_else(|| ApiError::unavailable("cloud_runtime_disabled"))?;
-    Ok(Json(
-        runtime
-            .revoke_workload_secret(
-                &access,
-                &project,
-                &secret,
-                revision.expected_revision,
-                chrono::Utc::now().timestamp_millis(),
-            )
-            .await?,
-    ))
+    let revoked = runtime
+        .revoke_workload_secret(
+            &access,
+            &project,
+            &secret,
+            revision.expected_revision,
+            chrono::Utc::now().timestamp_millis(),
+        )
+        .await?;
+    if !secret.starts_with(crate::runtime::workload_secrets::PERSONAL_PREFIX) {
+        let event = Event::new("secret.delete")
+            .target(&secret)
+            .detail(json!({"projectId": project}));
+        audit::record(&state, &access, event).await;
+    }
+    Ok(Json(revoked))
 }
 async fn workload_secret_grant(
     State(state): State<AppState>,

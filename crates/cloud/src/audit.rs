@@ -1,0 +1,313 @@
+//! The audit log of a workspace: who changed what, when and from where.
+//!
+//! A route records a change with one line after it succeeded:
+//!
+//! ```ignore
+//! audit::record(&state, &access, Event::new("billing.cap.update").detail(json!({"capMicros": cap}))).await;
+//! ```
+//!
+//! [`record_on`] does the same inside the caller's transaction. Entries are
+//! append-only (migration 0125) and kept for [`RETENTION`].
+//!
+//! `detail` holds ids, names, roles, numbers and flags. Never a secret value,
+//! a token, a chat title or message text: every admin can read and export it.
+use crate::{access::Access, error::ApiError, routes::AppState};
+use axum::{
+    extract::Request,
+    http::{HeaderMap, header},
+    middleware::Next,
+    response::Response,
+};
+use serde_json::{Value, json};
+use std::time::Duration;
+
+/// How long an entry is kept. The migration's trigger refuses to delete a
+/// younger one, so change both together.
+pub const RETENTION: Duration = Duration::from_secs(365 * 24 * 60 * 60);
+
+/// The proxy's header with the caller's address, e.g. `x-forwarded-for`.
+/// Unset: no address is recorded, because a caller could have written it.
+pub const CLIENT_IP_HEADER: &str = "ZUSE_CLOUD_CLIENT_IP_HEADER";
+
+/// Where a request came from.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Origin {
+    pub ip: Option<String>,
+    pub client: Option<String>,
+}
+
+tokio::task_local! {
+    static ORIGIN: Origin;
+}
+
+impl Origin {
+    fn of(headers: &HeaderMap, ip_header: Option<&str>) -> Self {
+        // The last address is the one the nearest proxy saw; earlier ones
+        // are whatever the caller sent.
+        let ip = ip_header
+            .and_then(|name| headers.get_all(name).iter().next_back())
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.rsplit(',').next())
+            .and_then(|value| value.trim().parse::<std::net::IpAddr>().ok())
+            .map(|ip| ip.to_string());
+        let client = headers
+            .get(header::USER_AGENT)
+            .and_then(|value| value.to_str().ok())
+            .and_then(client_name);
+        Self { ip, client }
+    }
+}
+
+/// A user agent short enough to keep, without control characters.
+pub(crate) fn client_name(agent: &str) -> Option<String> {
+    let name: String = agent
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(200)
+        .collect();
+    (!name.trim().is_empty()).then(|| name.trim().to_owned())
+}
+
+/// Router layer: keeps the request's origin for entries its handler records.
+pub(crate) async fn origin_layer(request: Request, next: Next) -> Response {
+    static HEADER: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    let name = HEADER.get_or_init(|| {
+        std::env::var(CLIENT_IP_HEADER)
+            .ok()
+            .map(|name| name.trim().to_ascii_lowercase())
+            .filter(|name| !name.is_empty())
+    });
+    let origin = Origin::of(request.headers(), name.as_deref());
+    ORIGIN.scope(origin, next.run(request)).await
+}
+
+/// One entry. `action` is `group.thing.verb`; the group is what the log's
+/// filter offers (see [`GROUPS`]).
+#[derive(Clone, Debug)]
+pub(crate) struct Event {
+    action: String,
+    target: String,
+    reason: String,
+    detail: Value,
+}
+
+/// The first parts of `action` an admin can filter by, with the prefixes
+/// each one covers. Clients show them in this order.
+pub(crate) const GROUPS: &[(&str, &[&str])] = &[
+    ("signin", &["signin."]),
+    ("members", &["workspace.member.", "workspace.invitation."]),
+    ("sso", &["sso."]),
+    ("computers", &["computer."]),
+    ("secrets", &["secret."]),
+    ("connections", &["connection."]),
+    ("billing", &["billing."]),
+    (
+        "settings",
+        &[
+            "settings.",
+            "workspace.rename",
+            "workspace.defaults.",
+            "workspace.chat.",
+            "workspace.deletion.",
+        ],
+    ),
+];
+
+impl Event {
+    pub fn new(action: impl Into<String>) -> Self {
+        Self {
+            action: action.into(),
+            target: String::new(),
+            reason: String::new(),
+            detail: json!({}),
+        }
+    }
+    /// The id of what changed.
+    pub fn target(mut self, target: impl Into<String>) -> Self {
+        self.target = target.into();
+        self
+    }
+    /// What an admin would call the target: a member's email, a secret's
+    /// name, a domain.
+    pub fn named(mut self, name: impl Into<String>) -> Self {
+        self.detail["name"] = json!(name.into());
+        self
+    }
+    pub fn detail(mut self, detail: Value) -> Self {
+        if let (Some(all), Value::Object(more)) = (self.detail.as_object_mut(), detail) {
+            all.extend(more);
+        }
+        self
+    }
+    pub fn reason(mut self, reason: impl Into<String>) -> Self {
+        self.reason = reason.into();
+        self
+    }
+}
+
+/// Who did it: a member, or something outside the workspace.
+struct Actor<'a> {
+    id: &'a str,
+    membership: &'a str,
+    label: Option<&'a str>,
+}
+
+/// Record a change `access` made to its workspace. A failure is logged and
+/// never undoes or fails the change. Nothing is written for a request that
+/// is not about a workspace.
+pub(crate) async fn record(state: &AppState, access: &Access, event: Event) {
+    let Some(organization) = access.scope.organization_id() else {
+        return;
+    };
+    let membership = access.membership.as_ref().map_or("", |m| m.id.as_str());
+    let account = &access.actor.account_id;
+    record_by(state, organization, account, membership, event).await;
+}
+
+/// [`record`] for a route that authorized the caller without an [`Access`].
+pub(crate) async fn record_by(
+    state: &AppState,
+    organization: &str,
+    account: &str,
+    membership: &str,
+    event: Event,
+) {
+    let Some(pool) = &state.store.workspace_writer else {
+        return;
+    };
+    let action = event.action.clone();
+    let actor = Actor {
+        id: account,
+        membership,
+        label: None,
+    };
+    let written = async {
+        let mut conn = pool.acquire().await?;
+        let origin = ORIGIN.try_with(Clone::clone).unwrap_or_default();
+        let now = chrono::Utc::now().timestamp_millis();
+        insert(&mut conn, organization, actor, event, origin, now, None).await
+    };
+    if let Err(error) = written.await {
+        tracing::error!(code = error.code, action, "Audit entry was not written");
+    }
+}
+
+/// [`record`] on the caller's connection, so the entry and the change commit
+/// together.
+pub(crate) async fn record_on(
+    conn: &mut sqlx::PgConnection,
+    access: &Access,
+    event: Event,
+) -> Result<(), ApiError> {
+    let Some(organization) = access.scope.organization_id() else {
+        return Ok(());
+    };
+    let actor = Actor {
+        id: &access.actor.account_id,
+        membership: access.membership.as_ref().map_or("", |m| m.id.as_str()),
+        label: None,
+    };
+    let origin = ORIGIN.try_with(Clone::clone).unwrap_or_default();
+    let now = chrono::Utc::now().timestamp_millis();
+    insert(conn, organization, actor, event, origin, now, None).await
+}
+
+/// Copy an event the directory reported (a sign-in, a connection an identity
+/// provider's admin turned on). `source` makes copying it again a no-op.
+pub(crate) async fn record_reported(
+    conn: &mut sqlx::PgConnection,
+    organization: &str,
+    actor: (&str, Option<&str>),
+    event: Event,
+    origin: Origin,
+    at: i64,
+    source: &str,
+) -> Result<(), ApiError> {
+    let actor = Actor {
+        id: actor.0,
+        membership: "",
+        label: actor.1,
+    };
+    insert(conn, organization, actor, event, origin, at, Some(source)).await
+}
+
+async fn insert(
+    conn: &mut sqlx::PgConnection,
+    organization: &str,
+    actor: Actor<'_>,
+    event: Event,
+    origin: Origin,
+    at: i64,
+    source: Option<&str>,
+) -> Result<(), ApiError> {
+    match schema(conn).await? {
+        Schema::Missing => return Ok(()),
+        // Migration 0125 is not installed yet: what the older table holds.
+        Schema::Basic => {
+            sqlx::query("INSERT INTO zuse_workspace_audit_events(organization_id,actor_id,actor_membership_id,action,target_id,reason,created_at) VALUES($1,$2,$3,$4,$5,$6,$7)")
+                .bind(organization).bind(actor.id).bind(actor.membership)
+                .bind(&event.action).bind(&event.target).bind(&event.reason).bind(at)
+                .execute(conn).await?;
+        }
+        Schema::Current => {
+            sqlx::query("INSERT INTO zuse_workspace_audit_events(organization_id,actor_id,actor_membership_id,action,target_id,reason,created_at,actor_label,ip,client,detail,source_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) ON CONFLICT DO NOTHING")
+                .bind(organization).bind(actor.id).bind(actor.membership)
+                .bind(&event.action).bind(&event.target).bind(&event.reason).bind(at)
+                .bind(actor.label).bind(origin.ip).bind(origin.client).bind(&event.detail).bind(source)
+                .execute(conn).await?;
+        }
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Schema {
+    Missing,
+    Basic,
+    Current,
+}
+
+pub(crate) async fn schema(conn: &mut sqlx::PgConnection) -> Result<Schema, ApiError> {
+    let (basic, current): (bool, bool) = sqlx::query_as(
+        "SELECT to_regclass('zuse_workspace_audit_events') IS NOT NULL,to_regclass('zuse_workspace_sso') IS NOT NULL",
+    )
+    .fetch_one(conn)
+    .await?;
+    Ok(match (basic, current) {
+        (false, _) => Schema::Missing,
+        (true, false) => Schema::Basic,
+        (true, true) => Schema::Current,
+    })
+}
+
+/// Drop entries past [`RETENTION`], a batch at a time.
+pub(crate) async fn forget_old(pool: &sqlx::PgPool, now: i64) -> Result<u64, ApiError> {
+    if schema(&mut *pool.acquire().await?).await? != Schema::Current {
+        return Ok(0);
+    }
+    // A minute of slack, so the trigger's clock never disagrees.
+    let before = now - RETENTION.as_millis() as i64 - 60_000;
+    Ok(sqlx::query("DELETE FROM zuse_workspace_audit_events WHERE event_id IN (SELECT event_id FROM zuse_workspace_audit_events WHERE created_at<$1 ORDER BY created_at LIMIT 5000)")
+        .bind(before)
+        .execute(pool)
+        .await?
+        .rows_affected())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_address_comes_from_the_configured_proxy_header_only() {
+        let mut headers = HeaderMap::new();
+        headers.insert("x-forwarded-for", "10.0.0.1, 203.0.113.9".parse().unwrap());
+        headers.insert(header::USER_AGENT, "Zuse/0.29.4 (macos)".parse().unwrap());
+        assert_eq!(Origin::of(&headers, None).ip, None);
+        let origin = Origin::of(&headers, Some("x-forwarded-for"));
+        assert_eq!(origin.ip.as_deref(), Some("203.0.113.9"));
+        assert_eq!(origin.client.as_deref(), Some("Zuse/0.29.4 (macos)"));
+        headers.insert("x-forwarded-for", "not an address".parse().unwrap());
+        assert_eq!(Origin::of(&headers, Some("x-forwarded-for")).ip, None);
+    }
+}

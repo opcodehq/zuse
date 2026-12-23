@@ -714,6 +714,8 @@ pub(super) async fn confirm(
     }
     sqlx::query("INSERT INTO zuse_rust_slack_members(team_id,user_id,account_id,actor_id,organization_id,settings,revision) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(team_id,user_id) DO UPDATE SET account_id=EXCLUDED.account_id,actor_id=EXCLUDED.actor_id,organization_id=EXCLUDED.organization_id,settings=EXCLUDED.settings,revision=EXCLUDED.revision").bind(&team).bind(&user).bind(member.account_id).bind(member.actor_id).bind(member.organization_id).bind(serde_json::to_value(member.settings).map_err(|_|invalid())?).bind(member.revision).execute(&mut *tx).await?;
     tx.commit().await?;
+    let event = crate::audit::Event::new("connection.slack.connect").target(&team);
+    crate::audit::record(&s.app, &access, event).await;
     Ok(Json(json!({"confirmed":true})))
 }
 #[derive(Deserialize)]
@@ -728,7 +730,9 @@ pub(super) async fn disconnect(
     Json(q): Json<Disconnect>,
 ) -> Result<Json<Value>, ApiError> {
     let access = s.access(&headers).await?;
-    sqlx::query("DELETE FROM zuse_rust_slack_members WHERE team_id=$1 AND user_id=$2 AND account_id=$3 AND actor_id=$4").bind(q.team_id).bind(q.slack_user_id).bind(access.owner_id).bind(access.actor.account_id).execute(&s.pool).await?;
+    sqlx::query("DELETE FROM zuse_rust_slack_members WHERE team_id=$1 AND user_id=$2 AND account_id=$3 AND actor_id=$4").bind(&q.team_id).bind(q.slack_user_id).bind(&access.owner_id).bind(&access.actor.account_id).execute(&s.pool).await?;
+    let event = crate::audit::Event::new("connection.slack.disconnect").target(&q.team_id);
+    crate::audit::record(&s.app, &access, event).await;
     Ok(Json(json!({"disconnected":true})))
 }
 

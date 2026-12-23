@@ -62,6 +62,10 @@ impl Profile {
     pub(crate) fn name(&self) -> &str {
         &self.display_name
     }
+    /// Email, or the display name without one: who an admin means.
+    pub(crate) fn label(&self) -> &str {
+        self.email.as_deref().unwrap_or(&self.display_name)
+    }
     /// The display-only author a computer stores with a member's message.
     pub(crate) fn author(&self) -> Value {
         json!({"name":self.display_name,"email":self.email,"imageUrl":self.image_url})
@@ -498,14 +502,10 @@ async fn update(
             if let Some(runtime) = &state.runtime {
                 runtime.bridge_changed();
             }
-            super::workspace_administration::audit(
-                &state,
-                &access,
-                "workspace.chat.sharing",
-                &id,
-                "Cloud chat sharing changed by its creator",
-            )
-            .await?;
+            let event = Event::new("workspace.chat.sharing")
+                .target(&id)
+                .detail(json!({"audience": next.audience.as_str()}));
+            audit::record(&state, &access, event).await;
             next
         }
         None => {

@@ -194,6 +194,13 @@ async fn respond(
     // As with hosted acceptance, the seat reconciler charges the agreement and
     // grants access to this immutable membership ID. Until then access is gated.
     drop(connection);
+    if is_pending {
+        let event = Event::new("workspace.member.join")
+            .target(&member.id)
+            .named(&current_email)
+            .detail(json!({"role": member.role.slug, "via": "invitation"}));
+        audit::record_by(state, organization, user, &member.id, event).await;
+    }
     if WorkspaceRole::parse(&member.role.slug).is_some_and(|role| role.billable_seat()) {
         require_workspace_seat(&state.store.pool, organization, &member.id, now).await?;
     }

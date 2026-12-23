@@ -19,17 +19,17 @@ pub(super) async fn start(
         .runtime
         .as_ref()
         .ok_or_else(|| ApiError::unavailable("cloud_runtime_writes_disabled"))?;
-    Ok(Json(
-        runtime
-            .recreate_computer(
-                &id,
-                &access,
-                &body.idempotency_key,
-                body.target_release.as_deref(),
-                chrono::Utc::now().timestamp_millis(),
-            )
-            .await?,
-    ))
+    let value = runtime
+        .recreate_computer(
+            &id,
+            &access,
+            &body.idempotency_key,
+            body.target_release.as_deref(),
+            chrono::Utc::now().timestamp_millis(),
+        )
+        .await?;
+    audit::record(&state, &access, Event::new("computer.replace").target(&id)).await;
+    Ok(Json(value))
 }
 pub(super) async fn status(
     State(state): State<AppState>,

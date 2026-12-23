@@ -193,6 +193,11 @@ async fn save(
         at,
     )
     .await?;
+    let event = Event::new("settings.automation.save")
+        .target(&id)
+        .named(&d.name)
+        .detail(json!({"enabled": d.enabled}));
+    audit::record_on(&mut tx, &a, event).await?;
     tx.commit().await?;
     Ok(Json(
         json!({"automationId":id,"revision":body.expected_revision+1}),

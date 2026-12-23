@@ -803,7 +803,7 @@ pub enum MachineScope {
     Personal,
 }
 impl MachineScope {
-    fn is_workspace(&self) -> bool {
+    pub fn is_workspace(&self) -> bool {
         *self == Self::Workspace
     }
 }

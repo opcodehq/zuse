@@ -43,48 +43,14 @@ fn writer(state: &AppState) -> Result<&sqlx::PgPool, ApiError> {
         .as_ref()
         .ok_or_else(|| ApiError::unavailable("workspace_writes_disabled"))
 }
-pub(super) async fn audit(
-    state: &AppState,
-    access: &Access,
-    action: &str,
-    target: &str,
-    reason: &str,
-) -> Result<(), ApiError> {
-    let installed: bool =
-        sqlx::query_scalar("SELECT to_regclass('zuse_workspace_audit_events') IS NOT NULL")
-            .fetch_one(writer(state)?)
-            .await?;
-    if !installed {
-        return Ok(());
-    }
-    sqlx::query("INSERT INTO zuse_workspace_audit_events(organization_id,actor_id,actor_membership_id,action,target_id,reason,created_at) VALUES($1,$2,$3,$4,$5,$6,$7)").bind(organization(access)?).bind(&access.actor.account_id).bind(access.membership.as_ref().map(|m|m.id.as_str()).unwrap_or("")).bind(action).bind(target).bind(reason).bind(chrono::Utc::now().timestamp_millis()).execute(writer(state)?).await?;
-    Ok(())
-}
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
-        .route("/v1/workspace/audit", get(audit_log))
         .route("/v1/workspace/rename", post(rename))
         .route(
             "/v1/workspace/deletion",
             get(deletion).post(request_deletion),
         )
         .layer(DefaultBodyLimit::max(8192))
-}
-#[derive(Deserialize)]
-struct Cursor {
-    before: Option<i64>,
-    limit: Option<i64>,
-}
-async fn audit_log(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Query(cursor): Query<Cursor>,
-) -> Result<Json<Value>, ApiError> {
-    let access = state.access(&headers, AccessKind::Administration).await?;
-    let rows:Vec<Value>=sqlx::query_scalar("SELECT jsonb_build_object('id',event_id,'actorId',actor_id,'membershipId',actor_membership_id,'action',action,'targetId',target_id,'reason',reason,'createdAt',created_at) FROM zuse_workspace_audit_events WHERE organization_id=$1 AND ($2::bigint IS NULL OR event_id<$2) ORDER BY event_id DESC LIMIT $3").bind(organization(&access)?).bind(cursor.before).bind(cursor.limit.unwrap_or(50).clamp(1,100)).fetch_all(writer(&state)?).await?;
-    Ok(Json(
-        json!({"events":rows,"nextCursor":rows.last().map(|r|r["id"].clone())}),
-    ))
 }
 async fn refresh_administrator(
     state: &AppState,
@@ -174,7 +140,12 @@ async fn rename(
             Some(json!({"name":name})),
         )
         .await?;
-    audit(&state, &access, "workspace.rename", org, &body.reason).await?;
+    let event = Event::new("workspace.rename")
+        .target(org)
+        .named(name)
+        .detail(json!({"from": body.expected_name}))
+        .reason(&body.reason);
+    audit::record_on(&mut mutation, &access, event).await?;
     mutation.commit().await?;
     sqlx::query("UPDATE zuse_workspace_admin_operations SET state='complete' WHERE organization_id=$1 AND request_key=$2").bind(org).bind(&body.idempotency_key).execute(pool).await?;
     Ok(Json(json!({"workspace":{"id":org,"name":updated["name"]}})))
@@ -324,14 +295,10 @@ async fn request_deletion(
     }
     sqlx::query("UPDATE zuse_workspace_deletions SET actor_id=$2,actor_membership_id=$3,updated_at=$4 WHERE organization_id=$1").bind(org).bind(&access.actor.account_id).bind(&access.membership.as_ref().unwrap().id).bind(now).execute(&mut *close_tx).await?;
     close_tx.commit().await?;
-    audit(
-        &state,
-        &access,
-        "workspace.deletion.request",
-        org,
-        &body.reason,
-    )
-    .await?;
+    let event = Event::new("workspace.deletion.request")
+        .target(org)
+        .reason(&body.reason);
+    audit::record(&state, &access, event).await;
     // Kick off cleanup right away instead of waiting for the next background tick.
     let bg = state.clone();
     tokio::spawn(async move {
@@ -547,7 +514,10 @@ async fn cleanup_workspace_data(
         .execute(&mut *tx)
         .await?;
     }
-    for (table, column) in [("zuse_workspace_native_chats", "organization_id")] {
+    for (table, column) in [
+        ("zuse_workspace_native_chats", "organization_id"),
+        ("zuse_workspace_sso", "organization_id"),
+    ] {
         delete_scoped_rows(&mut tx, table, column, org).await?;
     }
     for (table, column) in [

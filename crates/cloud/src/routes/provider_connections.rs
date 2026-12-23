@@ -52,11 +52,11 @@ async fn create(
 ) -> Result<Json<Value>, ApiError> {
     let access = state.access(&headers, AccessKind::Administration).await?;
     let Json(request) = body.map_err(|_| invalid())?;
-    Ok(Json(
-        control(&state)?
-            .create(&access.owner_id, request, now())
-            .await?,
-    ))
+    let saved = control(&state)?
+        .create(&access.owner_id, request, now())
+        .await?;
+    audit::record(&state, &access, Event::new("connection.provider.create")).await;
+    Ok(Json(saved))
 }
 
 async fn rotate(
@@ -67,11 +67,12 @@ async fn rotate(
 ) -> Result<Json<Value>, ApiError> {
     let access = state.access(&headers, AccessKind::Administration).await?;
     let Json(request) = body.map_err(|_| invalid())?;
-    Ok(Json(
-        control(&state)?
-            .rotate(&access.owner_id, &id, request, now())
-            .await?,
-    ))
+    let saved = control(&state)?
+        .rotate(&access.owner_id, &id, request, now())
+        .await?;
+    let event = Event::new("connection.provider.rotate").target(&id);
+    audit::record(&state, &access, event).await;
+    Ok(Json(saved))
 }
 
 async fn remove(
@@ -83,5 +84,7 @@ async fn remove(
     control(&state)?
         .remove(&access.owner_id, &id, now())
         .await?;
+    let event = Event::new("connection.provider.remove").target(&id);
+    audit::record(&state, &access, event).await;
     Ok(Json(json!({"ok": true})))
 }

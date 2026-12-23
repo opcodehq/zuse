@@ -2379,6 +2379,9 @@ async fn main() -> Result<()> {
                     {
                         tracing::warn!(code = error.code, "Workspace membership recovery deferred");
                     }
+                    if let Err(error) = administration_state.follow_workspace_security().await {
+                        tracing::warn!(code = error.code, "Workspace sign-in history deferred");
+                    }
                 }
             });
             let billing_shutdown = state.store.clone();

@@ -431,18 +431,23 @@ pub(super) async fn submit(
             .bind(key).execute(conn).await?;
     }
     drop(connection);
-    super::super::workspace_administration::audit(
-        state,
-        access,
-        if change == Change::Remove {
-            "workspace.member.remove"
-        } else {
-            "workspace.member.role"
-        },
-        &target.id,
-        "Workspace membership administration",
-    )
-    .await?;
+    let (action, detail) = match change {
+        Change::Remove if target.user_id == access.actor.account_id => {
+            ("workspace.member.leave", json!({"role": target.role.slug}))
+        }
+        Change::Remove => ("workspace.member.remove", json!({"role": target.role.slug})),
+        Change::Role(role) => (
+            "workspace.member.role",
+            json!({"from": target.role.slug, "role": role}),
+        ),
+    };
+    let profiles =
+        super::super::chat_sharing::cached_profiles(api, [target.user_id.clone()]).await;
+    let mut event = Event::new(action).target(&target.id).detail(detail);
+    if let Some(profile) = profiles.get(&target.user_id) {
+        event = event.named(profile.label());
+    }
+    audit::record(state, access, event).await;
     Ok(json!({"updated":true,"cleanupPending":pending}))
 }
 

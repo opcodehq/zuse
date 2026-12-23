@@ -24,7 +24,7 @@ pub struct SaveWorkloadSecret {
     #[serde(default)]
     pub scope: SecretScope,
 }
-const PERSONAL_PREFIX: &str = "psecret_";
+pub(crate) const PERSONAL_PREFIX: &str = "psecret_";
 fn personal_context(owner: &str, project: &str, member: &str, id: &str, revision: i64) -> String {
     format!("workload-personal-secret:{owner}:{project}:{member}:{id}:{revision}")
 }

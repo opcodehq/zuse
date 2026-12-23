@@ -2,6 +2,7 @@
 use super::{PluginActor, PluginControl, PluginIdentity};
 use crate::{
     access::{AccessKind, Scope},
+    audit,
     error::ApiError,
     routes::AppState,
 };
@@ -202,7 +203,48 @@ async fn manage(
             }
         }
     }
-    Ok(Json(host.request(&identity, tenant, actor, input).await?))
+    let event = audited(&input);
+    let organization = tenant.id.strip_prefix("organization:").map(str::to_owned);
+    let answer = host.request(&identity, tenant, actor, input).await?;
+    if let (Some(event), Some(organization)) = (event, organization) {
+        audit::record_by(&state, &organization, &identity.subject, "", event).await;
+    }
+    Ok(Json(answer))
+}
+/// The audit entry of a request that changes a workspace's plugins.
+fn audited(request: &PluginRequest) -> Option<audit::Event> {
+    let event = |action: &str, target: &str| {
+        audit::Event::new(format!("connection.plugin.{action}")).target(target)
+    };
+    Some(match request {
+        PluginRequest::Connect {
+            plugin_id, label, ..
+        } => event("connect", plugin_id).named(label),
+        PluginRequest::AddServer { name, .. } => event("add", "").named(name),
+        PluginRequest::RemoveServer { plugin_id, .. } => event("remove", plugin_id),
+        PluginRequest::Disconnect { connection_id, .. } => event("disconnect", connection_id),
+        PluginRequest::Rename {
+            connection_id,
+            label,
+            ..
+        } => event("rename", connection_id).named(label),
+        PluginRequest::SetEnabled {
+            connection_id,
+            enabled,
+            ..
+        } => event(if *enabled { "enable" } else { "disable" }, connection_id),
+        PluginRequest::Share {
+            connection_id,
+            label,
+            ..
+        } => event("share", connection_id).named(label),
+        PluginRequest::Unshare { connection_id, .. } => event("unshare", connection_id),
+        PluginRequest::List { .. }
+        | PluginRequest::AddLocalServer { .. }
+        | PluginRequest::Poll { .. }
+        | PluginRequest::Cancel { .. }
+        | PluginRequest::Complete { .. } => return None,
+    })
 }
 async fn org_manage(
     State(state): State<AppState>,

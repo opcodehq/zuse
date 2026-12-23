@@ -137,6 +137,10 @@ async fn policy(
             .schedule(input.installation_id, chrono::Utc::now().timestamp_millis())
             .await?;
     }
+    let event = Event::new("settings.github_joining.update")
+        .target(input.installation_id.to_string())
+        .detail(json!({"enabled": input.enabled}));
+    audit::record(&state, &access, event).await;
     Ok(Json(json!({"ok":true})))
 }
 async fn restore(
@@ -160,6 +164,10 @@ async fn remove(
 ) -> Result<Json<Value>, ApiError> {
     let access = organization(&state, &headers, &input.organization_id).await?;
     joining(&state)?.block(&access, &input.account_id).await?;
+    let event = Event::new("workspace.member.remove")
+        .target(&input.account_id)
+        .detail(json!({"via": "github"}));
+    audit::record(&state, &access, event).await;
     if let Some(runtime) = &state.runtime {
         runtime
             .invalidate_organization_access(&input.organization_id, &input.account_id)

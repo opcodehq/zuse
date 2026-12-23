@@ -248,6 +248,8 @@ const KEPT: &[&str] = &[
     "zuse_plugin_revocations",
     // Workspace-owned settings, billing receipts, and administrative history.
     "zuse_workspace_audit_events",
+    "zuse_workspace_event_cursor",
+    "zuse_workspace_sso",
     "zuse_workspace_deletions",
     "zuse_workspace_member_changes",
     "zuse_workspace_model_connection_preferences",

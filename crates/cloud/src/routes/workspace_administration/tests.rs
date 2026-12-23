@@ -120,13 +120,10 @@ async fn workspace_admin_isolation_deletion_fence_and_content_free_audit() {
             .await
             .is_ok()
     );
-    let Json(events) = audit_log(
+    let Json(events) = super::super::workspace_audit::list(
         State(state.clone()),
         headers("owner", "team"),
-        Query(Cursor {
-            before: None,
-            limit: Some(10),
-        }),
+        Query(Default::default()),
     )
     .await
     .unwrap();
@@ -134,25 +131,19 @@ async fn workspace_admin_isolation_deletion_fence_and_content_free_audit() {
     let text = events.to_string();
     assert!(!text.contains("machine-original"));
     assert!(!text.contains("prompt"));
-    let Json(events) = audit_log(
+    let Json(events) = super::super::workspace_audit::list(
         State(state.clone()),
         headers("owner", "other"),
-        Query(Cursor {
-            before: None,
-            limit: Some(10),
-        }),
+        Query(Default::default()),
     )
     .await
     .unwrap();
     assert!(events["events"].as_array().unwrap().is_empty());
     assert!(
-        audit_log(
+        super::super::workspace_audit::list(
             State(state.clone()),
             headers("member", "team"),
-            Query(Cursor {
-                before: None,
-                limit: None
-            })
+            Query(Default::default())
         )
         .await
         .is_err()

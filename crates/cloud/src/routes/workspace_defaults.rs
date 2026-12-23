@@ -104,14 +104,9 @@ async fn update(
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
-    super::workspace_administration::audit(
-        &state,
-        &access,
-        "workspace.defaults.update",
-        &body.new_chat_sharing,
-        "New chat sharing default changed",
-    )
-    .await?;
+    let event = Event::new("workspace.defaults.update")
+        .detail(json!({"newChatSharing": body.new_chat_sharing}));
+    audit::record(&state, &access, event).await;
     Ok(Json(
         json!({"newChatSharing":body.new_chat_sharing,"revision":revision,"available":true}),
     ))

@@ -194,14 +194,11 @@ async fn invite(
     }
     let value=api.request(reqwest::Method::POST,api.endpoint(&["user_management","invitations"]),Some(json!({"email":body.email,"organization_id":organization,"inviter_user_id":access.actor.account_id,"role_slug":"member"}))).await?;
     tx.commit().await?;
-    super::workspace_administration::audit(
-        &state,
-        &access,
-        "workspace.invitation.create",
-        value["id"].as_str().unwrap_or(""),
-        "Workspace invitation created",
-    )
-    .await?;
+    let event = Event::new("workspace.invitation.create")
+        .target(value["id"].as_str().unwrap_or(""))
+        .named(&body.email)
+        .detail(json!({"role": "member"}));
+    audit::record(&state, &access, event).await;
     Ok(Json(
         json!({"invitation":{"id":value["id"],"email":value["email"],"state":value["state"]}}),
     ))
@@ -234,25 +231,25 @@ async fn change_pending_invitation(
     let api = directory(state)?;
     let organization = org(&access)?;
     let rows: Vec<Value> = api.list("invitations", organization).await?;
-    if !rows.iter().any(|i| {
-        i["id"] == invitation_id && i["organization_id"] == organization && i["state"] == "pending"
-    }) {
-        return Err(ApiError::not_found("workspace_invitation_not_found"));
-    }
+    let invitation = rows
+        .iter()
+        .find(|i| {
+            i["id"] == invitation_id
+                && i["organization_id"] == organization
+                && i["state"] == "pending"
+        })
+        .ok_or_else(|| ApiError::not_found("workspace_invitation_not_found"))?;
     api.request(
         reqwest::Method::POST,
         api.endpoint(&["user_management", "invitations", invitation_id, action]),
         Some(json!({})),
     )
     .await?;
-    super::workspace_administration::audit(
-        state,
-        &access,
-        &format!("workspace.invitation.{action}"),
-        invitation_id,
-        "Pending workspace invitation updated",
-    )
-    .await
+    let event = Event::new(format!("workspace.invitation.{action}"))
+        .target(invitation_id)
+        .named(invitation["email"].as_str().unwrap_or(""));
+    audit::record(state, &access, event).await;
+    Ok(())
 }
 mod incoming;
 mod transition;
@@ -316,6 +313,8 @@ async fn cleanup(
         }
         _ => return Err(ApiError::bad_request("workspace_cleanup_only")),
     };
+    let event = Event::new(format!("computer.{}", body.action)).target(&id);
+    audit::record(&state, &access, event.detail(json!({"byAdmin": true}))).await;
     Ok(Json(value))
 }
 
@@ -392,11 +391,23 @@ async fn list_workspaces(
         workspaces.push(legacy_personal_row());
     }
     if state.organizations_enabled {
-        for mut workspace in user_workspaces(directory(&state)?, &access.actor.account_id).await? {
+        let actor = &access.actor.account_id;
+        let mut rows = user_workspaces(directory(&state)?, actor).await?;
+        if super::workspace_security::join_by_sign_in(&state, &headers, actor, &rows).await {
+            rows = user_workspaces(directory(&state)?, actor).await?;
+        }
+        for mut workspace in rows {
             let id = workspace["id"].as_str().unwrap_or("").to_owned();
             if super::workspace_administration::is_closing(&state.store.pool, &id).await? {
                 continue;
             }
+            // Listed either way, so the client can offer the right sign-in.
+            let policy = crate::sso::policy(&state.store.pool, &id).await?;
+            workspace["ssoRequired"] = json!(
+                crate::sso::missing(&state, &headers, actor, &id, &policy)
+                    .await
+                    .unwrap_or(false)
+            );
             workspace["billingRequired"] = json!(
                 crate::billing::workspace_plan::billing_required(
                     &mut *state.store.pool.acquire().await?,
@@ -734,7 +745,7 @@ async fn admission(
     Query(query): Query<AdmissionObservation>,
     Json(body): Json<Admission>,
 ) -> Result<Json<Value>, ApiError> {
-    let access = state.access(&headers, AccessKind::Content).await?;
+    let access = state.access_on_own_computer(&headers).await?;
     super::workspace_administration::require_open(&state.store.pool, org(&access)?).await?;
     org(&access)?;
     let billing_required = crate::billing::workspace_plan::billing_required(

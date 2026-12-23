@@ -208,6 +208,11 @@ async fn policy_put(
         return Err(ApiError::conflict("model_policy_revision_changed"));
     }
     sqlx::query("INSERT INTO zuse_workspace_model_policy(organization_id,revision,allow_personal_keys,allowed_models,updated_by,updated_at) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(organization_id) DO UPDATE SET revision=EXCLUDED.revision,allow_personal_keys=EXCLUDED.allow_personal_keys,allowed_models=EXCLUDED.allowed_models,updated_by=EXCLUDED.updated_by,updated_at=EXCLUDED.updated_at").bind(org).bind(body.expected_revision+1).bind(body.allow_personal_keys).bind(json!(body.allowed_models)).bind(&access.actor.account_id).bind(chrono::Utc::now().timestamp_millis()).execute(&mut *tx).await?;
+    let event = Event::new("settings.models.update").detail(json!({
+        "personalKeys": body.allow_personal_keys,
+        "allowedModels": body.allowed_models.len(),
+    }));
+    audit::record_on(&mut tx, &access, event).await?;
     tx.commit().await?;
     Ok(Json(policy(pool, org).await?))
 }

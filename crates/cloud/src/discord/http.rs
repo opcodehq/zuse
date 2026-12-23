@@ -494,6 +494,10 @@ pub(super) async fn account_confirm(
     let access = s.access(&headers).await?;
     s.confirm(&access, &request.pending_id, request.accept)
         .await?;
+    if request.accept {
+        let event = crate::audit::Event::new("connection.discord.connect");
+        crate::audit::record(&s.app, &access, event).await;
+    }
     Ok(Json(s.account_view(&access).await?))
 }
 
@@ -511,5 +515,7 @@ pub(super) async fn account_disconnect(
         .bind(&request.guild_id)
         .execute(&s.pool)
         .await?;
+    let event = crate::audit::Event::new("connection.discord.disconnect").target(&request.guild_id);
+    crate::audit::record(&s.app, &access, event).await;
     Ok(Json(s.account_view(&access).await?))
 }
