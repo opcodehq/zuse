@@ -34,7 +34,8 @@ impl Place {
                 .filter(|value| !value.is_empty())
                 .map(str::to_owned)
         };
-        let need = |key: &str| text(key).ok_or_else(|| RpcError::BadParams(format!("{key} is required")));
+        let need =
+            |key: &str| text(key).ok_or_else(|| RpcError::BadParams(format!("{key} is required")));
         Ok(Self {
             account: need("expectedAccountId")?,
             organization: text("expectedOrganizationId"),
@@ -187,7 +188,9 @@ fn read_query(params: &Value) -> Result<Vec<(String, String)>, RpcError> {
     let bad = |what: &str| RpcError::BadParams(what.into());
     let mut query = Vec::new();
     if !params["since"].is_null() {
-        let since = params["since"].as_i64().ok_or_else(|| bad("since is a revision"))?;
+        let since = params["since"]
+            .as_i64()
+            .ok_or_else(|| bad("since is a revision"))?;
         query.push(("since".to_owned(), since.to_string()));
     }
     if !params["ids"].is_null() {
@@ -252,10 +255,7 @@ pub(crate) async fn handle(
                 .await
                 .map(|answer| answer.reply())
         }
-        methods::READ_MESSAGES => {
-            api.read_messages(auth, &place, &read_query(&params)?)
-                .await
-        }
+        methods::READ_MESSAGES => api.read_messages(auth, &place, &read_query(&params)?).await,
         _ => return Err(RpcError::UnknownMethod(method.into())),
     };
     match answered {
@@ -308,7 +308,10 @@ mod tests {
             // An older server, a proxy, an error page.
             (StatusCode::NOT_FOUND, br#"{"error":"not_found"}"#),
             (StatusCode::NOT_FOUND, b""),
-            (StatusCode::CONFLICT, br#"{"error":"cloud_task_queue_full"}"#),
+            (
+                StatusCode::CONFLICT,
+                br#"{"error":"cloud_task_queue_full"}"#,
+            ),
             (StatusCode::BAD_GATEWAY, b"<html>"),
             // A refusal is a 4xx.
             (StatusCode::INTERNAL_SERVER_ERROR, &refusal[..]),
@@ -410,14 +413,20 @@ mod tests {
             .message_exchange("token", &place, &[], Some(submit.clone()), &[])
             .await
             .unwrap();
-        assert!(matches!(answer(status, &body, "m1"), Ok(Answer::Receipt(_))));
+        assert!(matches!(
+            answer(status, &body, "m1"),
+            Ok(Answer::Receipt(_))
+        ));
 
         let act = json!({"verb":"cancel"});
         let (status, body) = api
             .message_exchange("token", &place, &["m1", "act"], Some(act.clone()), &[])
             .await
             .unwrap();
-        assert!(matches!(answer(status, &body, "m1"), Ok(Answer::Refusal(_))));
+        assert!(matches!(
+            answer(status, &body, "m1"),
+            Ok(Answer::Refusal(_))
+        ));
 
         let query = read_query(&json!({"since":3,"ids":["m1","m2"]})).unwrap();
         api.message_exchange("token", &place, &[], None, &query)
