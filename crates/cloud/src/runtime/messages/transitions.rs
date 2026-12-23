@@ -113,6 +113,25 @@ pub(in crate::runtime) async fn hold_first_tx(
     Ok(())
 }
 
+/// Why a message sealed for its computer waits for that computer to start, or
+/// `None` once it starts. Written only when it changed.
+pub(in crate::runtime) async fn hold_sealed_tx(
+    conn: &mut sqlx::PgConnection,
+    workspace: &str,
+    session: &str,
+    message: &str,
+    code: Option<&str>,
+    now: i64,
+) -> Result<(), ApiError> {
+    let changed = sqlx::query("UPDATE zuse_rust_task_command_queue SET held_reason=$4,updated_at=$5 WHERE workspace_id=$1 AND session_id=$2 AND message_id=$3 AND state='claimed' AND held_reason IS DISTINCT FROM $4")
+        .bind(workspace).bind(session).bind(message).bind(code).bind(now).execute(&mut *conn).await?;
+    if changed.rows_affected() == 1 {
+        let of = trace::Of::Message { session, message };
+        trace::hold_tx(conn, workspace, of, code, now).await;
+    }
+    Ok(())
+}
+
 /// A wake of their computer was started, or could not start, for these
 /// messages (`sessions[i]`, `messages[i]`): each has used one of its wakes.
 /// The next is not asked for before `soon` after the first, `later` after any

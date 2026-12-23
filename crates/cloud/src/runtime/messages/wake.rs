@@ -18,11 +18,13 @@
 //!
 //! A message that has not started is one that waits in the queue (not paused
 //! by a person, not being edited, not moving away), or one sealed for its
-//! computer that the computer has not begun. A sealed one reaches a sleeping
-//! computer only together with a wake that started (`accept.rs` seals and
-//! evaluates in one savepoint), so it counts here for the computer that fell
-//! asleep again before taking it. Sealed messages have no drain, so they are
-//! looked at when something happens to their computer, not on a timer.
+//! computer that the computer has not begun: sealed with a wake that started
+//! (`accept.rs` seals and evaluates in one savepoint), or while the computer
+//! was starting or awake. Both are the rule's in the same way: the same three
+//! wakes, the same times between them, the same origins. The drain's timer
+//! asks for both: a conversation with a sealed message is looked at again
+//! (`watch_sealed_tx`, `promote.rs`) until its computer has the message or
+//! the message has used its wakes.
 use super::*;
 use axum::http::StatusCode;
 use zuse_protocol::{cloud_handoff, cloud_task_commands::QUEUE_COMPUTER_ASLEEP};
@@ -37,6 +39,9 @@ const LATER_MS: i64 = 300_000;
 const UNAVAILABLE: &str = "cloud_lifecycle_transition_unavailable";
 /// A refusal for the plan whose code nobody listed in `held.rs`.
 const NO_PLAN: &str = "cloud_entitlement_required";
+
+/// A queue row `q` whose attempt is sealed and its computer has not begun it.
+pub(in crate::runtime) const SEALED: &str = "q.state='claimed' AND EXISTS(SELECT 1 FROM zuse_rust_task_command_execution e WHERE e.workspace_id=q.workspace_id AND e.command_id=q.claimed_command_id AND e.state='queued')";
 
 /// Which origins may start a sleeping computer. An agent in another
 /// conversation never does; an Intern starts its own worker thread. A turn a
@@ -120,7 +125,18 @@ impl Wake {
         match self {
             Self::NotWanted | Self::Underway(_) | Self::Started(_) => None,
             Self::Later | Self::Failed(_) => Some(QUEUE_COMPUTER_ASLEEP),
-            Self::GaveUp(code) | Self::Refused(code) => Some(code),
+            Self::GaveUp(_) => Some(held::WAKES_USED),
+            Self::Refused(code) => Some(code),
+        }
+    }
+    /// Whether the rule is asked again on a timer for a sealed message of
+    /// `row`'s computer: not once every message used its wakes, and not while
+    /// nothing wants a computer that sleeps or runs.
+    pub(in crate::runtime) fn again(&self, row: &Value) -> bool {
+        match self {
+            Self::GaveUp(_) => false,
+            Self::NotWanted => between(row),
+            _ => true,
         }
     }
     /// `wake` in an acceptance, as released apps have always been sent it.
@@ -149,6 +165,11 @@ fn down(row: &Value) -> bool {
         Some("ready") => state == Some("setup") && RuntimeControl::setup_network_failure(row),
         _ => false,
     }
+}
+
+/// Neither down nor running: on its way to one of them, and it may not arrive.
+fn between(row: &Value) -> bool {
+    !down(row) && !(row["state"] == "ready" && row["desired_state"] == "ready")
 }
 
 /// A message that has not started and may wake its computer.
@@ -194,7 +215,7 @@ async fn wanting_tx(
         i64,
         Option<i64>,
     );
-    let stored: Vec<Stored> = sqlx::query_as("SELECT q.session_id,q.message_id,q.actor_id,q.origin,q.held_reason,q.state='queued',q.wake_attempts::bigint,q.wake_next_at FROM zuse_rust_task_command_queue q WHERE q.workspace_id=$1 AND ((q.state='queued' AND q.edit_lease_hash IS NULL) OR (q.state='claimed' AND EXISTS(SELECT 1 FROM zuse_rust_task_command_execution e WHERE e.workspace_id=q.workspace_id AND e.command_id=q.claimed_command_id AND e.state='queued'))) ORDER BY q.position,q.queue_id")
+    let stored: Vec<Stored> = sqlx::query_as(&format!("SELECT q.session_id,q.message_id,q.actor_id,q.origin,q.held_reason,q.state='queued',q.wake_attempts::bigint,q.wake_next_at FROM zuse_rust_task_command_queue q WHERE q.workspace_id=$1 AND ((q.state='queued' AND q.edit_lease_hash IS NULL) OR ({SEALED})) ORDER BY q.position,q.queue_id"))
         .bind(workspace).fetch_all(&mut **tx).await?;
     let mut wanting: Vec<Wanting> = stored
         .into_iter()
@@ -241,10 +262,18 @@ impl RuntimeControl {
         now: i64,
     ) -> Result<Wake, ApiError> {
         // Only a computer the server keeps messages for has any that wait.
-        if !super::super::task_commands::command_mode(row) || !down(row) {
+        if !super::super::task_commands::command_mode(row) {
             return Ok(Wake::NotWanted);
         }
         let id = required(row, "workspace_id")?;
+        if !down(row) {
+            // A computer on its way up may not get there: what is sealed for
+            // it is looked at again.
+            if between(row) {
+                Self::watch_sealed_tx(tx, id, now + SOON_MS).await?;
+            }
+            return Ok(Wake::NotWanted);
+        }
         let wanting = wanting_tx(tx, id).await?;
         if wanting.is_empty() {
             return Ok(Wake::NotWanted);
@@ -270,6 +299,15 @@ impl RuntimeControl {
             for session in sessions {
                 transitions::hold_first_tx(&mut **tx, id, session, Some(code), now).await?;
             }
+        }
+        let mut sealed = false;
+        for message in wanting.iter().filter(|m| !m.queued) {
+            sealed = true;
+            let (session, message) = (&message.session, &message.message);
+            transitions::hold_sealed_tx(&mut **tx, id, session, message, wake.held(), now).await?;
+        }
+        if sealed && wake.again(row) {
+            Self::watch_sealed_tx(tx, id, now + SOON_MS).await?;
         }
         // After the hold, so a message out of wakes reads as that last.
         for message in &due {
@@ -446,6 +484,28 @@ mod tests {
     }
 
     #[test]
+    fn a_sealed_message_is_asked_for_again_until_its_computer_runs_or_its_wakes_are_used() {
+        let computer = |state: &str, desired: &str| json!({"state":state,"desired_state":desired,"request_config":{}});
+        let (asleep, starting, up) = (
+            computer("paused", "paused"),
+            computer("provisioning", "ready"),
+            computer("ready", "ready"),
+        );
+        for wake in [
+            Wake::Later,
+            Wake::Failed(UNAVAILABLE),
+            Wake::Refused(NO_PLAN),
+            Wake::Started(json!({})),
+            Wake::Underway(json!({})),
+        ] {
+            assert!(wake.again(&asleep), "{wake:?}");
+        }
+        assert!(!Wake::GaveUp(UNAVAILABLE).again(&asleep));
+        assert!(Wake::NotWanted.again(&starting));
+        assert!(!Wake::NotWanted.again(&asleep) && !Wake::NotWanted.again(&up));
+    }
+
+    #[test]
     fn what_waits_says_why_and_old_apps_get_their_wake_words() {
         assert_eq!(Wake::NotWanted.held(), None);
         assert_eq!(Wake::Started(json!({"state":"waking"})).held(), None);
@@ -455,8 +515,18 @@ mod tests {
             Some(QUEUE_COMPUTER_ASLEEP)
         );
         assert_eq!(
+            Wake::GaveUp(UNAVAILABLE).held(),
+            Some(zuse_protocol::messages::held::COMPUTER_NEEDS_ATTENTION),
+            "stored as the reason"
+        );
+        assert_eq!(
             held::reason(Wake::GaveUp(UNAVAILABLE).held().unwrap()),
             zuse_protocol::messages::held::COMPUTER_NEEDS_ATTENTION
+        );
+        assert_eq!(
+            held::queue_error(Wake::GaveUp(UNAVAILABLE).held().unwrap()),
+            QUEUE_COMPUTER_ASLEEP,
+            "released apps word it as asleep"
         );
         assert_eq!(
             held::reason(Wake::Refused(NO_PLAN).held().unwrap()),
