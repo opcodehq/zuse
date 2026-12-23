@@ -272,6 +272,20 @@ private func traceFixture(_ name: String) throws -> [JSONValue] {
       == "A plan or more credits are needed to run this. (plan-or-credits-needed) Reference: "
       + CloudMessages.reference(of: "needs-credits"))
   #expect(chat.record("next-to-run")?.onItsWay == true)
+  // A queue row follows the same rule: a reason nobody here has heard of is said on the row,
+  // and what the queue shows itself (its pause) is not.
+  var queued = CloudConversation()
+  queued.merge(
+    read([
+      held("row-new-to-this-app", "solar-flare", "queue"),
+      held("row-paused", "paused-by-person", "queue"),
+      held("row-behind-a-turn", "turn-running", "queue"),
+    ]))
+  #expect(
+    queued.queue.rows.map(\.waitText) == [
+      "Something went wrong (solar-flare) Reference: "
+        + CloudMessages.reference(of: "row-new-to-this-app"), nil, nil,
+    ])
   // The queue is paused when the read says so, and no longer when the next does not.
   #expect(!chat.queue.paused)
   chat.merge(read([], paused: true))
