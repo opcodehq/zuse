@@ -114,6 +114,9 @@ pub(super) enum Step {
     Answer(String),
     /// The sleeping computer is archived and restored: a new disk.
     Replace,
+    /// The next server call that makes this durable write dies after its
+    /// commit, before it answers: `lease`, `ack`, `report` or `release`.
+    Fault(&'static str),
 }
 
 pub(super) struct World<'a> {
@@ -134,8 +137,10 @@ pub(super) struct World<'a> {
     /// Messages each client may still write.
     pub budget: usize,
     sleeps: u32,
-    /// Each act as it first left its client: a resend carries the same bytes.
-    acts: BTreeMap<String, wire::Request>,
+    /// The write after which a server dies next (the server's fault hook).
+    fault: db::Armed,
+    /// Faults armed so far.
+    faults: u32,
     /// Acts pressed so far: each has its own identity.
     pressed: u32,
     /// The clock passed the age at which today's server deletes a file.
@@ -154,7 +159,11 @@ impl<'a> World<'a> {
     pub(super) async fn new(db: &'a db::Db, seed: u64, old_runtime: bool) -> World<'a> {
         db.reset().await;
         let objects = Arc::new(objects::Store::default());
-        let servers = vec![db.server(objects.clone()), db.server(objects.clone())];
+        let fault = db::Armed::default();
+        let servers = vec![
+            db.server(objects.clone(), fault.clone()),
+            db.server(objects.clone(), fault.clone()),
+        ];
         db.computer(&servers[0], old_runtime).await;
         let mut model = Model {
             plan: true,
@@ -191,7 +200,8 @@ impl<'a> World<'a> {
             steps: 0,
             budget: 3,
             sleeps: 0,
-            acts: BTreeMap::new(),
+            fault,
+            faults: 0,
             pressed: 0,
             expired: false,
             disk: None,
@@ -447,6 +457,11 @@ impl<'a> World<'a> {
         steps.push((3, Step::Tick(31_000)));
         steps.push((2, Step::Tick(301_000)));
         steps.push((1, Step::Tick(1_260_000)));
+        if self.faults < 6 && self.fault.lock().unwrap().is_none() {
+            for write in ["lease", "ack", "report", "release"] {
+                steps.push((1, Step::Fault(write)));
+            }
+        }
         if !self.expired && self.last.files.values().any(|state| state == "ready") {
             steps.push((1, Step::Expire));
         }
@@ -758,14 +773,50 @@ impl<'a> World<'a> {
             } => {
                 let packet = self.requests.remove(packet);
                 let control = self.servers[server].clone();
-                let reply = match &packet {
+                // A server that dies after its commit: the hook fails the
+                // call right after the write, so nothing it does after a
+                // commit (in memory) happens either.
+                let before = self.fault.lock().unwrap().take();
+                if !answer {
+                    *self.fault.lock().unwrap() = Some(match &packet {
+                        Packet::Submit { .. } => "accept",
+                        Packet::Act { .. } => "act",
+                    });
+                }
+                let mut reply = match &packet {
                     Packet::Submit { submit, shape, .. } => {
                         server::submit(&control, &ids, submit, *shape, now).await
                     }
                     Packet::Act {
-                        message, act, key, ..
-                    } => server::act(&control, &ids, message, act, key, now, &mut self.acts).await,
+                        message, act, ..
+                    } => server::act(&control, &ids, message, act, now).await,
                 };
+                let died = !answer && self.fault.lock().unwrap().is_none();
+                *self.fault.lock().unwrap() = before;
+                if died {
+                    // It had its answer when it died. What that was is read
+                    // back for the model's books; no client hears it.
+                    let message = match &packet {
+                        Packet::Submit { submit, .. } => submit.message_id.clone(),
+                        Packet::Act { message, .. } => message.clone(),
+                    };
+                    let named = server::read(&control, &ids, None, std::slice::from_ref(&message))
+                        .await
+                        .map_err(|code| format!("fault: the read of {message} failed: {code}"))?;
+                    let Some(record) = named.into_iter().find(|r| r.message_id == message) else {
+                        return Err(format!(
+                            "fault: the server answered {message} and died; no read names it"
+                        ));
+                    };
+                    reply = Reply::Receipt(zuse_protocol::messages::Receipt {
+                        message_id: message,
+                        state: record.state,
+                        held_reason: record.held_reason,
+                        attempt: record.attempt,
+                        revision: record.revision,
+                        reference: None,
+                    });
+                }
                 let heard = match &reply {
                     Reply::Receipt(_) => "receipt",
                     Reply::Refused(_) => "refused",
@@ -809,7 +860,7 @@ impl<'a> World<'a> {
                     }
                     _ => {}
                 }
-                if let Packet::Act { message, act, .. } = &packet {
+                if let (Packet::Act { message, act, .. }, false) = (&packet, died) {
                     self.answered = Some((message.clone(), act.clone(), reply.clone()));
                 }
                 let text = match &reply {
@@ -831,10 +882,11 @@ impl<'a> World<'a> {
                 } else {
                     // The process died after its commit: the reply is lost and
                     // a new process has none of the old one's memory.
-                    self.servers[server] = self.db.server(self.objects.clone());
+                    self.servers[server] =
+                        self.db.server(self.objects.clone(), self.fault.clone());
                     self.say(
                         &format!("api-{server}"),
-                        "crashed after its commit; restarted".into(),
+                        format!("crashed after its commit (fault hook fired: {died}); restarted"),
                     );
                 }
             }
@@ -887,6 +939,14 @@ impl<'a> World<'a> {
                 let copy = self.replies[reply].clone();
                 self.say("network", format!("reply_duplicated {}", copy.to.label()));
                 self.replies.push(copy);
+            }
+            Step::Fault(write) => {
+                *self.fault.lock().unwrap() = Some(write);
+                self.faults += 1;
+                self.say(
+                    "fault",
+                    format!("the next server that writes `{write}` dies before it answers"),
+                );
             }
             Step::Drain(server) => {
                 let said = server::drain(&self.servers[server], &ids, now).await;
@@ -991,6 +1051,7 @@ impl<'a> World<'a> {
                         );
                         if code != "cloud_command_lease_fenced"
                             && code != "cloud_mailbox_lease_fenced"
+                            && code != "fault_after_write"
                         {
                             self.computer.journal.get_mut(&command).unwrap().acked = true;
                         }
@@ -1063,9 +1124,15 @@ impl<'a> World<'a> {
                     Ok(value) => value.to_string(),
                     Err(code) => format!("error {code}"),
                 };
-                if answer
-                    .as_ref()
-                    .is_ok_and(|taken| taken["state"] == "completed")
+                // A server that died after the write was told all the same.
+                let told = answer.as_ref().err().map(String::as_str) == Some("fault_after_write")
+                    && sqlx::query_scalar::<_, String>("SELECT state FROM zuse_rust_task_command_execution WHERE workspace_id=$1 AND command_id=$2")
+                        .bind(&ids.workspace).bind(&report.command).fetch_optional(&self.db.pool).await.unwrap().as_deref()
+                        == Some("completed");
+                if told
+                    || answer
+                        .as_ref()
+                        .is_ok_and(|taken| taken["state"] == "completed")
                 {
                     // The end of a turn counts once the server was told: a
                     // computer killed before that has lost it.

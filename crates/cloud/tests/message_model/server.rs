@@ -1,15 +1,10 @@
 //! The only file that names the server's functions. Everything else speaks
 //! the contract of `crates/protocol/src/messages.rs` (Submit, Act, Receipt,
-//! Refusal, Records), so when the server branch lands its three routes this
-//! file changes and the model does not.
-//!
-//! Until then a Submit goes in as the request released apps send, through the
-//! same entry the HTTP route calls (`task_command_submit`, which takes the
-//! workspace lock and calls `accept_tx`).
+//! Refusal, Records) and reaches the server through its three message
+//! routes: `message_submit`, `message_act`, `message_records`.
 use super::*;
-use std::collections::BTreeMap;
 use zuse_protocol::messages::{
-    Act, Intent, MessageRecord, Receipt, Refusal, RefusalReason, Submit, Verb,
+    Act, Intent, MAX_READ, MessageRecord, ReadQuery, Receipt, Records, Refusal, Submit,
 };
 
 /// What came back for a Submit or an Act.
@@ -22,47 +17,23 @@ pub(super) enum Reply {
     None(String),
 }
 
-/// Today's codes as the contract's reasons, for the ones a run can meet.
-fn reason(code: &str) -> RefusalReason {
-    match code {
-        "workspace_plan_required"
-        | "cloud_entitlement_required"
-        | "cloud_billing_hold"
-        | "cloud_billing_period_missing"
-        | "cloud_usage_hold"
-        | "cloud_usage_plan_required" => RefusalReason::PlanOrCreditsNeeded,
-        "launch_asset_released" | "launch_asset_missing" | "launch_asset_not_ready" => {
-            RefusalReason::FileMissing
-        }
-        "cloud_task_queue_not_found"
-        | "cloud_task_queue_already_claimed"
-        | "cloud_task_queue_changed"
-        | "cloud_task_message_not_retryable" => RefusalReason::MessageChanged,
-        "cloud_workspace_unavailable" | "cloud_task_session_not_registered" => {
-            RefusalReason::ConversationUnavailable
-        }
-        _ => RefusalReason::Other,
-    }
-}
-
-fn reply(result: Result<Value, ApiError>) -> Reply {
+fn reply<T>(result: Result<T, ApiError>, message: &str, receipt: impl Fn(T) -> Option<Receipt>) -> Reply {
     match result {
-        Ok(acceptance) => match serde_json::from_value::<Receipt>(acceptance["message"].clone()) {
-            Ok(receipt) => Reply::Receipt(receipt),
-            Err(_) => Reply::None("answered without a receipt".into()),
+        Ok(answer) => match receipt(answer) {
+            Some(receipt) => Reply::Receipt(receipt),
+            None => Reply::None("answered without a receipt".into()),
         },
-        Err(error) if error.status.is_client_error() => Reply::Refused(Refusal {
-            reason: reason(error.code),
-            code: error.code.into(),
-            reference: None,
-        }),
-        Err(error) => Reply::None(error.code.into()),
+        // The server's own table says which errors are refusals.
+        Err(error) => match messages::refusal::refusal_of(&error, Some(message)) {
+            Some(refusal) => Reply::Refused(refusal),
+            None => Reply::None(error.code.into()),
+        },
     }
 }
 
-/// A message goes in. `shape` is what an older or another client would vary
-/// while meaning the same message (today: the transport's command id); the
-/// plan's dedupe is the message id alone, so it must not matter.
+/// A message goes in. `shape` 0 is the message route. Any other is the
+/// request a released app sends for the same message (its own command id):
+/// the plan's dedupe is the message id alone, so it must not matter.
 pub(super) async fn submit(
     control: &RuntimeControl,
     ids: &db::Ids,
@@ -70,13 +41,23 @@ pub(super) async fn submit(
     shape: u32,
     now: i64,
 ) -> Reply {
+    let id = submit.message_id.clone();
+    if shape == 0 {
+        return reply(
+            control
+                .message_submit(&ids.workspace, &ids.access(), &ids.session, submit.clone(), now)
+                .await,
+            &id,
+            Some,
+        );
+    }
     let request = wire::Request {
-        command_id: format!("submit:{shape}:{}", submit.message_id),
+        command_id: format!("submit:{shape}:{id}"),
         session_id: ids.session.clone(),
         wake: wire::WakePolicy::PreserveSleep,
         action: wire::Action::Queue {
-            queue_id: submit.message_id.clone(),
-            message_id: submit.message_id.clone(),
+            queue_id: id.clone(),
+            message_id: id.clone(),
             input: submit.content.clone().into_input(submit.settings.clone()),
             hold_for_turn_end: submit.intent == Intent::Queue,
             join_turn: submit.intent == Intent::JoinTurn,
@@ -86,78 +67,26 @@ pub(super) async fn submit(
         control
             .task_command_submit(&ids.workspace, &ids.access(), request, now)
             .await,
+        &id,
+        |acceptance| serde_json::from_value(acceptance["message"].clone()).ok(),
     )
 }
 
-/// One act on a message. `key` is the act's own identity: a resend of the
-/// same act carries the same key.
+/// One act on a message, through the act route. An act has no identity of
+/// its own: a resend is the same bytes.
 pub(super) async fn act(
     control: &RuntimeControl,
     ids: &db::Ids,
     message: &str,
     act: &Act,
-    key: &str,
     now: i64,
-    sent: &mut BTreeMap<String, wire::Request>,
 ) -> Reply {
-    if let Some(request) = sent.get(key) {
-        return reply(
-            control
-                .task_command_submit(&ids.workspace, &ids.access(), request.clone(), now)
-                .await,
-        );
-    }
-    let action = match &act.verb {
-        Verb::Cancel => {
-            // Today's request names the waiting row's revision.
-            let revision: Option<i64> = sqlx::query_scalar("SELECT revision::bigint FROM zuse_rust_task_command_queue WHERE workspace_id=$1 AND session_id=$2 AND message_id=$3")
-                .bind(&ids.workspace).bind(&ids.session).bind(message).fetch_optional(&control.pool).await.unwrap();
-            wire::Action::Delete {
-                queue_id: message.into(),
-                revision: act.revision.or(revision).unwrap_or(1),
-                lease_id: None,
-            }
-        }
-        Verb::Retry => wire::Action::Retry {
-            message_id: message.into(),
-        },
-        Verb::Dismiss => wire::Action::Dismiss {
-            message_id: message.into(),
-        },
-        // Today's requests for a waiting message name the row's revision.
-        Verb::Edit { content } => {
-            // An edit replaces what the message says and nothing else: it
-            // keeps the settings it was sent with.
-            let stored: Option<(Value, Value)> = sqlx::query_as("SELECT to_jsonb(w),to_jsonb(q) FROM zuse_rust_task_command_queue q JOIN api_cloud_workspaces w USING(workspace_id) WHERE q.workspace_id=$1 AND q.session_id=$2 AND q.message_id=$3")
-                .bind(&ids.workspace).bind(&ids.session).bind(message).fetch_optional(&control.pool).await.unwrap();
-            let settings = stored
-                .and_then(|(workspace, row)| stored_input(control, ids, &workspace, &row))
-                .and_then(|input| input.run_selection);
-            wire::Action::Edit {
-                queue_id: message.into(),
-                revision: act.revision.unwrap_or(0),
-                input: (**content).clone().into_input(settings),
-                lease_id: None,
-            }
-        }
-        Verb::Move { to_index } => wire::Action::Move {
-            queue_id: message.into(),
-            revision: act.revision.unwrap_or(0),
-            to_index: *to_index,
-        },
-        other => return Reply::None(format!("the model does not send {other:?}")),
-    };
-    let request = wire::Request {
-        command_id: key.into(),
-        session_id: ids.session.clone(),
-        wake: wire::WakePolicy::PreserveSleep,
-        action,
-    };
-    sent.insert(key.into(), request.clone());
     reply(
         control
-            .task_command_submit(&ids.workspace, &ids.access(), request, now)
+            .message_act(&ids.workspace, &ids.access(), &ids.session, message, act, now)
             .await,
+        message,
+        Some,
     )
 }
 
@@ -218,33 +147,69 @@ pub(super) async fn command_state(
     .unwrap()
 }
 
-/// The contract's records read. `since` and `ids` are the plan's; today only
-/// the plain read exists.
+async fn page(
+    control: &RuntimeControl,
+    ids: &db::Ids,
+    query: &ReadQuery,
+) -> Result<Records, String> {
+    control
+        .message_records(&ids.workspace, &ids.access(), &ids.session, query)
+        .await
+        .map_err(|error| error.code.to_owned())
+}
+
+/// The contract's records read: plain, the changes `since` a revision (read
+/// on while the server says there is more), or the records of `wanted` ids.
 pub(super) async fn read(
     control: &RuntimeControl,
     ids: &db::Ids,
     since: Option<i64>,
     wanted: &[String],
 ) -> Result<Vec<MessageRecord>, String> {
-    if since.is_none() && wanted.is_empty() {
-        return records(control, ids, &[]).await;
+    let mut records = vec![];
+    if wanted.is_empty() {
+        let mut since = since;
+        // A read that says `more` and moves nowhere would never end.
+        for _ in 0..64 {
+            let page = page(control, ids, &ReadQuery { since, ids: None, limit: None }).await?;
+            records.extend(page.records);
+            if !page.more {
+                return Ok(records);
+            }
+            if since.is_none() || since >= Some(page.revision) {
+                return Err(format!(
+                    "the read since {since:?} says there is more and names revision {}",
+                    page.revision
+                ));
+            }
+            since = Some(page.revision);
+        }
+        return Err("the read never ends".into());
     }
-    Err("the records read with `since` and `ids` is not built".into())
+    for named in wanted.chunks(MAX_READ) {
+        let query = ReadQuery { since, ids: Some(named.join(",")), limit: None };
+        records.extend(page(control, ids, &query).await?.records);
+    }
+    Ok(records)
 }
 
-/// Every record a reader can reach for these ids, however old. Today one
-/// read: the history's `messages`. With the records read: `since` paging,
-/// then `ids` for the rest.
+/// Every record a reader can reach for these ids, however old: the plain
+/// read, then the ids it did not answer by name.
 pub(super) async fn records(
     control: &RuntimeControl,
     ids: &db::Ids,
-    _wanted: &[String],
+    wanted: &[String],
 ) -> Result<Vec<MessageRecord>, String> {
-    let page = control
-        .task_history(&ids.access(), &ids.workspace, &ids.session, None)
-        .await
-        .map_err(|error| error.code.to_owned())?;
-    serde_json::from_value(page["messages"].clone()).map_err(|error| error.to_string())
+    let mut records = read(control, ids, None, &[]).await?;
+    let rest: Vec<String> = wanted
+        .iter()
+        .filter(|id| !records.iter().any(|record| &record.message_id == *id))
+        .cloned()
+        .collect();
+    if !rest.is_empty() {
+        records.extend(read(control, ids, None, &rest).await?);
+    }
+    Ok(records)
 }
 
 /// The revision of the conversation's settings, and what they are.
@@ -447,8 +412,7 @@ pub(super) async fn ack(
         .map_err(|error| error.code.to_owned())
 }
 
-/// One report of the computer about a turn. `acted` is the plan's additive
-/// field; the code under test has no place for it yet, so it is not sent.
+/// One report of the computer about a turn.
 pub(super) async fn report(
     control: &RuntimeControl,
     ids: &db::Ids,

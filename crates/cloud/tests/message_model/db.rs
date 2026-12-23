@@ -6,6 +6,9 @@
 use super::*;
 use base64::Engine as _;
 
+/// The write after which a server dies next, if any.
+pub(super) type Armed = Arc<std::sync::Mutex<Option<&'static str>>>;
+
 /// Where every run's clock starts. Fixed: the wall clock never enters a run.
 pub(super) const T0: i64 = 1_900_000_000_000;
 
@@ -212,7 +215,10 @@ impl Db {
     }
 
     /// A server process over this database. Two of them share nothing but it.
-    pub(super) fn server(&self, objects: Arc<objects::Store>) -> Arc<RuntimeControl> {
+    ///
+    /// `fault` names the durable write after which the next call dies
+    /// unanswered (the server's own test hook); it is taken when it fires.
+    pub(super) fn server(&self, objects: Arc<objects::Store>, fault: Armed) -> Arc<RuntimeControl> {
         let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
         let signing = ed25519_dalek::SigningKey::from_bytes(&[49; 32]);
         let jwk = json!({"kty":"OKP","crv":"Ed25519","d":b64.encode([49u8;32]),"x":b64.encode(signing.verifying_key().as_bytes())});
@@ -229,7 +235,15 @@ impl Db {
             .with_transcript_objects(objects)
             // The workers that act on computers by themselves (the forced
             // sleep) only touch accounts they are told to.
-            .with_creation_accounts(vec![self.ids.owner.clone()]),
+            .with_creation_accounts(vec![self.ids.owner.clone()])
+            .with_fault(Arc::new(move |write| {
+                let mut armed = fault.lock().unwrap();
+                let fires = *armed == Some(write);
+                if fires {
+                    *armed = None;
+                }
+                fires
+            })),
         )
     }
 
