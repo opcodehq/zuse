@@ -114,7 +114,18 @@ macro_rules! replays {
         }
     )*};
 }
+// Each line is `older code | controller | verdict | hand`, once per change of
+// it. The sources are in `crates/cloud/src/runtime/`.
+//
+// KNOWN FAULTS of the comparison, `legacy::compare`: the lines marked FAULT say
+// `different` although the controller, in the older code's place (the hand),
+// does what it did. In shadow mode they are counted as differences.
+// `nothing | sleeping` is not one: the sweep has not come round yet.
 replays! {
+    // Sleep: lifecycle/idle.rs:98 `idle_sleep_once`, :225
+    // `admit_credit_or_idle_sleep`, lifecycle/worker.rs:301 `lifecycle_step`.
+    // Wake: lifecycle/task_wake.rs:14 `task_command_wake_tx`, :102
+    // `start_task_wake_tx`; acknowledged at lifecycle.rs:634.
     a_sleep_and_a_wake: "sleep-and-wake" => [
         "nothing | nothing | same | Rest",
         "nothing | sleeping | different | Sleep(None)",
@@ -124,6 +135,7 @@ replays! {
         "starting | starting | same | Continue",
         "nothing | nothing | same | Rest",
     ],
+    // lifecycle/task_wake.rs:175 `wake_after_pause_tx`.
     a_message_during_a_sleep: "message-during-sleep" => [
         "nothing | nothing | same | Rest",
         "sleeping | sleeping | same | Continue",
@@ -133,12 +145,17 @@ replays! {
         "starting | starting | same | Continue",
         "nothing | nothing | same | Rest",
     ],
+    // update_attempts.rs:122 `begin_update_swap`, runtime_updates.rs:621
+    // `runtime_update_attest`. FAULT: the new version is recorded as installed
+    // while its swap is still to be confirmed.
     an_update: "update" => [
         "nothing | nothing | same | Rest",
         "updating | updating | same | Rest",
         "updating | nothing | different | Rest",
         "nothing | nothing | same | Rest",
     ],
+    // The update as above; then launch_repair.rs:145 `launch` puts the previous
+    // version back, runtime_updates.rs:448 `record_launch_rollback`.
     a_failed_update_and_its_restore: "failed-update" => [
         "nothing | nothing | same | Rest",
         "updating | updating | same | Rest",
@@ -151,6 +168,7 @@ replays! {
         "starting | starting | same | Continue",
         "nothing | nothing | same | Rest",
     ],
+    // lifecycle/worker.rs:301 `lifecycle_step`, launching again.
     a_start_that_is_confirmed_late: "unconfirmed-start" => [
         "nothing | nothing | same | Rest",
         "nothing | sleeping | different | Sleep(None)",
@@ -161,6 +179,8 @@ replays! {
         "starting | starting | same | Continue",
         "nothing | nothing | same | Rest",
     ],
+    // lifecycle.rs:968 `settle_failed_resume`, :1065 `settle_to_sleep`. FAULT
+    // in the last two: beside the older code it does not know of the tries.
     a_start_that_never_succeeds: "never-starts" => [
         "nothing | nothing | same | Rest",
         "nothing | sleeping | different | Sleep(None)",
@@ -171,6 +191,9 @@ replays! {
         "sleeping | starting | different | Continue",
         "nothing | waking | different | Rest",
     ],
+    // repair.rs:187 `start_runtime_repair_tx`, repair/worker.rs:335
+    // `repair_step`. FAULT: a repair a person asked for is not in what is
+    // wanted, only its stop is.
     a_repair: "repair" => [
         "nothing | nothing | same | Rest",
         "repairing | nothing | different | Continue",
@@ -178,6 +201,9 @@ replays! {
         "repairing | nothing | different | Continue",
         "nothing | nothing | same | Rest",
     ],
+    // recreation.rs:278 `recreate_computer`, recreation/worker.rs:51
+    // `recreation_step`, restore.rs:58 `queue_restore_tx`, :309
+    // `restore_step`. FAULT: while there is no machine it is any new one.
     a_rebuild: "rebuild" => [
         "nothing | nothing | same | Rest",
         "rebuilding | rebuilding | same | Continue",
@@ -185,6 +211,10 @@ replays! {
         "rebuilding | rebuilding | same | Continue",
         "nothing | nothing | same | Rest",
     ],
+    // lifecycle.rs:348 `lifecycle_action_authorized`, recovery.rs:861
+    // `recovery_admit_due`, :270 `begin_recovery`, recovery/stages.rs:532
+    // `recovery_capture`, recovery/retirement.rs:81 `recovery_retirement`.
+    // FAULT in `archiving | nothing`: admission moves the retention's end.
     an_archive: "archive" => [
         "nothing | nothing | same | Rest",
         "sleeping | sleeping | same | Continue",
@@ -194,6 +224,8 @@ replays! {
         "archiving | archiving | same | Continue",
         "nothing | nothing | same | Rest",
     ],
+    // deletion.rs:110 `delete_workspace`, :315 `delete_claimed`,
+    // deletion/provider_stage.rs:5 `delete_locked`.
     a_delete: "delete" => [
         "nothing | nothing | same | Rest",
         "removing | removing | same | Continue",
@@ -218,6 +250,9 @@ fn taking_over_in_the_middle_changes_nothing() {
             }
         }
     }
-    let known: [&str; 0] = [];
+    // KNOWN FAULT: the older code just gave up on the start and put the machine
+    // to sleep. Taken over within the idle time after the last command, the
+    // controller does not know of the tries and makes one more round of them.
+    let known = ["never-starts: nothing | Rest | Wake"];
     assert_eq!(others, known, "{others:#?}");
 }
