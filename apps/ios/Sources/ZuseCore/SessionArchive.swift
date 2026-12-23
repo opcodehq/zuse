@@ -265,6 +265,12 @@ public actor ArchiveStore {
     try save(record, sessionID: sessionID)
     return message
   }
+  public func forgetRequest(_ commandID: String, sessionID: String) throws {
+    var record = try load(sessionID)
+    guard let index = record.pending.firstIndex(where: { $0.id == commandID }) else { return }
+    record.pending[index].request = nil
+    try save(record, sessionID: sessionID)
+  }
   /// Nobody took the message, so another try may ask for something else.
   public func reject(_ commandID: String, sessionID: String, reason: String) throws {
     var record = try load(sessionID)
