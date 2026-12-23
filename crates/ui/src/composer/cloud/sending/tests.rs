@@ -53,21 +53,17 @@ fn an_unanswered_message_stays_in_the_chat_and_never_returns_to_the_draft(
         }
         assert_eq!(chat.draft(cx), "");
         assert_eq!(chat.failure(cx), None);
-        let shown = if queue {
-            chat.queued(cx)
-        } else {
-            chat.echoed(cx).into_iter().map(|(_, text)| text).collect()
-        };
+        // In the chat, or behind the running turn: once.
+        let mut shown: Vec<_> = chat.echoed(cx).into_iter().map(|(_, text)| text).collect();
+        shown.extend(chat.queued(cx));
         assert_eq!(shown, ["Look at this"]);
         assert!(handed(&mut chat, cx).is_empty(), "one message, one hand-over");
         // The same after the chat was closed and opened again.
         chat.reopen(cx);
         chat.say(cx);
         assert_eq!(chat.draft(cx), "");
-        if !queue {
-            let id = message.submit.message_id.clone();
-            assert_eq!(chat.echoed(cx), [(id, "Look at this".to_owned())]);
-        }
+        let id = message.submit.message_id.clone();
+        assert_eq!(chat.echoed(cx), [(id, "Look at this".to_owned())]);
     }
 }
 
@@ -147,9 +143,9 @@ fn a_message_is_there_when_its_chat_opens_again(cx: &mut gpui::TestAppContext) {
     chat.rows.clear();
     chat.say(cx);
     assert_eq!(chat.draft(cx), "Before the restart");
-    // Once per chat.
+    // The chat is read once.
     chat.composer.update(cx, |c, cx| c.watch_outbox(cx));
-    assert!(chat.next(cx).is_none());
+    assert!(std::iter::from_fn(|| chat.next(cx)).all(|asked| asked["method"] != methods::OUTBOX_WATCH));
 }
 
 /// A message that comes back brings its files: the engine kept them.

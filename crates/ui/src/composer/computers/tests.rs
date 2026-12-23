@@ -546,14 +546,14 @@ fn a_message_to_a_sleeping_cloud_intern_shows_and_goes_to_the_server_at_once(
     settle(cx, &runtime);
     let sent = submitted(&mut server_requests);
     assert_eq!(sent.len(), 1, "sent without waiting for the computer");
-    assert_eq!(sent[0]["text"], "yoo");
-    assert_eq!(sent[0]["intent"], "run");
-    assert_eq!(sent[0]["conversation"]["chatId"], "session");
+    assert_eq!(sent[0]["submit"]["content"]["text"], "yoo");
+    assert_eq!(sent[0]["submit"]["intent"], "run");
+    assert_eq!(sent[0]["conversation"]["sessionId"], "session");
     assert_eq!(
-        sent[0]["conversation"]["cloud"]["workspaceId"],
+        sent[0]["conversation"]["workspaceId"],
         "seo-computer"
     );
-    let message = sent[0]["id"].as_str().unwrap().to_owned();
+    let message = sent[0]["submit"]["messageId"].as_str().unwrap().to_owned();
     state.read_with(cx, |s, _| {
         assert!(
             s.pending_echoes().iter().any(|echo| echo.id == message),
@@ -658,10 +658,10 @@ fn a_message_through_a_long_wake_goes_once_and_never_reads_not_delivered(
     settle(cx, &runtime);
     let sent = submitted(&mut wake_requests);
     assert_eq!(sent.len(), 1, "sent while it sleeps");
-    assert_eq!(sent[0]["text"], asked);
-    assert_eq!(sent[0]["intent"], "run", "never held for a turn");
-    assert_eq!(sent[0]["settings"]["model"], "claude-haiku-4-5");
-    let message = sent[0]["id"].as_str().unwrap().to_owned();
+    assert_eq!(sent[0]["submit"]["content"]["text"], asked);
+    assert_eq!(sent[0]["submit"]["intent"], "run", "never held for a turn");
+    assert_eq!(sent[0]["submit"]["settings"]["model"], "claude-haiku-4-5");
+    let message = sent[0]["submit"]["messageId"].as_str().unwrap().to_owned();
     assert_ne!(message, "earlier");
 
     // The wake takes longer than the grace: Send was 200 s ago.

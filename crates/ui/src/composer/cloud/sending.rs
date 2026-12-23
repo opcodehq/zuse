@@ -28,8 +28,9 @@ use zuse_protocol::methods::outbox::{Conversation, LocalFile, Row, RowState, Wat
 const LOOK_AGAIN: Duration = Duration::from_secs(1);
 
 /// Messages on their way back into a draft, in any window: one composer
-/// does it. `true` once its draft has the text, so nothing puts it there
-/// twice while the engine still lists the row.
+/// does it (`false`). `true`: a draft has the text and the engine did not
+/// hear so; whoever sees the row next only tells it, so nothing puts the
+/// text there twice.
 static RETURNING: LazyLock<Mutex<HashMap<String, bool>>> = LazyLock::new(Mutex::default);
 fn returning() -> std::sync::MutexGuard<'static, HashMap<String, bool>> {
     RETURNING.lock().unwrap_or_else(PoisonError::into_inner)
@@ -648,7 +649,10 @@ impl Composer {
                     return;
                 }
                 // Its draft has it; the engine didn't hear so yet.
-                Some(true) => true,
+                Some(true) => {
+                    returning.insert(id.clone(), false);
+                    true
+                }
                 None => {
                     returning.insert(id.clone(), false);
                     false
@@ -699,11 +703,11 @@ impl Composer {
                     returning().remove(&id);
                     return;
                 }
-                returning().insert(id.clone(), true);
             }
             // Only a draft that is on disk lets the engine forget the message.
             loop {
                 let Ok(safe) = this.update(cx, |this, cx| this.drafts_are_safe(&scope, cx)) else {
+                    returning().insert(id.clone(), true);
                     return;
                 };
                 if safe.await {
@@ -716,6 +720,7 @@ impl Composer {
                     returning().remove(&id);
                 }
                 Err(error) => {
+                    returning().insert(id.clone(), true);
                     tracing::warn!(%chat, message = %id, %error, "a returned message could not be acknowledged");
                 }
             }
