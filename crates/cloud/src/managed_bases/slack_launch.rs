@@ -68,6 +68,7 @@ async fn a_slack_request_launches_a_server_admitted_chat_like_the_desktop() {
         include_str!("../../migrations/0023_managed_base_admission_lock.sql"),
         include_str!("../../migrations/0025_admission_read_batch.sql"),
         include_str!("../../migrations/0026_task_command_admission.sql"),
+        crate::runtime::messages::MIGRATION,
         include_str!("../../migrations/0031_machine_images.sql"),
         include_str!("../../migrations/0034_runtime_releases.sql"),
     ] {

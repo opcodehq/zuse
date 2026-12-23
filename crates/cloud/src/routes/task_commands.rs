@@ -16,34 +16,23 @@ pub(super) struct SessionsQuery {
 pub(super) struct AssetQuery {
     offset: Option<usize>,
 }
-/// See [`zuse_protocol::cloud_runtime_updates::QUEUE_WHILE_WAITING`].
-#[derive(Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct SubmitQuery {
-    #[serde(default)]
-    queue_while_waiting: bool,
-}
-
+/// `queueWhileWaiting` ([`zuse_protocol::cloud_runtime_updates::QUEUE_WHILE_WAITING`])
+/// is still sent by released apps. Every message waits for its computer now,
+/// so it says nothing.
 pub(super) async fn submit(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path(id): Path<String>,
-    Query(query): Query<SubmitQuery>,
     Json(request): Json<zuse_protocol::cloud_task_commands::Request>,
 ) -> Result<Json<Value>, ApiError> {
     let access = state.access(&headers, AccessKind::Content).await?;
     let session = request.session_id.clone();
-    let options = crate::runtime::task_commands::Submit {
-        queue_while_waiting: query.queue_while_waiting,
-        slack: false,
-        agent: false,
-    };
     let response = match runtime(&state)?
         .task_command_submit_with(
             &id,
             &access,
             request,
-            options,
+            crate::runtime::messages::Origin::App,
             chrono::Utc::now().timestamp_millis(),
         )
         .await
@@ -109,6 +98,46 @@ pub(super) async fn sessions(
     Ok(Json(
         runtime(&state)?
             .task_command_sessions(&id, &access, after)
+            .await?,
+    ))
+}
+pub(super) async fn settings(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((id, session)): Path<(String, String)>,
+) -> Result<Json<zuse_protocol::messages::SettingsView>, ApiError> {
+    let access = state.access(&headers, AccessKind::Content).await?;
+    Ok(Json(
+        runtime(&state)?
+            .conversation_settings(&id, &access, &session)
+            .await?,
+    ))
+}
+pub(super) async fn pick_settings(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((id, session)): Path<(String, String)>,
+    Json(pick): Json<zuse_protocol::messages::SettingsPick>,
+) -> Result<Json<zuse_protocol::messages::SettingsView>, ApiError> {
+    let access = state.access(&headers, AccessKind::Content).await?;
+    let now = chrono::Utc::now().timestamp_millis();
+    Ok(Json(
+        runtime(&state)?
+            .pick_settings(&id, &access, &session, &pick, now)
+            .await?,
+    ))
+}
+/// A pick an earlier app made on the computer itself.
+pub(super) async fn computer_pick(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(report): Json<zuse_protocol::messages::ComputerPick>,
+) -> Result<Json<zuse_protocol::messages::SettingsView>, ApiError> {
+    let now = chrono::Utc::now().timestamp_millis();
+    Ok(Json(
+        runtime(&state)?
+            .runtime_pick_settings(&id, runtime_bearer(&headers)?, &report, now)
             .await?,
     ))
 }

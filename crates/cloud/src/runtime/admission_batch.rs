@@ -161,16 +161,13 @@ task_action AS (
  SELECT w.workspace_id,e.command_id,w.initial_session_id,p->>'actorId',p#>>'{command,requestDigest}','submit',p#>'{command,acceptance}',(j->>'now')::bigint
  FROM workspace w JOIN task_envelope e USING(workspace_id) CROSS JOIN task_input RETURNING workspace_id,command_id
 ),
-task_execution AS (
- INSERT INTO zuse_rust_task_command_execution(workspace_id,command_id,session_id,message_id,fingerprint,state,presentation_ciphertext,created_at,updated_at)
- SELECT w.workspace_id,a.command_id,w.initial_session_id,j->>'turnId',p#>>'{command,envelope,fingerprint}','queued',p#>>'{command,presentationCiphertext}',(j->>'now')::bigint,(j->>'now')::bigint
- FROM workspace w JOIN task_action a USING(workspace_id) CROSS JOIN task_input RETURNING workspace_id
-)
+"#
+    ) + super::messages::transitions::LAUNCH
+        + r#"
 SELECT to_jsonb(w) FROM workspace w JOIN job ON job.resource_id=w.workspace_id
  JOIN task_session s USING(workspace_id) CROSS JOIN task_input
  WHERE p->'command'='null'::jsonb OR EXISTS(SELECT 1 FROM task_execution e WHERE e.workspace_id=w.workspace_id)
 "#
-    )
 });
 
 impl RuntimeControl {

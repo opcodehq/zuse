@@ -334,6 +334,7 @@ impl RuntimeControl {
                 payload: Payload::Interrupt { .. } | Payload::StopBackgroundTask { .. },
                 ..
             } | wire::Action::Delete { .. }
+                | wire::Action::Dismiss { .. }
                 | wire::Action::CancelEdit { .. }
                 | wire::Action::PauseQueue { paused: true }
         ) {
@@ -347,11 +348,7 @@ impl RuntimeControl {
                 &target,
                 authorized,
                 &request,
-                task_commands::Submit {
-                    queue_while_waiting: true,
-                    slack: false,
-                    agent: true,
-                },
+                super::messages::Origin::Thread,
                 now,
             )
             .await?;

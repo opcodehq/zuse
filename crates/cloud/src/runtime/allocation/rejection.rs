@@ -215,7 +215,7 @@ impl RuntimeControl {
         }
         // Without a retained machine and disk there is nothing to sleep:
         // dropping the transaction keeps the job as it was.
-        let Some((alive, _)) = super::super::lifecycle::backstop::force_sleep_tx(
+        let Some(slept) = super::super::lifecycle::backstop::force_sleep_tx(
             &mut tx,
             row,
             job.generation,
@@ -232,7 +232,7 @@ impl RuntimeControl {
             status_code=row["status_code"].as_str().unwrap_or(""),
             runtime_state=row["runtime_state"].as_str().unwrap_or(""),
             storage=row["request_config"]["rustStorageEnrollment"]["phase"].as_str().unwrap_or(""),
-            runtime_alive=alive,
+            runtime_alive=slept.alive,
             "Cloud start enrolled a runtime that never came online before its deadline; computer slept");
         super::super::lifecycle::wakeup::send();
         Ok(true)

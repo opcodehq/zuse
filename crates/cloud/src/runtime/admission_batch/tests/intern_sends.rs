@@ -95,6 +95,7 @@ fn queued(session: &str, cid: &str, wake: w::WakePolicy) -> w::Request {
                 source: None,
             },
             hold_for_turn_end: true,
+            join_turn: false,
         },
         wake,
     }
@@ -198,26 +199,23 @@ impl Env<'_> {
     }
 }
 
-/// The wake is not started for a message that would not run anyway: an
-/// earlier one still waits for the person's review.
-async fn a_message_behind_a_review_does_not_wake_the_computer(env: &Env<'_>) {
+/// An interrupted message never holds the ones after it, also one an older
+/// server left for a person to review.
+async fn a_message_after_an_interrupted_one_wakes_the_computer(env: &Env<'_>) {
     let id = "intern-queue-review";
-    env.send(id, run(id, "review-first", &[], false), env.now)
-        .await
-        .unwrap();
     env.asleep(id, "paused").await;
-    let marked = sqlx::query("UPDATE zuse_rust_task_command_execution SET state='outcome-unknown',unknown_reviewed=false WHERE workspace_id=$1 AND message_id='review-first-message'")
+    sqlx::query("UPDATE zuse_rust_task_command_execution SET state='outcome-unknown',unknown_reviewed=false WHERE workspace_id=$1")
         .bind(id)
         .execute(env.owner)
         .await
         .unwrap();
-    assert_eq!(marked.rows_affected(), 1);
     let session = format!("session:{id}");
     let request = queued(&session, "review-queue", w::WakePolicy::PreserveSleep);
     let accepted = env.send(id, request, env.now).await.unwrap();
     assert_eq!(accepted["durablyAdmitted"], true);
+    assert_eq!(wakes(env.pool, id).await.len(), 1);
     env.drain(id, env.now + 1).await;
-    assert!(wakes(env.pool, id).await.is_empty());
+    assert_eq!(env.queue_state(id, "review-queue").await, "claimed");
 }
 
 /// Another agent's queued message still waits for the computer's next wake.
@@ -225,13 +223,15 @@ async fn an_agents_message_does_not_wake_the_computer(env: &Env<'_>) {
     let id = "intern-queue-agent";
     env.asleep(id, "paused").await;
     let session = format!("session:{id}");
-    let options = crate::runtime::task_commands::Submit {
-        agent: true,
-        ..Default::default()
-    };
     let request = queued(&session, "agent-queue", w::WakePolicy::PreserveSleep);
     env.control
-        .task_command_submit_with(id, env.access, request, options, env.now)
+        .task_command_submit_with(
+            id,
+            env.access,
+            request,
+            crate::runtime::messages::Origin::Thread,
+            env.now,
+        )
         .await
         .unwrap();
     env.drain(id, env.now + 1).await;
@@ -472,7 +472,7 @@ pub(super) async fn exercise(
     }
     case!(a_queued_message_wakes_a_sleeping_computer);
     case!(a_message_is_kept_when_its_computer_cannot_wake_yet);
-    case!(a_message_behind_a_review_does_not_wake_the_computer);
+    case!(a_message_after_an_interrupted_one_wakes_the_computer);
     case!(an_agents_message_does_not_wake_the_computer);
     case!(a_send_without_capacity_starts_no_computer);
     case!(a_steer_on_a_message_already_sent_is_answered);

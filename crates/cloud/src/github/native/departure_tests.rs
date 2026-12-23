@@ -100,6 +100,7 @@ async fn departure_closes_gateway_and_rejects_queued_author(
         complete_swap_token: None,
         storage_incarnation_id: "disk".into(),
         after_revision: None,
+        settings_after: None,
         wait_ms: None,
         control_only: false,
         max_items: Some(1),

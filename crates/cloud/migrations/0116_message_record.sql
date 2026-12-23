@@ -1,0 +1,49 @@
+-- One record per message (internal-docs/foundation/one-message-pipeline.md).
+-- The queue row is the message; its execution row is the latest attempt.
+-- What a message is doing is derived from these facts, never stored twice.
+ALTER TABLE zuse_rust_task_command_queue
+    -- Why it waits, as a code from runtime/messages/held.rs.
+    ADD COLUMN IF NOT EXISTS held_reason text,
+    -- Who sent it: app, chat, thread, pull-request, launch.
+    ADD COLUMN IF NOT EXISTS origin text,
+    ADD COLUMN IF NOT EXISTS attempt integer NOT NULL DEFAULT 1 CHECK(attempt > 0),
+    -- Why the attempt before this one ended, when this one is a retry.
+    ADD COLUMN IF NOT EXISTS retry_cause text,
+    -- Its computer could not wake for it yet: the drain asks again, once.
+    ADD COLUMN IF NOT EXISTS wake_owed boolean NOT NULL DEFAULT false,
+    ADD COLUMN IF NOT EXISTS cancelled_at bigint;
+ALTER TABLE zuse_rust_task_command_execution
+    ADD COLUMN IF NOT EXISTS delivered_at bigint,
+    ADD COLUMN IF NOT EXISTS started_at bigint,
+    ADD COLUMN IF NOT EXISTS finished_at bigint,
+    -- Interrupted, and nobody has retried or dismissed it yet.
+    ADD COLUMN IF NOT EXISTS notice_open boolean NOT NULL DEFAULT false;
+
+-- A message sent at once never waited in the queue: no queue event for it.
+DROP TRIGGER IF EXISTS zuse_rust_task_command_queue_event ON zuse_rust_task_command_queue;
+CREATE TRIGGER zuse_rust_task_command_queue_event AFTER UPDATE ON zuse_rust_task_command_queue
+    FOR EACH ROW EXECUTE FUNCTION zuse_rust_task_command_event();
+DROP TRIGGER IF EXISTS zuse_rust_task_command_queue_added ON zuse_rust_task_command_queue;
+CREATE TRIGGER zuse_rust_task_command_queue_added AFTER INSERT ON zuse_rust_task_command_queue
+    FOR EACH ROW WHEN (NEW.state <> 'claimed') EXECUTE FUNCTION zuse_rust_task_command_event();
+-- Delivery alone changes nothing an app shows today.
+DROP TRIGGER IF EXISTS zuse_rust_task_command_execution_event ON zuse_rust_task_command_execution;
+CREATE TRIGGER zuse_rust_task_command_execution_event AFTER UPDATE ON zuse_rust_task_command_execution
+    FOR EACH ROW WHEN (OLD.delivered_at IS NOT DISTINCT FROM NEW.delivered_at) EXECUTE FUNCTION zuse_rust_task_command_event();
+DROP TRIGGER IF EXISTS zuse_rust_task_command_execution_added ON zuse_rust_task_command_execution;
+CREATE TRIGGER zuse_rust_task_command_execution_added AFTER INSERT ON zuse_rust_task_command_execution
+    FOR EACH ROW EXECUTE FUNCTION zuse_rust_task_command_event();
+
+DO $grants$
+DECLARE app_role text := 'zuse_cloud_' || split_part(current_schema(), '_', 2);
+BEGIN
+    IF current_schema() IN ('zuse_staging', 'zuse_production')
+       AND EXISTS (SELECT FROM pg_roles WHERE rolname = app_role) THEN
+        EXECUTE format(
+            'GRANT SELECT (held_reason, origin, attempt, retry_cause, wake_owed, cancelled_at), INSERT (held_reason, origin, attempt, retry_cause, wake_owed, cancelled_at), UPDATE (held_reason, origin, attempt, retry_cause, wake_owed, cancelled_at) ON zuse_rust_task_command_queue TO %I',
+            app_role);
+        EXECUTE format(
+            'GRANT SELECT (delivered_at, started_at, finished_at, notice_open), INSERT (delivered_at, started_at, finished_at, notice_open), UPDATE (delivered_at, started_at, finished_at, notice_open) ON zuse_rust_task_command_execution TO %I',
+            app_role);
+    END IF;
+END $grants$;

@@ -1,0 +1,170 @@
+{
+  "run": {
+    "commandId": "message-1",
+    "sessionId": "session-1",
+    "action": {
+      "type": "queue",
+      "queueId": "message-1",
+      "messageId": "message-1",
+      "input": {
+        "runSelection": {
+          "harness": "codex",
+          "model": "gpt-6.3-astra",
+          "reasoning": "high",
+          "modelOptions": {},
+          "sandbox": "workspace-write",
+          "plan": true
+        },
+        "text": "Fix the build",
+        "attachments": [],
+        "fileRefs": [],
+        "skillRefs": [],
+        "annotations": [],
+        "asGoal": false
+      },
+      "holdForTurnEnd": false
+    },
+    "wake": "explicit-resume"
+  },
+  "queue": {
+    "commandId": "message-1",
+    "sessionId": "session-1",
+    "action": {
+      "type": "queue",
+      "queueId": "message-1",
+      "messageId": "message-1",
+      "input": {
+        "runSelection": {
+          "harness": "codex",
+          "model": "gpt-6.3-astra",
+          "reasoning": "high",
+          "modelOptions": {},
+          "sandbox": "workspace-write",
+          "plan": true
+        },
+        "text": "Fix the build",
+        "attachments": [],
+        "fileRefs": [],
+        "skillRefs": [],
+        "annotations": [],
+        "asGoal": false
+      },
+      "holdForTurnEnd": true
+    },
+    "wake": "explicit-resume"
+  },
+  "join-turn": {
+    "commandId": "message-1",
+    "sessionId": "session-1",
+    "action": {
+      "type": "queue",
+      "queueId": "message-1",
+      "messageId": "message-1",
+      "input": {
+        "runSelection": {
+          "harness": "codex",
+          "model": "gpt-6.3-astra",
+          "reasoning": "high",
+          "modelOptions": {},
+          "sandbox": "workspace-write",
+          "plan": true
+        },
+        "text": "Fix the build",
+        "attachments": [],
+        "fileRefs": [],
+        "skillRefs": [],
+        "annotations": [],
+        "asGoal": false
+      },
+      "holdForTurnEnd": false,
+      "joinTurn": true
+    },
+    "wake": "explicit-resume"
+  },
+  "retry": {
+    "commandId": "click-1",
+    "sessionId": "session-1",
+    "wake": "explicit-resume",
+    "action": {
+      "type": "retry",
+      "messageId": "message-1"
+    }
+  },
+  "dismiss": {
+    "commandId": "click-1",
+    "sessionId": "session-1",
+    "wake": "preserve-sleep",
+    "action": {
+      "type": "dismiss",
+      "messageId": "message-1"
+    }
+  },
+  "remove": {
+    "commandId": "click-1",
+    "sessionId": "session-1",
+    "wake": "preserve-sleep",
+    "action": {
+      "type": "delete",
+      "queueId": "queue-1",
+      "revision": 3
+    }
+  },
+  "move": {
+    "commandId": "click-1",
+    "sessionId": "session-1",
+    "wake": "preserve-sleep",
+    "action": {
+      "type": "move",
+      "queueId": "queue-1",
+      "revision": 3,
+      "toIndex": 0
+    }
+  },
+  "send-now": {
+    "commandId": "click-1",
+    "sessionId": "session-1",
+    "wake": "explicit-resume",
+    "action": {
+      "type": "send-now",
+      "queueId": "queue-1",
+      "revision": 3
+    }
+  },
+  "steer-now": {
+    "commandId": "click-1",
+    "sessionId": "session-1",
+    "wake": "preserve-sleep",
+    "action": {
+      "type": "steer-now",
+      "queueId": "queue-1",
+      "revision": 3,
+      "explicit": true
+    }
+  },
+  "edit": {
+    "commandId": "click-1",
+    "sessionId": "session-1",
+    "wake": "preserve-sleep",
+    "action": {
+      "type": "edit",
+      "queueId": "queue-1",
+      "revision": 3,
+      "input": {
+        "runSelection": {
+          "harness": "codex",
+          "model": "gpt-6.3-astra",
+          "reasoning": "high",
+          "modelOptions": {},
+          "sandbox": "workspace-write",
+          "plan": true
+        },
+        "text": "Fix the build",
+        "attachments": [],
+        "fileRefs": [],
+        "skillRefs": [],
+        "annotations": [],
+        "asGoal": false
+      }
+    }
+  }
+}

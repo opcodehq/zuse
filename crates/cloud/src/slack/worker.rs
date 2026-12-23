@@ -1,4 +1,5 @@
 use super::*;
+use crate::runtime::messages::{NewMessage, Origin};
 use sqlx::Row;
 use zuse_cloud_runtime::mailbox::CommandKey;
 use zuse_protocol::{
@@ -810,36 +811,20 @@ impl Slack {
                 return self.answered(e, token).await;
             }
             let text = server_request_text(e)?;
-            let request = wire::Request {
-                command_id: command.clone(),
-                session_id: session.into(),
-                wake: wire::WakePolicy::ExplicitResume,
-                action: wire::Action::Queue {
-                    queue_id: command,
-                    message_id: message.clone(),
-                    input: wire::Input {
-                        run_selection: None,
-                        text,
-                        attachments: vec![],
-                        computer_files: vec![],
-                        file_refs: vec![],
-                        skill_refs: vec![],
-                        annotations: vec![],
-                        as_goal: false,
-                        // The Slack label, shown by computers that read it.
-                        source: Some(source.clone()),
-                    },
-                    hold_for_turn_end: false,
-                },
-            };
             runtime
-                .task_command_submit_with(
+                .accept_message(
                     workspace,
                     access,
-                    request,
-                    crate::runtime::task_commands::Submit {
-                        slack: true,
-                        ..Default::default()
+                    NewMessage {
+                        session: session.into(),
+                        command,
+                        id: message.clone(),
+                        // The Slack label, shown by computers that read it.
+                        input: wire::Input {
+                            source: Some(source.clone()),
+                            ..wire::Input::text(text)
+                        },
+                        origin: Origin::Chat,
                     },
                     now(),
                 )

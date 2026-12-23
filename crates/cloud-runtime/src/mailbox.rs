@@ -156,6 +156,40 @@ pub trait Executor: Send + Sync {
     ) -> Result<zuse_protocol::intern_relay::Reply> {
         Err(reject("intern-call-unsupported"))
     }
+    /// Bring this computer's copy of a conversation's settings up to date.
+    /// `false`: it has no such conversation yet.
+    async fn apply_settings(&self, _view: &zuse_protocol::messages::SettingsView) -> Result<bool> {
+        Ok(true)
+    }
+}
+/// The settings the server sent and this process still has to apply.
+#[derive(Default)]
+struct Settings {
+    /// The newest revision read; 0 asks for everything once per process.
+    after: i64,
+    waiting: BTreeMap<String, zuse_protocol::messages::SettingsView>,
+}
+impl Settings {
+    /// Never holds up the messages behind it: each carries its own settings.
+    async fn apply(
+        &mut self,
+        executor: &dyn Executor,
+        changed: Vec<zuse_protocol::messages::SettingsView>,
+    ) {
+        for view in changed {
+            self.after = self.after.max(view.revision);
+            self.waiting.insert(view.session_id.clone(), view);
+        }
+        for (session, view) in std::mem::take(&mut self.waiting) {
+            match executor.apply_settings(&view).await {
+                Ok(true) => {}
+                Ok(false) => {
+                    self.waiting.insert(session, view);
+                }
+                Err(error) => tracing::warn!(%session, %error, "conversation settings not applied"),
+            }
+        }
+    }
 }
 pub struct CommandKey(Zeroizing<[u8; 32]>);
 impl CommandKey {
@@ -358,12 +392,23 @@ pub struct Mailbox {
 /// How this runtime process began. After a planned in-place update swap the
 /// previous process stopped at a boundary it chose: execution was closed, so
 /// a command it admitted but never claimed did not reach an agent and is
-/// carried, not declared lost. After any other start (a crash, a cold boot)
-/// that cannot be known, and such a command is quarantined.
+/// carried, not declared lost.
+///
+/// The claim is durable, so the same holds after any restart on this disk; but
+/// after a crash or a cold boot the server may have given such a command up,
+/// and offered it again. It is carried then only when the server says it keeps
+/// them ([`Start::Redeliver`]), and quarantined otherwise.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Start {
     Cold,
     AfterUpdateSwap,
+    Redeliver,
+}
+impl Start {
+    /// Whether an unclaimed command is carried.
+    pub(crate) fn carries(self) -> bool {
+        self != Self::Cold
+    }
 }
 // Captured by the guest's single-threaded main, before it clears the environment.
 static STARTUP_SWAP_TOKEN: std::sync::OnceLock<std::sync::Mutex<Option<String>>> =
@@ -378,9 +423,15 @@ pub fn initialize_swap_token(token: Option<String>) {
 
 /// How this process began: the previous runtime execs its successor with a
 /// swap token only from a planned in-place update swap.
-pub fn process_start() -> Start {
+pub fn process_start(bootstrap: &CloudRuntimeBootstrap) -> Start {
     if STARTED_BY_UPDATE_SWAP.get().copied().unwrap_or(false) {
         Start::AfterUpdateSwap
+    } else if bootstrap
+        .extra
+        .get(zuse_protocol::cloud_task_commands::REDELIVER_FIELD)
+        == Some(&json!(true))
+    {
+        Start::Redeliver
     } else {
         Start::Cold
     }
@@ -423,7 +474,7 @@ impl Mailbox {
                 .zuse_account_id
                 .strip_prefix("organization:")
                 .map(str::to_owned),
-            start: process_start(),
+            start: process_start(bootstrap),
             push: zuse_rpc::cloud::command_push().clone(),
         })
     }
@@ -492,18 +543,25 @@ impl Mailbox {
                     && lease.storage_incarnation_id == self.incarnation,
                 "runtime-receipt-invalid"
             );
-            // A planned update swap closed execution before the previous
-            // process stopped, so a command it was still admitting never
-            // reached an agent: admit it again under its identity (the queue
-            // keeps one entry per command) instead of losing it (ZUSE-303).
-            if self.start == Start::AfterUpdateSwap
+            // Leased to this computer before it was started again: the server
+            // leases it once more under this generation.
+            if self.start == Start::Redeliver
+                && (lease.runtime_generation < self.generation
+                    || lease.provider_sandbox_id != self.sandbox)
+            {
+                continue;
+            }
+            // Its admission was cut short: admit it again under its identity
+            // (the queue keeps one entry per command, and one an agent
+            // already got is not run twice) instead of losing it (ZUSE-303).
+            if self.start.carries()
                 && lease.runtime_generation == self.generation
                 && lease.provider_sandbox_id == self.sandbox
             {
                 tracing::info!(
                     command = %lease.command.command_id,
                     kind = %lease.command.kind,
-                    "Message admission interrupted by an update swap; admitting it again"
+                    "Message admission interrupted by a restart; admitting it again"
                 );
                 self.admit_lease(&lease, false).await?;
                 continue;
@@ -880,6 +938,7 @@ impl Mailbox {
         let mut preparing: BTreeMap<String, (String, CancellationToken)> = BTreeMap::new();
         let mut pacer = pacing::Pacer::new(self.push.clone());
         let mut reclaimed = std::collections::BTreeSet::new();
+        let mut settings = Settings::default();
         loop {
             while let Some(Some(done)) = pending.next().now_or_never() {
                 preparing.remove(&done?);
@@ -940,7 +999,7 @@ impl Mailbox {
             // The pacer may have slept across a credential renewal; a lease
             // must present the credential the identity holds now.
             let boot = bootstrap.borrow().clone();
-            let request = json!({"storageIncarnationId":self.incarnation,"waitMs":plan.wait_ms,"controlOnly":control_only,"maxItems":available,"completeSwapToken":self.swap_token.lock().unwrap().clone()});
+            let request = json!({"storageIncarnationId":self.incarnation,"waitMs":plan.wait_ms,"controlOnly":control_only,"maxItems":available,"settingsAfter":settings.after,"completeSwapToken":self.swap_token.lock().unwrap().clone()});
             // Keep the same lease HTTP future alive while preparing earlier
             // commands: dropping its response could lose a committed lease.
             let page = authority.post(
@@ -958,7 +1017,7 @@ impl Mailbox {
                     response=&mut page=>break response,
                 }
             };
-            let page: LeasePage = match response {
+            let mut page: LeasePage = match response {
                 Ok(page) => serde_json::from_value(page)
                     .map_err(|_| anyhow::anyhow!("runtime-mailbox-page-invalid"))?,
                 Err(error) if retry(&error) => {
@@ -967,6 +1026,13 @@ impl Mailbox {
                 }
                 Err(error) => return Err(error),
             };
+            // More may follow a full page.
+            if !page.settings.is_empty() {
+                pacer.wake();
+            }
+            settings
+                .apply(&*self.executor, std::mem::take(&mut page.settings))
+                .await;
             self.swap_token.lock().unwrap().take();
             pacer.leased(page.leases.len());
             pacer.swap_retry(page.swap_retry_after_ms);

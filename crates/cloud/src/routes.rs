@@ -659,6 +659,12 @@ pub fn router(state: AppState, origins: Vec<HeaderValue>) -> Router {
             get(task_commands::sessions),
         )
         .route(
+            "/v1/cloud/workspaces/{id}/conversations/{session}/settings",
+            get(task_commands::settings)
+                .post(task_commands::pick_settings)
+                .layer(DefaultBodyLimit::max(16 * 1024)),
+        )
+        .route(
             "/v1/cloud/workspaces/{id}/assets/chunks",
             post(task_commands::asset_chunk).layer(DefaultBodyLimit::max(768 * 1024)),
         )
@@ -860,6 +866,10 @@ pub fn router(state: AppState, origins: Vec<HeaderValue>) -> Router {
             .route(
                 "/v1/cloud/workspaces/{id}/runtime/background-work",
                 post(task_commands::background_work).layer(DefaultBodyLimit::max(4096)),
+            )
+            .route(
+                "/v1/cloud/workspaces/{id}/runtime/conversation-settings",
+                post(task_commands::computer_pick).layer(DefaultBodyLimit::max(16 * 1024)),
             )
             .route(
                 "/v1/cloud/workspaces/{id}/runtime/agent-models",
@@ -2672,6 +2682,7 @@ async fn command_lease(
         };
         attach_command_authors(&state, &mut page).await;
         if !page.leases.is_empty()
+            || !page.settings.is_empty()
             || page.swap_retry_after_ms.is_some()
             || page.fence_required
             || request

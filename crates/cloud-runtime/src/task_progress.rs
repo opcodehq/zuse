@@ -38,6 +38,9 @@ pub struct Publisher {
     /// The last background-work report said work was live, so the next one
     /// must report its end even when there is nothing left to report.
     background_live: AtomicBool,
+    /// Commands a crashed process left that no agent got: they run once the
+    /// server confirms it still wants them ([`Self::confirm_carried`]).
+    unconfirmed: std::sync::Mutex<Vec<(String, String, String)>>,
 }
 impl Publisher {
     /// Open after a cold start: see [`Self::open_with`].
@@ -75,6 +78,7 @@ impl Publisher {
             fatal: AtomicBool::new(false),
             core: Arc::downgrade(core),
             background_live: AtomicBool::new(false),
+            unconfirmed: std::sync::Mutex::default(),
         });
         // No turn on a cloud computer runs unwatched: one whose agent goes
         // quiet with nothing in flight ends as `stalled` (a long tool call is
@@ -84,6 +88,17 @@ impl Publisher {
         }
         let mut db = out.connect()?;
         db.execute_batch("CREATE TABLE IF NOT EXISTS zuse_task_execution_progress(command_id TEXT PRIMARY KEY,workspace_id TEXT NOT NULL,session_id TEXT NOT NULL,message_id TEXT,fingerprint TEXT NOT NULL,generation INTEGER NOT NULL,disk TEXT NOT NULL,process_nonce TEXT NOT NULL,state TEXT NOT NULL,revision INTEGER NOT NULL,assistant_id TEXT);CREATE UNIQUE INDEX IF NOT EXISTS zuse_task_execution_mid ON zuse_task_execution_progress(workspace_id,session_id,message_id) WHERE message_id IS NOT NULL;CREATE TABLE IF NOT EXISTS zuse_task_execution_outbox(ordinal INTEGER PRIMARY KEY AUTOINCREMENT,command_id TEXT NOT NULL,revision INTEGER NOT NULL,body TEXT NOT NULL,UNIQUE(command_id,revision));")?;
+        // Commands of this computer from before it was started again, that have
+        // no end or an unsent report: this generation settles and reports them.
+        db.execute_batch(
+            "CREATE TABLE IF NOT EXISTS zuse_task_execution_adopted(command_id TEXT PRIMARY KEY);",
+        )?;
+        if start == Start::Redeliver {
+            let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            tx.execute("INSERT OR IGNORE INTO zuse_task_execution_adopted SELECT command_id FROM zuse_task_execution_progress p WHERE workspace_id=?1 AND generation<?2 AND disk=?3 AND (state IN ('queued','starting','running','waiting-input') OR EXISTS(SELECT 1 FROM zuse_task_execution_outbox o WHERE o.command_id=p.command_id))",params![out.workspace,out.generation,out.disk])?;
+            tx.execute("UPDATE zuse_task_execution_progress SET generation=?2 WHERE workspace_id=?1 AND generation<?2 AND disk=?3 AND command_id IN (SELECT command_id FROM zuse_task_execution_adopted)",params![out.workspace,out.generation,out.disk])?;
+            tx.commit()?;
+        }
         // An admission ACK is not proof of execution. A cold process may have
         // died with an admitted local queue entry, so retire that entry before
         // recording uncertainty; opening the preparation gate must never replay it.
@@ -122,12 +137,13 @@ impl Publisher {
         // before it stopped, so a command it admitted that no drain claimed
         // never reached an agent. It is carried, and runs once here, instead
         // of ending "outcome unknown" with no reply (ZUSE-303). A claimed
-        // command keeps the quarantine: its agent may have started it.
-        let (carried, stale): (Vec<_>, Vec<_>) = if start == Start::AfterUpdateSwap {
+        // command keeps the quarantine: its agent may have started it. The
+        // claim is durable, so after a crash the same rule holds.
+        let (carried, stale): (Vec<_>, Vec<_>) = if start.carries() {
             let mut carried = Vec::new();
             let mut lost = Vec::new();
             for row in stale {
-                if carried_across_swap(&db, core, &row)? {
+                if unstarted(&db, core, &row)? {
                     carried.push(row);
                 } else {
                     lost.push(row);
@@ -144,7 +160,10 @@ impl Publisher {
             )?;
             // Open its conversation so the first drain after preparation runs it.
             core.chat_runtime.reopen(session)?;
-            tracing::info!(%command, "Message admitted before an update swap is carried");
+            tracing::info!(%command, "Message admitted before a restart is carried");
+        }
+        if start == Start::Redeliver {
+            *out.unconfirmed.lock().unwrap() = carried;
         }
         for (command, session, fingerprint) in &stale {
             if core.workspace.chat(session)?.is_some() {
@@ -173,6 +192,107 @@ impl Publisher {
                 })
             }))?;
         Ok(out)
+    }
+    /// Ask the server, before any turn may start, whether it still wants what a
+    /// crashed process left unstarted. It may have ended one while this
+    /// computer was away, and offered it to the person again. One it does not
+    /// confirm in time is reported lost instead of run.
+    pub async fn confirm_carried(
+        &self,
+        authority: &Authority,
+        updates: &watch::Receiver<CloudRuntimeBootstrap>,
+        cancel: &CancellationToken,
+    ) -> Result<()> {
+        let carried = std::mem::take(&mut *self.unconfirmed.lock().unwrap());
+        if carried.is_empty() {
+            return Ok(());
+        }
+        let mut db = self.connect()?;
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        for (command, ..) in &carried {
+            self.append_report_tx(&tx, command, ExecutionState::Starting, None, None, true)?;
+        }
+        tx.commit()?;
+        let asked = async {
+            let boot = updates.borrow().clone();
+            crate::preparation::wait_startup_binding(&boot, updates.clone(), cancel).await?;
+            loop {
+                let boot = updates.borrow().clone();
+                match self.flush(authority, &boot).await {
+                    Ok(()) => return Ok(()),
+                    Err(error) if crate::supervisor::retryable(&error) || renewal_fence(&error) => {
+                        tokio::time::sleep(Duration::from_secs(1)).await
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+        };
+        let answered = match tokio::time::timeout(CONFIRM_CARRIED, asked).await {
+            Ok(Ok(())) => true,
+            Ok(Err(error)) => {
+                tracing::warn!(%error, "The server did not confirm the messages left before a restart");
+                false
+            }
+            Err(_) => false,
+        };
+        for row in &carried {
+            let state: String = self.connect()?.query_row(
+                "SELECT state FROM zuse_task_execution_progress WHERE command_id=?1",
+                [&row.0],
+                |r| r.get(0),
+            )?;
+            if !answered || state != "starting" {
+                tracing::warn!(command = %row.0, state, answered, "Message left before a restart does not run");
+                self.give_up(row)?;
+            }
+        }
+        Ok(())
+    }
+    /// This command must never run here. A no-op on one that already ended.
+    fn give_up(&self, (command, session, fingerprint): &(String, String, String)) -> Result<()> {
+        if let Some(core) = self.core.upgrade()
+            && core.workspace.chat(session)?.is_some()
+        {
+            core.chat_runtime
+                .quarantine(session, command, fingerprint)?;
+        }
+        let mut db = self.connect()?;
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        self.append_tx(
+            &tx,
+            command,
+            ExecutionState::OutcomeUnknown,
+            None,
+            Some("runtime-process-lost"),
+        )?;
+        tx.commit()?;
+        self.changed.notify_one();
+        Ok(())
+    }
+    /// The server no longer takes reports for a command from before this
+    /// computer was started again (one it gave up then, as a server without
+    /// redelivery does). Drop them: they would hold up every later report.
+    fn disowned(&self, report: &Progress, error: &anyhow::Error) -> Result<bool> {
+        if error
+            .downcast_ref::<crate::authority::Failure>()
+            .is_none_or(|failure| failure.code != "cloud_task_progress_runtime_fenced")
+        {
+            return Ok(false);
+        }
+        let mut db = self.connect()?;
+        let row: Option<(String, String, String)> = db.query_row("SELECT p.command_id,p.session_id,p.fingerprint FROM zuse_task_execution_progress p JOIN zuse_task_execution_adopted a USING(command_id) WHERE p.command_id=?1",[&report.command_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional()?;
+        let Some(row) = row else {
+            return Ok(false);
+        };
+        self.give_up(&row)?;
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        tx.execute(
+            "DELETE FROM zuse_task_execution_outbox WHERE command_id=?1",
+            [&row.0],
+        )?;
+        tx.commit()?;
+        tracing::warn!(command = %row.0, "Reports dropped: the server gave this message up");
+        Ok(true)
     }
     fn connect(&self) -> Result<Connection> {
         ensure!(self.database.is_file(), "task_progress_storage_missing");
@@ -216,6 +336,10 @@ impl Publisher {
                 "task_progress_identity_conflict"
             );
             return Ok(());
+        }
+        // The next attempt at a message: the ended one lets go of its id.
+        if let Some(message) = message {
+            tx.execute("UPDATE zuse_task_execution_progress SET message_id=NULL WHERE workspace_id=?1 AND session_id=?2 AND message_id=?3 AND state IN ('completed','failed','cancelled','outcome-unknown')",params![self.workspace,payload.session_id,message])?;
         }
         tx.execute("INSERT INTO zuse_task_execution_progress VALUES(?1,?2,?3,?4,?5,?6,?7,?8,'queued',0,NULL)",params![payload.command_id,self.workspace,payload.session_id,message,fingerprint,self.generation,self.disk,PROCESS.as_str()])?;
         self.append_tx(
@@ -465,6 +589,7 @@ impl Publisher {
                 .await;
             match result {
                 Ok(response) => self.acknowledged(&report, &response)?,
+                Err(error) if self.disowned(&report, &error)? => {}
                 // A fence while the runtime renews its credential (a report
                 // already carrying the previous one) is retried with the
                 // credential it holds now, like the mailbox's requests. Ending
@@ -525,13 +650,20 @@ impl Publisher {
                     &boot.runtime_credential,
                     &serde_json::to_value(&report)?,
                 )
-                .await?;
-            self.acknowledged(&report, &response)?;
+                .await;
+            match response {
+                Ok(response) => self.acknowledged(&report, &response)?,
+                Err(error) if self.disowned(&report, &error)? => {}
+                Err(error) => return Err(error),
+            }
         }
         Ok(())
     }
 }
 
+/// How long the first turn after a crash may wait for the server's word on
+/// messages left unstarted.
+const CONFIRM_CARRIED: Duration = Duration::from_secs(30);
 /// A run's liveness tick is every 15 s; a proof older than this means its
 /// task stopped (or never started) and the turn gets no heartbeat.
 const HEARTBEAT_FRESH_MS: i64 = zuse_protocol::cloud_task_commands::TURN_HEARTBEAT_MS;
@@ -606,16 +738,17 @@ fn renewal_fence(error: &anyhow::Error) -> bool {
         .is_some_and(|failure| {
             matches!(
                 failure.code,
-                "workspace_runtime_fenced" | "runtime_authority_fenced"
+                "workspace_runtime_fenced"
+                    | "runtime_authority_fenced"
+                    | "cloud_task_progress_runtime_fenced"
             )
         })
 }
 
-/// Whether a command the previous process admitted is carried across a
-/// planned update swap: nothing claimed it, and its admission either stands
+/// Whether a command the previous process admitted is carried into this one: nothing claimed it, and its admission either stands
 /// (queued here, acknowledged applied) or is replayed by the mailbox (its
 /// receipt has no acknowledgment yet).
-fn carried_across_swap(
+fn unstarted(
     db: &Connection,
     core: &EngineCore,
     (command, session, fingerprint): &(String, String, String),
@@ -856,16 +989,18 @@ mod tests {
     /// update swap replaced it. `ack`: the receipt its mailbox saved (`None`:
     /// still admitting). `claimed`: a drain marked it processed (the swap
     /// fell between drain and turn start).
-    async fn swapped_after_admission(
+    async fn restarted_after_admission(
         dir: &Path,
         ack: Option<&str>,
         claimed: bool,
+        boot: &CloudRuntimeBootstrap,
+        start: Start,
     ) -> (Arc<EngineCore>, Arc<Publisher>) {
         let core = setup(dir).await;
         let database = EngineProfile::legacy_personal(dir, "owner")
             .store_root()
             .join("docs.sqlite3");
-        let progress = Publisher::open(&database, &boot(), &core).unwrap();
+        let progress = Publisher::open(&database, &self::boot(), &core).unwrap();
         let payload = payload(dir);
         progress.register(&payload, "hmac-sha256:fixture").unwrap();
         let entry:zuse_doc::SessionCommandEntry=serde_json::from_value(json!({"id":"command","payload":payload.payload,"issuedBy":"cloud-mailbox:hmac-sha256:fixture","issuedAt":crate::now_ms(),"expiresAt":9007199254740000i64,"status":"pending"})).unwrap();
@@ -897,9 +1032,15 @@ mod tests {
         drop(core);
         drop(progress);
         let reopened = setup(dir).await;
-        let progress =
-            Publisher::open_with(&database, &boot(), &reopened, Start::AfterUpdateSwap).unwrap();
+        let progress = Publisher::open_with(&database, boot, &reopened, start).unwrap();
         (reopened, progress)
+    }
+    async fn swapped_after_admission(
+        dir: &Path,
+        ack: Option<&str>,
+        claimed: bool,
+    ) -> (Arc<EngineCore>, Arc<Publisher>) {
+        restarted_after_admission(dir, ack, claimed, &boot(), Start::AfterUpdateSwap).await
     }
     fn progress_state(progress: &Publisher) -> String {
         progress
@@ -909,6 +1050,149 @@ mod tests {
                 r.get(0)
             })
             .unwrap()
+    }
+    /// The next generation of the same computer, from a server that keeps what
+    /// it had.
+    fn next_boot() -> CloudRuntimeBootstrap {
+        let mut next = boot();
+        next.runtime_generation = 2;
+        next.extra.insert(
+            zuse_protocol::cloud_task_commands::REDELIVER_FIELD.into(),
+            json!(true),
+        );
+        next
+    }
+    type Answer = fn(&Value) -> (axum::http::StatusCode, Value);
+    /// A server that answers every report with `answer`.
+    async fn server(
+        answer: Answer,
+    ) -> (
+        Authority,
+        Arc<std::sync::Mutex<Vec<Value>>>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        let seen: Arc<std::sync::Mutex<Vec<Value>>> = Arc::default();
+        let kept = seen.clone();
+        let app = axum::Router::new().route(
+            "/v1/cloud/workspaces/task/runtime/commands/progress",
+            axum::routing::post(move |axum::Json(body): axum::Json<Value>| {
+                let kept = kept.clone();
+                async move {
+                    kept.lock().unwrap().push(body.clone());
+                    let (status, body) = answer(&body);
+                    (status, axum::Json(body))
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let authority =
+            Authority::new(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+        let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        (authority, seen, task)
+    }
+    async fn confirmed_then_drained(core: &Arc<EngineCore>, progress: &Publisher, answer: Answer) {
+        let (authority, _, task) = server(answer).await;
+        let (_boot, updates) = watch::channel(next_boot());
+        progress
+            .confirm_carried(&authority, &updates, &CancellationToken::new())
+            .await
+            .unwrap();
+        task.abort();
+        core.chat_runtime
+            .complete_preparation(core.chat_runtime.preparation_epoch())
+            .unwrap();
+        core.chat_runtime.drain("session").await.unwrap();
+        for _ in 0..200 {
+            if !matches!(progress_state(progress).as_str(), "starting" | "running") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+    fn accepted(body: &Value) -> (axum::http::StatusCode, Value) {
+        (
+            axum::http::StatusCode::OK,
+            json!({"commandId":body["commandId"],"revision":body["revision"]}),
+        )
+    }
+    /// INVARIANT MSG-9: a computer that crashed with a message no agent got
+    /// runs it once after it starts again, when the server kept it.
+    #[tokio::test]
+    async fn a_crash_before_the_claim_runs_the_message_once_when_the_server_kept_it() {
+        for ack in [Some("applied"), None] {
+            let dir = tempfile::tempdir().unwrap();
+            let (core, progress) =
+                restarted_after_admission(dir.path(), ack, false, &next_boot(), Start::Redeliver)
+                    .await;
+            assert_eq!(progress_state(&progress), "starting", "{ack:?}");
+            confirmed_then_drained(&core, &progress, accepted).await;
+            assert_eq!(progress_state(&progress), "completed", "{ack:?}");
+            core.shutdown().await;
+        }
+    }
+    /// INVARIANT MSG-10: the server ended it while the computer was away and
+    /// may have offered it again, so it must not run here too. The same when
+    /// the server takes no report for it any more.
+    #[tokio::test]
+    async fn a_message_the_server_gave_up_never_runs_after_a_crash() {
+        let ended: Answer = |body| {
+            (
+                axum::http::StatusCode::OK,
+                json!({"commandId":body["commandId"],"revision":1,"state":"outcome-unknown","terminal":true,"superseded":true}),
+            )
+        };
+        let fenced: Answer = |_| {
+            (
+                axum::http::StatusCode::CONFLICT,
+                json!({"error":"cloud_task_progress_runtime_fenced"}),
+            )
+        };
+        for answer in [ended, fenced] {
+            let dir = tempfile::tempdir().unwrap();
+            let (core, progress) = restarted_after_admission(
+                dir.path(),
+                Some("applied"),
+                false,
+                &next_boot(),
+                Start::Redeliver,
+            )
+            .await;
+            confirmed_then_drained(&core, &progress, answer).await;
+            assert_eq!(progress_state(&progress), "outcome-unknown");
+            let doc = core.chat_runtime.reopen("session").unwrap();
+            assert!(doc.doc().read_entries().unwrap().is_empty(), "it never ran");
+            assert!(
+                progress.next().unwrap().is_none(),
+                "nothing holds up the reports after it"
+            );
+            core.shutdown().await;
+        }
+    }
+    /// INVARIANT MSG-12: a claimed message may have run. It is reported
+    /// interrupted under the new generation, never run again by itself. Its
+    /// next attempt takes over the message id.
+    #[tokio::test]
+    async fn a_crash_after_the_claim_reports_the_message_interrupted() {
+        let dir = tempfile::tempdir().unwrap();
+        let (core, progress) = restarted_after_admission(
+            dir.path(),
+            Some("applied"),
+            true,
+            &next_boot(),
+            Start::Redeliver,
+        )
+        .await;
+        assert_eq!(progress_state(&progress), "outcome-unknown");
+        let (authority, seen, task) = server(accepted).await;
+        progress.flush(&authority, &next_boot()).await.unwrap();
+        task.abort();
+        let last = seen.lock().unwrap().last().cloned().unwrap();
+        assert_eq!(last["state"], "outcome-unknown");
+        assert_eq!(last["errorCode"], "runtime-process-lost");
+        let mut again = payload(dir.path());
+        again.command_id = "message:2".into();
+        progress.register(&again, "hmac-sha256:again").unwrap();
+        core.shutdown().await;
     }
     /// INVARIANT UPD-20 (ZUSE-303, 2026-12-22: an image message sent seconds
     /// before an in-place update never ran and got no reply): the swap lands

@@ -49,6 +49,33 @@ pub const SLACK_SESSION_SOURCE_CAPABILITY: &str = "rust-slack-session-source-v1"
 /// The server-sealed launch intent field holding the Slack request a
 /// Slack-created chat launches with. Only the server writes it.
 pub const LAUNCH_SLACK_SOURCE: &str = "slackSource";
+/// The computer settles every message by its claim after any restart on the
+/// same disk: one no agent got runs, one an agent got is reported interrupted.
+/// It takes a message id again as the next attempt, and reads
+/// [`RuntimeBinding::cut_off`]. The server keeps what such a computer already
+/// had across its restarts, and retries what was interrupted by itself.
+pub const MESSAGE_LIFECYCLE_CAPABILITY: &str = "rust-message-lifecycle-v1";
+/// The computer keeps its chats' settings in step with the server's: it takes
+/// changes with its lease poll and sends the server a pick made on it. Without
+/// it, an Intern's own turns see a pick only once a message carries it.
+pub const CONVERSATION_SETTINGS_CAPABILITY: &str = "rust-conversation-settings-v1";
+/// In a computer's bootstrap: the server keeps messages it already delivered
+/// here, so one no agent got may run after a crash too. Without it the server
+/// may have given such a message up, and running it could run it twice.
+pub const REDELIVER_FIELD: &str = "redeliverUnstarted";
+/// Leads the prompt of an attempt after one that was cut off, from the
+/// computer's queue to its agent. The engine takes it off again, so neither
+/// the transcript nor an Intern's request shows it.
+const CUT_OFF_MARK: &str = "[An earlier attempt at this message was cut off.]\n\n";
+pub fn mark_cut_off(prompt: &str) -> String {
+    format!("{CUT_OFF_MARK}{prompt}")
+}
+/// The prompt as it was written, and whether it was marked.
+pub fn unmark_cut_off(prompt: &str) -> (&str, bool) {
+    prompt
+        .strip_prefix(CUT_OFF_MARK)
+        .map_or((prompt, false), |written| (written, true))
+}
 /// The computer accepts a run whose files were uploaded straight to it and
 /// are referenced as paths in the run's attachments.
 pub const DIRECT_UPLOADS_CAPABILITY: &str = "rust-direct-uploads-v1";
@@ -141,6 +168,10 @@ pub struct RunSelection {
     /// servers without breaking version skew.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub payer: Option<crate::cloud_launch::Payer>,
+    /// Plan mode, as the composer showed it. Omitted by older clients: the
+    /// message then runs without it, as it always did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<bool>,
 }
 impl RunSelection {
     /// Whether a queued message chose the same agent, model, reasoning and
@@ -243,6 +274,24 @@ pub struct Input {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<crate::slack::MessageSource>,
 }
+impl Input {
+    /// Text alone, on the conversation's own settings: what chat apps,
+    /// pull request activity and thread reports send.
+    pub fn text(text: String) -> Self {
+        Self {
+            run_selection: None,
+            text,
+            attachments: vec![],
+            computer_files: vec![],
+            file_refs: vec![],
+            skill_refs: vec![],
+            annotations: vec![],
+            as_goal: false,
+            source: None,
+        }
+    }
+}
+pub use crate::messages::{MESSAGE_RECORD_VERSION, MessageRecord, MessageState};
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Request {
@@ -275,6 +324,10 @@ pub enum Action {
         input: Input,
         #[serde(default)]
         hold_for_turn_end: bool,
+        /// Into the running turn when there is one it fits. A server that
+        /// does not know this field leaves the message queued.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        join_turn: bool,
     },
     #[serde(rename_all = "camelCase")]
     Edit {
@@ -312,6 +365,12 @@ pub enum Action {
     PauseQueue { paused: bool },
     #[serde(rename_all = "camelCase")]
     ReviewUnknown { interrupted_command_id: String },
+    /// Try a failed or interrupted message again, as its next attempt.
+    #[serde(rename_all = "camelCase")]
+    Retry { message_id: String },
+    /// Stop showing a failed or interrupted message as open.
+    #[serde(rename_all = "camelCase")]
+    Dismiss { message_id: String },
     #[serde(rename_all = "camelCase")]
     BeginEdit {
         queue_id: String,
@@ -377,6 +436,10 @@ pub struct RuntimeBinding {
     /// Empty or '.' selects the recorded conversation checkout. Other values
     /// must be relative and remain below that checkout after canonicalization.
     pub cwd_relative: String,
+    /// An earlier attempt at this message was cut off and may have done part
+    /// of the work: the agent is told, the transcript is not.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cut_off: bool,
     #[serde(default)]
     pub attachments: Vec<Asset>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -416,6 +479,7 @@ mod steer_selection_tests {
             model_options: Default::default(),
             sandbox: SandboxLevel::WorkspaceWrite,
             payer: None,
+            plan: None,
         };
         edit(&mut selection);
         selection
@@ -435,6 +499,7 @@ mod steer_selection_tests {
             model_options: Default::default(),
             sandbox: SandboxLevel::WorkspaceWrite,
             payer: None,
+            plan: None,
         };
         let mut followup = active.clone();
         followup.reasoning = Some(ReasoningLevel::High);

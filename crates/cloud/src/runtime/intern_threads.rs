@@ -94,7 +94,7 @@ impl RuntimeControl {
         )
         .await?
         {
-            sqlx::query(&format!("INSERT INTO zuse_rust_zapper_thread_reports(child_workspace,command_id,state,error_code,created_at,due_at) SELECT e.workspace_id,e.command_id||':'||e.state,e.state,e.error_code,e.updated_at,$2 FROM zuse_rust_task_command_execution e WHERE e.workspace_id=$1 AND e.state IN ('completed','cancelled','failed','outcome-unknown','waiting-input') AND {TURN_COMMAND} ON CONFLICT DO NOTHING"))
+            sqlx::query(&format!("INSERT INTO zuse_rust_zapper_thread_reports(child_workspace,command_id,state,error_code,created_at,due_at) SELECT e.workspace_id,e.command_id||':'||e.state,e.state,e.error_code,e.updated_at,$2 FROM zuse_rust_task_command_execution e WHERE e.workspace_id=$1 AND e.state IN ('completed','cancelled','failed','outcome-unknown','waiting-input') AND (e.message_id IS NOT NULL OR e.state NOT IN ('failed','outcome-unknown')) AND {TURN_COMMAND} ON CONFLICT DO NOTHING"))
                 .bind(child).bind(now).execute(&mut *tx).await?;
         }
         tx.commit().await?;
@@ -255,32 +255,15 @@ impl RuntimeControl {
             &body,
         );
         let id = format!("zapper-report-{}", hash(&format!("{child}\n{command}")));
-        let request = wire::Request {
-            command_id: id.clone(),
-            session_id: coordinator,
-            action: wire::Action::Queue {
-                queue_id: id.clone(),
-                message_id: format!("{id}-message"),
-                input: wire::Input {
-                    run_selection: None,
-                    text,
-                    attachments: vec![],
-                    computer_files: vec![],
-                    file_refs: vec![],
-                    skill_refs: vec![],
-                    annotations: vec![],
-                    as_goal: false,
-                    source: None,
-                },
-                hold_for_turn_end: false,
-            },
-            wake: wire::WakePolicy::ExplicitResume,
+        let message = super::messages::NewMessage {
+            session: coordinator,
+            command: id.clone(),
+            id: format!("{id}-message"),
+            input: wire::Input::text(text),
+            origin: super::messages::Origin::Thread,
         };
         let result = match Self::computer_access(&row) {
-            Ok(access) => match self
-                .task_command_submit(&parent, &access, request, now)
-                .await
-            {
+            Ok(access) => match self.accept_message(&parent, &access, message, now).await {
                 Ok(_) => {
                     queue_worker_replies(
                         &self.pool,

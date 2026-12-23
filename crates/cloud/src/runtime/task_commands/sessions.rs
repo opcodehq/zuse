@@ -96,7 +96,11 @@ pub(in crate::runtime) fn launch_sandbox(
 impl RuntimeControl {
     /// A registered conversation's sealed metadata: its title and the agent
     /// settings its latest message ran with (admission keeps them current).
-    fn task_session_metadata(&self, row: &Value, session: &Value) -> Result<Value, ApiError> {
+    pub(in crate::runtime) fn task_session_metadata(
+        &self,
+        row: &Value,
+        session: &Value,
+    ) -> Result<Value, ApiError> {
         let id = required(row, "workspace_id")?;
         let owner = required(row, "account_id")?;
         let sid = required(session, "session_id")?;
@@ -113,7 +117,7 @@ impl RuntimeControl {
             "cloud_task_session_unavailable",
         ))
     }
-    fn seal_session_metadata(
+    pub(in crate::runtime) fn seal_session_metadata(
         &self,
         owner: &str,
         id: &str,
@@ -139,7 +143,7 @@ impl RuntimeControl {
     }
     /// Record a new Intern's coordinator before its computer registers it, so
     /// messages to it are kept. `false` for any other conversation.
-    pub(super) async fn expect_coordinator_tx(
+    pub(in crate::runtime) async fn expect_coordinator_tx(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         row: &Value,
@@ -161,7 +165,7 @@ impl RuntimeControl {
         Ok(true)
     }
     /// Whether `session` still waits for its computer to register it.
-    pub(super) async fn session_awaits_computer_tx(
+    pub(in crate::runtime) async fn session_awaits_computer_tx(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         row: &Value,
@@ -386,7 +390,13 @@ impl RuntimeControl {
                 {
                     // The computer has it now, with the start it gave it: the
                     // messages kept for it can go.
-                    let metadata = self.seal_session_metadata(owner, id, session, &json!({}))?;
+                    let entry: Value = sqlx::query_scalar("SELECT to_jsonb(s) FROM zuse_rust_task_command_sessions s WHERE workspace_id=$1 AND session_id=$2")
+                        .bind(id).bind(session).fetch_one(&mut *tx).await?;
+                    let mut metadata = self.task_session_metadata(&row, &entry)?;
+                    if let Some(fields) = metadata.as_object_mut() {
+                        fields.remove(AWAITS_COMPUTER);
+                    }
+                    let metadata = self.seal_session_metadata(owner, id, session, &metadata)?;
                     sqlx::query("UPDATE zuse_rust_task_command_sessions SET metadata_ciphertext=$3,created_at=COALESCE($4,created_at) WHERE workspace_id=$1 AND session_id=$2")
                         .bind(id).bind(session).bind(metadata).bind(started).execute(&mut *tx).await?;
                     self.enqueue_task_drain_tx(&mut tx, &row, session, now)

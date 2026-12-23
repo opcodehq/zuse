@@ -86,6 +86,7 @@ impl WorkspaceView {
                     model_options: config.model_options.clone(),
                     sandbox: config.sandbox,
                     payer: None,
+                    plan: None,
                 },
             ))
         });

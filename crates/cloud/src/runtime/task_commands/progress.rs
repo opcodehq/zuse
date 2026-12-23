@@ -95,7 +95,30 @@ impl RuntimeControl {
         {
             return Err(error("cloud_task_progress_runtime_fenced"));
         }
+        if self.keeps_unstarted(&row) {
+            // A restarted computer may report before it asks for more work.
+            transitions::restarted_tx(&mut tx, id, generation, &report.storage_incarnation_id, now)
+                .await?;
+        }
         let existing:Value=sqlx::query_scalar("SELECT to_jsonb(e) FROM zuse_rust_task_command_execution e WHERE workspace_id=$1 AND command_id=$2 FOR UPDATE").bind(id).bind(&report.command_id).fetch_optional(&mut *tx).await?.ok_or_else(||ApiError::not_found("cloud_task_command_not_found"))?;
+        let ended = matches!(
+            existing["state"].as_str(),
+            Some("completed" | "cancelled" | "failed" | "outcome-unknown")
+        );
+        if ended
+            && existing["fingerprint"] == report.fingerprint
+            && existing["runtime_generation"]
+                .as_i64()
+                .is_some_and(|leased| leased < generation)
+            && self.keeps_unstarted(&row)
+        {
+            // It ended here while its computer was away: that stands, and the
+            // computer must not run it.
+            tx.commit().await?;
+            return Ok(
+                json!({"commandId":report.command_id,"revision":existing["runtime_revision"].as_i64().unwrap_or(0),"state":existing["state"],"terminal":true,"superseded":true}),
+            );
+        }
         if existing["fingerprint"] != report.fingerprint
             || existing["runtime_generation"] != generation
             || existing["storage_incarnation_id"] != report.storage_incarnation_id
@@ -125,7 +148,12 @@ impl RuntimeControl {
             );
         }
         if report.revision <= revision {
-            if report.revision != revision || existing["runtime_report_digest"] != digest {
+            // The digest of a report from before the computer restarted named
+            // its old generation; the same revision is the same report.
+            if report.revision != revision
+                || !(existing["runtime_report_digest"] == digest
+                    || existing["runtime_report_digest"].is_null())
+            {
                 return Err(error("cloud_task_progress_revision_conflict"));
             }
             tx.commit().await?;
@@ -160,14 +188,25 @@ impl RuntimeControl {
         if !transition(existing["state"].as_str().unwrap_or(""), reported) {
             return Err(error("cloud_task_progress_terminal_or_invalid_transition"));
         }
-        let state = serde_json::to_value(reported)
-            .map_err(|_| ApiError::bad_request("cloud_task_progress_invalid"))?;
         // A turn still waiting for the user's answer does no work: repeating
         // that (older computers heartbeat it every minute) is no command
         // write and no activity, so idle sleep is not held off by it.
         let still_waiting = still_waiting(existing["state"].as_str(), reported);
-        sqlx::query("UPDATE zuse_rust_task_command_execution SET state=$3,runtime_revision=$4,runtime_report_digest=$5,turn_id=$6,error_code=$7,updated_at=CASE WHEN $9 THEN updated_at ELSE $8 END WHERE workspace_id=$1 AND command_id=$2")
-            .bind(id).bind(&report.command_id).bind(state.as_str().unwrap_or("outcome-unknown")).bind(report.revision).bind(digest).bind(&report.turn_id).bind(&error_code).bind(now).bind(still_waiting).execute(&mut *tx).await?;
+        let state = transitions::report_tx(
+            &mut *tx,
+            id,
+            transitions::Reported {
+                command: &report.command_id,
+                state: reported,
+                revision: report.revision,
+                digest,
+                turn: report.turn_id.as_deref(),
+                code: error_code.as_deref(),
+                unchanged: still_waiting,
+            },
+            now,
+        )
+        .await?;
         if matches!(
             reported,
             wire::ExecutionState::Running | wire::ExecutionState::WaitingInput
@@ -211,19 +250,27 @@ impl RuntimeControl {
             }
             _ => vec![],
         };
+        let retried = reported.terminal()
+            && !self
+                .retry_lost_tx(&mut tx, &row, std::slice::from_ref(&report.command_id), now)
+                .await?
+                .is_empty();
         if reported.terminal() {
             self.enqueue_task_drain_tx(&mut tx, &row, required(&existing, "session_id")?, now)
                 .await?;
         }
-        self.queue_intern_report_tx(
-            &mut tx,
-            id,
-            &report.command_id,
-            reported,
-            error_code.as_deref(),
-            now,
-        )
-        .await?;
+        // An Intern hears how its thread ended, not that it runs again.
+        if !retried {
+            self.queue_intern_report_tx(
+                &mut tx,
+                id,
+                &report.command_id,
+                reported,
+                error_code.as_deref(),
+                now,
+            )
+            .await?;
+        }
         tx.commit().await?;
         self.notify_task_drain();
         // Object deletes run after commit; the sweep retries a failure.

@@ -3,6 +3,7 @@
 pub(crate) mod avatars;
 pub(crate) mod questions;
 
+use crate::runtime::messages::{NewMessage, Origin};
 use crate::{access::Access, error::ApiError, routes::AppState};
 use serde_json::Value;
 use zuse_protocol::{
@@ -63,35 +64,24 @@ pub(crate) async fn queue_turn(
     source: Option<MessageSource>,
     now: i64,
 ) -> Result<(), ApiError> {
-    let options = crate::runtime::task_commands::Submit {
-        slack: source.is_some(),
-        ..Default::default()
-    };
-    let request = wire::Request {
-        command_id: command.to_owned(),
-        session_id: session.to_owned(),
-        wake: wire::WakePolicy::ExplicitResume,
-        action: wire::Action::Queue {
-            queue_id: command.to_owned(),
-            message_id: message.to_owned(),
-            input: wire::Input {
-                run_selection: None,
-                text,
-                attachments: vec![],
-                computer_files: vec![],
-                file_refs: vec![],
-                skill_refs: vec![],
-                annotations: vec![],
-                as_goal: false,
-                source,
-            },
-            hold_for_turn_end: false,
-        },
-    };
     app.runtime
         .as_ref()
         .ok_or_else(unavailable)?
-        .task_command_submit_with(workspace, access, request, options, now)
+        .accept_message(
+            workspace,
+            access,
+            NewMessage {
+                session: session.to_owned(),
+                command: command.to_owned(),
+                id: message.to_owned(),
+                input: wire::Input {
+                    source,
+                    ..wire::Input::text(text)
+                },
+                origin: Origin::Chat,
+            },
+            now,
+        )
         .await?;
     Ok(())
 }

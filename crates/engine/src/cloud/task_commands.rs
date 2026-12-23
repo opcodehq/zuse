@@ -383,6 +383,7 @@ pub(super) fn normalize(name: &str, p: &Value) -> Result<wire::Request> {
                 .unwrap_or_else(|| format!("message:{command_id}")),
             input: input(p)?,
             hold_for_turn_end: p["holdForTurnEnd"] == true,
+            join_turn: false,
         },
         methods::UPDATE_QUEUED_MESSAGE => wire::Action::Edit {
             queue_id: string(p, "id")?,

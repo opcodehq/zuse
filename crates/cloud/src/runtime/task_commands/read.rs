@@ -133,7 +133,7 @@ impl RuntimeControl {
         }
         let id = required(row, "workspace_id")?;
         let owner = required(row, "account_id")?;
-        let rows:Vec<Value>=sqlx::query_scalar("SELECT to_jsonb(e) FROM ((SELECT * FROM zuse_rust_task_command_execution WHERE workspace_id=$1 AND session_id=$2 AND message_id IS NOT NULL ORDER BY created_at DESC,command_id DESC LIMIT 64) UNION (SELECT * FROM zuse_rust_task_command_execution WHERE workspace_id=$1 AND session_id=$2 AND state='outcome-unknown' AND NOT unknown_reviewed ORDER BY created_at,command_id LIMIT 128))e ORDER BY created_at,command_id")
+        let rows:Vec<Value>=sqlx::query_scalar("SELECT to_jsonb(e) FROM ((SELECT * FROM zuse_rust_task_command_execution WHERE workspace_id=$1 AND session_id=$2 AND message_id IS NOT NULL ORDER BY created_at DESC,command_id DESC LIMIT 64) UNION (SELECT * FROM zuse_rust_task_command_execution WHERE workspace_id=$1 AND session_id=$2 AND state='outcome-unknown' AND (notice_open OR NOT unknown_reviewed) ORDER BY created_at,command_id LIMIT 128))e ORDER BY created_at,command_id")
             .bind(id).bind(session).fetch_all(&mut **tx).await?;
         let mut result = Vec::with_capacity(rows.len());
         for item in rows {
@@ -155,7 +155,10 @@ impl RuntimeControl {
             value["createdAt"] = item["created_at"].clone();
             value["executionState"] = item["state"].clone();
             value["sessionId"] = json!(session);
-            value["unknownReviewed"] = item["unknown_reviewed"].clone();
+            // Released apps offer Retry for an interrupted message only while
+            // it reads as not reviewed.
+            value["unknownReviewed"] =
+                json!(item["unknown_reviewed"] == true && item["notice_open"] != true);
             value["errorCode"] = item["error_code"].clone();
             // Why a failed or unknown turn ended, from the fixed vocabulary
             // only: apps explain it without the provider's text, which never

@@ -83,7 +83,7 @@ impl Memory {
 
 pub(super) const WS: &str = "release-task";
 pub(super) const SESSION: &str = "session-release-task";
-const DISK: &str = "disk:release-task";
+pub(super) const DISK: &str = "disk:release-task";
 
 pub(super) fn access() -> crate::access::Access {
     crate::access::Access {
@@ -150,6 +150,7 @@ pub(super) async fn execute(
         storage_incarnation_id: DISK.into(),
         wait_ms: Some(0),
         after_revision: None,
+        settings_after: None,
     };
     let lease = control
         .command_lease(WS, "runtime-fixture", &request, now)
@@ -324,6 +325,7 @@ pub(super) async fn fixture_as(
         include_str!("../../../../migrations/0023_managed_base_admission_lock.sql"),
         include_str!("../../../../migrations/0025_admission_read_batch.sql"),
         include_str!("../../../../migrations/0026_task_command_admission.sql"),
+        crate::runtime::messages::MIGRATION,
         include_str!("../../../../migrations/0034_runtime_releases.sql"),
         crate::runtime::assets::RELEASE_MIGRATION,
         include_str!("../../../../migrations/0063_direct_attachment_uploads.sql"),
@@ -577,6 +579,7 @@ async fn delivered_attachments_leave_object_storage_and_undelivered_ones_expire(
                     message_id: "m:q-later".into(),
                     input,
                     hold_for_turn_end: true,
+                    join_turn: false,
                 },
                 wake: w::WakePolicy::PreserveSleep,
             },
@@ -610,11 +613,7 @@ async fn delivered_attachments_leave_object_storage_and_undelivered_ones_expire(
             WS,
             &access(),
             request,
-            crate::runtime::task_commands::Submit {
-                queue_while_waiting: true,
-                slack: false,
-                agent: false,
-            },
+            crate::runtime::messages::Origin::App,
             now,
         )
         .await
@@ -722,6 +721,7 @@ async fn leased(control: &RuntimeControl, now: i64) -> Vec<String> {
         storage_incarnation_id: DISK.into(),
         wait_ms: Some(0),
         after_revision: None,
+        settings_after: None,
     };
     control
         .command_lease(WS, "runtime-fixture", &request, now)
@@ -1104,35 +1104,19 @@ async fn directly_uploaded_files_wait_for_a_runtime_that_reads_them() {
     execute(&control, "run:legacy", &[Starting, Completed], now).await;
     let before = mailbox().await;
 
-    // A directly uploaded one: refused before the mailbox. This computer
-    // can't update in place, so the app offers Update computer.
+    // A directly uploaded one waits, holding its file, and says why. This
+    // computer can't update in place, so the app offers Update computer.
     let shot = b"private bytes of shot".to_vec();
     let direct = upload_direct(&control, &objects, "shot", &shot, None, now)
         .await
         .unwrap()["asset"]
         .clone();
-    let refused = control
-        .task_command_submit(WS, &access(), run("run:direct", &[&direct]), now + 1)
-        .await
-        .unwrap_err();
-    assert_eq!(
-        refused.code,
-        zuse_protocol::cloud_runtime_updates::RUNTIME_UPDATE_UNAVAILABLE
-    );
-    assert_eq!(actions("run:direct").await, 0, "nothing admitted");
-    assert_eq!(mailbox().await, before, "nothing for the computer to lease");
-
-    // A current app sends it queued while it waits; it holds its file.
     let accepted = control
         .task_command_submit_with(
             WS,
             &access(),
             run("run:direct-waiting", &[&direct]),
-            crate::runtime::task_commands::Submit {
-                queue_while_waiting: true,
-                slack: false,
-                agent: false,
-            },
+            crate::runtime::messages::Origin::App,
             now + 2,
         )
         .await
@@ -1142,7 +1126,8 @@ async fn directly_uploaded_files_wait_for_a_runtime_that_reads_them() {
         zuse_protocol::cloud_runtime_updates::RUNTIME_UPDATE_UNAVAILABLE
     );
     assert!(control.work_task_drain_for(WS, now + 2).await.unwrap());
-    assert_eq!(mailbox().await, before, "still waiting");
+    assert_eq!(mailbox().await, before, "nothing for the computer to lease");
+    assert_eq!(actions("run:direct-waiting").await, 1, "one admission");
 
     // Update computer finished on a runtime that reads object storage: the
     // waiting message goes out.

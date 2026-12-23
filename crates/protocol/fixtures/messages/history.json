@@ -1,0 +1,86 @@
+{
+  "messageRecordVersion": 1,
+  "messages": [
+    {
+      "messageId": "finished",
+      "sessionId": "session-1",
+      "state": "finished",
+      "waitingForPerson": false,
+      "attempt": 1,
+      "noticeOpen": false,
+      "canRetry": false,
+      "revision": 1,
+      "turnId": "turn-1",
+      "acceptedAt": 1000,
+      "deliveredAt": 1100,
+      "startedAt": 1200,
+      "finishedAt": 9000,
+      "input": {
+        "text": "First",
+        "attachments": []
+      }
+    },
+    {
+      "messageId": "interrupted",
+      "sessionId": "session-1",
+      "state": "interrupted",
+      "outcomeCode": "runtime_lost",
+      "attempt": 4,
+      "retryCause": "runtime_lost",
+      "noticeOpen": true,
+      "canRetry": true,
+      "revision": 7,
+      "acceptedAt": 2000,
+      "input": {
+        "text": "Second",
+        "attachments": []
+      }
+    },
+    {
+      "messageId": "asking",
+      "sessionId": "session-1",
+      "state": "started",
+      "waitingForPerson": true,
+      "attempt": 1,
+      "revision": 1,
+      "acceptedAt": 3000,
+      "input": {
+        "text": "Third",
+        "attachments": []
+      }
+    },
+    {
+      "messageId": "waiting",
+      "sessionId": "session-1",
+      "state": "held",
+      "heldReason": "turn-running",
+      "attempt": 1,
+      "revision": 3,
+      "position": 12,
+      "queueId": "queue-1",
+      "acceptedAt": 4000,
+      "input": {
+        "text": "Fourth",
+        "attachments": []
+      }
+    }
+  ],
+  "conversationSettingsVersion": 1,
+  "conversationSettings": {
+    "sessionId": "session-1",
+    "settings": {
+      "harness": "codex",
+      "model": "gpt-6.3-astra",
+      "reasoning": "high",
+      "modelOptions": {},
+      "sandbox": "workspace-write",
+      "plan": false
+    },
+    "revision": 41,
+    "changedBy": "user-1",
+    "changedAt": 3500,
+    "fixed": [
+      "access"
+    ]
+  }
+}

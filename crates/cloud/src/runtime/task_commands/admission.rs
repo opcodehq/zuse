@@ -1,4 +1,5 @@
 use super::*;
+use crate::runtime::messages;
 use zuse_cloud_runtime::mailbox::CommandKey;
 use zuse_protocol::{
     cloud_commands::{CloudSessionCommand, CommandEnvelope},
@@ -15,33 +16,8 @@ fn human_message(action: &wire::Action) -> bool {
                 | SessionCommandPayload::ChatCommand { .. },
             ..
         } | wire::Action::Queue { .. }
+            | wire::Action::Retry { .. }
     )
-}
-/// How a client's message is admitted.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct Submit {
-    /// The client shows server-queued messages: a run that has to wait for
-    /// its computer (runtime update, Update computer) is queued, not refused.
-    /// See [`updates::QUEUE_WHILE_WAITING`].
-    pub queue_while_waiting: bool,
-    /// The server took this message in through Slack: its input may carry
-    /// the Slack label. Clients may never set one.
-    pub slack: bool,
-    /// Another agent sent this. Its message waits for the computer's next
-    /// wake; a person's queued message wakes the computer.
-    pub agent: bool,
-}
-/// The savepoint a send returns to when its computer can't be woken now, so
-/// the message is kept as a queue row instead of a sealed command.
-const BEFORE_SEND: &str = "zuse_before_send";
-/// Not enough plan, credits or access to run a computer. The sender is told;
-/// every other reason a wake can't start only makes the message wait.
-fn refuses_send(error: &ApiError) -> bool {
-    error.status == axum::http::StatusCode::FORBIDDEN
-}
-/// A queued message answered as waiting for its computer.
-fn still_queued(queue: &str) -> Value {
-    json!({"id":queue,"state":"queued","waitingFor":wire::QUEUE_COMPUTER_ASLEEP})
 }
 impl RuntimeControl {
     pub(super) async fn initialize_task_command_policy_tx(
@@ -210,7 +186,7 @@ impl RuntimeControl {
         request: wire::Request,
         now: i64,
     ) -> Result<Value, ApiError> {
-        self.task_command_submit_with(id, access, request, Submit::default(), now)
+        self.task_command_submit_with(id, access, request, Origin::App, now)
             .await
     }
     pub async fn task_command_submit_with(
@@ -218,7 +194,7 @@ impl RuntimeControl {
         id: &str,
         access: &Access,
         request: wire::Request,
-        options: Submit,
+        origin: Origin,
         now: i64,
     ) -> Result<Value, ApiError> {
         if !self.task_command_delivery_available().await? {
@@ -232,6 +208,7 @@ impl RuntimeControl {
                     | zuse_protocol::session_commands::SessionCommandPayload::StopBackgroundTask { .. },
                 ..
             } | wire::Action::Delete { .. }
+                | wire::Action::Dismiss { .. }
                 | wire::Action::CancelEdit { .. }
                 | wire::Action::PauseQueue { paused: true }
         ) {
@@ -255,7 +232,7 @@ impl RuntimeControl {
         let authorized = fresh.as_ref().map_or(access, |(access, _)| access);
         self.authorize_task_command_row(&row, authorized, true)?;
         let result = self
-            .task_command_submit_tx(&mut tx, &row, authorized, &request, options, now)
+            .task_command_submit_tx(&mut tx, &row, authorized, &request, origin, now)
             .await?;
         tx.commit().await?;
         self.notify_task_drain();
@@ -342,11 +319,11 @@ impl RuntimeControl {
         row: &Value,
         access: &Access,
         request: &wire::Request,
-        options: Submit,
+        origin: Origin,
         now: i64,
     ) -> Result<Value, ApiError> {
         validation::request(request)?;
-        if !options.slack && validation::carries_source(request) {
+        if origin != Origin::Chat && validation::carries_source(request) {
             return Err(ApiError::bad_request(
                 "cloud_task_message_source_not_allowed",
             ));
@@ -355,18 +332,10 @@ impl RuntimeControl {
         let id = required(row, "workspace_id")?;
         let owner = &access.owner_id;
         let session_ok:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM zuse_rust_task_command_sessions WHERE workspace_id=$1 AND session_id=$2 AND state='active')").bind(id).bind(&request.session_id).fetch_one(&mut **tx).await?;
-        let run = matches!(
-            &request.action,
-            wire::Action::Submit {
-                payload: SessionCommandPayload::Run { .. },
-                ..
-            }
-        );
         if !session_ok && !matches!(request.action, wire::Action::CreateSession { .. }) {
-            // A new Intern's conversation is known from its launch, before
-            // its computer registers it: a message to it is kept until then.
-            let message = run || matches!(request.action, wire::Action::Queue { .. });
-            if !message
+            // A new Intern's conversation is known from its launch: a message
+            // to it is kept until its computer has registered it.
+            if !messages::is_message(&request.action)
                 || !self
                     .expect_coordinator_tx(tx, row, &request.session_id, now)
                     .await?
@@ -374,9 +343,6 @@ impl RuntimeControl {
                 return Err(error("cloud_task_session_not_registered"));
             }
         }
-        let awaiting_computer = self
-            .session_awaits_computer_tx(tx, row, &request.session_id)
-            .await?;
         let serialized = zeroize::Zeroizing::new(
             serde_json::to_string(request)
                 .map_err(|_| ApiError::bad_request("cloud_task_command_invalid"))?,
@@ -425,8 +391,6 @@ impl RuntimeControl {
                 .await?;
             return Ok(acceptance);
         }
-        // A run that only has to wait for its computer is queued instead of
-        // refused when the client shows server-queued messages.
         if human_message(&request.action) {
             crate::billing::require_member_capacity(
                 tx,
@@ -465,46 +429,6 @@ impl RuntimeControl {
                     .ok_or_else(missing)?;
             }
         }
-        // Codex deferrals are durable even for a sender without the generic
-        // runtime-wait flag. The desktop must never poll Current and resend.
-        let cli_wait = if !options.queue_while_waiting {
-            if let wire::Action::Submit {
-                payload: SessionCommandPayload::Run { request: run, .. },
-                ..
-            } = &request.action
-            {
-                if let (Some(harness), Some(model)) = (run.harness, run.model.as_deref()) {
-                    matches!(catalogs::cli::require_run(tx,id,harness,model).await,Err(error) if error.code==zuse_protocol::cloud_runtime_updates::CODEX_UPDATING)
-                } else {
-                    false
-                }
-            } else {
-                false
-            }
-        } else {
-            false
-        };
-        let waiting_run = (options.queue_while_waiting || cli_wait)
-            && matches!(
-                &request.action,
-                wire::Action::Submit {
-                    payload: SessionCommandPayload::Run { .. },
-                    ..
-                }
-            );
-        let recreating = super::super::recreation::leases_blocked(row);
-        if recreating && !waiting_run {
-            return Err(error(updates::RECREATING));
-        }
-        if !recreating && super::super::lifecycle::valid_memory_recovery(row) {
-            return Err(error("codex_memory_transport_recovery_required"));
-        }
-        // A restart (Restart, or setup Retry, including one a send started)
-        // brings the runtime back by itself: the message waits for it.
-        let restarting = !recreating && waiting_run && super::super::repair::restarting(row);
-        if !recreating && !restarting && super::super::repair::leases_blocked(row) {
-            return Err(error("runtime_repair_attention_required"));
-        }
         // Every referenced asset is committed under this exact owner/workspace;
         // verification reads encrypted manifest rows, never R2/network under lock.
         match &request.action {
@@ -518,190 +442,37 @@ impl RuntimeControl {
             }
             _ => {}
         }
-        let asleep = !recreating && row["desired_state"] != "ready";
-        let explicit = request.wake == wire::WakePolicy::ExplicitResume;
-        let undo =
-            asleep && explicit && (run || matches!(request.action, wire::Action::SendNow { .. }));
-        if undo {
-            sqlx::query(&format!("SAVEPOINT {BEFORE_SEND}"))
-                .execute(&mut **tx)
-                .await?;
-        }
-        let mut acceptance = if recreating {
-            self.queue_waiting_run_tx(tx, row, access, request, updates::RECREATING, now)
-                .await?
-        } else if restarting {
-            self.queue_waiting_run_tx(tx, row, access, request, updates::RESTARTING, now)
-                .await?
-        } else if awaiting_computer && run {
-            self.queue_waiting_run_tx(tx, row, access, request, wire::QUEUE_COMPUTER_ASLEEP, now)
-                .await?
-        } else if awaiting_computer
-            && let wire::Action::SendNow { queue_id, .. } | wire::Action::SteerNow { queue_id, .. } =
-                &request.action
-        {
-            // Nothing runs there yet: it goes first once the computer has
-            // registered the conversation.
-            still_queued(queue_id)
-        } else if let Some(value) = self
-            .task_queue_action_tx(tx, row, access, request, now)
-            .await?
-        {
-            value
-        } else {
-            match &request.action {
-                wire::Action::Submit {
-                    message_id,
-                    payload,
-                    attachments,
-                    based_on,
-                } if waiting_run => {
-                    // A savepoint, so a refusal for the computer's runtime
-                    // leaves nothing behind but the queued message.
-                    let mut attempt = sqlx::Acquire::begin(&mut **tx).await?;
-                    match self
-                        .task_seal_submit_tx(
-                            &mut attempt,
-                            row,
-                            access,
-                            &request.command_id,
-                            &request.session_id,
-                            message_id,
-                            payload,
-                            attachments,
-                            based_on.clone(),
-                            now,
-                        )
-                        .await
-                    {
-                        Ok(value) => {
-                            attempt.commit().await?;
-                            value
-                        }
-                        Err(refused)
-                            if refused.code == updates::CODEX_UPDATING
-                                || refused.code == updates::RUNTIME_UPDATING
-                                || refused.code == updates::RUNTIME_UPDATE_UNAVAILABLE =>
-                        {
-                            attempt.rollback().await?;
-                            self.queue_waiting_run_tx(tx, row, access, request, refused.code, now)
-                                .await?
-                        }
-                        Err(refused) => return Err(refused),
-                    }
-                }
-                wire::Action::Submit {
-                    message_id,
-                    payload,
-                    attachments,
-                    based_on,
-                } => {
-                    self.task_seal_submit_tx(
-                        tx,
-                        row,
-                        access,
-                        &request.command_id,
-                        &request.session_id,
-                        message_id,
-                        payload,
-                        attachments,
-                        based_on.clone(),
-                        now,
-                    )
+        let accepted = match &request.action {
+            action if messages::is_message(action) => {
+                self.accept_tx(tx, row, access, request, origin, now)
                     .await?
-                }
-                wire::Action::ReviewUnknown {
-                    interrupted_command_id,
-                } => {
-                    let affected=sqlx::query("UPDATE zuse_rust_task_command_execution SET unknown_reviewed=true,updated_at=$4 WHERE workspace_id=$1 AND session_id=$2 AND command_id=$3 AND state='outcome-unknown'").bind(id).bind(&request.session_id).bind(interrupted_command_id).bind(now).execute(&mut **tx).await?;
-                    if affected.rows_affected() != 1 {
-                        return Err(error("cloud_task_unknown_outcome_not_found"));
-                    }
-                    json!({"reviewed":true,"interruptedCommandId":interrupted_command_id})
-                }
-                _ => return Err(error("cloud_task_queue_delivery_update_required")),
             }
+            wire::Action::SendNow { .. } | wire::Action::SteerNow { .. } => {
+                self.send_waiting_tx(tx, row, access, request, origin, now)
+                    .await?
+            }
+            wire::Action::Retry { .. } => {
+                self.retry_message_tx(tx, row, access, request, origin, now)
+                    .await?
+            }
+            _ => messages::Accepted {
+                acceptance: self
+                    .control_tx(tx, row, access, request, origin, now)
+                    .await?,
+                held: None,
+            },
         };
-        // The message is recorded first; the wake follows in a savepoint. A
-        // wake that can't start now leaves the message queued with the reason
-        // and the drain starts it later, once per message. Only a missing
-        // plan, credits or access refuses the send. A recreation brings the
-        // computer back up itself.
-        let wakes = !recreating
-            && (explicit
-                || (asleep
-                    && !options.agent
-                    && matches!(request.action, wire::Action::Queue { .. })
-                    && !self.review_pending_tx(tx, id, &request.session_id).await?));
-        if wakes {
-            let mut attempt = sqlx::Acquire::begin(&mut **tx).await?;
-            match self
-                .task_command_wake_tx(
-                    &mut attempt,
-                    row,
-                    &access.actor.account_id,
-                    &request.command_id,
-                    now,
-                )
-                .await
-            {
-                Ok(wake) => {
-                    attempt.commit().await?;
-                    acceptance["wake"] = wake;
-                }
-                Err(refused) if explicit && refuses_send(&refused) => return Err(refused),
-                Err(held) => {
-                    attempt.rollback().await?;
-                    tracing::warn!(workspace = %id, code = held.code, "Message kept; its computer can't wake yet");
-                    if undo {
-                        sqlx::query(&format!("ROLLBACK TO SAVEPOINT {BEFORE_SEND}"))
-                            .execute(&mut **tx)
-                            .await?;
-                        acceptance = match &request.action {
-                            wire::Action::SendNow { queue_id, .. } => still_queued(queue_id),
-                            _ => {
-                                self.queue_waiting_run_tx(
-                                    tx,
-                                    row,
-                                    access,
-                                    request,
-                                    wire::QUEUE_COMPUTER_ASLEEP,
-                                    now,
-                                )
-                                .await?
-                            }
-                        };
-                    }
-                    acceptance["wake"] = json!({"state":"held","reason":held.code});
-                }
-            }
-        } else if !recreating
-            && matches!(request.action, wire::Action::ReviewUnknown { .. })
-            && sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM zuse_rust_task_command_execution WHERE workspace_id=$1 AND session_id=$2 AND state='queued') OR EXISTS(SELECT 1 FROM zuse_rust_task_command_queue WHERE workspace_id=$1 AND session_id=$2 AND state='queued')")
-                .bind(id).bind(&request.session_id).fetch_one(&mut **tx).await?
-        {
-            // Reviewing the message that held them lets the user's queued
-            // messages run: their computer wakes for them as it did when they
-            // were sent. A computer that can't wake now keeps them queued for
-            // the next wake; the review itself still stands (a savepoint, so a
-            // failed wake leaves the transaction usable).
-            let mut attempt = sqlx::Acquire::begin(&mut **tx).await?;
-            match self
-                .task_command_wake_tx(&mut attempt, row, &access.actor.account_id, &request.command_id, now)
-                .await
-            {
-                Ok(wake) => {
-                    attempt.commit().await?;
-                    acceptance["wake"] = wake;
-                }
-                Err(error) => {
-                    attempt.rollback().await?;
-                    tracing::info!(workspace = %id, code = error.code, "Reviewed message's queue waits for the next wake")
-                }
-            }
-        }
+        let held = accepted.queue_error();
+        let mut acceptance = accepted.acceptance;
         acceptance["commandId"] = json!(request.command_id);
         acceptance["durablyAdmitted"] = json!(true);
+        if let Some(key) = messages::named(&request.action)
+            && let Some(message) = self
+                .message_receipt_tx(tx, id, &request.session_id, key)
+                .await?
+        {
+            acceptance["message"] = json!(message);
+        }
         if thaws_queue(&request.action) {
             // Stop pauses the queue so it cannot run on by itself. A new
             // message from the user is the deliberate action that resumes it,
@@ -714,7 +485,7 @@ impl RuntimeControl {
         }
         self.enqueue_task_drain_tx(tx, row, &request.session_id, now)
             .await?;
-        if let Some(reason) = acceptance["waitingFor"].as_str() {
+        if let Some(reason) = held {
             // Every device sees why it waits before the first drain attempt.
             sqlx::query("UPDATE zuse_rust_task_command_drains SET last_error=$3 WHERE workspace_id=$1 AND session_id=$2")
                 .bind(id).bind(&request.session_id).bind(reason).execute(&mut **tx).await?;
@@ -723,82 +494,107 @@ impl RuntimeControl {
             .await?;
         Ok(acceptance)
     }
-    /// Whether an earlier message waits for the person to review it, so a
-    /// message queued now would not run on a woken computer.
-    async fn review_pending_tx(
-        &self,
-        tx: &mut Transaction<'_, Postgres>,
-        id: &str,
-        session: &str,
-    ) -> Result<bool, ApiError> {
-        Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM zuse_rust_task_command_execution WHERE workspace_id=$1 AND session_id=$2 AND state='outcome-unknown' AND NOT unknown_reviewed)")
-            .bind(id).bind(session).fetch_one(&mut **tx).await?)
-    }
-    /// Save a run that has to wait for its computer as a queued message with
-    /// the same text, files and agent settings. Its files stay where they
-    /// are (on the computer, or held in object storage until it is sent);
-    /// the drain sends it once the computer can take it.
-    async fn queue_waiting_run_tx(
+    /// Everything that is not a message: answers, Stop, chat commands, and
+    /// changes to messages that wait. A change to a waiting message needs no
+    /// computer; the rest is refused while the computer can't take it.
+    async fn control_tx(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         row: &Value,
         access: &Access,
         request: &wire::Request,
-        reason: &'static str,
+        origin: Origin,
         now: i64,
     ) -> Result<Value, ApiError> {
-        let wire::Action::Submit {
-            message_id,
-            payload: SessionCommandPayload::Run { request: run, .. },
-            attachments,
-            ..
-        } = &request.action
-        else {
-            return Err(error(reason));
+        let id = required(row, "workspace_id")?;
+        let mut acceptance = match &request.action {
+            wire::Action::Submit {
+                message_id,
+                payload,
+                attachments,
+                based_on,
+            } => {
+                if super::super::recreation::leases_blocked(row) {
+                    return Err(error(updates::RECREATING));
+                }
+                if super::super::lifecycle::valid_memory_recovery(row) {
+                    return Err(error("codex_memory_transport_recovery_required"));
+                }
+                if super::super::repair::leases_blocked(row) {
+                    return Err(error("runtime_repair_attention_required"));
+                }
+                self.task_seal_submit_tx(
+                    tx,
+                    row,
+                    access,
+                    &request.command_id,
+                    &request.session_id,
+                    message_id,
+                    payload,
+                    attachments,
+                    based_on.clone(),
+                    now,
+                )
+                .await?
+            }
+            // Released apps review a lost message before they send past it.
+            wire::Action::ReviewUnknown {
+                interrupted_command_id,
+            } => {
+                if !transitions::dismiss_tx(
+                    &mut **tx,
+                    id,
+                    &request.session_id,
+                    interrupted_command_id,
+                    now,
+                )
+                .await?
+                {
+                    return Err(error("cloud_task_unknown_outcome_not_found"));
+                }
+                json!({"reviewed":true,"interruptedCommandId":interrupted_command_id})
+            }
+            wire::Action::Dismiss { message_id } => {
+                let attempt: Option<String> = sqlx::query_scalar("SELECT command_id FROM zuse_rust_task_command_execution e WHERE workspace_id=$1 AND session_id=$2 AND (message_id=$3 OR command_id=(SELECT claimed_command_id FROM zuse_rust_task_command_queue WHERE workspace_id=$1 AND session_id=$2 AND message_id=$3 AND state='claimed')) ORDER BY created_at DESC LIMIT 1")
+                    .bind(id).bind(&request.session_id).bind(message_id).fetch_optional(&mut **tx).await?;
+                let attempt =
+                    attempt.ok_or_else(|| ApiError::not_found("cloud_task_queue_not_found"))?;
+                transitions::dismiss_tx(&mut **tx, id, &request.session_id, &attempt, now).await?;
+                json!({"dismissed":true})
+            }
+            _ => self
+                .task_queue_action_tx(tx, row, access, request, origin, now)
+                .await?
+                .ok_or_else(|| error("cloud_task_queue_delivery_update_required"))?,
         };
-        let input = wire::Input {
-            run_selection: Some(wire::RunSelection {
-                harness: run
-                    .harness
-                    .ok_or_else(|| error("cloud_task_agent_required"))?,
-                model: run
-                    .model
-                    .clone()
-                    .ok_or_else(|| error("cloud_task_model_required"))?,
-                reasoning: run.reasoning,
-                model_options: run.model_options.clone(),
-                sandbox: run.sandbox,
-                payer: None,
-            }),
-            text: run.prompt.clone(),
-            attachments: attachments.clone(),
-            computer_files: run.attachments.clone(),
-            file_refs: vec![],
-            skill_refs: vec![],
-            annotations: vec![],
-            as_goal: false,
-            source: None,
-        };
-        validation::input(&input)?;
-        let queued = wire::Request {
-            command_id: request.command_id.clone(),
-            session_id: request.session_id.clone(),
-            // The queue id is the message id, so the sent message's bubble
-            // becomes its queued row.
-            action: wire::Action::Queue {
-                queue_id: message_id.clone(),
-                message_id: message_id.clone(),
-                input,
-                hold_for_turn_end: true,
-            },
-            wake: request.wake,
-        };
-        let mut acceptance = self
-            .task_queue_action_tx(tx, row, access, &queued, now)
-            .await?
-            .ok_or_else(|| error(reason))?;
-        acceptance["waitingFor"] = json!(reason);
-        acceptance["queuedItemId"] = json!(message_id);
+        // An answer may wake its computer in this same transaction; when that
+        // can't be done nothing is admitted.
+        if request.wake == wire::WakePolicy::ExplicitResume {
+            acceptance["wake"] = self
+                .task_command_wake_tx(tx, row, &access.actor.account_id, &request.command_id, now)
+                .await?;
+        } else if matches!(request.action, wire::Action::ReviewUnknown { .. })
+            && sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM zuse_rust_task_command_execution WHERE workspace_id=$1 AND session_id=$2 AND state='queued') OR EXISTS(SELECT 1 FROM zuse_rust_task_command_queue WHERE workspace_id=$1 AND session_id=$2 AND state='queued')")
+                .bind(id).bind(&request.session_id).fetch_one(&mut **tx).await?
+        {
+            // The computer that lost the message may be asleep with others
+            // still waiting on it: they wake it, as when they were sent. The
+            // review itself stands either way (a savepoint).
+            let mut attempt = sqlx::Acquire::begin(&mut **tx).await?;
+            match self
+                .task_command_wake_tx(&mut attempt, row, &access.actor.account_id, &request.command_id, now)
+                .await
+            {
+                Ok(wake) => {
+                    attempt.commit().await?;
+                    acceptance["wake"] = wake;
+                }
+                Err(error) => {
+                    attempt.rollback().await?;
+                    tracing::info!(workspace = %id, code = error.code, "Waiting messages stay for the next wake")
+                }
+            }
+        }
         Ok(acceptance)
     }
     async fn save_task_action_tx(
@@ -824,7 +620,7 @@ impl RuntimeControl {
         sqlx::query("INSERT INTO zuse_rust_task_command_actions(workspace_id,command_id,session_id,actor_id,request_digest,action_kind,acceptance,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8)").bind(id).bind(&request.command_id).bind(&request.session_id).bind(&access.actor.account_id).bind(digest).bind(serde_json::to_value(&request.action).ok().and_then(|v|v["type"].as_str().map(str::to_owned)).unwrap_or_default()).bind(&receipt).bind(now).execute(&mut **tx).await?;
         Ok(())
     }
-    pub(super) async fn task_seal_submit_tx(
+    pub(in crate::runtime) async fn task_seal_submit_tx(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         row: &Value,
@@ -839,6 +635,7 @@ impl RuntimeControl {
     ) -> Result<Value, ApiError> {
         self.task_seal_submit_inner_tx(
             tx, row, access, command, session, message, payload, assets, based_on, now, true, None,
+            false,
         )
         .await
     }
@@ -865,6 +662,7 @@ impl RuntimeControl {
             now,
             false,
             None,
+            false,
         )
         .await
     }
@@ -874,7 +672,7 @@ impl RuntimeControl {
     /// one gets the member, as any other message
     /// ([`wire::SLACK_SESSION_SOURCE_CAPABILITY`]).
     #[allow(clippy::too_many_arguments)]
-    pub(super) async fn task_seal_queued_tx(
+    pub(in crate::runtime) async fn task_seal_queued_tx(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         row: &Value,
@@ -886,11 +684,12 @@ impl RuntimeControl {
         assets: &[zuse_protocol::cloud_assets::Asset],
         based_on: Option<zuse_protocol::session_commands::CommandBasedOn>,
         source: Option<&zuse_protocol::slack::MessageSource>,
+        cut_off: bool,
         now: i64,
     ) -> Result<Value, ApiError> {
         self.task_seal_submit_inner_tx(
             tx, row, access, command, session, message, payload, assets, based_on, now, true,
-            source,
+            source, cut_off,
         )
         .await
     }
@@ -908,6 +707,7 @@ impl RuntimeControl {
         now: i64,
         pause_queue_on_interrupt: bool,
         slack: Option<&zuse_protocol::slack::MessageSource>,
+        cut_off: bool,
     ) -> Result<Value, ApiError> {
         // The stored presentation identity and actual guest user entry must
         // agree, including when a caller omitted an optional steer MID.
@@ -979,24 +779,8 @@ impl RuntimeControl {
                 .as_deref()
                 .ok_or_else(|| error("cloud_task_model_required"))?;
             catalogs::cli::require_run(tx, id, *harness, selected).await?;
-            let model = catalog
-                .resolve_model(selected)
-                .ok_or_else(|| error("cloud_task_model_not_installed"))?;
-            if request
-                .reasoning
-                .is_some_and(|r| !model.reasoning_levels.contains(&r))
-            {
-                return Err(error("cloud_task_model_reasoning_invalid"));
-            }
-            if let Some(name) = super::invalid_model_option(model, &request.model_options) {
-                tracing::warn!(
-                    agent = ?harness,
-                    model = %model.id,
-                    option = %name,
-                    "Run refused a model option the cloud catalog does not offer"
-                );
-                return Err(error("cloud_task_model_option_invalid"));
-            }
+            let model =
+                super::require_model(catalog, selected, request.reasoning, &request.model_options)?;
             // A turn whose launch path changed in a newer runtime waits for
             // that runtime instead of failing on the computer's older code
             // (typically the first message, on a runtime baked into an older
@@ -1056,8 +840,8 @@ impl RuntimeControl {
                 _ => (zuse_protocol::SandboxLevel::WorkspaceWrite, false),
             };
             if request.sandbox != sandbox || request.auto_approve != auto {
-                // Access is chosen per message: a different, valid mode
-                // becomes the task's policy from this message on.
+                // Access belongs to the conversation, so a different, valid
+                // mode runs as sent.
                 let mode = requested_runtime_mode(request.sandbox, request.auto_approve)
                     .ok_or_else(|| error("cloud_task_permission_policy_invalid"))?;
                 // An unchanged mode is admitted as before, so plain messages
@@ -1067,10 +851,14 @@ impl RuntimeControl {
                         .demand_runtime_update(tx, row, wire::MESSAGE_ACCESS_MODE_CAPABILITY, now)
                         .await);
                 }
-                let mut updated = policy.clone();
-                updated.runtime_mode = mode;
-                self.save_task_policy_tx(tx, row, &updated, revision, revision, now)
-                    .await?;
+                // Without conversation settings it is the whole computer's
+                // from this message on.
+                if !self.message_parts.on(messages::Part::Settings) {
+                    let mut updated = policy.clone();
+                    updated.runtime_mode = mode;
+                    self.save_task_policy_tx(tx, row, &updated, revision, revision, now)
+                        .await?;
+                }
             }
             let billing = zuse_protocol::cloud_launch::Billing::of(
                 *harness,
@@ -1136,39 +924,6 @@ impl RuntimeControl {
                 "cloud_task_control_attachments_invalid",
             ));
         }
-        if run {
-            let requires_review:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM zuse_rust_task_command_execution WHERE workspace_id=$1 AND session_id=$2 AND state='outcome-unknown' AND NOT unknown_reviewed)").bind(id).bind(session).fetch_one(&mut **tx).await?;
-            if requires_review {
-                return Err(error("cloud_task_unknown_outcome_review_required"));
-            }
-        }
-        if let SessionCommandPayload::Run { request, .. } = payload {
-            let config = json!({"harness":request.harness,"model":request.model,"reasoning":request.reasoning,"modelOptions":request.model_options,"sandbox":request.sandbox,"plan":request.plan});
-            let previous: Option<String> = sqlx::query_scalar("SELECT metadata_ciphertext FROM zuse_rust_task_command_sessions WHERE workspace_id=$1 AND session_id=$2")
-                .bind(id).bind(session).fetch_one(&mut **tx).await?;
-            let metadata_context = context(owner, id, session, "session", "metadata");
-            let mut updated = if let Some(previous) = previous {
-                let text = self.master.open_api(&metadata_context, &previous).map_err(
-                    ApiError::unavailable_because("cloud_task_session_unavailable"),
-                )?;
-                serde_json::from_slice::<Value>(&text).map_err(ApiError::unavailable_because(
-                    "cloud_task_session_unavailable",
-                ))?
-            } else {
-                json!({})
-            };
-            if !updated.is_object() {
-                return Err(ApiError::unavailable("cloud_task_session_unavailable"));
-            }
-            updated["config"] = config;
-            let metadata = self
-                .master
-                .seal_api(&metadata_context, &updated.to_string())
-                .map_err(ApiError::unavailable_because(
-                    "cloud_task_command_encryption_failed",
-                ))?;
-            sqlx::query("UPDATE zuse_rust_task_command_sessions SET metadata_ciphertext=$3 WHERE workspace_id=$1 AND session_id=$2").bind(id).bind(session).bind(metadata).execute(&mut **tx).await?;
-        }
         let interrupt = if matches!(payload, SessionCommandPayload::Interrupt {}) {
             self.bind_task_interrupt_tx(tx, row, session, based_on.as_ref(), now)
                 .await?
@@ -1219,6 +974,7 @@ impl RuntimeControl {
                     SessionCommandPayload::Run { request, .. } => request.cwd.clone(),
                     _ => ".".into(),
                 },
+                cut_off,
                 attachments: assets.to_vec(),
                 session: if !run || session == row["initial_session_id"] {
                     None
@@ -1354,7 +1110,21 @@ impl RuntimeControl {
             .map_err(ApiError::unavailable_because(
                 "cloud_command_encryption_failed",
             ))?;
-        sqlx::query("INSERT INTO zuse_rust_task_command_execution(workspace_id,command_id,session_id,message_id,fingerprint,state,presentation_ciphertext,created_at,updated_at) VALUES($1,$2,$3,$4,$5,'queued',$6,$7,$7)").bind(id).bind(command).bind(session).bind(if run||matches!(payload,SessionCommandPayload::Steer{..}){Some(message)}else{None}).bind(&envelope.fingerprint).bind(cipher).bind(now).execute(&mut **tx).await?;
+        let message =
+            (run || matches!(payload, SessionCommandPayload::Steer { .. })).then_some(message);
+        transitions::attempt_tx(
+            &mut **tx,
+            transitions::Sealed {
+                workspace: id,
+                command,
+                session,
+                message,
+                fingerprint: &envelope.fingerprint,
+                presentation: cipher,
+                now,
+            },
+        )
+        .await?;
         // Server-held files stay in object storage until this command (or
         // another that binds them) reports the computer has them.
         self.hold_assets_tx(
@@ -1499,7 +1269,7 @@ fn thaws_queue(action: &wire::Action) -> bool {
         wire::Action::Submit {
             payload: SessionCommandPayload::Run { .. } | SessionCommandPayload::Steer { .. },
             ..
-        }
+        } | wire::Action::Retry { .. }
     )
 }
 

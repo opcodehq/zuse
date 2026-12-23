@@ -34,6 +34,7 @@ pub(super) async fn exercise(
             message_id: "mid-one".into(),
             input: input("Final edited text"),
             hold_for_turn_end: true,
+            join_turn: false,
         },
     );
     let accepted = control
@@ -50,7 +51,7 @@ pub(super) async fn exercise(
     );
     assert!(control.work_task_drain_once(now).await.unwrap());
     let claimed: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM zuse_rust_task_command_queue WHERE state='claimed'",
+        "SELECT COUNT(*) FROM zuse_rust_task_command_queue WHERE state='claimed' AND queue_id='q-one'",
     )
     .fetch_one(pool)
     .await
@@ -115,7 +116,7 @@ pub(super) async fn exercise(
     a.unwrap();
     b.unwrap();
     let (cid,rev):(String,i64)=sqlx::query_as("SELECT claimed_command_id,revision FROM zuse_rust_task_command_queue WHERE queue_id='q-one'").fetch_one(pool).await.unwrap();
-    assert!(cid.starts_with("queue:"));
+    assert_eq!(cid, "mid-one:1", "the message's first attempt");
     assert_eq!(rev, 1);
     let count: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM zuse_rust_task_command_execution WHERE command_id=$1",
@@ -163,6 +164,7 @@ pub(super) async fn exercise(
                     message_id: "mid-steer".into(),
                     input: input("Use this additional context"),
                     hold_for_turn_end: false,
+                    join_turn: false,
                 },
             ),
             later,
@@ -203,6 +205,7 @@ pub(super) async fn exercise(
                     message_id: "mid-stale-steer".into(),
                     input: input("Do not steer a newer turn"),
                     hold_for_turn_end: false,
+                    join_turn: false,
                 },
             ),
             later,
@@ -265,6 +268,7 @@ pub(super) async fn exercise(
                     message_id: "mid-two".into(),
                     input: input("Next after interrupt"),
                     hold_for_turn_end: false,
+                    join_turn: false,
                 },
             ),
             later,
@@ -345,6 +349,7 @@ pub(super) async fn exercise(
                     message_id: "mid-negative".into(),
                     input: input("Must not run after rejected Interrupt"),
                     hold_for_turn_end: false,
+                    join_turn: false,
                 },
             ),
             later,
@@ -405,6 +410,7 @@ pub(super) async fn exercise(
                     message_id: "mid-goal".into(),
                     input: goal,
                     hold_for_turn_end: true,
+                    join_turn: false,
                 },
             ),
             later,
@@ -492,6 +498,7 @@ async fn slack_requests_keep_their_label_only_on_computers_that_read_it(
                 source: Some(source.clone()),
             },
             hold_for_turn_end: false,
+            join_turn: false,
         },
     };
     let now = chrono::Utc::now().timestamp_millis();
@@ -517,10 +524,7 @@ async fn slack_requests_keep_their_label_only_on_computers_that_read_it(
                 "crypto",
                 access,
                 slack(id),
-                crate::runtime::task_commands::Submit {
-                    slack: true,
-                    ..Default::default()
-                },
+                crate::runtime::messages::Origin::Chat,
                 now,
             )
             .await

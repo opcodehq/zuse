@@ -340,7 +340,8 @@ impl RuntimeControl {
         request: &LeaseRequest,
         now: i64,
     ) -> Result<LeasePage, ApiError> {
-        if request.storage_incarnation_id.is_empty()
+        if request.settings_after.is_some_and(|v| v < 0)
+            || request.storage_incarnation_id.is_empty()
             || request.storage_incarnation_id.len() > 512
             || request.wait_ms.is_some_and(|v| v > wire::WATCH_MAX_WAIT_MS)
             || request.max_items.is_some_and(|v| v == 0 || v > 16)
@@ -474,7 +475,7 @@ impl RuntimeControl {
         if canonical {
             self.task_fence_previous_executions_tx(
                 &mut tx,
-                id,
+                &row,
                 generation,
                 &request.storage_incarnation_id,
                 now,
@@ -632,6 +633,9 @@ impl RuntimeControl {
         }
         let (count, revision):(i64,i64)=sqlx::query_as(&format!("SELECT (SELECT COUNT(*) FROM zuse_rust_mailbox_commands WHERE workspace_id=$1 AND state NOT IN {TERMINAL}),revision FROM zuse_rust_mailboxes WHERE workspace_id=$1"))
             .bind(id).fetch_one(&mut *tx).await?;
+        let settings = self
+            .settings_since_tx(&mut tx, &row, request.settings_after)
+            .await?;
         tx.commit().await?;
         if !leases.is_empty() || completed_swap {
             let _ = self.mailbox_changes.send(Arc::from(id));
@@ -643,6 +647,7 @@ impl RuntimeControl {
             mailbox_revision: revision,
             fence_required,
             expired,
+            settings,
         })
     }
     #[tracing::instrument(name="cloud_runtime_request", skip_all, fields(workspace=%id, operation="command_ack"))]
@@ -803,6 +808,15 @@ async fn mailbox(tx: &mut Transaction<'_, Postgres>, id: &str) -> Result<(), Api
         .execute(&mut **tx)
         .await?;
     Ok(())
+}
+/// The next number in the one order of changes on this computer, for a change
+/// of a conversation's settings. It also ends the computer's waiting poll.
+pub(super) async fn settings_revision(
+    tx: &mut Transaction<'_, Postgres>,
+    id: &str,
+) -> Result<i64, ApiError> {
+    mailbox(tx, id).await?;
+    next_revision(tx, id).await
 }
 async fn next_revision(tx: &mut Transaction<'_, Postgres>, id: &str) -> Result<i64, ApiError> {
     Ok(sqlx::query_scalar("UPDATE zuse_rust_mailboxes SET revision=revision+1 WHERE workspace_id=$1 RETURNING revision").bind(id).fetch_one(&mut **tx).await?)

@@ -12,7 +12,6 @@
 use super::*;
 use std::sync::OnceLock;
 use zuse_protocol::cloud_task_commands::LIVENESS_CAPABILITY;
-use zuse_protocol::failure_class::FailureClass;
 
 /// Default liveness window: twenty missed heartbeats. Long builds keep
 /// heartbeating, so only a turn with no progress at all reaches it.
@@ -103,10 +102,15 @@ impl RuntimeControl {
         let (row, _, _) = locking::workspace(&mut tx, id, false).await?;
         // Recheck under the workspace lock: a heartbeat, a terminal report or
         // a lifecycle change since the scan keeps the turn.
-        let ended: Option<String> = sqlx::query_scalar(&format!("UPDATE zuse_rust_task_command_execution SET state='failed',error_code=$5,updated_at=$6 WHERE workspace_id=$3 AND command_id=$4 AND EXISTS(SELECT 1 FROM ({LIVE}) s WHERE s.workspace_id=$3 AND s.command_id=$4 AND s.since<=$2) RETURNING session_id"))
-            .bind(LIVENESS_CAPABILITY).bind(cutoff).bind(id).bind(command).bind(FailureClass::Stalled.as_str()).bind(now)
-            .fetch_optional(&mut *tx).await?;
-        let Some(session) = ended else {
+        let silent: bool = sqlx::query_scalar(&format!("SELECT EXISTS(SELECT 1 FROM ({LIVE}) s WHERE s.workspace_id=$3 AND s.command_id=$4 AND s.since<=$2)"))
+            .bind(LIVENESS_CAPABILITY).bind(cutoff).bind(id).bind(command)
+            .fetch_one(&mut *tx).await?;
+        if !silent {
+            return Ok(false);
+        }
+        use crate::runtime::messages::transitions::{Lost, lost_tx};
+        let ended = lost_tx(&mut *tx, id, Lost::Stalled { command }, now).await?;
+        let Some((_, session)) = ended.into_iter().next() else {
             return Ok(false);
         };
         if let Some(owner) = row["account_id"].as_str() {

@@ -6224,7 +6224,10 @@ impl DocHost {
                     continue;
                 }
             }
-            match self.claim_command_execution(&entry.id) {
+            let late = matches!(disposition, CommandDisposition::Execute)
+                && matches!(entry.payload, SessionCommandPayload::Run { .. })
+                && self.inner.canonical_cloud_commands.load(Ordering::Acquire);
+            match self.claim_command_execution(&entry.id, late) {
                 Ok(true) => {}
                 Ok(false) => {
                     // Another drain may have completed after this snapshot
@@ -6264,6 +6267,11 @@ impl DocHost {
                         Ok(outcome) => outcome,
                         Err(err) => Outcome::rejected(err.to_string()),
                     };
+                    // An end that came before the claim is still an end.
+                    if late && let Err(err) = self.inner.store.mark_processed(&entry.id) {
+                        tracing::error!(chat = %handle.chat_id, error = %err, "processed-ledger write failed; halting drain");
+                        return;
+                    }
                     self.write_outcome(handle, &entry.id, &outcome);
                 }
             }
@@ -6405,11 +6413,20 @@ impl DocHost {
     /// Claim both the live execution slot and the durable ledger. A stale
     /// Pending snapshot must not execute after its first drainer has finished
     /// and released the live slot.
-    fn claim_command_execution(&self, command: &str) -> Result<bool, EngineError> {
+    ///
+    /// With `late`, only the live slot: a server-admitted run takes the ledger
+    /// just before its agent gets the prompt ([`Self::execute_inner`]), so a
+    /// crash while it is still being prepared leaves it to run after a restart.
+    fn claim_command_execution(&self, command: &str, late: bool) -> Result<bool, EngineError> {
         if !lock(&self.inner.executing).insert(command.to_string()) {
             return Ok(false);
         }
-        match self.inner.store.mark_processed(command) {
+        let claimed = if late {
+            self.inner.store.is_processed(command).map(|taken| !taken)
+        } else {
+            self.inner.store.mark_processed(command)
+        };
+        match claimed {
             Ok(true) => Ok(true),
             Ok(false) => {
                 lock(&self.inner.executing).remove(command);
@@ -6768,11 +6785,13 @@ impl DocHost {
                 // to a no-op.
                 if let Err(err) = handle.write_user_message(
                     message_id,
-                    &request.prompt,
+                    zuse_protocol::cloud_task_commands::unmark_cut_off(&request.prompt).0,
                     entry.issued_at.min(now_ms()),
                 ) {
                     tracing::warn!(chat = %chat_id, error = %err, "canonical user-message write failed");
                 }
+                // From here the agent may have it.
+                self.inner.store.mark_processed(&entry.id)?;
                 self.dispatch_with_source_context(
                     sessions,
                     chat_id,
@@ -8158,7 +8177,7 @@ mod consumed_pending_tests {
             .insert(entry.id.clone());
         store.mark_processed(&entry.id).unwrap();
         assert!(!host.reject_consumed_pending(&handle, &stale[0]).unwrap());
-        assert!(!host.claim_command_execution(&stale[0].id).unwrap());
+        assert!(!host.claim_command_execution(&stale[0].id, false).unwrap());
         assert!(lock(&host.inner.executing).contains(&entry.id));
         handle
             .doc
@@ -8168,7 +8187,7 @@ mod consumed_pending_tests {
         assert!(!host.reject_consumed_pending(&handle, &stale[0]).unwrap());
         // The first drain is finished: the live slot is free, but a second
         // drain holding the old Pending snapshot must still lose the claim.
-        assert!(!host.claim_command_execution(&stale[0].id).unwrap());
+        assert!(!host.claim_command_execution(&stale[0].id, false).unwrap());
         assert!(!lock(&host.inner.executing).contains(&entry.id));
         assert_eq!(
             handle.doc.read_commands().unwrap()[0].status,
@@ -8191,11 +8210,30 @@ mod consumed_pending_tests {
         );
         // A genuinely new command owns the slot until its executor releases
         // it; a losing contender must not clear that ownership.
-        assert!(host.claim_command_execution("fresh-command").unwrap());
-        assert!(!host.claim_command_execution("fresh-command").unwrap());
+        // A server-admitted run is claimed just before its agent gets it: a
+        // crash while it is prepared leaves it to run after the restart.
+        assert!(host.claim_command_execution("late-command", true).unwrap());
+        assert!(!host.claim_command_execution("late-command", true).unwrap());
+        assert!(!host.inner.store.is_processed("late-command").unwrap());
+        lock(&host.inner.executing).remove("late-command");
+        host.inner.store.mark_processed("late-command").unwrap();
+        assert!(!host.claim_command_execution("late-command", true).unwrap());
+        assert!(
+            host.claim_command_execution("fresh-command", false)
+                .unwrap()
+        );
+        assert!(
+            !host
+                .claim_command_execution("fresh-command", false)
+                .unwrap()
+        );
         assert!(lock(&host.inner.executing).contains("fresh-command"));
         lock(&host.inner.executing).remove("fresh-command");
-        assert!(!host.claim_command_execution("fresh-command").unwrap());
+        assert!(
+            !host
+                .claim_command_execution("fresh-command", false)
+                .unwrap()
+        );
         assert!(!lock(&host.inner.executing).contains("fresh-command"));
         host.shutdown_workers().await;
     }

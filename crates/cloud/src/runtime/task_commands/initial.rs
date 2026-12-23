@@ -1,6 +1,7 @@
 //! Pure encrypted preparation for the original creation transaction. No SQL or
 //! provider call is performed here; the four-execution admission batch owns it.
 use super::*;
+use crate::runtime::messages;
 use zuse_cloud_runtime::mailbox::CommandKey;
 use zuse_protocol::{
     cloud_commands::{CloudSessionCommand, CommandEnvelope},
@@ -22,6 +23,9 @@ struct InitialCommand {
     envelope: CommandEnvelope,
     envelope_bytes: i64,
     presentation_ciphertext: String,
+    /// The message itself, as its row keeps it, and who sent it.
+    message_ciphertext: String,
+    actor: Option<Value>,
     acceptance: Value,
 }
 impl RuntimeControl {
@@ -79,7 +83,7 @@ impl RuntimeControl {
         &self,
     ) -> Result<bool, ApiError> {
         Ok(*self.task_command_schema_ready.get_or_try_init(||async {
-            let ready:bool=sqlx::query_scalar("SELECT bool_and(to_regclass(name) IS NOT NULL AND coalesce(has_table_privilege(to_regclass(name),'SELECT'),false) AND coalesce(has_table_privilege(to_regclass(name),'INSERT'),false) AND coalesce(has_table_privilege(to_regclass(name),'UPDATE'),false) AND coalesce(has_table_privilege(to_regclass(name),'DELETE'),false)) AND NOT EXISTS(SELECT 1 FROM (VALUES('zuse_rust_task_command_execution','priority'),('zuse_rust_task_command_execution','wait_for_control_id'),('zuse_rust_task_command_drains','last_error'),('zuse_rust_task_command_queue','edit_lease_hash')) AS required_columns(relation,column_name) WHERE NOT EXISTS(SELECT 1 FROM pg_attribute WHERE attrelid=to_regclass(required_columns.relation) AND attname=required_columns.column_name AND NOT attisdropped)) FROM unnest(ARRAY['zuse_rust_task_command_policies','zuse_rust_task_command_sessions','zuse_rust_task_command_actions','zuse_rust_task_command_execution','zuse_rust_task_command_queue','zuse_rust_task_command_drains','zuse_rust_mailboxes','zuse_rust_mailbox_commands']) AS names(name)").fetch_one(&self.pool).await?;
+            let ready:bool=sqlx::query_scalar("SELECT bool_and(to_regclass(name) IS NOT NULL AND coalesce(has_table_privilege(to_regclass(name),'SELECT'),false) AND coalesce(has_table_privilege(to_regclass(name),'INSERT'),false) AND coalesce(has_table_privilege(to_regclass(name),'UPDATE'),false) AND coalesce(has_table_privilege(to_regclass(name),'DELETE'),false)) AND NOT EXISTS(SELECT 1 FROM (VALUES('zuse_rust_task_command_execution','priority'),('zuse_rust_task_command_execution','wait_for_control_id'),('zuse_rust_task_command_drains','last_error'),('zuse_rust_task_command_queue','edit_lease_hash'),('zuse_rust_task_command_queue','held_reason'),('zuse_rust_task_command_execution','notice_open')) AS required_columns(relation,column_name) WHERE NOT EXISTS(SELECT 1 FROM pg_attribute WHERE attrelid=to_regclass(required_columns.relation) AND attname=required_columns.column_name AND NOT attisdropped)) FROM unnest(ARRAY['zuse_rust_task_command_policies','zuse_rust_task_command_sessions','zuse_rust_task_command_actions','zuse_rust_task_command_execution','zuse_rust_task_command_queue','zuse_rust_task_command_drains','zuse_rust_mailboxes','zuse_rust_mailbox_commands']) AS names(name)").fetch_one(&self.pool).await?;
             Ok::<bool,ApiError>(ready)
         }).await?)
     }
@@ -228,6 +232,7 @@ impl RuntimeControl {
                 author: None,
                 source: slack.clone(),
                 runtime_binding: Some(wire::RuntimeBinding {
+                    cut_off: false,
                     version: wire::VERSION,
                     policy_revision: 1,
                     model_catalog: None,
@@ -306,6 +311,13 @@ impl RuntimeControl {
                     cid,
                     &json!({"messageId":mid,"text":prompt,"attachments":assets,"runCatalog":policy.catalog}),
                 )?,
+                message_ciphertext: seal(
+                    "queue",
+                    mid,
+                    &serde_json::to_value(messages::input_of(&request.action)?)
+                        .map_err(|_| error("cloud_task_command_invalid"))?,
+                )?,
+                actor: authorized_actor(access),
                 acceptance: json!({"commandId":cid,"durablyAdmitted":true,"workspaceSequence":1,"revision":1,"acceptedAt":now,"state":"waiting-for-runtime","deliveryState":"waiting-for-runtime","executionState":"queued"}),
             })
         };

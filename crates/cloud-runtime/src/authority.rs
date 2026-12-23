@@ -507,6 +507,7 @@ impl Authority {
                 "cloud_command_mailbox_disabled",
                 "cloud_workspace_runtime_not_ready",
                 "stale-runtime-lease",
+                "cloud_task_progress_runtime_fenced",
                 "runtime-storage-replaced",
                 "workspace_runtime_fenced",
                 "workspace_runtime_revoked",
