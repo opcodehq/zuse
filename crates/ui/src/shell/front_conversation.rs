@@ -569,7 +569,7 @@ mod tests {
 
     fn target(setup: &Setup, workspace: &str, session: &str) -> CloudTarget {
         CloudTarget {
-            controller: setup.controller.clone(),
+            controller: setup.controller.clone().into(),
             subject: "owner".into(),
             organization: None,
             workspace: workspace.into(),

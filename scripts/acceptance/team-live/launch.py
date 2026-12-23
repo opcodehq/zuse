@@ -8,6 +8,7 @@ from pathlib import Path
 import pwd
 import re
 import secrets
+import shlex
 import shutil
 import signal
 import subprocess
@@ -18,19 +19,25 @@ from urllib.request import Request, urlopen
 
 import base
 from database import DATABASE, PG, ROOT, SCHEMA, database_url
-from services import CLIENT, PAYMENT_SECRET, PEOPLE, SOLO_WORKSPACE, WORKSPACE, b64, run
+from services import CHAT_APP, CLIENT, CREDIT_MODELS, PAYMENT_SECRET, PEOPLE, SOLO_WORKSPACE, WORKSPACE, b64, run
 
 HERE = Path(__file__).resolve().parent
 STATE = Path(os.environ.get("ZUSE_TEAM_LIVE_STATE", ROOT / ".context/live-test-1208")).resolve()
-TARGET = ROOT / ".context/native-typecheck-target"
+# CARGO_TARGET_DIR (CI, the build box) or the checkout's own target directory.
+TARGET = Path(os.environ.get("CARGO_TARGET_DIR") or ROOT / ".context/native-typecheck-target").resolve()
 DIST = ROOT / ".context/dist-live"
 PORT = int(os.environ.get("ZUSE_TEAM_LIVE_PORT", "18540"))
 API = f"http://127.0.0.1:{PORT}"
+# On Linux the API listens behind link.py, which can cut a connection to it.
+API_PORT = PORT + 2 if sys.platform == "linux" else PORT
 DIRECTORY = f"http://127.0.0.1:{PORT + 1}"
 DB = database_url(DATABASE) + f"&options=-csearch_path%3D{SCHEMA}"
-CLI = TARGET / "debug/zuse-cli"
-CLOUD = TARGET / "debug/zuse-cloud-api"
-GUEST = TARGET / "debug/zuse-cloud-runtime"
+# The cargo profile the stack is built with (CI builds with `ci`).
+PROFILE = os.environ.get("ZUSE_TEAM_LIVE_PROFILE", "dev")
+BIN = TARGET / ("debug" if PROFILE == "dev" else PROFILE)
+CLI = BIN / "zuse-cli"
+CLOUD = BIN / "zuse-cloud-api"
+GUEST = BIN / "zuse-cloud-runtime"
 
 
 def json_http(url, body=None, headers=None):
@@ -42,7 +49,7 @@ def json_http(url, body=None, headers=None):
 
 def build(build_browser):
     build_env = {**os.environ, "CARGO_TARGET_DIR": str(TARGET)}
-    subprocess.run(["cargo", "build", "--locked", "-p", "zuse-cloud-api",
+    subprocess.run(["cargo", "build", "--locked", "--profile", PROFILE, "-p", "zuse-cloud-api",
                     "-p", "zuse-cli", "-p", "zuse-cloud-guest",
                     "--features", "zuse-cloud-api/local-acceptance,zuse-cli/local-acceptance,zuse-cloud-guest/local-acceptance"],
                    env=build_env, cwd=ROOT, check=True)
@@ -111,14 +118,14 @@ def local_environment(closure_workspaces=()):
         "ZUSE_LOCAL_BASE_REPORT": str(STATE / "local-base-certification.json"),
         "ZUSE_LOCAL_BASE_PUBLIC_KEY": str(STATE / "local-base-signing.pub"),
         "ZUSE_LOCAL_BASE_SIGNATURE": str(STATE / "local-base-certification.sig"),
-        "ZUSE_CLOUD_TEST_GUEST_BIN": str(HERE / "guest.sh"),
+        "ZUSE_CLOUD_TEST_GUEST_BIN": str(guest_wrapper()),
         "WORKOS_CLIENT_ID": CLIENT, "ZUSE_WORKOS_CLIENT_ID": CLIENT,
         "WORKOS_ISSUER": DIRECTORY, "WORKOS_JWKS_URL": f"{DIRECTORY}/sso/jwks/{CLIENT}",
         "WORKOS_API_KEY": "sk_team_live_directory",
         "ZUSE_WORKOS_API_BASE": DIRECTORY, "ZUSE_ALLOW_LOOPBACK_ACCOUNT_HTTP": "1",
         "API_ISSUER": API, "ZUSE_API_URL": API, "ZUSE_CLOUD_API_URL": API,
         "CLOUD_PUBLIC_API_URL": API, "ZUSE_CLOUD_PUBLIC_ORIGIN": API,
-        "ZUSE_CLOUD_DATABASE_URL": DB, "ZUSE_CLOUD_LISTEN": f"127.0.0.1:{PORT}",
+        "ZUSE_CLOUD_DATABASE_URL": DB, "ZUSE_CLOUD_LISTEN": f"127.0.0.1:{API_PORT}",
         "ZUSE_CLOUD_RELEASE_DATABASE_URL": DB,
         "ZUSE_CLOUD_ACCESS_POLICY": "entitled", "ZUSE_CLOUD_RUNTIME_WRITES": "true",
         "ZUSE_CLOUD_ACCOUNT_EVENTS": "true",
@@ -146,16 +153,53 @@ def local_environment(closure_workspaces=()):
         "STRIPE_PRICE_CLOUD_TRIAL_FEE_V1": "price_team_live_trial",
         "STRIPE_PREPAID_CREDIT_PRICE_ID": "price_team_live_minutes",
         "MACHINE_LIVE_CHECKOUT_ENABLED": "true",
+        "EXPLABS_API_KEY": "team-live-models", "ZUSE_INFERENCE_MODELS": json.dumps(CREDIT_MODELS),
+        "ZUSE_SLACK_ENABLED": "true", "SLACK_SIGNING_SECRET": CHAT_APP["signing_secret"],
+        "SLACK_CLIENT_ID": "team-live-chat-app", "SLACK_CLIENT_SECRET": "local-only",
+        # The connect flow insists on HTTPS; flows.py drives it over loopback.
+        "ZUSE_SLACK_REDIRECT_URI": API.replace("http:", "https:") + "/slack/oauth/callback",
+        # Real computers have a resident supervisor; it needs Linux's /proc.
+        **({"ZUSE_LOCAL_COMPUTER": str(HERE / "computer.py")} if sys.platform == "linux" else {}),
         "ZUSE_AUTOMATIONS_ENABLED": "true", "ZUSE_WORKSPACE_AUTOMATIONS": "1",
         "ZUSE_CLOUD_DEVICE_SIGNING_KEY_FILE": str(device_key),
         "ZUSE_CLOUD_DEVICE_ISSUER": API, "ZUSE_CLOUD_DEVICE_DATABASE_URL": DB,
     }
 
 
+def guest_wrapper():
+    """The provider starts the guest with a cleared environment, so the
+    wrapper carries the paths of this checkout and this build."""
+    wrapper = STATE / "guest.sh"
+    wrapper.write_text(f"""#!/usr/bin/env bash
+# Written by launch.py. The provider captures guest diagnostics on stderr.
+set -euo pipefail
+export CLAUDE_CODE_EXECUTABLE={shlex.quote(str(HERE / "model-cli.py"))}
+export ZUSE_ALLOW_LOOPBACK_ACCOUNT_HTTP=1
+# A model that sends nothing is given up on after seconds, not minutes.
+export ZUSE_LOCAL_MODEL_WAIT_DIVISOR=${{ZUSE_LOCAL_MODEL_WAIT_DIVISOR:-20}}
+export TEAM_LIVE_MODEL_LOG={shlex.quote(str(STATE / "model-wire.log"))}
+guest_args=("$@")
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --api-url)
+            export ZUSE_API_URL="$2" ZUSE_CLOUD_API_URL="$2"
+            ;;
+        --workspace-root)
+            cd -- "$2"
+            ;;
+    esac
+    shift
+done
+exec {shlex.quote(str(GUEST))} "${{guest_args[@]}}" >&2
+""")
+    wrapper.chmod(0o700)
+    return wrapper
+
+
 def prepare_database():
-    cluster = ROOT / ".context/workspaces-postgres"
+    cluster = Path(os.environ.get("ZUSE_TEAM_LIVE_POSTGRES") or ROOT / ".context/workspaces-postgres")
     if not (cluster / "data/PG_VERSION").exists():
-        cluster.mkdir(exist_ok=True)
+        cluster.mkdir(parents=True, exist_ok=True)
         subprocess.run(["initdb", "-D", str(cluster / "data"), "--auth=trust", "--username=zuse_test"],
                        check=True)
     status = subprocess.run(["pg_ctl", "-D", str(cluster / "data"), "status"], capture_output=True)
@@ -206,7 +250,29 @@ def stack(run_clients, closure_workspaces=()):
     def stop(*_):
         raise KeyboardInterrupt
 
+    restarts = []
+
+    def restart_api():
+        """SIGUSR1 (flows.py restart-api): the API goes down and comes back,
+        as it does in a deploy, under whatever is connected to it."""
+        api = processes["api"]
+        os.killpg(api.pid, signal.SIGTERM)
+        try:
+            api.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            os.killpg(api.pid, signal.SIGKILL)
+            api.wait()
+        with (STATE / "api.log").open("a") as log:
+            processes["api"] = subprocess.Popen([CLOUD, "serve"], cwd=ROOT, env=env,
+                                                stdin=subprocess.DEVNULL, stdout=log,
+                                                stderr=subprocess.STDOUT, start_new_session=True)
+        wait_http(f"{API}/readyz")
+        count = int((STATE / "api.restarts").read_text()) + 1 if (STATE / "api.restarts").exists() else 1
+        (STATE / "api.restarts").write_text(str(count))
+
     signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGUSR1, lambda *_: restarts.append(1))
+    (STATE / "api.restarts").unlink(missing_ok=True)
     try:
         start("services", sys.executable, HERE / "services.py", str(PORT + 1), STATE)
         wait_http(f"{DIRECTORY}/health")
@@ -215,6 +281,8 @@ def stack(run_clients, closure_workspaces=()):
         for organization in (SOLO_WORKSPACE, *closure_workspaces):
             subprocess.run([str(CLOUD), "billing-enroll", "--owner", f"organization:{organization}"],
                            env=env, check=True)
+        if API_PORT != PORT:
+            start("link", sys.executable, HERE / "link.py", str(PORT), str(API_PORT), STATE)
         start("api", CLOUD, "serve")
         wait_http(f"{API}/readyz")
         start("worker", CLOUD, "worker", "--poll-interval-ms", "250")
@@ -259,10 +327,13 @@ def stack(run_clients, closure_workspaces=()):
         (STATE / "clients.json").write_text(json.dumps(clients))
         print(f"Loopback API ready at {API}. Logs and browser profiles are in {STATE}.", flush=True)
         while True:
+            if restarts:
+                restarts.clear()
+                restart_api()
             for label, process in processes.items():
                 if process.poll() is not None:
                     raise RuntimeError(f"{label} exited with status {process.returncode}, see {STATE / (label + '.log')}")
-            time.sleep(0.5)
+            time.sleep(0.2)
     except KeyboardInterrupt:
         pass
     finally:

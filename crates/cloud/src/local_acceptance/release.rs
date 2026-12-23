@@ -30,6 +30,14 @@ fn certified_report() -> Result<(Vec<u8>, Value)> {
     Ok((bytes, value))
 }
 
+/// The key the loopback stack signs its own runtime release with: the
+/// fixture base's. The contract key signs only what the release pipeline built.
+pub fn release_key() -> Result<VerifyingKey> {
+    let public =
+        fs::read(env::var_os("ZUSE_LOCAL_BASE_PUBLIC_KEY").context("Missing fixture base key")?)?;
+    Ok(VerifyingKey::from_bytes(public.as_slice().try_into()?)?)
+}
+
 pub fn verify_registration(bytes: &[u8]) -> Result<()> {
     let (report, value) = certified_report()?;
     let mut release: Value = serde_json::from_slice(bytes)?;

@@ -867,7 +867,7 @@ impl Pickers {
             .cloud
             .task_binding
             .as_ref()
-            .map(|binding| binding.target.controller.clone())
+            .map(|binding| binding.target.controller.engine())
             .or_else(|| crate::computers::local_engine(cx));
         if self.cloud.owner != owner || self.cloud.organization != organization {
             self.cloud.frozen = false;
@@ -1699,7 +1699,7 @@ impl Pickers {
     fn open_cloud_setup(&mut self, cx: &mut Context<Self>) {
         let target = {
             let state = self.cloud_account(cx);
-            crate::computers::local_engine(cx)
+            crate::computers::local_controller(cx)
                 .zip(state.cloud_user_id().map(str::to_owned))
                 .map(|(engine, user)| {
                     (
@@ -2157,7 +2157,7 @@ impl Pickers {
                         .on_click(cx.listener(|this, _, window, cx| {
                             let target = {
                                 let state = this.cloud_account(cx);
-                                crate::computers::local_engine(cx)
+                                crate::computers::local_controller(cx)
                                     .zip(state.cloud_user_id().map(str::to_owned))
                                     .map(|(engine, user)| {
                                         (
@@ -2244,7 +2244,7 @@ mod selection_tests {
         picker.update(cx, |picker, cx| {
             picker.bind_cloud_task(
                 crate::state::CloudTarget {
-                    controller,
+                    controller: controller.into(),
                     subject: "owner".into(),
                     organization: None,
                     workspace: "computer".into(),
@@ -2389,7 +2389,7 @@ mod selection_tests {
                 plan: false,
             };
             picker.bind_cloud_task(crate::state::CloudTarget {
-                controller, subject: "owner".into(), organization: None,
+                controller: controller.into(), subject: "owner".into(), organization: None,
                 workspace: "task".into(), initial_session: "session".into(),
             }, "boxd".into(), None, Default::default(), Some(running.clone()), cx);
             picker.cloud.catalog = Some(serde_json::from_value(json!({"providers":[{

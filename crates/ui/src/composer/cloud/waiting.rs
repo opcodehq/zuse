@@ -217,7 +217,7 @@ impl Composer {
                     &target.subject,
                     target.organization.as_deref(),
                 );
-                launch_upload::upload_files(&call, &executor, &staged, &progress).await
+                launch_upload::upload_files(&call, &executor, &launch_upload::STORAGE_ROUTE, &staged, &progress).await
             };
             if let Err(failure) = result {
                 tracing::warn!(error = %failure.error, "a waiting message's file didn't reach server storage");

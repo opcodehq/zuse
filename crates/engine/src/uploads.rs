@@ -245,7 +245,9 @@ impl Uploads {
         let dir = self.staging_dir(upload_id)?;
         let mut parts = chunk_files(&dir)?;
         if parts.is_empty() {
-            return Err(EngineError::Other("Unknown or expired upload".into()));
+            return Err(EngineError::Other(
+                zuse_protocol::cloud_assets::UPLOAD_EXPIRED.into(),
+            ));
         }
         parts.sort_by_key(|(seq, _)| *seq);
         // Positional appends may leave holes if a chunk never arrived — joining
@@ -253,7 +255,9 @@ impl Uploads {
         let mut joined = String::new();
         for (i, (seq, path)) in parts.iter().enumerate() {
             if *seq != i as u64 {
-                return Err(EngineError::Other("Upload is missing a chunk".into()));
+                return Err(EngineError::Other(
+                    zuse_protocol::cloud_assets::UPLOAD_INCOMPLETE.into(),
+                ));
             }
             joined.push_str(std::fs::read_to_string(path)?.trim());
         }

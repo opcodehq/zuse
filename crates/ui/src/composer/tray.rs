@@ -2755,6 +2755,7 @@ impl Composer {
                     None,
                     theme,
                 )
+                .debug_selector(|| "tray-error-retry".into())
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.tray
                         .dismissed_errors
@@ -4107,7 +4108,7 @@ mod tests {
         composer.update(cx, |c, cx| {
             c.set_cloud_task(
                 crate::state::CloudTarget {
-                    controller,
+                    controller: controller.into(),
                     subject: "owner".into(),
                     organization: None,
                     workspace: "task".into(),

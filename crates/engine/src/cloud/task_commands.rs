@@ -839,6 +839,7 @@ pub(super) async fn maybe_forward(
     }
     let cleanup = (
         api.clone(),
+        auth.clone(),
         account.clone(),
         organization.clone(),
         workspace.clone(),
@@ -1037,12 +1038,15 @@ pub(super) async fn maybe_forward(
         if let Some(attachment)=attachment {response["passiveAttachment"]=attachment;}
         Ok(Some(RpcReply::Stream(futures::stream::once(async move{json!({"id":id,"ok":response})}).boxed())))
     }.await;
-    if run.is_err() {
-        cleanup
-            .0
-            .task_commands
+    // Files staged for this computer are forgotten once another account or
+    // workspace is selected, and only then: any other failed call (a thumbnail
+    // that can't be read, a refused command) says nothing about an upload
+    // still on its way.
+    let (api, auth, account, organization, workspace) = cleanup;
+    if run.is_err() && scoped(&auth, &account, organization.as_deref()).is_err() {
+        api.task_commands
             .uploads
-            .revoke(&cleanup.1, cleanup.2.as_deref(), &cleanup.3);
+            .revoke(&account, organization.as_deref(), &workspace);
     }
     run.map_err(|error| {
         // The real cause is logged here, where it is still known; the app
