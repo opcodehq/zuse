@@ -262,6 +262,13 @@ public actor ArchiveStore {
     try save(record, sessionID: sessionID)
     return message
   }
+  /// The cloud refused the message, so it has none of it: another try may ask for something else.
+  public func forgetRequest(_ commandID: String, sessionID: String) throws {
+    var record = try load(sessionID)
+    guard let index = record.pending.firstIndex(where: { $0.id == commandID }) else { return }
+    record.pending[index].request = nil
+    try save(record, sessionID: sessionID)
+  }
   /// This device was offline: the message goes by itself once it isn't.
   public func requeue(_ commandID: String, sessionID: String) throws {
     var record = try load(sessionID)

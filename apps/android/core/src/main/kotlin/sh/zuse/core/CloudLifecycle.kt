@@ -106,11 +106,37 @@ object CloudHistory {
     private fun entry(message: Message): String = message.content.text("_entryId") ?: message.id
 }
 
-/** A cloud chat's latest messages. Reading them never wakes its computer. */
-suspend fun CloudClient.history(workspaceId: String, sessionId: String): List<Message> =
-    CloudHistory.messages(
-        request(
-            "/v1/cloud/workspaces/${CloudClient.encodeSegment(workspaceId)}/sessions/${CloudClient.encodeSegment(sessionId)}/task-history"
-        ),
-        sessionId,
+/** One read of a cloud chat: its latest messages, and what became of those sent. */
+class CloudRead(
+    val messages: List<Message>,
+    val state: CloudConversation,
+    /** Where the transcript stood, so that an unchanged one isn't sent again. */
+    internal val cursor: String?,
+)
+
+/**
+ * A cloud chat as the server keeps it. Reading it never wakes its computer. [known] is this chat's
+ * last read.
+ */
+suspend fun CloudClient.conversation(workspaceId: String, sessionId: String, known: CloudRead? = null): CloudRead {
+    val path =
+        "/v1/cloud/workspaces/${CloudClient.encodeSegment(workspaceId)}/sessions/${CloudClient.encodeSegment(sessionId)}/task-history"
+    val page = request(path + known?.cursor?.let { "?$it" }.orEmpty())
+    // An unchanged transcript says nothing of the messages still on their way.
+    if (page.text("source") == "not-modified") {
+        if (known?.cursor == null) throw ClientException("The cloud sent no transcript.")
+        return CloudRead(known.messages, CloudConversation.parse(page), known.cursor)
+    }
+    val head = page.field("head")
+    val cursor = page.field("cursor").takeIf { it is JsonObject } ?: head.field("cursor")
+    val generation = page.long("runtimeGeneration") ?: head.long("runtimeGeneration")
+    val epoch = cursor.text("epoch")?.takeIf { it.isNotEmpty() }
+    val version = cursor.long("version")
+    return CloudRead(
+        CloudHistory.messages(page, sessionId),
+        CloudConversation.parse(page),
+        if (page.text("source") == "runtime" && generation != null && epoch != null && version != null)
+            "knownGeneration=$generation&knownEpoch=${CloudClient.encodeSegment(epoch)}&knownVersion=$version"
+        else null,
     )
+}

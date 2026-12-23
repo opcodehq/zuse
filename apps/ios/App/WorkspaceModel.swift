@@ -2172,6 +2172,9 @@ private struct CloudLaunch {
       try await archive.requeue(message.id, sessionID: message.sessionID)
       return false
     } catch let failure as CloudSendFailure {
+      if case .refused = failure {
+        try await archive.forgetRequest(message.id, sessionID: message.sessionID)
+      }
       throw ClientError(Self.sendError(failure))
     }
     try await archive.remove(message.id, sessionID: message.sessionID)
@@ -2320,7 +2323,7 @@ private struct CloudLaunch {
     {
       return kept
     }
-    try await CanonicalWorkspace(rpc).chatConfig(
+    return try await CanonicalWorkspace(rpc).chatConfig(
       chatID: session.id, addedTo: source?.isCloud == true ? chat(of: session).id : nil)
   }
   /// What a session showed last, for its page while another one is in front.

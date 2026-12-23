@@ -132,5 +132,8 @@ private func record(_ fields: [String: JSONValue]) -> MessageRecord {
   try await store.requeue(message.id, sessionID: "s")
   let again = try await store.attempt(message.id, sessionID: "s", request: .null)
   #expect(again?.request == first)
+  try await store.forgetRequest(message.id, sessionID: "s")
+  let changed: JSONValue = .object(["commandId": .string("changed")])
+  #expect(try await store.attempt(message.id, sessionID: "s", request: changed)?.request == changed)
   #expect(try await store.load("s").pending.count == 1)
 }
