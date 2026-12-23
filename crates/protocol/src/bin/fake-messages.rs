@@ -772,6 +772,7 @@ fn main() -> std::io::Result<()> {
 
 /// One sender-suite scenario file. Drivers read the same shape.
 #[cfg(test)]
+#[allow(dead_code)]
 mod scenario {
     use super::Rule;
     use serde::Deserialize;
