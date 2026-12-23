@@ -196,7 +196,8 @@ impl ChatRuntime {
     /// End the question `message` carried in this chat without an answer: its
     /// card closes and its turn is reported cancelled. `false` if there is none.
     pub fn end_carried_question(&self, chat: &str, message: &str) -> Result<bool, EngineError> {
-        self.runs.end_carried_question(chat, Some(message))
+        self.runs
+            .end_carried_question(chat, |kept| kept.message_id == message)
     }
 
     /// Call before the shutdown of a computer about to be replaced: it carries

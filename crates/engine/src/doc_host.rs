@@ -6984,8 +6984,8 @@ impl DocHost {
     /// [`SessionsEngine::carry_waiting_questions`]): the agent that asked is
     /// gone, so the answer resumes its conversation as the next turn of the
     /// same message, which the server still shows as waiting for input.
-    /// With several carried, the last answer resumes it with all of them; a
-    /// dismissed card (no answers) ends the turn instead.
+    /// With several carried, the last answer resumes it with all of them; one
+    /// of its cards dismissed (no answers) ends the turn instead.
     /// `None` when `request_id` is not a carried question still open here.
     async fn answer_carried_question(
         &self,
@@ -7012,8 +7012,11 @@ impl DocHost {
             return Ok(None);
         };
         if answers.is_empty() {
+            // Only the kept question's own card ends its turn.
             return Ok(sessions
-                .end_carried_question(chat_id, None)?
+                .end_carried_question(chat_id, |kept| {
+                    kept.request_ids.iter().any(|id| id == request_id)
+                })?
                 .then_some(Outcome::Applied));
         }
         let answer = respond_input_prompt(&questions, answers);

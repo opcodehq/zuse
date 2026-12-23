@@ -1320,21 +1320,16 @@ impl SessionsEngine {
             .answer_carried_question(chat_id, request_id, answer)?)
     }
 
-    /// End a carried question nobody will answer (Stop, Dismiss, a replaced
-    /// computer): its cards close and its turn, which has no agent left to
-    /// report it, ends as cancelled. `message` limits it to that message's
-    /// question. `false` when there is none to end.
+    /// End a carried question nobody will answer (Stop, Dismiss, a new turn,
+    /// a replaced computer): its cards close and its turn, which has no agent
+    /// left to report it, ends as cancelled. `only` limits it to the question
+    /// the caller means. `false` when there is none to end.
     pub(crate) fn end_carried_question(
         &self,
         chat_id: &str,
-        message: Option<&str>,
+        only: impl FnOnce(&crate::run_journal::CarriedQuestion) -> bool,
     ) -> Result<bool, EngineError> {
-        let Some(carried) = self
-            .inner
-            .journal
-            .carried_question(chat_id)
-            .filter(|carried| message.is_none_or(|message| message == carried.message_id))
-        else {
+        let Some(carried) = self.inner.journal.carried_question(chat_id).filter(only) else {
             return Ok(false);
         };
         let live = lock(&self.inner.runs)
@@ -1388,7 +1383,7 @@ impl SessionsEngine {
             return Ok(());
         };
         for chat in workspace.read_chats()? {
-            if let Err(error) = self.end_carried_question(&chat.id, None) {
+            if let Err(error) = self.end_carried_question(&chat.id, |_| true) {
                 tracing::warn!(chat = %chat.id, %error, "kept question could not be ended");
             }
         }
@@ -1955,8 +1950,9 @@ impl SessionsEngine {
         let admission = self.chat_admission(chat_id).await;
         self.require_unarchived(chat_id)?;
         if !idle {
-            // A new turn supersedes a question carried across an update.
-            self.inner.journal.clear_carried_question(chat_id);
+            // A new turn takes the chat from a kept question. Forgetting it
+            // silently left its card open and its turn waiting on the server.
+            self.end_carried_question(chat_id, |_| true)?;
             let user_id = message_id.get_or_insert_with(new_id);
             if let Some(interns) = self.inner.interns.get() {
                 let masked = self.mask_secrets(&request.prompt);
@@ -2751,7 +2747,7 @@ impl SessionsEngine {
     pub async fn interrupt(&self, chat_id: &str) -> Result<bool, EngineError> {
         self.cancel_usage_resume(chat_id)?;
         let stopped = self.terminate(chat_id).await?;
-        Ok(self.end_carried_question(chat_id, None)? || stopped)
+        Ok(self.end_carried_question(chat_id, |_| true)? || stopped)
     }
 
     /// End the in-flight turn so another prompt can take its place ("send
@@ -2876,7 +2872,7 @@ impl SessionsEngine {
     ) -> Result<bool, EngineError> {
         self.cancel_sent_messages(chat_id, vec![message.to_owned()]);
         let stopped = self.terminate_matching(chat_id, Some(message)).await?;
-        Ok(self.end_carried_question(chat_id, Some(message))? || stopped)
+        Ok(self.end_carried_question(chat_id, |kept| kept.message_id == message)? || stopped)
     }
 
     async fn terminate_matching(
