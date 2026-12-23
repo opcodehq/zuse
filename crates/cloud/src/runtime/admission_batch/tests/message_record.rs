@@ -220,18 +220,18 @@ async fn a_message_whose_wake_fails_waits_and_wakes_the_computer_once_it_can() {
     assert_eq!(accepted["waitingFor"], w::QUEUE_COMPUTER_ASLEEP);
     assert_eq!(accepted["queuedItemId"], "m:run:asleep");
     assert_eq!(attempt(&f, "run:asleep").await, Value::Null);
-    let attention = (
-        w::MessageState::Held,
-        Some("computer-needs-attention".into()),
-    );
-    assert_eq!(shown(&f, "m:run:asleep").await, attention);
+    let asleep = (w::MessageState::Held, Some("computer-asleep".into()));
+    assert_eq!(shown(&f, "m:run:asleep").await, asleep);
     drain(&f, f.now + 31_000).await;
     assert_eq!(wakes(&f).await, 0);
-    assert_eq!(shown(&f, "m:run:asleep").await, attention, "still said so");
+    assert_eq!(shown(&f, "m:run:asleep").await, asleep, "still said so");
 
-    // The computer can wake now: the message gets the one wake it is owed.
+    // The computer can wake now: the message asks again when its next wake
+    // is due, five minutes after the second.
     sleep(&f, "pause", "paused").await;
     drain(&f, f.now + 62_000).await;
+    assert_eq!(wakes(&f).await, 0);
+    drain(&f, f.now + 332_000).await;
     assert_eq!(wakes(&f).await, 1);
     // It fell asleep again before taking it: not woken over and over.
     sqlx::query("UPDATE zuse_rust_lifecycle_operations SET phase='ready' WHERE action='resume'")
@@ -239,16 +239,16 @@ async fn a_message_whose_wake_fails_waits_and_wakes_the_computer_once_it_can() {
         .await
         .unwrap();
     sleep(&f, "pause-again", "paused").await;
-    for tick in 3..6 {
-        drain(&f, f.now + 31_000 * tick).await;
+    for tick in 2..5 {
+        drain(&f, f.now + 332_000 * tick).await;
     }
-    assert_eq!(wakes(&f).await, 1, "one wake per message");
+    assert_eq!(wakes(&f).await, 1, "three wakes for a message");
     assert_eq!(
         shown(&f, "m:run:asleep").await.1.as_deref(),
-        Some("computer-asleep")
+        Some("computer-needs-attention")
     );
     awake(&f).await;
-    drain(&f, f.now + 200_000).await;
+    drain(&f, f.now + 2_000_000).await;
     assert_eq!(attempt(&f, "m:run:asleep:1").await["state"], "queued");
     assert_eq!(
         count(&f, "SELECT count(*) FROM zuse_rust_task_command_execution WHERE workspace_id=$1 AND message_id='m:run:asleep'").await,
@@ -830,74 +830,6 @@ async fn sending_again_answers_only_the_person_who_sent_it() {
     f.close().await;
 }
 
-/// `ZUSE_CLOUD_MESSAGES_OFF`: each part goes back to the behaviour before it.
-#[tokio::test]
-#[ignore = "requires explicit isolated localhost PostgreSQL"]
-async fn each_part_can_be_turned_off_without_another_release() {
-    use crate::runtime::messages::{Part, Parts};
-    let mut f = idle().await;
-    let off = |f: &mut Fixture, parts: &[Part]| {
-        std::sync::Arc::get_mut(&mut f.control)
-            .unwrap()
-            .message_parts = Parts::without(parts);
-    };
-    off(&mut f, &[Part::Records]);
-    let page = history(&f).await;
-    assert!(page["messages"].is_null() && page["messageRecordVersion"].is_null());
-    assert!(page["commandAdmissions"].is_array());
-
-    // Only a queued message wakes the computer without asking for it.
-    off(&mut f, &[Part::QueuedWakes]);
-    sleep(&f, "pause", "paused").await;
-    send(&f, run("run:quiet", &[]), f.now + 2).await.unwrap();
-    drain(&f, f.now + 31_000).await;
-    assert_eq!(wakes(&f).await, 0);
-    send(&f, queue("loud", "Now"), f.now + 32_000)
-        .await
-        .unwrap();
-    assert_eq!(wakes(&f).await, 1);
-
-    // A computer that can't wake keeps the message, one that needs somebody
-    // refuses it, and nothing is left of that.
-    off(&mut f, &[Part::Holds]);
-    sleep(&f, "pause-2", "quiesced").await;
-    let mut request = run("run:kept", &[]);
-    request.wake = w::WakePolicy::ExplicitResume;
-    let kept = send(&f, request, f.now + 33_000).await.unwrap();
-    assert_eq!(kept["wake"]["state"], "held");
-    sqlx::query(
-        "UPDATE api_cloud_workspaces SET request_config=request_config||$2 WHERE workspace_id=$1",
-    )
-    .bind(WS)
-    .bind(json!({"rustRuntimeRepair":{"phase":"attention-required"}}))
-    .execute(&f.pool)
-    .await
-    .unwrap();
-    for request in [run("run:off", &[]), queue("m:run:off", "Now")] {
-        assert_eq!(
-            send(&f, request, f.now + 34_000).await.unwrap_err().code,
-            "runtime_repair_attention_required"
-        );
-    }
-    assert_eq!(attempt(&f, "run:off").await, Value::Null);
-    assert_eq!(count(&f, "SELECT count(*) FROM zuse_rust_task_command_queue WHERE workspace_id=$1 AND message_id='m:run:off'").await, 0);
-    f.close().await;
-
-    // A computer that lost its runtime is not told that it keeps anything:
-    // what it had is interrupted, and with retries off a person asks again.
-    let mut f = idle().await;
-    off(&mut f, &[Part::Redelivery, Part::Retries]);
-    restarted(&f, 1, true).await;
-    send(&f, run("run:cut", &[]), f.now).await.unwrap();
-    execute(&f.control, "run:cut", &[], f.now).await;
-    restarted(&f, 2, true).await;
-    assert!(lease(&f, f.now + 1).await.is_empty());
-    let cut = record(&f, "m:run:cut").await;
-    assert_eq!(cut.state, w::MessageState::Interrupted);
-    assert!(cut.notice_open && !cut.can_retry);
-    f.close().await;
-}
-
 /// The computer started again on the same disk, with a runtime that reads the
 /// message lifecycle or (`lifecycle` false) one from before it.
 async fn restarted(f: &Fixture, generation: i64, lifecycle: bool) {
@@ -1460,18 +1392,16 @@ async fn an_interrupted_message_runs_right_after_the_turn_that_overtook_it() {
 }
 
 /// What must not run again by itself, though it had done nothing yet: a
-/// message whose agent failed, one a person stopped, and all with the part
-/// off. And one that had acted (flow 18).
+/// message whose agent failed, one a person stopped, and one that had acted
+/// (flow 18).
 #[tokio::test]
 #[ignore = "requires explicit isolated localhost PostgreSQL"]
 async fn only_a_message_lost_with_its_computer_runs_again_by_itself() {
-    use crate::runtime::messages::{Part, Parts};
-    let mut f = idle().await;
+    let f = idle().await;
     let cases = [
         ("failed", "unknown", false),
         ("stopped", "runtime-process-lost", false),
         ("acted", "runtime-process-lost", true),
-        ("off", "runtime-process-lost", false),
     ];
     let mut now = f.now;
     restarted(&f, 1, true).await;
@@ -1483,11 +1413,6 @@ async fn only_a_message_lost_with_its_computer_runs_again_by_itself() {
         match case {
             "stopped" => {
                 sqlx::query("UPDATE zuse_rust_task_command_sessions SET queue_paused=true WHERE workspace_id=$1").bind(WS).execute(&f.pool).await.unwrap();
-            }
-            "off" => {
-                std::sync::Arc::get_mut(&mut f.control)
-                    .unwrap()
-                    .message_parts = Parts::without(&[Part::Retries]);
             }
             _ => {}
         }
@@ -1509,7 +1434,7 @@ async fn only_a_message_lost_with_its_computer_runs_again_by_itself() {
             (w::MessageState::Interrupted, 1),
             "{case}"
         );
-        assert_eq!(left.can_retry, case != "off", "{case}");
+        assert!(left.can_retry, "{case}");
         if case == "stopped" {
             // Asking for it again is what starts a stopped queue again.
             send(&f, retry("retry-stopped", &message), now + 2)
@@ -1524,15 +1449,6 @@ async fn only_a_message_lost_with_its_computer_runs_again_by_itself() {
                 now + 4,
             )
             .await;
-        }
-        if case == "off" {
-            assert_eq!(
-                send(&f, retry("retry-off", &message), now + 2)
-                    .await
-                    .unwrap_err()
-                    .code,
-                "cloud_task_message_not_retryable"
-            );
         }
     }
     f.close().await;
@@ -1662,12 +1578,11 @@ async fn a_conversations_settings_are_its_latest_pick_or_message() {
     f.close().await;
 }
 
-/// MSG-14: a pick an earlier app made on the computer, and the part turned off.
+/// MSG-14: a pick an earlier app made on the computer.
 #[tokio::test]
 #[ignore = "requires explicit isolated localhost PostgreSQL"]
-async fn a_pick_made_on_the_computer_is_the_conversations_until_the_part_is_off() {
-    use crate::runtime::messages::{Part, Parts};
-    let mut f = idle().await;
+async fn a_pick_made_on_the_computer_is_the_conversations() {
+    let f = idle().await;
     let report = zuse_protocol::messages::ComputerPick {
         session_id: SESSION.into(),
         pick: serde_json::from_value(json!({"plan":true})).unwrap(),
@@ -1686,40 +1601,6 @@ async fn a_pick_made_on_the_computer_is_the_conversations_until_the_part_is_off(
             .runtime_pick_settings(WS, "somebody-else", &report, f.now)
             .await
             .is_err()
-    );
-
-    std::sync::Arc::get_mut(&mut f.control)
-        .unwrap()
-        .message_parts = Parts::without(&[Part::Settings]);
-    assert_eq!(
-        pick(&f, json!({"plan":false})).await.unwrap_err().status,
-        axum::http::StatusCode::NOT_FOUND
-    );
-    let page = history(&f).await;
-    assert!(
-        page["conversationSettings"].is_null() && page["conversationSettingsVersion"].is_null()
-    );
-    assert!(settings_page(&f, Some(0)).await.is_empty());
-    // Sent settings are still remembered, and access is the computer's again.
-    per_message_access(&f).await;
-    send(&f, with_access("full", "danger-full-access"), f.now)
-        .await
-        .unwrap();
-    drain(&f, f.now + 1).await;
-    execute(
-        &f.control,
-        "full:1",
-        &[E::Starting, E::Completed],
-        f.now + 2,
-    )
-    .await;
-    send(&f, queue("next", "Same access"), f.now + 3)
-        .await
-        .unwrap();
-    drain(&f, f.now + 40_000).await;
-    assert_eq!(
-        sealed(&f, "next:1").await["payload"]["request"]["sandbox"],
-        "danger-full-access"
     );
     f.close().await;
 }
@@ -2032,24 +1913,25 @@ async fn a_computer_from_before_server_messages_refuses_a_chat_app_like_anyone()
 #[tokio::test]
 #[ignore = "requires explicit isolated localhost PostgreSQL"]
 async fn a_forced_sleep_wakes_again_for_what_still_waits() {
-    for (case, lost_origin, waiting, woken) in [
-        // The lost turn may have acted, so nothing retries it; a person's
-        // message waits behind it.
-        ("person", "chat", true, true),
-        // An Intern's follow-up in a worker thread.
-        ("thread", "thread", false, true),
-        // Nobody waits for anything.
-        ("nobody", "chat", false, false),
+    for (case, lost_origin, lifecycle, waiting, woken) in [
+        // A person's message waits behind the lost turn.
+        ("person", "chat", true, true, true),
+        // An Intern's follow-up in its own worker thread, run again by itself.
+        ("thread", "own-thread", true, false, true),
+        // Another agent's message never starts this computer.
+        ("agent", "thread", true, false, false),
+        // An older runtime's lost turn is not run again: nobody waits.
+        ("nobody", "chat", false, false, false),
     ] {
         let mut f = idle().await;
         std::sync::Arc::get_mut(&mut f.control)
             .unwrap()
             .creation_accounts = vec!["user-test".to_owned()].into();
-        restarted(&f, 1, true).await;
+        restarted(&f, 1, lifecycle).await;
         send(&f, run("run:lost", &[]), f.now).await.unwrap();
         sqlx::query("UPDATE zuse_rust_task_command_queue SET origin=$2 WHERE workspace_id=$1 AND message_id='m:run:lost'")
             .bind(WS).bind(lost_origin).execute(&f.pool).await.unwrap();
-        if case == "thread" {
+        if matches!(case, "thread" | "agent") {
             // It had done nothing yet: the server runs it again by itself.
             runs_idle(&f, "run:lost", f.now).await;
         } else {
@@ -2079,10 +1961,12 @@ async fn a_forced_sleep_wakes_again_for_what_still_waits() {
         sleep(&f, op.as_str().unwrap(), "paused").await;
         drain(&f, later + 40_000).await;
         assert_eq!(wakes(&f).await, i64::from(woken), "{case}");
-        // One wake for each message: it does not go on for ever.
-        sleep(&f, op.as_str().unwrap(), "paused").await;
-        drain(&f, later + 80_000).await;
-        assert_eq!(wakes(&f).await, i64::from(woken), "{case}");
+        // Three wakes for a message: it does not go on for ever.
+        for tick in 1..6 {
+            sleep(&f, op.as_str().unwrap(), "paused").await;
+            drain(&f, later + 40_000 + 400_000 * tick).await;
+        }
+        assert_eq!(wakes(&f).await, 3 * i64::from(woken), "{case}");
         f.close().await;
     }
 }
@@ -2149,5 +2033,129 @@ async fn a_message_that_landed_is_not_refused_in_another_shape() {
         assert_eq!(other.unwrap_err().code, conflict, "{server}");
     }
     assert_eq!(count(&f, "SELECT count(*) FROM zuse_rust_task_command_execution WHERE workspace_id=$1 AND message_id='m:run:shape'").await, 1);
+    f.close().await;
+}
+
+/// How many wakes the message has used, and when the next may be asked for.
+async fn wake_tries(f: &Fixture, message: &str) -> (i64, Option<i64>) {
+    sqlx::query_as("SELECT wake_attempts::bigint,wake_next_at FROM zuse_rust_task_command_queue WHERE workspace_id=$1 AND message_id=$2")
+        .bind(WS).bind(message).fetch_one(&f.application).await.unwrap()
+}
+
+/// I6: a computer that cannot wake is asked again 30 seconds and then 5
+/// minutes later, three times for one message. Then the message says that the
+/// computer needs attention, and only a new wish starts it again.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_wake_that_fails_is_asked_three_times_then_the_computer_needs_attention() {
+    let f = idle().await;
+    sleep(&f, "pause", "quiesced").await;
+    let accepted = send(&f, queue("m1", "Hello"), f.now).await.unwrap();
+    assert_eq!(accepted["wake"]["state"], "held");
+    assert_eq!(wake_tries(&f, "m1").await, (1, Some(f.now + 30_000)));
+    let asleep = (w::MessageState::Held, Some("computer-asleep".into()));
+    assert_eq!(shown(&f, "m1").await, asleep);
+    // Not before its time.
+    drain(&f, f.now + 1).await;
+    assert_eq!(wake_tries(&f, "m1").await.0, 1);
+    drain(&f, f.now + 31_000).await;
+    assert_eq!(wake_tries(&f, "m1").await, (2, Some(f.now + 331_000)));
+    assert_eq!(shown(&f, "m1").await, asleep);
+    drain(&f, f.now + 62_000).await;
+    assert_eq!(wake_tries(&f, "m1").await.0, 2);
+    drain(&f, f.now + 332_000).await;
+    assert_eq!(wake_tries(&f, "m1").await.0, 3);
+    let attention = (
+        w::MessageState::Held,
+        Some("computer-needs-attention".into()),
+    );
+    assert_eq!(shown(&f, "m1").await, attention);
+    // It could wake now, but this message has used its three.
+    sleep(&f, "pause", "paused").await;
+    drain(&f, f.now + 1_000_000).await;
+    assert_eq!(wakes(&f).await, 0);
+    assert_eq!(wake_tries(&f, "m1").await.0, 3);
+    assert_eq!(shown(&f, "m1").await, attention, "still said so");
+    // Removed and sent again, it is a new wish.
+    let revision = stored(&f, "m1").await["revision"].as_i64().unwrap();
+    let remove = w::Request {
+        command_id: "remove".into(),
+        session_id: SESSION.into(),
+        wake: w::WakePolicy::PreserveSleep,
+        action: w::Action::Delete {
+            queue_id: "m1".into(),
+            revision,
+            lease_id: None,
+        },
+    };
+    send(&f, remove, f.now + 1_000_001).await.unwrap();
+    let mut again = queue("m1", "Hello again");
+    again.command_id = "c:m1:again".into();
+    send(&f, again, f.now + 1_000_002).await.unwrap();
+    assert_eq!(wakes(&f).await, 1);
+    assert_eq!(wake_tries(&f, "m1").await, (1, Some(f.now + 1_030_002)));
+    f.close().await;
+}
+
+/// I6: a wake refused for the plan or credits starts nothing and uses none of
+/// the message's wakes. The message says what is needed, and wakes the
+/// computer once that is there.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_wake_refused_for_the_plan_uses_no_wake_and_says_what_is_needed() {
+    let f = idle().await;
+    sleep(&f, "pause", "paused").await;
+    let shift = |by: i64| {
+        sqlx::query("UPDATE api_cloud_billing_periods SET period_start=period_start+$2,period_end=period_end+$2 WHERE account_id=$1")
+            .bind(access().owner_id)
+            .bind(by)
+            .execute(&f.pool)
+    };
+    let away = 10_000_000_000_000;
+    shift(away).await.unwrap();
+    let accepted = send(&f, queue("m1", "Hello"), f.now).await.unwrap();
+    assert_eq!(accepted["durablyAdmitted"], true);
+    assert_eq!(accepted["wake"]["state"], "held");
+    let needed = (w::MessageState::Held, Some("plan-or-credits-needed".into()));
+    assert_eq!(shown(&f, "m1").await, needed);
+    drain(&f, f.now + 31_000).await;
+    assert_eq!(wakes(&f).await, 0);
+    assert_eq!(wake_tries(&f, "m1").await, (0, None));
+    assert_eq!(shown(&f, "m1").await, needed, "still said so");
+    shift(-away).await.unwrap();
+    drain(&f, f.now + 62_000).await;
+    assert_eq!(wakes(&f).await, 1);
+    assert_eq!(wake_tries(&f, "m1").await.0, 1);
+    f.close().await;
+}
+
+/// I6: which sender may start a sleeping computer is decided by who it is,
+/// never by what its request asks for. An agent in another conversation may
+/// not, whatever it asks; an Intern may start its own worker thread.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn an_intern_wakes_its_own_thread_and_no_other_agent_wakes_anything() {
+    let f = idle().await;
+    sleep(&f, "pause", "paused").await;
+    let me = access();
+    let from = |origin: Origin, id: &'static str, wake: w::WakePolicy| {
+        let mut request = queue(id, "Hello");
+        request.wake = wake;
+        f.control
+            .task_command_submit_with(WS, &me, request, origin, f.now)
+    };
+    from(Origin::Thread, "agent", w::WakePolicy::PreserveSleep)
+        .await
+        .unwrap();
+    from(Origin::Thread, "agent-asks", w::WakePolicy::ExplicitResume)
+        .await
+        .unwrap();
+    drain(&f, f.now + 31_000).await;
+    assert_eq!(wakes(&f).await, 0);
+    assert_eq!(wake_tries(&f, "agent-asks").await, (0, None));
+    from(Origin::OwnThread, "intern", w::WakePolicy::PreserveSleep)
+        .await
+        .unwrap();
+    assert_eq!(wakes(&f).await, 1);
     f.close().await;
 }

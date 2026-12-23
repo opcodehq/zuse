@@ -173,7 +173,6 @@ pub struct RuntimeControl {
     task_command_schema_ready: tokio::sync::OnceCell<bool>,
     update_swap_schema_ready: tokio::sync::OnceCell<bool>,
     command_admission_creation: bool,
-    message_parts: messages::Parts,
     recreation_schema_ready: tokio::sync::OnceCell<bool>,
     fast_start_accounts: crate::access_policy::Accounts,
     master: MasterKey,
@@ -305,7 +304,6 @@ impl RuntimeControl {
         control.harness_bundles = harness_updates::HarnessBundleConfig::from_env()?;
         control.idle_ms = config.idle_ms;
         control.command_admission_creation = config.command_admission_creation;
-        control.message_parts = messages::Parts::from_env()?;
         control.recovery_enabled = config.recovery_enabled;
         control.recovery_workspaces = config.recovery_workspaces;
         control.creation_accounts = config.creation_accounts;
@@ -379,7 +377,6 @@ impl RuntimeControl {
             task_command_schema_ready: tokio::sync::OnceCell::new(),
             update_swap_schema_ready: tokio::sync::OnceCell::new(),
             command_admission_creation: false,
-            message_parts: Default::default(),
             fast_start_accounts: Default::default(),
             pool,
             master,
@@ -1029,10 +1026,8 @@ impl RuntimeControl {
                 if response["commandPolicyRevision"].is_null() {
                     response["commandPolicyRevision"] = json!(1);
                 }
-                if self.message_parts.on(messages::Part::Redelivery) {
-                    response[zuse_protocol::cloud_task_commands::REDELIVER_FIELD] = json!(true);
-                    self.tell_it_keeps_tx(&mut tx, id, generation).await?;
-                }
+                response[zuse_protocol::cloud_task_commands::REDELIVER_FIELD] = json!(true);
+                self.tell_it_keeps_tx(&mut tx, id, generation).await?;
                 // An Intern here starts each worker thread on its own computer.
                 response["zapperThreads"] = json!(true);
             }

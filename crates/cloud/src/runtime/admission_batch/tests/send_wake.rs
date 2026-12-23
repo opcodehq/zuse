@@ -1,6 +1,7 @@
-//! A send is never refused because of what the computer is doing. Every
-//! foreground send asks to wake; whatever state the computer is in, the
-//! message is admitted and waits for a runtime that can take it:
+//! A send is never refused because of what the computer is doing. Whatever
+//! state the computer is in, the message is admitted and waits for a runtime
+//! that can take it; the wake rule (`messages/wake.rs`) starts a computer
+//! that is down, whatever the request asks for:
 //!
 //! ```text
 //! setup (running)        ─▶ waits for setup to finish
@@ -129,7 +130,7 @@ pub(super) async fn exercise(
     enrolled(owner, id, "setup", "ready", json!({})).await;
     let accepted = send(control, access, id, "setup-send", now).await.unwrap();
     assert_eq!(accepted["durablyAdmitted"], true);
-    assert_eq!(accepted["wake"]["state"], "setup");
+    assert!(accepted["wake"].is_null(), "it is starting: no wake");
     assert!(admitted(pool, id, "setup-send").await);
     assert_eq!(
         mailbox_state(pool, id, "setup-send").await.as_deref(),
@@ -157,7 +158,7 @@ pub(super) async fn exercise(
     let accepted = send(control, access, id, "failed-setup-send", now)
         .await
         .unwrap();
-    assert_eq!(accepted["wake"]["state"], "setup");
+    assert!(accepted["wake"].is_null());
     assert_eq!(
         mailbox_state(pool, id, "failed-setup-send")
             .await
@@ -204,7 +205,7 @@ pub(super) async fn exercise(
     let accepted = send(control, access, id, "network-setup-send-2", now + 1)
         .await
         .unwrap();
-    assert_eq!(accepted["wake"]["state"], "restarting");
+    assert!(accepted["wake"].is_null());
     assert_eq!(accepted["state"], "queued");
     assert_eq!(
         accepted["waitingFor"],
@@ -262,7 +263,7 @@ pub(super) async fn exercise(
     let mut tx = pool.begin().await.unwrap();
     assert!(
         control
-            .wake_after_pause_tx(&mut tx, id, pause, now + 5)
+            .wake_when_paused_tx(&mut tx, id, pause, now + 5)
             .await
             .unwrap()
     );
@@ -280,7 +281,7 @@ pub(super) async fn exercise(
     let mut tx = pool.begin().await.unwrap();
     assert!(
         !control
-            .wake_after_pause_tx(&mut tx, id, pause, now + 6)
+            .wake_when_paused_tx(&mut tx, id, pause, now + 6)
             .await
             .unwrap()
     );
@@ -302,7 +303,7 @@ pub(super) async fn exercise(
     let accepted = send(control, access, id, "resuming-send", now)
         .await
         .unwrap();
-    assert_eq!(accepted["wake"]["state"], "starting");
+    assert!(accepted["wake"].is_null());
     assert!(wakes(pool, id).await.is_empty());
 
     // A resume that could not start the computer: a send tries again, as the

@@ -95,7 +95,8 @@ pub(in crate::runtime) fn named(action: &wire::Action) -> Option<&str> {
 }
 
 impl RuntimeControl {
-    /// Accept a message from anywhere on the server. It wakes the computer.
+    /// Accept a message from anywhere on the server. Whether it wakes the
+    /// computer is its origin's (`wake.rs`).
     pub async fn accept_message(
         &self,
         workspace: &str,
@@ -106,7 +107,7 @@ impl RuntimeControl {
         let request = wire::Request {
             command_id: message.command.clone(),
             session_id: message.session,
-            wake: wire::WakePolicy::ExplicitResume,
+            wake: Default::default(),
             action: wire::Action::Queue {
                 queue_id: message.command,
                 message_id: message.id,
@@ -135,7 +136,6 @@ impl RuntimeControl {
             return Ok(existing);
         }
         let mut held = self.not_now_tx(tx, row, &request.session_id).await?;
-        let mut waking = false;
         if held.is_none() && matches!(request.action, wire::Action::Submit { .. }) {
             // A savepoint: a computer that can't take it, or can't wake,
             // leaves nothing behind but the waiting message below.
@@ -144,23 +144,22 @@ impl RuntimeControl {
                 .send_at_once_tx(&mut attempt, row, sender, request, origin, now)
                 .await
             {
-                Ok(acceptance) => {
+                Ok(Some(acceptance)) => {
                     attempt.commit().await?;
                     return Ok(Accepted {
                         acceptance,
                         held: None,
                     });
                 }
+                // Its computer stays asleep: the wake below is the one that
+                // counts, for the message that waits.
+                Ok(None) => attempt.rollback().await?,
                 Err(refused) if held::holds_a_new_message(refused.code) => {
                     attempt.rollback().await?;
-                    waking = held::wake_failed(refused.code);
                     held = Some(refused.code);
                 }
                 Err(refused) => return Err(refused),
             }
-        }
-        if let Some(code) = held {
-            self.may_hold(row, &request.action, code, waking)?;
         }
         let waiting = waiting_form(request)?;
         let mut acceptance = self
@@ -172,18 +171,6 @@ impl RuntimeControl {
         {
             self.record_settings_tx(tx, row, sender, &request.session_id, selection, now)
                 .await?;
-        }
-        if origin == Origin::Thread
-            && request.wake != wire::WakePolicy::ExplicitResume
-            && let Some(message) = named(&request.action)
-        {
-            transitions::wakes_nobody_tx(
-                &mut **tx,
-                required(row, "workspace_id")?,
-                &request.session_id,
-                message,
-            )
-            .await?;
         }
         if held.is_none()
             && let Some(acceptance) = self
@@ -203,37 +190,14 @@ impl RuntimeControl {
                 held: None,
             });
         }
-        if !matches!(
-            held,
-            Some(zuse_protocol::cloud_runtime_updates::RECREATING | held::RECOVERY_REQUIRED)
-        ) {
-            let explicit = request.wake == wire::WakePolicy::ExplicitResume;
-            match self
-                .wake_for_message_tx(tx, row, sender, request, origin, now)
-                .await
-            {
-                Ok(Some(wake)) => acceptance["wake"] = wake,
-                Ok(None) => {}
-                // The person asked for the computer and is there to be told.
-                Err(refused) if explicit && !held::holds_a_new_message(refused.code) => {
-                    return Err(refused);
-                }
-                Err(refused) => {
-                    self.may_hold(row, &request.action, refused.code, true)?;
-                    tracing::warn!(workspace = %row["workspace_id"], code = refused.code, "Message waits: its computer could not wake");
-                    if let Some(message) = named(&request.action) {
-                        transitions::wake_owed_tx(
-                            &mut **tx,
-                            required(row, "workspace_id")?,
-                            &request.session_id,
-                            message,
-                        )
-                        .await?;
-                    }
-                    acceptance["wake"] = json!({"state":"held","reason":refused.code});
-                    held = Some(refused.code);
-                }
-            }
+        // The message waits: the wake rule decides whether its computer
+        // starts for it, and says why when it does not.
+        let wake = self.evaluate_tx(tx, row, now).await?;
+        if let Some(reply) = wake.reply() {
+            acceptance["wake"] = reply;
+        }
+        if let Some(code) = wake.held() {
+            held = Some(code);
         }
         let accepted = Accepted { acceptance, held };
         let Some(code) = held else {
@@ -273,55 +237,6 @@ impl RuntimeControl {
             .then_some(held::OPENING))
     }
 
-    /// With holds turned off, what waits is what the server before this one
-    /// kept: any message whose computer could not wake (`waking`) or still has
-    /// to register a new Intern's conversation, and one sent to run at once
-    /// while its computer updates or comes back.
-    fn may_hold(
-        &self,
-        row: &Value,
-        action: &wire::Action,
-        code: &'static str,
-        waking: bool,
-    ) -> Result<(), ApiError> {
-        use zuse_protocol::cloud_runtime_updates as updates;
-        if self.message_parts.on(Part::Holds) {
-            return Ok(());
-        }
-        let run = matches!(
-            action,
-            wire::Action::Submit {
-                payload: Payload::Run { .. },
-                ..
-            }
-        );
-        let click = matches!(
-            action,
-            wire::Action::SendNow { .. } | wire::Action::SteerNow { .. }
-        );
-        let queued = matches!(action, wire::Action::Queue { .. });
-        let kept = match code {
-            held::OPENING => run || queued || click,
-            _ if waking => run || queued || click,
-            updates::RECREATING
-            | updates::RESTARTING
-            | updates::RUNTIME_UPDATING
-            | updates::RUNTIME_UPDATE_UNAVAILABLE
-            | updates::CODEX_UPDATING => run,
-            _ => false,
-        };
-        if kept {
-            return Ok(());
-        }
-        Err(error(match code {
-            held::RECOVERY_REQUIRED if super::super::lifecycle::valid_memory_recovery(row) => {
-                "codex_memory_transport_recovery_required"
-            }
-            held::RECOVERY_REQUIRED | updates::RESTARTING => "runtime_repair_attention_required",
-            code => code,
-        }))
-    }
-
     /// Send now, or join the running turn with, a message that already waits.
     /// When the computer is what stops it, the message goes on waiting.
     pub(in crate::runtime) async fn send_waiting_tx(
@@ -334,26 +249,22 @@ impl RuntimeControl {
         now: i64,
     ) -> Result<Accepted, ApiError> {
         let mut held = self.not_now_tx(tx, row, &request.session_id).await?;
-        if let Some(code) = held {
-            self.may_hold(row, &request.action, code, false)?;
-        }
         if held.is_none() {
             let mut attempt = sqlx::Acquire::begin(&mut **tx).await?;
             match self
                 .send_waiting_now_tx(&mut attempt, row, sender, request, origin, now)
                 .await
             {
-                Ok(acceptance) => {
+                Ok(Some(acceptance)) => {
                     attempt.commit().await?;
                     return Ok(Accepted {
                         acceptance,
                         held: None,
                     });
                 }
+                Ok(None) => attempt.rollback().await?,
                 Err(refused) if held::holds_a_new_message(refused.code) => {
                     attempt.rollback().await?;
-                    let waking = held::wake_failed(refused.code);
-                    self.may_hold(row, &request.action, refused.code, waking)?;
                     held = Some(refused.code);
                 }
                 Err(refused) => return Err(refused),
@@ -377,14 +288,11 @@ impl RuntimeControl {
         if current != *revision {
             return Err(error("cloud_task_queue_changed"));
         }
-        if row["desired_state"] == "paused" {
-            transitions::wake_owed_tx(
-                &mut **tx,
-                required(row, "workspace_id")?,
-                &request.session_id,
-                &message,
-            )
-            .await?;
+        // It goes on waiting: the wake rule is asked for it like for any
+        // message that waits.
+        let wake = self.evaluate_tx(tx, row, now).await?;
+        if let Some(code) = wake.held() {
+            held = Some(code);
         }
         transitions::hold_first_tx(
             &mut **tx,
@@ -394,10 +302,11 @@ impl RuntimeControl {
             now,
         )
         .await?;
-        Ok(Accepted {
-            acceptance: json!({"id":queue_id,"messageId":message,"revision":revision,"state":"queued","waitingFor":held.map(held::queue_error),"queuedItemId":queue_id}),
-            held,
-        })
+        let mut acceptance = json!({"id":queue_id,"messageId":message,"revision":revision,"state":"queued","waitingFor":held.map(held::queue_error),"queuedItemId":queue_id});
+        if let Some(reply) = wake.reply() {
+            acceptance["wake"] = reply;
+        }
+        Ok(Accepted { acceptance, held })
     }
 
     /// A message meant for the running turn, just accepted as a waiting one,
@@ -425,7 +334,7 @@ impl RuntimeControl {
         let join = wire::Request {
             command_id: request.command_id.clone(),
             session_id: request.session_id.clone(),
-            wake: request.wake,
+            wake: Default::default(),
             action: wire::Action::SteerNow {
                 explicit: true,
                 queue_id: queue_id.clone(),
@@ -438,9 +347,13 @@ impl RuntimeControl {
             .send_waiting_now_tx(&mut attempt, row, sender, &join, origin, now)
             .await
         {
-            Ok(acceptance) => {
+            Ok(Some(acceptance)) => {
                 attempt.commit().await?;
                 Ok(Some(acceptance))
+            }
+            Ok(None) => {
+                attempt.rollback().await?;
+                Ok(None)
             }
             Err(refused)
                 if refused.code.starts_with("cloud_task_steer_")
@@ -453,9 +366,11 @@ impl RuntimeControl {
         }
     }
 
-    /// Seal a waiting message for its computer and wake it. Both or neither: a
-    /// message sealed for a computer that could not wake would have nobody to
-    /// wake it again, while a waiting one has the drain.
+    /// Seal a waiting message for its computer, which the wake rule starts
+    /// when it sleeps. Both or neither: a message sealed for a computer that
+    /// stays asleep would have nobody to ask for its wake again, while a
+    /// waiting one has the drain. `None` when the computer stays asleep; the
+    /// caller's savepoint undoes the seal.
     async fn send_waiting_now_tx(
         &self,
         tx: &mut Transaction<'_, Postgres>,
@@ -464,18 +379,31 @@ impl RuntimeControl {
         request: &wire::Request,
         origin: Origin,
         now: i64,
-    ) -> Result<Value, ApiError> {
-        let mut acceptance = self
+    ) -> Result<Option<Value>, ApiError> {
+        let acceptance = self
             .task_queue_action_tx(tx, row, sender, request, origin, now)
             .await?
             .ok_or_else(|| error("cloud_task_queue_delivery_update_required"))?;
-        if let Some(wake) = self
-            .wake_for_message_tx(tx, row, sender, request, origin, now)
-            .await?
-        {
-            acceptance["wake"] = wake;
+        self.woken_tx(tx, row, acceptance, now).await
+    }
+
+    /// Ask the wake rule for a message just sealed, and add what it says to
+    /// the acceptance. `None` when its computer stays asleep.
+    async fn woken_tx(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        row: &Value,
+        mut acceptance: Value,
+        now: i64,
+    ) -> Result<Option<Value>, ApiError> {
+        let wake = self.evaluate_tx(tx, row, now).await?;
+        if wake.kept_asleep() {
+            return Ok(None);
         }
-        Ok(acceptance)
+        if let Some(reply) = wake.reply() {
+            acceptance["wake"] = reply;
+        }
+        Ok(Some(acceptance))
     }
 
     /// The message this conversation already has under the request's message
@@ -557,8 +485,9 @@ impl RuntimeControl {
         }))
     }
 
-    /// Seal the message for its computer, keep its record, and wake the
-    /// computer when asked. All of it or nothing.
+    /// Seal the message for its computer and keep its record; the wake rule
+    /// starts a computer that sleeps. `None` when the computer stays asleep;
+    /// the caller's savepoint leaves nothing of this behind.
     async fn send_at_once_tx(
         &self,
         tx: &mut Transaction<'_, Postgres>,
@@ -567,7 +496,7 @@ impl RuntimeControl {
         request: &wire::Request,
         origin: Origin,
         now: i64,
-    ) -> Result<Value, ApiError> {
+    ) -> Result<Option<Value>, ApiError> {
         let wire::Action::Submit {
             message_id,
             payload,
@@ -577,7 +506,7 @@ impl RuntimeControl {
         else {
             return Err(error("cloud_task_queue_delivery_update_required"));
         };
-        let mut acceptance = self
+        let acceptance = self
             .task_seal_submit_tx(
                 tx,
                 row,
@@ -614,13 +543,7 @@ impl RuntimeControl {
         if !transitions::sent_at_once_tx(&mut **tx, &message, &request.command_id).await? {
             return Err(error("cloud_task_queue_identity_conflict"));
         }
-        if let Some(wake) = self
-            .wake_for_message_tx(tx, row, sender, request, origin, now)
-            .await?
-        {
-            acceptance["wake"] = wake;
-        }
-        Ok(acceptance)
+        self.woken_tx(tx, row, acceptance, now).await
     }
 
     pub(in crate::runtime) fn seal_message(
@@ -640,71 +563,6 @@ impl RuntimeControl {
             .map_err(ApiError::unavailable_because(
                 "cloud_task_command_encryption_failed",
             ))
-    }
-
-    /// The one wake a message asks for: always when its sender asked, and for
-    /// any message to a sleeping computer. An agent on another computer is the
-    /// exception: only an Intern may wake its own threads, and it asks. The
-    /// wake checks the plan and credits before it starts anything. An error
-    /// leaves nothing behind.
-    pub(super) async fn wake_for_message_tx(
-        &self,
-        tx: &mut Transaction<'_, Postgres>,
-        row: &Value,
-        sender: &crate::access::Access,
-        request: &wire::Request,
-        origin: Origin,
-        now: i64,
-    ) -> Result<Option<Value>, ApiError> {
-        let asleep = row["desired_state"] == "paused"
-            && origin != Origin::Thread
-            && (self.message_parts.on(Part::QueuedWakes)
-                || matches!(request.action, wire::Action::Queue { .. }));
-        if request.wake != wire::WakePolicy::ExplicitResume && !asleep {
-            return Ok(None);
-        }
-        self.wake_tx(tx, row, sender, &request.command_id, now)
-            .await
-            .map(Some)
-    }
-
-    /// One wake, in a savepoint: an error leaves the transaction usable and
-    /// nothing of the wake behind.
-    pub(super) async fn wake_tx(
-        &self,
-        tx: &mut Transaction<'_, Postgres>,
-        row: &Value,
-        sender: &crate::access::Access,
-        key: &str,
-        now: i64,
-    ) -> Result<Value, ApiError> {
-        let mut attempt = sqlx::Acquire::begin(&mut **tx).await?;
-        match self
-            .task_command_wake_tx(&mut attempt, row, &sender.actor.account_id, key, now)
-            .await
-        {
-            Ok(wake) => {
-                let id = required(row, "workspace_id")?;
-                if wake["state"] == "waking" {
-                    transitions::woken_tx(&mut *attempt, id).await?;
-                } else {
-                    transitions::wake_settled_tx(&mut *attempt, id).await?;
-                }
-                attempt.commit().await?;
-                Ok(wake)
-            }
-            Err(refused) => {
-                attempt.rollback().await?;
-                // Not enough plan, credits or access is an answer. Anything
-                // else nobody listed only means the computer can't start now.
-                if refused.status == axum::http::StatusCode::FORBIDDEN || held::listed(refused.code)
-                {
-                    return Err(refused);
-                }
-                tracing::warn!(workspace = %row["workspace_id"], code = refused.code, "Computer could not wake");
-                Err(error("cloud_lifecycle_transition_unavailable"))
-            }
-        }
     }
 }
 
@@ -765,6 +623,6 @@ fn waiting_form(request: &wire::Request) -> Result<Cow<'_, wire::Request>, ApiEr
             hold_for_turn_end: true,
             join_turn: false,
         },
-        wake: request.wake,
+        wake: Default::default(),
     }))
 }

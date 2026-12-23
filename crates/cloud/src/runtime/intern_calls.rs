@@ -136,22 +136,17 @@ impl RuntimeControl {
         let accepted = self
             .insert_task_envelope_tx(&mut tx, &row, &envelope, &lane(intern), now)
             .await?;
-        // A running computer takes the call at once; a sleeping one wakes
-        // for it the way it does for a message.
+        // A running computer takes the call at once. A call is not a
+        // message and starts no computer: a sleeping one takes it when a
+        // message wakes it, which the wake rule decides here as anywhere.
         let running = row["state"] == "ready"
             && row["runtime_state"] == "online"
             && row["desired_state"] == "ready";
         let wake = if running {
             json!({"state":"ready"})
         } else {
-            self.task_command_wake_tx(
-                &mut tx,
-                &row,
-                &authorized.actor.account_id,
-                &call.command_id,
-                now,
-            )
-            .await?
+            let wake = self.evaluate_tx(&mut tx, &row, now).await?;
+            wake.reply().unwrap_or_else(|| json!({"state":"asleep"}))
         };
         tx.commit().await?;
         let _ = self.mailbox_changes.send(Arc::from(id));

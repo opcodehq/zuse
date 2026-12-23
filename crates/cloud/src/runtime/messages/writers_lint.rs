@@ -6,6 +6,8 @@ use std::{
 };
 use syn::visit::Visit;
 
+/// This file, which names what it looks for.
+const LINT: &str = "runtime/messages/writers_lint.rs";
 const TABLES: [&str; 2] = [
     "zuse_rust_task_command_queue",
     "zuse_rust_task_command_execution",
@@ -210,4 +212,78 @@ fn the_check_sees_writes_and_ignores_reads() {
     ] {
         assert!(writes(&read).is_empty(), "{read}");
     }
+}
+
+/// I6: a computer is started for a message by the wake rule
+/// (`messages/wake.rs`) and by nothing else. Every other file that names the
+/// lifecycle's wake is listed here with its reason.
+#[test]
+fn only_the_wake_rule_starts_a_computer_for_a_message() {
+    const RULE: &str = "runtime/messages/wake.rs";
+    let allowed: [(&str, &[&str]); 2] = [
+        (
+            "task_command_wake_tx(",
+            // Where it is defined. The rule's file also wakes for an answer,
+            // which resumes a turn and is not a message.
+            &[RULE, "runtime/lifecycle/task_wake.rs"],
+        ),
+        (
+            "start_task_wake_tx(",
+            // Where it is defined, and the computer's own controller, which
+            // reads no message.
+            &[
+                RULE,
+                "runtime/lifecycle/task_wake.rs",
+                "runtime/controller.rs",
+            ],
+        ),
+    ];
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut paths = Vec::new();
+    sources(&root, &mut paths);
+    let mut elsewhere = BTreeSet::new();
+    let mut rule = String::new();
+    for path in paths {
+        let file = path.strip_prefix(&root).unwrap().display().to_string();
+        if file == LINT {
+            continue;
+        }
+        let text = std::fs::read_to_string(&path).unwrap();
+        for (call, files) in allowed {
+            if text.contains(call) && !files.contains(&file.as_str()) {
+                elsewhere.insert(format!("{file} calls {call}..)"));
+            }
+        }
+        if file == RULE {
+            rule = text;
+        }
+    }
+    assert!(
+        elsewhere.is_empty(),
+        "only runtime/messages/wake.rs starts a computer for a message: {elsewhere:#?}"
+    );
+    assert!(rule.contains("task_command_wake_tx("), "the rule wakes");
+}
+
+/// How often a message has asked for its computer, and why it waits, are
+/// written by [`super::transitions`] only.
+#[test]
+fn only_transitions_write_a_messages_wakes_and_why_it_waits() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut paths = Vec::new();
+    sources(&root, &mut paths);
+    let mut elsewhere = BTreeSet::new();
+    for path in paths {
+        let file = path.strip_prefix(&root).unwrap().display().to_string();
+        if file == "runtime/messages/transitions.rs" || file == LINT {
+            continue;
+        }
+        let text = std::fs::read_to_string(&path).unwrap();
+        for column in ["wake_attempts=", "wake_next_at=", "held_reason="] {
+            if text.contains(column) {
+                elsewhere.insert(format!("{file} writes {column}"));
+            }
+        }
+    }
+    assert!(elsewhere.is_empty(), "{elsewhere:#?}");
 }

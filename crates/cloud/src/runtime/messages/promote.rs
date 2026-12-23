@@ -189,30 +189,24 @@ impl RuntimeControl {
             } else {
                 None
             };
-            job.again_tx(&mut **tx, code, now).await?;
-            // One wake for each message: one that could not start is asked for
-            // again. A computer that woke and went back to sleep is not woken
-            // again for what still waits there.
-            let owed = code == Some(QUEUE_COMPUTER_ASLEEP)
-                && message["edit_lease_hash"].is_null()
-                && sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM zuse_rust_task_command_queue WHERE workspace_id=$1 AND session_id=$2 AND state='queued' AND wake_owed)")
-                    .bind(id).bind(session).fetch_one(&mut **tx).await?;
+            // The computer sleeps: the wake rule looks again at what waits,
+            // and says why when it stays asleep.
             let mut code = code;
-            if owed {
-                let key = required(&message, "message_id")?;
-                match self.wake_tx(tx, workspace, author, key, now).await {
-                    Ok(_) => {
-                        tracing::info!(workspace = %id, "Computer wakes for a message whose first wake failed");
-                        sqlx::query("UPDATE zuse_rust_task_command_drains SET next_attempt_at=$4 WHERE workspace_id=$1 AND session_id=$2 AND revision=$3")
-                            .bind(id).bind(session).bind(job.revision).bind(now).execute(&mut **tx).await?;
-                        transitions::hold_first_tx(&mut **tx, id, session, code, now).await?;
-                        return Ok(true);
-                    }
-                    Err(refused) => code = Some(refused.code),
-                }
+            let mut woke = false;
+            if code == Some(QUEUE_COMPUTER_ASLEEP) {
+                let wake = self.evaluate_tx(tx, workspace, now).await?;
+                woke = wake.started();
+                code = wake.held().or(code);
+            }
+            job.again_tx(&mut **tx, code.map(held::queue_error), now)
+                .await?;
+            if woke {
+                // It wakes: look again at once.
+                sqlx::query("UPDATE zuse_rust_task_command_drains SET next_attempt_at=$4 WHERE workspace_id=$1 AND session_id=$2 AND revision=$3")
+                    .bind(id).bind(session).bind(job.revision).bind(now).execute(&mut **tx).await?;
             }
             transitions::hold_first_tx(&mut **tx, id, session, code, now).await?;
-            return Ok(false);
+            return Ok(woke);
         }
         let input = self.open_queue_input(workspace, session, &message)?;
         let owner = required(workspace, "account_id")?;
