@@ -11,6 +11,7 @@ pub(crate) mod workspace_plan;
 pub use exports::{ExportReport, MeterEvent, MeterExportConfig};
 pub use settlement::{BoxdSettlementConfig, SettlementReport};
 pub use storage::{SnapshotSettlementConfig, SnapshotSettlementReport};
+pub(crate) mod budgets;
 pub(crate) mod member_limits;
 pub mod model_usage;
 pub mod native;
@@ -95,6 +96,17 @@ pub(crate) async fn require_member_capacity(
         return Err(ApiError::forbidden("cloud_member_limit_reached"));
     }
     Ok(())
+}
+/// What a member must have left to start a turn on a cloud computer: machine
+/// minutes, and room in the budgets that pause work.
+pub(crate) async fn require_turn(
+    tx: &mut Transaction<'_, Postgres>,
+    account: &str,
+    membership: Option<&str>,
+    now: i64,
+) -> Result<(), ApiError> {
+    require_member_capacity(tx, account, membership, now).await?;
+    budgets::require(tx, account, membership, now).await
 }
 /// The member whose limit a turn on `workspace` spends: its sender's, except
 /// on a team Intern, which always runs as (and spends for) its owner.

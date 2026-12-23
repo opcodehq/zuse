@@ -679,7 +679,7 @@ impl RuntimeControl {
                 crate::billing::require_capacity(&mut tx, owner, now).await?;
             }
             // A workspace member at their own monthly limit cannot start computers.
-            crate::billing::require_member_capacity(
+            crate::billing::require_turn(
                 &mut tx,
                 owner,
                 access.membership.as_ref().map(|m| m.id.as_str()),

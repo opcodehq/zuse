@@ -52,7 +52,7 @@ impl RuntimeControl {
             ChatOperation::Write,
             Some(&policy),
         )?;
-        crate::billing::require_member_capacity(
+        crate::billing::require_turn(
             &mut tx,
             &access.owner_id,
             crate::billing::turn_member(&current, Some(membership)),

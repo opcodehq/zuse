@@ -594,6 +594,16 @@ async fn revoke(
         sqlx::query("UPDATE api_cloud_member_usage SET held=false,updated_at=$3 WHERE account_id=$1 AND membership_id=$2 AND held")
             .bind(owner).bind(id).bind(now).execute(&mut *conn).await?;
     }
+    if sqlx::query_scalar::<_, bool>("SELECT to_regclass('api_cloud_member_budgets') IS NOT NULL")
+        .fetch_one(&mut *conn)
+        .await?
+    {
+        sqlx::query("WITH removed AS(
+                DELETE FROM api_cloud_member_budgets WHERE account_id=$1 AND membership_id=$2 RETURNING account_id)
+            UPDATE api_cloud_budgets p SET revision=revision+1,updated_at=$3
+            FROM removed WHERE p.account_id=removed.account_id")
+            .bind(owner).bind(id).bind(now).execute(&mut *conn).await?;
+    }
     // Their automations run as them, so they stop with the membership.
     if sqlx::query_scalar::<_, bool>("SELECT to_regclass('zuse_workspace_automations') IS NOT NULL")
         .fetch_one(&mut *conn)

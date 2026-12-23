@@ -428,7 +428,7 @@ impl RuntimeControl {
         // A run that only has to wait for its computer is queued instead of
         // refused when the client shows server-queued messages.
         if human_message(&request.action) {
-            crate::billing::require_member_capacity(
+            crate::billing::require_turn(
                 tx,
                 owner,
                 crate::billing::turn_member(row, access.membership.as_ref().map(|m| m.id.as_str())),

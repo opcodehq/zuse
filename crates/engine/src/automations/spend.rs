@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use zuse_protocol::budget::{day_start, dollars};
 
 /// How often running, limited work is measured.
-const EVERY: Duration = Duration::from_secs(4);
+const EVERY: Duration = Duration::from_millis(if cfg!(test) { 20 } else { 4_000 });
 
 #[derive(Default)]
 pub(super) struct Spend {

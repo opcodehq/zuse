@@ -96,6 +96,20 @@ pub(super) async fn team_usage(
         .member_limits(&access.owner_id, chrono::Utc::now().timestamp_millis())
         .await?
         .usage;
+    let ids: Vec<_> = usage.iter().map(|u| u.membership_id.clone()).collect();
+    let names = member_names(state, access, &ids).await?;
+    Ok(usage
+        .into_iter()
+        .zip(names)
+        .map(|(minutes, name)| zuse_protocol::usage::TeamMinutes { name, minutes })
+        .collect())
+}
+/// What to call each membership, in order.
+pub(super) async fn member_names(
+    state: &AppState,
+    access: &Access,
+    ids: &[String],
+) -> Result<Vec<String>, ApiError> {
     let directory = directory(state)?;
     let roster = directory.members(org(access)?).await.unwrap_or_default();
     let users: std::collections::HashMap<_, _> = roster
@@ -104,24 +118,21 @@ pub(super) async fn team_usage(
         .collect();
     let names = super::chat_sharing::cached_profiles(
         directory,
-        usage
-            .iter()
-            .filter_map(|usage| users.get(&usage.membership_id).cloned()),
+        ids.iter().filter_map(|id| users.get(id).cloned()),
     )
     .await;
-    Ok(usage
-        .into_iter()
-        .map(|minutes| {
-            let name = users
-                .get(&minutes.membership_id)
+    Ok(ids
+        .iter()
+        .map(|id| {
+            users
+                .get(id)
                 .and_then(|member| names.get(member))
                 .map(|profile| profile.display_name().to_owned())
                 .unwrap_or_else(|| {
-                    let mut chars = minutes.membership_id.char_indices().rev();
+                    let mut chars = id.char_indices().rev();
                     let start = chars.nth(4).map_or(0, |(i, _)| i);
-                    format!("Member {}", &minutes.membership_id[start..])
-                });
-            zuse_protocol::usage::TeamMinutes { name, minutes }
+                    format!("Member {}", &id[start..])
+                })
         })
         .collect())
 }

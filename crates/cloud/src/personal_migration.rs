@@ -214,6 +214,10 @@ pub const OWNER_COLUMNS: &[OwnerColumn] = &[
     col("api_cloud_member_limit_policies", "account_id", TEAM),
     col("api_cloud_member_limits", "account_id", TEAM),
     col("api_cloud_member_usage", "account_id", TEAM),
+    // Money budgets, the same.
+    col("api_cloud_budgets", "account_id", TEAM),
+    col("api_cloud_member_budgets", "account_id", TEAM),
+    col("api_cloud_local_spend", "account_id", TEAM),
     // Member connections (docs/adr/0001: connected again per workspace).
     col("cloud_agent_connections", "owner_id", MEMBER),
     col("cloud_auth_operations", "owner_id", MEMBER),

@@ -26,6 +26,7 @@ mod refusal_log;
 mod task_commands;
 pub(crate) mod workspace_administration;
 mod workspace_automations;
+mod workspace_budgets;
 mod workspace_defaults;
 pub(crate) mod workspace_members;
 pub(crate) mod workspace_model_controls;
@@ -632,6 +633,7 @@ pub fn router(state: AppState, origins: Vec<HeaderValue>) -> Router {
                 .post(member_limits_post)
                 .layer(DefaultBodyLimit::max(131_072)),
         )
+        .merge(workspace_budgets::routes())
         .route("/v1/cloud/workspaces", get(workspaces))
         .route("/v1/cloud/workspaces/{id}", get(workspace))
         .route(
