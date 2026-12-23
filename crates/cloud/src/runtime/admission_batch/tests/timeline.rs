@@ -1,7 +1,7 @@
 //! The timeline a message leaves behind (`zuse_rust_message_events`): one
 //! row for each change of its state, findable by the reference on a
 //! person's screen. Real PG under the restricted role.
-use super::asset_release::{Fixture, SESSION, WS, access, execute};
+use super::asset_release::{DISK, Fixture, SESSION, WS, access, execute};
 use super::message_record::{drain, idle, progress};
 use super::*;
 use crate::runtime::messages::refusal;
