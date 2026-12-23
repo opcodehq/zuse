@@ -21,7 +21,7 @@ Status counts come from each file's Invariants table:
 
 | Class | File | Invariants | Tested | Added | Missing |
 |---|---|---|---|---|---|
-| Cloud Intern is not the local Intern (UI and behaviour drift) | [cloud-intern-parity.md](cloud-intern-parity.md) | 51 | 13 | 33 | 5 (ZAP-16, 17, 19, 49, 52); ZAP-16 to 19 each appear twice (two branches numbered in parallel) |
+| Cloud Intern is not the local Intern (UI and behaviour drift) | [cloud-intern-parity.md](cloud-intern-parity.md) | 52 | 13 | 35 | 4 (ZAP-16, 17, 19, 49); ZAP-16 to 19 each appear twice (two branches numbered in parallel) |
 | Version skew between desktop, server and runtime | [version-skew.md](version-skew.md) | 17 | 10 | 3 | 4 (SKEW-10, 12, 13, 14) |
 | Silent machine cost, computers that never sleep | [machine-cost.md](machine-cost.md) | 22 | 10 | 9 | 3 (COST-06, 15, 16) |
 | Updates that block work or never apply | [updates.md](updates.md) | 26 | 11 | 14 | 1 (UPD-15) |
@@ -29,7 +29,7 @@ Status counts come from each file's Invariants table:
 | Slack delivery | [slack-delivery.md](slack-delivery.md) | 28 rows (SLACK-19 used three times) | 18 | 9 | 1 (SLACK-17); SLACK-25 Intern files; SLACK-26 anyone in the Slack workspace may message a team Intern |
 | Slack delivery | [slack-delivery.md](slack-delivery.md) | 20 | 16 | 1 | 3 (SLACK-8, 17, 18) |
 | Slack delivery | [slack-delivery.md](slack-delivery.md) | 19 | 14 | 2 | 3 (SLACK-8, 17, 18) |
-| Agent work killing the runtime | [runtime-killed-by-agent-work.md](runtime-killed-by-agent-work.md) | 13 | 10 | 0 | 3 (KILL-11, 12, 13), and KILL-7 unit half |
+| Agent work killing the runtime | [runtime-killed-by-agent-work.md](runtime-killed-by-agent-work.md) | 13 | 10 | 1 | 2 (KILL-11, 12), and KILL-7 unit half |
 | Things merged to the wrong base | [wrong-merge-base.md](wrong-merge-base.md) | 7 | 0 | 3 | 4 (BASE-2 manual by design, 4, 5, 6) |
 | Startup speed regressions (investigation ongoing) | [startup-speed.md](startup-speed.md) | 9 | 5 | 0 | 4 (START-4, 5, 6, 9) |
 | Verification gaps: scripts reported as "verified" | [verification-gaps.md](verification-gaps.md) | 9 | 3 | 2 | 4 (VER-5, 6, 7, 8) |
@@ -64,6 +64,7 @@ Status counts come from each file's Invariants table:
 | **Total (excluding reconnect)** | | **200** | **87** | **75** | **38** |
 | **Total (excluding reconnect)** | | **201** | **87** | **76** | **38** |
 | **Total (excluding reconnect)** | | **190** | **87** | **66** | **37** |
+| **Total (excluding reconnect)** | | **178** | **87** | **56** | **35** |
 
 Open work that will flip rows from Missing to Tested when it merges:
 
