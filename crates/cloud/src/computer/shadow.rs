@@ -16,8 +16,9 @@ const ROUND: usize = 50;
 impl Controller {
     /// Compares until the worker stops. A failure is logged and tried again:
     /// it can delay nothing but the comparison.
-    pub async fn run_shadow(self, switch: Switch, clock: fn() -> Millis) {
+    pub async fn run_shadow(self, clock: fn() -> Millis) {
         let (mut rollout_at, mut forget_at) = (0, 0);
+        let (mut switch, mut failed) = (None, vec![]);
         loop {
             let now = clock();
             let round = async {
@@ -25,19 +26,44 @@ impl Controller {
                     return Ok(());
                 }
                 if now >= rollout_at {
-                    let moved = self.apply_rollout(switch, now).await?;
-                    if moved > 0 {
-                        tracing::info!(moved, ?switch, "Computers changed their controller mode");
-                    }
                     rollout_at = now + ROLLOUT_EVERY;
+                    let word = self.switch().await?;
+                    if switch != Some(word) {
+                        tracing::info!(switch = word.word(), "Computer controller switch");
+                        switch = Some(word);
+                    }
+                    let done = self.apply_rollout(now).await?;
+                    if done.moved > 0 {
+                        tracing::info!(
+                            moved = done.moved,
+                            "Computers changed their controller mode"
+                        );
+                    }
+                    if done.failed != failed {
+                        for (computer, code) in &done.failed {
+                            tracing::error!(computer, code, "Computer keeps its controller mode");
+                        }
+                        failed = done.failed;
+                    }
                 }
-                for _ in 0..ROUND {
+                for _ in 0..if switch == Some(Switch::Off) {
+                    0
+                } else {
+                    ROUND
+                } {
                     if self.shadow_once(clock()).await?.is_none() {
                         break;
                     }
                 }
                 if now >= forget_at {
                     self.forget_old(now).await?;
+                    let strays = self.clear_stray_markers().await?;
+                    if strays > 0 {
+                        tracing::error!(
+                            strays,
+                            "Computers had a controller marker without a record"
+                        );
+                    }
                     forget_at = now + 60 * 60 * 1000;
                 }
                 Ok::<_, ApiError>(())
@@ -63,7 +89,7 @@ impl Controller {
             return Ok(None);
         };
         let Some((rows, revision)) = self.rows(&claimed.computer, now).await? else {
-            // Deleted between the claim and the read.
+            self.forget(&claimed.computer.0).await?;
             return Ok(None);
         };
         let reading = rows.read(self.idle_ms, now);

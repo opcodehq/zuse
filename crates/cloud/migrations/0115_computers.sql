@@ -2,8 +2,12 @@
 -- in progress and the last failure (internal-docs/foundation/one-computer-controller.md).
 -- `mode` starts as 'legacy': the older code runs the computer and nothing here
 -- does. 'shadow' decides beside it and only compares.
+--
+-- No foreign keys to api_cloud_workspaces: adding one, also NOT VALID, waits
+-- for and then holds up every writer of that table. Rows without a workspace
+-- are removed by the worker (`Controller::forget_old`).
 CREATE TABLE zuse_rust_computers (
- workspace_id text PRIMARY KEY REFERENCES api_cloud_workspaces(workspace_id) ON DELETE CASCADE,
+ workspace_id text PRIMARY KEY,
  generation bigint NOT NULL CHECK (generation >= 1),
  mode text NOT NULL DEFAULT 'legacy' CHECK (mode IN ('legacy','shadow','controller')),
  desired_presence text NOT NULL CHECK (desired_presence IN ('awake','asleep','archived','deleted')),
@@ -36,7 +40,7 @@ CREATE TABLE zuse_rust_computers (
 CREATE INDEX zuse_rust_computers_due ON zuse_rust_computers (due_at) WHERE mode <> 'legacy';
 -- Finished steps, for "why did this computer do that". Never read to decide.
 CREATE TABLE zuse_rust_computer_steps (
- workspace_id text NOT NULL REFERENCES api_cloud_workspaces(workspace_id) ON DELETE CASCADE,
+ workspace_id text NOT NULL,
  step_id text NOT NULL,
  generation bigint NOT NULL,
  epoch bigint NOT NULL,
@@ -58,10 +62,17 @@ CREATE TABLE zuse_rust_computer_rollout (
  PRIMARY KEY (scope, scope_id),
  CHECK ((scope = 'all') = (scope_id = ''))
 );
+-- One word over all of the above, for every process at once. No row: 'off',
+-- every computer is run by the older code.
+CREATE TABLE zuse_rust_computer_switch (
+ singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+ value text NOT NULL,
+ updated_at bigint NOT NULL
+);
 -- What the older code did beside what the controller would have done, one row
 -- per thing the older code did (`reference`) and pair of answers. Kept 30 days.
 CREATE TABLE zuse_rust_computer_comparisons (
- workspace_id text NOT NULL REFERENCES api_cloud_workspaces(workspace_id) ON DELETE CASCADE,
+ workspace_id text NOT NULL,
  reference text NOT NULL,
  legacy text NOT NULL,
  controller text NOT NULL,
@@ -77,6 +88,6 @@ DO $grants$
 DECLARE app_role text := CASE current_schema() WHEN 'zuse_staging' THEN 'zuse_cloud_staging' WHEN 'zuse_production' THEN 'zuse_cloud_production' END;
 BEGIN
  IF app_role IS NOT NULL AND EXISTS(SELECT 1 FROM pg_roles WHERE rolname=app_role) THEN
-  EXECUTE format('GRANT SELECT,INSERT,UPDATE,DELETE ON zuse_rust_computers, zuse_rust_computer_steps, zuse_rust_computer_rollout, zuse_rust_computer_comparisons TO %I',app_role);
+  EXECUTE format('GRANT SELECT,INSERT,UPDATE,DELETE ON zuse_rust_computers, zuse_rust_computer_steps, zuse_rust_computer_rollout, zuse_rust_computer_switch, zuse_rust_computer_comparisons TO %I',app_role);
  END IF;
 END $grants$;

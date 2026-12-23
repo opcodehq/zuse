@@ -217,6 +217,7 @@ impl Controller {
             return Ok(None);
         };
         let Some((rows, revision)) = self.rows(&claimed.computer, now).await? else {
+            self.forget(&claimed.computer.0).await?;
             return Ok(None);
         };
         Ok(Some(self.turn(claimed, &rows, revision, now)))

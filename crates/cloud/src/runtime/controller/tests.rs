@@ -145,6 +145,7 @@ impl World {
             .await
             .unwrap();
         let controller = runtime.computer_controller();
+        controller.set_switch(Switch::On, now).await.unwrap();
         Self {
             admin,
             pool,
@@ -168,10 +169,7 @@ impl World {
             .set_mode(&one, Some(mode), clock())
             .await
             .unwrap();
-        self.controller
-            .apply_rollout(Switch::On, clock())
-            .await
-            .unwrap();
+        self.controller.apply_rollout(clock()).await.unwrap();
     }
     async fn run(&self, sql: &str) {
         sqlx::raw_sql(sql).execute(&self.pool).await.unwrap();
@@ -348,7 +346,7 @@ async fn a_computer_moves_back_in_the_middle_of_a_wake() {
     w.message("one").await;
     // The kill switch, while the wake waits for its machine.
     w.controller
-        .apply_rollout(Switch::Off, clock())
+        .throw_switch(Switch::Off, clock, std::time::Duration::ZERO)
         .await
         .unwrap();
     assert!(w.row().await["request_config"][MARKER].is_null());
@@ -624,7 +622,7 @@ async fn a_rebuild_goes_on_under_whoever_runs_the_computer() {
     );
     assert_eq!(phase().await, "capturing");
     w.controller
-        .apply_rollout(Switch::Off, clock())
+        .throw_switch(Switch::Off, clock, std::time::Duration::ZERO)
         .await
         .unwrap();
     // The backup's job is tried again, now by the older worker.
@@ -687,7 +685,7 @@ async fn a_repair_goes_on_under_whoever_runs_the_computer() {
     // It was neither idled nor woken around the repair.
     assert_eq!(w.asked(), (0, 0));
     w.controller
-        .apply_rollout(Switch::Off, clock())
+        .throw_switch(Switch::Off, clock, std::time::Duration::ZERO)
         .await
         .unwrap();
     let _ = w
