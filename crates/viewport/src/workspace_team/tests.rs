@@ -891,3 +891,71 @@ fn a_row_action_that_wasnt_sent_leaves_no_success_behind(cx: &mut TestAppContext
         assert_eq!(card.pending_success.as_deref(), Some("Cancelled."));
     });
 }
+#[gpui::test]
+fn security_belongs_to_admins_and_a_required_sign_in_closes_the_page(cx: &mut TestAppContext) {
+    cx.update(crate::initialize);
+    let window = cx.add_window(|window, cx| TeamCard::new(window, cx));
+    let asked = std::rc::Rc::new(std::cell::RefCell::new(
+        Vec::<(u64, &'static str, Value)>::new(),
+    ));
+    let log = asked.clone();
+    let card = window.root(cx).unwrap();
+    cx.update(|cx| {
+        cx.subscribe(&card, move |_, request: &Request, _| {
+            log.borrow_mut()
+                .push((request.id, request.method, request.params.clone()))
+        })
+        .detach()
+    });
+    let reply = |data: Value| json!({"accountId":"ada","organizationId":"team","data":data});
+    let last = || asked.borrow().last().cloned().unwrap();
+    window
+        .update(cx, |card, _, cx| {
+            card.owner = Some(("ada".into(), Some("team".into())));
+            card.workspaces_loaded = true;
+            card.workspaces = vec![json!({"id":"team","name":"Acme","role":"member"})];
+            card.data = json!({"role":"member"});
+            assert!(card.security_section(cx).is_none(), "members never see it");
+            card.load_security(true, cx);
+            assert!(!card.security_returned(cx));
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert!(asked.borrow().is_empty(), "nor ask for it");
+
+    window
+        .update(cx, |card, _, cx| {
+            card.data = json!({"role":"admin"});
+            card.load_security(false, cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let (id, method, _) = last();
+    assert_eq!(method, methods::CLOUD_WORKSPACE_SECURITY);
+    window
+        .update(cx, |card, _, cx| {
+            card.receive(
+                id,
+                Ok(reply(json!({"domains":[{"id":"d","domain":"acme.example","state":"verified"}],
+                    "connection":{"id":"c","name":"Okta","type":"OktaSAML","state":"active"},
+                    "required":false,"autoJoin":true,"defaultRole":"developer","revision":4}))),
+                cx,
+            );
+            assert!(card.security_section(cx).is_some());
+            card.ask_require(cx);
+            let confirmation = card.confirmation.as_ref().unwrap();
+            assert!(confirmation.details[0].contains("acme.example"));
+            assert_eq!(
+                confirmation.body,
+                json!({"required":true,"autoJoin":true,"defaultRole":"developer","expectedRevision":4})
+            );
+            card.confirmation = None;
+
+            // The same workspace, once its admins require single sign-on.
+            card.workspaces = vec![json!({"id":"team","name":"Acme","role":"member","ssoRequired":true})];
+            assert!(card.sso_blocked());
+            card.workspaces = vec![json!({"id":"team","name":"Acme","role":"owner","ssoRequired":true})];
+            assert!(!card.sso_blocked(), "an owner can still turn it off");
+        })
+        .unwrap();
+}

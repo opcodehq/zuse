@@ -69,6 +69,14 @@ class Services:
         self.customers = {}
         self.balance_transfers = {}
         self.plugin_codes = {}
+        # Single sign-on: domains and connections by id, sessions by `sid`, and
+        # the event feed the API copies sign-ins from.
+        self.domains = {}
+        self.published = []
+        self.connections = {}
+        self.sessions = {}
+        self.events = []
+        self.codes = {}
         self.limited = set()
         self.model_fault = {"mode": "ok", "left": 0}
         self.posts = 0
@@ -76,7 +84,8 @@ class Services:
         self.lock = threading.Lock()
         self.snapshot = self.root / "directory-state.json"
         self.persistent = ("users", "orgs", "members", "invites", "tokens",
-                           "subscriptions", "checkouts", "customers", "balance_transfers")
+                           "subscriptions", "checkouts", "customers", "balance_transfers",
+                           "domains", "published", "connections", "sessions", "events")
         if self.snapshot.exists():
             for key, value in json.loads(self.snapshot.read_text()).items():
                 if key in self.persistent:
@@ -98,18 +107,33 @@ class Services:
         self.members[row["id"]] = row
         return row
 
-    def sign_in(self, person):
+    def emit(self, kind, data):
+        self.events.append({"id": f"event_{len(self.events):08d}", "event": kind, "data": data,
+                            "created_at": datetime.now(timezone.utc).isoformat(timespec="milliseconds")})
+
+    def start_session(self, person, method, organization=None):
+        profile = self.users[f"user_{person}"]
+        session = {"id": f"session_{uuid4().hex}", "user_id": profile["id"], "status": "active",
+                   "auth_method": method, "organization_id": organization}
+        self.sessions[session["id"]] = session
+        return session
+
+    def sign_in(self, person, session=None):
+        """Tokens of one session; without one, the person's password session."""
         profile = self.users.get(f"user_{person}")
         if profile is None:
             return None
-        claims = {"sub": profile["id"], "iss": self.origin,
+        if session is None:
+            session = next((row for row in self.sessions.values() if row["user_id"] == profile["id"]
+                            and row["auth_method"] == "password"), None) or self.start_session(person, "password")
+        claims = {"sub": profile["id"], "iss": self.origin, "sid": session["id"],
                   "client_id": CLIENT, "exp": int(time.time()) + 3600}
         header = {"alg": "RS256", "typ": "JWT", "kid": "team-live"}
         payload = ".".join(b64(json.dumps(part).encode()) for part in (header, claims))
         signature = run("openssl", "dgst", "-sha256", "-sign", str(self.key),
                         input=payload.encode())
         return {"access_token": f"{payload}.{b64(signature)}",
-                "refresh_token": self.tokens[person], "user": profile}
+                "refresh_token": f"{self.tokens[person]}~{session['id']}", "user": profile}
 
     def record(self, **row):
         with (self.root / "services.jsonl").open("a") as log:
@@ -270,20 +294,32 @@ class Handler(BaseHTTPRequestHandler):
             tokens = server.sign_in(parts[-1])
             return send(200 if tokens else 404, tokens)
         if path == "/user_management/authenticate":
-            person = next((p for p, token in server.tokens.items()
-                           if token == body.get("refresh_token")), None)
-            tokens = server.sign_in(person)
+            if body.get("grant_type") == "authorization_code":
+                person, session = server.codes.pop(body.get("code"), (None, None))
+            else:
+                # A plain token (saved by an older run) is the password session.
+                token, _, sid = (body.get("refresh_token") or "").partition("~")
+                person = next((p for p, known in server.tokens.items() if known == token), None)
+                session = sid or None
+            tokens = server.sign_in(person, server.sessions.get(session))
             return send(200 if tokens else 401, tokens)
         if path == "/fixture/accept" and method == "POST":
             inv = server.invites.get(body.get("invitationId"))
             profile = server.users.get(body.get("userId"))
             member = self.accept_invitation(server, inv, profile)
             return send(200, member) if member else send(409, {"error": "invitation_invalid"})
-        if parts[0] in ("organizations", "user_management"):
+        if path == "/user_management/authorize":
+            return self.authorize(server, query)
+        if parts[:2] == ["fixture", "sso"] and method == "POST":
+            return self.sso_fixture(server, parts[-1], body)
+        if parts[0] in ("organizations", "user_management", "organization_domains", "connections",
+                        "portal", "events"):
             if self.headers.get("Authorization") != "Bearer sk_team_live_directory":
                 return send(401, {"error": "directory_auth_required"})
             if parts[0] == "organizations":
                 return self.organizations(server, method, parts, body)
+            if parts[0] != "user_management":
+                return self.single_sign_on(server, method, parts, query, body)
             return self.directory(server, method, parts[1:], query, body)
         if parts[0] == "team-live-objects":
             if method == "PUT":
@@ -395,7 +431,93 @@ class Handler(BaseHTTPRequestHandler):
             org = server.orgs.get(parts[-1])
             if org is not None and method == "PUT":
                 org["name"] = body["name"]
+        if org is not None:
+            org = {**org, "domains": [row for row in server.domains.values()
+                                      if row["organization_id"] == org["id"]]}
         return send(200 if org else 404, org)
+
+    def authorize(self, server, query):
+        """The hosted sign-in page: pick who you are. With `organization_id`
+        it is that workspace's identity provider, once its connection works."""
+        send = self.answer
+        organization = query.get("organization_id")
+        if organization and not any(row["organization_id"] == organization and row["state"] == "active"
+                                    for row in server.connections.values()):
+            return send(400, {"error": "connection_invalid"})
+        person = query.get("account")
+        if person not in PEOPLE:
+            links = [f'<a href="?{urlencode({**query, "account": p})}">{p.title()}</a>' for p in PEOPLE]
+            return send(200, " ".join(links), "text/html")
+        callback = query["redirect_uri"]
+        if urlsplit(callback).hostname != "127.0.0.1":
+            return send(400, {})
+        session = server.start_session(person, "sso" if organization else "password", organization)
+        code = uuid4().hex
+        server.codes[code] = (person, session["id"])
+        kind = "sso" if organization else "password"
+        server.emit(f"authentication.{kind}_succeeded", {
+            "type": kind, "status": "succeeded", "user_id": f"user_{person}",
+            "email": server.users[f"user_{person}"]["email"], "ip_address": self.client_address[0],
+            "user_agent": self.headers.get("User-Agent"),
+            **({"sso": {"organization_id": organization}} if organization else {})})
+        return send(302, {}, Location=callback + "?" + urlencode({"code": code, "state": query["state"]}))
+
+    def sso_fixture(self, server, action, body):
+        """What happens outside Zuse: an admin publishes the DNS record, or
+        finishes the identity provider's setup pages."""
+        if action == "publish":
+            server.published.append(body["domain"])
+            return self.answer(200, {})
+        if action == "connect":
+            row = {"id": "conn_" + uuid4().hex, "organization_id": body["organization"],
+                   "connection_type": "OktaSAML", "name": "Okta", "state": body.get("state", "active")}
+            server.connections = {key: old for key, old in server.connections.items()
+                                  if old["organization_id"] != row["organization_id"]}
+            server.connections[row["id"]] = row
+            if row["state"] == "active":
+                server.emit("connection.activated", row)
+            return self.answer(200, row)
+        if action == "refused":
+            server.emit("authentication.password_failed", {
+                "type": "password", "status": "failed", "user_id": None, "email": body["email"],
+                "ip_address": "127.0.0.1", "user_agent": self.headers.get("User-Agent"),
+                "error": {"code": "invalid_credentials", "message": "Wrong password"}})
+            return self.answer(200, {})
+        return self.answer(404, {})
+
+    def single_sign_on(self, server, method, parts, query, body):
+        send = self.answer
+        listed = lambda rows: send(200, {"object": "list", "data": rows, "list_metadata": {"after": None}})
+        if parts == ["connections"] and method == "GET":
+            return listed([row for row in server.connections.values()
+                           if row["organization_id"] == query.get("organization_id")])
+        if parts == ["portal", "generate_link"] and method == "POST":
+            if body.get("intent") != "sso" or body.get("organization") not in server.orgs:
+                return send(422, {})
+            return send(201, {"link": "https://setup.example.test/portal/" + uuid4().hex})
+        if parts == ["events"] and method == "GET":
+            after = query.get("after")
+            start = datetime.fromisoformat(query["range_start"]) if "range_start" in query else None
+            return listed([row for row in server.events
+                           if (not after or row["id"] > after)
+                           and (not start or datetime.fromisoformat(row["created_at"]) >= start)][:100])
+        if parts == ["organization_domains"] and method == "POST":
+            if any(row["domain"] == body["domain"] for row in server.domains.values()):
+                return send(409, {"error": "domain_already_exists"})
+            row = {"id": "org_domain_" + uuid4().hex, "organization_id": body["organization_id"],
+                   "domain": body["domain"], "state": "pending", "verification_strategy": "dns",
+                   "verification_prefix": "workos-verification", "verification_token": secrets.token_urlsafe(18)}
+            server.domains[row["id"]] = row
+            return send(201, row)
+        row = server.domains.get(parts[1]) if parts[0] == "organization_domains" and len(parts) > 1 else None
+        if row is None:
+            return send(404, {})
+        if method == "DELETE":
+            server.domains.pop(row["id"])
+            return send(204)
+        if method == "POST" and parts[2:] == ["verify"]:
+            row["state"] = "verified" if row["domain"] in server.published else "pending"
+        return send(200, row)
 
     def accept_invitation(self, server, invitation, profile):
         if (not invitation or not profile or invitation["state"] != "pending"
@@ -412,6 +534,9 @@ class Handler(BaseHTTPRequestHandler):
     def directory(self, server, method, parts, query, body):
         send = self.answer
         resource, *rest = parts
+        if resource == "users" and rest[1:] == ["sessions"] and method == "GET":
+            rows = [row for row in server.sessions.values() if row["user_id"] == rest[0]]
+            return send(200, {"data": rows, "list_metadata": {"after": None}})
         records = {"users": server.users, "organization_memberships": server.members,
                    "invitations": server.invites}.get(resource)
         if records is None:

@@ -1,0 +1,67 @@
+---
+title: "Set up single sign-on and read the audit log"
+icon: ShieldCheck
+navTitle: "Single sign-on and audit log"
+description: "Connect a workspace to your company's identity provider, require single sign-on, and see who changed what."
+section: how-to
+order: 28
+platforms: [desktop, browser]
+providers: []
+prerequisites: [/start/first-chat]
+related: [/how-to/cloud-share-chat, /how-to/cloud-plans-billing]
+lastVerified: "2026-12-23"
+---
+
+## Goal
+
+Let people sign in to your workspace with your company's identity provider, and keep a record of sign-ins and changes.
+
+## Applicability
+
+This is for owners and admins of a workspace. Everyone else doesn't see these settings. You also need to be able to add a DNS record for your company's domain, and to add an app in your identity provider (Okta, Microsoft Entra ID, Google Workspace, or another one that supports SAML or OIDC).
+
+Working on your own computer without signing in is never affected.
+
+## Steps
+
+### Verify your domain
+
+1. Open **Settings → Workspace** and find **Security**.
+2. Choose **Add domain** and enter the part after @ in your company's email addresses. Add subdomains you use for email separately.
+3. Add the TXT record shown to your domain's DNS.
+4. Choose **Verify**. DNS changes can take a few hours to show up.
+
+### Connect your identity provider
+
+1. Next to **Identity provider**, choose **Configure**. Setup opens in your browser.
+2. Follow the steps for your provider. The link works for five minutes; choose **Configure** again if it ran out.
+3. Come back to Zuse. The row shows your provider and **Active**.
+
+### Require single sign-on
+
+1. Sign in with single sign-on yourself first, to check that it works.
+2. Turn on **Require single sign-on** and confirm.
+
+Members with an address on your domains then have to sign in through your identity provider before they can open the workspace. People on other domains, such as contractors, sign in as before.
+
+### Let people join
+
+Turn on **Let people on your domains join** to add someone the first time they use single sign-on, and choose the role they get. People you removed need a new invitation. If your plan charges per member, each person who joins counts.
+
+### Read the audit log
+
+1. In **Security**, choose **View** next to **Audit log**.
+2. Filter by person, activity or time.
+3. Choose **Export CSV** to save everything that matches the filters.
+
+The log holds sign-ins, members and roles, single sign-on and domains, cloud computers, secrets and plugin connections, billing and budgets, and workspace settings. It never holds secret values or chats. Entries are kept for one year and can't be edited.
+
+## Verify
+
+Ask someone on your domain to open the workspace. They should see **Continue with single sign-on**, and the audit log should show their sign-in within a minute.
+
+## Recover
+
+- **Your identity provider is broken:** an owner can still open **Settings → Workspace** and turn off **Require single sign-on**. This shows up in the audit log.
+- **The domain won't verify:** check that the record is a TXT record on the domain itself and that the value matches, then choose **Verify** again.
+- **The domain is already in use:** another workspace verified it. Remove it there first.

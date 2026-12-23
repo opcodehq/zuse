@@ -32,7 +32,9 @@ impl RenderOnce for Dialogs {
                     None => card.confirm_focused = false,
                     _ => {}
                 }
-                if card.invite.open {
+                if card.security.adding {
+                    layer = layer.child(card.domain_dialog(window, cx));
+                } else if card.invite.open {
                     layer = layer.child(card.invite_dialog(window, cx));
                 } else if card.confirmation.is_some() {
                     layer = layer.child(card.confirm_dialog(window, cx));
@@ -44,7 +46,7 @@ impl RenderOnce for Dialogs {
 }
 
 /// The dialog's title and one line under it.
-fn heading(title: impl Into<SharedString>, note: impl Into<SharedString>) -> Div {
+pub(super) fn heading(title: impl Into<SharedString>, note: impl Into<SharedString>) -> Div {
     div()
         .flex()
         .flex_col()
@@ -60,7 +62,7 @@ fn heading(title: impl Into<SharedString>, note: impl Into<SharedString>) -> Div
         .child(look::note(note))
 }
 
-fn footer() -> Div {
+pub(super) fn footer() -> Div {
     div()
         .mt(px(4.))
         .pt(px(14.))

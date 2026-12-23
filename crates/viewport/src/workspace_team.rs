@@ -16,6 +16,7 @@ mod dialogs;
 mod fixture;
 mod incoming;
 mod invite;
+mod security;
 mod style;
 mod switcher;
 mod view;
@@ -154,6 +155,9 @@ pub struct TeamCard {
     /// overwrites what is being typed.
     rename_seed: Option<String>,
     invite: invite::Draft,
+    security: security::Security,
+    /// The domain typed in "Add a domain".
+    domain: Entity<TextInput>,
     welcome: Option<Welcome>,
     last_focus_refresh: Option<std::time::Instant>,
 }
@@ -183,6 +187,13 @@ impl TeamCard {
         let confirm_input = cx.new(|cx| TextInput::new("Workspace name", window, cx));
         events.push(cx.observe(&rename, |_, _, cx| cx.notify()));
         events.push(cx.observe(&confirm_input, |_, _, cx| cx.notify()));
+        let domain = cx.new(|cx| TextInput::new("example.com", window, cx));
+        events.push(cx.observe(&domain, |_, _, cx| cx.notify()));
+        events.push(
+            cx.subscribe(&domain, |this, _, _: &crate::input::Submitted, cx| {
+                this.add_domain(cx)
+            }),
+        );
         Self {
             owner: None,
             account_name: None,
@@ -220,6 +231,8 @@ impl TeamCard {
             rename,
             rename_seed: None,
             invite: Default::default(),
+            security: Default::default(),
+            domain,
             welcome: None,
             last_focus_refresh: None,
         }
@@ -303,6 +316,7 @@ impl TeamCard {
         self.pending_success = None;
         self.rename_seed = None;
         self.invite = Default::default();
+        self.security = Default::default();
         self.welcome = welcome;
         // Drafts can include another account's email address. Retire them on identity changes.
         self.reset_inputs = true;
@@ -356,7 +370,8 @@ impl TeamCard {
             return;
         }
         const COOLDOWN: std::time::Duration = std::time::Duration::from_secs(20);
-        if self
+        if !self.security_returned(cx)
+            && self
             .last_focus_refresh
             .is_some_and(|at| at.elapsed() < COOLDOWN)
         {
@@ -648,6 +663,9 @@ impl TeamCard {
             self.receive_invitations(result, cx);
             return;
         }
+        if self.receive_security(id, &result, cx) {
+            return;
+        }
         let Some((expected, kind)) = self.pending else {
             return;
         };
@@ -712,13 +730,14 @@ impl TeamCard {
                     }
                 }
                 self.workspaces_loaded = true;
-                if self.selected_org().is_some() {
+                if self.selected_org().is_some() && !self.sso_blocked() {
                     self.send(Kind::Team, methods::CLOUD_WORKSPACE_TEAM, json!({}), cx);
                 }
             }
             Kind::Team => {
                 if data["role"].is_string() {
                     self.data = data.clone();
+                    self.load_security(false, cx);
                 } else {
                     self.error = Some("Couldn't read this workspace's settings.".into());
                 }
@@ -740,6 +759,7 @@ impl TeamCard {
                 }
             }
             Kind::Mutation => {
+                self.keep_security(data);
                 let left_workspace = self.confirming_departure();
                 let success = self
                     .confirmation

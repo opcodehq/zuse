@@ -5,6 +5,8 @@
 ### Added
 
 - Claude Fable 5.2, Sonnet 5.6 and Sonnet 5.5.
+- Workspace settings have a Security section: connect your company's identity provider (SAML or OIDC), require single sign-on, and let people on your domains join.
+- An audit log of sign-ins and changes in a workspace, for its owners and admins. You can filter it and export it as CSV.
 
 ### Changed
 

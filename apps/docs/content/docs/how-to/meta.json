@@ -26,6 +26,7 @@
 		"choose-cloud-provider",
 		"cloud-repository-setup",
 		"cloud-share-chat",
+		"workspace-single-sign-on",
 		"cloud-agent-local-commands",
 		"slack-start-task"
 	]

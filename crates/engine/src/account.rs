@@ -1720,6 +1720,58 @@ mod tests {
         first.retire();
     }
 
+    /// A workspace that requires single sign-on sends people through its own
+    /// identity provider while they are signed in.
+    #[tokio::test]
+    async fn signing_in_through_a_workspace_replaces_only_the_same_persons_session() {
+        // The code names whoever the identity provider signed in.
+        let app = axum::Router::new()
+            .route("/user_management/authorize", axum::routing::get(|| async { "" }))
+            .route(
+                "/user_management/authenticate",
+                axum::routing::post(|axum::Json(body): axum::Json<Value>| async move {
+                    let person = body["code"].as_str().unwrap_or_default().to_owned();
+                    let claims = json!({"sub":person,"exp":now()+3600,"sid":"through-sso"});
+                    let claims = URL_SAFE_NO_PAD.encode(claims.to_string());
+                    axum::Json(json!({"access_token":format!("header.{claims}.signature"),
+                        "refresh_token":format!("sso-{person}"),
+                        "user":{"id":person,"email":format!("{person}@example.test")}}))
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let account = Account::ephemeral_fixture(&origin, &origin, "public-client").unwrap();
+        account.install(token("ada", now() + 3600), 0, None).unwrap();
+
+        let finish = async |person: &str| {
+            let progress = account.sign_in_in_browser(Some("org_acme")).await.unwrap();
+            let url = reqwest::Url::parse(&progress.url).unwrap();
+            let query: std::collections::HashMap<_, _> = url.query_pairs().into_owned().collect();
+            assert_eq!(query["organization_id"], "org_acme");
+            assert!(!query.contains_key("provider"));
+            let back = format!(
+                "{}?code={person}&state={}",
+                query["redirect_uri"], query["state"]
+            );
+            reqwest::get(back).await.unwrap();
+            lock(&account.0.state).saved.as_ref().unwrap().clone()
+        };
+        let other = finish("grace").await;
+        assert_eq!(
+            (other.user.id.as_str(), other.refresh_token.as_str()),
+            ("ada", "refresh-ada"),
+            "someone else's sign-in changes nothing"
+        );
+        let same = finish("ada").await;
+        assert_eq!(
+            (same.user.id.as_str(), same.refresh_token.as_str()),
+            ("ada", "sso-ada")
+        );
+        assert!(account.sign_in_in_browser(Some("")).await.is_err());
+        server.abort();
+    }
+
     #[test]
     fn local_http_requires_opt_in_and_a_literal_loopback_origin() {
         assert!(endpoint("https://api.zuse.sh", false).is_ok());

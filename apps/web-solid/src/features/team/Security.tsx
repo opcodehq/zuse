@@ -2,13 +2,12 @@
 import { writeClipboard } from "@/ui/clipboard";
 import { Action, Group, Note, Row } from "@/features/plugins-cloud/ui";
 import { user } from "@/features/plugins-cloud/account";
-import { Icon } from "@/ui/Icon";
 import { Dialog, IconButton, Menu, Toggle } from "@/ui/primitives";
 import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
 import { connectionStatus, domainStatus, requireBlocked, verifiedDomains, type Security, type SecurityDomain } from "./security-model";
 import { addDomain, clearSecurityError, loadSecurity, openSetup, removeDomain, saveSecurity, security, signInWithSso, verifyDomain } from "./security-state";
 import { currentWorkspaceName, loadWorkspaceList, role, selectedId } from "./state";
-import { Choice } from "./parts";
+import { Avatar, Choice } from "./parts";
 import "./workspace.css";
 
 type Open = { kind: "domain" } | { kind: "require" } | { kind: "remove"; domain: SecurityDomain } | null;
@@ -186,7 +185,7 @@ export function SsoRequired() {
   return (
     <div class="pc-card">
       <div class="ws-blank">
-        <Icon name="lock-keyhole-minimalistic" size={18} />
+        <Avatar seed={selectedId() ?? ""} name={currentWorkspaceName()} large />
         <strong>{currentWorkspaceName()} requires single sign-on</strong>
         <span>Sign in with your company's identity provider to open its cloud chats and settings. {user()?.email ? `You're signed in as ${user()!.email}.` : ""} Chats on this computer keep working.</span>
         <Action primary busy={busy()} onClick={() => void start()}>Continue with single sign-on</Action>

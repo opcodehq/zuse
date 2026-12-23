@@ -15,7 +15,7 @@ use crate::onboarding::look;
 const ROLES: [&str; 5] = ["member", "developer", "admin", "billing", "owner"];
 
 /// Anchors `menu` under the bottom-right corner of its parent.
-fn drop_down(menu: impl IntoElement) -> Div {
+pub(super) fn drop_down(menu: impl IntoElement) -> Div {
     div().absolute().bottom_0().right_0().size_0().child(
         gpui::deferred(
             gpui::anchored()
@@ -29,7 +29,7 @@ fn drop_down(menu: impl IntoElement) -> Div {
 }
 
 /// A member's name: their display name, else their email.
-fn member_name(member: &Value) -> String {
+pub(super) fn member_name(member: &Value) -> String {
     member["displayName"]
         .as_str()
         .filter(|name| !name.trim().is_empty() && *name != "Member")
@@ -83,7 +83,7 @@ fn rows_card(rows: Vec<AnyElement>) -> Div {
 }
 
 impl TeamCard {
-    fn toggle_menu(&mut self, key: String, cx: &mut Context<Self>) {
+    pub(super) fn toggle_menu(&mut self, key: String, cx: &mut Context<Self>) {
         self.menu = if self.menu.as_deref() == Some(key.as_str()) {
             None
         } else {
@@ -92,7 +92,11 @@ impl TeamCard {
         cx.notify();
     }
 
-    fn close_menu_on_outside(&self, menu: Stateful<Div>, cx: &mut Context<Self>) -> Stateful<Div> {
+    pub(super) fn close_menu_on_outside(
+        &self,
+        menu: Stateful<Div>,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
         let dismiss = cx.entity().downgrade();
         menu.on_mouse_down_out(move |_, _, cx| {
             let _ = dismiss.update(cx, |this, cx| {
@@ -995,7 +999,7 @@ impl TeamCard {
     }
 
     /// A centred state in place of the page: loading, empty, failed, off.
-    fn whole_page(
+    pub(super) fn whole_page(
         &self,
         mark: AnyElement,
         title: &str,
@@ -1145,6 +1149,15 @@ impl Render for TeamCard {
                 ))
                 .into_any_element();
         }
+        if self.sso_blocked() {
+            return page
+                .child(self.sso_required_page(cx))
+                .child(self.workspaces_section(cx))
+                .into_any_element();
+        }
+        if self.security.log_open {
+            return page.child(self.log_page(cx)).into_any_element();
+        }
         if let Some(welcome) = self.welcome_card(cx) {
             page = page.child(welcome);
         }
@@ -1180,6 +1193,9 @@ impl Render for TeamCard {
         }
         if let Some(defaults) = self.defaults_section(admin, cx) {
             page = page.child(defaults);
+        }
+        if let Some(security) = self.security_section(cx) {
+            page = page.child(security);
         }
         page = page.child(self.workspaces_section(cx));
         if self.selected_org().is_some()

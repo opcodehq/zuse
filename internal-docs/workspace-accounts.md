@@ -102,8 +102,7 @@ Owners and admins can:
 
 - rename the workspace (`POST /v1/workspace/rename`, with the expected current
   name and an idempotency key);
-- read the audit log (`GET /v1/workspace/audit`): actor, action, target, reason
-  and time, never chat titles or content;
+- read and export the audit log, and set up single sign-on (both below);
 - pause, archive or delete any workspace computer (`GET /v1/workspace/resources`,
   `POST /v1/workspace/resources/:id/cleanup`) without seeing its chat. Accepted
   means queued; the lifecycle workers do the work.
@@ -114,6 +113,78 @@ chats and uploads, turns off automatic top-up, cancels the subscription, deletes
 the computers and waits until they are gone and billing is settled. Unpaid
 invoices are kept. WorkOS users and financial history are not deleted. Invites,
 renames and admissions take the same lock, so none can slip in during deletion.
+
+## Single sign-on
+
+`sso.rs` and `routes/workspace_security.rs`. The workspace is the WorkOS
+organization, and WorkOS holds its domains and its connection to the identity
+provider. Zuse holds one row per workspace (`zuse_workspace_sso`): is it
+required, may people join by it and with which role, and a copy of the verified
+domains. It is not tied to a plan.
+
+| Request | Does |
+| --- | --- |
+| `GET /v1/workspace/security` | domains with their DNS records, the connection, the three settings |
+| `PUT /v1/workspace/security` | changes the settings, with the revision the caller read |
+| `POST .../domains`, `.../verify`, `.../remove` | WorkOS organization domains |
+| `POST .../portal` | an Admin Portal link for the connection. It works for five minutes, so it is made on each click and never stored |
+
+All are for owners and admins. Requiring single sign-on needs a verified domain
+and an active connection; turning it off never does.
+
+`sso::enforce` runs on every request about a workspace. A member whose verified
+email is on a verified domain needs a session that came through this workspace's
+connection (WorkOS session: `auth_method` `sso` and this `organization_id`).
+Others get 403 `workspace_sso_required`; the app then signs them in again with
+`organization_id` in the authorize URL and refuses another person's session.
+
+- **Broken connection.** Owners keep membership, administration and billing
+  requests without single sign-on, so they can fix it or turn it off. It is
+  recorded as `sso.owner_access`. They still can't open cloud chats.
+- **Local work** never waits on it: `access_on_own_computer` skips the check, and
+  signed-out and personal use have no workspace to check.
+- **Members on other domains** sign in as before.
+- **Joining.** With "Let people on your domains join", someone new gets the
+  chosen role (`member` or `developer`) when they list their workspaces after
+  their first single sign-on. People who were removed need an invitation. On a
+  plan with seats this adds a seat like any other member.
+
+In the WorkOS dashboard keep just-in-time provisioning off and the other sign-in
+methods on: the settings above decide, and owners need another way in.
+
+Not covered: people linked from Slack or Discord and computers that are already
+running are not checked again.
+
+## Audit log
+
+`audit.rs`, table `zuse_workspace_audit_events`. A trigger refuses updates, and
+deletes of anything younger than a year. Entries are kept for 365 days; the
+same loop that copies sign-ins drops older ones.
+
+Recording is one call after the change:
+
+```rust
+audit::record(&state, &access, Event::new("workspace.rename").target(id).named(&name)).await;
+```
+
+Inside a transaction use `audit::record_on(&mut tx, &access, event)`, so the
+change and its entry are saved together. A new action also needs its sentence in
+`audit::summary`, and a group in `GROUPS` when no prefix there covers it; a test
+checks both. Never put secret values, chat titles or chat content in an entry.
+
+The client name comes from the user agent. The IP address is recorded only when
+`ZUSE_CLOUD_CLIENT_IP_HEADER` names the header the proxy in front of the API sets;
+unset, it stays empty instead of trusting what a client sends. Slack and Discord
+actions have neither. Requests from the hosted web app carry its server's origin,
+not the visitor's.
+
+Sign-ins and failures happen at WorkOS. `follow_workspace_security` reads its
+events every 30 seconds, one API server at a time, and copies them with the
+time, address and browser WorkOS saw.
+
+`GET /v1/workspace/audit` (`actor`, `action`, `from`, `to`, `before`, `limit`)
+and `GET /v1/workspace/audit/export` (the same filters, CSV in pages of 1,000)
+are for owners and admins.
 
 ## Personal vs workspace
 
