@@ -8,24 +8,24 @@ use zuse_protocol::cloud_task_commands::{self as w, ExecutionState as E, Message
 use zuse_protocol::messages::SettingsView;
 
 /// A computer whose launch message has ended: its conversation is free.
-async fn idle() -> Fixture {
+pub(super) async fn idle() -> Fixture {
     let f = fixture(&[]).await;
     execute(&f.control, &launch(), &[E::Starting, E::Completed], f.now).await;
     paid(&f).await;
     f
 }
 /// Waking a computer checks the plan first.
-async fn paid(f: &Fixture) {
+pub(super) async fn paid(f: &Fixture) {
     let owner = access().owner_id;
     sqlx::query("INSERT INTO api_entitlements(entitlement_id,account_id,kind,provider,status,paid_through,created_at,updated_at) VALUES('messages-plan',$1,'cloud-workspace','polar','active',$2,$3,$3)")
         .bind(&owner).bind(f.now + 86_400_000).bind(f.now).execute(&f.pool).await.unwrap();
     sqlx::query("INSERT INTO api_cloud_billing_periods(period_id,account_id,status,period_start,period_end,base_price_micros,included_provider_cost_micros,markup_basis_points,price_catalog_version,overage_cap_micros,created_at,updated_at) VALUES('messages-period',$1,'manual',$2,$3,0,5000000,0,'fixture',0,$2,$2)")
         .bind(&owner).bind(f.now - 1000).bind(f.now + 86_400_000).execute(&f.pool).await.unwrap();
 }
-fn launch() -> String {
+pub(super) fn launch() -> String {
     format!("launch:{WS}")
 }
-fn queue(id: &str, text: &str) -> w::Request {
+pub(super) fn queue(id: &str, text: &str) -> w::Request {
     w::Request {
         command_id: format!("c:{id}"),
         session_id: SESSION.into(),
@@ -39,15 +39,15 @@ fn queue(id: &str, text: &str) -> w::Request {
         },
     }
 }
-async fn send(f: &Fixture, request: w::Request, now: i64) -> Result<Value, ApiError> {
+pub(super) async fn send(f: &Fixture, request: w::Request, now: i64) -> Result<Value, ApiError> {
     f.control
         .task_command_submit(WS, &access(), request, now)
         .await
 }
-async fn drain(f: &Fixture, now: i64) {
+pub(super) async fn drain(f: &Fixture, now: i64) {
     f.control.work_task_drain_for(WS, now).await.unwrap();
 }
-async fn history(f: &Fixture) -> Value {
+pub(super) async fn history(f: &Fixture) -> Value {
     f.control
         .task_history(&access(), WS, SESSION, None)
         .await
@@ -55,7 +55,6 @@ async fn history(f: &Fixture) -> Value {
 }
 async fn record(f: &Fixture, message: &str) -> MessageRecord {
     let page = history(f).await;
-    assert_eq!(page["messageRecordVersion"], 1);
     let records: Vec<MessageRecord> = serde_json::from_value(page["messages"].clone()).unwrap();
     let mut found = records.into_iter().filter(|r| r.message_id == message);
     let one = found.next().expect("the message has a record");
@@ -75,34 +74,34 @@ async fn admission(f: &Fixture, message: &str) -> Value {
         .cloned()
         .unwrap_or(Value::Null)
 }
-async fn stored(f: &Fixture, message: &str) -> Value {
+pub(super) async fn stored(f: &Fixture, message: &str) -> Value {
     sqlx::query_scalar("SELECT to_jsonb(q) FROM zuse_rust_task_command_queue q WHERE workspace_id=$1 AND message_id=$2")
         .bind(WS).bind(message).fetch_one(&f.application).await.unwrap()
 }
-async fn attempt(f: &Fixture, command: &str) -> Value {
+pub(super) async fn attempt(f: &Fixture, command: &str) -> Value {
     sqlx::query_scalar("SELECT to_jsonb(e) FROM zuse_rust_task_command_execution e WHERE workspace_id=$1 AND command_id=$2")
         .bind(WS).bind(command).fetch_optional(&f.application).await.unwrap().unwrap_or(Value::Null)
 }
-async fn count(f: &Fixture, sql: &str) -> i64 {
+pub(super) async fn count(f: &Fixture, sql: &str) -> i64 {
     sqlx::query_scalar(sql)
         .bind(WS)
         .fetch_one(&f.application)
         .await
         .unwrap()
 }
-async fn queue_events(f: &Fixture) -> i64 {
+pub(super) async fn queue_events(f: &Fixture) -> i64 {
     count(f, "SELECT count(*) FROM zuse_rust_account_event_outbox WHERE workspace_id=$1 AND kind='task-command-queue'").await
 }
 /// The computer asleep. Its last pause is `phase`: `paused` can wake,
 /// `quiesced` cannot yet.
-async fn sleep(f: &Fixture, op: &str, phase: &str) {
+pub(super) async fn sleep(f: &Fixture, op: &str, phase: &str) {
     sqlx::query("INSERT INTO zuse_rust_lifecycle_operations(operation_id,workspace_id,command_id,generation,source_machine_id,storage_incarnation_id,action,phase,created_at,updated_at) VALUES($1,$2,$1,1,'release-machine',$3,'pause',$4,$5,$5) ON CONFLICT(operation_id) DO UPDATE SET phase=EXCLUDED.phase")
         .bind(op).bind(WS).bind(DISK).bind(phase).bind(f.now).execute(&f.pool).await.unwrap();
     sqlx::query("UPDATE api_cloud_workspaces SET state='paused',desired_state='paused',runtime_state='offline',request_config=jsonb_set(request_config||$2,'{rustStorageEnrollment,capabilities}',request_config#>'{rustStorageEnrollment,capabilities}'||$3) WHERE workspace_id=$1")
         .bind(WS).bind(json!({"rustLifecycleOperation":{"id":op,"action":"pause","phase":phase}}))
         .bind(json!([zuse_protocol::cloud_lifecycle::CAPABILITY])).execute(&f.pool).await.unwrap();
 }
-async fn awake(f: &Fixture) {
+pub(super) async fn awake(f: &Fixture) {
     sqlx::query("UPDATE api_cloud_workspaces SET state='ready',desired_state='ready',runtime_state='online' WHERE workspace_id=$1")
         .bind(WS).execute(&f.pool).await.unwrap();
 }
@@ -177,7 +176,7 @@ async fn a_message_sent_at_once_has_a_record_and_the_same_one_again_is_not_a_sec
     assert_eq!(known["executionCommandId"], "run:one");
     assert_eq!(attempt(&f, "run:one-again").await, Value::Null);
 
-    // The same id is never another message.
+    // The same id is the same message, whatever a repeat says.
     let mut other = sent;
     other.command_id = "run:other".into();
     if let w::Action::Submit {
@@ -187,8 +186,9 @@ async fn a_message_sent_at_once_has_a_record_and_the_same_one_again_is_not_a_sec
     {
         request.prompt = "Something else".into();
     }
-    let refused = send(&f, other, f.now + 2).await.unwrap_err();
-    assert_eq!(refused.code, "cloud_task_queue_identity_conflict");
+    let known = send(&f, other, f.now + 2).await.unwrap();
+    assert_eq!(known["executionCommandId"], "run:one");
+    assert_eq!(attempt(&f, "run:other").await, Value::Null);
 
     execute(
         &f.control,
@@ -811,10 +811,11 @@ async fn released_apps_send_and_read_what_they_always_did() {
     f.close().await;
 }
 
-/// Another person's message id is never taken over or answered for.
+/// A message id is one message of its conversation, whoever sends it again:
+/// the repeat is answered with where that message is and changes nothing.
 #[tokio::test]
 #[ignore = "requires explicit isolated localhost PostgreSQL"]
-async fn sending_again_answers_only_the_person_who_sent_it() {
+async fn sending_again_never_makes_a_second_message() {
     let f = idle().await;
     send(&f, queue("mine", "Mine"), f.now).await.unwrap();
     sqlx::query(
@@ -825,8 +826,17 @@ async fn sending_again_answers_only_the_person_who_sent_it() {
     .unwrap();
     let mut again = queue("mine", "Mine");
     again.command_id = "again".into();
-    let refused = send(&f, again, f.now + 1).await.unwrap_err();
-    assert_eq!(refused.code, "cloud_task_queue_identity_conflict");
+    let known = send(&f, again, f.now + 1).await.unwrap();
+    assert_eq!(known["messageId"], "mine");
+    assert_eq!(
+        count(
+            &f,
+            "SELECT count(*) FROM zuse_rust_task_command_queue WHERE workspace_id=$1"
+        )
+        .await,
+        1
+    );
+    assert_eq!(stored(&f, "mine").await["actor_id"], "someone-else");
     f.close().await;
 }
 
@@ -843,7 +853,7 @@ async fn each_part_can_be_turned_off_without_another_release() {
     };
     off(&mut f, &[Part::Records]);
     let page = history(&f).await;
-    assert!(page["messages"].is_null() && page["messageRecordVersion"].is_null());
+    assert!(page["messages"].is_null());
     assert!(page["commandAdmissions"].is_array());
 
     // Only a queued message wakes the computer without asking for it.
@@ -900,7 +910,7 @@ async fn each_part_can_be_turned_off_without_another_release() {
 
 /// The computer started again on the same disk, with a runtime that reads the
 /// message lifecycle or (`lifecycle` false) one from before it.
-async fn restarted(f: &Fixture, generation: i64, lifecycle: bool) {
+pub(super) async fn restarted(f: &Fixture, generation: i64, lifecycle: bool) {
     sqlx::query("UPDATE zuse_rust_control_owners SET generation=$2 WHERE resource_kind='workspace' AND resource_id=$1")
         .bind(WS).bind(generation).execute(&f.pool).await.unwrap();
     let capabilities = if lifecycle {
@@ -913,7 +923,7 @@ async fn restarted(f: &Fixture, generation: i64, lifecycle: bool) {
         .bind(json!({"runtimeGeneration":generation,"gatewayEpoch":generation,"messageRedeliveryGeneration":generation,"runtimeBootstrapReceipt":{"workspaceId":WS,"generation":generation,"gatewayEpoch":generation,"capabilities":capabilities}}))
         .bind(json!(generation)).execute(&f.pool).await.unwrap();
 }
-async fn lease(f: &Fixture, now: i64) -> Vec<zuse_protocol::cloud_commands::RuntimeLease> {
+pub(super) async fn lease(f: &Fixture, now: i64) -> Vec<zuse_protocol::cloud_commands::RuntimeLease> {
     let request = zuse_protocol::cloud_commands::LeaseRequest {
         complete_swap_token: None,
         control_only: false,
@@ -929,7 +939,7 @@ async fn lease(f: &Fixture, now: i64) -> Vec<zuse_protocol::cloud_commands::Runt
         .unwrap()
         .leases
 }
-async fn progress(
+pub(super) async fn progress(
     f: &Fixture,
     command: &str,
     revision: i64,
@@ -966,7 +976,7 @@ fn retry(command: &str, message: &str) -> w::Request {
     }
 }
 /// What the computer decrypts of a sealed command.
-async fn sealed(f: &Fixture, command: &str) -> Value {
+pub(super) async fn sealed(f: &Fixture, command: &str) -> Value {
     let (envelope, workspace): (Value, Value) = sqlx::query_as("SELECT c.envelope,to_jsonb(w) FROM zuse_rust_mailbox_commands c JOIN api_cloud_workspaces w USING(workspace_id) WHERE workspace_id=$1 AND command_id=$2")
         .bind(WS).bind(command).fetch_one(&f.application).await.unwrap();
     let key = f
@@ -1289,27 +1299,11 @@ async fn only_a_message_lost_with_its_computer_runs_again_by_itself() {
     f.close().await;
 }
 
-async fn settings_page(f: &Fixture, after: Option<i64>) -> Vec<SettingsView> {
-    let request = zuse_protocol::cloud_commands::LeaseRequest {
-        complete_swap_token: None,
-        control_only: false,
-        max_items: None,
-        storage_incarnation_id: DISK.into(),
-        wait_ms: Some(0),
-        after_revision: None,
-        settings_after: after,
-    };
+async fn settings(f: &Fixture) -> SettingsView {
     f.control
-        .command_lease(WS, "runtime-fixture", &request, f.now)
+        .conversation_settings(WS, &access(), SESSION)
         .await
         .unwrap()
-        .settings
-}
-async fn pick(f: &Fixture, pick: Value) -> Result<SettingsView, ApiError> {
-    let pick = serde_json::from_value(pick).unwrap();
-    f.control
-        .pick_settings(WS, &access(), SESSION, &pick, f.now)
-        .await
 }
 /// The running computer takes an access mode with each message.
 async fn per_message_access(f: &Fixture) {
@@ -1327,151 +1321,64 @@ fn with_access(id: &str, sandbox: &str) -> w::Request {
     request
 }
 
-/// MSG-13: the server's session row owns a conversation's settings. The latest
-/// pick or accepted message wins, and a queued message keeps its own.
+/// MSG-13: the server's session row owns a conversation's settings. They
+/// change only with an accepted message that carries settings; the latest
+/// one wins, and a queued message keeps its own.
 #[tokio::test]
 #[ignore = "requires explicit isolated localhost PostgreSQL"]
-async fn a_conversations_settings_are_its_latest_pick_or_message() {
+async fn a_conversations_settings_are_those_of_its_latest_message() {
     let f = idle().await;
     per_message_access(&f).await;
-    let commands = "SELECT count(*) FROM zuse_rust_mailbox_commands WHERE workspace_id=$1";
-    let before = count(&f, commands).await;
 
-    let planned = pick(&f, json!({"plan":true})).await.unwrap();
-    assert_eq!(planned.changed_by.as_deref(), Some("user-test"));
-    assert!(planned.revision > 0 && planned.fixed.is_empty());
-    let settings = planned.settings.as_ref().unwrap();
-    assert_eq!(settings.plan, Some(true));
-    assert_eq!(settings.model, "fixture", "what was not picked stays");
-    let again = pick(&f, json!({"plan":true})).await.unwrap();
-    assert_eq!(again.revision, planned.revision, "nothing changed");
-    let page = history(&f).await;
-    assert_eq!(page["conversationSettingsVersion"], 1);
-    assert_eq!(page["conversationSettings"], json!(planned));
-    assert_eq!(count(&f, commands).await, before);
-    assert_eq!(wakes(&f).await, 0, "a pick wakes nothing");
-    let refused = json!({"model":{"harness":"codex","model":"another"}});
-    assert_eq!(
-        pick(&f, refused).await.unwrap_err().code,
-        "cloud_task_model_not_installed"
-    );
-
-    // The computer reads each change once; one that asks for none gets none.
-    assert_eq!(settings_page(&f, Some(0)).await, [planned.clone()]);
-    assert!(settings_page(&f, Some(planned.revision)).await.is_empty());
-    assert!(settings_page(&f, None).await.is_empty());
-
-    // A turn runs; one message waits with its own settings, then a pick.
+    // A turn runs; two messages wait, each with its own settings.
     send(&f, queue("first", "Go"), f.now).await.unwrap();
     drain(&f, f.now + 1).await;
-    assert_eq!(
-        sealed(&f, "first:1").await["payload"]["request"]["plan"],
-        true
-    );
     execute(&f.control, "first:1", &[E::Starting], f.now + 1).await;
     send(&f, with_access("own", "workspace-write"), f.now + 2)
         .await
         .unwrap();
-    let sent = settings_page(&f, Some(planned.revision)).await;
-    assert_eq!(
-        sent[0].settings.as_ref().unwrap().plan,
-        Some(false),
-        "a send records its own"
-    );
-    let full = pick(&f, json!({"access":"danger-full-access"}))
+    let own = settings(&f).await;
+    assert_eq!(own.changed_by.as_deref(), Some("user-test"));
+    assert!(own.revision > 0 && own.fixed.is_empty());
+    assert_eq!(json!(own)["settings"]["sandbox"], "workspace-write");
+    assert_eq!(history(&f).await["conversationSettings"], json!(own));
+    send(&f, with_access("full", "danger-full-access"), f.now + 3)
         .await
         .unwrap();
-    assert!(full.revision > sent[0].revision);
-    send(&f, queue("follows", "Then this"), f.now + 3)
+    let full = settings(&f).await;
+    assert!(full.revision > own.revision);
+    assert_eq!(json!(full)["settings"]["sandbox"], "danger-full-access");
+    // One that carries none changes none.
+    send(&f, queue("follows", "Then this"), f.now + 4)
         .await
         .unwrap();
-    progress(&f, "first:1", 2, E::Completed, None, f.now + 4)
+    assert_eq!(settings(&f).await, full);
+
+    progress(&f, "first:1", 2, E::Completed, None, f.now + 5)
         .await
         .unwrap();
     drain(&f, f.now + 40_000).await;
     let run = sealed(&f, "own:1").await["payload"]["request"].clone();
     assert_eq!(run["sandbox"], "workspace-write");
-    let kept = f
-        .control
-        .conversation_settings(WS, &access(), SESSION)
-        .await
-        .unwrap();
-    assert_eq!(kept, full, "a promotion never brings back older settings");
-    execute(
-        &f.control,
-        "own:1",
-        &[E::Starting, E::Completed],
-        f.now + 40_001,
-    )
-    .await;
-    drain(&f, f.now + 80_000).await;
-    let run = sealed(&f, "follows:1").await["payload"]["request"].clone();
     assert_eq!(
-        (&run["sandbox"], &run["autoApprove"]),
-        (&json!("danger-full-access"), &json!(true))
+        settings(&f).await,
+        full,
+        "a promotion never brings back older settings"
     );
-    f.close().await;
-}
-
-/// MSG-14: a pick an earlier app made on the computer, and the part turned off.
-#[tokio::test]
-#[ignore = "requires explicit isolated localhost PostgreSQL"]
-async fn a_pick_made_on_the_computer_is_the_conversations_until_the_part_is_off() {
-    use crate::runtime::messages::{Part, Parts};
-    let mut f = idle().await;
-    let report = zuse_protocol::messages::ComputerPick {
-        session_id: SESSION.into(),
-        pick: serde_json::from_value(json!({"plan":true})).unwrap(),
-    };
-    let taken = f
-        .control
-        .runtime_pick_settings(WS, "runtime-fixture", &report, f.now)
-        .await
-        .unwrap();
-    assert_eq!(
-        (taken.changed_by, taken.settings.unwrap().plan),
-        (None, Some(true))
-    );
-    assert!(
-        f.control
-            .runtime_pick_settings(WS, "somebody-else", &report, f.now)
-            .await
-            .is_err()
-    );
-
-    std::sync::Arc::get_mut(&mut f.control)
-        .unwrap()
-        .message_parts = Parts::without(&[Part::Settings]);
-    assert_eq!(
-        pick(&f, json!({"plan":false})).await.unwrap_err().status,
-        axum::http::StatusCode::NOT_FOUND
-    );
-    let page = history(&f).await;
-    assert!(
-        page["conversationSettings"].is_null() && page["conversationSettingsVersion"].is_null()
-    );
-    assert!(settings_page(&f, Some(0)).await.is_empty());
-    // Sent settings are still remembered, and access is the computer's again.
-    per_message_access(&f).await;
-    send(&f, with_access("full", "danger-full-access"), f.now)
-        .await
-        .unwrap();
-    drain(&f, f.now + 1).await;
-    execute(
-        &f.control,
-        "full:1",
-        &[E::Starting, E::Completed],
-        f.now + 2,
-    )
-    .await;
-    send(&f, queue("next", "Same access"), f.now + 3)
-        .await
-        .unwrap();
-    drain(&f, f.now + 40_000).await;
-    assert_eq!(
-        sealed(&f, "next:1").await["payload"]["request"]["sandbox"],
-        "danger-full-access"
-    );
+    for (step, (ran, next)) in [("own:1", "full:1"), ("full:1", "follows:1")]
+        .into_iter()
+        .enumerate()
+    {
+        let at = f.now + 40_001 + 40_000 * step as i64;
+        execute(&f.control, ran, &[E::Starting, E::Completed], at).await;
+        drain(&f, at + 39_999).await;
+        let run = sealed(&f, next).await["payload"]["request"].clone();
+        assert_eq!(
+            (&run["sandbox"], &run["autoApprove"]),
+            (&json!("danger-full-access"), &json!(true)),
+            "{next}"
+        );
+    }
     f.close().await;
 }
 
@@ -1757,37 +1664,35 @@ async fn a_forced_sleep_wakes_again_for_what_still_waits() {
     }
 }
 
-/// A person removes a waiting message and sends it again: it waits once more,
-/// last, under the same id.
+/// A person removes a waiting message. Its id is spent: sending it again,
+/// from this app or a tab that never saw the removal, never runs it.
 #[tokio::test]
 #[ignore = "requires explicit isolated localhost PostgreSQL"]
-async fn a_removed_message_can_wait_again() {
+async fn a_removed_message_stays_removed() {
     let f = fixture(&[]).await;
     send(&f, queue("one", "First"), f.now).await.unwrap();
     send(&f, queue("two", "Second"), f.now).await.unwrap();
-    let remove = |command: &str, revision| w::Request {
-        command_id: command.into(),
+    let remove = w::Request {
+        command_id: "remove".into(),
         session_id: SESSION.into(),
         wake: w::WakePolicy::PreserveSleep,
         action: w::Action::Delete {
             queue_id: "one".into(),
-            revision,
+            revision: 1,
             lease_id: None,
         },
     };
-    send(&f, remove("remove", 1), f.now + 1).await.unwrap();
+    send(&f, remove, f.now + 1).await.unwrap();
     let mut again = queue("one", "First, but better");
     again.command_id = "c:one:again".into();
-    let accepted = send(&f, again, f.now + 2).await.unwrap();
+    let answered = send(&f, again, f.now + 2).await.unwrap();
+    assert_eq!(answered["durablyAdmitted"], true);
+    assert_eq!(answered["commandId"], "c:one:again");
+    assert_eq!(answered["state"], "deleted");
     let kept = record(&f, "one").await;
-    assert_eq!(kept.state, w::MessageState::Held);
-    assert_eq!(kept.input.text, "First, but better");
-    assert_eq!(accepted["revision"], kept.revision);
-    assert!(kept.position > record(&f, "two").await.position);
-    send(&f, remove("remove-again", kept.revision), f.now + 3)
-        .await
-        .unwrap();
-    assert_eq!(record(&f, "one").await.state, w::MessageState::Cancelled);
+    assert_eq!(kept.state, w::MessageState::Cancelled);
+    assert_eq!(kept.input.text, "First");
+    assert_eq!(record(&f, "two").await.state, w::MessageState::Held);
     f.close().await;
 }
 
@@ -1803,7 +1708,6 @@ async fn a_message_that_landed_is_not_refused_in_another_shape() {
         request
     };
     send(&f, run("run:shape", &[]), f.now).await.unwrap();
-    let conflict = "cloud_task_command_idempotency_conflict";
     for server in ["this", "older"] {
         if server == "older" {
             // What a server from before message rows leaves of a direct send.
@@ -1814,9 +1718,11 @@ async fn a_message_that_landed_is_not_refused_in_another_shape() {
         assert_eq!(landed["durablyAdmitted"], true, "{server}");
         assert_eq!(landed["state"], "accepted", "{server}");
         assert_eq!(landed["executionCommandId"], "run:shape", "{server}");
-        // Other words are another message.
-        let other = send(&f, queued("something else"), f.now + 1).await;
-        assert_eq!(other.unwrap_err().code, conflict, "{server}");
+        // Other words under the same id are still that message.
+        let other = send(&f, queued("something else"), f.now + 1)
+            .await
+            .unwrap();
+        assert_eq!(other["executionCommandId"], "run:shape", "{server}");
     }
     assert_eq!(count(&f, "SELECT count(*) FROM zuse_rust_task_command_execution WHERE workspace_id=$1 AND message_id='m:run:shape'").await, 1);
     f.close().await;
