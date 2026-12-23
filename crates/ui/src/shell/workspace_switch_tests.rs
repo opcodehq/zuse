@@ -403,3 +403,22 @@ fn a_refused_switch_returns_to_the_workspace_before(cx: &mut TestAppContext) {
     app.answer(cx, request, Err("You are not a member."));
     assert_eq!(app.screen(cx), screen_of(None, "home"));
 }
+
+/// No workspace shortcut takes a key another shortcut has, on any platform.
+#[test]
+fn workspace_shortcuts_have_their_own_keys_on_every_platform() {
+    use settings::keybindings::Command;
+    let workspace = Command::WORKSPACES
+        .into_iter()
+        .chain([Command::NextWorkspace, Command::PrevWorkspace])
+        .map(ShortcutId::Desktop);
+    for mac in [true, false] {
+        for id in workspace.clone() {
+            let combo = id.default_combo_on(mac);
+            assert!(!combo.is_empty());
+            for other in ShortcutId::ALL.into_iter().filter(|other| *other != id) {
+                assert_ne!(combo, other.default_combo_on(mac), "{id:?} and {other:?}");
+            }
+        }
+    }
+}
