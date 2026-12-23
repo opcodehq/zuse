@@ -779,12 +779,8 @@ impl RuntimeControl {
                 .as_deref()
                 .ok_or_else(|| error("cloud_task_model_required"))?;
             catalogs::cli::require_run(tx, id, *harness, selected).await?;
-            let model = super::require_model(
-                catalog,
-                selected,
-                request.reasoning,
-                &request.model_options,
-            )?;
+            let model =
+                super::require_model(catalog, selected, request.reasoning, &request.model_options)?;
             // A turn whose launch path changed in a newer runtime waits for
             // that runtime instead of failing on the computer's older code
             // (typically the first message, on a runtime baked into an older

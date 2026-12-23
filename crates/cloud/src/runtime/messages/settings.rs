@@ -3,8 +3,7 @@
 //! computer's mailbox revision. A computer's own copy is a cache, brought up
 //! to date by its lease poll; a pick made there is sent here.
 use super::super::task_commands::{
-    catalogs, command_mode, drop_device_model_options, launch_config, require_model,
-    session_config,
+    catalogs, command_mode, drop_device_model_options, launch_config, require_model, session_config,
 };
 use super::*;
 use crate::access::Access;
@@ -359,9 +358,9 @@ impl RuntimeControl {
         row: &Value,
         after: Option<i64>,
     ) -> Result<Vec<SettingsView>, ApiError> {
-        let Some(after) = after.filter(|_| {
-            self.message_parts.on(Part::Settings) && command_mode(row)
-        }) else {
+        let Some(after) =
+            after.filter(|_| self.message_parts.on(Part::Settings) && command_mode(row))
+        else {
             return Ok(vec![]);
         };
         let entries: Vec<Value> = sqlx::query_scalar("SELECT to_jsonb(s) FROM zuse_rust_task_command_sessions s WHERE workspace_id=$1 AND settings_revision>$2 AND state='active' ORDER BY settings_revision LIMIT $3")

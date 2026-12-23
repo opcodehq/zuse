@@ -159,15 +159,8 @@ impl RuntimeControl {
         if let wire::Action::Queue { input, .. } = &waiting.action
             && let Some(selection) = &input.run_selection
         {
-            self.record_settings_tx(
-                tx,
-                row,
-                sender,
-                &request.session_id,
-                selection,
-                now,
-            )
-            .await?;
+            self.record_settings_tx(tx, row, sender, &request.session_id, selection, now)
+                .await?;
         }
         if held.is_none()
             && let Some(acceptance) = self
@@ -510,15 +503,8 @@ impl RuntimeControl {
             .await?;
         let input = input_of(&request.action)?;
         if let Some(selection) = &input.run_selection {
-            self.record_settings_tx(
-                tx,
-                row,
-                sender,
-                &request.session_id,
-                selection,
-                now,
-            )
-            .await?;
+            self.record_settings_tx(tx, row, sender, &request.session_id, selection, now)
+                .await?;
         }
         let workspace = required(row, "workspace_id")?;
         let ciphertext =

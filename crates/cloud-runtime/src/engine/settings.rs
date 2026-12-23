@@ -43,18 +43,22 @@ impl SettingsRpc {
     /// The chats `method` may change the settings of, as they are now.
     fn picked(&self, method: &str, params: &Value) -> BTreeMap<String, ChatConfig> {
         let chats = match method {
-            methods::MUTATE if params["op"] == "setChatConfig" => {
-                params["chatId"].as_str().map(str::to_owned).into_iter().collect()
-            }
-            _ if methods::current_name(method).unwrap_or(method)
-                == zuse_protocol::control::INTERN_COMMAND => self
-                .core
-                .interns
-                .list()
-                .unwrap_or_default()
+            methods::MUTATE if params["op"] == "setChatConfig" => params["chatId"]
+                .as_str()
+                .map(str::to_owned)
                 .into_iter()
-                .map(|intern| intern.coordinator_chat_id)
                 .collect(),
+            _ if methods::current_name(method).unwrap_or(method)
+                == zuse_protocol::control::INTERN_COMMAND =>
+            {
+                self.core
+                    .interns
+                    .list()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|intern| intern.coordinator_chat_id)
+                    .collect()
+            }
             _ => Vec::new(),
         };
         chats

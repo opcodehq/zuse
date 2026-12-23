@@ -96,7 +96,11 @@ pub(in crate::runtime) fn launch_sandbox(
 impl RuntimeControl {
     /// A registered conversation's sealed metadata: its title and the agent
     /// settings its latest message ran with (admission keeps them current).
-    pub(in crate::runtime) fn task_session_metadata(&self, row: &Value, session: &Value) -> Result<Value, ApiError> {
+    pub(in crate::runtime) fn task_session_metadata(
+        &self,
+        row: &Value,
+        session: &Value,
+    ) -> Result<Value, ApiError> {
         let id = required(row, "workspace_id")?;
         let owner = required(row, "account_id")?;
         let sid = required(session, "session_id")?;
