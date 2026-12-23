@@ -766,6 +766,16 @@ impl<'a> World<'a> {
                     .unwrap()
                     .starts
                     .push((attempt, command.clone()));
+                if self.computer.old {
+                    // An old runtime never says whether it acted: a turn it
+                    // began counts as having acted.
+                    self.model
+                        .known
+                        .get_mut(&message)
+                        .unwrap()
+                        .acted
+                        .insert(attempt);
+                }
                 self.say(
                     "runtime",
                     format!("started message={message} attempt={attempt} command={command}"),

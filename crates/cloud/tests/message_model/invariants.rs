@@ -254,7 +254,7 @@ pub(super) async fn at_rest(world: &World<'_>) -> Result<(), String> {
                     && seen.origin.as_deref() != Some("chat")
                     && world
                         .model
-                        .may_retry_itself(id, seen.attempt, lost, seen.ran)
+                        .must_retry_itself(id, seen.attempt, lost, seen.ran)
                     && world.model.plan
                 {
                     return Err(format!(

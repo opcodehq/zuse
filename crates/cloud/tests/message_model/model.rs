@@ -249,6 +249,24 @@ impl Model {
         lost && did_nothing && self.automatic_retries(id, attempt) < 3
     }
 
+    /// The same rule read as a duty: a turn the plan says runs again by
+    /// itself. Never relaxed by an open gap.
+    pub(super) fn must_retry_itself(
+        &self,
+        id: &str,
+        attempt: i64,
+        cause: Option<&str>,
+        ran: bool,
+    ) -> bool {
+        let acted = self
+            .known
+            .get(id)
+            .is_some_and(|known| known.acted.contains(&attempt));
+        cause.is_some_and(|cause| LOST.contains(&cause))
+            && (!ran || !acted)
+            && self.automatic_retries(id, attempt) < 3
+    }
+
     /// Check one step's change of the database against the plan. Returns the
     /// server events it amounts to (LOGS-PLAN names), or the violated rule.
     pub(super) fn observe(
