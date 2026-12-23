@@ -234,19 +234,12 @@ public actor ArchiveStore {
     try save(record, sessionID: sessionID)
     return record.pending[index]
   }
-  /// Nobody took the message, so another try may ask for something else.
+  /// Nobody took the message.
   public func reject(_ commandID: String, sessionID: String, reason: String) throws {
     var record = try load(sessionID)
     guard let index = record.pending.firstIndex(where: { $0.id == commandID }) else { return }
     record.pending[index].delivery = .queued
     record.pending[index].rejected = reason
-    try save(record, sessionID: sessionID)
-  }
-  /// This device was offline: the message goes by itself once it isn't.
-  public func requeue(_ commandID: String, sessionID: String) throws {
-    var record = try load(sessionID)
-    guard let index = record.pending.firstIndex(where: { $0.id == commandID }) else { return }
-    record.pending[index].delivery = .queued
     try save(record, sessionID: sessionID)
   }
   public func remove(_ commandID: String, sessionID: String) throws {
