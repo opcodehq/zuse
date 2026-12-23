@@ -325,6 +325,8 @@ fn a_pick_goes_with_the_next_message_and_nowhere_else(cx: &mut gpui::TestAppCont
         });
     });
     assert!(chat.next(cx).is_none(), "a pick asks nobody");
+    // A file can't join a running turn: the message waits behind it.
+    attach(&chat, cx);
     chat.send("Keep this queued draft", true, cx);
     assert_eq!(
         chat.draft(cx),
@@ -488,6 +490,13 @@ fn a_message_to_a_working_intern_is_a_steer_with_no_queue_row(cx: &mut gpui::Tes
     assert_eq!(chat.draft(cx), "");
 }
 
+/// Stage a file on the draft in front.
+fn attach(chat: &Chat, cx: &mut gpui::TestAppContext) {
+    chat.composer.update(cx, |c, cx| {
+        let file = StagedAttachment::from_file("notes.txt", b"hello".to_vec());
+        c.adopt_staged_attachments(c.current_key.clone(), vec![file], cx)
+    });
+}
 fn annotation(note: &str) -> crate::context_items::ContextItem {
     crate::context_items::chat_annotation("session", "Quoted answer", note)
 }
@@ -561,11 +570,8 @@ fn annotations_stay_with_their_own_message(cx: &mut gpui::TestAppContext) {
 fn a_queued_cloud_message_is_in_the_queue_at_once(cx: &mut gpui::TestAppContext) {
     for sent in [true, false] {
         let mut chat = Chat::new(cx);
-        chat.composer.update(cx, |c, cx| {
-            c.pickers.update(cx, |p, cx| {
-                p.change_cloud_task_model_for_test("another-model", cx)
-            });
-        });
+        // A file can't join a running turn: the message waits behind it.
+        attach(&chat, cx);
         chat.send("and also this", true, cx);
         // Before anything answers: in the queue, out of the draft.
         assert_eq!(chat.draft(cx), "");
