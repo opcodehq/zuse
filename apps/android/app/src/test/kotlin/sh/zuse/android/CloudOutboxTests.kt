@@ -53,7 +53,7 @@ class CloudOutboxTests {
 
     private fun record(id: String): String {
         val state = states[id]
-        val held = if (state == "held") ""","heldReason":"turn-running"""" else ""
+        val held = if (state == "held") ""","heldReason":"turn-running","intent":"queue"""" else ""","intent":"run""""
         return """{"messageId":"$id","sessionId":"s","state":"$state"$held,"queueId":"$id","revision":4,"acceptedAt":1,"input":{"text":${texts[id].orEmpty().json()}}}"""
     }
 

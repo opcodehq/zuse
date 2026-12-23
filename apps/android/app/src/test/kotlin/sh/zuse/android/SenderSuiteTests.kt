@@ -341,12 +341,15 @@ class SenderSuiteTests(private val name: String, private val killAfter: Int) {
                         // The server's by now, maybe since the tap above, which then did nothing: the
                         // person sees it turn into a waiting message and acts on that.
                         now == null && !asRecord -> {
-                            val waiting = log().array("accepted").any { it.text("messageId") == message.id && it.text("state") == "held" }
-                            val shown = model.queue.rows.firstOrNull { it.messageId == message.id }
-                            // A waiting message is tapped where it is listed, which it is a moment after the chat opens.
-                            if (shown != null || !waiting) {
+                            val waits = log().array("accepted").any { it.text("messageId") == message.id && it.text("state") == "held" }
+                            // A waiting message is acted on as the app knows it, which it does a moment after the chat
+                            // opens: its queue row when the server placed it in the queue, its record otherwise.
+                            val known =
+                                model.queue.rows.firstOrNull { it.messageId == message.id }
+                                    ?: model.recordedMessages.firstOrNull { it.messageId == message.id }?.let { MessageQueue.Row(it.messageId, it.messageId, it.text, it.files, false, it.revision, attachments = it.attachments) }
+                            if (known != null || !waits) {
                                 asRecord = true
-                                val row = shown ?: MessageQueue.Row(message.id, message.id, message.text, 0, false, 0)
+                                val row = known ?: MessageQueue.Row(message.id, message.id, message.text, 0, false, 0)
                                 if (discard) model.actOnQueue(QueueAction.Remove, row) else model.rewrite(row)
                             }
                             false
