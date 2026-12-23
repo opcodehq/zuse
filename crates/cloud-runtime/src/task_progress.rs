@@ -433,6 +433,7 @@ impl Publisher {
             state,
             turn_id: assistant.map(str::to_owned),
             error_code: code.map(str::to_owned),
+            acted: None,
         };
         tx.execute(
             "INSERT INTO zuse_task_execution_outbox(command_id,revision,body) VALUES(?1,?2,?3)",
