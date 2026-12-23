@@ -391,21 +391,14 @@ pub(crate) fn refusal_text(refusal: &Refusal, act: bool) -> String {
         )
     }
 }
-/// Why a conversation cannot be read: the shared table's words, the server's
-/// own code, and its reference when it sent one.
+/// Why a conversation cannot be read: the shared table's words and its code.
+/// The server's own code is for the log, and a read, about no message, has
+/// no reference.
 fn read_refusal_text(refusal: &Refusal) -> String {
     let reason = serde_json::to_value(refusal.reason).unwrap_or_default();
-    let listed = reason.as_str().and_then(code::lookup);
-    let mut text = listed
-        .map_or("This chat could not be read.", |listed| listed.text)
-        .to_owned();
-    if code::valid(&refusal.code) {
-        text += &format!(" ({})", refusal.code);
-    }
-    if let Some(reference) = &refusal.reference {
-        text += &format!(" Reference: {reference}");
-    }
-    text
+    let reason = reason.as_str().unwrap_or("other");
+    let text = code::lookup(reason).map_or("This chat could not be read.", |listed| listed.text);
+    format!("{text} ({reason})")
 }
 
 impl WorkspaceView {
@@ -960,6 +953,7 @@ impl WorkspaceView {
     /// it is said until a read succeeds, never shown as an empty chat.
     fn cloud_read_was_refused(&mut self, refusal: &Refusal, cx: &mut Context<Self>) {
         let messages = &mut self.cloud.messages;
+        tracing::warn!(session = messages.session, code = %refusal.code, "the server refused to read a conversation");
         messages.read_failed = false;
         messages.read_refused = Some(read_refusal_text(refusal));
         if std::mem::take(&mut messages.read_again) {

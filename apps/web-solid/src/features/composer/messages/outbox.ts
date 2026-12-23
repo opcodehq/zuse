@@ -46,7 +46,7 @@ export interface Port {
   back(row: Row, why: string): void;
   changed(conversation: string): void;
 }
-export interface View { records: MessageRecord[]; sending: Row[]; settings: SettingsView | null; pick: SettingsPick | null; paused: boolean; /** The server refused the read: the words, code and reference to show instead of an empty conversation. */ unavailable: string | null }
+export interface View { records: MessageRecord[]; sending: Row[]; settings: SettingsView | null; pick: SettingsPick | null; paused: boolean; /** The server refused the read: the words and code to show instead of an empty conversation. */ unavailable: string | null }
 interface Chat { records: Map<string, MessageRecord>; revision: number | null; settings: SettingsView | null; pick: SettingsPick | null; paused: boolean; unavailable: string | null; reading: Promise<void> | null; again: boolean }
 
 export class Outbox {
@@ -170,7 +170,7 @@ export class Outbox {
           if (!page) {
             // A refused read is said: a conversation the server does not know must never look like an empty one.
             const refusal = readRefusal(reply);
-            if (refusal) { chat.unavailable = `${refusalWords(refusal)}${refusal.reference ? ` Reference: ${refusal.reference}` : ""}`; this.port.changed(conversation); }
+            if (refusal) { chat.unavailable = refusalWords(refusal); this.port.changed(conversation); }
             return;
           }
           chat.unavailable = null;

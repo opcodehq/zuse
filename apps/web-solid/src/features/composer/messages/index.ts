@@ -72,8 +72,12 @@ function begin(mine: Who | null) {
       return answer(await call(MESSAGES.submit, { ...of(conversation), submit }));
     },
     act: async (conversation, messageId, bytes) => answer(await call(MESSAGES.act, { ...of(conversation), messageId, act: JSON.parse(bytes) })),
-    // Records as they are, or the server's refusal of the read.
-    read: async (conversation, since) => (body => (body?.refusal ? answer(body) : { status: 200, body }))(await call<{ refusal?: unknown } | null>(MESSAGES.read, { ...of(conversation), ...(since === null ? {} : { since }) })),
+    // Records as they are, or the server's refusal of the read, whose own code is only logged.
+    read: async (conversation, since) => (body => {
+      if (!body?.refusal) return { status: 200, body };
+      console.info(JSON.stringify({ event: "read_refused", session: conversation, code: (body.refusal as { code?: unknown }).code }));
+      return answer(body);
+    })(await call<{ refusal?: unknown } | null>(MESSAGES.read, { ...of(conversation), ...(since === null ? {} : { since }) })),
     upload: async row => {
       const stored = held.get(row.messageId) ?? (await loadAttachments()).filter(file => file.key === fileKey(row.messageId));
       const files = await Promise.all(row.files.map(async id => {

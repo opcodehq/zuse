@@ -170,8 +170,8 @@ impl WorkspaceView {
             );
         }
         // Held for something that does not clear by itself, or a chat the
-        // server does not let be read: why, its code and the reference, to
-        // read out or copy.
+        // server does not let be read: why and its code (with the reference
+        // of a held message), to read out or copy.
         let held = self
             .cloud_held_notice()
             .map(|why| ("cloud-message-held", "Your message is waiting", why));
