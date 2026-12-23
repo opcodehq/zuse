@@ -929,6 +929,41 @@ fn a_reply_from_a_form_to_a_sleeping_cloud_intern_sends_the_reply(cx: &mut gpui:
     );
 }
 
+/// A cloud computer that refused this window (deleted, another account)
+/// never holds a message, in its composer or in its source: Send says why
+/// under the draft, which stays as written.
+#[gpui::test]
+fn a_cloud_computer_that_refused_the_window_never_holds_a_message(cx: &mut gpui::TestAppContext) {
+    let runtime = runtime();
+    let _entered = runtime.enter();
+    let (composer, state, mut requests, _replies) = sleeping_intern(cx, &runtime);
+    let source = cx.new(|cx| {
+        crate::computers::RemoteComputerSource::new("seo-computer".into(), state.clone(), cx)
+    });
+    composer.update(cx, |c, cx| c.hold_sends_in(source.clone(), cx));
+    state.update(cx, |s, _| {
+        s.connection = crate::state::ConnectionStatus::Failed("This computer was deleted.".into());
+        assert_eq!(s.computer_refusal(), Some("This computer was deleted."));
+        assert!(!s.cloud_computer_coming_up());
+    });
+    composer.update(cx, |c, cx| {
+        c.input
+            .update(cx, |input, cx| input.set_text("are you there?", cx));
+        c.submit_for_test(cx);
+        assert!(c.held_send.is_none(), "never held");
+        assert!(c.pending_held_send(cx).is_none(), "never held");
+        assert!(c.held_send_row(&Theme::dark(), cx).is_none());
+        assert_eq!(c.input.read(cx).text(), "are you there?", "the draft stays");
+        let failure = c.visible_failure().expect("Send says why");
+        assert!(failure.contains("This computer was deleted."), "{failure}");
+    });
+    source.read_with(cx, |source, _| {
+        assert!(source.held("session").is_none(), "nor in its source");
+    });
+    settle(cx, &runtime);
+    assert!(submitted(&mut requests).is_empty());
+}
+
 /// A wake that failed is never silent: the message's own line says so with
 /// the reason's code and the message's reference (its Retry wakes the
 /// computer again), and so does one whose computer never came up.
