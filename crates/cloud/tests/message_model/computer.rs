@@ -102,7 +102,8 @@ impl Computer {
                     .to_owned(),
                 text: request["prompt"].as_str().unwrap_or_default().to_owned(),
                 sandbox: request["sandbox"].clone(),
-                plan: request["plan"].clone(),
+                // Plan mode off is sent by leaving the field out.
+                plan: Value::Bool(request["plan"] == true),
                 cut_off: opened["runtimeBinding"]["cutOff"] == true,
                 phase: Phase::Leased,
                 acked: false,
