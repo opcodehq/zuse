@@ -1,5 +1,5 @@
 {
-  "_about": "Answers of GET \u2026/messages. `first`: no `since` (every unfinished record and the newest 64 finished, in accept order). `since`: only what changed after the revision asked, oldest change first. `more`: read again since `revision`. A cancelled record is in a `since` read so every device learns it; an id cancelled before its message arrived is in no read unless `ids` names it. `origin` is who sent it and `intent` what they asked; `paused` is there while the conversation's queue is paused, also when nothing waits.",
+  "_about": "Answers of GET \u2026/messages. `first`: no `since` (every unfinished record and the newest 64 finished, in accept order). `since`: only what changed after the revision asked, oldest change first. `more`: read again since `revision`. A cancelled record is in a `since` read so every device learns it; an id cancelled before its message arrived is in no read unless `ids` names it. `origin` is who sent it and `intent` what they asked; `paused` is there while the conversation's queue is paused, also when nothing waits. `steered-with-a-file` was sent with intent join-turn and a file: it waits as the next turn, so its `intent` reads `queue`.",
   "first": {
     "records": [
       {
@@ -172,6 +172,38 @@
         },
         "origin": "app",
         "intent": "run"
+      },
+      {
+        "messageId": "steered-with-a-file",
+        "sessionId": "session-1",
+        "state": "held",
+        "waitingForPerson": false,
+        "attempt": 1,
+        "noticeOpen": false,
+        "canRetry": false,
+        "revision": 46,
+        "acceptedAt": 4000,
+        "input": {
+          "text": "Use this file too",
+          "attachments": [
+            {
+              "assetId": "asset-1",
+              "mimeType": "text/plain",
+              "originalName": "notes.txt",
+              "sizeBytes": 12,
+              "sha256": ""
+            }
+          ],
+          "fileRefs": [],
+          "skillRefs": [],
+          "annotations": [],
+          "asGoal": false
+        },
+        "heldReason": "turn-running",
+        "position": 13,
+        "queueId": "steered-with-a-file",
+        "origin": "app",
+        "intent": "queue"
       }
     ],
     "revision": 46,

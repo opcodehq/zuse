@@ -1131,3 +1131,84 @@ async fn an_act_finds_a_message_by_its_message_id_or_its_queue_id() {
     );
     f.close().await;
 }
+
+/// A message for the running turn that brings a file can't join it: it is
+/// taken all the same and waits as the next turn, and its record says so the
+/// way any queued message's does. With nothing running it is simply next.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_steer_with_files_waits_as_an_ordinary_queued_message() {
+    use zuse_protocol::messages::Intent;
+    let f = idle().await;
+    let now = f.now;
+    let asset = upload(&f.control, "asset-1", now).await;
+    let steer = |id: &str, files: Value| -> Submit {
+        serde_json::from_value(json!({"messageId":id,"intent":"join-turn",
+            "content":{"text":"Use this too","attachments":files}}))
+        .unwrap()
+    };
+    let record = |page: &Records, id: &str| {
+        page.records
+            .iter()
+            .find(|record| record.message_id == id)
+            .unwrap_or_else(|| panic!("no record of {id}"))
+            .clone()
+    };
+    // Nothing runs: it is the next turn, not a queue row.
+    let alone = submit(&f, steer("alone", json!([])), now).await.unwrap();
+    assert_ne!(alone.held_reason.as_deref(), Some("turn-running"));
+    assert_eq!(
+        record(&read(&f, json!({})).await, "alone").intent,
+        Intent::Run
+    );
+    drain(&f, now + 1).await;
+    let running = stored(&f, "alone").await["claimed_command_id"]
+        .as_str()
+        .expect("it runs")
+        .to_owned();
+    execute(&f.control, &running, &[E::Starting], now + 2).await;
+    let fingerprint = attempt(&f, &running).await["fingerprint"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    f.control
+        .task_command_progress(
+            WS,
+            "runtime-fixture",
+            &w::Progress {
+                command_id: running.clone(),
+                fingerprint,
+                storage_incarnation_id: DISK.into(),
+                revision: 3,
+                state: E::Running,
+                turn_id: Some("turn-1".into()),
+                error_code: None,
+                acted: None,
+            },
+            now + 3,
+        )
+        .await
+        .unwrap();
+
+    let taken = submit(&f, steer("with-file", json!([asset])), now + 4)
+        .await
+        .unwrap_or_else(|refused| panic!("refused: {}", refused.code));
+    assert_eq!(
+        (taken.state, taken.held_reason.as_deref()),
+        (S::Held, Some("turn-running"))
+    );
+    let shown = record(&read(&f, json!({})).await, "with-file");
+    assert_eq!(shown.intent, Intent::Queue);
+    assert_eq!(shown.state, S::Held);
+    assert!(shown.position.is_some() && !shown.notice_open && shown.outcome_code.is_none());
+    assert_eq!(shown.input.attachments.len(), 1);
+    assert_eq!(attempts(&f, "with-file").await, 0);
+
+    // The turn ends and it runs as the next one, with its file.
+    progress(&f, &running, 4, E::Completed, None, now + 5)
+        .await
+        .unwrap();
+    drain(&f, now + 40_000).await;
+    assert_eq!(attempts(&f, "with-file").await, 1);
+    f.close().await;
+}
