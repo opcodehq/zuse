@@ -214,6 +214,7 @@ pub const REFUSALS: &[(&str, RefusalReason)] = {
         ("cloud_task_message_source_not_allowed", NotAllowed),
         ("workspace_sharing_changed", NotAllowed),
         ("agent_connection_personal_only", NotAllowed),
+        ("cloud_task_settings_fixed", NotAllowed),
         ("cloud_task_session_not_registered", ConversationUnavailable),
         ("cloud_workspace_unavailable", ConversationUnavailable),
         (crate::cloud_handoff::IN_PROGRESS, ConversationUnavailable),
@@ -224,6 +225,7 @@ pub const REFUSALS: &[(&str, RefusalReason)] = {
         ("cloud_task_model_option_invalid", ModelNotOffered),
         ("cloud_task_agent_required", ModelNotOffered),
         ("cloud_task_agent_not_installed", ModelNotOffered),
+        ("workspace_agent_switch_update_required", ModelNotOffered),
         ("agent_connection_required", AgentNotConnected),
         (
             "workspace_model_connection_required_for_shared_edit",

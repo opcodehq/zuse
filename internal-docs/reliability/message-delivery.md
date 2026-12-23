@@ -22,6 +22,9 @@ do, waits with nobody to move it, or runs twice. The delivery half of
 | 2026-12-22 | ZUSE-306 | A queued message woke a sleeping computer from a phone and not from the desktop or web. | Phase 1: every message a person sends wakes it, once. |
 | 2026-12-22 | ZUSE-306 | A turn lost with its computer blocked its conversation until somebody reviewed it. | Phase 1: it is stored as already reviewed and shown as interrupted. |
 | 2026-12-22 | review of phase 1, before merge | The first version held a message whose wake failed and then nobody asked for the wake again; Send now sealed its message although the wake had failed. | The drain asks again until a wake starts; Send now seals and wakes together. |
+| 2026-12-22 | ZUSE-310 (`swarajbachu/intern-send-while-asleep`) | Owner on prod, 0.29.3: no way to send to an Intern whose computer slept, or for the first minute after creating one. | Folded into phase 1; the entry is in [cloud-intern-parity.md](cloud-intern-parity.md) (ZAP-53 to 55). |
+| 2026-12-22 | ZUSE-306, reading the code | A computer marked a message as run when it took it, so a restart before the agent got it interrupted it. | Phase 2: marked just before the agent is called; anything earlier is delivered again. |
+| 2026-12-22 | ZUSE-306, reading the code | One message's access mode became the whole computer's, and a model picked in an app lived only on the computer until a message carried it. | Phase 3: the conversation's row on the server owns its settings, with a revision. |
 
 ## Root causes
 
@@ -52,6 +55,12 @@ do, waits with nobody to move it, or runs twice. The delivery half of
 | MSG-6 | The same message sent again is answered with the one the server has, only to the person who sent it. | same file, `a_message_sent_at_once_has_a_record_and_the_same_one_again_is_not_a_second`, `sending_again_answers_only_the_person_who_sent_it` | ADDED |
 | MSG-7 | The previous server can read, promote and add messages on rows this server wrote, and the reverse. | same file, `a_rolled_back_server_loses_no_message_and_a_new_one_reads_what_it_left` (runs that server's SQL, not its binary) | ADDED |
 | MSG-8 | Requests from 0.29.3, the web and the phones are accepted unchanged, and the fields they read keep their meaning. | same file, `released_apps_send_and_read_what_they_always_did` | ADDED |
+| MSG-9 | A message its computer had, but no agent got, survives a restart on the same disk and runs once. | same file, `a_restarted_computer_keeps_the_messages_it_had`; `crates/cloud-runtime/src/task_progress.rs` `a_crash_before_the_claim_runs_the_message_once_when_the_server_kept_it` | ADDED |
+| MSG-10 | A message that ended on the server while its computer was away never runs there afterwards. | same files, `a_message_that_ended_while_its_computer_was_away_is_not_reopened`, `a_message_the_server_gave_up_never_runs_after_a_crash` | ADDED |
+| MSG-11 | An interrupted message is retried by itself at most three times, told that it was cut off; then a person is offered Retry. | `message_record.rs` `an_interrupted_message_runs_again_three_times_then_offers_retry` | ADDED |
+| MSG-12 | A message an agent may have started is reported interrupted, never run again by its computer. | `task_progress.rs` `a_crash_after_the_claim_reports_the_message_interrupted` | ADDED |
+| MSG-13 | A conversation's settings are its latest pick or accepted message, in one order. A queued message keeps its own, and promoting it changes nothing. A pick wakes no computer. | `message_record.rs` `a_conversations_settings_are_its_latest_pick_or_message` | ADDED |
+| MSG-14 | A pick made on the computer reaches the server, and a change from the server is never sent back. | `message_record.rs` `a_pick_made_on_the_computer_is_the_conversations_until_the_part_is_off`; `crates/cloud-runtime/src/engine/settings.rs` `a_pick_made_here_goes_to_the_server_and_a_change_from_there_does_not` | ADDED |
 
 ## Before you touch X, read this
 
@@ -63,7 +72,11 @@ do, waits with nobody to move it, or runs twice. The delivery half of
 3. A new column must be nullable or defaulted, and `state_of` must work without
    it: the previous server leaves it empty.
 4. A new way to send ends in `accept_message` or `accept_tx`.
-5. A message asks for one wake. Do not add a timer that wakes a computer.
+5. A field a computer reads goes only to one whose runtime advertises it
+   (`rust-message-lifecycle-v1`, `rust-conversation-settings-v1`).
+6. On the computer, write settings that came from the server below
+   `SettingsRpc`, or they are sent back.
+7. A message asks for one wake. Do not add a timer that wakes a computer.
 
 ## Related
 

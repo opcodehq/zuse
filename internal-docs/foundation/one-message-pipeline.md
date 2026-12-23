@@ -2,8 +2,8 @@
 
 One send path, one record per message, server-owned settings for cloud chats.
 
-Status: approved 2026-12-22. **Phase 1 is implemented** (section 11 says where it differs from this
-design); phases 2 to 7 are design only. Nothing has been driven in the real app.
+Status: approved 2026-12-22. **Phases 1 to 3 are implemented** (section 11 says where they differ from this
+design); phases 4 to 7 are separate work. Nothing here has been driven in the real app.
 Code references are to `main` at `d6f30a138` (0.29.3). Paths are under `crates/` unless they start
 with another top-level directory. Issue: ZUSE-306. Related: ZUSE-303, 305, 307, 308.
 
@@ -984,5 +984,43 @@ Where the code differs from sections 3 and 4, and why.
 | `automation` as an origin | Not written. | Automations start inside the computer and have no server admission. |
 | Same message id, same content: the existing record | Built, also when it was edited since. The same id from another person or with other content is refused. | |
 
-`retry_tx` exists and is tested, but nothing calls it until phase 2: a runtime without the lifecycle
-capability refuses a message id it has seen.
+| A message to a new Intern waits for nothing | It is kept as `held(computer-starting)` until its computer registers the conversation. | The computer takes a message only with the exact start it gave the conversation. |
+
+### 11.1 Phase 2 as built
+
+| Design | Built | Why |
+| --- | --- | --- |
+| Late claim for every run | Only for runs the server admitted, just before the agent is called. | Local chats have no server record to redeliver from. |
+| Redelivery is the computer's decision | After a restart the computer asks the server about everything left over before any of it may run, for up to 30 s, then gives it up as interrupted. | The server may have ended, retried or cancelled it meanwhile (MSG-10). |
+| `redeliverUnstarted` from the server's first day | A computer's bootstrap is cached per start, so one that is already running learns it at its next start. Until then a crash interrupts as before. | |
+| Automatic retry for every interrupted message | Not for one a chat app sent (the chat app asks again itself), one a person stopped, a goal, an agent's own failure, or a computer whose runtime lacks `rust-message-lifecycle-v1`. | Each would run something twice or against a person's decision. |
+| Retry keeps the message id | On an older runtime the computer sees `{message_id}:{attempt}`; the server still has one record. | That runtime refuses a message id it has seen. |
+| | A runtime found gone when its computer is put to sleep counts as interrupted: it is retried with one wake, within the same three retries. | |
+
+An automatic retry can repeat something the first attempt already did (a shell command, a deploy, a
+post). The next attempt is told it was cut off and to check first; nothing enforces it.
+
+### 11.2 Phase 3 as built
+
+| Design | Built | Why |
+| --- | --- | --- |
+| `SettingsPatch` names single fields | `SettingsPick` groups the model with its reasoning, options and payer. Access and plan are separate. | A model's options mean nothing for another model. |
+| The runtime applies settings before an Intern turn it starts itself | It applies them at its first poll after it starts or wakes, before that page's messages. A turn an Intern starts by itself in the moment before that poll still uses the old model. | Waiting for the server would let a deploy stall an Intern's own turn. |
+| A pick made on the computer is forwarded | Also a change of the Intern's model on its page. It is tried for about a minute and not stored; if it never arrives, the next message carries the settings. | |
+| Server settings win over the row | The computer reads all changed settings again when it starts. A pick that never reached the server is then undone. | One owner. |
+| A coordinator replaced on the computer is accepted on demand | Still registered by its computer, which is awake when it makes one. The first coordinator is known from the launch, on demand rather than inserted at creation. | Same result for the person, without a row for an Intern nobody writes to. |
+| Access is not changeable for an Intern | For its own conversations. A thread it started shows its access as changeable, and the computer still applies the Intern's policy. | As today; the picker's half belongs to phase 5. |
+
+### 11.3 Turning a part off
+
+`ZUSE_CLOUD_MESSAGES_OFF` on the server, a comma-separated list read at start. An unknown name stops
+the start. Nothing stored changes its meaning.
+
+| Name | Off means |
+| --- | --- |
+| `records` | History carries no `messages`; apps use `commandAdmissions`. |
+| `queued-wakes` | A queued message waits for something else to wake its computer. |
+| `holds` | Only a message an app sends to run at once is kept when its computer can't take it; others are refused as before. |
+| `redelivery` | A restart interrupts messages no agent got. Computers learn it at their next start. |
+| `retries` | An interrupted message waits for a person's Retry. |
+| `settings` | No settings endpoint or history field, computers get no changes, and a message's access mode is the whole computer's again. |

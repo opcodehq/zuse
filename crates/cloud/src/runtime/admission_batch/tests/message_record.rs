@@ -1341,31 +1341,56 @@ async fn a_conversations_settings_are_its_latest_pick_or_message() {
     // A turn runs; one message waits with its own settings, then a pick.
     send(&f, queue("first", "Go"), f.now).await.unwrap();
     drain(&f, f.now + 1).await;
-    assert_eq!(sealed(&f, "first:1").await["payload"]["request"]["plan"], true);
+    assert_eq!(
+        sealed(&f, "first:1").await["payload"]["request"]["plan"],
+        true
+    );
+    execute(&f.control, "first:1", &[E::Starting], f.now + 1).await;
     send(&f, with_access("own", "workspace-write"), f.now + 2)
         .await
         .unwrap();
     let sent = settings_page(&f, Some(planned.revision)).await;
-    assert_eq!(sent[0].settings.as_ref().unwrap().plan, Some(false), "a send records its own");
-    let full = pick(&f, json!({"access":"danger-full-access"})).await.unwrap();
+    assert_eq!(
+        sent[0].settings.as_ref().unwrap().plan,
+        Some(false),
+        "a send records its own"
+    );
+    let full = pick(&f, json!({"access":"danger-full-access"}))
+        .await
+        .unwrap();
     assert!(full.revision > sent[0].revision);
     send(&f, queue("follows", "Then this"), f.now + 3)
         .await
         .unwrap();
-    execute(&f.control, "first:1", &[E::Starting, E::Completed], f.now + 4).await;
+    progress(&f, "first:1", 2, E::Completed, None, f.now + 4)
+        .await
+        .unwrap();
     drain(&f, f.now + 40_000).await;
     let run = sealed(&f, "own:1").await["payload"]["request"].clone();
     assert_eq!(run["sandbox"], "workspace-write");
-    let kept = f.control.conversation_settings(WS, &access(), SESSION).await.unwrap();
+    let kept = f
+        .control
+        .conversation_settings(WS, &access(), SESSION)
+        .await
+        .unwrap();
     assert_eq!(kept, full, "a promotion never brings back older settings");
-    execute(&f.control, "own:1", &[E::Starting, E::Completed], f.now + 40_001).await;
+    execute(
+        &f.control,
+        "own:1",
+        &[E::Starting, E::Completed],
+        f.now + 40_001,
+    )
+    .await;
     drain(&f, f.now + 80_000).await;
     let run = sealed(&f, "follows:1").await["payload"]["request"].clone();
-    assert_eq!((&run["sandbox"], &run["autoApprove"]), (&json!("danger-full-access"), &json!(true)));
+    assert_eq!(
+        (&run["sandbox"], &run["autoApprove"]),
+        (&json!("danger-full-access"), &json!(true))
+    );
     f.close().await;
 }
 
-/// A pick an earlier app made on the computer, and the part turned off.
+/// MSG-14: a pick an earlier app made on the computer, and the part turned off.
 #[tokio::test]
 #[ignore = "requires explicit isolated localhost PostgreSQL"]
 async fn a_pick_made_on_the_computer_is_the_conversations_until_the_part_is_off() {
@@ -1375,22 +1400,54 @@ async fn a_pick_made_on_the_computer_is_the_conversations_until_the_part_is_off(
         session_id: SESSION.into(),
         pick: serde_json::from_value(json!({"plan":true})).unwrap(),
     };
-    let taken = f.control.runtime_pick_settings(WS, "runtime-fixture", &report, f.now).await.unwrap();
-    assert_eq!((taken.changed_by, taken.settings.unwrap().plan), (None, Some(true)));
-    assert!(f.control.runtime_pick_settings(WS, "somebody-else", &report, f.now).await.is_err());
+    let taken = f
+        .control
+        .runtime_pick_settings(WS, "runtime-fixture", &report, f.now)
+        .await
+        .unwrap();
+    assert_eq!(
+        (taken.changed_by, taken.settings.unwrap().plan),
+        (None, Some(true))
+    );
+    assert!(
+        f.control
+            .runtime_pick_settings(WS, "somebody-else", &report, f.now)
+            .await
+            .is_err()
+    );
 
-    std::sync::Arc::get_mut(&mut f.control).unwrap().message_parts = Parts::without(&[Part::Settings]);
-    assert_eq!(pick(&f, json!({"plan":false})).await.unwrap_err().status, axum::http::StatusCode::NOT_FOUND);
+    std::sync::Arc::get_mut(&mut f.control)
+        .unwrap()
+        .message_parts = Parts::without(&[Part::Settings]);
+    assert_eq!(
+        pick(&f, json!({"plan":false})).await.unwrap_err().status,
+        axum::http::StatusCode::NOT_FOUND
+    );
     let page = history(&f).await;
-    assert!(page["conversationSettings"].is_null() && page["conversationSettingsVersion"].is_null());
+    assert!(
+        page["conversationSettings"].is_null() && page["conversationSettingsVersion"].is_null()
+    );
     assert!(settings_page(&f, Some(0)).await.is_empty());
     // Sent settings are still remembered, and access is the computer's again.
     per_message_access(&f).await;
-    send(&f, with_access("full", "danger-full-access"), f.now).await.unwrap();
+    send(&f, with_access("full", "danger-full-access"), f.now)
+        .await
+        .unwrap();
     drain(&f, f.now + 1).await;
-    execute(&f.control, "full:1", &[E::Starting, E::Completed], f.now + 2).await;
-    send(&f, queue("next", "Same access"), f.now + 3).await.unwrap();
+    execute(
+        &f.control,
+        "full:1",
+        &[E::Starting, E::Completed],
+        f.now + 2,
+    )
+    .await;
+    send(&f, queue("next", "Same access"), f.now + 3)
+        .await
+        .unwrap();
     drain(&f, f.now + 40_000).await;
-    assert_eq!(sealed(&f, "next:1").await["payload"]["request"]["sandbox"], "danger-full-access");
+    assert_eq!(
+        sealed(&f, "next:1").await["payload"]["request"]["sandbox"],
+        "danger-full-access"
+    );
     f.close().await;
 }
