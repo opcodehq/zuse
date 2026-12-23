@@ -353,7 +353,9 @@ impl Client {
                 let sent = self.sent(&text("label").unwrap());
                 let (to, id) = (sent.to.clone(), sent.id.clone());
                 let verb = text("verb").unwrap();
-                if verb == "cancel" && self.outbox().cancel(&to, &id, false) {
+                // Remove: a cancel that keeps nothing.
+                let discard = step["discard"] == true;
+                if verb == "cancel" && self.outbox().cancel(&to, &id, discard) {
                     return;
                 }
                 let mut act = json!({ "verb": verb });
@@ -384,11 +386,68 @@ impl Client {
                 // its text back from the record.
                 if let Answer::Receipt(receipt) = answer
                     && verb == "cancel"
+                    && !discard
                     && receipt.state == MessageState::Cancelled
                 {
                     let (label, text) = (sent.label.clone(), sent.text.clone());
                     self.drafts.insert(label, Draft { text, files: None });
                 }
+            }
+            "send-draft" => {
+                let of = self.sent(&text("of").unwrap());
+                let (to, of_id, names) = (of.to.clone(), of.id.clone(), of.files.clone());
+                let draft = self.drafts.get(&of.label).expect("the draft it became");
+                let id = uuid::Uuid::new_v4().to_string();
+                let mut content = Content::text(text("text").unwrap());
+                let mut files = Vec::new();
+                match &draft.files {
+                    // This device's own copies came back with the row.
+                    Some(kept) => {
+                        for (name, bytes) in names.iter().zip(kept) {
+                            let path = self.dir.path().join(format!("{id}-{name}"));
+                            std::fs::write(&path, bytes).unwrap();
+                            files.push(LocalFile {
+                                name: name.clone(),
+                                mime_type: "application/octet-stream".into(),
+                                path: path.to_string_lossy().into_owned(),
+                                upload_id: None,
+                            });
+                        }
+                    }
+                    // The server holds them: the cancelled record names them,
+                    // and the new message names them again.
+                    None => {
+                        let query = ReadQuery {
+                            ids: Some(of_id),
+                            ..ReadQuery::default()
+                        };
+                        let read = loop {
+                            match self.wire.read(&to, &query).await {
+                                Some(read) => break read,
+                                None => tokio::time::sleep(Duration::from_millis(20)).await,
+                            }
+                        };
+                        content.attachments = read.records[0].input.attachments.clone();
+                    }
+                }
+                let send = Send {
+                    conversation: to.clone(),
+                    submit: Message {
+                        message_id: id.clone(),
+                        content,
+                        settings: None,
+                        intent: Intent::Run,
+                    },
+                    files,
+                };
+                self.outbox().send(send).await.unwrap();
+                self.sent.push(Sent {
+                    label: text("label").unwrap(),
+                    to,
+                    id,
+                    text: text("text").unwrap(),
+                    files: names,
+                });
             }
             "kill" => self.kill().await,
             "restart" => self.start(),
@@ -481,6 +540,7 @@ impl Client {
                 {
                     "draft"
                 }
+                (None, None, false) => "discarded",
                 (Some(row), None, false) if row.state == RowState::Sending => "sending",
                 _ => "neither",
             };
