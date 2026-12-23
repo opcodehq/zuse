@@ -807,9 +807,6 @@ impl<'a> World<'a> {
                 self.computer
                     .advance(&command, Phase::Ended, failed.then_some("harness_crash"));
                 let (message, attempt) = self.model.attempt_of[&command].clone();
-                if !failed {
-                    self.model.known.get_mut(&message).unwrap().finished = true;
-                }
                 self.say(
                     "runtime",
                     format!(
@@ -829,6 +826,15 @@ impl<'a> World<'a> {
                     Ok(value) => value.to_string(),
                     Err(code) => format!("error {code}"),
                 };
+                if answer
+                    .as_ref()
+                    .is_ok_and(|taken| taken["state"] == "completed")
+                {
+                    // The end of a turn counts once the server was told: a
+                    // computer killed before that has lost it.
+                    let (message, _) = self.model.attempt_of[&report.command].clone();
+                    self.model.known.get_mut(&message).unwrap().finished = true;
+                }
                 let made = if heard {
                     self.computer.reported(&answer)
                 } else {
@@ -1065,6 +1071,28 @@ impl<'a> World<'a> {
     }
 
     /// What a failure prints: the seed, the rule, and the steps that led there.
+    /// The stored rows a failure is read against, cut short.
+    pub(super) async fn facts(&self) -> String {
+        let mut out = String::from("--- stored at the failure ---\n");
+        for (name, query) in [
+            ("message", "SELECT (to_jsonb(t)-'input'-'payload')::text FROM zuse_rust_task_command_queue t WHERE workspace_id=$1 ORDER BY 1"),
+            ("attempt", "SELECT (to_jsonb(t)-'input'-'payload')::text FROM zuse_rust_task_command_execution t WHERE workspace_id=$1 ORDER BY 1"),
+            ("command", "SELECT (to_jsonb(t)-'envelope'-'result_ciphertext')::text FROM zuse_rust_mailbox_commands t WHERE workspace_id=$1 ORDER BY workspace_sequence"),
+            ("lifecycle", "SELECT (to_jsonb(t)-'payload')::text FROM zuse_rust_lifecycle_operations t WHERE workspace_id=$1 ORDER BY 1"),
+        ] {
+            let rows: Vec<String> = sqlx::query_scalar(query)
+                .bind(&self.db.ids.workspace)
+                .fetch_all(&self.db.pool)
+                .await
+                .unwrap_or_else(|error| vec![format!("unreadable: {error}")]);
+            for row in rows {
+                let row: String = row.chars().take(900).collect();
+                out.push_str(&format!("{name}: {row}\n"));
+            }
+        }
+        out
+    }
+
     pub(super) fn report(&self, violation: &str) -> String {
         let from = self.trace.len().saturating_sub(400);
         format!(

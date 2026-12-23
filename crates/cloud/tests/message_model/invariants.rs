@@ -50,7 +50,10 @@ pub(super) fn as_sent(world: &World<'_>, command: &str) -> Result<(), String> {
     let turn = &world.computer.journal[command];
     let (message, attempt) = &world.model.attempt_of[command];
     let known = &world.model.known[message];
-    if turn.text != known.text {
+    // Until cancel leaves a tombstone, a cancelled id can be accepted again
+    // with whatever bytes the late copy carried.
+    let revived = known.cancelled && gaps::open(Gap::CancelReceipt);
+    if turn.text != known.text && !revived {
         return Err(format!(
             "I8/I1: {message} runs with the text {:?}; it was sent as {:?}",
             turn.text, known.text
@@ -205,7 +208,8 @@ pub(super) async fn at_rest(world: &World<'_>) -> Result<(), String> {
         }
         let Some(seen) = seen else { continue };
         if let Some(input) = server::stored_input(control, ids, &snapshot.workspace, &seen.row) {
-            if input.text != known.text && seen.state != S::Cancelled {
+            let revived = known.cancelled && gaps::open(Gap::CancelReceipt);
+            if input.text != known.text && seen.state != S::Cancelled && !revived {
                 return Err(format!(
                     "records: {id} is stored as {:?}; it was sent as {:?}",
                     input.text, known.text

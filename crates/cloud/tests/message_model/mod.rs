@@ -66,7 +66,11 @@ async fn run(db: &db::Db, seed: u64) -> Result<usize, String> {
     .await;
     match outcome {
         Ok(()) => Ok(world.steps),
-        Err(violation) => Err(world.report(&violation)),
+        Err(violation) => Err(format!(
+            "{}{}",
+            world.report(&violation),
+            world.facts().await
+        )),
     }
 }
 

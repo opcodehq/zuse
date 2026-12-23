@@ -85,7 +85,12 @@ impl Packet {
     pub(super) fn label(&self) -> String {
         match self {
             Packet::Submit { submit, shape, .. } => {
-                format!("submit {} shape={shape}", submit.message_id)
+                let bytes = if submit.content.text.ends_with("(other bytes)") {
+                    " bytes=other"
+                } else {
+                    ""
+                };
+                format!("submit {} shape={shape}{bytes}", submit.message_id)
             }
             Packet::Act { message, act, .. } => format!("act {:?} {message}", act.verb),
         }

@@ -23,7 +23,10 @@ macro_rules! case {
                 invariants::at_rest($world).await
             }
             .await;
-            let report = outcome.as_ref().err().map(|violation| world.report(violation));
+            let report = match &outcome {
+                Ok(()) => None,
+                Err(violation) => Some(format!("{}{}", world.report(violation), world.facts().await)),
+            };
             db.close().await;
             if let Some(report) = report {
                 panic!("{report}");
