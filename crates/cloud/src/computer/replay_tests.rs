@@ -88,11 +88,14 @@ fn replay(text: &str) -> Vec<Look> {
     }
     looks
 }
+fn word(doing: Doing) -> String {
+    format!("{doing:?}").to_lowercase()
+}
 fn show(looks: &[Look]) -> Vec<String> {
     looks
         .iter()
         .map(|l| {
-            let (doing, would) = (l.doing.word(), l.would.word());
+            let (doing, would) = (word(l.doing), word(l.would));
             format!("{doing} | {would} | {:?}", l.hand)
         })
         .collect()
@@ -230,7 +233,7 @@ replays! {
 fn taking_over_in_the_middle_changes_nothing() {
     for (name, text) in RECORDINGS {
         for look in replay(text) {
-            assert_eq!(look.joining, look.hand, "{name}: {}", look.doing.word());
+            assert_eq!(look.joining, look.hand, "{name}: {}", word(look.doing));
         }
     }
 }
