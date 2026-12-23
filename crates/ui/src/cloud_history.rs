@@ -219,7 +219,7 @@ impl CloudHistory {
             MessageState::Accepted
             | MessageState::Held
             | MessageState::Delivered
-            | MessageState::Started => record.position.is_none(),
+            | MessageState::Started => !crate::turn_activity::cloud::queued(record),
             MessageState::Interrupted => record.notice_open,
             _ => false,
         };

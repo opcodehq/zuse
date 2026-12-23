@@ -43,8 +43,8 @@ use tokio_util::task::AbortOnDropHandle;
 use zuse_protocol::{
     message_budget as budget,
     messages::{
-        Act, Answer, MessageRecord, MessageState, RECENT_FINISHED, ReadQuery, Records, Refusal,
-        RefusalReason, SettingsView, Verb,
+        Act, Answer, MessageRecord, MessageState, Paused, RECENT_FINISHED, ReadQuery, Records,
+        Refusal, RefusalReason, SettingsView, Verb,
     },
     methods::outbox::{
         Ack, Conversation, LocalFile, Prepare, Prepared, Row, RowState, Send, Watch, Watched,
@@ -184,6 +184,8 @@ struct Held {
     rows: Vec<Saved>,
     records: Vec<MessageRecord>,
     settings: Option<SettingsView>,
+    /// What the newest read said of the queue: paused or not.
+    paused: Option<Paused>,
     /// The revision the records were read up to.
     revision: Option<i64>,
 }
@@ -193,9 +195,11 @@ impl Held {
             sending: self.rows.iter().map(|saved| saved.row.clone()).collect(),
             records: self.records.clone(),
             settings: self.settings.clone(),
+            paused: self.paused.clone(),
         }
     }
     fn take(&mut self, read: Records) {
+        self.paused = read.paused;
         for record in read.records {
             match self
                 .records

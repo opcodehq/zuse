@@ -8,13 +8,20 @@
 //! started           Agent working…         (busy)
 //! started, waiting  Agent needs your input
 //! accepted          Waiting for agent…     (busy)
-//! with a position   nothing: it waits in the queue
-//! held              nothing: the queue or the composer's row says why
+//! held, intent run  Waiting for agent…     (busy) while what it waits for
+//!                   clears by itself (its computer wakes, updates, …);
+//!                   nothing when a person has to act: its notice says why
+//! intent queue      nothing: it waits in the queue
 //! any ended state   nothing: one that ended badly has its own row
 //! ```
+//!
+//! Where a message waits is the record's `intent`, the server's placement:
+//! `queue` is a row of the queue, `run` is about to run and shows only as
+//! the working line, however long its computer takes.
 use gpui::SharedString;
+use zuse_message_trace::code::{Class, lookup};
 use zuse_model::SessionMessageEntry;
-use zuse_protocol::messages::{MessageRecord, MessageState};
+use zuse_protocol::messages::{Intent, MessageRecord, MessageState, held};
 
 use super::{Line, Local, Turn, TurnActivity};
 use crate::state::Indicator;
@@ -25,6 +32,25 @@ pub(crate) const NEEDS_INPUT: &str = "Agent needs your input";
 pub(crate) const WORKING: &str = "Agent working…";
 /// The line while the computer starts under a message it hasn't answered.
 const WAITING_FOR_COMPUTER: &str = "Waiting for computer…";
+
+/// Whether `record` waits as a row of the queue: the server placed it there
+/// and still takes Edit, Move, Send next and Remove for it.
+pub(crate) fn queued(record: &MessageRecord) -> bool {
+    record.intent == Intent::Queue && record.position.is_some()
+}
+
+/// Whether the held `reason` ends without anyone doing anything: the shared
+/// code table classes it as waiting.
+pub(crate) fn clears_by_itself(reason: &str) -> bool {
+    lookup(reason).is_some_and(|listed| listed.class == Class::Waiting)
+}
+
+/// Whether a message held for `reason` needs a notice of its own: everything
+/// but a wait that clears by itself and the two holds the queue shows. A
+/// reason this app does not know is one.
+pub(crate) fn held_needs_notice(reason: &str) -> bool {
+    !clears_by_itself(reason) && !matches!(reason, held::BEING_EDITED | held::PAUSED_BY_PERSON)
+}
 
 /// What one source says about the agent and the newest message.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -133,13 +159,17 @@ pub(crate) fn command(
     records: &[MessageRecord],
     messages: &[zuse_model::SessionMessageEntry],
 ) -> Option<Report> {
-    use MessageState::{Accepted, Delivered, Started};
-    // A message with a position waits in the queue: that is not inference.
+    use MessageState::{Accepted, Delivered, Held, Started};
+    // A message placed in the queue is not inference. One placed to run is,
+    // also while it is held for something that clears by itself; one a
+    // person has to free shows its notice instead.
     // A turn the transcript shows finished is over, whatever an older read
     // of its record still says (a missed change, an app restart).
     let eligible = |record: &&MessageRecord| {
         let id = record.message_id.as_str();
-        record.position.is_none()
+        let reason = record.held_reason.as_deref();
+        !queued(record)
+            && (record.state != Held || reason.is_none_or(clears_by_itself))
             && !turn_ended(messages, id, Some(&record.input.text))
             && (record.state == Started || !zuse_viewport::cloud_response_started(messages, id))
     };
@@ -150,7 +180,7 @@ pub(crate) fn command(
             .filter(|record| states.contains(&record.state))
             .max_by_key(|record| record.accepted_at)
     };
-    let record = newest(&[Delivered, Started]).or_else(|| newest(&[Accepted]))?;
+    let record = newest(&[Delivered, Started]).or_else(|| newest(&[Accepted, Held]))?;
     let (label, busy) = match record.state {
         Delivered => ("Starting agent turn…", true),
         Started if record.waiting_for_person => (NEEDS_INPUT, false),
@@ -214,7 +244,6 @@ mod tests {
     use super::*;
     use serde_json::json;
     use zuse_model::{MessagePart, MessageRole, MessageStatus};
-    use zuse_protocol::messages::held;
 
     fn message(
         id: &str,
@@ -249,6 +278,7 @@ mod tests {
         MessageRecord {
             held_reason: Some(reason.into()),
             position: Some(position),
+            intent: Intent::Queue,
             ..record(id, id, MessageState::Held, position)
         }
     }
@@ -343,11 +373,11 @@ mod tests {
         assert_eq!(said(&both), Some((WORKING.into(), true)));
     }
 
-    /// A message the server holds is waiting, not working: the queue lists
-    /// it or the composer's row says why, and the turn it waits behind is
-    /// the one that shows.
+    /// A message the server placed in the queue is waiting, not working:
+    /// the queue lists it, and the turn it waits behind is the one that
+    /// shows.
     #[test]
-    fn a_held_message_is_never_a_running_turn() {
+    fn a_queued_message_is_never_a_running_turn() {
         for reason in [
             held::TURN_RUNNING,
             held::EARLIER_MESSAGE,
@@ -359,10 +389,6 @@ mod tests {
             assert_eq!(said(&held), None, "{reason}");
             assert_eq!(activity(&facts(&held, &[]), false), TurnActivity::default());
         }
-        // Held with no place in the queue (its computer updates its agent).
-        let mut sealed = waiting("sealed", held::AGENT_UPDATING, 1);
-        sealed.position = None;
-        assert_eq!(said(&[sealed]), None);
         // Next in line with nothing in its way: still the queue's.
         let mut next = waiting("next", held::TURN_RUNNING, 1);
         next.state = MessageState::Accepted;
@@ -373,6 +399,80 @@ mod tests {
             waiting("queued", held::TURN_RUNNING, 2),
         ];
         assert_eq!(said(&behind), Some((WORKING.into(), true)));
+    }
+
+    /// A message the server placed to run is about to run, however long its
+    /// computer takes: held for a wake, an update or a restart it reads as
+    /// the working line and nothing else, with or without a position. Held
+    /// for something a person has to clear, or that this app does not know,
+    /// it is no working line: its notice says why.
+    #[test]
+    fn a_message_placed_to_run_thinks_while_it_waits_for_its_computer() {
+        let run = |reason: &str, position: Option<i64>| MessageRecord {
+            position,
+            intent: Intent::Run,
+            ..waiting("sent", reason, 1)
+        };
+        let waits = lookup_all(Class::Waiting);
+        assert!(waits.contains(&held::COMPUTER_ASLEEP) && waits.contains(&held::AGENT_UPDATING));
+        for reason in waits {
+            for position in [Some(1), None] {
+                let records = [run(reason, position)];
+                assert!(!queued(&records[0]));
+                assert_eq!(
+                    activity(&facts(&records, &[]), false),
+                    TurnActivity {
+                        line: Line::Stage("Waiting for agent…".into()),
+                        turn: Turn::Running,
+                    },
+                    "{reason} {position:?}"
+                );
+            }
+        }
+        for reason in [
+            held::PLAN_OR_CREDITS_NEEDED,
+            held::COMPUTER_NEEDS_ATTENTION,
+            held::SENDER_ACCESS_CHANGED,
+            held::PAUSED_BY_PERSON,
+            "a-reason-from-a-newer-server",
+        ] {
+            assert_eq!(said(&[run(reason, Some(1))]), None, "{reason}");
+        }
+    }
+    /// The held reasons the shared code table gives `class`.
+    fn lookup_all(class: Class) -> Vec<&'static str> {
+        let all = held::ALL.into_iter();
+        all.filter(|reason| lookup(reason).is_some_and(|listed| listed.class == class))
+            .collect()
+    }
+
+    /// Only what clears by itself, and what the queue already shows, goes
+    /// without a notice. Every other reason has one: also a word this app
+    /// has never heard.
+    #[test]
+    fn every_held_reason_but_an_everyday_wait_needs_a_notice() {
+        let quiet: Vec<_> = held::ALL
+            .into_iter()
+            .filter(|reason| !held_needs_notice(reason))
+            .collect();
+        assert_eq!(
+            quiet,
+            [
+                held::COMPUTER_ASLEEP,
+                held::COMPUTER_WAKING,
+                held::COMPUTER_UPDATING,
+                held::AGENT_UPDATING,
+                held::COMPUTER_RESTARTING,
+                held::COMPUTER_RECREATING,
+                held::COMPUTER_STARTING,
+                held::TURN_RUNNING,
+                held::EARLIER_MESSAGE,
+                held::PAUSED_BY_PERSON,
+                held::BEING_EDITED,
+                held::MOVING,
+            ]
+        );
+        assert!(held_needs_notice("a-reason-from-a-newer-server"));
     }
 
     /// 90558712: a turn split across reply segments keeps running until its

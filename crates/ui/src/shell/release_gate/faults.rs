@@ -93,7 +93,7 @@ impl Gate<'_> {
 
     /// The server's record of the message holding `text`, as the composer in
     /// front has it: what its notices and Retry are drawn from.
-    fn record(&mut self, text: &str) -> Option<MessageRecord> {
+    pub(super) fn record(&mut self, text: &str) -> Option<MessageRecord> {
         let shell = self.shell.clone();
         self.cx.update(|_, cx| {
             let composer = shell.read(cx).conversation_composer(cx);
@@ -181,7 +181,7 @@ impl Gate<'_> {
 }
 
 /// What a record says of its message, for a note or a failure.
-fn told(record: &Option<MessageRecord>) -> String {
+pub(super) fn told(record: &Option<MessageRecord>) -> String {
     match record {
         Some(record) => format!(
             "record: {:?}, attempt {}, notice open {}, Retry possible {}, outcome {:?}, retry cause {:?}",

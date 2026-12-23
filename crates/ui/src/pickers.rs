@@ -7873,6 +7873,65 @@ mod tests {
             claude_default: false,
         }
     }
+    /// Until its computer lists an Intern's chat, a message there carries
+    /// the Intern's settings, all of them: agent, model, effort, options and
+    /// access. None is this composer's last pick, made in another chat.
+    #[gpui::test]
+    fn an_unlisted_intern_chat_takes_every_setting_from_the_intern(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            cx.set_global(Theme::dark());
+            crate::composer::init(cx, Default::default());
+        });
+        let picker = cx.add_window(|_, cx| {
+            let state = cx.new(|_| {
+                let mut state = AppState::new();
+                state.interns = vec![
+                    serde_json::from_value(serde_json::json!({
+                        "id":"release","revision":1,"status":"active",
+                        "config":{"name":"Release","purpose":"","homeDeviceId":"local",
+                            "repositories":[],
+                            "coordinatorModel":{"harness":"codex","model":"gpt-6.1-sol",
+                                "modelOptions":{"serviceTier":"fast"}},
+                            "workerDeviceId":"local","maxConcurrentWorkers":1,"maxFollowups":1},
+                        "coordinatorChatId":"c","previousCoordinatorChats":[],"workers":[],
+                        "decisions":[]
+                    }))
+                    .unwrap(),
+                ];
+                state.local_device_id = Some("local".into());
+                state.selected_chat = Some("c".into());
+                state
+            });
+            Pickers::new(state, cx)
+        });
+        picker
+            .update(cx, |picker, _, cx| {
+                // What this composer last ran with, in another chat.
+                picker.config.harness = Some(HarnessId::ClaudeCode);
+                picker.config.model = Some("opus".into());
+                picker.config.reasoning = Some(ReasoningLevel::High);
+                picker.config.sandbox = Some(SandboxLevel::WorkspaceWrite);
+                picker.config.plan = true;
+                picker
+                    .defaults
+                    .model_options_mut(HarnessId::ClaudeCode, "opus")
+                    .insert("contextWindow".into(), "1m".into());
+                picker
+                    .defaults
+                    .model_options_mut(HarnessId::Codex, "gpt-6.1-sol")
+                    .insert("contextWindow".into(), "1m".into());
+                let resolved = picker.resolved(cx);
+                let options = serde_json::json!({"serviceTier":"fast"});
+                assert_eq!(resolved.harness, Some(HarnessId::Codex));
+                assert_eq!(resolved.model.as_deref(), Some("gpt-6.1-sol"));
+                assert_eq!(resolved.reasoning, None);
+                assert_eq!(serde_json::Value::Object(resolved.model_options), options);
+                assert_eq!(resolved.sandbox, SandboxLevel::Auto);
+                assert!(!resolved.plan);
+            })
+            .unwrap();
+    }
+
     #[gpui::test]
     fn changing_destination_revalidates_the_model_draft_and_rail(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| {

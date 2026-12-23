@@ -37,6 +37,8 @@ pub(in crate::composer) struct Chat {
     pub(in crate::composer) rows: Vec<Value>,
     pub(in crate::composer) records: Vec<Value>,
     pub(in crate::composer) settings: Value,
+    /// Whether the read says the queue is paused.
+    pub(in crate::composer) paused: bool,
     runtime: &'static tokio::runtime::Runtime,
     _entered: tokio::runtime::EnterGuard<'static>,
 }
@@ -104,6 +106,9 @@ impl Chat {
         let mut said = json!({"sending": self.rows, "records": self.records});
         if !self.settings.is_null() {
             said["settings"] = self.settings.clone();
+        }
+        if self.paused {
+            said["paused"] = json!({});
         }
         let watch = self.earlier.clone();
         self.say_to(&watch, said, cx);
@@ -176,6 +181,7 @@ impl Chat {
             rows: Vec::new(),
             records: Vec::new(),
             settings: Value::Null,
+            paused: false,
             _entered: entered,
         };
         (chat, engine)

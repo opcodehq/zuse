@@ -152,6 +152,28 @@ fn an_interrupted_message_keeps_its_retry_behind_a_newer_message(cx: &mut gpui::
     assert_eq!(act["params"]["act"], json!({"verb":"retry"}));
 }
 
+/// "Didn't go through" is only for a message that never ran. A turn that
+/// started and then failed says the turn failed, with its code.
+#[gpui::test]
+fn a_turn_that_started_and_then_failed_is_not_called_unsent(cx: &mut gpui::TestAppContext) {
+    let mut chat = Chat::new(cx);
+    let mut ran = failed("m1", 1);
+    ran["startedAt"] = json!(5);
+    ran["outcomeCode"] = json!("managed_inference_provider_stream_error");
+    let mut never = failed("m2", 1);
+    never["acceptedAt"] = json!(2);
+    chat.records = vec![ran, never];
+    chat.say(cx);
+    chat.composer.update(cx, |c, _| {
+        let said: Vec<&str> = c
+            .cloud_notices()
+            .into_iter()
+            .map(|record| super::notice_wording(record).title)
+            .collect();
+        assert_eq!(said, ["The turn failed", "Message didn't go through"]);
+    });
+}
+
 /// Two messages that ended badly each have their own row.
 #[gpui::test]
 fn every_message_that_ended_badly_has_its_own_row(cx: &mut gpui::TestAppContext) {
@@ -279,6 +301,49 @@ fn a_message_takes_its_files_to_the_engine(cx: &mut gpui::TestAppContext) {
         "the engine has its own copy"
     );
     assert!(chat.composer.read_with(cx, |c, _| c.staged().is_empty()));
+}
+
+/// A message with files sent while a turn runs still asks to join it, in
+/// its one call: the server says what becomes of it, never this app.
+#[gpui::test]
+fn a_message_with_files_sent_while_a_turn_runs_asks_to_join_it(cx: &mut gpui::TestAppContext) {
+    let mut chat = Chat::new(cx);
+    chat.composer.update(cx, |c, cx| {
+        let file = StagedAttachment::from_file("notes.txt", b"hello".to_vec());
+        c.adopt_staged_attachments(c.current_key.clone(), vec![file], cx)
+    });
+    chat.send("Read this", true, cx);
+    let (method, params) = one_call(&mut chat, cx);
+    assert_eq!(method, methods::OUTBOX_SEND);
+    assert_eq!(params["submit"]["intent"], "join-turn");
+    assert_eq!(params["files"][0]["name"], "notes.txt");
+}
+
+/// A cloud computer makes no suggestions from this device's setting, so a
+/// message for one carries exactly what its turn runs with: the hidden
+/// suggestion option made every such message differ from the running turn.
+#[gpui::test]
+fn a_message_for_a_cloud_computer_carries_no_suggestion_setting(cx: &mut gpui::TestAppContext) {
+    let chat = Chat::local(cx);
+    let option = zuse_protocol::PROMPT_SUGGESTIONS_OPTION;
+    chat.composer.read_with(cx, |c, cx| {
+        assert!(crate::settings::current(cx).prompt_suggestions_enabled);
+        let resolved = c.pickers.read(cx).resolved(cx);
+        let engine = c.state.read(cx).engine().cloned().unwrap();
+        let cloud = Route::Cloud(crate::state::CloudTarget {
+            controller: engine.clone().into(),
+            subject: "owner".into(),
+            organization: None,
+            workspace: "computer".into(),
+            initial_session: "session".into(),
+        });
+        let sent = cloud.settings(resolved.clone(), cx);
+        assert!(!sent.model_options.contains_key(option));
+        assert_eq!(sent.model_options, resolved.model_options);
+        // This computer's own engine makes them.
+        let here = Route::Engine(engine).settings(resolved, cx);
+        assert_eq!(here.model_options[option], true);
+    });
 }
 
 /// Three sent quickly are handed over one after another, in order (I5).
@@ -1000,4 +1065,112 @@ fn a_cloud_queue_edit_is_one_act_at_the_revision_it_was_read(cx: &mut gpui::Test
         assert_eq!(c.input.read(cx).text(), "new text");
         assert!(c.failure.is_some());
     });
+}
+
+/// A message held as `reason`, placed to run.
+fn held_for(id: &str, reason: &str, at: i64) -> Value {
+    json!({"messageId":id,"sessionId":"session","state":"held","heldReason":reason,"attempt":1,
+        "revision":at,"acceptedAt":at,"intent":"run","origin":"app","input":{"text":id}})
+}
+fn held_notice(chat: &Chat, cx: &mut gpui::TestAppContext) -> Option<(String, String)> {
+    chat.composer.read_with(cx, |c, _| c.cloud_held_notice())
+}
+fn thinks(chat: &Chat, cx: &mut gpui::TestAppContext) -> bool {
+    chat.composer.read_with(cx, |c, _| {
+        crate::turn_activity::cloud::command(c.cloud_records(), &[]).is_some()
+    })
+}
+
+/// A message held for something that does not clear by itself says so under
+/// the chat, with the reason's code and the message's reference, and is
+/// never only a working line. That is every reason but the everyday waits:
+/// also one this app has never heard of.
+#[gpui::test]
+fn a_message_held_for_a_person_shows_why_with_its_code_and_reference(
+    cx: &mut gpui::TestAppContext,
+) {
+    let mut chat = Chat::new(cx);
+    for (reason, title) in [
+        (held::PLAN_OR_CREDITS_NEEDED, "A plan or credits are needed"),
+        (
+            held::COMPUTER_NEEDS_ATTENTION,
+            "The computer needs attention",
+        ),
+        (held::SENDER_ACCESS_CHANGED, "Your access changed"),
+    ] {
+        chat.records = vec![held_for("held-message", reason, 1)];
+        chat.say(cx);
+        let (said, more) = held_notice(&chat, cx).expect(reason);
+        assert_eq!(said, title);
+        let reference = zuse_message_trace::ref_of("held-message");
+        assert!(
+            more.ends_with(&format!(" ({reason}) Reference: {reference}")),
+            "{more}"
+        );
+        assert!(!thinks(&chat, cx), "{reason}");
+    }
+    // An everyday wait in front of it does not hide it.
+    chat.records = vec![
+        held_for("held-message", held::PLAN_OR_CREDITS_NEEDED, 2),
+        held_for("waking", held::COMPUTER_WAKING, 1),
+    ];
+    chat.say(cx);
+    assert!(held_notice(&chat, cx).is_some());
+}
+
+/// A held reason from a newer server is shown as itself, with its code and
+/// reference: never swallowed, never only a working line.
+#[gpui::test]
+fn a_held_reason_this_app_does_not_know_shows_as_itself(cx: &mut gpui::TestAppContext) {
+    let mut chat = Chat::new(cx);
+    chat.records = vec![held_for("held-message", "a-reason-from-a-newer-server", 1)];
+    chat.say(cx);
+    let (said, more) = held_notice(&chat, cx).expect("a notice");
+    assert_eq!(
+        said,
+        "Your message is waiting: a-reason-from-a-newer-server"
+    );
+    let reference = zuse_message_trace::ref_of("held-message");
+    assert!(
+        more.ends_with(&format!(
+            " (a-reason-from-a-newer-server) Reference: {reference}"
+        )),
+        "{more}"
+    );
+    assert!(!thinks(&chat, cx));
+}
+
+/// A wait that clears by itself shows no notice: the working line is all
+/// there is. Which reasons those are is the shared code table's `waiting`
+/// class. A paused queue and a message being edited show in the queue.
+#[gpui::test]
+fn an_everyday_wait_shows_no_notice(cx: &mut gpui::TestAppContext) {
+    use zuse_message_trace::code::{CODES, Class};
+    let mut chat = Chat::new(cx);
+    let waits: Vec<&str> = held::ALL
+        .into_iter()
+        .filter(|reason| {
+            let listed = CODES.iter().find(|listed| listed.code == *reason);
+            listed.is_some_and(|listed| listed.class == Class::Waiting)
+        })
+        .collect();
+    for everyday in [
+        held::COMPUTER_ASLEEP,
+        held::COMPUTER_WAKING,
+        held::COMPUTER_UPDATING,
+        held::TURN_RUNNING,
+    ] {
+        assert!(waits.contains(&everyday), "{everyday}");
+    }
+    for reason in waits {
+        chat.records = vec![held_for("waits", reason, 1)];
+        chat.say(cx);
+        assert_eq!(held_notice(&chat, cx), None, "{reason}");
+        assert!(thinks(&chat, cx), "{reason}");
+    }
+    for queue in [held::PAUSED_BY_PERSON, held::BEING_EDITED] {
+        chat.records = vec![held_for("waits", queue, 1)];
+        chat.say(cx);
+        assert_eq!(held_notice(&chat, cx), None, "{queue}");
+    }
 }

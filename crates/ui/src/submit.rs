@@ -128,6 +128,12 @@ pub(crate) async fn hand_to_outbox(
     }
 }
 
+/// Every act and queue verb this app asked for, by message, in order: the
+/// release gate checks that what it pressed is all that acted on a message.
+#[cfg(all(test, feature = "release-gate"))]
+pub(crate) static GATE_ACTS: std::sync::Mutex<Vec<(String, String)>> =
+    std::sync::Mutex::new(Vec::new());
+
 impl Route {
     /// Where the conversations of `state`'s computer take messages. A cloud
     /// computer does whether or not it is connected.
@@ -145,6 +151,18 @@ impl Route {
     }
     pub(crate) fn is_cloud(&self) -> bool {
         matches!(self, Self::Cloud(_))
+    }
+    /// The settings a message sent this way carries. A cloud computer makes
+    /// no suggestions from this device's setting: its server drops the
+    /// option from every run, so a message that carried it never matched the
+    /// turn it was sent into.
+    pub(crate) fn settings(
+        &self,
+        resolved: crate::pickers::ResolvedRunConfig,
+        cx: &gpui::App,
+    ) -> Settings {
+        let suggestions = crate::settings::current(cx).prompt_suggestions_enabled;
+        resolved.settings(!self.is_cloud() && suggestions)
     }
     /// The cloud conversation `chat` is, for this device's outbox.
     pub(crate) fn conversation(&self, chat: &str) -> Option<outbox::Conversation> {
@@ -277,6 +295,11 @@ impl Route {
             "act": act,
             "discard": discard,
         });
+        #[cfg(all(test, feature = "release-gate"))]
+        GATE_ACTS
+            .lock()
+            .unwrap()
+            .push((id.to_owned(), params["act"].to_string()));
         let mut tries = 1;
         let reply = loop {
             let reply = target
@@ -365,6 +388,11 @@ impl Route {
         params: Value,
     ) -> Result<Value, RpcError> {
         if let Self::Engine(engine) = self {
+            #[cfg(all(test, feature = "release-gate"))]
+            GATE_ACTS.lock().unwrap().push((
+                params["id"].as_str().unwrap_or_default().to_owned(),
+                method.to_owned(),
+            ));
             return engine.client().call(method, params).await;
         }
         let text = |key: &str| params[key].as_str().unwrap_or_default().to_owned();

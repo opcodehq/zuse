@@ -38,6 +38,8 @@ struct HeldHarness {
     /// Park the first turn on a question instead of just hanging, so the chat
     /// sits in `AwaitingInput` rather than `Working`.
     asks: bool,
+    /// The turn takes no messages at all.
+    deaf: std::sync::atomic::AtomicBool,
 }
 
 impl HeldHarness {
@@ -65,6 +67,7 @@ impl HeldHarness {
                 requests: Mutex::new(Vec::new()),
                 mailbox_gate: Mutex::new(None),
                 asks,
+                deaf: Default::default(),
             }),
             prompts,
         )
@@ -80,7 +83,7 @@ impl Harness for HeldHarness {
         "Held"
     }
     fn supports_steering(&self) -> bool {
-        true
+        !self.deaf.load(std::sync::atomic::Ordering::Relaxed)
     }
     fn steering_mode(&self) -> SteeringMode {
         self.steering
@@ -907,5 +910,145 @@ async fn a_send_during_a_mid_turn_steerable_turn_steers_it_immediately() {
     assert_eq!(user_messages(&core), vec!["opening", "steer me"]);
     assert_eq!(harness.requests.lock().unwrap().len(), 1);
     let _ = harness.finish.send(DoneStatus::Completed);
+    core.shutdown().await;
+}
+
+fn queue_ids(core: &EngineCore, chat: &str) -> Vec<String> {
+    let rows = core
+        .doc_host
+        .open(chat)
+        .unwrap()
+        .doc()
+        .read_queue()
+        .unwrap();
+    rows.into_iter().map(|row| row.id).collect()
+}
+
+/// The statuses of the turns that have ended, oldest first.
+fn ended(
+    events: &mut tokio::sync::broadcast::Receiver<zuse_engine::JournaledEvent>,
+) -> Vec<DoneStatus> {
+    let mut statuses = Vec::new();
+    while let Ok(event) = events.try_recv() {
+        if let AgentEvent::Done { status, .. } = event.event {
+            statuses.push(status);
+        }
+    }
+    statuses
+}
+
+/// A send never stops the turn it cannot join. A message for a working
+/// Intern whose agent reads messages only between turns waits as a queue row;
+/// the turn finishes by itself and the message runs next. Stop still stops.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_send_into_a_working_intern_waits_for_the_turn_it_cannot_join() {
+    let (core, harness, prompts) = setup(SteeringMode::TurnBoundary).await;
+    let create = zuse_protocol::interns::parse_command(serde_json::json!({
+        "commandId": "create", "internId": "release", "action": {"type": "create", "config": {
+            "name": "Release", "purpose": "", "homeDeviceId": core.device_id,
+            "repositories": [], "coordinatorModel": {"harness": "mock"},
+            "workerDeviceId": core.device_id, "maxConcurrentWorkers": 1, "maxFollowups": 1
+        }}
+    }))
+    .unwrap();
+    let chat = core
+        .interns
+        .command(create)
+        .unwrap()
+        .unwrap()
+        .coordinator_chat_id;
+    core.doc_host.open(&chat).unwrap();
+    let (_, mut events) = core.sessions.subscribe(&chat, 0).unwrap();
+    let request: RunRequest = serde_json::from_value(serde_json::json!({
+        "cwd": ".", "prompt": "opening", "sandbox": zuse_protocol::SandboxLevel::Auto
+    }))
+    .unwrap();
+    core.sessions
+        .dispatch(&chat, HarnessId::Mock, request, None)
+        .await
+        .unwrap();
+    wait_for(|| prompts.lock().unwrap().len() == 1, "opening turn").await;
+    wait_for(
+        || core.chat_runtime.turn_in_flight(&chat),
+        "a working Intern",
+    )
+    .await;
+
+    core.doc_host
+        .queue_command(
+            &chat,
+            SessionCommandPayload::Steer {
+                prompt: "do this instead".into(),
+                message_id: Some("m-1".into()),
+            },
+        )
+        .unwrap();
+    wait_for(|| queue_ids(&core, &chat) == ["m-1"], "the message to wait").await;
+    assert!(core.chat_runtime.turn_in_flight(&chat), "the turn runs on");
+    assert_eq!(ended(&mut events), [], "the send stopped nothing");
+    assert_eq!(prompts.lock().unwrap().len(), 1);
+
+    harness.finish.send(DoneStatus::Completed).unwrap();
+    wait_for(|| prompts.lock().unwrap().len() == 2, "the next turn").await;
+    assert!(prompts.lock().unwrap()[1].contains("do this instead"));
+    assert!(queue_ids(&core, &chat).is_empty());
+    assert_eq!(ended(&mut events), [DoneStatus::Completed]);
+
+    // An explicit Stop still stops.
+    wait_for(
+        || core.chat_runtime.turn_in_flight(&chat),
+        "the next turn working",
+    )
+    .await;
+    assert!(core.sessions.stop_turn(&chat).await.unwrap());
+    wait_for(|| !core.chat_runtime.turn_in_flight(&chat), "Stop to stop").await;
+    assert_eq!(harness.requests.lock().unwrap().len(), 2);
+    core.shutdown().await;
+}
+
+/// A turn that takes no messages at all is not stopped by one either: a
+/// send, a steer and a queued row asked to steer each wait, and run in that
+/// order when the turn ends.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sends_into_a_turn_that_takes_no_messages_wait_and_run_in_order() {
+    let (core, harness, prompts) = setup(SteeringMode::StepBoundary).await;
+    harness
+        .deaf
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    let (_, mut events) = core.sessions.subscribe(CHAT, 0).unwrap();
+    core.doc_host
+        .queue_message(CHAT, "opening", Vec::new())
+        .unwrap();
+    wait_for(|| prompts.lock().unwrap().len() == 1, "opening turn").await;
+    wait_for(|| core.chat_runtime.turn_in_flight(CHAT), "a running turn").await;
+
+    let row = core.doc_host.queue_message(CHAT, "third", vec![]).unwrap();
+    run_like_the_live_turn(&core, "m-1", "second");
+    wait_for(|| queue_ids(&core, CHAT).len() == 2, "the send to wait").await;
+    core.doc_host
+        .queue_command(
+            CHAT,
+            SessionCommandPayload::Steer {
+                prompt: "first".into(),
+                message_id: Some("m-2".into()),
+            },
+        )
+        .unwrap();
+    wait_for(|| queue_ids(&core, CHAT).len() == 3, "the steer to wait").await;
+    assert!(core.doc_host.steer_queued_now(CHAT, &row).await.unwrap());
+    assert_eq!(queue_texts(&core), ["first", "third", "second"]);
+    assert!(core.chat_runtime.turn_in_flight(CHAT), "the turn runs on");
+    assert_eq!(ended(&mut events), [], "no send stopped it");
+    assert_eq!(*prompts.lock().unwrap(), ["opening"]);
+
+    for turn in 2..=4 {
+        harness.finish.send(DoneStatus::Completed).unwrap();
+        wait_for(|| prompts.lock().unwrap().len() == turn, "the next turn").await;
+    }
+    assert_eq!(
+        *prompts.lock().unwrap(),
+        ["opening", "first", "third", "second"]
+    );
+    harness.finish.send(DoneStatus::Completed).unwrap();
     core.shutdown().await;
 }

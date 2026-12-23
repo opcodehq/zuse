@@ -2,28 +2,26 @@
 //! records alone.
 //!
 //! ```text
-//! records with a position ─▶ the queue's rows, in the order they will be sent
-//!   id        queueId, or messageId
+//! records the server placed in the queue (intent `queue`, with a position)
+//!   ─▶ the queue's rows, in the order they will be sent
+//!   id        messageId: what every act on the row names
 //!   text      input.text          files   input's, as the chat names them
 //!   revision  what Edit, Move, Send next and Steer name
 //! this device's queued sends the records don't know yet ─▶ after them
+//! the read's `paused` ─▶ whether the queue is paused, rows or not
 //! ```
+//!
+//! A record placed to run (intent `run`) is never a row, also while it waits
+//! for its computer: it shows as the chat's working line alone.
 use super::*;
+use crate::turn_activity::cloud::queued;
 use zuse_doc::QueuedMessage;
 use zuse_protocol::chat_queue::QueueDeliveryGate;
 use zuse_protocol::messages::{MessageRecord, held};
 
-/// The id the queue lists a waiting record under.
-pub(in crate::composer) fn queue_id(record: &MessageRecord) -> &str {
-    record.queue_id.as_deref().unwrap_or(&record.message_id)
-}
-
-/// The records that wait, in the order they will be sent.
+/// The records that wait in the queue, in the order they will be sent.
 pub(in crate::composer) fn waiting(records: &[MessageRecord]) -> Vec<&MessageRecord> {
-    let mut waiting: Vec<_> = records
-        .iter()
-        .filter(|record| record.position.is_some())
-        .collect();
+    let mut waiting: Vec<_> = records.iter().filter(|record| queued(record)).collect();
     waiting.sort_by_key(|record| (record.position, record.accepted_at));
     waiting
 }
@@ -41,7 +39,7 @@ fn row(record: &MessageRecord) -> QueuedMessage {
     // An app from before edits were one act holds it while it edits.
     let editing = record.held_reason.as_deref() == Some(held::BEING_EDITED);
     QueuedMessage {
-        id: queue_id(record).to_owned(),
+        id: record.message_id.clone(),
         text: input.text.clone(),
         attachments,
         hold_for_turn_end: true,
@@ -84,9 +82,8 @@ impl Composer {
 
     /// The server's record of the waiting message the queue lists as `id`.
     pub(crate) fn cloud_queue_record(&self, id: &str) -> Option<&MessageRecord> {
-        let records = self.cloud_records().iter();
-        let mut waiting = records.filter(|record| record.position.is_some());
-        waiting.find(|record| queue_id(record) == id)
+        let mut waiting = self.cloud_records().iter().filter(|record| queued(record));
+        waiting.find(|record| record.message_id == id)
     }
 
     /// Why the server holds the queue's first message, for the queue's
@@ -97,18 +94,16 @@ impl Composer {
     }
 
     /// Show what the records say waits in `chat`, the conversation they were
-    /// read for. Stop holds the queue while a waiting message says so.
+    /// read for. The queue is paused when the read says so, and only then.
     pub(in crate::composer) fn show_waiting(&self, chat: &str, cx: &mut Context<Self>) {
         let records = self.cloud_records();
         let waiting = waiting(records);
         let rows: Vec<_> = waiting.iter().map(|record| row(record)).collect();
         let sends: HashMap<String, String> = waiting
             .iter()
-            .map(|record| (queue_id(record).to_owned(), record.message_id.clone()))
+            .map(|record| (record.message_id.clone(), record.message_id.clone()))
             .collect();
-        let paused = waiting
-            .iter()
-            .any(|record| record.held_reason.as_deref() == Some(held::PAUSED_BY_PERSON));
+        let paused = self.cloud.sending.paused();
         let recorded: HashSet<&str> = records
             .iter()
             .map(|record| record.message_id.as_str())
@@ -140,22 +135,29 @@ mod tests {
         MessageRecord {
             position: Some(position),
             held_reason: Some(reason.into()),
+            intent: Intent::Queue,
             ..record(id, MessageState::Held)
         }
     }
 
-    /// The queue lists exactly the records that wait, by their position:
-    /// never by when they were accepted, never one that runs or is over.
+    /// The queue lists exactly the records the server placed there, by
+    /// their position: never by when they were accepted, never one that
+    /// runs or is over, never one placed to run that waits for its computer.
     #[test]
-    fn the_queue_is_the_waiting_records_by_position() {
+    fn the_queue_is_the_records_placed_in_it_by_position() {
         let mut moved_up = held_at("typed-last", 1, held::TURN_RUNNING);
         moved_up.accepted_at = 9;
         moved_up.revision = 7;
         let mut older_app = held_at("message-older", 2, held::EARLIER_MESSAGE);
         older_app.queue_id = Some("queue-older".into());
         older_app.input.computer_files = vec!["/data/uploads/1-notes.txt".into()];
+        let about_to_run = MessageRecord {
+            intent: Intent::Run,
+            ..held_at("sent-to-a-sleeping-computer", 0, held::COMPUTER_ASLEEP)
+        };
         let records = vec![
             record("running", MessageState::Started),
+            about_to_run,
             held_at("typed-first", 3, held::EARLIER_MESSAGE),
             record("done", MessageState::Finished),
             older_app,
@@ -163,7 +165,9 @@ mod tests {
         ];
         let rows: Vec<_> = waiting(&records).into_iter().map(row).collect();
         let ids: Vec<_> = rows.iter().map(|row| row.id.as_str()).collect();
-        assert_eq!(ids, ["typed-last", "queue-older", "typed-first"]);
+        // A row is listed under its message id, which every act names, also
+        // when an older app queued it under another id.
+        assert_eq!(ids, ["typed-last", "message-older", "typed-first"]);
         assert_eq!(rows[0].text, "typed-last");
         assert_eq!(rows[1].attachments, ["/data/uploads/1-notes.txt"]);
         assert!(rows.iter().all(|row| row.delivery_gate.is_none()));
@@ -181,6 +185,7 @@ mod tests {
         if let Some(position) = position {
             record["position"] = json!(position);
             record["heldReason"] = json!(held::TURN_RUNNING);
+            record["intent"] = json!("queue");
         }
         record
     }
@@ -271,8 +276,13 @@ mod tests {
             sent("first", "held", Some(1), 4),
             sent("second", "held", Some(2), 5),
         ];
+        // An older app queued them under ids of its own: an act still names
+        // the message.
+        chat.records[0]["queueId"] = json!("queue-first");
+        chat.records[1]["queueId"] = json!("queue-second");
         chat.say(cx);
         chat.records[0] = sent("first", "held", Some(1), 7);
+        chat.records[0]["queueId"] = json!("queue-first");
         chat.say(cx);
         chat.composer.read_with(cx, |c, _| {
             assert_eq!(c.cloud_queue_record("first").unwrap().revision, 7);
@@ -323,10 +333,43 @@ mod tests {
         assert_eq!(act["params"]["act"]["content"]["text"], "first, edited");
     }
 
-    /// Stop holds the queue while a waiting message says a person paused
-    /// it, and the header names a hold the rows can't show.
+    /// A message the server placed to run waits for its computer as the
+    /// chat's working line alone: no queue row, so no Edit and no Remove,
+    /// whatever position its record carries.
     #[gpui::test]
-    fn the_queue_says_why_the_server_holds_it(cx: &mut gpui::TestAppContext) {
+    fn a_message_about_to_run_is_no_queue_row_while_its_computer_wakes(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let mut chat = Chat::new(cx);
+        let mut asleep = sent("sent to a sleeping computer", "held", Some(1), 1);
+        asleep["heldReason"] = json!(held::COMPUTER_ASLEEP);
+        asleep["intent"] = json!("run");
+        chat.records = vec![asleep, sent("queued behind it", "held", Some(2), 2)];
+        chat.say(cx);
+        assert_eq!(chat.queued(cx), ["queued behind it"]);
+        chat.composer.update(cx, |c, cx| {
+            let id = "sent to a sleeping computer";
+            assert!(c.cloud_queue_record(id).is_none());
+            assert!(c.cloud_queue_record("queued behind it").is_some());
+            assert_eq!(c.cloud_queue_hold(), None);
+            c.begin_queue_edit(id.into(), cx);
+            assert!(c.editing_queued.is_none());
+            let thinking = crate::turn_activity::cloud::command(c.cloud_records(), &[]);
+            assert!(thinking.is_some_and(|report| report.busy));
+        });
+        // The same wait with nothing behind it: an empty queue.
+        chat.records.pop();
+        chat.say(cx);
+        assert!(chat.queued(cx).is_empty());
+    }
+
+    /// The queue is paused when the read says so and only then: with nothing
+    /// waiting, and never because a record still reads held for a pause.
+    /// The header names a hold the rows can't show.
+    #[gpui::test]
+    fn the_queue_is_paused_by_the_read_and_says_why_the_server_holds_it(
+        cx: &mut gpui::TestAppContext,
+    ) {
         let mut chat = Chat::new(cx);
         let paused = |chat: &Chat, cx: &mut gpui::TestAppContext| {
             chat.state
@@ -335,16 +378,21 @@ mod tests {
         let hold = |chat: &Chat, cx: &mut gpui::TestAppContext| {
             chat.composer.read_with(cx, |c, _| c.cloud_queue_hold())
         };
+        chat.paused = true;
+        chat.say(cx);
+        assert!(paused(&chat, cx), "paused with an empty queue");
         chat.records = vec![
             sent("first", "held", Some(1), 1),
             sent("second", "held", Some(2), 2),
         ];
         chat.say(cx);
-        assert!(!paused(&chat, cx));
+        assert!(paused(&chat, cx));
         assert_eq!(hold(&chat, cx), None);
+        // Resumed: a record that still says a person paused it changes nothing.
+        chat.paused = false;
         chat.records[0]["heldReason"] = json!(held::PAUSED_BY_PERSON);
         chat.say(cx);
-        assert!(paused(&chat, cx));
+        assert!(!paused(&chat, cx));
         chat.records[0]["heldReason"] = json!(held::COMPUTER_ASLEEP);
         chat.records[1]["heldReason"] = json!(held::EARLIER_MESSAGE);
         chat.say(cx);
