@@ -154,10 +154,9 @@ async fn a_steer_with_other_settings_joins_the_running_turn_and_the_new_settings
     let f = idle().await;
     offers_more(&f).await;
     let a = settings(CODEX, "fixture");
-    for (index, (case, harness, model)) in
-        [("model", CODEX, "other"), ("agent", CLAUDE, "fixture")]
-            .into_iter()
-            .enumerate()
+    for (index, (case, harness, model)) in [("model", CODEX, "other"), ("agent", CLAUDE, "fixture")]
+        .into_iter()
+        .enumerate()
     {
         let now = f.now + 100_000 * (index as i64 + 1);
         let b = json!([harness, model]);
@@ -220,14 +219,23 @@ async fn a_steer_with_other_settings_joins_the_running_turn_and_the_new_settings
     assert_eq!(conversation(&f).await, json!([CODEX, "other"]));
     execute(&f.control, &by_act, &[E::Starting, E::Completed], now + 4).await;
 
-    let old: w::Request = serde_json::from_value(json!({"commandId":"c-old-steer","sessionId":SESSION,"wake":"preserve-sleep",
-        "action":{"type":"steer-now","queueId":"by-old-app","revision":1,"basedOn":null}}))
+    let old: w::Request = serde_json::from_value(
+        json!({"commandId":"c-old-steer","sessionId":SESSION,"wake":"preserve-sleep",
+        "action":{"type":"steer-now","queueId":"by-old-app","revision":1,"basedOn":null}}),
+    )
     .unwrap();
     f.control
         .task_command_submit(WS, &access(), old, now + 5)
         .await
         .unwrap_or_else(|refused| panic!("a released app's steer: {}", refused.code));
-    joined(&f, "by-old-app", "c-old-steer", "send:waits-turn", "old app").await;
+    joined(
+        &f,
+        "by-old-app",
+        "c-old-steer",
+        "send:waits-turn",
+        "old app",
+    )
+    .await;
     let b = json!([CLAUDE, "fixture"]);
     assert_eq!(conversation(&f).await, b);
     submit(&f, "waits-next", "run", None, now + 6).await;

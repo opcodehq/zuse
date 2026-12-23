@@ -273,10 +273,7 @@ pub(super) async fn exercise(
             .unwrap(),
         None
     );
-    assert_eq!(
-        steer(false, Some(unchanged(&|_| {}))).await,
-        Ok(())
-    );
+    assert_eq!(steer(false, Some(unchanged(&|_| {}))).await, Ok(()));
     assert_eq!(
         steer(false, None).await,
         Ok(()),
@@ -284,10 +281,7 @@ pub(super) async fn exercise(
     );
     sqlx::query("UPDATE zuse_rust_task_command_execution SET state='running',turn_id='steer-turn',presentation_ciphertext='unreadable legacy presentation' WHERE workspace_id=$1 AND command_id='steer-launch-steer-1'")
         .bind(id).execute(pool).await.unwrap();
-    assert_eq!(
-        steer(false, Some(unchanged(&|_| {}))).await,
-        Ok(())
-    );
+    assert_eq!(steer(false, Some(unchanged(&|_| {}))).await, Ok(()));
     assert_eq!(
         steer(false, None).await,
         Ok(()),
