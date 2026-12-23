@@ -19,8 +19,8 @@ mod permission_inspector;
 mod permission_prompt;
 mod permissions;
 mod plan_review;
-mod review_loop;
 mod private_secrets;
+mod review_loop;
 mod website;
 #[cfg(feature = "appshots-fixture")]
 pub use website::{website_ready, website_target};

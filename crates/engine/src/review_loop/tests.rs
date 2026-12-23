@@ -427,6 +427,7 @@ async fn the_default_covers_new_chats_only_and_never_the_reviewer() {
         .workspace
         .create_chat("old", None, Some(&f.core.device_id), None, None)
         .unwrap();
+    tokio::time::sleep(Duration::from_millis(5)).await;
     loops
         .set_defaults(ReviewLoopSettings {
             enabled: true,

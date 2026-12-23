@@ -15,8 +15,7 @@ pub struct DefaultsPage {
 }
 impl DefaultsPage {
     pub fn new(state: Entity<AppState>, cx: &mut Context<Self>) -> Self {
-        let review =
-            cx.new(|cx| ReviewLoopControl::new(state.clone(), Scope::Default, None, cx));
+        let review = cx.new(|cx| ReviewLoopControl::new(state.clone(), Scope::Default, None, cx));
         cx.observe(&review, |_, _, cx| cx.notify()).detach();
         let picker = cx.new(|cx| Pickers::new_for_defaults(state, cx));
         cx.observe(&picker, |_, _, cx| cx.notify()).detach();

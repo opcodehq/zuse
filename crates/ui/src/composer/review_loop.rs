@@ -53,7 +53,10 @@ impl Composer {
     pub(super) fn review_loop_item(&self, cx: &App) -> (bool, bool) {
         self.review_loop.as_ref().map_or((false, false), |control| {
             let control = control.read(cx);
-            (control.enabled(), control.enabled() || !control.unavailable())
+            (
+                control.enabled(),
+                control.enabled() || !control.unavailable(),
+            )
         })
     }
 

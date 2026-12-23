@@ -170,7 +170,8 @@ impl ReviewLoopControl {
                                     break;
                                 };
                                 delay = 1;
-                                let row = rows.into_iter().find(|r| Some(&r.chat_id) == chat.as_ref());
+                                let row =
+                                    rows.into_iter().find(|r| Some(&r.chat_id) == chat.as_ref());
                                 let updated = this.update(cx, |control, cx| {
                                     if let Some(row) = row {
                                         control.follow(row, cx);
@@ -291,10 +292,16 @@ impl ReviewLoopControl {
             (None, None) => true,
             _ => false,
         };
-        let selected = choices.iter().position(|(c, _)| same(c)).unwrap_or_else(|| {
-            choices.push((chosen.cloned(), chosen.map(reviewer_label).unwrap_or_default().into()));
-            choices.len() - 1
-        });
+        let selected = choices
+            .iter()
+            .position(|(c, _)| same(c))
+            .unwrap_or_else(|| {
+                choices.push((
+                    chosen.cloned(),
+                    chosen.map(reviewer_label).unwrap_or_default().into(),
+                ));
+                choices.len() - 1
+            });
         (choices, selected)
     }
 
@@ -322,7 +329,12 @@ impl ReviewLoopControl {
         self.send(method, params, cx);
     }
 
-    fn send(&mut self, method: &'static str, mut params: serde_json::Value, cx: &mut Context<Self>) {
+    fn send(
+        &mut self,
+        method: &'static str,
+        mut params: serde_json::Value,
+        cx: &mut Context<Self>,
+    ) {
         let Some(engine) = self.engine.clone() else {
             return;
         };
@@ -394,12 +406,15 @@ impl ReviewLoopControl {
             .into_iter()
             .enumerate()
             .map(|(index, (reviewer, label))| {
-                row(("review-loop-reviewer", index).into(), label, Some(index == selected)).on_click(
-                    cx.listener(move |control, _, _, cx| {
-                        let reviewer = reviewer.clone();
-                        control.change(|settings| settings.reviewer = reviewer, cx);
-                    }),
+                row(
+                    ("review-loop-reviewer", index).into(),
+                    label,
+                    Some(index == selected),
                 )
+                .on_click(cx.listener(move |control, _, _, cx| {
+                    let reviewer = reviewer.clone();
+                    control.change(|settings| settings.reviewer = reviewer, cx);
+                }))
             })
             .collect::<Vec<_>>();
         let rounds = (1..=MAX_ROUNDS).map(|rounds| {
@@ -432,7 +447,10 @@ impl ReviewLoopControl {
             .flex_col()
             .gap(px(2.))
             .on_mouse_down_out(cx.listener(|control, _, _, cx| control.close_menu(cx)))
-            .child(popover::menu_heading(&theme, &tr(cx, msg::native::review_loop_reviewer)))
+            .child(popover::menu_heading(
+                &theme,
+                &tr(cx, msg::native::review_loop_reviewer),
+            ))
             .child(
                 popover::menu_scroll_host("review-loop-reviewers").child(
                     popover::menu_scroll_list("review-loop-reviewer-list", &self.menu_scroll)
@@ -443,17 +461,20 @@ impl ReviewLoopControl {
                         .children(reviewers),
                 ),
             )
-            .child(popover::menu_heading(&theme, &tr(cx, msg::native::review_loop_rounds)))
+            .child(popover::menu_heading(
+                &theme,
+                &tr(cx, msg::native::review_loop_rounds),
+            ))
             .child(div().px(px(4.)).flex().gap(px(2.)).children(rounds))
             .child(popover::menu_separator())
             .when(busy, |menu| {
                 let label = tr(cx, msg::native::review_loop_stop);
-                menu.child(row("review-loop-stop".into(), label.into(), None).on_click(cx.listener(
-                    |control, _, _, cx| {
+                menu.child(row("review-loop-stop".into(), label.into(), None).on_click(
+                    cx.listener(|control, _, _, cx| {
                         control.send(methods::STOP_REVIEW_LOOP, serde_json::json!({}), cx);
                         control.close_menu(cx);
-                    },
-                )))
+                    }),
+                ))
             })
             .child({
                 let label = tr(cx, msg::native::review_loop_off);
@@ -530,9 +551,12 @@ impl ReviewLoopControl {
             })
             .render(&control.reviewer_select, cx);
             rows.push(
-                row(&reviewer_title, &tr(cx, msg::native::review_loop_reviewer_default))
-                    .child(reviewer)
-                    .into_any_element(),
+                row(
+                    &reviewer_title,
+                    &tr(cx, msg::native::review_loop_reviewer_default),
+                )
+                .child(reviewer)
+                .into_any_element(),
             );
             let rounds_title = tr(cx, msg::native::review_loop_rounds);
             let rounds = widgets::select(
@@ -551,9 +575,12 @@ impl ReviewLoopControl {
             })
             .render(&control.rounds_select, cx);
             rows.push(
-                row(&rounds_title, &tr(cx, msg::native::review_loop_rounds_default))
-                    .child(rounds)
-                    .into_any_element(),
+                row(
+                    &rounds_title,
+                    &tr(cx, msg::native::review_loop_rounds_default),
+                )
+                .child(rounds)
+                .into_any_element(),
             );
             rows
         })
@@ -619,9 +646,17 @@ impl Render for ReviewLoopControl {
                     cx.notify();
                 }
             }))
-            .child(icons::icon(icons::GIT_COMPARE).size(px(13.)).text_color(theme.accent))
+            .child(
+                icons::icon(icons::GIT_COMPARE)
+                    .size(px(13.))
+                    .text_color(theme.accent),
+            )
             .child(label);
-        let menu = self.menu.get().is_some().then(|| self.render_menu(&theme, cx));
+        let menu = self
+            .menu
+            .get()
+            .is_some()
+            .then(|| self.render_menu(&theme, cx));
         div()
             .relative()
             .flex_none()

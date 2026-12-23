@@ -390,7 +390,10 @@ impl ReviewLoops {
         let defaults = self.store().defaults.clone();
         let chat = self.inner.workspace.chat(chat_id).ok()??;
         let covered = defaults.settings.enabled
-            && defaults.since.is_some_and(|since| chat.created_at >= since)
+            && defaults.since.is_some_and(|since| {
+                // Chats keep whole milliseconds.
+                chat.created_at.timestamp_millis() >= since.timestamp_millis()
+            })
             && self.refusal(&chat).is_none()
             && !self.started_by_automation(chat_id);
         if !covered {
