@@ -1888,7 +1888,7 @@ mod tests {
             // The server's admission of a message from a cloud computer's
             // composer (a cloud chat's or a cloud Intern's, one path): a
             // foreground run asks it to wake a sleeping computer.
-            if method == methods::SUBMIT_MESSAGE {
+            if method == methods::OUTBOX_SEND {
                 let message = serde_json::from_value(params.clone()).unwrap();
                 let request = json!(zuse_protocol::submit::message_request(&message));
                 if request["wake"] == "explicit-resume" && self.paused.load(SeqCst) {

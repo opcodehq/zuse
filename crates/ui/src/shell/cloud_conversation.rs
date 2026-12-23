@@ -2531,7 +2531,7 @@ mod tests {
                         },
                     ))
                 }
-                methods::SUBMIT_MESSAGE => {
+                methods::OUTBOX_SEND => {
                     self.requests.lock().unwrap().push(params.clone());
                     self.admit.acquire().await.unwrap().forget();
                     self.awake.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -3369,7 +3369,7 @@ mod tests {
                     if scenario == "workspace-missing" {
                         assert_eq!(view.error.as_deref(), Some("This conversation is no longer available. Choose another conversation or start a new chat."));
                     }
-                    assert!(service.all_requests.lock().unwrap().iter().all(|(method, _)| matches!(method.as_str(), methods::CLOUD_ACCOUNT_STATUS | methods::CLOUD_HISTORY | methods::CLOUD_EVENTS | methods::CLOUD_ENVIRONMENT | methods::WATCH_MESSAGES)), "revocation must not admit lifecycle or inference commands");
+                    assert!(service.all_requests.lock().unwrap().iter().all(|(method, _)| matches!(method.as_str(), methods::CLOUD_ACCOUNT_STATUS | methods::CLOUD_HISTORY | methods::CLOUD_EVENTS | methods::CLOUD_ENVIRONMENT | methods::OUTBOX_WATCH)), "revocation must not admit lifecycle or inference commands");
                 }
             });
             return;

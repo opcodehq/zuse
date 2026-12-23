@@ -356,7 +356,7 @@ mod tests {
                     "assetId":id,"mimeType":"image/png","originalName":inner["fileName"],
                     "sizeBytes":bytes.len(),"sha256":digest(&bytes)}}})));
             }
-            assert_eq!(method, methods::SUBMIT_MESSAGE);
+            assert_eq!(method, methods::OUTBOX_SEND);
             world.admitted.lock().unwrap().push(params.clone());
             Ok(zuse_rpc::RpcReply::Value(taken(&params)))
         }
@@ -629,7 +629,7 @@ mod tests {
             match method {
                 methods::CLOUD_ACCOUNT_STATUS => watch(json!({"user":{"id":"owner"}})),
                 methods::CLOUD_ENVIRONMENT => watch(json!({"state":"ready","epoch":1})),
-                methods::SUBMIT_MESSAGE => {
+                methods::OUTBOX_SEND => {
                     self.world.admitted.lock().unwrap().push(params.clone());
                     Ok(zuse_rpc::RpcReply::Value(taken(&params)))
                 }

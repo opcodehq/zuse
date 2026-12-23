@@ -180,11 +180,11 @@ impl Submit {
         use zuse_rpc::{RpcError, RpcReply};
         let bad = |error: serde_json::Error| RpcError::BadParams(error.to_string());
         match method {
-            methods::SUBMIT_MESSAGE => {
+            methods::OUTBOX_SEND => {
                 let message = serde_json::from_value(params).map_err(bad)?;
                 RpcReply::value(&self.send(message).map_err(RpcError::Failed)?)
             }
-            methods::ACT_ON_MESSAGE => {
+            methods::OUTBOX_ACT => {
                 let act = serde_json::from_value(params).map_err(bad)?;
                 RpcReply::value(&self.act(act).await.map_err(RouteError::rpc)?)
             }

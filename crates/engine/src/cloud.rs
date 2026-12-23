@@ -11,6 +11,7 @@ pub mod handoff;
 pub mod hosted;
 pub mod identity;
 mod intern_relay;
+pub(crate) mod messages;
 pub mod launch;
 #[cfg(unix)]
 pub mod local_terminal;

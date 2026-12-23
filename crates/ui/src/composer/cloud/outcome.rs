@@ -346,7 +346,7 @@ mod tests {
         assert!(observe(&chat, 1, cx));
         chat.composer
             .update(cx, |c, cx| c.act_on_outcome(Verb::Retry, cx));
-        let act = chat.asked(zuse_protocol::methods::ACT_ON_MESSAGE, cx);
+        let act = chat.asked(zuse_protocol::methods::OUTBOX_ACT, cx);
         chat.answer(&act, json!({"messageId":"m"}), cx);
         assert!(!observe(&chat, 1, cx), "an older read changes nothing");
         assert!(observe(&chat, 2, cx));

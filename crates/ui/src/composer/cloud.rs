@@ -2105,7 +2105,7 @@ mod cached_tests {
     /// The next call that acts on a message, past whatever else is asked.
     fn acted(chat: &mut Chat, cx: &mut gpui::TestAppContext) -> Option<Value> {
         std::iter::from_fn(|| chat.next(cx))
-            .find(|request| request["method"] == methods::ACT_ON_MESSAGE)
+            .find(|request| request["method"] == methods::OUTBOX_ACT)
     }
 
     /// The cloud may have it: it stays in the chat under its id, and nothing
@@ -2133,7 +2133,7 @@ mod cached_tests {
                 })
             };
             assert!(row(&chat, cx));
-            let watch = chat.asked(methods::WATCH_MESSAGES, cx);
+            let watch = chat.asked(methods::OUTBOX_WATCH, cx);
             assert!(acted(&mut chat, cx).is_none(), "nothing takes it back");
 
             chat.composer
@@ -2148,7 +2148,7 @@ mod cached_tests {
                 cx,
             );
             assert!(!row(&chat, cx));
-            let watch = chat.asked(methods::WATCH_MESSAGES, cx);
+            let watch = chat.asked(methods::OUTBOX_WATCH, cx);
             chat.stream(&watch, json!([taken(&request["params"])]), cx);
             assert_eq!(chat.draft(cx), "");
             assert_eq!(chat.echoed(cx).len() + chat.queued(cx).len(), 1);
@@ -2167,7 +2167,7 @@ mod cached_tests {
         let (request, _) = chat.handed_over(cx);
         let state = |state| answered(&request["params"], state);
         chat.answer(&request, state(OutgoingState::NotSent), cx);
-        let watch = chat.asked(methods::WATCH_MESSAGES, cx);
+        let watch = chat.asked(methods::OUTBOX_WATCH, cx);
         let edit = |chat: &Chat, cx: &mut gpui::TestAppContext| {
             chat.composer
                 .update(cx, |c, cx| c.act_on_unconfirmed(Verb::TakeBack, cx))
@@ -2275,7 +2275,7 @@ mod cached_tests {
         let mut seen: Vec<[Step; 4]> = Vec::new();
         for cloud in [false, true] {
             let method = if cloud {
-                methods::SUBMIT_MESSAGE
+                methods::OUTBOX_SEND
             } else {
                 methods::QUEUE_COMMAND
             };
@@ -2344,7 +2344,7 @@ mod cached_tests {
             assert!(c.pickers.read(cx).cloud_task_selection_changed());
         });
         let earlier = chat.next(cx).expect("the new composer reads them too");
-        assert_eq!(earlier["method"], methods::WATCH_MESSAGES);
+        assert_eq!(earlier["method"], methods::OUTBOX_WATCH);
         chat.send("Follow up", true, cx);
         let (_, message) = chat.handed_over(cx);
         assert_eq!(message.intent, Intent::Queue);
@@ -2418,7 +2418,7 @@ mod cached_tests {
         // The first is dropped and the second goes, whichever comes first.
         let mut handed = Vec::new();
         while let Some(request) = chat.next(cx) {
-            if request["method"] == methods::SUBMIT_MESSAGE {
+            if request["method"] == methods::OUTBOX_SEND {
                 handed.push(request["params"]["text"].clone());
                 chat.take(&request, cx);
             } else {
@@ -2487,7 +2487,7 @@ mod cached_tests {
             cx,
         );
         let act = std::iter::from_fn(|| chat.next(cx))
-            .find(|request| request["method"] == methods::ACT_ON_MESSAGE)
+            .find(|request| request["method"] == methods::OUTBOX_ACT)
             .expect("dropped once it is back in the draft");
         chat.answer(&act, json!({}), cx);
         assert_eq!(chat.draft(cx), "Before the restart");

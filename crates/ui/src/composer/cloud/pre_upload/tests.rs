@@ -119,7 +119,7 @@ impl zuse_rpc::RpcService for Server {
                 "assetId":format!("asset_{upload}"),"mimeType":"image/png","originalName":inner["fileName"],
                 "sizeBytes":bytes.len(),"sha256":digest(&bytes)}}})));
         }
-        assert_eq!(method, methods::SUBMIT_MESSAGE);
+        assert_eq!(method, methods::OUTBOX_SEND);
         world.admitted.lock().unwrap().push(params.clone());
         Ok(zuse_rpc::RpcReply::Value(super::super::test_chat::taken(
             &params,

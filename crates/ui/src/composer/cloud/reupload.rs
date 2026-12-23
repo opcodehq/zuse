@@ -157,7 +157,7 @@ mod tests {
                     commits += 1;
                     chat.answer(&request, json!({ "path": path }), cx);
                 }
-                Some(methods::SUBMIT_MESSAGE) => return (request, commits),
+                Some(methods::OUTBOX_SEND) => return (request, commits),
                 other => panic!("unexpected request {other:?}"),
             }
         }
@@ -238,7 +238,7 @@ mod tests {
         });
         while let Some(request) = chat.next(cx) {
             // Back in the draft, its file goes up ahead of the next Send.
-            assert_ne!(request["method"], methods::SUBMIT_MESSAGE, "never a loop");
+            assert_ne!(request["method"], methods::OUTBOX_SEND, "never a loop");
         }
     }
 }

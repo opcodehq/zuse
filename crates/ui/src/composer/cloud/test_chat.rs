@@ -55,7 +55,7 @@ impl Chat {
             c.set_cloud_task(target, config, cx);
         });
         let earlier = chat.next(cx).expect("an earlier run's messages are read");
-        assert_eq!(earlier["method"], methods::WATCH_MESSAGES);
+        assert_eq!(earlier["method"], methods::OUTBOX_WATCH);
         chat.earlier = earlier;
         chat
     }
@@ -88,7 +88,7 @@ impl Chat {
             });
         });
         self.composer.update(cx, |c, cx| c.sync_draft_disk(cx));
-        self.asked(methods::WATCH_MESSAGES, cx)
+        self.asked(methods::OUTBOX_WATCH, cx)
     }
     /// The same chat on this computer's own engine.
     pub(in crate::composer) fn local(cx: &mut gpui::TestAppContext) -> Self {
@@ -208,7 +208,7 @@ impl Chat {
         cx: &mut gpui::TestAppContext,
     ) -> (Value, Message) {
         let request = self.next(cx).expect("a message is handed over");
-        assert_eq!(request["method"], methods::SUBMIT_MESSAGE);
+        assert_eq!(request["method"], methods::OUTBOX_SEND);
         let message = serde_json::from_value(request["params"].clone()).expect("a message");
         (request, message)
     }
@@ -248,7 +248,7 @@ impl Chat {
     ) {
         self.answer(request, answered(&request["params"], state), cx);
         let act = self.next(cx).expect("the message is dropped");
-        assert_eq!(act["method"], methods::ACT_ON_MESSAGE);
+        assert_eq!(act["method"], methods::OUTBOX_ACT);
         assert_eq!(act["params"]["verb"], "dismiss");
         assert_eq!(act["params"]["messageId"], request["params"]["id"]);
         self.answer(&act, json!({}), cx);

@@ -1100,7 +1100,35 @@ impl EngineRpc {
         };
         let reply = self.outbox()?.handle(method, params).await?;
         // The person has spoken.
-        if method == methods::SUBMIT_MESSAGE && target.validate().is_ok() {
+        if method == methods::OUTBOX_SEND && target.validate().is_ok() {
+            self.workspace.reopen_attention(&target);
+        }
+        Ok(reply)
+    }
+
+    /// One of the server's message routes, passed through
+    /// ([`crate::cloud::messages`]).
+    async fn message_route(
+        &self,
+        method: &str,
+        params: serde_json::Value,
+    ) -> Result<RpcReply, RpcError> {
+        if !crate::cloud::beta_enabled() {
+            return Err(RpcError::Failed(crate::cloud::BETA_MESSAGE.into()));
+        }
+        let auth = crate::cloud::identity::CloudIdentity::workspace(self.auth()?.clone())
+            .with_account(self.account.clone());
+        let api = crate::cloud::CloudApi::shared().map_err(|error| {
+            tracing::warn!(%error, "messages can't reach the cloud");
+            RpcError::Capability(methods::MESSAGE_NO_ANSWER.into())
+        })?;
+        let target = zuse_protocol::AttentionTarget::CloudWorkspace {
+            workspace_id: params["workspaceId"].as_str().unwrap_or_default().to_owned(),
+        };
+        let reply = crate::cloud::messages::handle(&api, &auth, method, params).await?;
+        // The person has spoken, and the server has the message.
+        let taken = matches!(&reply, RpcReply::Value(reply) if reply["receipt"].is_object());
+        if method == methods::SUBMIT_MESSAGE && taken && target.validate().is_ok() {
             self.workspace.reopen_attention(&target);
         }
         Ok(reply)
@@ -2789,7 +2817,10 @@ impl EngineRpc {
             method,
             methods::SUBMIT_MESSAGE
                 | methods::ACT_ON_MESSAGE
-                | methods::WATCH_MESSAGES
+                | methods::READ_MESSAGES
+                | methods::OUTBOX_SEND
+                | methods::OUTBOX_ACT
+                | methods::OUTBOX_WATCH
                 | methods::PICK_CONVERSATION_SETTINGS
         );
         let private_profile = !AuthRpc::handles(method)
@@ -3613,9 +3644,15 @@ impl EngineRpc {
         }
         if matches!(
             method,
-            methods::SUBMIT_MESSAGE
-                | methods::ACT_ON_MESSAGE
-                | methods::WATCH_MESSAGES
+            methods::SUBMIT_MESSAGE | methods::ACT_ON_MESSAGE | methods::READ_MESSAGES
+        ) {
+            return self.message_route(method, params).await;
+        }
+        if matches!(
+            method,
+            methods::OUTBOX_SEND
+                | methods::OUTBOX_ACT
+                | methods::OUTBOX_WATCH
                 | methods::PICK_CONVERSATION_SETTINGS
         ) {
             return self.submit(method, params).await;

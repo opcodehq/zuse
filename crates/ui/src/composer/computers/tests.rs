@@ -266,19 +266,19 @@ fn an_admitted_send_claims_its_computer_after_and_a_rejected_one_never_does(
         &replies,
         |label, params| match label {
             "ClaimComputerPrimary" => Err("this computer's connector is off"),
-            methods::SUBMIT_MESSAGE => Ok(crate::composer::cloud::test_chat::taken(params)),
+            methods::OUTBOX_SEND => Ok(crate::composer::cloud::test_chat::taken(params)),
             _ => account(label, params),
         },
     );
     let order: Vec<&str> = asked
         .iter()
         .filter_map(|r| r["method"].as_str())
-        .filter(|m| matches!(*m, "ClaimComputerPrimary" | methods::SUBMIT_MESSAGE))
+        .filter(|m| matches!(*m, "ClaimComputerPrimary" | methods::OUTBOX_SEND))
         .collect();
-    assert_eq!(order, vec![methods::SUBMIT_MESSAGE, "ClaimComputerPrimary"]);
+    assert_eq!(order, vec![methods::OUTBOX_SEND, "ClaimComputerPrimary"]);
     let command = asked
         .iter()
-        .find(|r| r["method"] == methods::SUBMIT_MESSAGE)
+        .find(|r| r["method"] == methods::OUTBOX_SEND)
         .unwrap();
     let claim = asked
         .iter()
@@ -306,11 +306,11 @@ fn an_admitted_send_claims_its_computer_after_and_a_rejected_one_never_does(
         &mut requests,
         &replies,
         |label, params| match label {
-            methods::SUBMIT_MESSAGE => Err("cloud_task_rejected"),
+            methods::OUTBOX_SEND => Err("cloud_task_rejected"),
             _ => account(label, params),
         },
     );
-    assert!(asked.iter().any(|r| r["method"] == methods::SUBMIT_MESSAGE));
+    assert!(asked.iter().any(|r| r["method"] == methods::OUTBOX_SEND));
     assert!(!asked.iter().any(|r| r["method"] == "ClaimComputerPrimary"));
 }
 
@@ -757,7 +757,7 @@ fn c_line_is_not_a_computer_row(line: &crate::turn_activity::Line) -> bool {
 /// The messages handed over to this computer's engine so far.
 fn submitted(requests: &mut Requests) -> Vec<Value> {
     std::iter::from_fn(|| next(requests))
-        .filter(|request| request["method"] == methods::SUBMIT_MESSAGE)
+        .filter(|request| request["method"] == methods::OUTBOX_SEND)
         .map(|request| request["params"].clone())
         .collect()
 }

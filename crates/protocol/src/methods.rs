@@ -565,12 +565,27 @@ pub const RELEASE_PULL_REQUEST: &str = "ReleasePullRequest";
 pub const SET_PULL_REQUEST_POLICY: &str = "SetPullRequestPolicy";
 /// Explicit controller admission; never a guest RPC fallback.
 pub const CLOUD_TASK_COMMAND: &str = "CloudTaskCommand";
-/// Hand a message to its conversation, wherever it runs ([`crate::submit::Submission`]).
+/// The server's message routes, passed through and never kept
+/// (`crates/engine/src/cloud/messages.rs`). Every call names its conversation:
+/// `{expectedAccountId, expectedOrganizationId?, workspaceId, sessionId}`.
+/// Any error is no answer: send the same call again.
+///
+/// `{…, submit: Submit}` → `{receipt: Receipt}` or `{refusal: Refusal}`.
 pub const SUBMIT_MESSAGE: &str = "SubmitMessage";
-/// Act on a message ([`crate::submit::Act`]).
+/// `{…, messageId, act: Act}` → `{receipt: Receipt}` or `{refusal: Refusal}`.
 pub const ACT_ON_MESSAGE: &str = "ActOnMessage";
-/// A conversation's messages the engine still holds ([`crate::submit::Outgoing`]).
-pub const WATCH_MESSAGES: &str = "WatchMessages";
+/// `{…, since?, ids?: [messageId], limit?: 1..=200}` → `Records`.
+pub const READ_MESSAGES: &str = "ReadMessages";
+/// The error of a message call the server did not answer.
+pub const MESSAGE_NO_ANSWER: &str = "cloud_message_no_answer";
+
+/// Save a message on this device and send it until it is answered
+/// ([`crate::submit::Submission`]).
+pub const OUTBOX_SEND: &str = "OutboxSend";
+/// Act on a message this device still holds ([`crate::submit::Act`]).
+pub const OUTBOX_ACT: &str = "OutboxAct";
+/// A conversation's messages this device still holds ([`crate::submit::Outgoing`]).
+pub const OUTBOX_WATCH: &str = "OutboxWatch";
 
 /// Change a cloud conversation's settings ([`crate::submit::PickSettings`]).
 pub const PICK_CONVERSATION_SETTINGS: &str = "PickConversationSettings";

@@ -252,7 +252,7 @@ fn a_crash_while_a_message_is_on_its_way_shows_it_once(cx: &mut TestAppContext) 
         assert_eq!(records(dir.path()), 1);
         chat.send("Ship it", false, cx);
         let method = if cloud {
-            methods::SUBMIT_MESSAGE
+            methods::OUTBOX_SEND
         } else {
             methods::QUEUE_COMMAND
         };
@@ -283,7 +283,7 @@ fn a_crash_while_a_message_is_on_its_way_shows_it_once(cx: &mut TestAppContext) 
 
         // One that comes back as a draft is on disk again.
         chat.send("And this", false, cx);
-        let request = chat.asked(methods::SUBMIT_MESSAGE, cx);
+        let request = chat.asked(methods::OUTBOX_SEND, cx);
         chat.refuse(&request, "No room.", cx);
         assert_eq!(chat.draft(cx), "And this");
         chat.wait(SAVE_AFTER, cx);
@@ -344,13 +344,13 @@ fn a_refused_message_is_dropped_only_once_its_draft_is_saved(cx: &mut TestAppCon
     launch(dir.path(), cx);
     let mut chat = open_cloud(cx);
     chat.send("Ship it", false, cx);
-    let request = chat.asked(methods::SUBMIT_MESSAGE, cx);
+    let request = chat.asked(methods::OUTBOX_SEND, cx);
     let refused = OutgoingState::Refused {
         reason: "No room.".into(),
     };
     let refused = answered(&request["params"], refused);
     chat.answer(&request, refused.clone(), cx);
-    let act = chat.asked(methods::ACT_ON_MESSAGE, cx);
+    let act = chat.asked(methods::OUTBOX_ACT, cx);
     assert_eq!(act["params"]["verb"], "dismiss");
     let saved = draft_folders(&dir.path().join(DIRECTORY));
     let record = std::fs::read_to_string(saved[0].join(FILE)).unwrap();
@@ -366,7 +366,7 @@ fn a_refused_message_is_dropped_only_once_its_draft_is_saved(cx: &mut TestAppCon
     chat.stream(&earlier, serde_json::json!([refused]), cx);
     chat.wait(Duration::from_secs(2), cx);
     assert_eq!(chat.draft(cx), "Ship it");
-    let act = chat.asked(methods::ACT_ON_MESSAGE, cx);
+    let act = chat.asked(methods::OUTBOX_ACT, cx);
     assert_eq!(act["params"]["verb"], "dismiss");
 }
 
@@ -407,10 +407,10 @@ fn a_chat_closed_in_the_middle_of_a_send_loses_nothing(cx: &mut TestAppContext) 
     launch(dir.path(), cx);
     let mut chat = open_cloud(cx);
     chat.send("Ship that", false, cx);
-    let request = chat.asked(methods::SUBMIT_MESSAGE, cx);
+    let request = chat.asked(methods::OUTBOX_SEND, cx);
     let sending = answered(&request["params"], OutgoingState::Sending);
     chat.answer(&request, sending.clone(), cx);
-    let old = chat.asked(methods::WATCH_MESSAGES, cx);
+    let old = chat.asked(methods::OUTBOX_WATCH, cx);
     let left = reopen(&mut chat, cx);
     let refused = OutgoingState::Refused {
         reason: "No room.".into(),
@@ -422,7 +422,7 @@ fn a_chat_closed_in_the_middle_of_a_send_loses_nothing(cx: &mut TestAppContext) 
     chat.wait(Duration::from_secs(2), cx);
     assert_eq!(chat.draft(cx), "Ship that");
     assert_eq!(records(dir.path()), 1);
-    let act = chat.asked(methods::ACT_ON_MESSAGE, cx);
+    let act = chat.asked(methods::OUTBOX_ACT, cx);
     assert_eq!(act["params"]["verb"], "dismiss");
 }
 

@@ -148,7 +148,7 @@ impl Route {
                     let reply = target
                         .controller
                         .client()
-                        .call_scoped(methods::SUBMIT_MESSAGE, json!(message))
+                        .call_scoped(methods::OUTBOX_SEND, json!(message))
                         .await;
                     match reply {
                         // It may be saved already: the same id is the same message.
@@ -193,7 +193,7 @@ impl Route {
         let messages = target
             .controller
             .client()
-            .subscribe_scoped(methods::WATCH_MESSAGES, watch)
+            .subscribe_scoped(methods::OUTBOX_WATCH, watch)
             .await
             .map_err(|error| error.to_string())?
             .recv()
@@ -224,7 +224,7 @@ impl Route {
             if let Ok(mut messages) = target
                 .controller
                 .client()
-                .subscribe_scoped(methods::WATCH_MESSAGES, watch.clone())
+                .subscribe_scoped(methods::OUTBOX_WATCH, watch.clone())
                 .await
             {
                 while let Some(messages) = messages.recv().await {
@@ -273,7 +273,7 @@ impl Route {
                 target
                     .controller
                     .client()
-                    .call_scoped(methods::ACT_ON_MESSAGE, json!(act))
+                    .call_scoped(methods::OUTBOX_ACT, json!(act))
                     .await
             }
             Self::Engine(engine) => {
