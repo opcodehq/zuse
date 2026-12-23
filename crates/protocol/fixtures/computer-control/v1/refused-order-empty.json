@@ -1,0 +1,20 @@
+{
+  "kind": "command",
+  "refusal": "computer_control_order_invalid",
+  "frame": {
+    "version": 1,
+    "generation": 3,
+    "epoch": 41,
+    "stepId": "step-7f",
+    "command": {
+      "action": "swap",
+      "to": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "order": {
+        "previous": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "proofWithinMs": 60000,
+        "exitsBeforeProof": 2,
+        "restoreOn": []
+      }
+    }
+  }
+}

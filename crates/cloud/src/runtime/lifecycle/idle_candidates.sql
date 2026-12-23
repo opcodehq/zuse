@@ -6,6 +6,8 @@ JOIN zuse_rust_control_owners o
  AND o.generation=COALESCE((w.request_config->>'runtimeGeneration')::bigint,1)
 WHERE ($1::text[] IS NULL OR w.account_id=ANY($1))
   AND w.state='ready' AND w.desired_state='ready' AND w.runtime_state='online'
+  -- The computer controller sleeps its own computers.
+  AND w.request_config->'rustComputerController' IS NULL
   AND w.last_activity_at<=$2 AND w.next_action_at<=$3
   AND w.request_config->>'commandDeliveryMode'=$4
   AND w.request_config->>'rustCommandAdmissionVersion'='2'

@@ -149,6 +149,153 @@ def child_session(parent):
     libc.prctl(1,signal.SIGTERM,0,0,0)
     if os.getppid()!=parent:os.kill(os.getpid(),signal.SIGTERM)
 
+# ---------------------------------------------------------- the server's commands
+# The contract is crates/protocol/src/computer_control.rs; both sides read the
+# examples in crates/protocol/fixtures/computer-control/v1. It lives in this
+# file and not beside it, so a base that has this supervisor has all of it.
+CONTROLLER_VERSION=1
+STEP_ID=re.compile(r'[A-Za-z0-9_-]{1,128}')
+TRIGGERS=frozenset(('cannot-exec','launcher-refused','exited-before-proof','no-proof-in-time'))
+MAX_PROOF_WITHIN_MS=600_000
+MAX_ATTEMPTS=10
+FRAME={'version','generation','epoch','stepId','command'}
+U32=2**32-1
+# A swap that did not begin this long after its order was accepted never will:
+# the runtime installs within seconds, or not at all.
+ORDER_UNUSED_MS=120_000
+# Longest time between two looks that counts as waiting for a proof. The
+# computer may have been asleep in between.
+LOOK_COUNTS_SECONDS=2
+# Signals a process raises by its own fault: ILL TRAP ABRT BUS FPE SEGV SYS.
+# Any other came from outside and says nothing about the version.
+OWN_FAULT=frozenset((4,5,6,7,8,11,31))
+
+def control_require(value,code):require(value,'computer_control_'+code)
+def whole(value,low,high):
+    # bool is an int in Python and not a number in the contract.
+    return type(value) is int and low<=value<=high
+def release(value):return isinstance(value,str) and SHA256.fullmatch(value) is not None
+
+def parse_command(frame):
+    """Returns the frame unchanged, or raises Rejected with the shared code."""
+    need=control_require
+    need(isinstance(frame,dict) and whole(frame.get('version'),0,2**64-1),'frame_invalid')
+    need(frame['version']==1,'version_unsupported')
+    need(set(frame)==FRAME,'frame_invalid')
+    need(whole(frame['generation'],1,2**53) and whole(frame['epoch'],1,2**53),'fence_invalid')
+    need(isinstance(frame['stepId'],str) and STEP_ID.fullmatch(frame['stepId']),'step_id_invalid')
+    command=frame['command'];need(isinstance(command,dict),'command_invalid')
+    action=command.get('action')
+    if action=='start':
+        need(set(command)=={'action','sha256','restartIfKilled'} and release(command['sha256']),'command_invalid')
+        restart=command['restartIfKilled']
+        need(isinstance(restart,dict) and set(restart)=={'times','withinMs'} and whole(restart['times'],0,MAX_ATTEMPTS) and whole(restart['withinMs'],1,U32),'command_invalid')
+    elif action=='stop':need(set(command)=={'action','full'} and type(command['full']) is bool,'command_invalid')
+    elif action=='restore':need(set(command)=={'action','to'} and release(command['to']),'command_invalid')
+    elif action=='swap':
+        need(set(command)=={'action','to','order'} and release(command['to']) and isinstance(command['order'],dict),'command_invalid')
+        order=command['order']
+        need(set(order)=={'previous','proofWithinMs','exitsBeforeProof','restoreOn'}
+             and release(order['previous']) and order['previous']!=command['to']
+             and whole(order['proofWithinMs'],1,MAX_PROOF_WITHIN_MS) and whole(order['exitsBeforeProof'],1,MAX_ATTEMPTS)
+             and isinstance(order['restoreOn'],list) and order['restoreOn']
+             and all(isinstance(item,str) and item in TRIGGERS for item in order['restoreOn']),'order_invalid')
+    else:need(False,'command_invalid')
+    return frame
+
+def why_it_ended(code,stage,out_of_memory=False):
+    """What an exit before the proof says about the version, in the order's
+    words, or None when it says nothing: a stop on request, a kill, no memory,
+    or a runtime that could not reach the server."""
+    if code==0 or out_of_memory or (code<0 and -code not in OWN_FAULT):return None
+    if code in (126,127):return 'cannot-exec'
+    # The runtime's first act is to say that it started; the launcher and its
+    # harness gate run before that.
+    if stage is None and code>0:return 'launcher-refused'
+    return None if stage=='waiting-for-server' else 'exited-before-proof'
+
+def file_identity(path):
+    try:meta=os.stat(path)
+    except OSError:return None
+    return '%d:%d'%(meta.st_dev,meta.st_ino)
+
+def out_of_memory_kills():
+    """Of this service's cgroup so far; None when this machine cannot tell."""
+    try:
+        group=[line[3:] for line in Path('/proc/self/cgroup').read_text().splitlines() if line.startswith('0::')][0]
+        events=Path('/sys/fs/cgroup'+group.rstrip('/')+'/memory.events').read_text()
+        return int(dict(line.split() for line in events.splitlines())['oom_kill'])
+    except (OSError,ValueError,IndexError,KeyError):return None
+
+class StandingOrder:
+    """The server's decision, made before a swap, about when the previous
+    version comes back. This only counts and compares; `Supervisor` acts.
+
+    Files in <data>/runtime-updates: `order.json` is this record, and the
+    runtime leaves its own rollback alone while `supervisorNonce` is that of
+    the resident supervisor. `proof.json` is the runtime's: the stage its
+    start reached (`started`, `waiting-for-server`, `proven`)."""
+    def __init__(self,root,nonce):
+        self.path=root/'order.json';self.proof_path=root/'proof.json';self.nonce=nonce;self.looked=None;self.silent=0.0
+        try:self.record=self.checked(read_json(self.path,owner=os.getuid()))
+        except (OSError,ValueError,Rejected):self.record=None
+        # A new resident takes the order over.
+        if self.record:self.save()
+    @staticmethod
+    def checked(record):
+        if not isinstance(record,dict):return None
+        frame=parse_command(record.get('frame'))
+        require(frame['command']['action']=='swap' and whole(record.get('exits'),0,U32) and type(record.get('swapped')) is bool
+                and whole(record.get('acceptedAt'),0,2**53) and record.get('outcome') in ('in-progress','proven','restored','failed'),'order_record_invalid')
+        return record
+    def save(self):
+        self.path.parent.mkdir(mode=0o700,exist_ok=True)
+        self.record['supervisorNonce']=self.nonce;atomic(self.path,self.record)
+    @property
+    def epoch(self):return self.record['frame']['epoch'] if self.record else 0
+    @property
+    def step(self):return self.record['frame']['stepId']
+    @property
+    def command(self):return self.record['frame']['command']
+    @property
+    def order(self):return self.command['order']
+    def active(self):return self.record is not None and self.record['outcome']=='in-progress'
+    def accept(self,frame):
+        require(frame['epoch']>=self.epoch,'runtime_supervisor_fenced')
+        if self.record and self.step==frame['stepId']:
+            require(self.command==frame['command'],'runtime_supervisor_operation_conflict')
+            return 'accepted' if self.active() else 'done'
+        # Half a swap is no version at all: it ends before another begins.
+        require(not(self.active() and self.record['swapped']),'runtime_supervisor_runtime_busy')
+        self.record=dict(frame=frame,acceptedAt=int(time.time()*1000),swapped=False,exits=0,outcome='in-progress');self.save()
+        return 'accepted'
+    def begun(self):self.record['swapped']=True;self.new_start();self.save()
+    def new_start(self):self.silent=0.0;self.looked=None
+    def settle(self,outcome,because=None):
+        self.record['outcome']=outcome
+        if because:self.record['restoredBecause']=because
+        self.save();log('runtime_update_order_settled',stepId=self.step,outcome=outcome,because=because)
+    def stage(self,pid,binary):
+        """How far the running start of `binary` got, and when, or (None,None).
+        A swap keeps the process, so the executable is part of the answer."""
+        try:proof=read_json(self.proof_path,owner=os.getuid())
+        except (OSError,ValueError):return None,None
+        if not isinstance(proof,dict) or proof.get('pid')!=pid or proof.get('executable')!=file_identity(binary):return None,None
+        return (proof.get('stage'),proof.get('at')) if proof.get('stage') in ('started','waiting-for-server','proven') else (None,None)
+    def overdue(self,stage):
+        """Counts the time this start spends short of its proof. A server that
+        cannot be reached stops the count: the version has nothing to do with it."""
+        now=time.monotonic();since=self.looked;self.looked=now
+        if since is None or stage=='waiting-for-server':return False
+        self.silent+=min(now-since,LOOK_COUNTS_SECONDS)
+        return self.silent*1000>=self.order['proofWithinMs']
+    def count(self,reason):
+        """Whether this exit is the one the order restores on."""
+        if reason=='exited-before-proof':
+            self.record['exits']+=1;self.save()
+            if self.record['exits']<self.order['exitsBeforeProof']:return False
+        return reason in self.order['restoreOn']
+
 class Supervisor:
     def __init__(self,data,checkout,status_root,launcher,binary,recovery_root=None,recovery_launcher=None,update_state=UPDATE_STATE,update_helper=UPDATE_HELPER,update_layout='auto'):
         self.data=data;self.checkout=checkout;self.status_root=status_root;self.launcher=launcher;self.binary=binary
@@ -186,11 +333,17 @@ class Supervisor:
         self.rollbacks_path=data/'cloud-runtime-supervisor-update-rollbacks.json'
         self.rollbacks=load_private(self.rollbacks_path) if self.rollbacks_path.exists() else {}
         self.socket_path=self.ipc/'control.sock'
+        self.standing=StandingOrder(data/'runtime-updates',self.nonce)
+        # Of the running start: when, the starts of its version since this
+        # supervisor began, and the out-of-memory kills before it. `overdue`
+        # is a child ended for not proving itself in time.
+        self.started_at=None;self.starts={};self.memory_kills=None;self.overdue=None;self.hashed=None
         self.relaunch_marker=status_root/RELAUNCH_MARKER
         self.base_env={key:value for key,value in os.environ.items() if key in INHERIT}
         self.base_env.update(HOME=str(data.parent),USER=pwd.getpwuid(os.getuid()).pw_name,
             ZUSE_USER_DATA=str(data),ZUSE_CLOUD_WORKSPACE_ROOT=str(checkout),
-            ZUSE_WORKSPACE_RUNTIME_STATUS_DIR=str(status_root),ZUSE_RUNTIME_BINARY=str(binary))
+            ZUSE_WORKSPACE_RUNTIME_STATUS_DIR=str(status_root),ZUSE_RUNTIME_BINARY=str(binary),
+            ZUSE_SUPERVISOR_CONTROLLER_VERSION=str(CONTROLLER_VERSION))
     def reap(self):
         while True:
             try:pid,status=os.waitpid(-1,os.WNOHANG)
@@ -202,7 +355,63 @@ class Supervisor:
     def alive(self):return self.child is not None and self.child.poll() is None
     def ping(self):
         self.reap()
-        return dict(version=VERSION,publicationStopVersion=1,relaunchVersion=1,repairVersion=1 if self.repair_module else None,recreationVersion=1 if self.recreation_module else None,bootNonce=self.nonce,residentPid=os.getpid(),bound=self.record is not None,**({'binding':{k:self.record['identity'].get(k) for k in ('version','workspaceId','generation','storageIncarnationId','apiUrl')}} if self.record else {}),childAlive=self.alive(),recoveryAlive=any(child.poll() is None for child in self.recoveries.values()),childPid=self.child.pid if self.alive() else None)
+        return dict(version=VERSION,publicationStopVersion=1,relaunchVersion=1,controllerVersion=CONTROLLER_VERSION,repairVersion=1 if self.repair_module else None,recreationVersion=1 if self.recreation_module else None,bootNonce=self.nonce,residentPid=os.getpid(),bound=self.record is not None,**({'binding':{k:self.record['identity'].get(k) for k in ('version','workspaceId','generation','storageIncarnationId','apiUrl')}} if self.record else {}),childAlive=self.alive(),recoveryAlive=any(child.poll() is None for child in self.recoveries.values()),childPid=self.child.pid if self.alive() else None)
+    # --------------------------------------------------------- the server's commands
+    def control(self,request):
+        """Answers a command. A refusal carries its code and the step it is for."""
+        require(set(request)=={'version','action','frame'} and request['version']==VERSION,'supervisor_request_invalid')
+        frame=request['frame']
+        try:
+            parse_command(frame)
+            require(self.record is not None and self.record['identity']['generation']==frame['generation'],'runtime_supervisor_fenced')
+            require(frame['command']['action']=='swap','computer_control_action_not_served')
+            require(self.rollback_wait is None,'runtime_supervisor_update_rollback_in_progress')
+            require(not any(r.get('phase')!='ready' for r in self.repairs.values()),'runtime_supervisor_repair_in_progress')
+            return dict(version=VERSION,stepId=frame['stepId'],status=self.standing.accept(frame))
+        except Rejected as error:
+            step=frame.get('stepId') if isinstance(frame,dict) else None
+            if not(isinstance(step,str) and STEP_ID.fullmatch(step)):raise
+            return dict(version=VERSION,stepId=step,status='refused',code=str(error))
+    def installed_sha256(self):
+        """Of the installed binary; read again only when the file changed."""
+        try:meta=os.stat(self.binary)
+        except OSError:return None
+        key=(meta.st_dev,meta.st_ino,meta.st_size,meta.st_mtime_ns)
+        if self.hashed is None or self.hashed[0]!=key:
+            try:self.hashed=(key,file_sha256(self.binary))
+            except OSError:return None
+        return self.hashed[1]
+    def exit_facts(self,stage):
+        code=self.child.returncode;fact=dict(signal=-code) if code<0 else dict(code=code)
+        if code<0:
+            kills=self.out_of_memory()
+            if kills is not None:fact['outOfMemory']=kills
+        elif code and stage is None and self.standing.active() and self.standing.record['swapped'] and code not in (126,127):
+            fact['refusal']='launcher_harness_release_refused'
+        return fact
+    def out_of_memory(self):
+        """Whether the child was killed for memory; None when unknown."""
+        now=out_of_memory_kills()
+        if now is None or self.memory_kills is None:return None
+        return self.child is not None and self.child.returncode==-signal.SIGKILL and now>self.memory_kills
+    def facts(self):
+        self.reap()
+        require(self.record is not None,'runtime_supervisor_unbound')
+        runtime=dict(state='not-started',startsThisBoot=self.starts.get(file_identity(self.binary),0))
+        sha=self.installed_sha256()
+        if sha:runtime['sha256']=sha
+        if self.child is not None:
+            stage,at=self.standing.stage(self.child.pid,self.binary)
+            runtime['startedAt']=self.started_at
+            if stage=='proven' and type(at) is int:runtime['localProofAt']=at
+            if not self.alive():runtime.update(state='exited',exit=self.exit_facts(stage))
+            elif os.path.lexists(self.data/'.runtime-memory'/'wake.sock'):runtime['state']='parked'
+            else:runtime['state']='running' if stage=='proven' else 'starting'
+        found=dict(version=VERSION,bootNonce=self.nonce,generation=self.record['identity']['generation'],epoch=self.standing.epoch,runtime=runtime)
+        if self.standing.record:
+            order=self.standing;found['swap']=dict(stepId=order.step,to=order.command['to'],previous=order.order['previous'],outcome=order.record['outcome'],
+                **({'restoredBecause':order.record['restoredBecause']} if 'restoredBecause' in order.record else {}))
+        return found
     def publication_stop(self,request):
         # Only clean, credential-free builders may end this resident. This is
         # deliberately separate from retained-task pause/repair/recovery.
@@ -300,6 +509,9 @@ class Supervisor:
         try:self.child=subprocess.Popen([str(self.launcher),'--foreground'],env=env,stdin=subprocess.DEVNULL,stdout=log,stderr=log,preexec_fn=lambda:child_session(parent),close_fds=True)
         finally:os.close(log)
         self.launch_env=dict(env)
+        self.started_at=int(time.time()*1000);self.memory_kills=out_of_memory_kills()
+        version=file_identity(self.binary);self.starts[version]=self.starts.get(version,0)+1
+        self.standing.new_start()
         # Same boot only: after a reboot or restore the server's resume owns the
         # launch. Best effort; without it a restarted supervisor waits as before.
         boot=boot_id()
@@ -396,8 +608,10 @@ class Supervisor:
     def watch_update(self):
         """Roll back an update whose new runtime died before it proved healthy,
         then relaunch the previous runtime ONCE. A killed runtime outside an
-        update is relaunched by watch_runtime."""
+        update is relaunched by watch_runtime. A swap the server gave an order
+        for is judged by that order instead."""
         if self.rollback_wait:return self.finish_rollback()
+        if self.standing.active() and self.follow_order():return
         child=self.child
         if child is None or child.returncode is None or child is self.observed:return
         self.observed=child
@@ -409,9 +623,11 @@ class Supervisor:
         # One rollback (and one relaunch) per update: a restored runtime that
         # also dies is left to normal recovery.
         if probation is None or probation['updateId'] in self.rollbacks:return
+        self.roll_back(probation,child)
+    def roll_back(self,probation,child,because=None):
         update=probation['updateId']
         self.update_owned=child
-        self.rollbacks[update]=dict(sha256=probation['sha256'],layout=probation['layout'],exitCode=child.returncode,phase='rolling-back',at=int(time.time()))
+        self.rollbacks[update]=dict(sha256=probation['sha256'],layout=probation['layout'],exitCode=child.returncode,phase='rolling-back',at=int(time.time()),**({'because':because} if because else {}))
         self.rollbacks=dict(list(self.rollbacks.items())[-8:]);atomic(self.rollbacks_path,self.rollbacks)
         print(json.dumps(dict(event='runtime_update_watchdog_rollback',updateId=update,exitCode=child.returncode)),file=sys.stderr,flush=True)
         if probation['layout']=='owned':
@@ -422,6 +638,40 @@ class Supervisor:
         # The root helper's path unit runs on rollback.json and restores `previous`.
         atomic(updates/'rollback.json',dict(updateId=update,sha256=probation['sha256']))
         self.rollback_wait=dict(updateId=update,deadline=time.monotonic()+UPDATE_ROLLBACK_WAIT)
+    def follow_order(self):
+        """One look at the swap the standing order is about. False: it has not
+        begun, so whatever happens now is not about it."""
+        order=self.standing;child=self.child
+        probation=self.update_probation()
+        ours=probation is not None and probation['updateId']==order.step and probation['sha256']==order.command['to']
+        if not order.record['swapped']:
+            if not ours:
+                if int(time.time()*1000)-order.record['acceptedAt']>ORDER_UNUSED_MS:order.settle('failed')
+                return False
+            # The runtime replaced itself in place: a start of the new version.
+            order.begun();version=file_identity(self.binary);self.starts[version]=self.starts.get(version,0)+1
+        elif not ours:
+            # The runtime committed it, or could not start it and put the
+            # previous version back itself.
+            order.settle('proven' if self.installed_sha256()==order.command['to'] else 'restored');return False
+        if child is None:return True
+        stage,_=order.stage(child.pid,self.binary)
+        if stage=='proven':order.settle('proven');return False
+        if self.alive():
+            if order.overdue(stage) and 'no-proof-in-time' in order.order['restoreOn'] and self.overdue is not child:
+                self.overdue=child;log('runtime_update_not_proven_in_time',stepId=order.step)
+                try:os.killpg(child.pid,signal.SIGKILL)
+                except ProcessLookupError:pass
+            return True
+        if child is self.observed:return True
+        self.observed=child
+        if child.returncode==0 or self.stopping or any(r.get('phase')!='ready' for r in self.repairs.values()):return True
+        # From here on this exit is the order's, not watch_runtime's.
+        self.relaunch_judged=child
+        because='no-proof-in-time' if child is self.overdue else why_it_ended(child.returncode,stage,self.out_of_memory())
+        if because and order.count(because) and order.step not in self.rollbacks:self.roll_back(probation,child,because)
+        else:self.schedule_relaunch(because or 'not-the-version',exitCode=child.returncode)
+        return True
     def finish_rollback(self):
         update=self.rollback_wait['updateId']
         try:result=read_json(self.update_state/'result.json')
@@ -432,6 +682,7 @@ class Supervisor:
             self.rollback_wait=None;return self.rollback_done(update,'unconfirmed')
     def rollback_done(self,update,outcome):
         record=self.rollbacks[update];record['phase']=outcome
+        if outcome=='rolled-back' and self.standing.active() and self.standing.step==update:self.standing.settle('restored',record.get('because'))
         if outcome=='rolled-back' and self.launch_env is not None and not self.alive():
             if self.repair_module is not None:self.repair_module.retire_owned(os.getpid())
             env=dict(self.launch_env)
@@ -564,6 +815,8 @@ class Supervisor:
         return dict(version=VERSION,operationId=operation,workspaceId=identity['workspaceId'],generation=identity['generation'],storageIncarnationId=identity['storageIncarnationId'],phase=record['phase'],originalChildPid=record.get('originalChildPid'),childPid=record.get('childPid'),graceful=record.get('graceful',False),**({'recovery':record['recovery']} if 'recovery' in record else {}))
     def handle(self,request):
         if request=={'version':VERSION,'action':'ping'}:return self.ping()
+        if request=={'version':VERSION,'action':'facts'}:return self.facts()
+        if isinstance(request,dict) and request.get('action')=='control':return self.control(request)
         if isinstance(request,dict) and request.get('action')=='publication-stop':return self.publication_stop(request)
         if isinstance(request,dict) and request.get('action')=='prepare-recreation':
             require(self.recreation_module is not None,'runtime_recreation_unavailable')

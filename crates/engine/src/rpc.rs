@@ -124,6 +124,10 @@ struct ListModelsParams {
     harness: HarnessId,
     #[serde(default)]
     force: bool,
+    /// Also return the models turned off in Settings, marked `hidden`. A
+    /// chat already on one still needs its reasoning levels and options.
+    #[serde(default)]
+    include_hidden: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -4704,7 +4708,7 @@ impl EngineRpc {
                 if p.harness == HarnessId::ClaudeProxy {
                     let models = self.agent_accounts.claude_proxy_models().await;
                     let models = models.map_err(|e| RpcError::Failed(e.to_string()))?;
-                    return RpcReply::value(&self.registry.apply_model_prefs(p.harness, models));
+                    return self.listed_models(p.harness, models, p.include_hidden);
                 }
                 let lease = std::sync::Arc::new(self.registry.execution_lease(p.harness).await);
                 let harness = self
@@ -4728,7 +4732,7 @@ impl EngineRpc {
                         models.iter().map(|model| model.id.clone()),
                     );
                 }
-                RpcReply::value(&self.registry.apply_model_prefs(p.harness, models))
+                self.listed_models(p.harness, models, p.include_hidden)
             }
             methods::LIST_PROVIDER_MODELS | methods::SET_PROVIDER_MODELS => {
                 #[derive(Deserialize)]
@@ -4744,18 +4748,27 @@ impl EngineRpc {
                 let prefs = self.registry.model_prefs().cloned().ok_or_else(|| {
                     RpcError::Failed("Model settings are unavailable here.".into())
                 })?;
-                if method == methods::SET_PROVIDER_MODELS {
-                    let next = p
-                        .prefs
-                        .ok_or_else(|| RpcError::Failed("prefs required".into()))?;
-                    prefs
-                        .set(p.harness, next)
-                        .map_err(|e| RpcError::Failed(e.to_string()))?;
-                }
+                let next = if method == methods::SET_PROVIDER_MODELS {
+                    Some(
+                        p.prefs
+                            .ok_or_else(|| RpcError::Failed("prefs required".into()))?,
+                    )
+                } else {
+                    None
+                };
+                // Saved against the catalog: a model that starts off and is
+                // not in the list of hidden ones was turned on.
+                let reply = |catalog: Vec<zuse_protocol::Model>| {
+                    if let Some(next) = next {
+                        prefs
+                            .set(p.harness, next, &catalog)
+                            .map_err(|e| RpcError::Failed(e.to_string()))?;
+                    }
+                    RpcReply::value(&prefs.entries(p.harness, &catalog))
+                };
                 if p.harness == HarnessId::ClaudeProxy {
                     let catalog = self.agent_accounts.claude_proxy_models().await;
-                    let entries = prefs.entries(p.harness, &catalog.unwrap_or_default());
-                    return RpcReply::value(&entries);
+                    return reply(catalog.unwrap_or_default());
                 }
                 let lease = std::sync::Arc::new(self.registry.execution_lease(p.harness).await);
                 let harness = self
@@ -4772,7 +4785,7 @@ impl EngineRpc {
                 )
                 .await
                 .unwrap_or_default();
-                RpcReply::value(&prefs.entries(p.harness, &catalog))
+                reply(catalog)
             }
             methods::GET_CLAUDE_CONNECTION => {
                 RpcReply::value(&self.agent_accounts.get_claude_connection().await)
@@ -7935,6 +7948,73 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn old_models_are_listed_only_once_turned_on_in_settings() {
+        let temp = tempfile::tempdir().unwrap();
+        let registry = std::sync::Arc::new(HarnessRegistry::new());
+        registry.register(std::sync::Arc::new(
+            zuse_providers::claude::ClaudeHarness::new(),
+        ));
+        registry.pin_models(
+            HarnessId::ClaudeCode,
+            zuse_providers::claude::catalog::static_models(),
+        );
+        let core = crate::EngineCore::assemble_with_profile(
+            crate::EngineProfile::local(temp.path()).unwrap(),
+            registry,
+            HarnessId::ClaudeCode,
+            None,
+        )
+        .unwrap();
+        let rpc = core.rpc_service();
+        let call = async |method: &str, params: serde_json::Value| -> Vec<serde_json::Value> {
+            let RpcReply::Value(rows) = rpc.handle(method, params).await.unwrap() else {
+                panic!("a model list is one reply")
+            };
+            serde_json::from_value(rows).unwrap()
+        };
+        let ids = |rows: &[serde_json::Value], hidden: bool| -> Vec<String> {
+            rows.iter()
+                .filter(|row| (row["hidden"] == true) == hidden)
+                .map(|row| row["id"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        let list = serde_json::json!({"harness": "claude-code"});
+        let current = [
+            "claude-fable-5-2",
+            "claude-opus-5-6",
+            "claude-opus-5-5",
+            "claude-sonnet-5-6",
+            "claude-sonnet-5-5",
+        ];
+        assert_eq!(
+            ids(&call(methods::LIST_MODELS, list.clone()).await, false),
+            current
+        );
+        let all = call(
+            methods::LIST_MODELS,
+            serde_json::json!({"harness": "claude-code", "includeHidden": true}),
+        )
+        .await;
+        assert_eq!(ids(&all, false), current);
+        assert!(ids(&all, true).contains(&"claude-opus-4-8".to_owned()));
+
+        // Settings sends back every row it shows as off, minus the one switched on.
+        let settings = call(methods::LIST_PROVIDER_MODELS, list.clone()).await;
+        let mut hidden = ids(&settings, true);
+        hidden.retain(|id| id != "claude-opus-4-8");
+        call(
+            methods::SET_PROVIDER_MODELS,
+            serde_json::json!({
+                "harness": "claude-code", "prefs": {"hidden": hidden, "custom": []},
+            }),
+        )
+        .await;
+        let shown = ids(&call(methods::LIST_MODELS, list).await, false);
+        assert!(shown.contains(&"claude-opus-4-8".to_owned()));
+        assert_eq!(shown.len(), current.len() + 1);
+    }
+
+    #[tokio::test]
     async fn config_contract_rejects_stale_permissions_and_tracks_only_selected_configuration() {
         let temp = tempfile::tempdir().unwrap();
         let core = crate::EngineCore::assemble_with_profile(
@@ -8124,6 +8204,34 @@ fn read_connected_computers(
 }
 
 impl EngineRpc {
+    /// A `ListModels` reply: the models Settings offers, plus (when asked)
+    /// the ones turned off there, each marked `hidden`.
+    fn listed_models(
+        &self,
+        harness: HarnessId,
+        models: Vec<zuse_protocol::Model>,
+        include_hidden: bool,
+    ) -> Result<RpcReply, RpcError> {
+        let (shown, hidden) = self.registry.split_model_prefs(harness, models);
+        if !include_hidden {
+            return RpcReply::value(&shown);
+        }
+        let mut rows = Vec::with_capacity(shown.len() + hidden.len());
+        for (model, is_hidden) in shown
+            .iter()
+            .map(|model| (model, false))
+            .chain(hidden.iter().map(|model| (model, true)))
+        {
+            let mut row =
+                serde_json::to_value(model).map_err(|e| RpcError::Failed(e.to_string()))?;
+            if is_hidden {
+                row["hidden"] = true.into();
+            }
+            rows.push(row);
+        }
+        RpcReply::value(&rows)
+    }
+
     /// The harness catalog with each login-bound agent's sign-in state, so
     /// the composer can leave out agents that would only fail.
     async fn descriptors_with_logins(&self) -> Vec<crate::registry::HarnessDescriptor> {

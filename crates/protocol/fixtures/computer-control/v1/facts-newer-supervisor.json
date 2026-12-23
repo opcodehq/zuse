@@ -1,0 +1,25 @@
+{
+  "kind": "facts",
+  "cause": null,
+  "newerPeer": true,
+  "frame": {
+    "version": 1,
+    "bootNonce": "nonce",
+    "generation": 3,
+    "epoch": 41,
+    "runtime": {
+      "state": "hibernating",
+      "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "startsThisBoot": 1,
+      "mood": "calm"
+    },
+    "swap": {
+      "stepId": "step-7f",
+      "to": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "previous": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "outcome": "paused",
+      "restoredBecause": "cosmic-ray"
+    },
+    "weather": "rain"
+  }
+}

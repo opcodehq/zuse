@@ -15,7 +15,7 @@ const NOTIFY_FUNCTION: &str = "CREATE OR REPLACE FUNCTION zuse_cloud_notify_work
 /// Other worker sources read by the one due-time statement.
 const DUE_SOURCES: &str = "
 CREATE TABLE zuse_rust_task_command_drains(workspace_id text, session_id text, next_attempt_at bigint NOT NULL);
-CREATE TABLE zuse_rust_computer_recreations(operation_id text PRIMARY KEY, phase text NOT NULL, due_at bigint NOT NULL);
+CREATE TABLE zuse_rust_computer_recreations(operation_id text PRIMARY KEY, workspace_id text, phase text NOT NULL, due_at bigint NOT NULL);
 CREATE TABLE cloud_machine_images(image_id text PRIMARY KEY, state text NOT NULL, next_attempt_at bigint NOT NULL, lease_expires_at bigint);
 ";
 const MIGRATION_0050: &str = include_str!("../../../migrations/0050_archive_machine_deletion.sql");

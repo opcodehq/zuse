@@ -72,6 +72,7 @@ impl RuntimeControl {
                 AND o.backend='rust' AND o.generation::text=w.request_config->>'runtimeGeneration'
              JOIN cloud_managed_bases b ON b.provider=w.provider AND b.release_id=w.managed_release_id
              WHERE w.state='ready' AND w.desired_state='ready' AND w.runtime_state='online'
+                AND w.request_config->'rustComputerController' IS NULL
                 AND COALESCE((w.request_config->>'rustRuntimeGateNeedsRecreation')::boolean,false)=false
                 AND w.provider IN ('boxd','boat','prized') AND w.provider_sandbox_id IS NOT NULL
                 AND (w.request_config->>'rustRuntimeGateInstallerVersion' IS DISTINCT FROM '2' OR COALESCE((w.request_config->>'rustRuntimeGateRetryAfter')::bigint,0) <= $2)

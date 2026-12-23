@@ -44,6 +44,7 @@ pub mod machine_setup;
 pub mod managed_connection;
 pub mod messages;
 pub mod methods;
+pub mod model_defaults;
 pub mod model_maker;
 pub mod model_names;
 pub mod model_offer;
@@ -136,6 +137,7 @@ pub mod list_delta;
 pub mod simulators;
 pub mod slack;
 
+pub mod computer_control;
 pub mod computer_tasks;
 pub mod workspace_automation;
 

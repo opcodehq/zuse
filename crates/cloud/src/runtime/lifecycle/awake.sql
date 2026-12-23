@@ -67,5 +67,7 @@ WHERE ($1::text[] IS NULL OR w.account_id=ANY($1))
   AND w.state IN ('provisioning','setup','ready','pausing')
   AND w.desired_state IN ('ready','paused')
   AND w.provider_sandbox_id IS NOT NULL
+  -- The computer controller sleeps its own computers.
+  AND w.request_config->'rustComputerController' IS NULL
   AND w.request_config#>>'{cloudMailboxLifecyclePending,action}' IS DISTINCT FROM 'delete'
   AND w.request_config#>>'{cloudMailboxLifecycleDelivered,action}' IS DISTINCT FROM 'delete'

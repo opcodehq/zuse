@@ -298,7 +298,7 @@ impl RuntimeControl {
         }
     }
 
-    pub(super) async fn lifecycle_step(
+    pub(in crate::runtime) async fn lifecycle_step(
         &self,
         provider: &dyn RetainedProvider,
         job: &jobs::Job,

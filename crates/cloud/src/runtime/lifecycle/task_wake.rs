@@ -99,7 +99,7 @@ impl RuntimeControl {
     /// Wake a paused computer for queued messages, in the caller's
     /// transaction. Same rule as the Resume button: a resume that could not
     /// start the computer may simply be tried again.
-    pub(super) async fn start_task_wake_tx(
+    pub(in crate::runtime) async fn start_task_wake_tx(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         row: &Value,

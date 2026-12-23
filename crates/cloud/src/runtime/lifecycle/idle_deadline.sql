@@ -23,6 +23,8 @@ JOIN zuse_rust_control_owners o
 LEFT JOIN LATERAL (SELECT max(x.updated_at) AS updated_at FROM zuse_rust_task_command_execution x WHERE x.workspace_id=w.workspace_id) e ON true
 WHERE ($1::text[] IS NULL OR w.account_id=ANY($1))
   AND w.state='ready' AND w.desired_state='ready' AND w.runtime_state='online'
+  -- The computer controller sleeps its own computers.
+  AND w.request_config->'rustComputerController' IS NULL
   AND w.request_config->>'commandDeliveryMode'=$3
   AND w.request_config->>'rustCommandAdmissionVersion'='2'
   AND w.request_config->>'rustCommandMailboxEnabled'='true'
