@@ -107,6 +107,8 @@ pub(super) struct World<'a> {
     /// Messages each client may still write.
     pub budget: usize,
     sleeps: u32,
+    /// Each act as it first left its client: a resend carries the same bytes.
+    acts: BTreeMap<String, wire::Request>,
 }
 
 impl<'a> World<'a> {
@@ -151,6 +153,7 @@ impl<'a> World<'a> {
             steps: 0,
             budget: 3,
             sleeps: 0,
+            acts: BTreeMap::new(),
         }
     }
 
@@ -562,7 +565,7 @@ impl<'a> World<'a> {
                     }
                     Packet::Act {
                         message, act, key, ..
-                    } => server::act(&control, &ids, message, act, key, now).await,
+                    } => server::act(&control, &ids, message, act, key, now, &mut self.acts).await,
                 };
                 let heard = match &reply {
                     Reply::Receipt(_) => "receipt",
@@ -574,6 +577,10 @@ impl<'a> World<'a> {
                         did.submit = Some((submit.message_id.clone(), heard));
                         if let Reply::Receipt(receipt) = &reply {
                             let known = self.model.known.get_mut(&submit.message_id).unwrap();
+                            if !known.accepted {
+                                // The bytes that arrived first are the message.
+                                known.text = submit.content.text.clone();
+                            }
                             known.accepted = true;
                             known.cancelled |=
                                 receipt.state == zuse_protocol::messages::MessageState::Cancelled;

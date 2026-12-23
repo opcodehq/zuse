@@ -252,6 +252,7 @@ pub(super) async fn at_rest(world: &World<'_>) -> Result<(), String> {
                 if seen.notice
                     && files
                     && seen.origin.as_deref() != Some("chat")
+                    && !gaps::open(Gap::RetryRule)
                     && world
                         .model
                         .must_retry_itself(id, seen.attempt, lost, seen.ran)

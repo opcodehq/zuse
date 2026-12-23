@@ -97,7 +97,15 @@ pub(super) async fn act(
     act: &Act,
     key: &str,
     now: i64,
+    sent: &mut BTreeMap<String, wire::Request>,
 ) -> Reply {
+    if let Some(request) = sent.get(key) {
+        return reply(
+            control
+                .task_command_submit(&ids.workspace, &ids.access(), request.clone(), now)
+                .await,
+        );
+    }
     let action = match &act.verb {
         Verb::Cancel => {
             // Today's request names the waiting row's revision.
@@ -123,6 +131,7 @@ pub(super) async fn act(
         wake: wire::WakePolicy::PreserveSleep,
         action,
     };
+    sent.insert(key.into(), request.clone());
     reply(
         control
             .task_command_submit(&ids.workspace, &ids.access(), request, now)
