@@ -166,11 +166,7 @@ fn each_message_transition_has_exactly_one_writer() {
             "queued",
             &["carried_back_tx", "retry_tx", "waiting_tx"],
         ),
-        (
-            "queue",
-            "claimed",
-            &["sent_at_once_tx", "sent_tx"],
-        ),
+        ("queue", "claimed", &["sent_at_once_tx", "sent_tx"]),
         ("queue", "carried", &["carry_tx"]),
         ("queue", "deleted", &["carried_away_tx", "remove_tx"]),
         ("execution", "queued", &["attempt_tx"]),

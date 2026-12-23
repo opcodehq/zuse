@@ -165,7 +165,15 @@ async fn one_record_however_often_it_is_asked(
     // The launch asked again.
     let mut tx = pool.begin().await.unwrap();
     control
-        .accept_launch_tx(&mut tx, &row, access, &intent, Origin::Launch, None, now + 1)
+        .accept_launch_tx(
+            &mut tx,
+            &row,
+            access,
+            &intent,
+            Origin::Launch,
+            None,
+            now + 1,
+        )
         .await
         .unwrap();
     tx.commit().await.unwrap();
@@ -351,8 +359,13 @@ async fn an_automations_computer_names_it_on_the_first_message_only(
         json!({"name":"Nightly (automation)"})
     );
     // The first turn ended; the next message is sealed for the same computer.
-    sqlx::query("UPDATE zuse_rust_task_command_execution SET state='completed' WHERE workspace_id=$1")
-        .bind(id).execute(pool).await.unwrap();
+    sqlx::query(
+        "UPDATE zuse_rust_task_command_execution SET state='completed' WHERE workspace_id=$1",
+    )
+    .bind(id)
+    .execute(pool)
+    .await
+    .unwrap();
     sqlx::query("UPDATE zuse_rust_mailbox_commands SET state='applied',ever_leased=true WHERE workspace_id=$1")
         .bind(id).execute(pool).await.unwrap();
     let next = super::runtime_outdated::run(id, "launch-automation-next", &[], false);

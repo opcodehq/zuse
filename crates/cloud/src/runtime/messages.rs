@@ -19,6 +19,8 @@ use super::*;
 use zuse_protocol::cloud_task_commands as wire;
 
 mod accept;
+#[cfg(test)]
+mod accept_lint;
 pub(in crate::runtime) mod held;
 mod parts;
 mod promote;
@@ -27,8 +29,6 @@ mod retry;
 mod settings;
 mod state;
 pub(in crate::runtime) mod transitions;
-#[cfg(test)]
-mod accept_lint;
 #[cfg(test)]
 mod writers_lint;
 

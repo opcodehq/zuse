@@ -4,8 +4,8 @@
 //! controls that carry no message. A new caller fails until it is listed,
 //! which is the moment to ask why it is not a call to `accept_message`.
 use super::writers_lint::{sources, test_only};
-use std::{collections::BTreeSet, path::Path};
 use quote::ToTokens;
+use std::{collections::BTreeSet, path::Path};
 use syn::visit::Visit;
 
 /// The one SQL statement that hands a computer a command.
@@ -101,7 +101,10 @@ const ALLOWED: &[(&str, &[(&str, &str)])] = &[
     ),
     (
         "accept_tx",
-        &[("runtime/task_commands/admission.rs", "task_command_submit_tx")],
+        &[(
+            "runtime/task_commands/admission.rs",
+            "task_command_submit_tx",
+        )],
     ),
     // A conversation moving to another computer takes its waiting messages.
     ("carry_tx", &[("runtime/handoff.rs", "handoff_create")]),

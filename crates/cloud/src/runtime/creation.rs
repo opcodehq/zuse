@@ -1570,8 +1570,16 @@ impl RuntimeControl {
                 } else {
                     Origin::Launch
                 };
-                self.accept_launch_tx(&mut tx, &row, access, &admission, origin, slack_request, now)
-                    .await?;
+                self.accept_launch_tx(
+                    &mut tx,
+                    &row,
+                    access,
+                    &admission,
+                    origin,
+                    slack_request,
+                    now,
+                )
+                .await?;
             }
             tx.commit().await?;
             super::lifecycle::wakeup::send();

@@ -302,7 +302,15 @@ async fn v2_initial_write_is_atomic_under_the_actual_restricted_role() {
         now,
     )
     .await;
-    launch::exercise(&control, &application, &access, &master, |id| plan(id, false), now).await;
+    launch::exercise(
+        &control,
+        &application,
+        &access,
+        &master,
+        |id| plan(id, false),
+        now,
+    )
+    .await;
     runtime_outdated::exercise(
         &control,
         &application,

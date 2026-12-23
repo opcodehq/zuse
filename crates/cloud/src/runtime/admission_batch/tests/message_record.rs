@@ -1639,7 +1639,10 @@ async fn a_chat_apps_lost_turn_runs_once_more_and_only_the_server_runs_it() {
     assert_eq!((done.state, done.attempt), (w::MessageState::Finished, 2));
     polled(launch()).await;
     drain(&f, f.now + 4).await;
-    assert!(lease(&f, f.now + 4).await.is_empty(), "once more, not twice");
+    assert!(
+        lease(&f, f.now + 4).await.is_empty(),
+        "once more, not twice"
+    );
     assert_eq!(count(&f, ran).await, 1);
 
     // A follow-up in its chat. Sent again by a worker pass that repeats, it
@@ -1674,7 +1677,10 @@ async fn a_chat_apps_lost_turn_runs_once_more_and_only_the_server_runs_it() {
     assert_eq!((done.state, done.attempt), (w::MessageState::Finished, 2));
     polled("cloud-chat-1".into()).await;
     drain(&f, f.now + 11).await;
-    assert!(lease(&f, f.now + 11).await.is_empty(), "once more, not twice");
+    assert!(
+        lease(&f, f.now + 11).await.is_empty(),
+        "once more, not twice"
+    );
     assert_eq!(count(&f, ran).await, 2);
     f.close().await;
 }
