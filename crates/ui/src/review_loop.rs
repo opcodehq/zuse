@@ -24,7 +24,6 @@ pub(crate) enum Scope {
 }
 
 pub(crate) struct ReviewLoopControl {
-    state: Entity<AppState>,
     scope: Scope,
     target: Option<String>,
     status: ReviewLoopStatus,
@@ -73,7 +72,6 @@ impl ReviewLoopControl {
         });
         let mut control = Self {
             engine: state.read(cx).engine().cloned(),
-            state,
             status: ReviewLoopStatus {
                 chat_id: String::new(),
                 settings: Default::default(),
