@@ -347,7 +347,9 @@ impl State {
     }
 
     fn read(&self, workspace: &str, session: &str, query: &BTreeMap<String, String>) -> Reply {
-        let since = query.get("since").and_then(|since| since.parse::<i64>().ok());
+        let since = query
+            .get("since")
+            .and_then(|since| since.parse::<i64>().ok());
         let ids: Option<Vec<&str>> = query.get("ids").map(|ids| ids.split(',').collect());
         let limit = query
             .get("limit")
@@ -559,7 +561,15 @@ impl State {
             }
             (
                 "POST",
-                ["v1", "cloud", "workspaces", workspace, "conversations", session, "messages"],
+                [
+                    "v1",
+                    "cloud",
+                    "workspaces",
+                    workspace,
+                    "conversations",
+                    session,
+                    "messages",
+                ],
             ) => {
                 let bytes = String::from_utf8_lossy(body).into_owned();
                 let Ok(submit) = serde_json::from_slice::<Submit>(body) else {
@@ -623,7 +633,15 @@ impl State {
             }
             (
                 "GET",
-                ["v1", "cloud", "workspaces", workspace, "conversations", session, "messages"],
+                [
+                    "v1",
+                    "cloud",
+                    "workspaces",
+                    workspace,
+                    "conversations",
+                    session,
+                    "messages",
+                ],
             ) => {
                 let fault = self.fault_for("read", None, None);
                 self.requests
@@ -704,8 +722,10 @@ fn serve(stream: TcpStream, state: &Mutex<State>) -> std::io::Result<()> {
     const CORS: &str = "Access-Control-Allow-Origin: *\r\nAccess-Control-Allow-Headers: *\r\nAccess-Control-Allow-Methods: GET, POST, PUT, OPTIONS\r\n";
     if method == "OPTIONS" {
         return stream.write_all(
-            format!("HTTP/1.1 204 No Content\r\n{CORS}Content-Length: 0\r\nConnection: close\r\n\r\n")
-                .as_bytes(),
+            format!(
+                "HTTP/1.1 204 No Content\r\n{CORS}Content-Length: 0\r\nConnection: close\r\n\r\n"
+            )
+            .as_bytes(),
         );
     }
     let outcome = state
@@ -966,13 +986,7 @@ mod tests {
     fn a_cancel_is_always_a_receipt_and_a_cancelled_id_never_runs() {
         let (port, _) = listen(0).unwrap();
         let act = |id: &str, body: Value| {
-            call(
-                port,
-                "POST",
-                &format!("{BASE}/{id}/act"),
-                &body.to_string(),
-            )
-            .unwrap()
+            call(port, "POST", &format!("{BASE}/{id}/act"), &body.to_string()).unwrap()
         };
         // Before its submit arrived.
         let (status, early) = act("m1", json!({"verb":"cancel"}));
@@ -985,12 +999,16 @@ mod tests {
         assert_eq!(act("m2", json!({"verb":"cancel"})).1["state"], "cancelled");
         // Started: the record stands.
         call(port, "POST", BASE, &submit("m3", "Three")).unwrap();
-        let advance = json!({"workspace":"ws-1","session":"s-1","messageId":"m3","state":"started"});
+        let advance =
+            json!({"workspace":"ws-1","session":"s-1","messageId":"m3","state":"started"});
         call(port, "POST", "/__fake/advance", &advance.to_string()).unwrap();
         assert_eq!(act("m3", json!({"verb":"cancel"})).1["state"], "started");
         // Other acts on a message nobody has are refused, for good.
         let (status, refused) = act("m9", json!({"verb":"retry"}));
-        assert_eq!((status, &refused["reason"]), (409, &json!("message-changed")));
+        assert_eq!(
+            (status, &refused["reason"]),
+            (409, &json!("message-changed"))
+        );
         let log = log(port);
         assert_eq!(log["cancelledUnseen"], json!(["m1"]));
         let states: Vec<&str> = log["accepted"]
@@ -1011,14 +1029,21 @@ mod tests {
         }
         let first = call(port, "GET", BASE, "").unwrap().1;
         assert_eq!(first["records"].as_array().unwrap().len(), 5);
-        assert_eq!((&first["revision"], &first["more"]), (&json!(5), &json!(false)));
-        let page = call(port, "GET", &format!("{BASE}?since=1&limit=2"), "").unwrap().1;
+        assert_eq!(
+            (&first["revision"], &first["more"]),
+            (&json!(5), &json!(false))
+        );
+        let page = call(port, "GET", &format!("{BASE}?since=1&limit=2"), "")
+            .unwrap()
+            .1;
         assert_eq!(page["more"], true);
         assert_eq!(page["revision"], 3);
         let rest = call(port, "GET", &format!("{BASE}?since=3"), "").unwrap().1;
         assert_eq!(rest["records"].as_array().unwrap().len(), 2);
         assert_eq!(rest["more"], false);
-        let named = call(port, "GET", &format!("{BASE}?ids=m0,m4"), "").unwrap().1;
+        let named = call(port, "GET", &format!("{BASE}?ids=m0,m4"), "")
+            .unwrap()
+            .1;
         assert_eq!(named["records"].as_array().unwrap().len(), 2);
         // An edit with the revision the person saw, and again after it took.
         let edit = json!({"verb":"edit","content":{"text":"Changed"},"revision":5});
@@ -1029,7 +1054,10 @@ mod tests {
         assert_eq!((status, &again["revision"]), (200, &json!(6)));
         let stale = json!({"verb":"edit","content":{"text":"Other"},"revision":5});
         let (status, refused) = call(port, "POST", &path, &stale.to_string()).unwrap();
-        assert_eq!((status, &refused["reason"]), (409, &json!("message-changed")));
+        assert_eq!(
+            (status, &refused["reason"]),
+            (409, &json!("message-changed"))
+        );
     }
 
     #[test]
@@ -1078,8 +1106,8 @@ mod tests {
                     "{}: {end}",
                     read.name
                 );
-                let cancelled = read.expect.states.get(label).map(String::as_str)
-                    == Some("cancelled");
+                let cancelled =
+                    read.expect.states.get(label).map(String::as_str) == Some("cancelled");
                 let stands = read.expect.accepted.contains(label) && !cancelled;
                 match end.as_str() {
                     "record" => assert!(stands, "{}: {label}", read.name),
