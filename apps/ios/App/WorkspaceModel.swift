@@ -2106,7 +2106,7 @@ private struct CloudLaunch {
         guard generation == sessionGeneration else { return }
         guard message.delivery == .queued || message.id == retryID else { continue }
         if case .cloud(let workspaceID) = source, recorded || message.request != nil {
-          try await record(message, workspaceID: workspaceID, archive: archive)
+          guard try await record(message, workspaceID: workspaceID, archive: archive) else { break }
           if generation == sessionGeneration {
             await refreshCloudQueue(session.id, generation: generation)
             followUps.removeAll { $0.id == message.id }
@@ -2150,8 +2150,9 @@ private struct CloudLaunch {
     }
   }
   /// Hands a message to a cloud that keeps a record of it. Nothing here waits for its computer.
+  /// False while this device is offline: it then goes by itself once it isn't.
   private func record(_ message: PendingMessage, workspaceID: String, archive: ArchiveStore)
-    async throws
+    async throws -> Bool
   {
     var settings = conversation?.settings?.settings
     if settings == nil, let rpc, connectionState == "Connected", let session = selectedSession,
@@ -2164,17 +2165,17 @@ private struct CloudLaunch {
     guard
       let attempt = try await archive.attempt(
         message.id, sessionID: message.sessionID, request: request)
-    else { return }
+    else { return true }
     do {
       try await cloud.deliver(workspaceID: workspaceID, request: attempt.request ?? request)
     } catch CloudSendFailure.offline {
-      // It goes by itself once this device is back online.
       try await archive.requeue(message.id, sessionID: message.sessionID)
-      throw ClientError("You’re offline. Your message sends when you’re back.")
+      return false
     } catch let failure as CloudSendFailure {
       throw ClientError(Self.sendError(failure))
     }
     try await archive.remove(message.id, sessionID: message.sessionID)
+    return true
   }
   func removePending(_ message: PendingMessage) async {
     guard let archive, !sending else { return }
@@ -2928,8 +2929,8 @@ private struct CloudLaunch {
       // The cloud answers for the chat while its computer sleeps.
       queueTask = Task {
         while !Task.isCancelled, generation == sessionGeneration {
-          await refreshCloudQueue(sessionID, generation: generation)
-          if cloudTakesMessages, outbox.contains(where: { $0.delivery == .queued }) {
+          let online = await refreshCloudQueue(sessionID, generation: generation)
+          if online, cloudTakesMessages, outbox.contains(where: { $0.delivery == .queued }) {
             await flushOutbox()
           }
           let lively =
@@ -2958,19 +2959,24 @@ private struct CloudLaunch {
       }
     }
   }
-  private func refreshCloudQueue(_ sessionID: String, generation: UUID) async {
-    guard case .cloud(let workspaceID) = source, launches[sessionID] == nil else { return }
+  /// True when the cloud answered.
+  @discardableResult
+  private func refreshCloudQueue(_ sessionID: String, generation: UUID) async -> Bool {
+    guard case .cloud(let workspaceID) = source, launches[sessionID] == nil else { return false }
+    var answered = false
     if let read = try? await cloud.conversation(workspaceID: workspaceID, sessionID: sessionID) {
       guard !Task.isCancelled, generation == sessionGeneration, selectedSession?.id == sessionID
-      else { return }
+      else { return false }
+      answered = true
       show(read.state.after(conversation), of: sessionID)
     }
     // A server without message records has its queue on a page of its own.
     guard !cloudTakesMessages,
       let fresh = try? await cloud.messageQueue(workspaceID: workspaceID, sessionID: sessionID),
       !Task.isCancelled, generation == sessionGeneration, selectedSession?.id == sessionID
-    else { return }
+    else { return answered }
     showQueue(fresh)
+    return true
   }
   private func showQueue(_ fresh: MessageQueue) {
     if fresh != queue { queue = fresh }
