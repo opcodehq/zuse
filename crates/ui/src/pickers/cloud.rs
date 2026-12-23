@@ -660,6 +660,10 @@ impl Pickers {
     pub(super) fn cloud_settings(&self) -> Option<ChatConfig> {
         self.cloud.task_binding.as_ref()?.settings.current()
     }
+    /// The user's own picks the conversation doesn't have yet.
+    pub(super) fn unsent_cloud_task_choice(&self) -> Option<zuse_protocol::ChatConfigPatch> {
+        self.cloud.task_binding.as_ref()?.settings.unsaved()
+    }
     pub(crate) fn cloud_task_choice(&self) -> Option<ResolvedRunConfig> {
         let choice = self.cloud_settings()?;
         Some(ResolvedRunConfig::from_cloud_choice(
@@ -721,6 +725,20 @@ impl Pickers {
             return;
         };
         binding.settings.pick(choice);
+        self.share_cloud_settings(cx);
+        self.cloud_settings_changed(cx);
+    }
+
+    /// Picks a saved draft kept, back in the conversation it belongs to.
+    pub(super) fn restore_cloud_task_choice(
+        &mut self,
+        picked: zuse_protocol::ChatConfigPatch,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(binding) = &self.cloud.task_binding else {
+            return;
+        };
+        binding.settings.restore(picked);
         self.share_cloud_settings(cx);
         self.cloud_settings_changed(cx);
     }

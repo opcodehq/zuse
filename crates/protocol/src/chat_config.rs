@@ -1,7 +1,8 @@
 //! Changes name the fields they own, so coalescing preserves other choices.
 use crate::{ChatConfig, SandboxLevel};
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct ChatConfigPatch {
     model: Option<ChatConfig>,
     sandbox: Option<SandboxLevel>,

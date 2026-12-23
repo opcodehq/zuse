@@ -36,11 +36,16 @@ impl WorkspaceKey {
             .join(format!("{:x}", Sha256::digest(user.as_bytes())))
     }
     fn file_name(&self) -> String {
-        let name = match &self.organization {
-            Some(organization) => format!("organization:{organization}"),
-            None => "personal".into(),
-        };
+        let name = workspace_name(self.organization.as_deref());
         format!("{:x}.json", Sha256::digest(name.as_bytes()))
+    }
+}
+
+/// What a workspace's files on this computer are named after.
+pub(crate) fn workspace_name(organization: Option<&str>) -> String {
+    match organization {
+        Some(organization) => format!("organization:{organization}"),
+        None => "personal".into(),
     }
 }
 
@@ -226,6 +231,7 @@ impl AppState {
         for user in gone {
             self.forget_account(&user, cx);
         }
+        crate::composer::draft_disk::account_is(user.as_deref(), cx);
         if std::mem::replace(&mut self.foreground.adopted, true) || user.is_none() {
             return;
         }

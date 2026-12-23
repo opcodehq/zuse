@@ -82,6 +82,14 @@ pub(super) struct Launch {
     registering: bool,
 }
 impl Launch {
+    /// The cloud chat this composer is bound to.
+    pub(super) fn chat_target(&self) -> Option<&crate::state::CloudTarget> {
+        self.native.as_ref().map(|task| &task.target)
+    }
+    /// It shows a saved conversation nothing is written in.
+    pub(super) fn read_only(&self) -> bool {
+        self.cached.is_some()
+    }
     pub(super) fn admitted(&self) -> bool {
         self.accepted.is_some()
     }
