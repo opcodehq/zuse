@@ -444,6 +444,80 @@ async fn a_new_intern_asleep_wakes_once_it_can(env: &Env<'_>) {
     assert_eq!(env.queue_state(id, "asleep-first").await, "queued");
 }
 
+/// A new Intern's computer went to sleep before it registered the
+/// conversation, and its first wake failed. It is woken again 30 seconds and
+/// then 5 minutes later; after three it stays asleep and says that it needs
+/// attention.
+async fn a_new_intern_whose_wake_fails_is_woken_again_at_most_three_times(env: &Env<'_>) {
+    let id = "intern-new-wakes";
+    env.asleep(id, "quiesced").await;
+    enrolled(
+        env.owner,
+        id,
+        "paused",
+        "paused",
+        json!({
+            "computerPurpose": zuse_protocol::interns::COMPUTER_PURPOSE,
+            "zapperLaunch": {"zapperId": "napper"},
+        }),
+    )
+    .await;
+    let session = zuse_protocol::interns::first_coordinator_chat("napper");
+    let first = queued(&session, "napper-first", w::WakePolicy::PreserveSleep);
+    let accepted = env.send(id, first, env.now).await.unwrap();
+    assert_eq!(accepted["wake"]["state"], "held");
+    sqlx::query("UPDATE zuse_rust_lifecycle_operations SET phase='paused' WHERE workspace_id=$1")
+        .bind(id)
+        .execute(env.owner)
+        .await
+        .unwrap();
+    // It can wake now; it is asked again 30 seconds after the first time.
+    env.drain(id, env.now + 1).await;
+    assert!(wakes(env.pool, id).await.is_empty());
+    env.drain(id, env.now + 31_000).await;
+    assert_eq!(wakes(env.pool, id).await.len(), 1);
+    // It fell asleep again before it took the message: once more, 5 minutes
+    // after that.
+    env.asleep_as(id, "again-1").await;
+    env.drain(id, env.now + 62_000).await;
+    assert_eq!(wakes(env.pool, id).await.len(), 1);
+    env.drain(id, env.now + 332_000).await;
+    assert_eq!(wakes(env.pool, id).await.len(), 2);
+    // And again: the message has used its three.
+    env.asleep_as(id, "again-2").await;
+    env.drain(id, env.now + 1_000_000).await;
+    env.drain(id, env.now + 2_000_000).await;
+    assert_eq!(wakes(env.pool, id).await.len(), 2);
+    assert_eq!(env.queue_state(id, "napper-first").await, "queued");
+    let held: Option<String> = sqlx::query_scalar(
+        "SELECT held_reason FROM zuse_rust_task_command_queue WHERE workspace_id=$1 AND queue_id='napper-first'",
+    )
+    .bind(id)
+    .fetch_one(env.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        held.as_deref(),
+        Some("cloud_lifecycle_transition_unavailable")
+    );
+}
+
+impl Env<'_> {
+    /// Asleep once more, after pause `op` completed.
+    async fn asleep_as(&self, id: &str, op: &str) {
+        let pause = format!("pause-{op}:{id}");
+        lifecycle_op(self.owner, id, &pause, "pause", "paused", self.now).await;
+        enrolled(
+            self.owner,
+            id,
+            "paused",
+            "paused",
+            json!({"rustLifecycleOperation":{"id":pause,"action":"pause","phase":"paused"}}),
+        )
+        .await;
+    }
+}
+
 pub(super) async fn exercise(
     control: &std::sync::Arc<RuntimeControl>,
     owner: &PgPool,
@@ -470,6 +544,7 @@ pub(super) async fn exercise(
         "intern-steer-late",
         "intern-new",
         "intern-new-asleep",
+        "intern-new-wakes",
     ] {
         computer(
             control,
@@ -511,5 +586,6 @@ pub(super) async fn exercise(
     case!(a_steer_on_a_message_already_sent_is_answered);
     case!(a_new_intern_takes_messages_before_its_computer_is_up);
     case!(a_new_intern_asleep_wakes_once_it_can);
+    case!(a_new_intern_whose_wake_fails_is_woken_again_at_most_three_times);
     assert!(failed.is_empty(), "{failed:?}");
 }
