@@ -1,12 +1,14 @@
 // A dollar limit that saves when it is left or on Enter, beside an Intern or one of its automations.
-import { createEffect, createSignal, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, Show } from "solid-js";
 import { asText, parseAmount } from "./model";
 
 export function LimitField(props: { label: string; unit: string; value: number | null | undefined; busy?: boolean; onSave: (micros: number | null) => void }) {
   const [typed, setTyped] = createSignal("");
   const [wrong, setWrong] = createSignal(false);
   const reset = () => { setTyped(asText(props.value)); setWrong(false); };
-  createEffect(() => props.value, reset);
+  // Reading the same limit again keeps what is being typed.
+  const value = createMemo(() => props.value ?? null);
+  createEffect(value, () => reset());
   const save = () => {
     const micros = parseAmount(typed());
     // Nothing could run on a limit of zero.

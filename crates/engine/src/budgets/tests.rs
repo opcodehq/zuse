@@ -27,6 +27,9 @@ impl Harness for Held {
     fn supports_steering(&self) -> bool {
         false
     }
+    fn steering_mode(&self) -> zuse_protocol::SteeringMode {
+        zuse_protocol::SteeringMode::TurnBoundary
+    }
     fn reasoning_levels(&self) -> &[ReasoningLevel] {
         &[ReasoningLevel::Medium]
     }

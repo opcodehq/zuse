@@ -219,9 +219,18 @@ async function workspace() {
   try {
     await page.waitFor("!!window.fixture", 60000);
     await page.eval(`(() => { fixture.start({}); fixture.theme("dark"); })()`);
+    await says("Ada Lovelace");
+    await page.waitFor(`document.querySelectorAll('[aria-label^="Budget options"]').length === 3`);
     await type("Workspace budget", "200");
     await press("Pause new work", group);
     await reveal(group);
+    await page.eval(`(() => { document.querySelector('[aria-label="Workspace budget"]').dataset.kept = "true"; })()`);
+    // More spend arrives while the form is open: what was typed stays.
+    await page.eval(`(() => { fixture.server.budgets.spent.om_kat = 1_000_000; void fixture.refresh(); })()`);
+    await says("$1.00");
+    assert.deepEqual(await page.eval(`(() => { const e = document.querySelector('[aria-label="Workspace budget"]'); return [e.value, e.dataset.kept]; })()`), ["200", "true"]);
+    await page.eval(`(() => { fixture.server.budgets.spent.om_kat = 0; void fixture.refresh(); })()`);
+    await says("$0.00");
     await shot("workspace-budget");
     await press("Save", group);
     await says("$135.65 used this month");

@@ -23,8 +23,9 @@ function Budgets(props: { status: BudgetStatus }) {
   const [draft, setDraft] = createStore({ typed: "", atLimit: "notify" as AtLimit, member: null as string | null, memberTyped: "", memberAtLimit: "pause" as AtLimit, error: null as string | null });
   const saved = () => props.status.workspace;
   const reset = () => setDraft(d => { d.typed = asText(saved().limitMicros); d.atLimit = saved().atLimit; d.member = null; d.error = null; });
-  // Someone else's change shows up unless this form is being edited.
-  createEffect(() => [saved().limitMicros, saved().atLimit, props.status.revision] as const, reset);
+  // Spend moves all the time; only a changed budget starts the form over.
+  const version = createMemo(() => `${props.status.revision} ${saved().limitMicros} ${saved().atLimit}`);
+  createEffect(version, () => reset());
   const typed = () => parseAmount(draft.typed);
   const headDirty = () => typed() !== (saved().limitMicros ?? null) || (typed() !== null && draft.atLimit !== saved().atLimit);
   const dirty = () => headDirty() || draft.member !== null;
@@ -48,25 +49,13 @@ function Budgets(props: { status: BudgetStatus }) {
     ...(typeof row.limitMicros === "number" ? [{ label: "Remove budget", icon: "close", onSelect: () => void saveBudgets(withMember(props.status, id, null, "notify")) }] : []),
   ];
   const memberNote = () => (draft.member === null ? null : overWorkspace({ ...props.status, workspace: { ...saved(), limitMicros: typed() ?? undefined, atLimit: draft.atLimit } }, parseAmount(draft.memberTyped)));
-  const amountField = (label: string, value: () => string, onInput: (text: string) => void, focus = false) => (
-    <label class="ws-minutes">
-      <span>$</span>
-      <input
-        inputmode="decimal" aria-label={label} value={value()} disabled={budgets.busy}
-        // The menu that opened this field returns focus to its button first.
-        ref={node => { if (focus) setTimeout(() => node.focus(), 0); }}
-        onInput={event => { onInput(event.currentTarget.value); }}
-        onKeyDown={event => { if (event.key === "Enter") { event.preventDefault(); if (dirty()) void save(); } }}
-      />
-      <span>/ month</span>
-    </label>
-  );
+  const enter = () => { if (dirty()) void save(); };
   return (
     <Group title="Budgets" help={props.status.local ? LOCAL_TIP : TIP}>
       <Row
         title={props.status.local ? "Monthly budget" : "Workspace budget"}
         description={typeof saved().limitMicros === "number" ? `${spent(saved().spentMicros)} used this month` : "Off. Leave it blank to work without one."}
-        action={amountField(props.status.local ? "Monthly budget" : "Workspace budget", () => draft.typed, text => setDraft(d => { d.typed = text; d.error = null; }))}
+        action={<AmountField label={props.status.local ? "Monthly budget" : "Workspace budget"} value={draft.typed} onInput={text => setDraft(d => { d.typed = text; d.error = null; })} onEnter={enter} />}
       />
       <Show when={typed() !== null}>
         <Row
@@ -85,7 +74,7 @@ function Budgets(props: { status: BudgetStatus }) {
                 <Menu placement="bottom-end" trigger={attrs => <IconButton {...attrs} icon="more-horizontal" label={`Budget options for ${member().name}`} disabled={budgets.busy} />} items={items(member().id, member().row)} />
               </>}>
                 <Segmented class="ws-sharing" label={`When ${member().name}'s budget is used up`} items={AT_LIMIT} value={draft.memberAtLimit} disabled={budgets.busy} onChange={value => setDraft(d => { d.memberAtLimit = value; })} />
-                {amountField(`Budget for ${member().name}`, () => draft.memberTyped, text => setDraft(d => { d.memberTyped = text; d.error = null; }), true)}
+                <AmountField label={`Budget for ${member().name}`} value={draft.memberTyped} onInput={text => setDraft(d => { d.memberTyped = text; d.error = null; })} onEnter={enter} focus />
               </Show>
             }
           >
@@ -98,6 +87,23 @@ function Budgets(props: { status: BudgetStatus }) {
         <div class="pc-row-tail ws-save"><Action disabled={budgets.busy} onClick={reset}>Reset</Action><Action primary busy={budgets.busy} onClick={() => void save()}>Save</Action></div>
       </Show>
     </Group>
+  );
+}
+
+function AmountField(props: { label: string; value: string; onInput: (text: string) => void; onEnter: () => void; focus?: boolean }) {
+  let input!: HTMLInputElement;
+  // The menu that opened a member's field returns focus to its button first.
+  onSettled(() => { if (props.focus) setTimeout(() => input.focus(), 0); });
+  return (
+    <label class="ws-minutes">
+      <span>$</span>
+      <input
+        ref={input} inputmode="decimal" aria-label={props.label} value={props.value} disabled={budgets.busy}
+        onInput={event => props.onInput(event.currentTarget.value)}
+        onKeyDown={event => { if (event.key === "Enter") { event.preventDefault(); props.onEnter(); } }}
+      />
+      <span>/ month</span>
+    </label>
   );
 }
 

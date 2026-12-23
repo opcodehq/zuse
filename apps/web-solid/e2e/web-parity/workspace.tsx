@@ -5,12 +5,14 @@ import { rpc } from "@/core/connection";
 import { M } from "@/core/methods";
 import { setState } from "@/core/store";
 import { setView } from "@/core/view";
+import { refreshBudgets } from "@/features/budgets/state";
 import { WorkspaceSettings } from "@/features/team/WorkspaceSettings";
 import { Usage } from "@/features/settings/usage/Usage";
 import { render } from "@solidjs/web";
 import { createSignal, flush, Show } from "solid-js";
 import "@/ui/tokens.css";
 import "@/ui/primitives.css";
+import "@/features/settings/settings.css";
 import "@/features/plugins-cloud/plugins-cloud.css";
 import "@/shell/shell.css";
 import "@/shell/theme";
@@ -59,7 +61,7 @@ function budgetStatus() {
 function usageReport() {
   const counts = (costUsd: number) => ({ inputTokens: costUsd * 90_000, outputTokens: costUsd * 9_000, cacheReadTokens: costUsd * 600_000, cacheCreationTokens: costUsd * 30_000, reasoningTokens: 0, costUsd, costStatus: "known", recordCount: Math.round(costUsd * 6), possibleDuplicateCount: 0 });
   const group = (key: string, label: string, costUsd: number) => ({ key, label, startedAt: null, endedAt: null, sourceIds: ["claude"], ...counts(costUsd) });
-  const byDay = [18.2, 24.6, 9.1, 3.4, 26.3, 31.8, 22.25].map((cost, index) => { const day = at(index - 6).slice(0, 10); return group(day, day, cost); });
+  const byDay = [18.2, 24.6, 9.1, 3.4, 26.3, 31.8, 22.25].map((cost, index) => { const day = at(index - 6); return group(day.slice(0, 10), new Date(day).toLocaleDateString("en-US", { month: "short", day: "numeric" }), cost); });
   return { generatedAt: at(0), summary: counts(135.65), partial: false, byDay, byModel: [group("claude-opus-5", "Opus 5", 88.4), group("gpt-5.5", "GPT-5.5", 47.25)], byMachine: [group("m1", "Acme base", 135.65)],
     byChat: [group("c1", "Move the invoice job to the new queue", 74.25), group("c2", "Fix flaky checkout test", 61.4)], chatMachines: { c1: "m1", c2: "m1" }, compute: { minutes: 1840, periodStart: Date.now() - 12 * 86_400_000, periodEnd: Date.now() + 18 * 86_400_000 } };
 }
@@ -123,6 +125,7 @@ Object.assign(rpc, {
 const [page, setPage] = createSignal("workspace");
 Object.assign(window, { fixture: {
   server, requests,
+  refresh: refreshBudgets,
   show: (name: string) => { setPage(name); flush(); },
   start: (change: Partial<typeof server> = {}) => {
     Object.assign(server, change); setHostedBrowser(true);
