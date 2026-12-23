@@ -21,8 +21,8 @@ pub struct RunGroups {
     messages: HashMap<String, (String, Arc<crate::markdown::BlockTree>)>,
     /// The candidate opened from the comparison, while it is the selected chat.
     opened: Option<String>,
-    /// The group whose choice is being carried out.
-    pub(crate) choosing: Option<String>,
+    /// The choice being carried out: the group, and the candidate to keep.
+    pub(crate) choosing: Option<(String, Option<String>)>,
     /// A choice that would stop agents still working, waiting for a yes:
     /// the group, and the candidate to keep.
     pub(crate) asking: Option<(String, Option<String>)>,
@@ -32,6 +32,18 @@ impl RunGroups {
     /// The open group `chat_id` is a candidate of.
     pub(crate) fn of(&self, chat_id: &str) -> Option<&RunGroup> {
         run_groups::open_group(&self.rows, chat_id)
+    }
+
+    /// Whether the choice being carried out archives `chat_id`. Stopping its
+    /// agent takes a moment, and it takes no sidebar row meanwhile.
+    pub(crate) fn leaving(&self, chat_id: &str) -> bool {
+        self.choosing.as_ref().is_some_and(|(group, winner)| {
+            winner.as_deref() != Some(chat_id)
+                && self
+                    .rows
+                    .iter()
+                    .any(|row| row.id == *group && row.member(chat_id).is_some())
+        })
     }
 
     /// Take the engine's list. False when nothing changed.

@@ -186,12 +186,12 @@ try {
   await page.waitFor(`[...document.querySelectorAll("[role=dialog],[role=alertdialog]")].some(e => e.textContent.includes("Keep this one?"))`);
   await shot("08-confirm-keeping-one");
   await clickText("[role=dialog] button, [role=alertdialog] button", "Keep this one");
-  await page.waitFor(`!document.querySelector(".rg-row") && document.querySelector(".t-column")`, 60000);
+  await page.waitFor(`!document.querySelector(".rg-row") && document.querySelector(".t-column") && document.body.innerText.includes("2 chats archived")`, 60000);
   await shot("09-kept-thread");
   const chats = await engine.rpc("WatchChats");
   console.log("chats", JSON.stringify((Array.isArray(chats) ? chats : chats.reset).map(c => [c.config?.model, c.title, c.archived, c.parentChatId ?? null, c.branch])));
 
-  await clickText("button", "Settings");
+  await page.eval(`[...document.querySelectorAll("button")].find(e => e.getAttribute("aria-label") === "Settings").click()`);
   await page.waitFor(`[...document.querySelectorAll("button")].some(e => e.textContent.trim() === "Archived chats")`);
   await clickText("button", "Archived chats");
   await page.waitFor(`document.querySelectorAll(".pj-archive-row").length === 2`, 30000);

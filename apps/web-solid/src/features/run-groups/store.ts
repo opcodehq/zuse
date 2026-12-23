@@ -6,6 +6,7 @@ import { state } from "@/core/store";
 import { errorText } from "@/core/util";
 import { openChat, view } from "@/core/view";
 import { modelList } from "@/features/composer/catalog";
+import { overlayArchived } from "@/features/sidebar/overlay";
 import { chatProvider } from "@/ui/harness";
 import { toast } from "@/ui/primitives";
 import { createEffect, createRoot, createSignal, createStore, reconcile } from "solid-js";
@@ -59,23 +60,24 @@ export function candidateName(config: Chat["config"]): string {
   return label ?? config?.model ?? provider ?? "Agent";
 }
 
-/** Keep one candidate, or none, and archive the rest. */
+/** Keep one candidate, or none, and archive the rest. Stopping their agents takes a moment, so what is kept opens at once. */
 export async function choose(group: RunGroup, winner: string | null) {
   if (runGroups.choosing) return;
   setRunGroups(draft => { draft.choosing = group.id; });
+  const others = group.members.map(member => member.chatId).filter(id => id !== winner && state.chats[id]);
+  for (const id of others) overlayArchived(id, true);
+  if (winner) openCandidate(winner);
+  else if (group.members.some(member => member.chatId === view.selectedChatId)) openChat(null);
   try {
     const reply = await rpc.call<{ notArchived?: { chatId: string; error: string }[] }>(M.RESOLVE_RUN_GROUP, { groupId: group.id, winner });
     const left = reply.notArchived ?? [];
+    for (const { chatId } of left) overlayArchived(chatId, undefined);
     if (left.length) toast(`Couldn't archive ${left.length === 1 ? "1 chat" : `${left.length} chats`}: ${left[0]!.error}`, "danger");
-    else {
-      const others = group.members.filter(member => member.chatId !== winner && state.chats[member.chatId]).length;
-      toast(`${others === 1 ? "1 chat" : `${others} chats`} archived`);
-    }
-    if (winner || groupHolds(group, view.selectedChatId)) openChat(winner);
+    else toast(`${others.length === 1 ? "1 chat" : `${others.length} chats`} archived`);
   } catch (error) {
+    for (const id of others) overlayArchived(id, undefined);
     toast(`Couldn't choose: ${errorText(error, "the engine didn't answer.")}`, "danger");
   } finally {
     setRunGroups(draft => { draft.choosing = null; });
   }
 }
-const groupHolds = (group: RunGroup, chatId: string | null) => group.members.some(member => member.chatId === chatId);

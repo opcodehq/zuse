@@ -139,12 +139,21 @@ impl ChatSurface {
             state.run_groups.asking = None;
             cx.notify();
             state.run_groups.choosing.is_none() && {
-                state.run_groups.choosing = Some(group.clone());
+                state.run_groups.choosing = Some((group.clone(), winner.clone()));
                 true
             }
         });
         if !begun {
             return;
+        }
+        // Stopping the others takes a moment, so what is kept opens at once:
+        // the kept chat is the thread now, and keeping none leaves the thread.
+        match &winner {
+            Some(winner) => self.open_candidate(winner, cx),
+            None if self.front_run_group(cx).is_some_and(|row| row.id == group) => {
+                self.open_new_session(None, cx)
+            }
+            None => {}
         }
         cx.spawn(async move |this, cx| {
             let request = ResolveRunGroup {
@@ -162,13 +171,12 @@ impl ChatSurface {
             }
             .await;
             let _ = this.update(cx, |this, cx| {
-                let selected = state.update(cx, |state, cx| {
+                state.update(cx, |state, cx| {
                     state.run_groups.choosing = None;
                     cx.notify();
-                    state.selected_chat.clone()
                 });
                 match result {
-                    Ok(resolved) => this.candidate_chosen(resolved, winner, selected, cx),
+                    Ok(resolved) => this.candidate_chosen(resolved, winner, cx),
                     Err(error) => {
                         let notice = tr(cx, |l| {
                             msg::native::run_group_choose_failed(l, error.as_str())
@@ -185,7 +193,6 @@ impl ChatSurface {
         &mut self,
         resolved: RunGroupResolved,
         winner: Option<String>,
-        selected: Option<String>,
         cx: &mut Context<Self>,
     ) {
         let left = resolved.not_archived.len();
@@ -201,14 +208,6 @@ impl ChatSurface {
                 .count();
             let notice = tr(cx, |l| msg::native::run_group_archived_plural(l, archived));
             crate::toast::success(cx, notice);
-        }
-        // The kept chat is the thread now; keeping none leaves the thread.
-        match winner {
-            Some(winner) => self.open_chat(winner, cx),
-            None if selected.is_some_and(|id| resolved.group.member(&id).is_some()) => {
-                self.open_new_session(None, cx)
-            }
-            None => {}
         }
     }
 

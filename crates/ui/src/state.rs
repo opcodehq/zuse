@@ -4550,6 +4550,7 @@ impl AppState {
         self.chats
             .iter()
             .filter(|c| !c.archived && c.is_top_level() && !self.chat_continues_elsewhere(&c.id))
+            .filter(|c| !self.run_groups.leaving(&c.id))
     }
 
     pub(crate) fn restore_composer_target(
