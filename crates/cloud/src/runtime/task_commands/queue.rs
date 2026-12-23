@@ -47,6 +47,8 @@ pub(super) struct PgQueue<'a, 't> {
     now: i64,
     /// The last row read had already been claimed or deleted.
     claimed: bool,
+    /// What a message just added has as its revision.
+    added: i64,
 }
 
 impl<'a, 't> PgQueue<'a, 't> {
@@ -66,6 +68,7 @@ impl<'a, 't> PgQueue<'a, 't> {
             session,
             now,
             claimed: false,
+            added: 1,
         }
     }
     fn id(&self) -> Result<&'a str, ApiError> {
@@ -280,9 +283,7 @@ impl QueueStore for PgQueue<'_, '_> {
             },
         )
         .await?;
-        if !added {
-            return Err(error("cloud_task_queue_identity_conflict"));
-        }
+        self.added = added.ok_or_else(|| error("cloud_task_queue_identity_conflict"))?;
         if !row.input.attachments.is_empty() {
             // Held until this message is sent or removed.
             self.control
@@ -362,7 +363,7 @@ impl RuntimeControl {
                     .await
                     .map_err(|e| queue.refused(e))?;
                 Ok(Some(
-                    json!({"id":queue_id,"messageId":message_id,"revision":1,"state":"queued","durablyAdmitted":true}),
+                    json!({"id":queue_id,"messageId":message_id,"revision":queue.added,"state":"queued","durablyAdmitted":true}),
                 ))
             }
             wire::Action::Edit {

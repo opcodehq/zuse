@@ -978,12 +978,12 @@ Where the code differs from sections 3 and 4, and why.
 | A message that must wait is decided by `promote_tx` inside `accept_tx` | `accept_tx` seals `Submit` at once or holds it. A `Queue` is promoted by the drain right after the commit, as before. | A queued message must be authorised again as its author, which reads the identity service and cannot run under the lock. |
 | Interrupted is told apart by `unknown_reviewed = true` alone | Also `notice_open`. The old read answers `unknownReviewed: false` while it is set. | 0.29.3 offers Retry only while the row reads as not reviewed. An older server ignores the column and sees a reviewed row, so nothing blocks after a rollback. |
 | `ReviewUnknown` succeeds when nothing is unreviewed | It succeeds for any command of the conversation; one the conversation never had is still not found. | An app that names a wrong command should hear so. |
-| One wake for each message | A wake that could not start is asked for again by the drain, every 30 s, until one starts. After that the message never wakes the computer again. | Otherwise a message held by a failed wake waits for somebody else to wake the computer. |
+| One wake for each message | A wake that could not start is asked for again by the drain, every 30 s, until one starts. After that the message wakes the computer again only when it was put to sleep by force. | Otherwise a message held by a failed wake waits for somebody else to wake the computer. |
 | A queued message wakes a sleeping computer everywhere | Except one an ordinary agent on another computer sends without asking (`Origin::Thread`). | Only an Intern may wake a computer, and only its own threads (`cloud_orchestration_explicit_resume_unsupported`). That is an access rule, not a delivery one. |
 | A model the computer does not offer is refused at once | Only when the message can be sent at once. One that is held is checked when it is promoted. | An update that holds the message may be what brings the model. |
 | `automation` as an origin | Not written. | Automations start inside the computer and have no server admission. |
 | Same message id, same content: the existing record | Built, also when it was edited since. The same id from another person or with other content is refused. | |
-
+| A command id that was used for another request is a conflict | Not when the message landed: same id, sender and content is a success with the message's state, whichever action carries it (`submit`, `queue`, or an older app's run). | An app may send again after the server was upgraded or rolled back, and then writes another request. An older server still answers a conflict; the app looks the message up in the history before it calls it unsent. |
 | A message to a new Intern waits for nothing | It is kept as `held(computer-starting)` until its computer registers the conversation. | The computer takes a message only with the exact start it gave the conversation. |
 
 ### 11.1 Phase 2 as built
@@ -995,6 +995,7 @@ Where the code differs from sections 3 and 4, and why.
 | `redeliverUnstarted` from the server's first day | A computer's bootstrap is cached per start, so one that is already running learns it at its next start. Until then a crash interrupts as before. | |
 | Automatic retry for every interrupted message | Not for one a chat app sent (the chat app asks again itself), one a person stopped, a goal, an agent's own failure, or a computer whose runtime lacks `rust-message-lifecycle-v1`. | Each would run something twice or against a person's decision. |
 | Retry keeps the message id | On an older runtime the computer sees `{message_id}:{attempt}`; the server still has one record. | That runtime refuses a message id it has seen. |
+| Files leave the server once the agent has them | They stay until the turn completed, was stopped, or its last attempt is dismissed; at most seven days. A message whose files expired fails and can't be retried. | A retry needs them. |
 | | A runtime found gone when its computer is put to sleep counts as interrupted: it is retried with one wake, within the same three retries. | |
 
 An automatic retry can repeat something the first attempt already did (a shell command, a deploy, a
@@ -1014,13 +1015,14 @@ post). The next attempt is told it was cut off and to check first; nothing enfor
 ### 11.3 Turning a part off
 
 `ZUSE_CLOUD_MESSAGES_OFF` on the server, a comma-separated list read at start. An unknown name stops
-the start. Nothing stored changes its meaning.
+the start. Nothing stored changes its meaning. Off means what the server did before this change, with
+one exception: the review of an unknown outcome is gone for good.
 
 | Name | Off means |
 | --- | --- |
 | `records` | History carries no `messages`; apps use `commandAdmissions`. |
-| `queued-wakes` | A queued message waits for something else to wake its computer. |
-| `holds` | Only a message an app sends to run at once is kept when its computer can't take it; others are refused as before. |
+| `queued-wakes` | Only a `Queue` message, or a request that asks for it, wakes the computer. A wake that failed is not asked for again, and a forced sleep owes none. |
+| `holds` | A message is kept when its computer can't wake, or a new Intern's conversation is not registered yet. While a computer updates, is recreated or restarts, only one sent to run at once is. While it needs repair, all are refused with the old codes. |
 | `redelivery` | A restart interrupts messages no agent got. Computers learn it at their next start. |
-| `retries` | An interrupted message waits for a person's Retry. |
+| `retries` | An interrupted message is not retried, by itself or by a person; sending it again is a new message. Files leave the server once the agent has them. |
 | `settings` | No settings endpoint or history field, computers get no changes, and a message's access mode is the whole computer's again. |
