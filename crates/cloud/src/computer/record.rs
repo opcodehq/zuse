@@ -485,6 +485,22 @@ impl Record {
     /// Records that the current step, or the runtime, failed for `cause`.
     pub fn failed(&mut self, cause: Cause, now: Millis) {
         let o = &mut self.observed;
+        // The supervisor put the version back that was there before the swap.
+        // What the other one did says nothing about it, and the server
+        // counts the failed release by itself.
+        let version = o.version.installed;
+        if matches!(cause, Cause::BinaryCannotStart | Cause::HealthProofFailed)
+            && o.in_progress
+                .as_ref()
+                .is_some_and(|step| step.kind == StepKind::Swap && step.version != version)
+        {
+            o.in_progress = None;
+            return;
+        }
+        if cause == Cause::MachineMissing {
+            // What was seen before is wrong now: look, whatever is wanted.
+            o.machine = None;
+        }
         // A repair whose request got lost was not tried. The limit on the
         // whole way to serving bounds how often that can happen.
         let repairing = o

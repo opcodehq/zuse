@@ -83,7 +83,8 @@ impl Provider for Box1 {
         })
     }
     async fn upload(&self, _: &str, _: &str, _: &[u8]) -> Result<(), ProviderError> {
-        unreachable!()
+        // A backup begins, and gets no further here.
+        Err(ProviderError::Unavailable)
     }
 }
 use crate::providers::contract::DesiredState;
@@ -618,7 +619,7 @@ async fn a_rebuild_goes_on_under_whoever_runs_the_computer() {
         "asleep before its backup: {:#}",
         w.why().await
     );
-    assert_eq!(phase().await, "archiving");
+    assert_eq!(phase().await, "capturing");
     w.controller
         .apply_rollout(Switch::Off, clock())
         .await
