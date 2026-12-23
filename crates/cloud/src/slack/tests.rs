@@ -7,6 +7,9 @@ use axum::{
 use hmac::{Hmac, Mac};
 use sqlx::postgres::PgPoolOptions;
 use tower::ServiceExt;
+
+#[allow(dead_code)]
+mod server_path;
 const MENTION: &str = include_str!("../../tests/fixtures/slack/mention.json");
 const DM: &str = include_str!("../../tests/fixtures/slack/dm.json");
 const THREAD: &str = include_str!("../../tests/fixtures/slack/thread.json");
