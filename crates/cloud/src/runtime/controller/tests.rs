@@ -625,11 +625,22 @@ async fn a_rebuild_goes_on_under_whoever_runs_the_computer() {
         .apply_rollout(Switch::Off, clock())
         .await
         .unwrap();
-    let before = w.rows().await;
-    w.run("UPDATE zuse_rust_computer_recreations SET due_at=0")
-        .await;
+    // The backup's job is tried again, now by the older worker.
+    let tried = async || -> i64 {
+        sqlx::query_scalar(
+            "SELECT sum(attempts)::bigint FROM zuse_rust_jobs WHERE kind='workspace-recovery'",
+        )
+        .fetch_one(&w.pool)
+        .await
+        .unwrap()
+    };
+    let before = tried().await;
     w.older_round().await;
-    assert_ne!(w.rows().await, before, "nobody goes on with it");
+    assert!(
+        tried().await > before,
+        "nobody goes on with it: {:#}",
+        w.why().await
+    );
     w.close().await;
 }
 
