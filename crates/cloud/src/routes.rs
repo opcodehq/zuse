@@ -660,9 +660,17 @@ pub fn router(state: AppState, origins: Vec<HeaderValue>) -> Router {
         )
         .route(
             "/v1/cloud/workspaces/{id}/conversations/{session}/settings",
-            get(task_commands::settings)
-                .post(task_commands::pick_settings)
-                .layer(DefaultBodyLimit::max(16 * 1024)),
+            get(task_commands::settings),
+        )
+        .route(
+            "/v1/cloud/workspaces/{id}/conversations/{session}/messages",
+            get(task_commands::message_records)
+                .post(task_commands::message_submit)
+                .layer(DefaultBodyLimit::max(256 * 1024)),
+        )
+        .route(
+            "/v1/cloud/workspaces/{id}/conversations/{session}/messages/{message}/act",
+            post(task_commands::message_act).layer(DefaultBodyLimit::max(256 * 1024)),
         )
         .route(
             "/v1/cloud/workspaces/{id}/assets/chunks",
@@ -866,10 +874,6 @@ pub fn router(state: AppState, origins: Vec<HeaderValue>) -> Router {
             .route(
                 "/v1/cloud/workspaces/{id}/runtime/background-work",
                 post(task_commands::background_work).layer(DefaultBodyLimit::max(4096)),
-            )
-            .route(
-                "/v1/cloud/workspaces/{id}/runtime/conversation-settings",
-                post(task_commands::computer_pick).layer(DefaultBodyLimit::max(16 * 1024)),
             )
             .route(
                 "/v1/cloud/workspaces/{id}/runtime/agent-models",

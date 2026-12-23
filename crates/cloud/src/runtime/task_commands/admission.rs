@@ -355,38 +355,49 @@ impl RuntimeControl {
             ),
             &serialized,
         );
-        if let Some(existing)=sqlx::query("SELECT actor_id,request_digest,acceptance FROM zuse_rust_task_command_actions WHERE workspace_id=$1 AND command_id=$2").bind(id).bind(&request.command_id).fetch_optional(&mut **tx).await? {
-            let conflict = || error("cloud_task_command_idempotency_conflict");
-            if existing.get::<String, _>("actor_id") != access.actor.account_id {
-                return Err(conflict());
+        let message = messages::is_message(&request.action);
+        let existing = sqlx::query("SELECT actor_id,request_digest,acceptance FROM zuse_rust_task_command_actions WHERE workspace_id=$1 AND command_id=$2").bind(id).bind(&request.command_id).fetch_optional(&mut **tx).await?;
+        let same = existing.as_ref().is_some_and(|existing| {
+            existing.get::<String, _>("actor_id") == access.actor.account_id
+                && existing.get::<String, _>("request_digest") == digest
+        });
+        // A control sent again must be the same control from the same person.
+        if existing.is_some() && !message && !same {
+            return Err(error("cloud_task_command_idempotency_conflict"));
+        }
+        // A message is known by its id alone. Sent again under another
+        // command or in other bytes, it is the same message: where it is now
+        // is the answer, and nothing is written.
+        if message
+            && !same
+            && let Some(landed) = self.accepted_before_tx(tx, row, request).await?
+        {
+            let mut acceptance = landed.acceptance;
+            acceptance["commandId"] = json!(request.command_id);
+            acceptance["durablyAdmitted"] = json!(true);
+            if let Some(message) = messages::named(&request.action)
+                && let Some(receipt) = self
+                    .message_receipt_tx(tx, id, &request.session_id, message)
+                    .await?
+            {
+                acceptance["message"] = json!(receipt);
             }
-            if existing.get::<String, _>("request_digest") != digest {
-                // The same message in another shape: the app asks a server of
-                // another version differently, and the server changed while it
-                // was sending. What landed is the answer. Nothing is written.
-                let landed = match self.accepted_before_tx(tx, row, access, request).await {
-                    Ok(landed) => landed.ok_or_else(conflict)?,
-                    Err(refused) if refused.code == "cloud_task_queue_identity_conflict" => {
-                        return Err(conflict());
-                    }
-                    Err(refused) => return Err(refused),
-                };
-                let mut acceptance = landed.acceptance;
-                acceptance["commandId"] = json!(request.command_id);
-                acceptance["durablyAdmitted"] = json!(true);
-                if let Some(message) = messages::named(&request.action)
-                    && let Some(receipt) = self
-                        .message_receipt_tx(tx, id, &request.session_id, message)
-                        .await?
-                {
-                    acceptance["message"] = json!(receipt);
-                }
-                return Ok(acceptance);
-            }
+            return Ok(acceptance);
+        }
+        if let Some(existing) = existing {
             let mut acceptance: Value = existing.get("acceptance");
             if let Some(fields) = acceptance.as_object_mut() {
                 fields.remove("senderMembershipId");
                 fields.remove("viewerWake");
+            }
+            // The first answer, with where the message is now.
+            if message
+                && let Some(named) = messages::named(&request.action)
+                && let Some(receipt) = self
+                    .message_receipt_tx(tx, id, &request.session_id, named)
+                    .await?
+            {
+                acceptance["message"] = json!(receipt);
             }
             return Ok(acceptance);
         }
@@ -558,25 +569,11 @@ impl RuntimeControl {
                 )
                 .await?
             }
-            // Released apps review a lost message before they send past it.
             wire::Action::ReviewUnknown {
                 interrupted_command_id,
             } => {
-                if !transitions::dismiss_tx(
-                    &mut **tx,
-                    id,
-                    &request.session_id,
-                    interrupted_command_id,
-                    now,
-                )
-                .await?
-                {
-                    return Err(error("cloud_task_unknown_outcome_not_found"));
-                }
-                // Nothing asks for its files again; the sweep deletes them.
-                self.settle_command_assets_tx(tx, id, interrupted_command_id, now)
-                    .await?;
-                json!({"reviewed":true,"interruptedCommandId":interrupted_command_id})
+                self.review_unknown_tx(tx, id, &request.session_id, interrupted_command_id, now)
+                    .await?
             }
             wire::Action::Dismiss { message_id } => {
                 let attempt: Option<String> = sqlx::query_scalar("SELECT command_id FROM zuse_rust_task_command_execution e WHERE workspace_id=$1 AND session_id=$2 AND (message_id=$3 OR command_id=(SELECT claimed_command_id FROM zuse_rust_task_command_queue WHERE workspace_id=$1 AND session_id=$2 AND message_id=$3 AND state='claimed')) ORDER BY created_at DESC LIMIT 1")

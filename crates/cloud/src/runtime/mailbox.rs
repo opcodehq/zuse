@@ -610,9 +610,6 @@ impl RuntimeControl {
         }
         let (count, revision):(i64,i64)=sqlx::query_as(&format!("SELECT (SELECT COUNT(*) FROM zuse_rust_mailbox_commands WHERE workspace_id=$1 AND state NOT IN {TERMINAL}),revision FROM zuse_rust_mailboxes WHERE workspace_id=$1"))
             .bind(id).fetch_one(&mut *tx).await?;
-        let settings = self
-            .settings_since_tx(&mut tx, &row, request.settings_after)
-            .await?;
         tx.commit().await?;
         if !leases.is_empty() || completed_swap {
             let _ = self.mailbox_changes.send(Arc::from(id));
@@ -624,7 +621,8 @@ impl RuntimeControl {
             mailbox_revision: revision,
             fence_required,
             expired,
-            settings,
+            // Settings travel with each message; nothing is pushed.
+            settings: vec![],
         })
     }
     #[tracing::instrument(name="cloud_runtime_request", skip_all, fields(workspace=%id, operation="command_ack"))]

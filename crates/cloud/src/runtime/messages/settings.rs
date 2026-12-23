@@ -1,22 +1,17 @@
 //! What a conversation runs with, shared by everyone in it. The session row
-//! owns it: the latest pick or accepted message wins, in the order of the
-//! computer's mailbox revision. A computer's own copy is a cache, brought up
-//! to date by its lease poll; a pick made there is sent here.
+//! owns it. It changes only when a message that carries settings is accepted,
+//! in the order of the computer's mailbox revision; a pick in a composer is
+//! that composer's until it sends.
 use super::super::task_commands::{
-    catalogs, command_mode, drop_device_model_options, launch_config, require_model, session_config,
+    command_mode, drop_device_model_options, launch_config, session_config,
 };
 use super::*;
 use crate::access::Access;
-use zuse_protocol::{
-    ChatConfig,
-    messages::{ComputerPick, SettingsPick, SettingsView},
-};
+use zuse_protocol::{ChatConfig, messages::SettingsView};
 
-/// [`SettingsPick`]'s fields an Intern's conversation does not let anyone
-/// change: its access policy decides them.
+/// Settings an Intern's conversation does not let anyone change: its access
+/// policy decides them.
 const INTERN_FIXED: [&str; 1] = ["access"];
-/// Conversations one lease page brings up to date.
-const PUSHED: i64 = 64;
 
 /// Whether `session` is a conversation with this computer's own Intern: the
 /// first coordinator, or one that replaced it.
@@ -130,133 +125,6 @@ impl RuntimeControl {
         Ok(view)
     }
 
-    /// A pick in an app. It never wakes the computer and never touches a turn.
-    pub async fn pick_settings(
-        &self,
-        id: &str,
-        access: &Access,
-        session: &str,
-        pick: &SettingsPick,
-        now: i64,
-    ) -> Result<SettingsView, ApiError> {
-        self.settings_on()?;
-        let fresh = self
-            .scope_chat_actor(id, access, crate::access::ChatOperation::Write)
-            .await?;
-        let mut tx = self.pool.begin().await?;
-        let (row, _, _) = locked_workspace_with(&mut tx, id, WorkspaceLock::Command).await?;
-        if fresh
-            .as_ref()
-            .is_some_and(|(_, policy)| !policy.matches(&row))
-        {
-            return Err(ApiError::conflict("workspace_sharing_changed"));
-        }
-        let access = fresh.as_ref().map_or(access, |(access, _)| access);
-        self.authorize_task_command_row(&row, access, true)?;
-        // A new Intern's conversation is known from its launch.
-        self.expect_coordinator_tx(&mut tx, &row, session, now)
-            .await?;
-        let view = self
-            .pick_tx(
-                &mut tx,
-                &row,
-                Some(&access.actor.account_id),
-                session,
-                pick,
-                now,
-            )
-            .await?;
-        tx.commit().await?;
-        let _ = self.mailbox_changes.send(Arc::from(id));
-        Ok(view)
-    }
-
-    /// A pick made on the computer by an app from before [`Self::pick_settings`].
-    /// The computer checked who may change its chats, but not who this was.
-    pub async fn runtime_pick_settings(
-        &self,
-        id: &str,
-        credential: &str,
-        report: &ComputerPick,
-        now: i64,
-    ) -> Result<SettingsView, ApiError> {
-        self.settings_on()?;
-        let mut tx = self.pool.begin().await?;
-        let (row, _, _) = locked_workspace_with(&mut tx, id, WorkspaceLock::Command).await?;
-        super::super::mailbox::runtime_auth(&row, credential, now)?;
-        if !command_mode(&row) || blocked(&row) {
-            return Err(error("cloud_workspace_unavailable"));
-        }
-        let view = self
-            .pick_tx(&mut tx, &row, None, &report.session_id, &report.pick, now)
-            .await?;
-        tx.commit().await?;
-        let _ = self.mailbox_changes.send(Arc::from(id));
-        Ok(view)
-    }
-
-    async fn pick_tx(
-        &self,
-        tx: &mut Transaction<'_, Postgres>,
-        row: &Value,
-        actor: Option<&str>,
-        session: &str,
-        pick: &SettingsPick,
-        now: i64,
-    ) -> Result<SettingsView, ApiError> {
-        let id = required(row, "workspace_id")?;
-        if pick.access.is_some() && with_intern(row, session) {
-            return Err(ApiError::forbidden("cloud_task_settings_fixed"));
-        }
-        let (entry, metadata) = self.conversation_tx(tx, row, session).await?;
-        let current = self.view_tx(tx, row, &entry, &metadata).await?;
-        let (policy, _) = self.task_policy_tx(tx, row).await?;
-        // A conversation nothing was picked or sent in starts from the
-        // computer's launch settings, as its first message would.
-        let mut config: ChatConfig = serde_json::from_value(
-            current
-                .settings
-                .as_ref()
-                .map_or_else(|| launch_config(&policy), |settings| json!(settings)),
-        )
-        .map_err(|_| invalid())?;
-        let mut payer = current.settings.and_then(|settings| settings.payer);
-        if let Some(model) = &pick.model {
-            let mut options = model.model_options.clone();
-            drop_device_model_options(&mut options);
-            catalogs::cli::require_run(tx, id, model.harness, &model.model).await?;
-            require_model(
-                policy.catalog_for(&model.harness)?,
-                &model.model,
-                model.reasoning,
-                &options,
-            )?;
-            let same = config.harness == model.harness
-                && config.model.as_deref() == Some(model.model.as_str());
-            payer = model.payer.clone().or(payer.filter(|_| same));
-            config.harness = model.harness;
-            config.model = Some(model.model.clone());
-            config.reasoning = model.reasoning;
-            config.model_options = options;
-        }
-        if let Some(access) = pick.access {
-            config.sandbox = access;
-        }
-        if let Some(plan) = pick.plan {
-            config.plan = plan;
-        }
-        let owner = required(row, "account_id")?;
-        let changed = self
-            .save_settings_tx(tx, row, session, metadata, config, payer, actor, now)
-            .await?;
-        if changed {
-            sqlx::query("INSERT INTO zuse_rust_account_event_outbox(owner_id,kind,resource_id,workspace_id,payload,created_at) VALUES($1,'task-command-progress',$2,$3,'{\"commandAdmissionVersion\":2,\"settingsChanged\":true}'::jsonb,$4)")
-                .bind(owner).bind(session).bind(id).bind(now).execute(&mut **tx).await?;
-        }
-        let (entry, metadata) = self.conversation_tx(tx, row, session).await?;
-        self.view_tx(tx, row, &entry, &metadata).await
-    }
-
     /// The conversation's settings follow the message that was just accepted,
     /// and only then: a message promoted later never brings back what it was
     /// queued with. Settings this computer does not offer are not recorded.
@@ -344,26 +212,6 @@ impl RuntimeControl {
         sqlx::query("UPDATE zuse_rust_task_command_sessions SET metadata_ciphertext=$3,settings_revision=$4,settings_actor_id=$5,settings_updated_at=$6 WHERE workspace_id=$1 AND session_id=$2")
             .bind(id).bind(session).bind(sealed).bind(revision).bind(actor).bind(now).execute(&mut **tx).await?;
         Ok(true)
-    }
-
-    /// What changed since the computer last read, oldest first.
-    pub(in crate::runtime) async fn settings_since_tx(
-        &self,
-        tx: &mut Transaction<'_, Postgres>,
-        row: &Value,
-        after: Option<i64>,
-    ) -> Result<Vec<SettingsView>, ApiError> {
-        let Some(after) = after.filter(|_| command_mode(row)) else {
-            return Ok(vec![]);
-        };
-        let entries: Vec<Value> = sqlx::query_scalar("SELECT to_jsonb(s) FROM zuse_rust_task_command_sessions s WHERE workspace_id=$1 AND settings_revision>$2 AND state='active' ORDER BY settings_revision LIMIT $3")
-            .bind(required(row, "workspace_id")?).bind(after).bind(PUSHED).fetch_all(&mut **tx).await?;
-        let mut views = Vec::with_capacity(entries.len());
-        for entry in &entries {
-            let metadata = self.task_session_metadata(row, entry)?;
-            views.push(self.view_tx(tx, row, entry, &metadata).await?);
-        }
-        Ok(views)
     }
 }
 

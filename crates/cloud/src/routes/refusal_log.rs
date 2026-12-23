@@ -34,10 +34,11 @@ fn logged(route: &str) -> bool {
     matches!(
         first,
         "task-commands" | "computer-recreations" | "runtime-repairs" | "allocations" | "commands"
-    ) || matches!(
-        rest,
-        "pause" | "resume" | "archive" | "unarchive" | "delete" | "runtime/lifecycle" | GATEWAY
-    )
+    ) || (first == "conversations" && rest.contains("/messages"))
+        || matches!(
+            rest,
+            "pause" | "resume" | "archive" | "unarchive" | "delete" | "runtime/lifecycle" | GATEWAY
+        )
 }
 
 pub(super) async fn log(request: Request, next: Next) -> Response {
@@ -102,6 +103,12 @@ mod tests {
         ));
         assert!(logged("/v1/cloud/workspaces/{id}/gateway"));
         assert!(logged("/v1/cloud/workspaces/{id}/task-commands"));
+        assert!(logged(
+            "/v1/cloud/workspaces/{id}/conversations/{session}/messages/{message}/act"
+        ));
+        assert!(!logged(
+            "/v1/cloud/workspaces/{id}/conversations/{session}/settings"
+        ));
         assert!(logged("/v1/cloud/workspaces/{id}/pause"));
     }
 }

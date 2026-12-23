@@ -4,7 +4,6 @@
 //! now or held with a reason. A computer that cannot take the message, or
 //! cannot be woken, is never a refusal.
 use super::*;
-use std::borrow::Cow;
 use zuse_protocol::cloud_task_commands::Input;
 use zuse_protocol::session_commands::SessionCommandPayload as Payload;
 
@@ -132,7 +131,7 @@ impl RuntimeControl {
         origin: Origin,
         now: i64,
     ) -> Result<Accepted, ApiError> {
-        if let Some(existing) = self.accepted_before_tx(tx, row, sender, request).await? {
+        if let Some(existing) = self.accepted_before_tx(tx, row, request).await? {
             return Ok(existing);
         }
         let mut held = self.not_now_tx(tx, row, &request.session_id).await?;
@@ -161,7 +160,7 @@ impl RuntimeControl {
                 Err(refused) => return Err(refused),
             }
         }
-        let waiting = waiting_form(request)?;
+        let waiting = legacy::waiting_form(request)?;
         let mut acceptance = self
             .task_queue_action_tx(tx, row, sender, &waiting, origin, now)
             .await?
@@ -407,80 +406,46 @@ impl RuntimeControl {
     }
 
     /// The message this conversation already has under the request's message
-    /// id, when it is the same message sent again (a lost reply, resent under
-    /// a new command or in another shape). The same id with different content is refused. One a
-    /// person removed is not in the way: sending it again is a new decision.
+    /// id. Sending an id again is the same message, whatever the bytes of the
+    /// repeat and whoever sends it: where it is now is the answer. One that
+    /// was cancelled stays cancelled, also when the cancel came first. `None`
+    /// when the id is new here.
     pub(in crate::runtime) async fn accepted_before_tx(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         row: &Value,
-        sender: &crate::access::Access,
         request: &wire::Request,
     ) -> Result<Option<Accepted>, ApiError> {
-        let (wire::Action::Queue { message_id, .. } | wire::Action::Submit { message_id, .. }) =
-            &request.action
-        else {
-            return Ok(None);
+        let (message_id, queue_id) = match &request.action {
+            wire::Action::Queue {
+                message_id,
+                queue_id,
+                ..
+            } => (message_id, queue_id),
+            wire::Action::Submit { message_id, .. } => (message_id, message_id),
+            _ => return Ok(None),
         };
-        let stored: Option<Value> = sqlx::query_scalar("SELECT to_jsonb(q) FROM zuse_rust_task_command_queue q WHERE workspace_id=$1 AND session_id=$2 AND message_id=$3 AND state<>'deleted' FOR UPDATE")
-            .bind(required(row, "workspace_id")?).bind(&request.session_id).bind(message_id).fetch_optional(&mut **tx).await?;
-        let conflict = || error("cloud_task_queue_identity_conflict");
-        let input = input_of(&request.action)?;
-        let same = |kept: &Input| {
-            kept.text == input.text
-                && json!(kept.attachments) == json!(input.attachments)
-                && kept.computer_files == input.computer_files
-        };
-        let Some(stored) = stored else {
-            // Sent at once by a server that kept no row for it.
-            let sent: Option<(Value, Option<String>)> = sqlx::query_as("SELECT to_jsonb(e),a.actor_id FROM zuse_rust_task_command_execution e LEFT JOIN zuse_rust_task_command_actions a ON a.workspace_id=e.workspace_id AND a.command_id=e.command_id WHERE e.workspace_id=$1 AND e.session_id=$2 AND e.message_id=$3 AND NOT EXISTS(SELECT 1 FROM zuse_rust_task_command_queue q WHERE q.workspace_id=e.workspace_id AND q.session_id=e.session_id AND q.message_id=e.message_id) ORDER BY e.created_at DESC LIMIT 1")
-                .bind(required(row, "workspace_id")?).bind(&request.session_id).bind(message_id).fetch_optional(&mut **tx).await?;
-            let Some((sent, actor)) = sent else {
-                return Ok(None);
-            };
-            // What it kept has the text and server-held files, not the paths
-            // of files that were uploaded to the computer.
-            let kept = self.open_presentation(
-                required(row, "account_id")?,
-                required(row, "workspace_id")?,
-                &request.session_id,
-                &sent,
-            )?;
-            if kept.text != input.text
-                || json!(kept.attachments) != json!(input.attachments)
-                || actor.as_deref() != Some(sender.actor.account_id.as_str())
-            {
-                return Err(conflict());
+        let id = required(row, "workspace_id")?;
+        // One that left with its conversation is not in the way.
+        let stored: Option<Value> = sqlx::query_scalar("SELECT to_jsonb(q) FROM zuse_rust_task_command_queue q WHERE workspace_id=$1 AND session_id=$2 AND (message_id=$3 OR queue_id=$4) AND (state<>'deleted' OR cancelled_at IS NOT NULL) ORDER BY (message_id=$3) DESC LIMIT 1 FOR UPDATE")
+            .bind(id).bind(&request.session_id).bind(message_id).bind(queue_id).fetch_optional(&mut **tx).await?;
+        if let Some(stored) = stored {
+            if stored["message_id"] != message_id.as_str() {
+                return Err(error(ID_TAKEN));
             }
             return Ok(Some(Accepted {
-                acceptance: json!({
-                    "id":message_id,"messageId":message_id,"revision":1,
-                    "state":"accepted","executionCommandId":sent["command_id"],
-                }),
+                acceptance: legacy::repeat(&stored),
                 held: None,
             }));
-        };
-        // Edited since: what it says now is the person's last word.
-        let edited = stored["claimed_command_id"].is_null() && stored["revision"] != 1;
-        let same = edited || same(&self.open_queue_input(row, &request.session_id, &stored)?);
-        if !same || stored["actor_id"] != sender.actor.account_id.as_str() {
-            return Err(conflict());
         }
-        let mut acceptance = json!({
-            "id":stored["queue_id"],"messageId":message_id,"revision":stored["revision"],
-        });
-        if let Some(command) = stored["claimed_command_id"].as_str() {
-            acceptance["state"] = json!("accepted");
-            acceptance["executionCommandId"] = json!(command);
-        } else {
-            acceptance["state"] = json!("queued");
-            acceptance["queuedItemId"] = stored["queue_id"].clone();
-            if let Some(code) = stored["held_reason"].as_str() {
-                acceptance["waitingFor"] = json!(held::queue_error(code));
-            }
-        }
-        Ok(Some(Accepted {
-            acceptance,
+        // Sent at once by a server that kept no row for it.
+        let sent: Option<String> = sqlx::query_scalar("SELECT e.command_id FROM zuse_rust_task_command_execution e WHERE e.workspace_id=$1 AND e.session_id=$2 AND e.message_id=$3 AND NOT EXISTS(SELECT 1 FROM zuse_rust_task_command_queue q WHERE q.workspace_id=e.workspace_id AND q.session_id=e.session_id AND q.message_id=e.message_id) ORDER BY e.created_at DESC LIMIT 1")
+            .bind(id).bind(&request.session_id).bind(message_id).fetch_optional(&mut **tx).await?;
+        Ok(sent.map(|command| Accepted {
+            acceptance: json!({
+                "id":message_id,"messageId":message_id,"revision":1,
+                "state":"accepted","executionCommandId":command,
+            }),
             held: None,
         }))
     }
@@ -520,7 +485,7 @@ impl RuntimeControl {
                 now,
             )
             .await?;
-        let input = input_of(&request.action)?;
+        let input = legacy::input_of(&request.action)?;
         if let Some(selection) = &input.run_selection {
             self.record_settings_tx(tx, row, sender, &request.session_id, selection, now)
                 .await?;
@@ -541,7 +506,7 @@ impl RuntimeControl {
             now,
         };
         if !transitions::sent_at_once_tx(&mut **tx, &message, &request.command_id).await? {
-            return Err(error("cloud_task_queue_identity_conflict"));
+            return Err(error(ID_TAKEN));
         }
         self.woken_tx(tx, row, acceptance, now).await
     }
@@ -564,65 +529,4 @@ impl RuntimeControl {
                 "cloud_task_command_encryption_failed",
             ))
     }
-}
-
-/// Everything a message was sent with, whichever request carried it.
-pub(in crate::runtime) fn input_of(action: &wire::Action) -> Result<Input, ApiError> {
-    match action {
-        wire::Action::Queue { input, .. } => Ok(input.clone()),
-        wire::Action::Submit {
-            payload: Payload::Run { request: run, .. },
-            attachments,
-            ..
-        } => Ok(Input {
-            run_selection: Some(wire::RunSelection {
-                harness: run
-                    .harness
-                    .ok_or_else(|| error("cloud_task_agent_required"))?,
-                model: run
-                    .model
-                    .clone()
-                    .ok_or_else(|| error("cloud_task_model_required"))?,
-                reasoning: run.reasoning,
-                model_options: run.model_options.clone(),
-                sandbox: run.sandbox,
-                // A run request names no payer; its harness and model decide
-                // it when it is sent.
-                payer: None,
-                plan: Some(run.plan),
-            }),
-            attachments: attachments.clone(),
-            computer_files: run.attachments.clone(),
-            ..Input::text(run.prompt.clone())
-        }),
-        wire::Action::Submit {
-            payload: Payload::Steer { prompt, .. },
-            ..
-        } => Ok(Input::text(prompt.clone())),
-        _ => Err(error("cloud_task_queue_delivery_update_required")),
-    }
-}
-
-/// The request as a waiting message. One that asked for a turn takes its
-/// message id as its queue id, so the sent bubble becomes its queued row. A
-/// message meant for the running turn becomes the next turn: the computer
-/// that ran it is not there.
-fn waiting_form(request: &wire::Request) -> Result<Cow<'_, wire::Request>, ApiError> {
-    let wire::Action::Submit { message_id, .. } = &request.action else {
-        return Ok(Cow::Borrowed(request));
-    };
-    let input = input_of(&request.action)?;
-    super::super::task_commands::validation::input(&input)?;
-    Ok(Cow::Owned(wire::Request {
-        command_id: request.command_id.clone(),
-        session_id: request.session_id.clone(),
-        action: wire::Action::Queue {
-            queue_id: message_id.clone(),
-            message_id: message_id.clone(),
-            input,
-            hold_for_turn_end: true,
-            join_turn: false,
-        },
-        wake: Default::default(),
-    }))
 }

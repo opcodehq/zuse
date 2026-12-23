@@ -531,6 +531,7 @@ mod agent_switch;
 
 mod launch_steer;
 mod message_record;
+mod routes;
 
 mod runtime_outdated;
 
