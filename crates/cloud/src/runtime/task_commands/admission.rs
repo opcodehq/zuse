@@ -478,6 +478,18 @@ impl RuntimeControl {
             }
             _ => {}
         }
+        if thaws_queue(&request.action) {
+            // Stop pauses the queue so it cannot run on by itself. A new
+            // message from the user is the deliberate action that resumes it,
+            // as in a chat on this device; no app offers another way to
+            // resume, so without this a queue stays held after any Stop.
+            // Before the message is accepted: the wake rule starts a sleeping
+            // computer only for a queue that is not paused.
+            let changed=sqlx::query("UPDATE zuse_rust_task_command_sessions SET queue_paused=false WHERE workspace_id=$1 AND session_id=$2 AND queue_paused").bind(id).bind(&request.session_id).execute(&mut **tx).await?;
+            if changed.rows_affected() > 0 {
+                sqlx::query("INSERT INTO zuse_rust_account_event_outbox(owner_id,kind,resource_id,workspace_id,payload,created_at) VALUES($1,'task-command-queue',$2,$3,'{\"commandAdmissionVersion\":2,\"paused\":false}'::jsonb,$4)").bind(owner).bind(&request.session_id).bind(id).bind(now).execute(&mut **tx).await?;
+            }
+        }
         let accepted = match &request.action {
             action if messages::is_message(action) => {
                 self.accept_tx(tx, row, access, request, origin, now)
@@ -508,16 +520,6 @@ impl RuntimeControl {
                 messages::trace::waits_tx(&mut **tx, id, &request.session_id, &message, now).await;
             }
             acceptance["message"] = json!(message);
-        }
-        if thaws_queue(&request.action) {
-            // Stop pauses the queue so it cannot run on by itself. A new
-            // message from the user is the deliberate action that resumes it,
-            // as in a chat on this device; no app offers another way to
-            // resume, so without this a queue stays held after any Stop.
-            let changed=sqlx::query("UPDATE zuse_rust_task_command_sessions SET queue_paused=false WHERE workspace_id=$1 AND session_id=$2 AND queue_paused").bind(id).bind(&request.session_id).execute(&mut **tx).await?;
-            if changed.rows_affected() > 0 {
-                sqlx::query("INSERT INTO zuse_rust_account_event_outbox(owner_id,kind,resource_id,workspace_id,payload,created_at) VALUES($1,'task-command-queue',$2,$3,'{\"commandAdmissionVersion\":2,\"paused\":false}'::jsonb,$4)").bind(owner).bind(&request.session_id).bind(id).bind(now).execute(&mut **tx).await?;
-            }
         }
         self.enqueue_task_drain_tx(tx, row, &request.session_id, now)
             .await?;
