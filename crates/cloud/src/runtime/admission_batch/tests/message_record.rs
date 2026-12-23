@@ -1393,7 +1393,7 @@ async fn a_conversations_settings_are_its_latest_pick_or_message() {
     f.close().await;
 }
 
-/// A pick an earlier app made on the computer, and the part turned off.
+/// MSG-14: a pick an earlier app made on the computer, and the part turned off.
 #[tokio::test]
 #[ignore = "requires explicit isolated localhost PostgreSQL"]
 async fn a_pick_made_on_the_computer_is_the_conversations_until_the_part_is_off() {

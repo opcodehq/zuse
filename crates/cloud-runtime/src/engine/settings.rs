@@ -173,7 +173,7 @@ mod tests {
 
     type Taken = Arc<std::sync::Mutex<Vec<Value>>>;
 
-    /// SKEW-12: a released app picks on the computer. The server learns it once,
+    /// INVARIANT MSG-14: a released app picks on the computer. The server learns it once,
     /// and what the server sends back is written without being sent again.
     #[tokio::test]
     async fn a_pick_made_here_goes_to_the_server_and_a_change_from_there_does_not() {
