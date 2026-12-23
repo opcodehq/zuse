@@ -1302,7 +1302,8 @@ mod tests {
         let mut rows = db
             .prepare("SELECT body FROM zuse_task_execution_outbox ORDER BY ordinal")
             .unwrap();
-        rows.query_map([], |row| row.get::<_, String>(0))
+        let all = rows
+            .query_map([], |row| row.get::<_, String>(0))
             .unwrap()
             .map(|body| {
                 let report: Progress = serde_json::from_str(&body.unwrap()).unwrap();
@@ -1313,7 +1314,8 @@ mod tests {
                     report.acted,
                 )
             })
-            .collect()
+            .collect();
+        all
     }
     async fn until(what: &str, mut met: impl FnMut() -> bool) {
         for _ in 0..2000 {
