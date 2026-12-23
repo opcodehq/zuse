@@ -214,8 +214,10 @@ class CloudMessageTests {
         // Where the server placed it, never what holds it: about to run shows as on its way, queued doesn't.
         assertTrue(held("computer-asleep").onItsWay && held("turn-running").onItsWay)
         assertFalse(record("state" to "held".json(), "heldReason" to "computer-asleep".json(), "intent" to "queue".json()).onItsWay)
-        assertNotNull(held("plan-or-credits-needed").waitText)
-        assertNull(held("turn-running").waitText)
+        assertNotNull(held("plan-or-credits-needed").personNotice)
+        assertNotNull(held("solar-flare").personNotice)
+        assertNull(held("turn-running").personNotice)
+        assertNull(held("being-edited").personNotice ?: held("paused-by-person").personNotice)
         assertTrue(record("state" to "accepted".json()).onItsWay)
         assertFalse(record("state" to "finished".json()).onItsWay)
     }

@@ -209,19 +209,13 @@ data class MessageRecord(
     val onItsWay: Boolean
         get() = state == State.Accepted || (state == State.Held && !queued) || state == State.Delivered || state == State.Started
 
-    /** What it says under its bubble while only a person can let it go on: the reason, its code and reference. */
+    /**
+     * What it says while it is held: the reason, its code and reference. Every reason is said, one
+     * this app has never heard of too, but those that clear by themselves and the two the queue
+     * itself shows (its pause, and a rewrite on another device).
+     */
     val personNotice: String?
-        get() = detail.takeIf { state == State.Held && waitText != null }
-
-    /** What to say when it waits for a person. */
-    val waitText: String?
-        get() =
-            when (heldReason) {
-                "computer-needs-attention" -> "This computer needs attention"
-                "plan-or-credits-needed" -> "Needs a paid plan or credits"
-                "sender-access-changed" -> "The sender’s access to this chat changed"
-                else -> null
-            }
+        get() = detail.takeIf { state == State.Held && heldReason != null && heldReason !in MessageCodes.waiting && heldReason !in listOf("being-edited", "paused-by-person") }
 
     /** Why it waits or ended, with its code and the reference every log names it by. */
     val detail: String
@@ -351,7 +345,7 @@ data class CloudConversation(
                         // A released app rewriting it holds nobody here back: an act on it wins.
                         false,
                         it.revision,
-                        it.waitText?.let { _ -> it.detail },
+                        it.personNotice,
                         it.attachments,
                     )
                 },
