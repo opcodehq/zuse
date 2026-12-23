@@ -738,7 +738,10 @@ impl ChatSurface {
     /// conversation is created, reconciled and opened on that computer even
     /// if another computer's chat comes in front meanwhile.
     pub(super) fn add_thread_conversation(&mut self, cx: &mut Context<Self>) {
-        if self.chat.thread_conversation_creating || self.front_is_intern_coordinator(cx) {
+        if self.chat.thread_conversation_creating
+            || self.front_is_intern_coordinator(cx)
+            || self.front_run_group(cx).is_some()
+        {
             return;
         }
         let Some(origin) = self.front_chat_ref(cx) else {
@@ -1128,6 +1131,8 @@ impl Shell {
         // drag region, and buttons. Where a session runs, and its side-chat
         // and project actions, live in the session card.
         let on_canvas = !self.has_conversation(cx);
+        // These actions belong to one chat; a comparison shows several.
+        let comparing = self.chat_surface.read(cx).compared_run_group(cx).is_some();
 
         // The new-session `+` renders in the WINDOW-CONTROL CLUSTER whenever a
         // session is selected (`render_titlebar_cluster`) — this row budgets
@@ -1233,7 +1238,7 @@ impl Shell {
             // secondary header.
             Some(
                 controls
-                    .when(!details_toggle, |controls| {
+                    .when(!details_toggle && !comparing, |controls| {
                         controls.child(
                             div()
                                 .w(px(widths.files_controls))
@@ -1459,47 +1464,51 @@ impl Shell {
         // Neither does an Intern thread that hasn't created its worktree yet.
         let no_checkout =
             intern_coordinator || self.state.read(cx).selected_chat_awaits_intern_worktree();
-        let session_info_toggle = (!takeover && !on_canvas && !no_checkout).then(|| {
-            let open = self.session_info_visible(cx);
-            header_icon_button(
-                "toggle-session-info",
-                icons::LIST,
-                "Toggle environment summary",
-                &theme,
-                cx.listener(|this, _, _, cx| this.toggle_session_info(cx)),
-            )
-            .role(gpui::Role::Button)
-            .aria_label(tr(cx, msg::chat::top_bar_toggle_environment_summary))
-            .aria_selected(open)
-            .flex_none()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| this.note_session_info_press(cx)),
-            )
-            .when(open, |button| button.bg(theme.text.opacity(0.10)))
-        });
-        let open_in = if !takeover && !on_canvas && !no_checkout {
+        let session_info_toggle =
+            (!takeover && !on_canvas && !no_checkout && !comparing).then(|| {
+                let open = self.session_info_visible(cx);
+                header_icon_button(
+                    "toggle-session-info",
+                    icons::LIST,
+                    "Toggle environment summary",
+                    &theme,
+                    cx.listener(|this, _, _, cx| this.toggle_session_info(cx)),
+                )
+                .role(gpui::Role::Button)
+                .aria_label(tr(cx, msg::chat::top_bar_toggle_environment_summary))
+                .aria_selected(open)
+                .flex_none()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| this.note_session_info_press(cx)),
+                )
+                .when(open, |button| button.bg(theme.text.opacity(0.10)))
+            });
+        let open_in = if !takeover && !on_canvas && !no_checkout && !comparing {
             self.render_open_in(&theme, cx)
         } else {
             None
         };
-        let terminal_toggle =
-            (!takeover && !on_canvas && !no_checkout && self.chat(cx).front.cloud().is_none())
-                .then(|| {
-                    let open = self.terminal_open(cx);
-                    header_icon_button(
-                        "toggle-bottom-terminal",
-                        icons::PANEL_BOTTOM,
-                        "Toggle bottom terminal",
-                        &theme,
-                        cx.listener(|this, _, window, cx| this.toggle_terminal(window, cx)),
-                    )
-                    .role(gpui::Role::Button)
-                    .aria_label(tr(cx, msg::common::toggle_bottom_terminal))
-                    .aria_selected(open)
-                    .flex_none()
-                    .when(open, |button| button.bg(theme.text.opacity(0.10)))
-                });
+        let terminal_toggle = (!takeover
+            && !on_canvas
+            && !no_checkout
+            && !comparing
+            && self.chat(cx).front.cloud().is_none())
+        .then(|| {
+            let open = self.terminal_open(cx);
+            header_icon_button(
+                "toggle-bottom-terminal",
+                icons::PANEL_BOTTOM,
+                "Toggle bottom terminal",
+                &theme,
+                cx.listener(|this, _, window, cx| this.toggle_terminal(window, cx)),
+            )
+            .role(gpui::Role::Button)
+            .aria_label(tr(cx, msg::common::toggle_bottom_terminal))
+            .aria_selected(open)
+            .flex_none()
+            .when(open, |button| button.bg(theme.text.opacity(0.10)))
+        });
         let identity = (!takeover && !intern_coordinator).then(|| {
             div()
                 .debug_selector(|| "titlebar-conversation-tabs".into())
@@ -1535,7 +1544,7 @@ impl Shell {
         } else {
             None
         };
-        let agent_usage = if !takeover && !on_canvas {
+        let agent_usage = if !takeover && !on_canvas && !comparing {
             self.render_agent_usage(&theme, cx)
         } else {
             Vec::new()
@@ -1574,7 +1583,7 @@ impl Shell {
                     .flex()
                     .items_center()
                     .gap(px(4.))
-                    .when(!takeover && !on_canvas, |row| {
+                    .when(!takeover && !on_canvas && !comparing, |row| {
                         row.children(self.chat_sharing.clone())
                     })
                     .children(cloud_info)

@@ -21,6 +21,8 @@ pub(super) enum Change {
         before: bool,
         after: bool,
     },
+    /// The choice made in this run group.
+    RunGroup(String),
     Pin {
         chat: String,
         before: bool,
@@ -57,7 +59,7 @@ impl Shell {
         &mut self,
         on: &RowComputer,
         change: Change,
-        message: &'static str,
+        message: impl Into<SharedString>,
         cx: &mut Context<Self>,
     ) {
         if self.sidebar_undoing {
@@ -70,10 +72,10 @@ impl Shell {
             expires: Instant::now() + WINDOW,
             change,
         };
-        self.show_sidebar_undo(undo, message, cx);
+        self.show_sidebar_undo(undo, message.into(), cx);
     }
 
-    fn show_sidebar_undo(&mut self, undo: Undo, message: &'static str, cx: &mut Context<Self>) {
+    fn show_sidebar_undo(&mut self, undo: Undo, message: SharedString, cx: &mut Context<Self>) {
         crate::toast::dismiss_by_key(cx, "sidebar-undo");
         let expires = undo.expires;
         self.sidebar_undo = Some(undo);
@@ -187,6 +189,7 @@ impl Shell {
                             source.set_chat_archived(on, chat, before, cx);
                         }
                     }
+                    Change::RunGroup(group) => source.reopen_run_group(on, group, cx),
                     Change::Pin {
                         chat,
                         before,

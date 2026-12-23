@@ -378,7 +378,16 @@ impl Shell {
             Owner::Thread(_) => self.thread_strip_tabs(&strip.open, cx),
             Owner::Computer(workspace) => self.computer_strip_tabs(workspace, &strip.open, cx),
         };
+        let (candidates, comparing) = {
+            let chat = self.chat_surface.read(cx);
+            (
+                chat.candidate_tabs(cx),
+                chat.compared_run_group(cx).is_some(),
+            )
+        };
         let can_add = match &owner {
+            // The strip holds the candidates until one is kept.
+            _ if !candidates.is_empty() => false,
             Owner::Thread(_) => self
                 .state
                 .read(cx)
@@ -398,13 +407,6 @@ impl Shell {
         let names = owner.names();
         let main_tab_active = self.active_main_tab(cx).is_some();
         let closable = strip.closable(self.can_close_sidebar_thread_tab(&owner.sidebar_id(), cx));
-        let (candidates, comparing) = {
-            let chat = self.chat_surface.read(cx);
-            (
-                chat.candidate_tabs(cx),
-                chat.compared_run_group(cx).is_some(),
-            )
-        };
         let compare =
             (!candidates.is_empty()).then(|| {
                 let title: SharedString = tr(cx, msg::native::run_group_compare).into();
@@ -416,7 +418,7 @@ impl Shell {
                 )
                 .debug_selector(|| "run-group-compare".into())
                 .child(
-                    icon(icons::GIT_COMPARE)
+                    icon(icons::CHECKLIST)
                         .size(px(14.))
                         .flex_none()
                         .text_color(theme.text_muted),

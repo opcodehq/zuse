@@ -637,6 +637,7 @@ impl Shell {
             );
             for chat in state.chats.iter().filter(|chat| {
                 chat.is_top_level()
+                    && !state.run_groups.listed_elsewhere(&chat.id)
                     && (interns || !state.is_intern_row(chat))
                     && state
                         .local_device_id

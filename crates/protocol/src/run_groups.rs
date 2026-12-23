@@ -126,15 +126,6 @@ pub fn listed_under<'a>(groups: &'a [RunGroup], chat_id: &str) -> Option<&'a str
         .filter(|lead| *lead != chat_id)
 }
 
-/// The candidate `chat_id` was, after its group's choice: these share a title
-/// and are told apart by model.
-pub fn past_candidate<'a>(groups: &'a [RunGroup], chat_id: &str) -> Option<&'a RunGroupMember> {
-    groups
-        .iter()
-        .filter(|group| !group.is_open())
-        .find_map(|group| group.member(chat_id))
-}
-
 /// A group's candidates that still exist, in the order they were picked.
 pub fn candidates<'a>(
     group: &'a RunGroup,

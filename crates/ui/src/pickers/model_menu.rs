@@ -777,6 +777,7 @@ impl Pickers {
             .text_size(crate::typography::text_sm())
             .text_color(theme.text)
             .when(selected, |el| el.text_color(theme.text_strong))
+            .when(!selected && self.picks_full(cx), |el| el.opacity(0.5))
             .when(highlighted, |el| {
                 el.bg(theme.text.opacity(0.09))
                     .text_color(theme.text_strong)
@@ -890,8 +891,15 @@ impl Pickers {
         let picked = self.compared(cx).map(<[_]>::len);
         let on = picked.is_some();
         let label = crate::localization::text("native-run_group_send_to_several", cx);
-        let count =
-            picked.map(|count| format!("{count} of {}", zuse_protocol::run_groups::MAX_CANDIDATES));
+        let count = picked.map(|count| {
+            crate::localization::message(cx, |l| {
+                zuse_i18n::messages::native::run_group_picked_count(
+                    l,
+                    count,
+                    zuse_protocol::run_groups::MAX_CANDIDATES,
+                )
+            })
+        });
         Some(
             div()
                 .flex_none()

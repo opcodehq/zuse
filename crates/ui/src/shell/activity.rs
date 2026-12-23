@@ -588,8 +588,7 @@ impl Shell {
         let row = self.render_chat_row(
             on,
             chat.id.clone(),
-            transcript::single_line(&chat.title.clone().unwrap_or_else(|| "New session".into()))
-                .into(),
+            crate::run_groups::row_title(on.source.read(cx), chat).into(),
             time_label.into(),
             data.folder.into(),
             data.branch.map(SharedString::from),

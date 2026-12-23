@@ -204,10 +204,7 @@ fn chat_agents(
         .chats
         .iter()
         .filter(|child| {
-            child.parent_chat_id.as_deref() == Some(chat.id.as_str())
-                && !child.archived
-                // A run group's candidates have tabs and the comparison.
-                && state.run_groups.of(&child.id).is_none()
+            child.parent_chat_id.as_deref() == Some(chat.id.as_str()) && !child.archived
         })
         .collect();
     children.sort_by_key(|child| child.created_at);
@@ -561,8 +558,9 @@ impl ChatSurface {
 
     /// This frame's reveal of the card, 0 (hidden) → 1 (shown), eased on the
     /// shell's resize clock whenever it opens or closes.
-    pub(super) fn session_info_reveal(&mut self, has_selection: bool) -> f32 {
-        let shown = has_selection && self.session_info_visible();
+    pub(super) fn session_info_reveal(&mut self, has_selection: bool, cx: &App) -> f32 {
+        let shown =
+            has_selection && self.compared_run_group(cx).is_none() && self.session_info_visible();
         let target = if shown { 1.0 } else { 0.0 };
         if shown != self.chat.session_info_shown {
             let from = self.eval_tween(self.chat.session_info_tween, 1.0 - target);

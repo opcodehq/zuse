@@ -475,7 +475,10 @@ impl Render for ProjectArchive {
         let Some(project) = state.spaces.iter().find(|s| s.id == project_id) else {
             return ui::centered("Select a project to view archived chats.").into_any_element();
         };
-        let rows = ui::rows(&state.chats, project_id, &query);
+        let mut rows = ui::rows(&state.chats, project_id, &query);
+        for row in &mut rows {
+            row.model = state.run_groups.candidate_model(&row.chat.id);
+        }
         let name = project.display_name().to_owned();
         ui::list(
             &name,

@@ -17,7 +17,7 @@ pub(super) struct AgentUsage {
 /// The usage chart's blue, so meters, chart and figures read as one family.
 const TONE: u32 = 0x358ff3;
 
-fn amount(cost: Option<f64>) -> String {
+pub(super) fn amount(cost: Option<f64>) -> String {
     match cost {
         Some(value) if value > 0. && value < 0.01 => "<$0.01".into(),
         Some(value) => format!("${value:.2}"),

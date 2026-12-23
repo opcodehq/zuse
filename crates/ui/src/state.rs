@@ -4550,7 +4550,8 @@ impl AppState {
         self.chats
             .iter()
             .filter(|c| !c.archived && c.is_top_level() && !self.chat_continues_elsewhere(&c.id))
-            .filter(|c| !self.run_groups.leaving(&c.id))
+            // An open run group's candidates share its lead's row.
+            .filter(|c| !self.run_groups.leaving(&c.id) && !self.run_groups.listed_elsewhere(&c.id))
     }
 
     pub(crate) fn restore_composer_target(
@@ -4838,7 +4839,9 @@ impl AppState {
         let attention = self.attention_view();
         let mut thread_status: HashMap<&str, ChatIndicator> = HashMap::new();
         for chat in self.visible_chats() {
-            let status = self.display_status_for(chat, now);
+            let status = self
+                .run_groups
+                .row_status(chat, self.display_status_for(chat, now));
             let status = if chat.thread_id.is_some() && status == ChatIndicator::Completed {
                 ChatIndicator::Idle
             } else {

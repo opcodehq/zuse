@@ -84,6 +84,12 @@ impl Pickers {
         }
     }
 
+    /// Every pick is taken, so only the picked rows still answer a click.
+    pub(super) fn picks_full(&self, cx: &App) -> bool {
+        self.compared(cx)
+            .is_some_and(|picks| picks.len() >= MAX_CANDIDATES)
+    }
+
     pub(super) fn flip_pick(&mut self, row: &ModelRowData, cx: &mut Context<Self>) {
         if let Some(picks) = &self.picks {
             self.picks = Some(toggled(picks, Self::pick_of(row)));

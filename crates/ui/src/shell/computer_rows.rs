@@ -236,7 +236,11 @@ impl Shell {
         }
         let state = on.source.read(cx);
         let chat = state.chats.iter().find(|chat| chat.id == front.chat)?;
-        Some(chat.thread_id().to_owned())
+        let thread = match state.run_groups.of(&chat.id) {
+            Some(group) => &group.lead,
+            None => chat.thread_id(),
+        };
+        Some(thread.to_owned())
     }
 
     /// Put the computer `key` names (an alias included) in front of the

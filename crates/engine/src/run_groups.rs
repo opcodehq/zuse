@@ -378,6 +378,12 @@ impl RunGroups {
                 stored.group.state = RunGroupState::Open;
                 stored.group.winner = None;
                 stored.group.lead = lead;
+                // The choice stopped the ones it archived.
+                for member in &mut stored.group.members {
+                    if stored.archived.contains(&member.chat_id) && !member.status.is_settled() {
+                        member.status = RunGroupStatus::Stopped;
+                    }
+                }
                 stored.archived.clear();
             }
         })?;

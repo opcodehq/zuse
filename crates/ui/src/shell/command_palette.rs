@@ -855,6 +855,7 @@ impl ChatSurface {
             .filter(|chat| {
                 chat.is_top_level() && !chat.archived && chat.id != self.chat.active_chat
             })
+            .filter(|chat| !state.run_groups.listed_elsewhere(&chat.id))
             .filter(|chat| interns || !state.is_intern_row(chat))
             .filter(|chat| {
                 state
@@ -888,6 +889,7 @@ impl ChatSurface {
             .chats
             .iter()
             .filter(|chat| chat.is_top_level())
+            .filter(|chat| !state.run_groups.listed_elsewhere(&chat.id))
             .filter(|chat| interns || !state.is_intern_row(chat))
             .filter(|chat| {
                 state

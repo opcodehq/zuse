@@ -13,11 +13,17 @@ use zuse_protocol::Chat;
 pub struct Thread {
     pub chat: Chat,
     pub date: chrono::DateTime<chrono::Utc>,
+    /// Leads the summary when threads that share a title differ by model.
+    pub model: Option<String>,
 }
 impl Thread {
     pub fn from_chat(chat: Chat) -> Self {
         let date = chat.last_message_at.unwrap_or(chat.created_at);
-        Self { chat, date }
+        Self {
+            chat,
+            date,
+            model: None,
+        }
     }
     pub fn title(&self) -> String {
         self.chat
@@ -27,6 +33,13 @@ impl Thread {
             .unwrap_or_else(|| "Untitled chat".into())
     }
     pub fn summary(&self) -> String {
+        let summary = self.saved_summary();
+        match &self.model {
+            Some(model) => format!("{model} · {summary}"),
+            None => summary,
+        }
+    }
+    fn saved_summary(&self) -> String {
         self.chat
             .last_message_preview
             .as_deref()

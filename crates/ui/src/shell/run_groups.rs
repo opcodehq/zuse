@@ -2,23 +2,15 @@
 //! last message, and the choice between them. It stands in for the thread
 //! row's conversation while the group is open.
 use super::*;
-use crate::run_groups::{elapsed_ms, still_working};
+use crate::run_groups::{candidate_name, elapsed_ms, still_working};
 use crate::settings::widgets;
 use zuse_protocol::run_groups::{
-    ResolveRunGroup, RunGroup, RunGroupMember, RunGroupResolved, RunGroupStatus, candidates,
+    ReopenRunGroup, ResolveRunGroup, RunGroup, RunGroupMember, RunGroupResolved, RunGroupStatus,
+    candidates,
 };
 
 /// How tall a candidate's last message grows before it scrolls.
 const MESSAGE_MAX_HEIGHT: f32 = 160.;
-
-/// The tab and heading of a candidate: its model.
-fn candidate_name(member: &RunGroupMember) -> String {
-    match &member.config.model {
-        Some(model) => crate::pickers::model_name(model),
-        None => crate::pickers::harness_display_name(crate::pickers::chat_provider(&member.config))
-            .to_owned(),
-    }
-}
 
 fn status_label(status: RunGroupStatus, cx: &App) -> String {
     tr(
@@ -31,14 +23,6 @@ fn status_label(status: RunGroupStatus, cx: &App) -> String {
             RunGroupStatus::Stopped => msg::native::run_group_status_stopped,
         },
     )
-}
-
-fn cost_label(usd: f64) -> String {
-    if usd > 0. && usd < 0.01 {
-        "<$0.01".to_owned()
-    } else {
-        format!("${usd:.2}")
-    }
 }
 
 impl ChatSurface {
@@ -77,6 +61,16 @@ impl ChatSurface {
         });
         self.activate_main_tab(None, cx);
         self.open_chat(lead, cx);
+    }
+
+    /// Panels belong to one chat: showing one from the comparison goes to the
+    /// first candidate's. True when it left the comparison.
+    pub(super) fn leave_comparison(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(lead) = self.compared_run_group(cx).map(|group| group.lead.clone()) else {
+            return false;
+        };
+        self.open_candidate(&lead, cx);
+        true
     }
 
     /// Open one candidate's own chat.
@@ -126,88 +120,12 @@ impl ChatSurface {
             // The window draws the dialog.
             self.defer_root(cx, |_, cx| cx.notify());
         } else {
-            self.choose_candidate(group.to_owned(), winner, cx);
-        }
-    }
-
-    fn choose_candidate(&mut self, group: String, winner: Option<String>, cx: &mut Context<Self>) {
-        let state = self.source().client(cx);
-        let Some(engine) = state.read(cx).engine().cloned() else {
-            return;
-        };
-        let begun = state.update(cx, |state, cx| {
-            state.run_groups.asking = None;
-            cx.notify();
-            state.run_groups.choosing.is_none() && {
-                state.run_groups.choosing = Some((group.clone(), winner.clone()));
-                true
-            }
-        });
-        if !begun {
-            return;
-        }
-        // Stopping the others takes a moment, so what is kept opens at once:
-        // the kept chat is the thread now, and keeping none leaves the thread.
-        match &winner {
-            Some(winner) => self.open_candidate(winner, cx),
-            None if self.front_run_group(cx).is_some_and(|row| row.id == group) => {
-                self.open_new_session(None, cx)
-            }
-            None => {}
-        }
-        cx.spawn(async move |this, cx| {
-            let request = ResolveRunGroup {
-                group_id: group,
-                winner: winner.clone(),
-            };
-            let result = async {
-                let params = serde_json::to_value(&request).map_err(|error| error.to_string())?;
-                let reply = engine
-                    .client()
-                    .call(methods::RESOLVE_RUN_GROUP, params)
-                    .await
-                    .map_err(|error| error.to_string())?;
-                serde_json::from_value::<RunGroupResolved>(reply).map_err(|error| error.to_string())
-            }
-            .await;
-            let _ = this.update(cx, |this, cx| {
-                state.update(cx, |state, cx| {
-                    state.run_groups.choosing = None;
-                    cx.notify();
-                });
-                match result {
-                    Ok(resolved) => this.candidate_chosen(resolved, winner, cx),
-                    Err(error) => {
-                        let notice = tr(cx, |l| {
-                            msg::native::run_group_choose_failed(l, error.as_str())
-                        });
-                        crate::toast::error(cx, notice);
-                    }
+            let (computer, group) = (self.computer_key(), group.to_owned());
+            self.defer_root(cx, move |shell, cx| {
+                if let Some(on) = shell.row_computer(&computer, cx) {
+                    shell.choose_candidate(&on, group, winner, cx);
                 }
             });
-        })
-        .detach();
-    }
-
-    fn candidate_chosen(
-        &mut self,
-        resolved: RunGroupResolved,
-        winner: Option<String>,
-        cx: &mut Context<Self>,
-    ) {
-        let left = resolved.not_archived.len();
-        if let Some(first) = resolved.not_archived.first() {
-            let error = first.error.as_str();
-            let notice = tr(cx, |l| {
-                msg::native::run_group_not_archived_plural(l, left, error)
-            });
-            crate::toast::error(cx, notice);
-        } else {
-            let archived = candidates(&resolved.group, &self.source().read(cx).chats)
-                .filter(|(member, _)| Some(&member.chat_id) != winner.as_ref())
-                .count();
-            let notice = tr(cx, |l| msg::native::run_group_archived_plural(l, archived));
-            crate::toast::success(cx, notice);
         }
     }
 
@@ -322,7 +240,7 @@ impl ChatSurface {
         let facts = [
             Some(status_label(member.status, cx)),
             (elapsed >= 1_000).then(|| transcript::format_elapsed(elapsed / 1_000)),
-            member.cost_usd.map(cost_label),
+            member.cost_usd.map(|cost| agent_usage::amount(Some(cost))),
         ]
         .into_iter()
         .flatten()
@@ -447,16 +365,6 @@ impl ChatSurface {
         };
         let has_changes = member.changes.is_some_and(|changes| changes.files > 0);
         let can_keep = !busy && !archived;
-        let open = action(
-            "open",
-            widgets::ActionTone::Quiet,
-            tr(cx, msg::native::run_group_open_chat),
-            true,
-        )
-        .on_click({
-            let id = id.clone();
-            cx.listener(move |this, _, _, cx| this.open_candidate(&id, cx))
-        });
         let view = action(
             "changes",
             widgets::ActionTone::Quiet,
@@ -508,7 +416,6 @@ impl ChatSurface {
                     .gap(px(4.))
                     .children(changes)
                     .child(div().flex_1())
-                    .child(open)
                     .child(view)
                     .child(keep),
             )
@@ -517,6 +424,147 @@ impl ChatSurface {
 }
 
 impl Shell {
+    /// Keep one candidate, or none, and archive the rest, with an Undo.
+    pub(super) fn choose_candidate(
+        &mut self,
+        on: &RowComputer,
+        group: String,
+        winner: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let state = on.source.client(cx);
+        let Some(engine) = state.read(cx).engine().cloned() else {
+            self.show_notice(crate::toast::ToastKind::Error, "Engine not connected", cx);
+            return;
+        };
+        let begun = state.update(cx, |state, cx| {
+            state.run_groups.asking = None;
+            cx.notify();
+            state.run_groups.choosing.is_none() && {
+                state.run_groups.choosing = Some((group.clone(), winner.clone()));
+                true
+            }
+        });
+        if !begun {
+            return;
+        }
+        // Stopping the others takes a moment, so what is kept opens at once:
+        // the kept chat is the thread now, and keeping none leaves the thread.
+        if self.front_key(cx) == on.key {
+            self.with_chat(cx, |chat, cx| {
+                let in_front = chat.front_run_group(cx).is_some_and(|row| row.id == group);
+                match &winner {
+                    Some(winner) => chat.open_candidate(winner, cx),
+                    None if in_front => chat.open_new_session(None, cx),
+                    None => {}
+                }
+            });
+        }
+        let on = on.clone();
+        cx.spawn(async move |this, cx| {
+            let request = ResolveRunGroup {
+                group_id: group,
+                winner: winner.clone(),
+            };
+            let result = engine
+                .client()
+                .call_as::<RunGroupResolved>(methods::RESOLVE_RUN_GROUP, serde_json::json!(request))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                state.update(cx, |state, cx| {
+                    state.run_groups.choosing = None;
+                    cx.notify();
+                });
+                match result {
+                    Ok(resolved) => this.candidate_chosen(&on, resolved, winner, cx),
+                    Err(error) => {
+                        let error = error.to_string();
+                        let model = winner
+                            .as_deref()
+                            .and_then(|id| state.read(cx).run_groups.candidate_model(id));
+                        let notice = tr(cx, |l| match &model {
+                            Some(model) => msg::native::run_group_keep_failed(
+                                l,
+                                model.as_str(),
+                                error.as_str(),
+                            ),
+                            None => msg::native::run_group_keep_none_failed(l, error.as_str()),
+                        });
+                        crate::toast::error(cx, notice);
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn candidate_chosen(
+        &mut self,
+        on: &RowComputer,
+        resolved: RunGroupResolved,
+        winner: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(first) = resolved.not_archived.first() {
+            let (left, error) = (resolved.not_archived.len(), first.error.as_str());
+            let notice = tr(cx, |l| {
+                msg::native::run_group_not_archived_plural(l, left, error)
+            });
+            crate::toast::error(cx, notice);
+            return;
+        }
+        let archived = candidates(&resolved.group, &on.source.read(cx).chats)
+            .filter(|(member, _)| Some(&member.chat_id) != winner.as_ref())
+            .count();
+        let notice = tr(cx, |l| msg::native::run_group_archived_plural(l, archived));
+        self.remember_sidebar_change(
+            on,
+            sidebar_undo::Change::RunGroup(resolved.group.id),
+            notice,
+            cx,
+        );
+    }
+
+    /// Undo a choice: its chats come back and can be compared again.
+    pub(super) fn reopen_run_group(
+        &mut self,
+        on: &RowComputer,
+        group: String,
+        cx: &mut Context<Self>,
+    ) {
+        let state = on.source.client(cx);
+        let Some(engine) = state.read(cx).engine().cloned() else {
+            return;
+        };
+        let on = on.clone();
+        cx.spawn(async move |this, cx| {
+            let request = ReopenRunGroup { group_id: group };
+            let result = engine
+                .client()
+                .call_as::<RunGroup>(methods::REOPEN_RUN_GROUP, serde_json::json!(request))
+                .await;
+            let _ = this.update(cx, |this, cx| match result {
+                Ok(group) => {
+                    let lead = group.lead.clone();
+                    state.update(cx, |state, cx| {
+                        state.run_groups.close_candidate();
+                        state.run_groups.started(group);
+                        cx.notify();
+                    });
+                    this.open_row(&on, RowId::Chat(lead), cx);
+                }
+                Err(error) => {
+                    let error = error.to_string();
+                    let notice = tr(cx, |l| {
+                        msg::native::run_group_undo_failed(l, error.as_str())
+                    });
+                    crate::toast::error(cx, notice);
+                }
+            });
+        })
+        .detach();
+    }
+
     /// Asked before a choice that stops agents still working.
     pub(super) fn render_run_group_dialog(
         &mut self,
@@ -533,9 +581,13 @@ impl Shell {
             .find(|row| row.id == group && row.is_open())?;
         let working = still_working(row, winner.as_deref());
         let theme = Theme::of(cx).for_popup();
-        let (title, action) = if winner.is_some() {
+        let kept = winner.as_deref().and_then(|id| row.member(id));
+        let (title, action) = if let Some(member) = kept {
+            let model = candidate_name(member);
             (
-                tr(cx, msg::native::run_group_keep_this_title),
+                tr(cx, |l| {
+                    msg::native::run_group_keep_this_title(l, model.as_str())
+                }),
                 tr(cx, msg::native::run_group_keep_this),
             )
         } else {
@@ -575,9 +627,10 @@ impl Shell {
                             .id("run-group-confirm")
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 let (group, winner) = (group.clone(), winner.clone());
-                                this.with_chat(cx, |chat, cx| {
-                                    chat.choose_candidate(group, winner, cx)
-                                });
+                                let computer = this.front_key(cx);
+                                if let Some(on) = this.row_computer(&computer, cx) {
+                                    this.choose_candidate(&on, group, winner, cx);
+                                }
                                 cx.notify();
                             })),
                     ),

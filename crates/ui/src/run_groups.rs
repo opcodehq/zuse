@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use gpui::{Context, Task};
-use zuse_protocol::run_groups::{self, RunGroup, RunGroupStatus};
+use zuse_protocol::run_groups::{self, RunGroup, RunGroupMember, RunGroupStatus};
 use zuse_protocol::{Chat, ChatIndicator};
 use zuse_rpc::methods;
 
@@ -32,6 +32,40 @@ impl RunGroups {
     /// The open group `chat_id` is a candidate of.
     pub(crate) fn of(&self, chat_id: &str) -> Option<&RunGroup> {
         run_groups::open_group(&self.rows, chat_id)
+    }
+
+    /// The open group whose lead is `chat_id`.
+    pub(crate) fn led_by(&self, chat_id: &str) -> Option<String> {
+        self.of(chat_id)
+            .filter(|group| group.lead == chat_id)
+            .map(|group| group.id.clone())
+    }
+
+    /// Whether the row of an open group's lead stands for `chat_id`, which
+    /// then takes none of its own.
+    pub(crate) fn listed_elsewhere(&self, chat_id: &str) -> bool {
+        run_groups::listed_under(&self.rows, chat_id).is_some()
+    }
+
+    /// The model a chat ran in a group, open or chosen from.
+    pub(crate) fn candidate_model(&self, chat_id: &str) -> Option<String> {
+        self.rows
+            .iter()
+            .find_map(|group| group.member(chat_id))
+            .map(candidate_name)
+    }
+
+    /// The model that leads the title of a chat that was not kept: it shares
+    /// that title with the others of its group.
+    pub(crate) fn passed_over_model(&self, chat: &Chat, chats: &[Chat]) -> Option<String> {
+        let group = self.rows.iter().find(|group| {
+            !group.is_open()
+                && group.winner.as_deref() != Some(&chat.id)
+                && group.member(&chat.id).is_some()
+        })?;
+        run_groups::candidates(group, chats)
+            .any(|(_, other)| other.id != chat.id && other.title == chat.title)
+            .then(|| self.candidate_model(&chat.id))?
     }
 
     /// Whether the choice being carried out archives `chat_id`. Stopping its
@@ -122,6 +156,24 @@ impl RunGroups {
         } else {
             own
         }
+    }
+}
+
+/// A candidate as its tab, its card and its archived row name it: its model.
+pub(crate) fn candidate_name(member: &RunGroupMember) -> String {
+    match &member.config.model {
+        Some(model) => crate::pickers::model_name(model),
+        None => crate::pickers::harness_display_name(crate::pickers::chat_provider(&member.config))
+            .to_owned(),
+    }
+}
+
+/// A chat's title on its sidebar row.
+pub(crate) fn row_title(state: &AppState, chat: &Chat) -> String {
+    let title = crate::transcript::single_line(chat.title.as_deref().unwrap_or("New session"));
+    match state.run_groups.passed_over_model(chat, &state.chats) {
+        Some(model) => format!("{model} · {title}"),
+        None => title.to_string(),
     }
 }
 
@@ -219,5 +271,35 @@ mod tests {
         assert_eq!(still_working(&group, Some("a")), 1);
         assert_eq!(still_working(&group, Some("b")), 0);
         assert_eq!(still_working(&group, None), 1);
+    }
+
+    #[test]
+    fn candidates_share_a_row_until_the_choice_and_are_named_by_model_after_it() {
+        let mut groups = RunGroups::default();
+        let mut row = group();
+        row.members[1].config.model = Some("gpt-5.5".into());
+        groups.apply(vec![row.clone()]);
+        assert!(!groups.listed_elsewhere("a"));
+        assert!(groups.listed_elsewhere("b"));
+
+        row.state = zuse_protocol::run_groups::RunGroupState::Kept;
+        row.winner = Some("a".into());
+        groups.apply(vec![row]);
+        assert!(!groups.listed_elsewhere("b"));
+        let chat = |id: &str| -> Chat {
+            serde_json::from_value(serde_json::json!({
+                "id": id, "deviceId": "d", "title": "Limit logins", "archived": false,
+                "createdAt": "2026-01-01T00:00:00Z",
+            }))
+            .unwrap()
+        };
+        let mut chats = vec![chat("a"), chat("b")];
+        assert!(groups.passed_over_model(&chats[0], &chats).is_none());
+        assert_eq!(
+            groups.passed_over_model(&chats[1], &chats),
+            groups.candidate_model("b")
+        );
+        chats[1].title = Some("Renamed".into());
+        assert!(groups.passed_over_model(&chats[1], &chats).is_none());
     }
 }

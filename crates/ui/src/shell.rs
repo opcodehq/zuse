@@ -4646,7 +4646,10 @@ impl ChatSurface {
     /// new-session canvas, where the titlebar carries no toggle to close it
     /// again (an earlier user request).
     fn right_pane_open(&self, cx: &App) -> bool {
-        !self.chat.active_chat.is_empty() && self.chat.panels.get(&self.panel_key(cx)).changes_open
+        // Panels show one chat's work; a comparison stands for several.
+        !self.chat.active_chat.is_empty()
+            && self.compared_run_group(cx).is_none()
+            && self.chat.panels.get(&self.panel_key(cx)).changes_open
     }
 
     /// Open and on screen: the window fit is not hiding it.
@@ -4670,7 +4673,9 @@ impl Shell {
 impl ChatSurface {
     /// The current chat's terminal flag (per-session, in-memory).
     fn terminal_open(&self, cx: &App) -> bool {
-        self.chat.front.cloud().is_none() && self.chat.panels.get(&self.panel_key(cx)).terminal_open
+        self.chat.front.cloud().is_none()
+            && self.compared_run_group(cx).is_none()
+            && self.chat.panels.get(&self.panel_key(cx)).terminal_open
     }
 
     fn right_target(&self, cx: &App) -> f32 {
@@ -4792,6 +4797,9 @@ impl ChatSurface {
         self.chat.active_panel_key = self.panel_key(cx);
         if self.chat.active_chat.is_empty() {
             return;
+        }
+        if open {
+            self.leave_comparison(cx);
         }
         if self.right_pane_open(cx) == open {
             if open {
@@ -6943,6 +6951,10 @@ impl ChatSurface {
             }
             return;
         }
+        // From a comparison the terminal is the first candidate's, and shows.
+        if self.leave_comparison(cx) && self.terminal_open(cx) {
+            return;
+        }
         let from = self.chat.terminal_geometry.get().height;
         let key = self.panel_key(cx);
         let open = self.chat.panels.toggle_terminal(&key);
@@ -8789,6 +8801,12 @@ impl Shell {
             return;
         }
         self.close_chat_menu(cx);
+        // An open run group's row stands for every candidate: they are
+        // archived, and come back, together.
+        if archived && let Some(group) = on.source.read(cx).run_groups.led_by(&chat_id) {
+            self.choose_candidate(on, group, None, cx);
+            return;
+        }
         // An archived row leaves the sidebar under the pointer, so it never
         // hears the hover end; drop its wash now, or it would come back lit
         // if the session is unarchived.
@@ -14839,7 +14857,7 @@ impl ChatSurface {
         let (border, text, faint) = (theme.border, theme.text, theme.text_faint);
         if let Some(conversation) = self.chat.front.cloud().cloned() {
             // The environment summary toggle works for cloud chats too.
-            let reveal = self.session_info_reveal(true);
+            let reveal = self.session_info_reveal(true, cx);
             let card = self.render_cloud_session_info(
                 &conversation,
                 reveal,
@@ -14982,7 +15000,7 @@ impl ChatSurface {
             .clone()
             .update(cx, |composer, cx| composer.set_dock_frame(dock_frame, cx));
         // The session card floats over the transcript once opened.
-        let session_reveal = self.session_info_reveal(has_selection);
+        let session_reveal = self.session_info_reveal(has_selection, cx);
         // Panel open/close glides the composer width; a window resize or a
         // seam drag is direct manipulation, so the width tracks the pointer.
         // The Intern panel leaves a narrow column; keep the composer off its edges.
