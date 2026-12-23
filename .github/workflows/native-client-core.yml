@@ -136,7 +136,9 @@ jobs:
         run: >-
           xcodebuild -project apps/ios/Zuse.xcodeproj -scheme ZuseMac
           -destination 'platform=macOS' -derivedDataPath apps/ios/DerivedData
-          -only-testing:ZuseMacModelTests CODE_SIGNING_ALLOWED=NO test
+          -only-testing:ZuseMacModelTests -test-timeouts-enabled YES
+          -default-test-execution-time-allowance 300
+          -maximum-test-execution-time-allowance 3600 CODE_SIGNING_ALLOWED=NO test
 
   apple-integration:
     # Full SDK and RPC integration validation is opt-in through Run workflow.

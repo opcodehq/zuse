@@ -83,6 +83,22 @@ import ZuseCore
       }
     }
   }
+  /// What the server printed so far.
+  private final class Said: @unchecked Sendable {
+    private let lock = NSLock()
+    private var printed = ""
+    private var done = false
+    var text: String { lock.withLock { printed } }
+    /// True the first time a whole line is there.
+    func add(_ data: Data) -> Bool {
+      lock.withLock {
+        guard !done else { return false }
+        printed += String(decoding: data, as: UTF8.self)
+        done = printed.contains("\n")
+        return done
+      }
+    }
+  }
   private struct Sent {
     let id: String
     let workspace: String
@@ -141,12 +157,18 @@ import ZuseCore
       return
     }
     server = fake
-    var line = ""
-    while !line.contains("\n") {
-      let more = output.fileHandleForReading.availableData
-      guard !more.isEmpty else { break }
-      line += String(decoding: more, as: UTF8.self)
+    // Its first line says where it listens; whatever else it prints is read and dropped, so it
+    // never waits on a full pipe. A server that says nothing fails here rather than hanging.
+    let said = Said()
+    let ready = DispatchSemaphore(value: 0)
+    output.fileHandleForReading.readabilityHandler = { handle in
+      if said.add(handle.availableData) { ready.signal() }
     }
+    guard ready.wait(timeout: .now() + 30) == .success else {
+      problem = "the fake server said nothing within 30 seconds"
+      return
+    }
+    let line = said.text
     guard
       let port = line.split(separator: "\n").first?.split(separator: ":").last.flatMap({
         Int($0)
@@ -170,6 +192,8 @@ import ZuseCore
   private var failures: [String] = []
 
   func testEveryScenarioAndEachWithTheAppKilledAtEveryStep() async throws {
+    // Every wait below has its own bound; this one is for the whole test, should one be missed.
+    executionTimeAllowance = 60 * 60
     let wire = try XCTUnwrap(Self.wire, Self.problem ?? "no server")
     XCTAssertGreaterThanOrEqual(Self.scenarios.count, 29, "scenarios read")
     AIConsent.shared.allowed = true
