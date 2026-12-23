@@ -1560,8 +1560,7 @@ impl RuntimeControl {
                         json!(request);
                 }
                 if slack.is_some() {
-                    // Also when its computer can't show the request's source:
-                    // Slack sends an interrupted request again itself.
+                    // Also when its computer can't show the request's source.
                     admission["origin"] = json!(super::messages::Origin::Chat.as_str());
                 }
                 let initial_row = json!({"workspace_id":plan.workspace_id,"account_id":plan.owner_id,"chat_id":plan.chat_id,"initial_session_id":plan.session_id,"wrapped_transcript_key":plan.wrapped_transcript_key,"request_config":plan.request_config,"state":"provisioning","desired_state":"ready","runtime_state":"offline"});

@@ -271,16 +271,13 @@ pub(crate) fn task_failed(status: &Value) -> bool {
 pub(crate) enum TaskEnd {
     /// Still on its way, or finished with a result to read.
     Going,
-    /// The computer ended the turn under it (a restart, a wake that renewed
-    /// its credential, an update), not a person and not the agent. Send the
-    /// same request again, once.
-    Requeue,
     /// It will not produce the result; tell the member this, in plain words.
     Failed(&'static str),
 }
 
-/// Told when the computer interrupted a request and its one retry too.
-pub(crate) const INTERRUPTED: &str = "Your cloud computer restarted while working on this, and again on the retry. Send the request again to start over.";
+/// Told when the computer was lost under a request and the server did not, or
+/// no longer, run it again.
+pub(crate) const INTERRUPTED: &str = "Your cloud computer restarted while working on this. Open the chat in Zuse to continue, or send the request again.";
 /// Told when someone stopped the request in Zuse.
 pub(crate) const STOPPED: &str = "This request was stopped in Zuse.";
 /// Told when the agent's own sign-in was refused.
@@ -305,21 +302,18 @@ pub(crate) fn interrupted_by_computer(status: &Value, stopped_by_person: bool) -
     }
 }
 
-/// Where a request's task command stands, by its status, whether a person
-/// sent a stop for its chat since it was admitted, and whether it is already
-/// the one retry. Plain words by cause (SLACK-18): interrupted by the
-/// computer, access, anything else.
-pub(crate) fn task_end(status: &Value, stopped_by_person: bool, retried: bool) -> TaskEnd {
+/// Where a request's task command stands, by its status and whether a person
+/// sent a stop for its chat since it was admitted. Plain words by cause
+/// (SLACK-18): interrupted by the computer, access, anything else. A chat
+/// never sends a request again: the server runs a lost turn again itself, and
+/// while it does the status is not a failure.
+pub(crate) fn task_end(status: &Value, stopped_by_person: bool) -> TaskEnd {
     use zuse_protocol::failure_class::FailureClass;
     if !task_failed(status) {
         return TaskEnd::Going;
     }
     if interrupted_by_computer(status, stopped_by_person) {
-        return if retried {
-            TaskEnd::Failed(INTERRUPTED)
-        } else {
-            TaskEnd::Requeue
-        };
+        return TaskEnd::Failed(INTERRUPTED);
     }
     let code = status["errorCode"].as_str();
     if status["deliveryCategory"].as_str() == Some(crate::runtime::mailbox::SENDER_REVOKED) {
@@ -375,6 +369,10 @@ pub(crate) fn refusal_text(code: &str) -> String {
         }
         "slack_project_not_ready" => {
             "Your Slack repository isn't ready. Choose one in Zuse → Settings → Cloud → Slack, then send this again."
+        }
+        // The words the apps use for it.
+        "server_command_admission_update_required" => {
+            "This chat was started before Cloud messaging was enabled for its computer. Start a new thread to continue."
         }
         "slack_request_too_large" | "slack_thread_context_too_large" => {
             "This request is too long. Shorten it, or continue in Zuse."

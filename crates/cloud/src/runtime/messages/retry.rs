@@ -91,8 +91,8 @@ impl RuntimeControl {
     }
 
     /// Send again, as their next attempt, the messages whose computer was lost
-    /// under these commands. Not one that ran out of retries, that a person
-    /// stopped, or that a chat app sent: the chat app asks again itself.
+    /// under these commands, whoever sent them. Not one that ran out of
+    /// retries or that a person stopped.
     /// Returns the commands that were retried.
     pub(in crate::runtime) async fn retry_lost_tx(
         &self,
@@ -108,7 +108,7 @@ impl RuntimeControl {
             return Ok(vec![]);
         }
         let id = required(workspace, "workspace_id")?;
-        let lost: Vec<Value> = sqlx::query_scalar("SELECT to_jsonb(q) FROM zuse_rust_task_command_queue q JOIN zuse_rust_task_command_execution e ON e.workspace_id=q.workspace_id AND e.command_id=q.claimed_command_id JOIN zuse_rust_task_command_sessions s ON s.workspace_id=q.workspace_id AND s.session_id=q.session_id WHERE q.workspace_id=$1 AND q.claimed_command_id=ANY($2) AND q.state='claimed' AND q.attempt<=$3 AND q.origin IS DISTINCT FROM 'chat' AND s.state='active' AND NOT s.queue_paused AND e.state IN ('failed','outcome-unknown') AND e.error_code=ANY($4) ORDER BY q.position,q.queue_id FOR UPDATE OF q")
+        let lost: Vec<Value> = sqlx::query_scalar("SELECT to_jsonb(q) FROM zuse_rust_task_command_queue q JOIN zuse_rust_task_command_execution e ON e.workspace_id=q.workspace_id AND e.command_id=q.claimed_command_id JOIN zuse_rust_task_command_sessions s ON s.workspace_id=q.workspace_id AND s.session_id=q.session_id WHERE q.workspace_id=$1 AND q.claimed_command_id=ANY($2) AND q.state='claimed' AND q.attempt<=$3 AND s.state='active' AND NOT s.queue_paused AND e.state IN ('failed','outcome-unknown') AND e.error_code=ANY($4) ORDER BY q.position,q.queue_id FOR UPDATE OF q")
             .bind(id).bind(commands).bind(AUTOMATIC).bind(&LOST[..]).fetch_all(&mut **tx).await?;
         let mut retried = vec![];
         for message in &lost {
