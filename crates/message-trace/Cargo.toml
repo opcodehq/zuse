@@ -1,0 +1,20 @@
+[package]
+name = "zuse-message-trace"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+# The per-message timeline table: writes, reads, stuck detection, retention.
+postgres = ["dep:sqlx"]
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tracing.workspace = true
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "postgres", "json"], optional = true }
+
+[dev-dependencies]
+tokio.workspace = true
