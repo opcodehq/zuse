@@ -11099,10 +11099,9 @@ impl Composer {
         // A cloud Intern's sends go to the server with their run selection
         // (model, reasoning, access) read from the picks shown, so a pick
         // still being written to its computer never holds the message back.
-        let intern_on_server = !self.native_cloud_task()
-            && state
-                .engine()
-                .is_some_and(|engine| engine.cloud_target().is_some());
+        // Also while that computer is asleep or still starting: the message
+        // is taken at once and the server wakes the computer for it.
+        let intern_on_server = !self.native_cloud_task() && state.cloud_target(cx).is_some();
         if !held_offline
             && !intern_on_server
             && state.configuration_blocked()

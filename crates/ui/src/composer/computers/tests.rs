@@ -787,6 +787,32 @@ fn never_held(c: &Composer, cx: &mut Context<Composer>) {
     assert!(row.is_none(), "no \"Sends when this computer is back\" row");
 }
 
+/// Press Send on the draft `write` wrote, in a sleeping cloud Intern's chat.
+/// It is never held; returns the Intern's computer and what was handed to
+/// this computer's engine.
+fn sent_asleep(
+    cx: &mut gpui::TestAppContext,
+    write: impl FnOnce(&mut Composer, &mut Context<Composer>),
+) -> (Entity<AppState>, Vec<Value>) {
+    let runtime = runtime();
+    let _entered = runtime.enter();
+    let (composer, state, mut requests, _replies) = sleeping_intern(cx, &runtime);
+    composer.update(cx, |c, cx| {
+        write(c, cx);
+        c.submit_for_test(cx);
+        never_held(c, cx);
+        assert_eq!(c.input.read(cx).text(), "", "sent");
+        assert!(c.staged().is_empty(), "its files went with it");
+        assert_eq!(c.staged_note_count(cx), 0, "its notes went with it");
+    });
+    settle(cx, &runtime);
+    let sent = submitted(&mut requests);
+    assert_eq!(sent.len(), 1, "one hand-over: {sent:?}");
+    assert_eq!(sent[0]["submit"]["intent"], "run");
+    assert_eq!(sent[0]["conversation"]["workspaceId"], "seo-computer");
+    (state, sent)
+}
+
 /// ZUSE-317 (owner, 2026-12-23): in an Intern chat on a sleeping cloud
 /// computer, a message with an image attached read "Sends when this computer
 /// is back" with Cancel, and nothing woke the computer. It is a message like
@@ -797,29 +823,17 @@ fn never_held(c: &Composer, cx: &mut Context<Composer>) {
 fn an_image_sent_to_a_sleeping_cloud_intern_goes_at_once_with_its_file(
     cx: &mut gpui::TestAppContext,
 ) {
-    let runtime = runtime();
-    let _entered = runtime.enter();
-    let (composer, state, mut requests, _replies) = sleeping_intern(cx, &runtime);
-    composer.update(cx, |c, cx| {
+    let (state, sent) = sent_asleep(cx, |c, cx| {
         let image = StagedAttachment::from_file("shot.png", b"not really a picture".to_vec());
         c.adopt_staged_attachments(c.current_key.clone(), vec![image], cx);
         c.input.update(cx, |input, cx| {
             input.set_text("what is in this picture?", cx)
         });
-        c.submit_for_test(cx);
-        never_held(c, cx);
-        assert_eq!(c.input.read(cx).text(), "", "sent");
-        assert!(c.staged().is_empty(), "its file went with it");
     });
-    settle(cx, &runtime);
-    let sent = submitted(&mut requests);
-    assert_eq!(sent.len(), 1, "one hand-over: {sent:?}");
     assert_eq!(
         sent[0]["submit"]["content"]["text"],
         "what is in this picture?"
     );
-    assert_eq!(sent[0]["submit"]["intent"], "run");
-    assert_eq!(sent[0]["conversation"]["workspaceId"], "seo-computer");
     let files = sent[0]["files"].as_array().expect("its files");
     assert_eq!(files.len(), 1, "{files:?}");
     assert_eq!(files[0]["name"], "shot.png");
@@ -836,18 +850,15 @@ fn an_image_sent_to_a_sleeping_cloud_intern_goes_at_once_with_its_file(
         let line = crate::turn_activity::TurnActivity::local(s, "session", chrono::Utc::now());
         assert!(line.running(), "the working line shows: {line:?}");
     });
+}
 
-    // A picture alone is a message too.
-    composer.update(cx, |c, cx| {
+/// A picture alone, with nothing written, is a message too.
+#[gpui::test]
+fn a_picture_alone_goes_to_a_sleeping_cloud_intern(cx: &mut gpui::TestAppContext) {
+    let (_state, sent) = sent_asleep(cx, |c, cx| {
         let image = StagedAttachment::from_file("second.png", b"another".to_vec());
         c.adopt_staged_attachments(c.current_key.clone(), vec![image], cx);
-        c.submit_for_test(cx);
-        never_held(c, cx);
-        assert!(c.staged().is_empty());
     });
-    settle(cx, &runtime);
-    let sent = submitted(&mut requests);
-    assert_eq!(sent.len(), 1, "{sent:?}");
     assert_eq!(sent[0]["files"][0]["name"], "second.png");
 }
 
@@ -858,46 +869,44 @@ fn an_image_sent_to_a_sleeping_cloud_intern_goes_at_once_with_its_file(
 fn notes_and_review_comments_go_with_a_message_to_a_sleeping_cloud_intern(
     cx: &mut gpui::TestAppContext,
 ) {
-    let runtime = runtime();
-    let _entered = runtime.enter();
-    let (composer, state, mut requests, _replies) = sleeping_intern(cx, &runtime);
-    composer.update(cx, |c, cx| {
+    let (_state, sent) = sent_asleep(cx, |c, cx| {
         c.stage_context(
             crate::context_items::chat_annotation("session", "Quoted answer", "is this right?"),
             cx,
         );
+        c.state.update(cx, |s, _| {
+            s.add_review_comment(
+                "session",
+                crate::comments::ReviewComment::file("src/main.rs", 7, "rename this"),
+            )
+        });
         c.input
-            .update(cx, |input, cx| input.set_text("look at my note", cx));
-        c.submit_for_test(cx);
-        never_held(c, cx);
-        assert_eq!(c.input.read(cx).text(), "");
-        assert!(c.staged_contexts(cx).is_empty(), "the note went with it");
+            .update(cx, |input, cx| input.set_text("look at my notes", cx));
     });
-    settle(cx, &runtime);
-    let sent = submitted(&mut requests);
-    assert_eq!(sent.len(), 1, "{sent:?}");
     let text = sent[0]["submit"]["content"]["text"].as_str().unwrap();
-    assert!(text.contains("is this right?"), "{text}");
-    assert!(text.contains("Quoted answer"), "{text}");
-    assert!(text.ends_with("look at my note"), "{text}");
+    for part in [
+        "Quoted answer",
+        "is this right?",
+        "src/main.rs",
+        "rename this",
+        "look at my notes",
+    ] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
+}
 
-    // A review comment alone.
-    state.update(cx, |s, _| {
-        s.add_review_comment(
-            "session",
-            crate::comments::ReviewComment::file("src/main.rs", 7, "rename this"),
-        )
+/// A review comment alone, with nothing written, is a message too.
+#[gpui::test]
+fn a_review_comment_alone_goes_to_a_sleeping_cloud_intern(cx: &mut gpui::TestAppContext) {
+    let (_state, sent) = sent_asleep(cx, |c, cx| {
+        c.state.update(cx, |s, _| {
+            s.add_review_comment(
+                "session",
+                crate::comments::ReviewComment::file("src/main.rs", 7, "rename this"),
+            )
+        });
     });
-    composer.update(cx, |c, cx| {
-        c.submit_for_test(cx);
-        never_held(c, cx);
-        assert_eq!(c.staged_note_count(cx), 0, "the comment went with it");
-    });
-    settle(cx, &runtime);
-    let sent = submitted(&mut requests);
-    assert_eq!(sent.len(), 1, "{sent:?}");
     let text = sent[0]["submit"]["content"]["text"].as_str().unwrap();
-    assert!(text.contains("src/main.rs"), "{text}");
     assert!(text.contains("rename this"), "{text}");
 }
 

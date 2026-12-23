@@ -26,7 +26,7 @@ impl Gate<'_> {
 
     /// How often a model was given a message holding `text`, and how many
     /// images came with it.
-    fn prompts(&mut self, text: &str) -> Result<(u64, u64), String> {
+    pub(super) fn prompts(&mut self, text: &str) -> Result<(u64, u64), String> {
         let printed = self.fault("prompts", &[text])?;
         let counted: Value = serde_json::from_str(&printed).unwrap_or_default();
         match (counted["requests"].as_u64(), counted["images"].as_u64()) {

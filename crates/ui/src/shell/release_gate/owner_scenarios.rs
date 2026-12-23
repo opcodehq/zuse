@@ -13,7 +13,9 @@
 //!     into that turn: never left queued, never "Not delivered".
 //! 15. An Intern's question waits while its computer goes to sleep; the card
 //!     is still there, the answer is accepted, the computer wakes and the
-//!     Intern replies.
+//!     Intern replies. Asleep again, a message with an image is taken like
+//!     any message (never held for the computer): the computer wakes and
+//!     the Intern answers it.
 //! 16. With a cloud chat's computer asleep, the model picker lists its models
 //!     (never an endless "Checking available agents…"), takes another one,
 //!     and the next message runs on it, checked as in flow 12.
@@ -696,7 +698,135 @@ fn answer_while_asleep(gate: &mut Gate, id: &str) -> Result<(), String> {
         "the Intern continued after waking: {:?}",
         reply.chars().take(120).collect::<String>()
     ));
-    Ok(())
+    image_while_asleep(gate, id, &workspace)
+}
+
+/// A message with an image sent to the Intern while its computer sleeps is
+/// a message like any other: in the conversation at once and out of the
+/// draft, never held for the computer ("Sends when this computer is back").
+/// The computer wakes for it and the Intern answers it, once. (ZUSE-317)
+fn image_while_asleep(gate: &mut Gate, id: &str, workspace: &str) -> Result<(), String> {
+    use zuse_protocol::interns::ComputerStatus;
+    let shell = gate.shell.clone();
+    let state = gate.state.clone();
+    let composer = gate
+        .cx
+        .update(|_, cx| shell.read(cx).conversation_composer(cx));
+    gate.sleep_computer(workspace)?;
+    gate.wait(
+        "the Intern's computer sleeps again under its open chat",
+        SLEEP_LIMIT,
+        |gate| {
+            gate.cx.update(|_, cx| {
+                let status = state.read(cx).cloud_intern_computer_status(id);
+                let computer = composer.read(cx).state_entity();
+                let away = computer.read(cx).cloud_computer_coming_up();
+                match status {
+                    Some(ComputerStatus::Asleep) if away => Ok(()),
+                    status => Err(format!(
+                        "computer status {status:?}; its chat reads it away: {away}"
+                    )),
+                }
+            })
+        },
+    )?;
+    let directory = tempfile::tempdir().map_err(|error| error.to_string())?;
+    let path = directory.path().join("asleep-image.png");
+    image::RgbImage::from_pixel(64, 64, image::Rgb([30, 60, 220]))
+        .save(&path)
+        .map_err(|error| format!("writing the test image: {error}"))?;
+    let nonce = team_intern::nonce();
+    let before = gate.screen().assistant.join("\n");
+    composer.update(gate.cx, |composer, cx| {
+        composer.gate_type(
+            &format!(
+                "Asleep {nonce}: reply with the main color of the attached image, in one word."
+            ),
+            cx,
+        );
+        composer.gate_attach(vec![path.clone()], cx);
+    });
+    gate.wait_clean(
+        "the image is attached to the draft",
+        Duration::from_secs(30),
+        |gate| {
+            gate.cx
+                .update(|_, cx| composer.read(cx).gate_attached())
+                .filter(|files| !files.is_empty())
+                .ok_or_else(|| "the draft has no attachment yet".to_owned())
+        },
+    )?;
+    composer.update(gate.cx, |composer, cx| composer.submit_for_test(cx));
+    gate.tick();
+    let (held, draft, attached, shown) = gate.cx.update(|_, cx| {
+        let composer = composer.read(cx);
+        let computer = composer.state_entity();
+        let shown = computer
+            .read(cx)
+            .pending_echoes()
+            .iter()
+            .any(|echo| format!("{:?}", echo.parts).contains(&nonce));
+        (
+            composer
+                .pending_held_send(cx)
+                .or(composer.held_send.clone()),
+            composer.input.read(cx).text().to_owned(),
+            composer.gate_attached(),
+            shown,
+        )
+    });
+    let taken = held.is_none()
+        && shown
+        && draft.is_empty()
+        && attached.as_ref().is_some_and(|files| files.is_empty());
+    let seen = format!(
+        "held {held:?}; in the conversation {shown}; draft {draft:?} with files {attached:?}; {:?}; {}",
+        gate.notices(),
+        gate.screen().brief()
+    );
+    gate.expect(
+        "sent to the sleeping computer, the message with an image is in the conversation at once and out of the draft, never held for the computer",
+        taken,
+        seen,
+    )?;
+    let reply = gate.replied(
+        "the computer wakes and the Intern answers the message with the image",
+        &before,
+    )?;
+    gate.delivered("the message with an image sent while the computer slept")?;
+    gate.wait("the Intern's computer is awake again", WAKE_LIMIT, |gate| {
+        gate.cx.update(
+            |_, cx| match state.read(cx).cloud_intern_computer_status(id) {
+                Some(ComputerStatus::Running) => Ok(()),
+                status => Err(format!("computer status {status:?}")),
+            },
+        )
+    })?;
+    let copies: Vec<_> = gate
+        .sent()
+        .into_iter()
+        .filter(|sent| sent.text.contains(&nonce))
+        .collect();
+    gate.expect(
+        "the message shows in the conversation once, with its image",
+        matches!(&copies[..], [sent] if sent.image || sent.text.contains("asleep-image")),
+        format!("{copies:?}"),
+    )?;
+    gate.note(format!(
+        "reply to the image sent while asleep: {:?}",
+        reply.chars().take(160).collect::<String>()
+    ));
+    drop(directory);
+    // The local stack's model says what it was given.
+    if target().fault_command.is_none() {
+        return Ok(());
+    }
+    let (requests, images) = gate.prompts(&nonce)?;
+    gate.expect(
+        "the message reached the model once, with its image",
+        requests == 1 && (images == 1 || reply.contains("1 attached image")),
+        format!("{requests} requests, {images} images; reply {reply:?}"),
+    )
 }
 
 /// Flow 16.
