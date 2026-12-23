@@ -26,7 +26,6 @@ sealed interface PendingDelivery {
             markAttempted: suspend () -> Unit,
             send: suspend (C, R) -> Unit,
         ): PendingDelivery {
-            markAttempted()
             val client = connection() ?: return NotSent
             val prepared =
                 try {
@@ -36,6 +35,7 @@ sealed interface PendingDelivery {
                     return Refused(failure, attempted = false)
                 }
             if (!open()) return NotSent
+            markAttempted()
             try {
                 send(client, prepared)
             } catch (failure: Exception) {

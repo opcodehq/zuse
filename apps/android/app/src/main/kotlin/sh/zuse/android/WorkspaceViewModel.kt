@@ -2658,36 +2658,30 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
                     // A refused message holds the queue so later messages cannot overtake it.
                     if (item.rejected != null && !retry) break
                     if (!retry && item.attempted) continue
-                    // The connection is read before the message is marked as attempted: without one
-                    // it certainly wasn't sent.
-                    val client = rpc ?: break
-                    // Everything that can fail without the message having left comes before that too.
-                    var command: JsonObject? = null
-                    try {
-                        if (client.canonical) command = CanonicalWorkspace(client).runCommand(item)
-                    } catch (failure: Exception) {
-                        if (failure is CancellationException || RequestOutcome.uncertain(failure)) throw failure
-                        keepRefused(key, item, failure, current)
-                        break
-                    }
-                    if (current != sessionGeneration) break
-                    showPending(updatePending(key, item.id) { it.copy(attempted = true, rejected = null) }, current)
-                    try {
-                        val workspace = CanonicalWorkspace(client)
-                        when {
-                            command == null -> client.call("messages.send", item.payload)
-                            item.followUp -> workspace.queueMessage(session.id, command)
-                            else -> workspace.queue(session.id, command)
-                        }
-                    } catch (failure: Exception) {
-                        if (failure is CancellationException || RequestOutcome.uncertain(failure))
-                            throw failure
-                        // Refused before it ran: not uncertain, so it can be retried as is.
-                        keepRefused(key, item, failure, current)
+                    val outcome =
+                        PendingDelivery.attempt(
+                            connection = { rpc },
+                            prepare = { client -> if (client.canonical) CanonicalWorkspace(client).runCommand(item) else null },
+                            open = { current == sessionGeneration },
+                            markAttempted = {
+                                showPending(updatePending(key, item.id) { it.copy(attempted = true, rejected = null) }, current)
+                            },
+                            send = { client, command ->
+                                val workspace = CanonicalWorkspace(client)
+                                when {
+                                    command == null -> client.call("messages.send", item.payload)
+                                    item.followUp -> workspace.queueMessage(session.id, command)
+                                    else -> workspace.queue(session.id, command)
+                                }
+                            },
+                        )
+                    if (outcome is PendingDelivery.Refused) {
+                        // Certainly not sent, so it can be retried as is.
+                        keepRefused(key, item, outcome.failure, current)
                         // Later messages wait so they never arrive ahead of this one.
-                        flushRequested = false
-                        break
+                        if (outcome.attempted) flushRequested = false
                     }
+                    if (outcome != PendingDelivery.Sent) break
                     val updated =
                         vault.updateMetadata(key) {
                             it.copy(pending = it.pending.filterNot { p -> p.id == item.id })
