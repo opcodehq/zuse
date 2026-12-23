@@ -338,7 +338,7 @@ impl Composer {
         // checks it: a refusal says why, and the draft stays.
         let outgoing = Outgoing {
             text: &text,
-            // A turn can run on while the link to its computer is away.
+            // An earlier message may still be waking it.
             busy: self.run_live(cx),
             steer,
             files: staged.len(),

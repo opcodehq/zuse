@@ -938,14 +938,14 @@ fn a_reply_from_a_form_to_a_sleeping_cloud_intern_sends_the_reply(cx: &mut gpui:
     );
 }
 
-/// An Intern works on while this window's link to its computer is away. What
-/// a person sends it then joins its running turn, as it does with the link
-/// up; only the queue chord waits behind the turn.
+/// The chat of a sleeping Intern reads as working from the first message on.
+/// What a person sends next joins that turn, as it does with the computer
+/// up; only the queue chord waits behind it.
 #[gpui::test]
-fn a_message_to_a_working_intern_that_is_away_joins_its_turn(cx: &mut gpui::TestAppContext) {
+fn the_next_message_to_a_waking_cloud_intern_joins_the_turn(cx: &mut gpui::TestAppContext) {
     let runtime = runtime();
     let _entered = runtime.enter();
-    let (composer, state, mut requests, _replies) = sleeping_intern(cx, &runtime);
+    let (composer, state, mut requests, replies) = sleeping_intern(cx, &runtime);
     state.update(cx, |s, _| {
         s.interns = vec![
             serde_json::from_value(json!({
@@ -959,16 +959,12 @@ fn a_message_to_a_working_intern_that_is_away_joins_its_turn(cx: &mut gpui::Test
             }))
             .unwrap(),
         ];
-        s.sessions = vec![
-            serde_json::from_value(json!({
-                "chatId":"session","deviceId":"cloud:seo-computer","status":"working",
-                "startedAt":chrono::Utc::now(),"updatedAt":chrono::Utc::now()
-            }))
-            .unwrap(),
-        ];
         assert!(s.selected_chat_is_intern_coordinator());
     });
     composer.update(cx, |c, cx| {
+        c.input
+            .update(cx, |input, cx| input.set_text("deploy it", cx));
+        c.submit_for_test(cx);
         assert!(c.run_live(cx), "its turn reads as running");
         c.input
             .update(cx, |input, cx| input.set_text("use the staging key", cx));
@@ -978,8 +974,21 @@ fn a_message_to_a_working_intern_that_is_away_joins_its_turn(cx: &mut gpui::Test
             .update(cx, |input, cx| input.set_text("afterwards, tidy up", cx));
         c.queue_for_test(cx);
     });
-    settle(cx, &runtime);
-    let sent = submitted(&mut requests);
+    // Each is handed over once the one before it is saved.
+    let sent: Vec<Value> = serve(
+        cx,
+        &runtime,
+        &mut requests,
+        &replies,
+        |method, _| match method {
+            methods::OUTBOX_SEND => Ok(json!({})),
+            _ => Err("not in this test"),
+        },
+    )
+    .into_iter()
+    .filter(|request| request["method"] == methods::OUTBOX_SEND)
+    .map(|request| request["params"].clone())
+    .collect();
     let said: Vec<_> = sent
         .iter()
         .map(|sent| {
@@ -993,6 +1002,7 @@ fn a_message_to_a_working_intern_that_is_away_joins_its_turn(cx: &mut gpui::Test
     assert_eq!(
         said,
         [
+            (Some("deploy it"), Some("run")),
             (Some("use the staging key"), Some("join-turn")),
             (Some("Yes, go on"), Some("join-turn")),
             (Some("afterwards, tidy up"), Some("queue")),
