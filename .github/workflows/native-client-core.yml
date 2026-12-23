@@ -121,7 +121,7 @@ jobs:
     needs: apple-changes
     if: needs.apple-changes.outputs.ios == 'true'
     runs-on: macos-26-intel
-    timeout-minutes: ${{ (inputs.suite_repeats || '1') != '1' && 350 || 60 }}
+    timeout-minutes: ${{ (inputs.suite_repeats || '1') != '1' && 120 || 60 }}
     env:
       TEST_RUNNER_ZUSE_SENDER_SUITE_REPEATS: ${{ inputs.suite_repeats || '1' }}
     steps:

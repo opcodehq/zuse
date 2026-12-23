@@ -32,5 +32,6 @@ MANIFEST
 # The message contract's fixtures, for the tests that hold the parsers to them.
 export ZUSE_CONTRACT="$(bash "$root/scripts/contract.sh")"
 export ZUSE_TRACE_FIXTURES="$(bash "$root/scripts/trace-fixtures.sh")"
+export ZUSE_IOS_FIXTURES="$root/Tests/Fixtures"
 # Timer and subprocess regressions need isolation from other suites on small CI runners.
 swift test --no-parallel --jobs "${ZUSE_SWIFT_JOBS:-4}" --package-path "$portable_dir"

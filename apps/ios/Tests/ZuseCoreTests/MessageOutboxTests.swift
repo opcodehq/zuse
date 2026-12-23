@@ -290,9 +290,11 @@ private struct Bench {
 @Test func messagesOfTheReleasedAppGoOutUnderTheirOwnIds() async throws {
   let bench = try Bench()
   // The file 0.29.4 kept for a cloud chat, as it stored it.
-  let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-    .deletingLastPathComponent().appendingPathComponent(
-      "Fixtures/released-0.29.4-cloud-session.json")
+  let fixtures =
+    ProcessInfo.processInfo.environment["ZUSE_IOS_FIXTURES"].map(URL.init(fileURLWithPath:))
+    ?? URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+    .appendingPathComponent("Fixtures")
+  let file = fixtures.appendingPathComponent("released-0.29.4-cloud-session.json")
   let released = try JSONDecoder().decode(SessionArchive.self, from: Data(contentsOf: file))
   try await bench.store.save(released, sessionID: "s")
   #expect(try await bench.store.adoptPending("s", workspaceID: "w"))
