@@ -743,7 +743,11 @@ async fn main() -> Result<()> {
                 .map_err(|_| anyhow::anyhow!("Invalid runtime release file"))?;
             let state = zuse_cloud::runtime_releases::ReleaseState::parse(&state)
                 .context("Invalid runtime release state")?;
+            #[cfg(not(feature = "local-acceptance"))]
             let key = zuse_cloud::runtime_releases::contract_verifying_key();
+            // The loopback stack registers the runtime it built itself.
+            #[cfg(feature = "local-acceptance")]
+            let key = zuse_cloud::local_acceptance::release_key()?;
             // Verify before reading any database credential.
             release
                 .verify(&key)

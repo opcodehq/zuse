@@ -36,6 +36,7 @@ pub(super) async fn submit(
     let options = crate::runtime::task_commands::Submit {
         queue_while_waiting: query.queue_while_waiting,
         slack: false,
+        agent: false,
     };
     let response = match runtime(&state)?
         .task_command_submit_with(

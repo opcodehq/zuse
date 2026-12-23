@@ -2757,6 +2757,7 @@ impl Composer {
                     None,
                     theme,
                 )
+                .debug_selector(|| "tray-error-retry".into())
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.tray
                         .dismissed_errors
