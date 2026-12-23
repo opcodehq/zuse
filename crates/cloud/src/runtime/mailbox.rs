@@ -19,9 +19,6 @@ impl RuntimeControl {
         &self,
         id: &str,
         access: &Access,
-        command: CommandEnvelope,
-        now: i64,
-    ) -> Result<Value, ApiError> {
         mut command: CommandEnvelope,
         now: i64,
     ) -> Result<Value, ApiError> {
