@@ -3897,7 +3897,11 @@ for line in sys.stdin:
         .await;
         let record = api.record("mailbox-lost-turn").await;
         assert_eq!(
-            (record["state"].as_str(), record["attempt"].as_i64(), record["canRetry"].as_bool()),
+            (
+                record["state"].as_str(),
+                record["attempt"].as_i64(),
+                record["canRetry"].as_bool()
+            ),
             (Some("interrupted"), Some(1), Some(true)),
             "{record}"
         );
