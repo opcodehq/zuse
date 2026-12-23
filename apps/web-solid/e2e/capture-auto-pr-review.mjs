@@ -50,7 +50,7 @@ const base = git(storefront, "rev-parse", "HEAD");
 git(storefront, "switch", "-qc", branch);
 
 /** What the fixture GitHub knows, and what each review should find. */
-const world = { head: null, commits: [], reviews: [], threads: [], updated: new Date().toISOString(), finds: [], release: false, posted: 0 };
+const world = { head: null, commits: [], reviews: [], threads: [], updated: new Date().toISOString(), finds: [], release: false, posted: 0, owned: [] };
 const actor = (login) => ({ login, avatarUrl: "" });
 function pullRequest() {
   const checks = { __typename: "CheckRun", name: "Tests", status: "COMPLETED", conclusion: "SUCCESS", detailsUrl: url, databaseId: 1, startedAt: world.updated, completedAt: world.updated };
@@ -103,6 +103,15 @@ const server = createServer(async (request, response) => {
   if (path === "/fixture/review") return send(200, { head: world.head, findings: world.finds[0] ?? [], release: world.release });
   if (path === "/fixture/reviewed") { world.finds.shift(); return send(200, {}); }
   if (path === "/user_management/authenticate") return send(200, { access_token: jwt({ sub: "user_sam" }), refresh_token: "fixture", user: { id: "user_sam", email: "sam@example.test", first_name: "Sam", last_name: null, email_verified: true } });
+  // The chat owns the pull request it opened, as with a real Cloud sign-in.
+  if (path === "/v1/cloud/github/pull-requests/claim") {
+    if (!world.head) return send(404, { error: "not_found" });
+    const { chatKey, source } = json();
+    world.owned = [{ chatKey, repository: "acme/storefront", number: 482, url, title: "Retry failed payments", state: "open", draft: false, headRef: branch, claimedBy: source, claimedAt: Date.now() }];
+    return send(200, { pullRequest: world.owned[0] });
+  }
+  if (path === "/v1/cloud/github/pull-requests/owned") return send(200, { pullRequests: world.owned });
+  if (path === "/v1/cloud/github/pull-requests/inbox") return send(200, { events: [] });
   if (path === "/v1/cloud/github/reviews") {
     const { review } = json();
     const link = `${url}#pullrequestreview-${++world.posted}`;
@@ -203,6 +212,7 @@ function agent() {
       await run("gh pr create --fill", "https://github.com/acme/storefront/pull/482");
       reply = "Payments that time out are now tried up to three times. I opened a pull request with the change.";
     }
+    for (const text of reply.match(/[^]{1,24}/g)) emit({ type: "stream_event", event: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text } } });
     emit({ type: "assistant", message: { role: "assistant", model: "fixture", content: [{ type: "text", text: reply }], usage: { input_tokens: 30000, output_tokens: 10 } } });
     emit({ type: "result", subtype: "success", session_id: "fixture", is_error: false, result: reply, usage: { input_tokens: 1, output_tokens: 1 }, modelUsage: { fixture: { contextWindow: 200000 } } });
     process.exit(0);
@@ -219,15 +229,17 @@ async function gh() {
   process.stdout.write(await response.text());
   process.exitCode = response.ok ? 0 : 1;
 }
-const script = (path, body) => { writeFileSync(path, `#!${process.execPath}\n(${body})();\n`); chmodSync(path, 0o700); return path; };
-const reviewerPath = script(join(scratch, "zuse-review"), reviewer);
 const fixFile = join(scratch, "fix-now");
+// Written into each script: the reviewer runs without the engine's environment.
+const fixture = { FIXTURE_ORIGIN: origin, FIXTURE_PLAN: q({ ...golden, repository: "acme/storefront", number: 482 }), FIXTURE_FIX: fixFile };
+const script = (path, body) => { writeFileSync(path, `#!${process.execPath}\nObject.assign(process.env, ${q(fixture)});\n(${body})();\n`); chmodSync(path, 0o700); return path; };
+const reviewerPath = script(join(scratch, "zuse-review"), reviewer);
 const start = (assets, reviewerExecutable) => startEngine({
   assets,
   env: {
     HOME: home, CODEX_HOME: join(home, ".codex"), GH_TOKEN: "fixture", GIT_TERMINAL_PROMPT: "0", RUST_LOG: process.env.RUST_LOG ?? "error",
     ZUSE_LOCAL_GITHUB_ORIGIN: origin, ZUSE_LOCAL_DIRECTORY_ORIGIN: origin, ZUSE_API_URL: origin, ZUSE_CLOUD_API_URL: origin, ZUSE_ALLOW_LOOPBACK_ACCOUNT_HTTP: "1",
-    ZUSE_REVIEW_EXECUTABLE: reviewerExecutable, FIXTURE_ORIGIN: origin, FIXTURE_PLAN: q({ ...golden, repository: "acme/storefront", number: 482 }), FIXTURE_FIX: fixFile,
+    ZUSE_REVIEW_EXECUTABLE: reviewerExecutable,
   },
   prepare: (profile) => {
     script(join(profile, "../bin/claude"), agent);
@@ -285,6 +297,7 @@ async function openPullRequest() {
   await page.waitFor(`document.body.textContent.includes("I opened a pull request")`, 30000);
   await page.press('[aria-label="Show panel"]');
   await page.waitFor(`!!document.querySelector(".ws-strip-add")`);
+  await sleep(700); // The panel slides in.
   await page.press(".ws-strip-add");
   await pressText(".ws-add-menu-row", "Pull requests");
   await pressText(".ws-pr-picker-row", "Retry failed payments");
@@ -349,7 +362,7 @@ try {
   await close();
 
   // No reviewer on this computer: it says so where the setting and the result are.
-  Object.assign(world, { head: null, commits: [], reviews: [], threads: [], release: false });
+  Object.assign(world, { head: null, commits: [], reviews: [], threads: [], owned: [], release: false });
   git(storefront, "reset", "-q", "--hard", base);
   await open(join(scratch, "missing-reviewer"));
   await engine.rpc("SetReviewSettings", { autoReview: true });
