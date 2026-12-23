@@ -343,6 +343,8 @@ impl ArchiveFixture {
             if let Some(status)=guest.try_wait().unwrap(){panic!("Guest failed {status}: {}",std::fs::read_to_string(&log).unwrap());}
             let complete:bool=sqlx::query_scalar("SELECT NOT EXISTS(SELECT 1 FROM api_cloud_workspace_launch_intents WHERE workspace_id='ws-bob')").fetch_one(&api.pool).await.unwrap();if complete{break}tokio::time::sleep(Duration::from_millis(20)).await;
         }}).await.unwrap();
+        // The archive keeps a conversation that has its first reply.
+        api.first_message_done(&log).await;
         let status = runtime_post_for_url(
             &format!("{}/v1/cloud/workspaces/ws-bob/archive", api.origin),
             "bob",
@@ -628,7 +630,6 @@ async fn corrupt_backup_retains_source_and_unarchive_cancels_before_the_barrier(
 #[tokio::test]
 #[ignore = "requires isolated PostgreSQL and packaged guest"]
 async fn retired_archive_restores_into_fresh_generation_and_continues_original_conversation() {
-    use zuse_cloud_runtime::mailbox::CommandKey;
     for request_during_retirement in [false, true] {
         let f = ArchiveFixture::start().await;
         sqlx::query(
@@ -782,35 +783,13 @@ async fn retired_archive_restores_into_fresh_generation_and_continues_original_c
         );
         assert_eq!(row["chat_id"], "chat-bob");
         assert_eq!(row["initial_session_id"], "session-bob");
-        let key_response: Value = reqwest::Client::new()
-            .get(format!(
-                "{}/v1/cloud/workspaces/ws-bob/data-key",
-                f.api.origin
-            ))
-            .bearer_auth("bob")
-            .send()
-            .await
-            .unwrap()
-            .json()
-            .await
-            .unwrap();
-        let key = CommandKey::parse(key_response["encodedKey"].as_str().unwrap()).unwrap();
-        let envelope = encrypted_mailbox_message(
-            &key,
-            "restored-continuation",
-            "Continue the original conversation after restoration",
-        );
-        assert_eq!(
-            runtime_post_for_url(
-                &format!("{}/v1/cloud/workspaces/ws-bob/commands", f.api.origin),
-                "bob",
-                &envelope
+        f.api
+            .send(
+                "session-bob",
+                "restored-continuation",
+                "Continue the original conversation after restoration",
             )
-            .await
-            .0,
-            202
-        );
-        wait_command_state(&f.api, "restored-continuation", "applied").await;
+            .await;
         let client = f.api.client().await;
         let mut messages = client
             .client
@@ -834,7 +813,7 @@ async fn retired_archive_restores_into_fresh_generation_and_continues_original_c
                 });
                 let new_complete = value["upsert"].as_array().is_some_and(|entries| {
                     entries.iter().any(|e| {
-                        e["after"] == "message-restored-continuation"
+                        e["after"] == "restored-continuation"
                             && e["entry"]["role"] == "assistant"
                             && e["entry"]["status"] == "complete"
                     })

@@ -5,6 +5,8 @@ use super::*;
 use crate::access::Access;
 use sqlx::Row;
 use zuse_protocol::cloud_task_commands as wire;
+#[cfg(feature = "runtime-acceptance")]
+mod acceptance;
 mod admission;
 pub(in crate::runtime) mod agents;
 pub(in crate::runtime) mod catalogs;
