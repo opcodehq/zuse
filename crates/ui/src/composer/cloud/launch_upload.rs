@@ -42,7 +42,7 @@ pub(super) fn pending_attachments(files: &[StagedAttachment]) -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::uploads::{ATTEMPTS, CHUNK_TIMEOUT, backoff};
+    use crate::uploads::{ATTEMPTS, CHUNK_TIMEOUT, STORAGE_ROUTE, backoff, upload_files};
     use futures::FutureExt as _;
     use std::cell::RefCell;
     use std::rc::Rc;

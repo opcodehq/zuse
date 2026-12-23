@@ -2158,7 +2158,7 @@ impl Composer {
                     };
                     let _ = this.update(cx, |this, cx| {
                         this.on_launch(&key, cx, |this, cx| match result {
-                            Ok(()) => {
+                            Ok(_) => {
                                 this.finish_admitted_launch(workspace, subject, organization, cx)
                             }
                             Err(failure) => this.launch_upload_failure(failure, cx),

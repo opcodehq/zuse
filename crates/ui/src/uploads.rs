@@ -161,7 +161,7 @@ pub(crate) static COMPUTER_ROUTE: Policy = Policy {
 /// is as fast as the number of chunks overlapping that wait. 32 puts all of
 /// eight 2 MB images in one wave; chunks are 512 KB, so at most ~16 MB of
 /// encoded chunks are held here.
-static STORAGE_ROUTE: Policy = Policy {
+pub(crate) static STORAGE_ROUTE: Policy = Policy {
     chunk_bytes: CHUNK_BYTES,
     sized: true,
     file_name: committed_name,
@@ -786,9 +786,9 @@ pub(crate) async fn discard(target: &CloudTarget, upload: &str) -> Result<(), Up
 /// [`Call`] to `target`'s object storage. The engine seals the bytes and puts
 /// them there itself (`directOnly`): a service that can't hand out links
 /// refuses the file instead of receiving it.
-fn storage_call(
-    target: &CloudTarget,
-) -> impl Fn(&'static str, Value) -> LocalBoxFuture<'_, Result<Value, UploadError>> + '_ {
+fn storage_call<'a>(
+    target: &'a CloudTarget,
+) -> impl Fn(&'static str, Value) -> LocalBoxFuture<'a, Result<Value, UploadError>> + 'a {
     move |method, mut params| {
         if method == methods::UPLOAD_CHUNK {
             params["directOnly"] = json!(true);

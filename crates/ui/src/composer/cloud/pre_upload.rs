@@ -342,22 +342,17 @@ fn start(
             }
         };
         let outcome = match result {
-            Ok(()) if !progress.stopped() => progress
+            Ok(_) if !progress.stopped() => progress
                 .assets(std::slice::from_ref(&file))
                 .pop()
                 .ok_or_else(|| "the file wasn't recorded".into()),
-            Ok(()) => Err(UploadError::Stopped),
+            Ok(_) => Err(UploadError::Stopped),
             Err(failure) => Err(failure.error),
         };
         *settled.borrow_mut() = Some(outcome.clone());
         if progress.stopped() {
             // Nobody needs it: delete what reached storage.
-            if let Err(error) = direct(
-                zuse_protocol::cloud_assets::DISCARD,
-                json!({"uploadId": upload}),
-            )
-            .await
-            {
+            if let Err(error) = uploads::discard(&target, &upload).await {
                 tracing::warn!(%error, "a removed attachment's upload wasn't discarded");
             }
             let _ = sender.send(Err(UploadError::Stopped));
