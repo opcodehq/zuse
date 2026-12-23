@@ -28,17 +28,18 @@ async fn a_worker_turn_completed() -> (Fixture, i64) {
     )
     .await;
     paid(&f).await;
-    let submit: Submit =
-        serde_json::from_value(json!({"messageId":"work","content":{"text":"Do the work"}}))
-            .unwrap();
+    let submit: Submit = serde_json::from_value(
+        json!({"messageId":"work","content":{"text":"Do the work"},"intent":"run"}),
+    )
+    .unwrap();
     f.control
-        .message_submit(WS, &access(), SESSION, submit, f.now + 1)
+        .message_submit(WS, &access(), SESSION, submit, f.now + 100_000)
         .await
         .unwrap_or_else(|refused| panic!("refused: {}", refused.code));
-    runs(&f, COMMAND, f.now + 2).await;
+    runs(&f, COMMAND, f.now + 100_001).await;
     sqlx::query("INSERT INTO zuse_rust_zapper_threads(child_workspace,parent_workspace,coordinator_chat,zapper_id,worker_chat,name,initial_delivery,created_at) VALUES($1,$1,$2,'release','zapper-worker-1','Fix login','delegate-1',0)")
         .bind(WS).bind(SESSION).execute(&f.pool).await.unwrap();
-    let ended = f.now + 3;
+    let ended = f.now + 100_002;
     let fingerprint = attempt(&f, COMMAND).await["fingerprint"]
         .as_str()
         .unwrap()
