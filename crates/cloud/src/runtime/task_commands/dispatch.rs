@@ -80,6 +80,7 @@ impl RuntimeControl {
             .await?;
         let session:Option<String>=sqlx::query_scalar("SELECT session_id FROM zuse_rust_task_command_execution WHERE workspace_id=$1 AND command_id=$2").bind(id).bind(&ack.command_id).fetch_optional(&mut **tx).await?;
         if let Some(session) = session {
+            super::super::mailbox::lane_freed_tx(tx, id, &session).await?;
             self.enqueue_task_drain_tx(tx, &workspace, &session, now)
                 .await?;
         }

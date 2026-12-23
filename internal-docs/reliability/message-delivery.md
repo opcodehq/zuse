@@ -25,6 +25,7 @@ do, waits with nobody to move it, or runs twice. The delivery half of
 | 2026-12-22 | ZUSE-310 (`swarajbachu/intern-send-while-asleep`) | Owner on prod, 0.29.3: no way to send to an Intern whose computer slept, or for the first minute after creating one. | Folded into phase 1; the entry is in [cloud-intern-parity.md](cloud-intern-parity.md) (ZAP-53 to 55). |
 | 2026-12-22 | ZUSE-306, reading the code | A computer marked a message as run when it took it, so a restart before the agent got it interrupted it. | Phase 2: marked just before the agent is called; anything earlier is delivered again. |
 | 2026-12-22 | ZUSE-306, reading the code | One message's access mode became the whole computer's, and a model picked in an app lived only on the computer until a message carried it. | Phase 3: the conversation's row on the server owns its settings, with a revision. |
+| 2026-12-23 | ZUSE-306, fast flow 18 on this branch (never shipped) | The runtime was killed in the middle of a turn and a message sent meanwhile ran first. The interrupted one was sent again but not picked up: it was sealed while the other turn held the conversation, and nothing told the computer when that turn ended. It would have waited for the computer's next poll, up to a minute. The flow passed, because it only noted how often the message ran. | The server bumps the mailbox revision when a turn ends and a run waits behind it. Flow 18 now fails unless the message runs again. |
 
 ## Root causes
 
@@ -61,6 +62,7 @@ do, waits with nobody to move it, or runs twice. The delivery half of
 | MSG-12 | A message an agent may have started is reported interrupted, never run again by its computer. | `task_progress.rs` `a_crash_after_the_claim_reports_the_message_interrupted` | ADDED |
 | MSG-13 | A conversation's settings are its latest pick or accepted message, in one order. A queued message keeps its own, and promoting it changes nothing. A pick wakes no computer. | `message_record.rs` `a_conversations_settings_are_its_latest_pick_or_message` | ADDED |
 | MSG-14 | A pick made on the computer reaches the server, and a change from the server is never sent back. | `message_record.rs` `a_pick_made_on_the_computer_is_the_conversations_until_the_part_is_off`; `crates/cloud-runtime/src/engine/settings.rs` `a_pick_made_here_goes_to_the_server_and_a_change_from_there_does_not` | ADDED |
+| MSG-15 | The end of a turn tells the computer to ask for work when a run was sealed behind that turn. | `message_record.rs` `an_interrupted_message_runs_right_after_the_turn_that_overtook_it`; fast flow 18 expects the interrupted message to reach the model a second time | ADDED |
 
 ## Before you touch X, read this
 
