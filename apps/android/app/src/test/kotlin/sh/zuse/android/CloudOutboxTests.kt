@@ -360,6 +360,33 @@ class CloudOutboxTests {
     }
 
     @Test
+    fun inAnInternChatAMessageWrittenWhileItWorksJoinsTheTurnWhateverWasPicked() {
+        settings = """{"settings":{"harness":"claude-code","model":"opus","sandbox":"workspace-write","modelOptions":{}},"revision":3,"fixed":[]}"""
+        open()
+        until("knows the chat's settings") { model.selectedSession?.model == "opus" }
+        val config = InternConfig("Lead", "", "d", emptyList(), InternModel("claude-code"), "d", 1, 1)
+        model.interns.interns = listOf(Intern("i", 1, config = config, status = InternStatus.Active, coordinatorChatId = "s"))
+        // Picked differently from what the chat runs with.
+        model.changeModel("claude-code", "haiku")
+        until("shows the pick") { model.selectedSession?.model == "haiku" }
+        model.activeTurnId = "turn-1"
+        send("Look at this too")
+        until("sends it") { accepted.size == 1 && saved().outbox.isEmpty() }
+        val steer = WireJson.parseToJsonElement(bodies.single())
+        assertEquals("join-turn", steer.text("intent"))
+        assertEquals("haiku", steer.field("settings").text("model"))
+        // And nothing says it waits, or why.
+        assertNull(model.error)
+        assertTrue(model.refusedMessages.isEmpty() && model.sendingMessages.isEmpty())
+        // In any other chat it waits for the turn to end, as before.
+        model.interns.interns = emptyList()
+        model.activeTurnId = "turn-1"
+        send("And this")
+        until("sends it") { accepted.size == 2 && saved().outbox.isEmpty() }
+        assertEquals("queue", WireJson.parseToJsonElement(bodies.last()).text("intent"))
+    }
+
+    @Test
     fun recordsComeFromTheRecordsReadNotHistory() {
         states["m1"] = "held"
         texts["m1"] = "Later"

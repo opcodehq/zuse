@@ -208,7 +208,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         private set
 
     var activeTurnId by mutableStateOf<String?>(null)
-        private set
+        internal set
 
     var pairingLink by mutableStateOf<String?>(null)
 
@@ -2557,6 +2557,13 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         alongside: (SessionMetadata) -> SessionMetadata,
     ): SessionMetadata = app.outbox.send(archiveKey(session), cloudRow(session, text, refs), alongside)
 
+    /** How a cloud chat's next message is meant: while a turn runs it waits for the turn to end. */
+    private fun cloudIntent(session: Session): CloudMessages.Intent =
+        when {
+            activeTurnId == null -> CloudMessages.Intent.Run
+            else -> CloudMessages.Intent.Queue
+        }
+
     private suspend fun cloudRow(session: Session, text: String, refs: List<JsonElement>): OutboxRow {
         val chat = (source as Source.Cloud).chat
         val messageId = uuid()
@@ -2568,7 +2575,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
                 messageId,
                 CloudMessages.content(text, files, assets),
                 cloudSettings(session),
-                if (activeTurnId != null) CloudMessages.Intent.Queue else CloudMessages.Intent.Run,
+                cloudIntent(session),
             )
         return OutboxRow(
             messageId,
