@@ -53,8 +53,15 @@ jobs:
     # Needs the Swift toolchain in GitHub's Ubuntu image.
     runs-on: ubuntu-24.04
     timeout-minutes: 4
+    env:
+      ZUSE_CONTRACT_DIR: ${{ github.workspace }}/.context/contract
     steps:
       - uses: actions/checkout@v4
+      - name: The published message contract and the shared code table
+        uses: actions/checkout@v4
+        with:
+          ref: refs/tags/simple-contract-3
+          path: .context/contract
       - run: bash apps/ios/scripts/test-portable.sh
 
   apple-builds:
@@ -96,10 +103,10 @@ jobs:
           cache-read-only: false
       - uses: dtolnay/rust-toolchain@stable
       - name: The published message contract and the shared code table
-        run: |
-          git fetch --no-tags --depth 1 origin refs/tags/simple-contract-3:refs/tags/simple-contract-3
-          mkdir -p .context/contract
-          git archive simple-contract-3 | tar x -C .context/contract
+        uses: actions/checkout@v4
+        with:
+          ref: refs/tags/simple-contract-3
+          path: .context/contract
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: .context/contract
@@ -174,15 +181,26 @@ jobs:
     runs-on: macos-26-intel
     timeout-minutes: ${{ (inputs.suite_repeats || '1') != '1' && 120 || 60 }}
     env:
+      ZUSE_CONTRACT_DIR: ${{ github.workspace }}/.context/contract
+      TEST_RUNNER_ZUSE_CONTRACT_DIR: ${{ github.workspace }}/.context/contract
       TEST_RUNNER_ZUSE_SENDER_SUITE_REPEATS: ${{ inputs.suite_repeats || '1' }}
     steps:
       - uses: actions/checkout@v4
+      - name: The published message contract and the shared code table
+        uses: actions/checkout@v4
+        with:
+          ref: refs/tags/simple-contract-3
+          path: .context/contract
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: native-client-apple
       - name: Build the encrypted pairing bridge
         run: python3 apps/ios/scripts/build-pairing-apple.py
+      # Fetched and built before the tests, so that a refused download is a failed step of its own
+      # and not a failed sender suite (run 51440200526: connection reset inside the suite's setup).
+      - name: Build fake-messages from the contract tag
+        run: bash apps/ios/scripts/fake-messages.sh
       - name: Test the Mac client's model
         run: >-
           xcodebuild -project apps/ios/Zuse.xcodeproj -scheme ZuseMac
