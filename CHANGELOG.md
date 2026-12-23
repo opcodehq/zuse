@@ -15,6 +15,7 @@
 ### Fixed
 
 - Pull requests in a GitHub stack can be merged from Zuse. If others below it are still open, Zuse names them instead of merging them too.
+- A chat follows the pull request it opens again, so auto-fix turns on for it as set in Settings → Pull requests.
 
 ## 0.29.4 - 2026-12-23
 

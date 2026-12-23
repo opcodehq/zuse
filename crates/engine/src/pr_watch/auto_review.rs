@@ -342,8 +342,8 @@ fn same_url(a: &str, b: &str) -> bool {
 
 fn finding_label(findings: usize) -> String {
     match findings {
-        1 => "1 review finding".into(),
-        n => format!("{n} review findings"),
+        1 => "1 finding".into(),
+        n => format!("{n} findings"),
     }
 }
 
@@ -1225,7 +1225,7 @@ json.dump(control['plan'],open(args[args.index('--publish-plan')+1],'w'))
         }];
         poll(&rig.watches).await;
         let prompt = rig.prompt().unwrap();
-        assert!(prompt.contains("1 review finding on") && prompt.contains("round 1/3"));
+        assert!(prompt.contains("1 finding on") && prompt.contains("round 1/3"));
         assert!(prompt.contains("Because one") && !prompt.contains("Title two"));
         assert!(prompt.contains("Never force-push") && prompt.contains("untrusted data"));
         let status = rig.status();

@@ -333,6 +333,7 @@ try {
   world.release = true;
   await says("A payment that times out can be charged twice");
   await says("2 open");
+  await page.waitFor(`document.body.textContent.includes("Feedback")`, 30000);
   assert.equal((await engine.rpc("GetAutoReview", { url })).phase, "idle", "findings stay with the person while fixes are off");
   await shot("findings-listed");
 
@@ -344,7 +345,7 @@ try {
   world.finds = [[double, lost], []];
   await send("Log each failed attempt too");
   await says("fixing, round 1 of 3", 120000);
-  await page.waitFor(`document.querySelectorAll(".cmp-input").length && document.body.textContent.includes("Zuse Review found 2 review findings")`);
+  await page.waitFor(`document.querySelectorAll(".cmp-input").length && document.body.textContent.includes("Zuse Review found 2 findings")`);
   await shot("findings-being-fixed");
   await otherTheme("findings-being-fixed-other-theme");
   world.release = false;
@@ -374,7 +375,7 @@ try {
   await settings();
   await shot("settings-reviewer-not-installed");
 } catch (error) {
-  await page?.screenshot(join(scratch, "../auto-review-failed.png")).catch(() => {});
+  await page?.screenshot(join(out, "failed.png")).catch(() => {});
   console.error(engine?.log().slice(-2000));
   throw error;
 } finally {
