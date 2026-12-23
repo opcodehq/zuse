@@ -369,7 +369,17 @@ pub(super) fn runtime_killed_before_acting(gate: &mut Gate) -> Result<(), String
         gate.wait_clean(
             "the interrupted message is answered by itself, then the one sent while the runtime was down, and the chat goes idle",
             Duration::from_secs(180),
-            |gate| gate.answered(&["slept", "recovered"], &before),
+            |gate| {
+                gate.answered(&["slept", "recovered"], &before)
+                    .map_err(|seen| {
+                        let (record, later) = (gate.record(&first), gate.record(&second));
+                        format!(
+                            "{seen}; the interrupted message: {}; the later one: {}",
+                            told(&record),
+                            told(&later)
+                        )
+                    })
+            },
         )?;
         gate.watch(20);
         let (shown_first, shown_second) = (gate.copies(&first), gate.copies(&second));

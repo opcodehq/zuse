@@ -126,7 +126,7 @@ def computers():
 
 def main():
     folder, flow, chat = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
-    if not re.fullmatch(r"[A-Za-z0-9_.:-]*", chat) or not re.fullmatch(r"[0-9]+", flow):
+    if not re.fullmatch(r"[A-Za-z0-9_.:-]*", chat) or not re.fullmatch(r"[0-9]+[a-z]?", flow):
         raise SystemExit("unexpected flow or chat")
     folder.mkdir(parents=True, exist_ok=True)
     for name, collect in (("server", lambda: server(chat)), ("computers", computers)):
