@@ -33,10 +33,15 @@ public enum MessageCodes {
     "stalled": "The agent stopped responding.",
     "harness_crash": "The agent stopped unexpectedly.",
     "launch_asset_released": "The files of this message are no longer stored. Send it again with its files.",
+    "cloud_computer_recreate_required": "This computer is too old to bring back. Create a new computer to continue.",
     "upload-failed": "A file could not be uploaded.",
     "upload-expired": "The upload took too long and has to start again.",
     "no-answer": "The server has not answered yet. Still sending.",
     "signed-out": "You are signed out. Sign in to send this.",
+  ]
+  /// The codes that pass by themselves; any other, known or not, takes a person.
+  public static let passing: Set<String> = [
+    "computer-asleep", "computer-waking", "computer-starting", "computer-updating", "agent-updating", "computer-restarting", "computer-recreating", "turn-running", "earlier-message", "moving-to-another-computer", "runtime-process-lost", "runtime-execution-replaced", "runtime_lost", "stalled", "harness_crash", "upload-failed", "upload-expired", "no-answer",
   ]
   public static func text(_ code: String) -> String { texts[code] ?? "Something went wrong" }
   /// What to quote when asking about a message: its code and its reference.

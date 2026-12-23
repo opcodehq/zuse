@@ -1300,6 +1300,7 @@ struct WorkspaceView: View {
       if live,
         !workspace.waitingMessages.isEmpty || workspace.messageNotice != nil
           || !workspace.unansweredMessages.isEmpty || !workspace.refusedMessages.isEmpty
+          || !workspace.heldMessages.isEmpty
       {
         ScrollView(.horizontal) {
           HStack {
@@ -1316,6 +1317,15 @@ struct WorkspaceView: View {
                   Button("Dismiss") { Task { await workspace.settle(notice, retry: false) } }
                 }
                 .disabled(workspace.actingOnQueue.contains(notice.id))
+              }.font(.caption).padding(10).frame(maxWidth: 320).background(
+                .quaternary, in: RoundedRectangle(cornerRadius: 12))
+            }
+            // Placed to run, and only a person can get it going: it says why, never just waits.
+            ForEach(workspace.heldMessages) { held in
+              VStack(alignment: .leading, spacing: 5) {
+                Text(held.text).lineLimit(2)
+                Text(held.waitText ?? "").lineLimit(3).foregroundStyle(.secondary)
+                  .textSelection(.enabled)
               }.font(.caption).padding(10).frame(maxWidth: 320).background(
                 .quaternary, in: RoundedRectangle(cornerRadius: 12))
             }

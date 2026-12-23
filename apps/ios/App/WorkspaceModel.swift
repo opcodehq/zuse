@@ -241,7 +241,7 @@ private struct CloudLaunch {
     }
   }
   /// Cloud messages placed to run that only a person can get going again.
-  var heldMessages: [MessageRecord] { [] }
+  var heldMessages: [MessageRecord] { conversation.held }
   /// Cloud messages the server refused. Their text is back in the composer.
   var refusedMessages: [OutboxRow] { cloudRows.filter { $0.refusal != nil } }
   /// The open cloud chat's messages and settings, as the server's records reads say.
@@ -2731,8 +2731,7 @@ private struct CloudLaunch {
     // What waits its turn is the queue's to show, and what ended is the notice's.
     let elsewhere = Set(
       fresh.records.filter {
-        ($0.state == .held && $0.wait != .computer)
-          || [.failed, .cancelled, .interrupted].contains($0.state)
+        $0.inQueue || [.failed, .cancelled, .interrupted].contains($0.state)
       }.map(\.messageID))
     sent.removeAll { elsewhere.contains($0.messageID) }
     guard let kept = fresh.settings, kept != settings, let config = kept.settings,

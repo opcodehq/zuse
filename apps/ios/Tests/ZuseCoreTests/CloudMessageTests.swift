@@ -181,6 +181,7 @@ private func traceFixture(_ name: String) throws -> [JSONValue] {
   for code in codes {
     let name = try #require(code["code"].string)
     #expect(MessageCodes.texts[name] == code["text"].string, "\(name)")
+    #expect(MessageCodes.passing.contains(name) == code["retryable"].bool, "\(name)")
   }
   // A code nobody knows still says something, and is shown itself.
   #expect(MessageCodes.text("solar-flare") == "Something went wrong")

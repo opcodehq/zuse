@@ -121,7 +121,8 @@ public enum CloudMessages {
     public func detail(of messageID: String) -> String {
       MessageCodes.reference(reason, of: messageID)
     }
-    public var words: String { MessageCodes.text(reason) }
+    /// A listed code's sentence wins over its reason's.
+    public var words: String { MessageCodes.texts[code] ?? MessageCodes.text(reason) }
   }
   public enum Answer: Equatable, Sendable {
     case receipt(Receipt)
@@ -155,14 +156,6 @@ public struct MessageRecord: Equatable, Sendable, Identifiable {
   public enum State: String, Sendable {
     case accepted, held, delivered, started, finished, failed, cancelled, interrupted, other
   }
-  /// What an accepted message waits for. None of it is ever a refusal.
-  public enum Wait: Sendable {
-    /// Its computer: nothing to show but the thinking indicator.
-    case computer
-    /// The turn before it.
-    case turn
-    case person
-  }
   public let messageID: String
   public let sessionID: String
   public let state: State
@@ -180,6 +173,10 @@ public struct MessageRecord: Equatable, Sendable, Identifiable {
   public let files: Int
   /// Its files on the chat's computer: what a phone can put back into its composer.
   public let paths: [String]
+  /// Who sent it, in the server's word for it; nil for one stored before that was kept.
+  public let origin: String?
+  /// Where the server placed it: in the queue, rather than next to run.
+  public let queued: Bool
   public var id: String { messageID }
 
   public init?(_ value: JSONValue) {
@@ -200,24 +197,27 @@ public struct MessageRecord: Equatable, Sendable, Identifiable {
     text = MessageQueue.written(input["text"].string ?? "")
     paths = input["computerFiles"].array.compactMap(\.string)
     files = input["attachments"].array.count + paths.count
+    origin = value["origin"].string
+    queued = value["intent"].string == "queue"
   }
-  public var wait: Wait? {
-    guard state == .held else { return state == .accepted ? .computer : nil }
-    switch heldReason {
-    case "computer-asleep", "computer-waking", "computer-updating", "agent-updating",
-      "computer-restarting", "computer-recreating", "computer-starting",
-      "moving-to-another-computer":
-      return .computer
-    case "computer-needs-attention", "plan-or-credits-needed", "sender-access-changed":
-      return .person
-    default: return .turn
-    }
+  /// It waits in the queue: a queue row.
+  public var inQueue: Bool { state == .held && queued }
+  /// Held for something only a person can clear. A pause and another device's edit are the
+  /// queue's own matters.
+  public var needsPerson: Bool {
+    guard state == .held, let heldReason else { return false }
+    return !MessageCodes.passing.contains(heldReason)
+      && !["paused-by-person", "being-edited"].contains(heldReason)
   }
-  /// Sent, and on its way into the transcript.
-  public var onItsWay: Bool { wait == .computer || state == .delivered || state == .started }
-  /// What a held message waits for, with what to quote when asking about it.
+  /// Sent, and about to run or running: on its way into the transcript, its computer's wait
+  /// included.
+  public var onItsWay: Bool {
+    [.accepted, .delivered, .started].contains(state) || (state == .held && !queued)
+  }
+  /// Why a message held for a person waits, with what to quote when asking about it.
   public var waitText: String? {
-    heldReason.map { MessageCodes.text($0) + " " + MessageCodes.reference($0, of: messageID) }
+    guard needsPerson, let heldReason else { return nil }
+    return MessageCodes.text(heldReason) + " " + MessageCodes.reference(heldReason, of: messageID)
   }
   /// Why it ended, in the words of crates/protocol/src/failure_class.rs.
   public var endText: String {
@@ -253,9 +253,14 @@ public struct CloudConversation: Equatable, Sendable {
   public private(set) var settings: CloudSettings?
   /// Where the next read starts.
   public private(set) var revision: Int?
+  /// The queue is paused, as the last read said.
+  public private(set) var paused = false
   public init() {}
   /// Takes in one records read; true when the server has more after it.
   @discardableResult public mutating func merge(_ read: JSONValue) -> Bool {
+    guard case .object(let fields) = read else { return false }
+    // Said anew by every read: absent is not paused.
+    if case .object? = fields["paused"] { paused = true } else { paused = false }
     for record in read["records"].array.compactMap(MessageRecord.init) {
       if let index = records.firstIndex(where: { $0.messageID == record.messageID }) {
         if record.revision >= records[index].revision { records[index] = record }
@@ -272,15 +277,17 @@ public struct CloudConversation: Equatable, Sendable {
   public func record(_ messageID: String) -> MessageRecord? {
     records.first { $0.messageID == messageID }
   }
-  /// The messages waiting for the turn before them, or for a person.
+  /// The messages the server placed in the queue.
   public var queue: MessageQueue {
     var queue = MessageQueue()
-    let waiting = records.filter { $0.state == .held && $0.wait != .computer }
+    queue.rows = records.filter(\.inQueue)
       .sorted { ($0.position ?? .max, $0.acceptedAt) < ($1.position ?? .max, $1.acceptedAt) }
-    queue.rows = waiting.map(MessageQueue.Row.init)
-    queue.paused = waiting.contains { $0.heldReason == "paused-by-person" }
+      .map(MessageQueue.Row.init)
+    queue.paused = paused
     return queue
   }
+  /// Messages placed to run that only a person can get going again.
+  public var held: [MessageRecord] { records.filter { $0.needsPerson && !$0.queued } }
   /// The newest message that ended without anybody having dealt with it.
   public var notice: MessageRecord? {
     records.filter(\.noticeOpen).max { $0.acceptedAt < $1.acceptedAt }
@@ -291,7 +298,8 @@ extension MessageQueue.Row {
   init(_ record: MessageRecord) {
     self.init(
       id: record.queueID ?? record.messageID, messageID: record.messageID, text: record.text,
-      files: record.files, editing: record.heldReason == "being-edited",
+      // Another device's edit never blocks a row here: phones hold no leases.
+      files: record.files, editing: false,
       revision: record.revision, waitText: record.waitText)
   }
 }
