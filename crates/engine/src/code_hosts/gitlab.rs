@@ -138,7 +138,13 @@ fn checks(pipeline: &Value, jobs: &[Value], bridges: &[Value]) -> Vec<ChangeRequ
             if matches!(status, "failed" | "canceled" | "canceling") && job["allow_failure"] == true
             {
                 check.conclusion = "NEUTRAL".into();
-                check.name.push_str(" (allowed to fail)");
+                // It doesn't block, so clients count it as passed: its name
+                // says what happened.
+                check.name.push_str(if status == "failed" {
+                    " (failed, allowed)"
+                } else {
+                    " (canceled, allowed)"
+                });
             }
             // Only a job has a log.
             check.database_id = job["id"].as_u64().filter(|_| !child.is_object());

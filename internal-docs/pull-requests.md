@@ -84,7 +84,7 @@ Pull requests work on GitHub, GitLab (gitlab.com and self-hosted), Bitbucket Clo
 
 **Differences between hosts.**
 
-- GitLab: approvals come from the approvals API, and jobs from the merge request's newest pipeline, where a job that starts another pipeline shows that pipeline's result. A failed job that is allowed to fail doesn't block and says so. The merge menu follows the project's merge settings.
+- GitLab: approvals come from the approvals API, and jobs from the merge request's newest pipeline, where a job that starts another pipeline shows that pipeline's result. A failed job that is allowed to fail doesn't block; its name says that it failed. The merge menu follows the project's merge settings.
 - Bitbucket: no auto-merge and no reopening a declined request, so neither is offered.
 - Gitea and Forgejo: checks are commit statuses. Glob patterns in a branch's required checks aren't evaluated; the server still enforces them.
 - Azure DevOps: votes are the reviews, and policy evaluations and statuses are the checks.

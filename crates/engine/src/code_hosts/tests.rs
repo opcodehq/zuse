@@ -746,7 +746,7 @@ async fn gitlab_reads_a_merge_request() {
         checks,
         [
             ("test", "COMPLETED", "FAILURE"),
-            ("lint (allowed to fail)", "COMPLETED", "NEUTRAL"),
+            ("lint (failed, allowed)", "COMPLETED", "NEUTRAL"),
             ("build", "COMPLETED", "SUCCESS"),
             ("deploy", "IN_PROGRESS", ""),
         ]

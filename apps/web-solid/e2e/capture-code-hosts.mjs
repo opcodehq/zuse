@@ -211,12 +211,10 @@ try {
   await settings();
   await press(`Disconnect ${hosts.gitea.origin.replace("http://", "")}`);
   await page.waitFor(`document.querySelectorAll(".st-pane .st-row").length === 4`);
-  await shot("13-gitea-disconnected");
   if (page.errors.length) throw new Error(`page errors:\n${page.errors.join("\n")}`);
   console.log("code hosts ok", shots);
 } catch (error) {
   await page?.screenshot(join(shots, "failed.png")).catch(() => {});
-  console.error(engine?.log(), await page?.eval(`JSON.stringify([window.__zuse.state.sessions, document.querySelector(".ws-git")?.innerText])`));
   throw error;
 } finally {
   await page?.close();
