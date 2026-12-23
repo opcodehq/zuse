@@ -196,7 +196,7 @@ impl Fixture {
     fn bind(&self, workspace: &str, cx: &mut gpui::TestAppContext) {
         let _entered = self.runtime.enter();
         let target = crate::state::CloudTarget {
-            controller: self.controller.clone(),
+            controller: self.controller.clone().into(),
             subject: "owner".into(),
             organization: None,
             workspace: workspace.into(),

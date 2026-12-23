@@ -229,8 +229,7 @@ impl AppState {
         else {
             return;
         };
-        let controller =
-            crate::computers::local_engine(cx).unwrap_or_else(|| target.controller.clone());
+        let controller = target.controller.clone();
         let params = json!({
             "workspaceId": target.workspace,
             "sessionId": chat,
@@ -349,9 +348,7 @@ impl AppState {
         else {
             return;
         };
-        // Through this computer's current controller, as Wake and Retry go.
-        let controller =
-            crate::computers::local_engine(cx).unwrap_or_else(|| target.controller.clone());
+        let controller = target.controller.clone();
         let params = json!({
             "workspaceId": target.workspace,
             "sessionId": session,

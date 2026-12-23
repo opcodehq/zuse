@@ -51,14 +51,25 @@ fn recorded_config(metadata: &Value) -> Option<SessionConfig> {
 /// The conversations a computer starts on its launch settings: its first
 /// one, and its launched Intern's coordinator.
 fn runs_on_launch(row: &Value, session: &str) -> bool {
-    row["initial_session_id"] == session
-        || crate::store::Workspace::intern_id(row).is_some_and(|intern| {
-            // Engines from before the rename name it `zapper-<intern>-0`.
-            let legacy = zuse_protocol::interns::legacy::COORDINATOR_CHAT_PREFIX;
-            session == zuse_protocol::interns::first_coordinator_chat(intern)
-                || session == format!("{legacy}{intern}-0")
-        })
+    row["initial_session_id"] == session || launched_coordinator(row, session)
 }
+
+/// The coordinator conversation this Intern's computer starts by itself. Its
+/// id is known from the launch, so apps can open it and send to it before the
+/// computer has registered it.
+pub(super) fn launched_coordinator(row: &Value, session: &str) -> bool {
+    crate::store::Workspace::intern_id(row).is_some_and(|intern| {
+        // Engines from before the rename name it `zapper-<intern>-0`.
+        let legacy = zuse_protocol::interns::legacy::COORDINATOR_CHAT_PREFIX;
+        session == zuse_protocol::interns::first_coordinator_chat(intern)
+            || session == format!("{legacy}{intern}-0")
+    })
+}
+
+/// Sealed metadata of a conversation the server expects but its computer has
+/// not registered: messages to it stay queued, because the computer takes a
+/// message only with the exact start it gave the conversation.
+const AWAITS_COMPUTER: &str = "awaitsComputer";
 
 /// The settings a person chose when creating the computer.
 pub(in crate::runtime) fn launch_config(policy: &Policy) -> Value {
@@ -101,6 +112,70 @@ impl RuntimeControl {
         serde_json::from_slice::<Value>(&plain).map_err(ApiError::unavailable_because(
             "cloud_task_session_unavailable",
         ))
+    }
+    fn seal_session_metadata(
+        &self,
+        owner: &str,
+        id: &str,
+        session: &str,
+        metadata: &Value,
+    ) -> Result<String, ApiError> {
+        self.master
+            .seal_api(
+                &context(owner, id, session, "session", "metadata"),
+                &metadata.to_string(),
+            )
+            .map_err(ApiError::unavailable_because(
+                "cloud_task_command_encryption_failed",
+            ))
+    }
+    pub(super) async fn session_known_tx(
+        tx: &mut Transaction<'_, Postgres>,
+        id: &str,
+        session: &str,
+    ) -> Result<bool, ApiError> {
+        Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM zuse_rust_task_command_sessions WHERE workspace_id=$1 AND session_id=$2)")
+            .bind(id).bind(session).fetch_one(&mut **tx).await?)
+    }
+    /// Record a new Intern's coordinator before its computer registers it, so
+    /// messages to it are kept. `false` for any other conversation.
+    pub(super) async fn expect_coordinator_tx(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        row: &Value,
+        session: &str,
+        now: i64,
+    ) -> Result<bool, ApiError> {
+        let id = required(row, "workspace_id")?;
+        if !launched_coordinator(row, session) || Self::session_known_tx(tx, id, session).await? {
+            return Ok(false);
+        }
+        let metadata = self.seal_session_metadata(
+            required(row, "account_id")?,
+            id,
+            session,
+            &json!({AWAITS_COMPUTER:true}),
+        )?;
+        sqlx::query("INSERT INTO zuse_rust_task_command_sessions(workspace_id,session_id,thread_id,state,metadata_ciphertext,created_at) VALUES($1,$2,$3,'active',$4,$5)")
+            .bind(id).bind(session).bind(required(row, "chat_id")?).bind(metadata).bind(now).execute(&mut **tx).await?;
+        Ok(true)
+    }
+    /// Whether `session` still waits for its computer to register it.
+    pub(super) async fn session_awaits_computer_tx(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        row: &Value,
+        session: &str,
+    ) -> Result<bool, ApiError> {
+        if !launched_coordinator(row, session) {
+            return Ok(false);
+        }
+        let entry: Option<Value> = sqlx::query_scalar("SELECT to_jsonb(s) FROM zuse_rust_task_command_sessions s WHERE workspace_id=$1 AND session_id=$2")
+            .bind(required(row, "workspace_id")?).bind(session).fetch_optional(&mut **tx).await?;
+        Ok(match entry {
+            Some(entry) => self.task_session_metadata(row, &entry)?[AWAITS_COMPUTER] == true,
+            None => false,
+        })
     }
     fn task_registered_chat(
         &self,
@@ -254,6 +329,30 @@ impl RuntimeControl {
         sessions: &[(String, Option<i64>)],
         now: i64,
     ) -> Result<Value, ApiError> {
+        self.record_runtime_sessions(id, credential, sessions, true, now)
+            .await
+    }
+    /// The coordinators named by the Intern copies a computer publishes. A
+    /// copy does not say when its conversation started, so this computer's
+    /// own coordinator keeps waiting for its registration.
+    pub(in crate::runtime) async fn runtime_expect_coordinators(
+        &self,
+        id: &str,
+        credential: &str,
+        sessions: &[(String, Option<i64>)],
+        now: i64,
+    ) -> Result<Value, ApiError> {
+        self.record_runtime_sessions(id, credential, sessions, false, now)
+            .await
+    }
+    async fn record_runtime_sessions(
+        &self,
+        id: &str,
+        credential: &str,
+        sessions: &[(String, Option<i64>)],
+        registering: bool,
+        now: i64,
+    ) -> Result<Value, ApiError> {
         if sessions.is_empty()
             || sessions.len() > 32
             || sessions.iter().any(|(s, started)| {
@@ -277,29 +376,37 @@ impl RuntimeControl {
         .fetch_one(&mut *tx)
         .await?;
         let mut added = 0i64;
+        let mut confirmed = false;
         for (session, started) in sessions {
-            let known: bool = sqlx::query_scalar(
-                "SELECT EXISTS(SELECT 1 FROM zuse_rust_task_command_sessions WHERE workspace_id=$1 AND session_id=$2)",
-            )
-            .bind(id)
-            .bind(session)
-            .fetch_one(&mut *tx)
-            .await?;
-            if known {
+            if Self::session_known_tx(&mut tx, id, session).await? {
+                if registering
+                    && self
+                        .session_awaits_computer_tx(&mut tx, &row, session)
+                        .await?
+                {
+                    // The computer has it now, with the start it gave it: the
+                    // messages kept for it can go.
+                    let metadata = self.seal_session_metadata(owner, id, session, &json!({}))?;
+                    sqlx::query("UPDATE zuse_rust_task_command_sessions SET metadata_ciphertext=$3,created_at=COALESCE($4,created_at) WHERE workspace_id=$1 AND session_id=$2")
+                        .bind(id).bind(session).bind(metadata).bind(started).execute(&mut *tx).await?;
+                    self.enqueue_task_drain_tx(&mut tx, &row, session, now)
+                        .await?;
+                    confirmed = true;
+                }
                 continue;
             }
             if existing + added >= MAX_RUNTIME_SESSIONS {
                 return Err(ApiError::conflict("cloud_task_session_limit"));
             }
-            let metadata = self
-                .master
-                .seal_api(
-                    &context(owner, id, session, "session", "metadata"),
-                    &json!({}).to_string(),
-                )
-                .map_err(ApiError::unavailable_because(
-                    "cloud_task_command_encryption_failed",
-                ))?;
+            if !registering
+                && self
+                    .expect_coordinator_tx(&mut tx, &row, session, now)
+                    .await?
+            {
+                added += 1;
+                continue;
+            }
+            let metadata = self.seal_session_metadata(owner, id, session, &json!({}))?;
             added += sqlx::query("INSERT INTO zuse_rust_task_command_sessions(workspace_id,session_id,thread_id,state,metadata_ciphertext,created_at) VALUES($1,$2,$3,'active',$4,$5) ON CONFLICT DO NOTHING")
                 .bind(id)
                 .bind(session)
@@ -310,7 +417,7 @@ impl RuntimeControl {
                 .await?
                 .rows_affected() as i64;
         }
-        if added > 0 {
+        if added > 0 || confirmed {
             sqlx::query("INSERT INTO zuse_rust_account_event_outbox(owner_id,kind,resource_id,workspace_id,payload,created_at) VALUES($1,'task-command-progress',$2,$3,'{\"commandAdmissionVersion\":2,\"sessionsChanged\":true}'::jsonb,$4)")
                 .bind(owner)
                 .bind(&sessions[0].0)
@@ -320,6 +427,9 @@ impl RuntimeControl {
                 .await?;
         }
         tx.commit().await?;
+        if confirmed {
+            self.notify_task_drain();
+        }
         Ok(json!({"registered": added}))
     }
 }

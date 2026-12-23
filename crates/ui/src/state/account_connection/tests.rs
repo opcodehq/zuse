@@ -134,7 +134,9 @@ async fn native_account_reconnect_preserves_handle_drops_lost_write_and_stops_on
         grants: AtomicUsize::new(0),
     });
     let target = AccountTarget {
-        controller: EngineHandle::from_test_client(zuse_rpc::memory_client(controller.clone())),
+        controller: crate::state::Controller::from_test_client(zuse_rpc::memory_client(
+            controller.clone(),
+        )),
         subject: "account-test-user".into(),
         environment: info().device_id,
         label: "Account host".into(),
@@ -342,14 +344,14 @@ async fn cloud_work_from_an_account_computer_stays_on_this_machines_engine() {
     });
     let local = EngineHandle::from_test_client(zuse_rpc::memory_client(controller.clone()));
     let target = AccountTarget {
-        controller: local.clone(),
+        controller: local.clone().into(),
         subject: "account-test-user".into(),
         environment: info().device_id,
         label: "Other desktop".into(),
     };
     let other = bootstrap(target).await.unwrap();
     let cloud = crate::state::CloudTarget {
-        controller: local.clone(),
+        controller: local.clone().into(),
         subject: "account-test-user".into(),
         organization: None,
         workspace: "task".into(),

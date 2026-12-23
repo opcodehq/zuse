@@ -127,7 +127,7 @@ impl Shell {
         ));
         self.open_cloud_conversation(
             CloudTarget {
-                controller,
+                controller: controller.into(),
                 subject: "owner".into(),
                 organization: None,
                 workspace: "task".into(),
