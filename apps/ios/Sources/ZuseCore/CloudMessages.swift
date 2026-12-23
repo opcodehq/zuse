@@ -224,6 +224,9 @@ public struct CloudConversation: Equatable, Sendable {
       (page["conversationSettingsVersion"].int ?? 0) >= CloudMessages.settingsVersion
     settings = settingsKept ? CloudSettings(page["conversationSettings"]) : nil
   }
+  public func record(of message: PendingMessage) -> MessageRecord? {
+    records?.first { $0.messageID == message.messageID }
+  }
   /// This read, with settings no older than those already known.
   public func after(_ earlier: CloudConversation?) -> CloudConversation {
     guard settingsKept, let known = earlier?.settings else { return self }
@@ -260,7 +263,7 @@ extension MessageQueue.Row {
 }
 
 /// How a request to the cloud ended when it wasn't answered with a success.
-public enum CloudSendFailure: Error, Equatable {
+public enum CloudSendFailure: LocalizedError, Equatable {
   /// Final: nothing was admitted.
   case refused(String)
   /// It may or may not have been admitted; the same request is safe.
@@ -268,6 +271,13 @@ public enum CloudSendFailure: Error, Equatable {
   /// This device has no connection.
   case offline
 
+  public var errorDescription: String? {
+    switch self {
+    case .refused(let reason): reason
+    case .offline: "You’re offline."
+    case .noAnswer: "Couldn’t reach the cloud. Try again."
+    }
+  }
   public init(_ error: Error) {
     if let failure = error as? CloudSendFailure {
       self = failure
@@ -291,10 +301,12 @@ extension CloudClient {
     value.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
   }
   /// Sends one request until the cloud answers it, for as long as a message gets (the numbers of
-  /// crates/protocol/src/message_budget.rs). Throws a `CloudSendFailure`.
+  /// crates/protocol/src/message_budget.rs). Throws a `CloudSendFailure`. `arrived` says that the
+  /// cloud turned out to have it already, which is an answer too.
   public func deliver(
     workspaceID: String, request body: JSONValue, attempts: Int = 12,
-    wait: @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
+    wait: @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
+    arrived: @Sendable () async -> Bool = { false }
   ) async throws {
     for attempt in 1... {
       do {
@@ -305,6 +317,7 @@ extension CloudClient {
         let failure = CloudSendFailure(error)
         guard failure == .noAnswer, attempt < attempts else { throw failure }
         try await wait(.milliseconds(min(500 << min(attempt - 1, 4), 5000)))
+        if await arrived() { return }
       }
     }
   }
