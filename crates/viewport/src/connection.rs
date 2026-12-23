@@ -339,10 +339,13 @@ impl WorkspaceView {
         }
         if let Some(chat) = self.selected.clone() {
             self.begin_transcript(cx);
-            self.queue_watch = Some(self.call(
-                methods::WATCH_QUEUE,
-                zuse_protocol::presentation::chat_request(&chat, json!({})),
-            ));
+            self.queue_watch = (!self.cloud_server_commands()).then(|| {
+                self.call(
+                    methods::WATCH_QUEUE,
+                    zuse_protocol::presentation::chat_request(&chat, json!({})),
+                )
+            });
+            self.read_cloud_messages(cx);
             self.load_directory(&self.directory.clone());
             if self.file_reconnect_needed {
                 if let Some(file) = &self.open_file {

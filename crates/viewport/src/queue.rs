@@ -53,7 +53,7 @@ impl WorkspaceView {
         }
         if let Some(selected) = self.selected.clone() {
             self.queue_unconfirmed.insert(chat);
-            self.refresh_queue_snapshot(&selected);
+            self.refresh_queue_snapshot(&selected, cx);
         }
         cx.notify();
         true
@@ -151,6 +151,7 @@ impl WorkspaceView {
                             .queue_actions
                             .values()
                             .any(|action| action.chat == chat)
+                        || self.cloud_acting(chat)
                 })
     }
     pub(super) fn queue_action(
@@ -179,11 +180,17 @@ impl WorkspaceView {
             cx.notify();
             return;
         }
+        let position = position.filter(|index| *index < self.queue.len());
+        if action == QueueAction::Move && position.is_none() {
+            return;
+        }
+        if self.cloud_server_commands() {
+            let row = current.clone();
+            self.cloud_queue_action(action, &row, position, cx);
+            return;
+        }
         let mut params = json!({"id":current["id"],"revision":current["revision"]});
-        if action == QueueAction::Move {
-            let Some(position) = position.filter(|index| *index < self.queue.len()) else {
-                return;
-            };
+        if let Some(position) = position.filter(|_| action == QueueAction::Move) {
             params["toIndex"] = json!(position);
         }
         let request = self.call(action.method(), chat_request(&chat, params));
@@ -227,18 +234,30 @@ impl WorkspaceView {
             .clone()
             .filter(|chat| chat["id"] == pending.chat)
         {
-            self.refresh_queue_snapshot(&chat);
+            self.refresh_queue_snapshot(&chat, cx);
         } else {
             self.queue_unconfirmed.insert(pending.chat);
         }
         cx.notify();
         true
     }
-    pub(super) fn refresh_queue_snapshot(&mut self, chat: &Value) {
+    /// Read the queue of `chat` afresh: a cloud conversation's from its
+    /// records, any other from its host's queue watch.
+    pub(super) fn refresh_queue_snapshot(&mut self, chat: &Value, cx: &mut Context<Self>) {
         if let Some(id) = chat["id"].as_str() {
             self.queue_unconfirmed.insert(id.to_owned());
         }
-        if !self.connected && !self.cloud_server_commands() {
+        if self.cloud_server_commands() {
+            if self
+                .selected
+                .as_ref()
+                .is_some_and(|selected| selected["id"] == chat["id"])
+            {
+                self.read_cloud_messages(cx);
+            }
+            return;
+        }
+        if !self.connected {
             return;
         }
         // An editor can retain the previous host after a handoff. Read from the
@@ -286,7 +305,7 @@ impl WorkspaceView {
         self.reset_inputs(cx);
         self.reset_tool_results();
         self.reset_previews(cx);
-        self.refresh_queue_snapshot(&chat);
+        self.refresh_queue_snapshot(&chat, cx);
         self.begin_transcript(cx);
         self.connection_notice = Some("This chat moved to another computer. Check any action already sent before trying it again.".into());
     }
@@ -382,67 +401,5 @@ mod tests {
             writes[0]["params"],
             json!({"chatId":"chat","targetDeviceId":"host","text":"continue carefully","holdForTurnEnd":true,"attachments":["/host/context.txt"]})
         );
-    }
-    fn selected_cloud_fixture(cx: &mut TestAppContext, version: u32, cached: bool) -> Fixture {
-        let f = fixture(cx);
-        f.window.update(cx,|view,_,cx| {
-            view.cloud.guest=true;view.cloud.cached=cached;view.connected=!cached;
-            view.cloud.guest_status=json!({"commandDeliveryMode":"server-admitted-v2","commandAdmissionVersion":2,"commandApiAuthorized":true,"taskCommandCanEdit":true,"queueRunSelectionVersion":version});
-            view.selected.as_mut().unwrap()["config"]["harness"]=json!("grok");
-            view.selected.as_mut().unwrap()["config"]["model"]=json!("old-registered-model");
-            if cached {
-                let mut chat=view.selected.clone().unwrap();chat["createdAt"]=json!("2026-01-01T00:00:00Z");chat["archived"]=json!(false);chat["config"]["reasoning"]=Value::Null;
-                let head:zuse_model::cloud::Head=serde_json::from_value(json!({"schemaVersion":1,"payloadFormat":"zuse-cloud-admission-v1","workspaceId":"queue-workspace","sessionId":"chat","runtimeGeneration":1,"cursor":{"epoch":"epoch","version":1},"chat":chat,"conversations":[],"transcript":{"reset":[]},"queue":[],"queuePaused":false})).unwrap();
-                view.cloud.guest_workspace=Some(head.workspace_id.clone());view.install_cached_history(&head);view.cached_only=false;view.selected.as_mut().unwrap()["archived"]=json!(false);
-            }
-            view.model_host.rows=vec![json!({"id":"grok","installed":true,"supportsSteering":true,"steeringMode":"step-boundary"})];
-            view.model=Some("chosen-grok".into());view.reasoning=Some(zuse_protocol::ReasoningLevel::High);view.model_options=serde_json::from_value(json!({"speed":"fast"})).unwrap();view.sandbox=zuse_protocol::SandboxLevel::WorkspaceWrite;
-            view.input.update(cx,|input,cx|input.set_value("Keep selected config".into(),cx));view.attachments=vec![json!({"path":"/host/context.txt"})];
-        }).unwrap();
-        f
-    }
-    #[gpui::test]
-    fn cloud_queue_keeps_selected_model_and_refuses_old_server_without_losing_draft(
-        cx: &mut TestAppContext,
-    ) {
-        for version in [0, 1] {
-            let mut f = selected_cloud_fixture(cx, version, false);
-            f.window
-                .update(cx, |view, window, cx| {
-                    assert_eq!(
-                        view.input.read(cx).value(cx),
-                        "Keep selected config",
-                        "the real deferred editor write must settle before submission"
-                    );
-                    view.submit_composer(true, window, cx);
-                    if version == 0 {
-                        assert_eq!(view.input.read(cx).value(cx), "Keep selected config");
-                        assert_eq!(view.attachments.len(), 1);
-                        assert!(
-                            view.error
-                                .as_deref()
-                                .unwrap()
-                                .contains("draft is preserved")
-                        );
-                    }
-                })
-                .unwrap();
-            let writes = mutations(&mut f);
-            if version == 0 {
-                assert!(writes.is_empty());
-            } else {
-                assert_eq!(writes.len(), 1);
-                assert_eq!(writes[0]["method"], methods::QUEUE_MESSAGE);
-                assert_eq!(
-                    writes[0]["params"]["runSelection"],
-                    json!({"harness":"grok","model":"chosen-grok","reasoning":"high","modelOptions":{"speed":"fast"},"sandbox":"workspace-write"})
-                );
-                assert_eq!(writes[0]["params"]["text"], "Keep selected config");
-                assert_eq!(
-                    writes[0]["params"]["attachments"],
-                    json!(["/host/context.txt"])
-                );
-            }
-        }
     }
 }

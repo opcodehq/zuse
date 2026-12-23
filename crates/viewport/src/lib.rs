@@ -1592,6 +1592,9 @@ impl WorkspaceView {
         if self.receive_preview(id, &frame, cx) {
             return;
         }
+        if self.receive_cloud_messages(id, &frame, cx) {
+            return;
+        }
         if self.receive_queue_edit(id, &frame, cx) {
             return;
         }
@@ -1732,7 +1735,7 @@ impl WorkspaceView {
                             self.queue.clear();
                             self.transcript_state.ready = true;
                             self.model = chat["config"]["model"].as_str().map(str::to_owned);
-                            self.refresh_queue_snapshot(chat);
+                            self.refresh_queue_snapshot(chat, cx);
                         } else {
                             self.select(chat.clone(), cx);
                         }
@@ -1968,6 +1971,8 @@ impl WorkspaceView {
                         return;
                     }
                     self.receive_session_notifications(&Value::Array(self.sessions.clone()));
+                    // A session's status changed: its records moved on.
+                    self.read_cloud_messages(cx);
                 }
                 methods::LIST_REPOS => self.repos = value.as_array().cloned().unwrap_or_default(),
                 methods::WATCH_DEVICES => {
@@ -2027,7 +2032,6 @@ impl WorkspaceView {
                 methods::WATCH_QUEUE if self.queue_watch == Some(id) => {
                     if let Some(items) = value["items"].as_array() {
                         self.queue = items.clone();
-                        queue_render::retain_queue_error(&mut self.queue, &value["queueError"]);
                         self.queue_paused = value["paused"].as_bool().unwrap_or(false);
                         self.reconcile_queue_edit(cx);
                         if let Some(chat) =
@@ -2126,20 +2130,8 @@ impl WorkspaceView {
                 methods::SUBSCRIBE_TERMINAL if self.terminal_watch == Some(id) => {
                     self.receive_terminal(value)
                 }
-                methods::QUEUE_MESSAGE => {
+                methods::QUEUE_MESSAGE | methods::QUEUE_COMMAND => {
                     self.send_draft.remove(&id);
-                }
-                methods::QUEUE_COMMAND => {
-                    if let Some(draft) = self.send_draft.remove(&id)
-                        && self.cloud.guest
-                        && value["durablyAdmitted"] == true
-                        && let (Some(session), Some(message), Some(command)) =
-                            (draft.chat_id, draft.message_id, value["commandId"].as_str())
-                    {
-                        self.cloud.response_wait = Some(
-                            json!({"sessionId":session,"messageId":message,"commandId":command,"executionState":"queued"}),
-                        );
-                    }
                 }
                 _ => {}
             }
@@ -2173,11 +2165,13 @@ impl WorkspaceView {
         self.uploading = 0;
         self.stop_transcript();
         self.clear_workspace(cx);
-        let queue_watch = self.call(
-            methods::WATCH_QUEUE,
-            zuse_protocol::presentation::chat_request(&chat, json!({})),
-        );
-        self.queue_watch = Some(queue_watch);
+        // A cloud conversation's queue comes from its records, read below.
+        self.queue_watch = (!self.cloud_server_commands()).then(|| {
+            self.call(
+                methods::WATCH_QUEUE,
+                zuse_protocol::presentation::chat_request(&chat, json!({})),
+            )
+        });
         self.queue_paused = false;
         self.messages.clear();
         self.reset_context_status();
@@ -2202,6 +2196,7 @@ impl WorkspaceView {
         self.project =
             (!identity.path.is_empty()).then(|| json!({"path":identity.path,"name":identity.name}));
         self.selected = Some(chat);
+        self.read_cloud_messages(cx);
         self.prefetch_model_catalogs();
         self.begin_transcript(cx);
         self.refresh_model_config_watch();
@@ -2302,7 +2297,7 @@ impl WorkspaceView {
             return;
         }
         if self.cloud.cached && self.cloud_server_commands() {
-            self.submit_saved_cloud_command(cx);
+            self.submit_cloud_message(cx);
             return;
         }
         if self.cloud.cached {
@@ -2381,6 +2376,10 @@ impl WorkspaceView {
             self.run_terminal_command(cx);
             return;
         }
+        if self.selected.is_some() && self.cloud_server_commands() {
+            self.submit_cloud_message(cx);
+            return;
+        }
         if !self.require_connection(cx) {
             return;
         }
@@ -2429,29 +2428,6 @@ impl WorkspaceView {
             cx.notify();
             return;
         }
-        if self.is_working()
-            && self.cloud.guest
-            && self.cloud.guest_status["commandDeliveryMode"] == "server-admitted-v2"
-            && self.cloud.guest_status["queueRunSelectionVersion"]
-                != zuse_protocol::cloud_task_commands::QUEUE_RUN_SELECTION_VERSION
-        {
-            self.error=Some("This server cannot save the selected agent with queued messages yet. Your draft is preserved; wait for the current turn to finish, then Send.".into());
-            cx.notify();
-            return;
-        }
-        let queue_selection = if self.is_working()
-            && self.cloud.guest
-            && self.cloud.guest_status["commandDeliveryMode"] == "server-admitted-v2"
-        {
-            let Some(selection) = self.selected_cloud_run_selection() else {
-                self.error=Some("Choose an available agent and model, and wait for its settings to finish saving. Your draft is preserved.".into());
-                cx.notify();
-                return;
-            };
-            Some(selection)
-        } else {
-            None
-        };
         self.stage_creation_issue(cx);
         let mut draft = Draft {
             text: text.clone(),
@@ -2470,11 +2446,8 @@ impl WorkspaceView {
         if self.is_working() {
             self.persist_outgoing_draft(draft.clone(), cx);
             let chat = self.selected.as_ref().unwrap();
-            let mut body =
+            let body =
                 json!({"text":text,"holdForTurnEnd":true,"attachments":self.attachment_paths()});
-            if let Some(selection) = queue_selection {
-                body["runSelection"] = json!(selection);
-            }
             let id = self.call(
                 methods::QUEUE_MESSAGE,
                 zuse_protocol::presentation::chat_request(chat, body),

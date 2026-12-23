@@ -7,48 +7,6 @@ use crate::{
 };
 use zuse_protocol::presentation::{QueueAction, queue_row_details};
 
-/// A drain error belongs to the retained head row, not every queued message.
-/// Never render a server string directly: unknown codes get a static fallback.
-pub(super) fn retain_queue_error(items: &mut [Value], error: &Value) {
-    for item in items.iter_mut() {
-        if let Some(row) = item.as_object_mut() {
-            row.remove("_cloudQueueError");
-        }
-    }
-    if let Some(code) = error.as_str().filter(|s| !s.is_empty()) {
-        if let Some(row) = items.first_mut().and_then(Value::as_object_mut) {
-            row.insert("_cloudQueueError".into(), json!(code));
-        }
-    }
-}
-
-fn queue_error_label(code: Option<&str>) -> Option<&'static str> {
-    Some(match code.filter(|s| !s.is_empty())? {
-        "cloud_task_queue_goal_execution_unavailable" => "Goal unavailable · edit or remove",
-        "cloud_task_queue_relative_reference_required" => "Fix file references · edit or remove",
-        "cloud_task_input_too_large" => "Message too long · edit or remove",
-        "cloud_task_queue_author_changed" | "workspace_sharing_changed" => {
-            "Check account access · message kept"
-        }
-        "cloud_task_queue_runtime_recovery_required" => "Review interrupted action to continue",
-        zuse_protocol::cloud_task_commands::QUEUE_REVIEW_REQUIRED => {
-            "Retry or discard the earlier message to continue"
-        }
-        zuse_protocol::cloud_task_commands::QUEUE_PAUSED => "Queue paused · Resume to send",
-        zuse_protocol::cloud_task_commands::QUEUE_COMPUTER_ASLEEP => {
-            "Sends when the computer wakes"
-        }
-        "cloud_task_session_config_invalid" => "Check agent and model · message kept",
-        zuse_protocol::cloud_runtime_updates::RUNTIME_UPDATING
-        | zuse_protocol::cloud_runtime_updates::RECREATING => "Updating computer · message kept",
-        zuse_protocol::cloud_runtime_updates::RESTARTING => "Restarting computer · message kept",
-        zuse_protocol::cloud_runtime_updates::RUNTIME_UPDATE_UNAVAILABLE => {
-            "Needs Update computer · message kept"
-        }
-        _ => "Message kept · edit or remove",
-    })
-}
-
 #[derive(Clone)]
 pub(super) struct QueueDrag {
     pub chat: String,
@@ -185,7 +143,9 @@ impl WorkspaceView {
                                     .child(details.title.clone()),
                             )
                             .when_some(
-                                queue_error_label(item["_cloudQueueError"].as_str()),
+                                item["heldReason"]
+                                    .as_str()
+                                    .and_then(crate::cloud::messages::held_label),
                                 |view, message| {
                                     view.child(
                                         div()
