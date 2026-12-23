@@ -757,7 +757,10 @@ mod hosted_controller_tests {
             for (shown, more) in [
                 (70, json!({})),
                 (64, json!({"incremental":true})),
-                (6, json!({"beforeSequence":6,"cursor":{"epoch":"epoch","version":1}})),
+                (
+                    6,
+                    json!({"beforeSequence":6,"cursor":{"epoch":"epoch","version":1}}),
+                ),
             ] {
                 // A runtime read answers a page itself; only the fallback opens one.
                 if runtime && shown == 6 {
