@@ -4,10 +4,9 @@
 //! (F11, flow 7 on runtime 0.29.1). Real PG under the restricted role.
 use super::asset_release::{DISK, Fixture, SESSION, WS, access, fixture_as};
 use super::message_record::{attempt, count, paid};
-use super::steer_settings::runs;
+use super::steer_settings::{runs, settings, submit};
 use super::*;
 use zuse_protocol::cloud_task_commands::{self as w, ExecutionState as E};
-use zuse_protocol::messages::Submit;
 
 const COMMAND: &str = "send:work";
 const TURN: &str = "turn-of-send:work";
@@ -28,14 +27,9 @@ async fn a_worker_turn_completed() -> (Fixture, i64) {
     )
     .await;
     paid(&f).await;
-    let submit: Submit = serde_json::from_value(
-        json!({"messageId":"work","content":{"text":"Do the work"},"intent":"run"}),
-    )
-    .unwrap();
-    f.control
-        .message_submit(WS, &access(), SESSION, submit, f.now + 100_000)
-        .await
-        .unwrap_or_else(|refused| panic!("refused: {}", refused.code));
+    let work = Some(settings("codex", "fixture"));
+    let receipt = submit(&f, "work", "run", work, f.now + 100_000).await;
+    assert_eq!(receipt.held_reason, None, "the work runs at once");
     runs(&f, COMMAND, f.now + 100_001).await;
     sqlx::query("INSERT INTO zuse_rust_zapper_threads(child_workspace,parent_workspace,coordinator_chat,zapper_id,worker_chat,name,initial_delivery,created_at) VALUES($1,$1,$2,'release','zapper-worker-1','Fix login','delegate-1',0)")
         .bind(WS).bind(SESSION).execute(&f.pool).await.unwrap();

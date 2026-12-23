@@ -11,10 +11,16 @@ use zuse_protocol::messages::{Act, MessageState as S, Receipt, Submit};
 const CODEX: &str = "codex";
 const CLAUDE: &str = "claude-code";
 
-fn settings(harness: &str, model: &str) -> Value {
+pub(super) fn settings(harness: &str, model: &str) -> Value {
     json!({"harness":harness,"model":model,"reasoning":null,"modelOptions":{},"sandbox":"workspace-write"})
 }
-async fn submit(f: &Fixture, id: &str, intent: &str, settings: Option<Value>, now: i64) -> Receipt {
+pub(super) async fn submit(
+    f: &Fixture,
+    id: &str,
+    intent: &str,
+    settings: Option<Value>,
+    now: i64,
+) -> Receipt {
     let mut body = json!({"messageId":id,"content":{"text":format!("Say {id}")},"intent":intent});
     if let Some(settings) = settings {
         body["settings"] = settings;
