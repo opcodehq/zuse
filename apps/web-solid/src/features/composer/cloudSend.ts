@@ -33,8 +33,11 @@ export const steersInto = (next: RunSelection, running: RunSelection, models: Mo
   next.harness === running.harness && normalized(next, models) === normalized(running, models);
 export const sameSelection = (a: RunSelection, b: RunSelection, models: Model[] = []) => steersInto(a, b, models) && a.sandbox === b.sandbox && !!a.plan === !!b.plan;
 
-/** A running agent reads new text mid-turn; files and changed settings wait for the next turn. */
-export const sendIntent = (busy: boolean, files: number, changed: boolean): Intent => (!busy ? "run" : files || changed ? "queue" : "join-turn");
+/**
+ * A running agent reads new text mid-turn; files and changed settings wait for the next turn. An Intern is always
+ * steered: whatever the message carries joins the running turn, and changed settings apply from the next one.
+ */
+export const sendIntent = (busy: boolean, files: number, changed: boolean, intern = false): Intent => (!busy ? "run" : !intern && (files || changed) ? "queue" : "join-turn");
 
 /** The revision a queue change names. Hosts other than the cloud keep none. */
 export const rowRevision = (row: { revision?: unknown } | null | undefined): { revision?: number } =>

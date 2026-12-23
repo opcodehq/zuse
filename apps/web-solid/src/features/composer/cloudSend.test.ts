@@ -18,6 +18,8 @@ test("mid-turn text steers unless files or other settings need their own turn", 
   assert.equal(sendIntent(true, 0, false), "join-turn");
   assert.equal(sendIntent(true, 1, false), "queue");
   assert.equal(sendIntent(true, 0, true), "queue");
+  // An Intern is always steered: a settings difference or a file never sends its message to the queue.
+  assert.deepEqual([sendIntent(true, 0, true, true), sendIntent(true, 1, true, true), sendIntent(false, 0, true, true)], ["join-turn", "join-turn", "run"]);
   const running = { ...selection, reasoning: null };
   assert.equal(steersInto(selection, running, models), true, "an omitted reasoning is the default");
   assert.equal(steersInto({ ...selection, modelOptions: { serviceTier: "standard" } }, running, models), true);

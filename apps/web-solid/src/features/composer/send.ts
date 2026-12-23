@@ -5,6 +5,7 @@ import { M } from "@/core/methods";
 import { RpcError } from "@/core/rpc";
 import { state } from "@/core/store";
 import { navigate, openChat, setRevealChatId, setView, view } from "@/core/view";
+import { coordinatorOf } from "@/features/interns/state";
 import { openPanel } from "@/features/workspace/store";
 import { pref } from "@/features/settings/prefs";
 import { filePreviewUrl } from "@/ui/imageUrl";
@@ -214,7 +215,7 @@ function sendToCloud(key: string, draft: Draft) {
   if (sent.size > 16) sent.delete(sent.keys().next().value!);
   sendCloudMessage({
     messageId, conversation: chat.id, createdAt: Date.now(), content: contentOf(body.trim() ? body : attachmentOnlyText(files.map(f => f.path === AWAITING_CHAT ? f.name : f.path!)), paths, assets),
-    settings: selection, intent: sendIntent(runLive(chat.id), files.length, changed), draft, files: here.map(f => f.id),
+    settings: selection, intent: sendIntent(runLive(chat.id), files.length, changed, !!coordinatorOf(chat.id)), draft, files: here.map(f => f.id),
   }, here);
 }
 /** The files of messages sent from this page, with their previews, for a message that comes back. */
