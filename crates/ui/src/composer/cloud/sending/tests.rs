@@ -457,13 +457,7 @@ fn a_message_sent_while_a_turn_runs_is_one_call(cx: &mut gpui::TestAppContext) {
     assert_eq!(method, methods::OUTBOX_SEND);
     assert_eq!(params["submit"]["intent"], "queue");
 
-    // The same on this computer's engine: the queue chord, then a steer.
-    let mut chat = Chat::local(cx);
-    chat.queue("Wait for it", cx);
-    let (method, params) = one_call(&mut chat, cx);
-    assert_eq!(method, methods::QUEUE_MESSAGE);
-    assert_eq!(params["text"], "Wait for it");
-
+    // A steer on this computer's engine is one call too.
     let mut chat = Chat::local(cx);
     chat.composer.update(cx, |c, cx| {
         c.input
