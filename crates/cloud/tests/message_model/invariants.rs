@@ -407,7 +407,11 @@ pub(super) async fn at_rest(world: &World<'_>) -> Result<(), String> {
                 } else {
                     wakes >= 3
                 };
-                let justified = !world.model.plan || behind || (asleep && wake_spent);
+                // A message of an agent of another conversation starts no
+                // computer: on a sleeping one it waits for a message that does.
+                let silent = !model::may_wake(seen.origin.as_deref());
+                let justified =
+                    !world.model.plan || behind || (asleep && (wake_spent || silent));
                 if !justified {
                     return Err(format!(
                         "liveness: {id} is stuck {:?} with reason {:?}: there is a plan, nothing is ahead of it, the computer is {:?} and was started {} time(s) for it",

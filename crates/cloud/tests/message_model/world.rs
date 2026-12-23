@@ -114,6 +114,11 @@ pub(super) enum Step {
     Answer(String),
     /// The sleeping computer is archived and restored: a new disk.
     Replace,
+    /// An agent sends a message into the conversation: a worker thread's
+    /// report to its Intern, or an agent of another conversation.
+    Agent {
+        report: bool,
+    },
     /// The next server call that makes this durable write dies after its
     /// commit, before it answers: `lease`, `ack`, `report` or `release`.
     Fault(&'static str),
@@ -141,6 +146,8 @@ pub(super) struct World<'a> {
     fault: db::Armed,
     /// Faults armed so far.
     faults: u32,
+    /// Messages agents sent so far.
+    agents: u32,
     /// Acts pressed so far: each has its own identity.
     pressed: u32,
     /// The clock passed the age at which today's server deletes a file.
@@ -202,6 +209,7 @@ impl<'a> World<'a> {
             sleeps: 0,
             fault,
             faults: 0,
+            agents: 0,
             pressed: 0,
             expired: false,
             disk: None,
@@ -457,6 +465,10 @@ impl<'a> World<'a> {
         steps.push((3, Step::Tick(31_000)));
         steps.push((2, Step::Tick(301_000)));
         steps.push((1, Step::Tick(1_260_000)));
+        if self.agents < 2 {
+            steps.push((1, Step::Agent { report: true }));
+            steps.push((1, Step::Agent { report: false }));
+        }
         if self.faults < 6 && self.fault.lock().unwrap().is_none() {
             for write in ["lease", "ack", "report", "release"] {
                 steps.push((1, Step::Fault(write)));
@@ -938,6 +950,38 @@ impl<'a> World<'a> {
                 let copy = self.replies[reply].clone();
                 self.say("network", format!("reply_duplicated {}", copy.to.label()));
                 self.replies.push(copy);
+            }
+            Step::Agent { report } => {
+                self.agents += 1;
+                let origin = if report { "report" } else { "thread" };
+                let id = format!("agent-{origin}-{}", self.agents);
+                let text = format!("text of {id}");
+                // Not a fault of this step: an armed one is for the computer's
+                // calls and the file worker.
+                let armed = self.fault.lock().unwrap().take();
+                let reply =
+                    server::agent(&self.servers[0], &ids, &id, &text, report, now).await;
+                *self.fault.lock().unwrap() = armed;
+                let heard = match &reply {
+                    Reply::Receipt(_) => "receipt",
+                    Reply::Refused(_) => "refused",
+                    Reply::None(_) => "none",
+                };
+                if !matches!(reply, Reply::Refused(_)) {
+                    self.model.known.insert(
+                        id.clone(),
+                        Known {
+                            text,
+                            accepted: matches!(reply, Reply::Receipt(_)),
+                            ..Known::default()
+                        },
+                    );
+                }
+                did.submit = Some((id.clone(), heard));
+                self.say(
+                    "agent",
+                    format!("sent message={id} origin={origin} -> {heard} {reply:?}"),
+                );
             }
             Step::Fault(write) => {
                 *self.fault.lock().unwrap() = Some(write);

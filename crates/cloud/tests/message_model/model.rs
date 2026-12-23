@@ -227,6 +227,17 @@ pub(super) struct Model {
     pub rearranged: bool,
 }
 
+/// The plan's origin table: whose message may start a sleeping computer. An
+/// agent of another conversation (`thread`) never does.
+pub(super) fn may_wake(origin: Option<&str>) -> bool {
+    matches!(
+        origin,
+        Some(
+            "app" | "chat" | "launch" | "own-thread" | "report" | "automation" | "pull-request"
+        )
+    )
+}
+
 fn legal(from: S, to: S) -> bool {
     use S::*;
     from == to
@@ -565,7 +576,7 @@ impl Model {
                 .iter()
                 .filter(|(_, seen)| {
                     matches!(seen.state, S::Waiting | S::Sealed | S::Delivered)
-                        && matches!(seen.origin.as_deref(), Some("app" | "chat" | "launch"))
+                        && may_wake(seen.origin.as_deref())
                 })
                 .map(|(id, _)| id)
                 .collect();

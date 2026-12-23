@@ -1294,3 +1294,141 @@ case!(
         )?;
     }
 );
+
+// ------------------------------------------- senders that are not a person
+
+// A worker thread's report to its Intern starts the Intern's sleeping
+// computer, as a person's message does.
+case!(
+    report_of_a_worker_thread_wakes_its_interns_computer,
+    old = false,
+    |world| {
+        launch_done(world).await?;
+        world.step(Step::Sleep).await?;
+        world.step(Step::Agent { report: true }).await?;
+        world.step(Step::Drain(0)).await?;
+        expect(
+            world,
+            machine(world) == Machine::Waking && world.last.wakes == 1,
+            &format!(
+                "the report to start the sleeping computer once; it is {:?} after {} wake(s)",
+                machine(world),
+                world.last.wakes
+            ),
+        )?;
+    }
+);
+
+// A message from an agent of another conversation never starts a computer.
+// It waits, and runs when a person's message has started it.
+case!(
+    message_of_another_conversations_agent_never_wakes_the_computer,
+    old = false,
+    |world| {
+        launch_done(world).await?;
+        world.step(Step::Sleep).await?;
+        world.step(Step::Agent { report: false }).await?;
+        for _ in 0..2 {
+            world.step(Step::Drain(0)).await?;
+            world.step(Step::Tick(301_000)).await?;
+        }
+        let agent = world
+            .last
+            .messages
+            .keys()
+            .find(|id| id.starts_with("agent-"))
+            .cloned();
+        expect(
+            world,
+            agent.is_some() && machine(world) == Machine::Asleep && world.last.wakes == 0,
+            &format!(
+                "the agent's message to be kept and the computer to stay asleep; record {agent:?}, computer {:?}, {} wake(s)",
+                machine(world),
+                world.last.wakes
+            ),
+        )?;
+        let agent = agent.unwrap();
+        let m1 = send(world, 0, false).await?;
+        world.step(Step::Drain(0)).await?;
+        expect(
+            world,
+            machine(world) == Machine::Waking && world.last.wakes == 1,
+            "a person's message to start the computer",
+        )?;
+        world.step(Step::WakeDone { ok: true }).await?;
+        bring(world, &agent, Phase::Ended).await?;
+        bring(world, &m1, Phase::Ended).await?;
+        expect(
+            world,
+            state(world, &agent) == Some(S::Finished) && state(world, &m1) == Some(S::Finished),
+            "both messages to run, in the order they were accepted",
+        )?;
+    }
+);
+
+// ------------------------------------------------------------ the file rule
+
+// A cancel does not release the files of its message: they stay for the
+// draft it becomes, and the next message that names them runs with them.
+case!(
+    file_of_a_cancelled_message_follows_the_next_message_that_names_it,
+    old = false,
+    |world| {
+        launch_done(world).await?;
+        let m0 = send(world, 0, false).await?;
+        bring(world, &m0, Phase::Running).await?;
+        let m1 = send(world, 1, true).await?;
+        let file = world.model.known[&m1].file.clone().unwrap();
+        let reply = cancel(world, 1, &m1).await?;
+        expect(
+            world,
+            receipt(&reply) == Some(MessageState::Cancelled),
+            &format!("the waiting message to be cancelled; the answer was {}", said(&reply)),
+        )?;
+        world.step(Step::Sweep(0)).await?;
+        world.step(Step::Sweep(0)).await?;
+        expect(
+            world,
+            world.objects.holds(&file)
+                && world.last.files.get(&file).map(String::as_str) == Some("ready"),
+            &format!(
+                "the file of a cancelled message to be kept for its draft; it is {:?}",
+                world.last.files.get(&file)
+            ),
+        )?;
+        // The draft is sent again: a new message that names the same file.
+        let mut again = frozen(world, 1, &m1);
+        again.message_id = format!("{m1}-again");
+        let m2 = again.message_id.clone();
+        let mut known = world.model.known[&m1].clone();
+        known = model::Known {
+            by: None,
+            text: known.text.clone(),
+            file: known.file.take(),
+            plan: known.plan,
+            ..Default::default()
+        };
+        world.model.known.insert(m2.clone(), known);
+        world.requests.push(Packet::Submit {
+            client: 1,
+            submit: again,
+            shape: 0,
+        });
+        let reply = deliver(world).await?;
+        expect(
+            world,
+            receipt(&reply).is_some(),
+            &format!(
+                "the draft sent again with its file to be accepted; the answer was {}",
+                said(&reply)
+            ),
+        )?;
+        bring(world, &m0, Phase::Ended).await?;
+        bring(world, &m2, Phase::Ended).await?;
+        expect(
+            world,
+            state(world, &m2) == Some(S::Finished),
+            "the message that names the kept file to run with it",
+        )?;
+    }
+);

@@ -82,6 +82,47 @@ pub(super) async fn submit(
     )
 }
 
+/// A message an agent sends into the conversation: a worker thread's report
+/// to its Intern (`report=true`), or an agent of another conversation. It
+/// enters where every message does, with its origin.
+pub(super) async fn agent(
+    control: &RuntimeControl,
+    ids: &db::Ids,
+    message: &str,
+    text: &str,
+    report: bool,
+    now: i64,
+) -> Reply {
+    let content = zuse_protocol::messages::Content {
+        text: text.into(),
+        ..Default::default()
+    };
+    let request = wire::Request {
+        command_id: format!("agent:{message}"),
+        session_id: ids.session.clone(),
+        wake: wire::WakePolicy::PreserveSleep,
+        action: wire::Action::Queue {
+            queue_id: message.into(),
+            message_id: message.into(),
+            input: content.into_input(None),
+            hold_for_turn_end: true,
+            join_turn: false,
+        },
+    };
+    let origin = if report {
+        messages::Origin::Report
+    } else {
+        messages::Origin::Thread
+    };
+    reply(
+        control
+            .task_command_submit_with(&ids.workspace, &ids.access(), request, origin, now)
+            .await,
+        message,
+        |acceptance| serde_json::from_value(acceptance["message"].clone()).ok(),
+    )
+}
+
 /// One act on a message, through the act route. An act has no identity of
 /// its own: a resend is the same bytes.
 pub(super) async fn act(
