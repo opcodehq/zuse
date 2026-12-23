@@ -78,6 +78,9 @@ pub(crate) enum Refusal {
     AccessUnconfirmed,
     ReferencesNeedUpdate,
     EngineOffline,
+    /// A cloud computer that can't take the message now: why it refused
+    /// this window, when it did.
+    CloudComputerAway(Option<String>),
     QueueNeedsUpdate,
     /// Captures can't go to a cloud chat, started or not.
     CaptureToCloud,
@@ -108,6 +111,16 @@ pub(crate) enum Refusal {
 
 const PRESERVED: &str = "Your draft is preserved.";
 
+/// `text` ending as a sentence does.
+fn sentence(text: &str) -> String {
+    let text = text.trim();
+    if text.ends_with(['.', '!', '?']) {
+        text.to_owned()
+    } else {
+        format!("{text}.")
+    }
+}
+
 /// The engine-offline notice; the tray shows it as its own state.
 pub(crate) const ENGINE_OFFLINE: &str = "Engine not connected";
 
@@ -119,6 +132,8 @@ impl Refusal {
             Self::AccessUnconfirmed => "This chat’s saved choices are still being read from its computer. Try again in a moment.".into(),
             Self::ReferencesNeedUpdate => format!("Update the selected device’s Zuse to send file, command, or skill references. {PRESERVED}"),
             Self::EngineOffline => ENGINE_OFFLINE.into(),
+            Self::CloudComputerAway(Some(why)) => format!("{} {PRESERVED}", sentence(why)),
+            Self::CloudComputerAway(None) => format!("This computer is starting. Send again once it is up. {PRESERVED}"),
             Self::QueueNeedsUpdate => format!("Update the chat's engine to queue messages during a response. {PRESERVED}"),
             Self::CaptureToCloud => format!("Attach the capture as a file for this cloud conversation. {PRESERVED}"),
             Self::TooManyCloudFiles(limit) => format!(
@@ -241,20 +256,25 @@ fn cloud_files(limit: AttachmentLimit, message: &Outgoing) -> Result<(), Refusal
 impl Composer {
     /// Show (and log) why a send didn't go, under the draft it refused.
     pub(crate) fn refuse(&mut self, refusal: Refusal, cx: &mut Context<Self>) {
-        // An offline computer's tray row already says so: the draft stays
-        // put without a second notice, held to send once it is back. A
-        // cloud computer still starting holds it the same way, until it is
-        // up.
-        // A cloud computer coming up takes it as a local chat would: the
-        // message shows in the chat now, with the working line, and the
-        // server wakes the computer for it. Nothing says it is away.
-        if refusal == Refusal::EngineOffline && self.send_while_away(cx) {
-            return;
-        }
         let state = self.state.read(cx);
-        if refusal == Refusal::EngineOffline
-            && (state.computer_offline() || state.computer_starting())
-        {
+        // A cloud computer never holds a message as a draft. Asleep or
+        // coming up it takes it like any message ([`Self::send_while_away`],
+        // before this); here it is one that refused this window, or one with
+        // no chat to send to yet: Send says why and the draft stays.
+        let refusal = match refusal {
+            Refusal::EngineOffline if state.cloud_target(cx).is_some() => {
+                let why = state.computer_refusal().map(str::to_owned);
+                if why.is_none() {
+                    crate::state::AppState::wake_computer(self.state.clone(), cx);
+                }
+                Refusal::CloudComputerAway(why)
+            }
+            refusal => refusal,
+        };
+        // A person's own computer that is offline: its tray row already says
+        // so, and the draft stays put without a second notice, held to send
+        // once the computer is back.
+        if refusal == Refusal::EngineOffline && self.state.read(cx).computer_offline() {
             if self.hold_in_source(cx) {
                 cx.notify();
                 return;

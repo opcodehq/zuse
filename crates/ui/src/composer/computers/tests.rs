@@ -458,7 +458,7 @@ fn a_starting_cloud_computer_shows_no_offline_row_until_it_was_up(cx: &mut gpui:
         c.input.update(cx, |input, cx| {
             input.set_text("Find our first ten leads", cx)
         });
-        c.refuse(crate::composer::send_plan::Refusal::EngineOffline, cx);
+        c.submit_for_test(cx);
         assert_eq!(c.visible_failure(), None);
         assert_eq!(state.read(cx).pending_echoes().len(), 1);
         assert_eq!(c.input.read(cx).text(), "", "sent, as a local chat's is");
@@ -541,7 +541,7 @@ fn a_message_to_a_sleeping_cloud_intern_shows_and_goes_to_the_server_at_once(
         assert_eq!(c.current_key, "session");
         assert!(c.connection_row(cx).is_none());
         c.input.update(cx, |input, cx| input.set_text("yoo", cx));
-        c.refuse(crate::composer::send_plan::Refusal::EngineOffline, cx);
+        c.submit_for_test(cx);
         assert_eq!(c.visible_failure(), None);
         assert!(c.pending_held_send(cx).is_none(), "never held as a draft");
         assert_eq!(c.input.read(cx).text(), "");
@@ -570,10 +570,10 @@ fn a_message_to_a_sleeping_cloud_intern_shows_and_goes_to_the_server_at_once(
         let hung = chrono::Utc::now()
             + chrono::Duration::milliseconds(crate::state::COMING_UP_GRACE_MS + 1_000);
         assert!(s.send_undelivered("session", hung));
-        assert_eq!(
+        assert!(matches!(
             TurnActivity::local(s, "session", hung).line,
-            Line::NotDelivered { reason: None }
-        );
+            Line::NotDelivered { reason: Some(_) }
+        ));
     });
 
     // Its wake failed: the message says it was not delivered.
@@ -582,10 +582,10 @@ fn a_message_to_a_sleeping_cloud_intern_shows_and_goes_to_the_server_at_once(
     });
     state.read_with(cx, |s, _| {
         assert!(s.send_undelivered("session", chrono::Utc::now()));
-        assert_eq!(
+        assert!(matches!(
             TurnActivity::local(s, "session", chrono::Utc::now()).line,
-            Line::NotDelivered { reason: None }
-        );
+            Line::NotDelivered { reason: Some(_) }
+        ));
     });
     composer.read_with(cx, |c, cx| {
         assert!(
@@ -652,7 +652,7 @@ fn a_message_through_a_long_wake_goes_once_and_never_reads_not_delivered(
     composer.update(cx, |c, cx| {
         assert!(state.read(cx).computer_asleep());
         c.input.update(cx, |input, cx| input.set_text(asked, cx));
-        c.refuse(crate::composer::send_plan::Refusal::EngineOffline, cx);
+        c.submit_for_test(cx);
         assert_eq!(c.visible_failure(), None);
     });
     settle(cx, &runtime);
@@ -745,6 +745,415 @@ fn a_message_through_a_long_wake_goes_once_and_never_reads_not_delivered(
     while let Ok(request) = engine_requests.try_recv() {
         assert!(!request.contains(asked), "{request}");
     }
+}
+
+/// A composer on chat `session` of a cloud Intern whose computer sleeps,
+/// and what its messages ask of this computer's engine (which never
+/// answers here).
+fn sleeping_intern(
+    cx: &mut gpui::TestAppContext,
+    runtime: &tokio::runtime::Runtime,
+) -> (Entity<Composer>, Entity<AppState>, Requests, Replies) {
+    let (composer, state, _requests, _replies) = cloud_composer(cx, false);
+    cx.update(|cx| gpui_tokio::init_from_handle(cx, runtime.handle().clone()));
+    let (send, requests) = tokio::sync::mpsc::channel(64);
+    let (reply, replies) = tokio::sync::mpsc::channel(64);
+    let controller =
+        crate::state::EngineHandle::from_test_client(zuse_rpc::RpcClient::new(send, replies));
+    state.update(cx, |s, _| {
+        s.computer_label = Some("seo agent".into());
+        s.open_test_cloud_computer(crate::state::CloudTarget {
+            controller: controller.into(),
+            subject: "owner".into(),
+            organization: None,
+            workspace: "seo-computer".into(),
+            initial_session: "session".into(),
+        });
+        s.test_cloud_computer_was_up();
+        s.connection = crate::state::ConnectionStatus::Failed(
+            zuse_engine::cloud::environment::PAUSED_MESSAGE.into(),
+        );
+        assert!(s.computer_asleep());
+    });
+    (composer, state, requests, reply)
+}
+
+/// Nothing of the composer's says the message waits for its computer.
+fn never_held(c: &Composer, cx: &mut Context<Composer>) {
+    assert_eq!(c.visible_failure(), None);
+    assert!(c.held_send.is_none(), "never held as a draft");
+    assert!(c.pending_held_send(cx).is_none());
+    let row = c.held_send_row(&Theme::dark(), cx);
+    assert!(row.is_none(), "no \"Sends when this computer is back\" row");
+}
+
+/// Press Send on the draft `write` wrote, in a sleeping cloud Intern's chat.
+/// It is never held; returns the Intern's computer and what was handed to
+/// this computer's engine.
+fn sent_asleep(
+    cx: &mut gpui::TestAppContext,
+    write: impl FnOnce(&mut Composer, &mut Context<Composer>),
+) -> (Entity<AppState>, Vec<Value>) {
+    let runtime = runtime();
+    let _entered = runtime.enter();
+    let (composer, state, mut requests, _replies) = sleeping_intern(cx, &runtime);
+    composer.update(cx, |c, cx| {
+        write(c, cx);
+        c.submit_for_test(cx);
+        never_held(c, cx);
+        assert_eq!(c.input.read(cx).text(), "", "sent");
+        assert!(c.staged().is_empty(), "its files went with it");
+        assert_eq!(c.staged_note_count(cx), 0, "its notes went with it");
+    });
+    settle(cx, &runtime);
+    let sent = submitted(&mut requests);
+    assert_eq!(sent.len(), 1, "one hand-over: {sent:?}");
+    assert_eq!(sent[0]["submit"]["intent"], "run");
+    assert_eq!(sent[0]["conversation"]["workspaceId"], "seo-computer");
+    (state, sent)
+}
+
+/// ZUSE-317 (owner, 2026-12-23): in an Intern chat on a sleeping cloud
+/// computer, a message with an image attached read "Sends when this computer
+/// is back" with Cancel, and nothing woke the computer. It is a message like
+/// any other: in the chat at once with its picture, handed to this
+/// computer's engine once with its file (the engine uploads it; the server
+/// wakes the computer), and never held.
+#[gpui::test]
+fn an_image_sent_to_a_sleeping_cloud_intern_goes_at_once_with_its_file(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (state, sent) = sent_asleep(cx, |c, cx| {
+        let image = StagedAttachment::from_file("shot.png", b"not really a picture".to_vec());
+        c.adopt_staged_attachments(c.current_key.clone(), vec![image], cx);
+        c.input.update(cx, |input, cx| {
+            input.set_text("what is in this picture?", cx)
+        });
+    });
+    assert_eq!(
+        sent[0]["submit"]["content"]["text"],
+        "what is in this picture?"
+    );
+    let files = sent[0]["files"].as_array().expect("its files");
+    assert_eq!(files.len(), 1, "{files:?}");
+    assert_eq!(files[0]["name"], "shot.png");
+    assert_eq!(
+        std::fs::read(files[0]["path"].as_str().unwrap()).unwrap(),
+        b"not really a picture"
+    );
+    let message = sent[0]["submit"]["messageId"].as_str().unwrap().to_owned();
+    state.read_with(cx, |s, _| {
+        let echo = s.pending_echoes().iter().find(|echo| echo.id == message);
+        let shown = format!("{:?}", echo.expect("the message is in the chat").parts);
+        assert!(shown.contains("what is in this picture?"), "{shown}");
+        assert!(shown.contains("shot.png"), "with its picture: {shown}");
+        let line = crate::turn_activity::TurnActivity::local(s, "session", chrono::Utc::now());
+        assert!(line.running(), "the working line shows: {line:?}");
+    });
+}
+
+/// A picture alone, with nothing written, is a message too.
+#[gpui::test]
+fn a_picture_alone_goes_to_a_sleeping_cloud_intern(cx: &mut gpui::TestAppContext) {
+    let (_state, sent) = sent_asleep(cx, |c, cx| {
+        let image = StagedAttachment::from_file("second.png", b"another".to_vec());
+        c.adopt_staged_attachments(c.current_key.clone(), vec![image], cx);
+    });
+    assert_eq!(sent[0]["files"][0]["name"], "second.png");
+}
+
+/// A note or a review comment staged on the draft goes with the message to
+/// a sleeping cloud Intern, folded into what the Intern reads as any send
+/// folds it. It is never held either.
+#[gpui::test]
+fn notes_and_review_comments_go_with_a_message_to_a_sleeping_cloud_intern(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (_state, sent) = sent_asleep(cx, |c, cx| {
+        c.stage_context(
+            crate::context_items::chat_annotation("session", "Quoted answer", "is this right?"),
+            cx,
+        );
+        c.state.update(cx, |s, _| {
+            s.add_review_comment(
+                "session",
+                crate::comments::ReviewComment::file("src/main.rs", 7, "rename this"),
+            )
+        });
+        c.input
+            .update(cx, |input, cx| input.set_text("look at my notes", cx));
+    });
+    let text = sent[0]["submit"]["content"]["text"].as_str().unwrap();
+    for part in [
+        "Quoted answer",
+        "is this right?",
+        "src/main.rs",
+        "rename this",
+        "look at my notes",
+    ] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
+}
+
+/// A review comment alone, with nothing written, is a message too.
+#[gpui::test]
+fn a_review_comment_alone_goes_to_a_sleeping_cloud_intern(cx: &mut gpui::TestAppContext) {
+    let (_state, sent) = sent_asleep(cx, |c, cx| {
+        c.state.update(cx, |s, _| {
+            s.add_review_comment(
+                "session",
+                crate::comments::ReviewComment::file("src/main.rs", 7, "rename this"),
+            )
+        });
+    });
+    let text = sent[0]["submit"]["content"]["text"].as_str().unwrap();
+    assert!(text.contains("rename this"), "{text}");
+}
+
+/// A reply from a form in the chat (an answer to the Intern's question) to
+/// a sleeping cloud Intern sends the reply. It used to send whatever was in
+/// the editor instead, and empty the editor.
+#[gpui::test]
+fn a_reply_from_a_form_to_a_sleeping_cloud_intern_sends_the_reply(cx: &mut gpui::TestAppContext) {
+    let runtime = runtime();
+    let _entered = runtime.enter();
+    let (composer, _state, mut requests, _replies) = sleeping_intern(cx, &runtime);
+    composer.update(cx, |c, cx| {
+        c.input
+            .update(cx, |input, cx| input.set_text("half a thought", cx));
+        assert!(c.send_reply("Use the staging database".into(), cx));
+        never_held(c, cx);
+        assert_eq!(
+            c.input.read(cx).text(),
+            "half a thought",
+            "the draft is untouched"
+        );
+    });
+    settle(cx, &runtime);
+    let sent = submitted(&mut requests);
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(
+        sent[0]["submit"]["content"]["text"],
+        "Use the staging database"
+    );
+}
+
+/// The chat of a sleeping Intern reads as working from the first message on.
+/// What a person sends next joins that turn, as it does with the computer
+/// up; only the queue chord waits behind it.
+#[gpui::test]
+fn the_next_message_to_a_waking_cloud_intern_joins_the_turn(cx: &mut gpui::TestAppContext) {
+    let runtime = runtime();
+    let _entered = runtime.enter();
+    let (composer, state, mut requests, replies) = sleeping_intern(cx, &runtime);
+    state.update(cx, |s, _| {
+        s.interns = vec![
+            serde_json::from_value(json!({
+                "id":"seo","revision":1,"status":"active",
+                "config":{"name":"SEO","purpose":"","homeDeviceId":"cloud:seo-computer",
+                    "repositories":[],
+                    "coordinatorModel":{"harness":"codex","model":"gpt-6.1-sol","modelOptions":{}},
+                    "workerDeviceId":"cloud:seo-computer","maxConcurrentWorkers":1,"maxFollowups":1},
+                "coordinatorChatId":"session","previousCoordinatorChats":[],"workers":[],
+                "decisions":[]
+            }))
+            .unwrap(),
+        ];
+        assert!(s.selected_chat_is_intern_coordinator());
+    });
+    composer.update(cx, |c, cx| {
+        c.input
+            .update(cx, |input, cx| input.set_text("deploy it", cx));
+        c.submit_for_test(cx);
+        assert!(c.run_live(cx), "its turn reads as running");
+        c.input
+            .update(cx, |input, cx| input.set_text("use the staging key", cx));
+        c.submit_for_test(cx);
+        assert!(c.send_reply("Yes, go on".into(), cx));
+        c.input
+            .update(cx, |input, cx| input.set_text("afterwards, tidy up", cx));
+        c.queue_for_test(cx);
+    });
+    // Each is handed over once the one before it is saved.
+    let sent: Vec<Value> = serve(
+        cx,
+        &runtime,
+        &mut requests,
+        &replies,
+        |method, _| match method {
+            methods::OUTBOX_SEND => Ok(json!({})),
+            _ => Err("not in this test"),
+        },
+    )
+    .into_iter()
+    .filter(|request| request["method"] == methods::OUTBOX_SEND)
+    .map(|request| request["params"].clone())
+    .collect();
+    let said: Vec<_> = sent
+        .iter()
+        .map(|sent| {
+            let submit = &sent["submit"];
+            (
+                submit["content"]["text"].as_str(),
+                submit["intent"].as_str(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        said,
+        [
+            (Some("deploy it"), Some("run")),
+            (Some("use the staging key"), Some("join-turn")),
+            (Some("Yes, go on"), Some("join-turn")),
+            (Some("afterwards, tidy up"), Some("queue")),
+        ]
+    );
+    let queue: Vec<_> = state.read_with(cx, |s, _| {
+        s.queue.iter().map(|row| row.text.clone()).collect()
+    });
+    assert_eq!(
+        queue,
+        ["afterwards, tidy up"],
+        "a steer is never a queue row"
+    );
+}
+
+/// A screen capture names its picture by the path it has on the computer,
+/// inside the text, and a message to a sleeping computer is written before
+/// any path exists. So it is refused in words, as in every cloud chat, never
+/// held and never sent without its picture.
+#[gpui::test]
+fn a_capture_for_a_sleeping_cloud_intern_is_refused_and_kept(cx: &mut gpui::TestAppContext) {
+    let runtime = runtime();
+    let _entered = runtime.enter();
+    let (composer, _state, mut requests, _replies) = sleeping_intern(cx, &runtime);
+    composer.update(cx, |c, cx| {
+        c.stage_appshot(crate::appshots::tests::shot(), cx);
+        c.input
+            .update(cx, |input, cx| input.set_text("what is wrong here?", cx));
+        c.submit_for_test(cx);
+        assert!(c.held_send.is_none() && c.pending_held_send(cx).is_none());
+        let said = c.visible_failure().expect("Send says why").to_string();
+        assert!(said.contains("Attach the capture as a file"), "{said}");
+        assert_eq!(c.input.read(cx).text(), "what is wrong here?");
+        assert_eq!(c.staged_appshots().len(), 1, "the capture stays staged");
+    });
+    settle(cx, &runtime);
+    assert!(submitted(&mut requests).is_empty());
+}
+
+/// A cloud computer that refused this window (deleted, another account)
+/// never holds a message, in its composer or in its source: Send says why
+/// under the draft, which stays as written.
+#[gpui::test]
+fn a_cloud_computer_that_refused_the_window_never_holds_a_message(cx: &mut gpui::TestAppContext) {
+    let runtime = runtime();
+    let _entered = runtime.enter();
+    let (composer, state, mut requests, _replies) = sleeping_intern(cx, &runtime);
+    let source = cx.new(|cx| {
+        crate::computers::RemoteComputerSource::new("seo-computer".into(), state.clone(), cx)
+    });
+    composer.update(cx, |c, cx| c.hold_sends_in(source.clone(), cx));
+    state.update(cx, |s, _| {
+        s.connection = crate::state::ConnectionStatus::Failed("This computer was deleted.".into());
+        assert_eq!(s.computer_refusal(), Some("This computer was deleted."));
+        assert!(!s.cloud_computer_coming_up());
+    });
+    composer.update(cx, |c, cx| {
+        c.input
+            .update(cx, |input, cx| input.set_text("are you there?", cx));
+        c.submit_for_test(cx);
+        assert!(c.held_send.is_none(), "never held");
+        assert!(c.pending_held_send(cx).is_none(), "never held");
+        assert!(c.held_send_row(&Theme::dark(), cx).is_none());
+        assert_eq!(c.input.read(cx).text(), "are you there?", "the draft stays");
+        let failure = c.visible_failure().expect("Send says why");
+        assert!(failure.contains("This computer was deleted."), "{failure}");
+    });
+    source.read_with(cx, |source, _| {
+        assert!(source.held("session").is_none(), "nor in its source");
+    });
+    settle(cx, &runtime);
+    assert!(submitted(&mut requests).is_empty());
+}
+
+/// A wake that failed is never silent: the message's own line says so with
+/// the reason's code and the message's reference (its Retry wakes the
+/// computer again), and so does one whose computer never came up.
+#[gpui::test]
+fn a_failed_wake_shows_on_the_message_with_its_code_and_reference(cx: &mut gpui::TestAppContext) {
+    use crate::turn_activity::{Line, TurnActivity};
+    let runtime = runtime();
+    let _entered = runtime.enter();
+    let (composer, state, mut requests, _replies) = sleeping_intern(cx, &runtime);
+    composer.update(cx, |c, cx| {
+        c.input.update(cx, |input, cx| input.set_text("yoo", cx));
+        c.submit_for_test(cx);
+    });
+    settle(cx, &runtime);
+    let sent = submitted(&mut requests);
+    let message = sent[0]["submit"]["messageId"].as_str().unwrap().to_owned();
+    let tail = format!(
+        " (computer-needs-attention) Reference: {}",
+        zuse_message_trace::ref_of(&message)
+    );
+    let reason = |s: &AppState, at| match TurnActivity::local(s, "session", at).line {
+        Line::NotDelivered { reason } => reason.expect("it says why").to_string(),
+        line => panic!("not delivered, with Retry: {line:?}"),
+    };
+    // Its computer never came up.
+    let hung = chrono::Utc::now()
+        + chrono::Duration::milliseconds(crate::state::COMING_UP_GRACE_MS + 1_000);
+    state.read_with(cx, |s, _| {
+        let said = reason(s, hung);
+        assert!(said.ends_with(&tail), "{said}");
+    });
+    // The wake failed, and said why.
+    state.update(cx, |s, _| {
+        s.test_cloud_wake_failed(Some("The computer didn't wake. Try again."))
+    });
+    state.read_with(cx, |s, _| {
+        let said = reason(s, chrono::Utc::now());
+        assert!(
+            said.starts_with("The computer didn't wake. Try again."),
+            "{said}"
+        );
+        assert!(said.ends_with(&tail), "{said}");
+    });
+}
+
+/// The server could not wake the computer for a message (its wakes are
+/// used up): the record is held as needing attention, and an Intern's chat
+/// shows that under the chat as a cloud chat does, with the code, the
+/// message's reference and Retry, which wakes the computer again.
+#[gpui::test]
+fn a_wake_the_server_gave_up_on_shows_in_an_intern_chat_with_retry(cx: &mut gpui::TestAppContext) {
+    use zuse_protocol::messages::held;
+    let runtime = runtime();
+    let _entered = runtime.enter();
+    let (composer, state, _requests, _replies) = sleeping_intern(cx, &runtime);
+    composer.update(cx, |c, cx| {
+        assert!(c.cloud_held_retry(cx).is_none(), "nothing is held");
+        let record = json!({"messageId":"m-1","sessionId":"session","state":"held",
+            "heldReason":held::COMPUTER_NEEDS_ATTENTION,"attempt":1,"revision":1,
+            "acceptedAt":1,"intent":"run","origin":"app","input":{"text":"yoo"}});
+        c.cloud
+            .sending
+            .set_records(vec![serde_json::from_value(record).unwrap()]);
+        let (title, more) = c.cloud_held_notice().expect("a row");
+        assert_eq!(title, "The computer needs attention");
+        let reference = zuse_message_trace::ref_of("m-1");
+        assert!(
+            more.ends_with(&format!(
+                " (computer-needs-attention) Reference: {reference}"
+            )),
+            "{more}"
+        );
+        assert!(!state.read(cx).connecting_now());
+        let retry = c.cloud_held_retry(cx).expect("Retry");
+        retry(cx);
+        assert!(state.read(cx).connecting_now(), "Retry wakes the computer");
+    });
 }
 
 fn c_line_is_not_a_computer_row(line: &crate::turn_activity::Line) -> bool {

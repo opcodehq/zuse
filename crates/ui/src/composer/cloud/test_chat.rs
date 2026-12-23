@@ -46,8 +46,7 @@ pub(in crate::composer) struct Chat {
 impl Chat {
     pub(in crate::composer) fn new(cx: &mut gpui::TestAppContext) -> Self {
         Self::with(
-            json!({"agent":"codex","model":"gpt-6.1-sol","runtimeMode":"full-access",
-                "queueRunSelectionVersion":1}),
+            json!({"agent":"codex","model":"gpt-6.1-sol","runtimeMode":"full-access"}),
             cx,
         )
     }
@@ -92,7 +91,7 @@ impl Chat {
             self.composer = cx.new(|cx| Composer::new(self.state.clone(), cx));
             self.composer.update(cx, |c, cx| {
                 let config = json!({"agent":"codex","model":"gpt-6.1-sol",
-                    "runtimeMode":"full-access","queueRunSelectionVersion":1});
+                    "runtimeMode":"full-access"});
                 c.set_cloud_task(target, config, cx);
             });
         });

@@ -174,7 +174,7 @@ impl Local {
         Self {
             indicator: state.indicator_for(chat, now),
             undelivered: state.send_undelivered(chat, now),
-            undelivered_reason: state.send_rejection_reason(chat).map(str::to_owned),
+            undelivered_reason: state.send_failure_reason(chat, now),
             send_started,
             turn_started: session.and_then(|session| session.started_at),
             degraded: send_started.is_some() && state.chat_delivery_degraded(chat),

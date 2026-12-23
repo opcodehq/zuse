@@ -2858,52 +2858,6 @@ mod tests {
         });
     }
 
-    /// A message sent to a cloud Intern whose computer sleeps wakes it, and
-    /// waits held for it, to go once it is back.
-    #[gpui::test]
-    fn sending_to_a_sleeping_cloud_intern_wakes_its_computer(cx: &mut TestAppContext) {
-        let controller = std::sync::Arc::new(CloudController {
-            paused: true.into(),
-            ..Default::default()
-        });
-        let (_dir, runtime, root, state, cx) = cloud_intern_window(cx, controller.clone());
-        let _entered = runtime.enter();
-        let coordinator = seo_intern().coordinator_chat_id;
-        list_seo_intern(&state, cx);
-        assert!(root.update(cx, |shell, cx| {
-            shell.open_cloud_intern_chat(&coordinator, cx)
-        }));
-        pump_cloud(&runtime, cx);
-        let key = crate::computers::cloud_key("seo-computer");
-        let source = root.read_with(cx, |shell, cx| {
-            let client = shell.computers.client_of(&key).unwrap();
-            assert!(
-                client.read(cx).computer_asleep(),
-                "{:?}",
-                client.read(cx).connection
-            );
-            shell.computers.remote_source(&key).unwrap()
-        });
-        assert_eq!(
-            controller.wakes.load(std::sync::atomic::Ordering::SeqCst),
-            0
-        );
-        source.update(cx, |source, cx| {
-            source.hold(coordinator.clone(), "hey".into(), cx)
-        });
-        pump_cloud(&runtime, cx);
-        assert_eq!(
-            controller.wakes.load(std::sync::atomic::Ordering::SeqCst),
-            1
-        );
-        source.read_with(cx, |source, _| {
-            assert_eq!(
-                source.held(&coordinator).map(|m| m.text.as_str()),
-                Some("hey")
-            );
-        });
-    }
-
     /// Prod 0.28.5: a cloud Intern on a sleeping computer read "Couldn't
     /// connect: Cloud workspace is paused" and held "yoo" as a draft. Sent
     /// from its composer now, the message is in the chat at once with the

@@ -1521,7 +1521,6 @@ impl CloudConversation {
             value["registeredConversations"].clone(),
         )
         .ok();
-        self.config["queueRunSelectionVersion"] = value["queueRunSelectionVersion"].clone();
         self.config["managedInferenceModelIds"] = value["managedInferenceModelIds"].clone();
         self.config[zuse_protocol::cloud_assets::MESSAGE_LIMIT_FIELD] =
             value[zuse_protocol::cloud_assets::MESSAGE_LIMIT_FIELD].clone();
