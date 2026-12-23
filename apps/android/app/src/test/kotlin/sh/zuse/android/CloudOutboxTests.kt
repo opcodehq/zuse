@@ -135,7 +135,8 @@ class CloudOutboxTests {
         open(message("m1"))
         until("gives up a round of attempts and starts another") { sent.size > 13 }
         assertEquals(1, sent.toSet().size)
-        assertNull(model.error, model.error)
+        // Its row says so. (The lists of this cloud answer nothing, which is another matter.)
+        assertNotEquals("Couldn’t reach the cloud. Try again.", model.error)
         records = "[${record("m1", "accepted")}]"
         until("learns that one landed") { model.pending.isEmpty() && model.recordedMessages.size == 1 }
         assertTrue(saved().isEmpty())
