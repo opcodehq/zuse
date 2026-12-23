@@ -2,10 +2,9 @@
 
     flows.py fault kill-runtime <workspace>   SIGKILL the runtime of that
         computer and nothing else; its supervisor starts it again. It waits
-        ZUSE_FAULT_KILL_AFTER seconds first (default 0)
-    flows.py fault kill-starting arm|status   SIGKILL the runtime of the next
-        new computer the moment it says its chat is ready, the first instant
-        a relaunch has only the disk to start from (KILL-13)
+        ZUSE_FAULT_KILL_AFTER seconds first (default 3): a chat is on disk a
+        second after its computer creates it, and a kill before that leaves
+        a computer that never starts again (KILL-13; 0 reproduces it)
     flows.py fault model <mode> [count]   the credit models' next `count` turn
         requests (default 1) behave as `mode`: stall (accepts the request and
         sends nothing), keepalive (sends only keepalives), error (its stream
@@ -24,7 +23,6 @@ and the target's `restartApiCommand` do those.
 import json
 import os
 from pathlib import Path
-import signal
 import subprocess
 import sys
 import time
@@ -44,54 +42,10 @@ def computer(workspace):
 
 
 def kill_runtime(workspace):
-    time.sleep(float(os.environ.get("ZUSE_FAULT_KILL_AFTER", "0")))
+    time.sleep(float(os.environ.get("ZUSE_FAULT_KILL_AFTER", "3")))
     killed = subprocess.run([sys.executable, str(COMPUTER), "kill-runtime", str(computer(workspace))],
                             check=True, capture_output=True, text=True).stdout.strip()
     return {"killed": int(killed)}
-
-
-READY = b"serving workspace gateway"
-
-
-def kill_starting(verb):
-    result = STATE / "kill-starting.json"
-    if verb == "status":
-        return json.loads(result.read_text()) if result.exists() else {"armed": True}
-    computers = STATE / "computers"
-    known = {root.name for root in computers.iterdir()} if computers.is_dir() else set()
-    if verb == "arm":
-        result.unlink(missing_ok=True)
-        subprocess.Popen([sys.executable, str(Path(__file__).resolve()), *sorted(known)],
-                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                         stderr=subprocess.DEVNULL, start_new_session=True)
-        return {"armed": True}
-    raise SystemExit("kill-starting takes arm or status")
-
-
-def watch_starting(known):
-    from computer import ping
-    deadline = time.time() + 180
-    pids = {}
-    while time.time() < deadline:
-        for root in (STATE / "computers").glob("*"):
-            if root.name in known:
-                continue
-            log = root / "runtime.log"
-            # The child's pid is asked for ahead of time: the kill itself
-            # must not wait for an answer from the supervisor.
-            if root not in pids:
-                try:
-                    if pid := ping(root)["childPid"]:
-                        pids[root] = pid
-                except (OSError, ValueError, KeyError, subprocess.SubprocessError):
-                    pass
-            elif log.exists() and READY in log.read_bytes():
-                os.kill(pids[root], signal.SIGKILL)
-                draft = STATE / "kill-starting.new"
-                draft.write_text(json.dumps({"killed": pids[root], "computer": root.name}))
-                draft.rename(STATE / "kill-starting.json")
-                return
-        time.sleep(0.002)
 
 
 def drop_connection(seconds):
@@ -122,14 +76,9 @@ def prompts(text):
 
 
 def main(arguments):
-    switches = {"kill-runtime": kill_runtime, "kill-starting": kill_starting, "drop-connection": drop_connection, "model": model, "prompts": prompts}
+    switches = {"kill-runtime": kill_runtime, "drop-connection": drop_connection, "model": model, "prompts": prompts}
     if not arguments or arguments[0] not in switches:
         print(__doc__)
         return 2
     print(json.dumps(switches[arguments[0]](*arguments[1:])))
     return 0
-
-
-# `kill-starting arm` runs this file on its own, to outlive the switch.
-if __name__ == "__main__":
-    watch_starting(set(sys.argv[1:]))

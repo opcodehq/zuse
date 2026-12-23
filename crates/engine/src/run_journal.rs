@@ -29,7 +29,7 @@ pub(crate) struct UpdateRestart {
 }
 
 /// A turn waiting for the user's answer, carried across an in-place runtime
-/// update or a shutdown. The process stops, which ends the agent that asked;
+/// update. The update restarts the process, which ends the agent that asked;
 /// the question stays open in the transcript and its answer resumes the
 /// conversation as the same message's next turn.
 #[derive(Debug, Clone, Serialize, Deserialize)]

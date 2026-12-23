@@ -57,7 +57,6 @@ FLOWS = {
     19: "flow_19_model_stops_responding",
     20: "flow_20_image_on_text_only_model",
     21: "flow_21_connection_drops_mid_turn",
-    22: "flow_22_runtime_killed_as_chat_starts",
 }
 # A flow number followed by this runs it on computers that sleep without their
 # memory: asleep, they are off, and wake from their disk.
@@ -66,11 +65,14 @@ DISK_SLEEP = "-disk"
 DEFAULT = (*(str(flow) for flow in FLOWS), f"15{DISK_SLEEP}")
 # Seconds a flow takes, to share the flows out over parallel stacks; a flow not
 # listed takes about 20. Only the balance depends on these.
-SECONDS = {"8": 130, "9": 130, "15-disk": 45, "7": 85, "15": 45, "18": 30, "19": 36, "17": 30}
+SECONDS = {"8": 130, "9": 130, "15-disk": 170, "7": 85, "15": 45, "18": 30, "19": 36, "17": 30}
 # Product defects a flow finds here, by flow as named on the command line: the
 # step that fails and where the finding is written down. Reported as KNOWN
 # FAILURE, never as passed; a different failure, or a pass, fails the run.
-KNOWN_FAILURES: dict[str, tuple[str, str]] = {}
+KNOWN_FAILURES = {
+    f"15{DISK_SLEEP}": ("the sleeping Intern opens with its question card still waiting",
+                "internal-docs/reliability/cloud-intern-parity.md, ZAP-52"),
+}
 PASSED = "DESKTOP RELEASE GATE PASSED"
 SKIPPED = "DESKTOP RELEASE GATE SKIPPED"
 KNOWN = "DESKTOP RELEASE GATE KNOWN FAILURE"

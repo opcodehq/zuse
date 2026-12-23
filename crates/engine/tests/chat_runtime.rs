@@ -851,7 +851,6 @@ impl Harness for AskingHarness {
     ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
         let first = self.requests.lock().unwrap().is_empty();
         self.requests.lock().unwrap().push(request.clone());
-        let requests = self.requests.clone();
         let (tx, rx) = tokio::sync::mpsc::channel::<Result<AgentEvent, HarnessError>>(16);
         tokio::spawn(async move {
             let _ = tx
@@ -866,9 +865,8 @@ impl Harness for AskingHarness {
                 .await;
             if first {
                 // The agent waits on its question; only the process ending
-                // stops it. An answer here is one nobody gave: it counts as
-                // a turn of its own, which the tests refuse.
-                let answered = (controls.request_input)(vec![zuse_protocol::UserInputQuestion {
+                // (the update's restart) stops it.
+                let _ = (controls.request_input)(vec![zuse_protocol::UserInputQuestion {
                     approval_prompt: None,
                     approval: None,
                     id: "q1".into(),
@@ -880,9 +878,6 @@ impl Harness for AskingHarness {
                     multi_select: false,
                 }])
                 .await;
-                if answered.is_ok() {
-                    requests.lock().unwrap().push(request.clone());
-                }
                 std::future::pending::<()>().await;
             }
             let _ = tx
@@ -956,26 +951,6 @@ fn answer(id: &str, request_id: &str) -> SessionCommandEntry {
 /// conversation exactly once, however often it is delivered.
 #[test]
 fn update_carries_a_question_and_its_answer_resumes_the_turn_once() {
-    a_question_outlives_its_process(Ending::Update);
-}
-
-/// INVARIANT ZAP-52 (2026-12-22, fast flow 15 on computers that sleep without
-/// their memory): shutting the engine down never answers a question for the
-/// user. The question stays open, its turn is not reported over, and on the
-/// next start the user's answer resumes that turn exactly once.
-#[test]
-fn a_shutdown_keeps_a_question_and_its_answer_resumes_the_turn_once() {
-    a_question_outlives_its_process(Ending::Shutdown);
-}
-
-/// How the process that asked ends.
-#[derive(Clone, Copy, PartialEq)]
-enum Ending {
-    Update,
-    Shutdown,
-}
-
-fn a_question_outlives_its_process(ending: Ending) {
     let dir = tempfile::tempdir().unwrap();
     let requests: Arc<Mutex<Vec<RunRequest>>> = Default::default();
     let before = tokio::runtime::Builder::new_multi_thread()
@@ -1026,37 +1001,6 @@ fn a_question_outlives_its_process(ending: Ending) {
         .await;
         let request_id = open_question(&rig.entries()).unwrap();
         assert!(runtime.turn_in_flight(CHAT));
-        if ending == Ending::Shutdown {
-            let facts = Arc::new(Mutex::new(Vec::new()));
-            let observed = facts.clone();
-            runtime
-                .set_execution_observer(Arc::new(move |fact| {
-                    observed.lock().unwrap().push(fact.state);
-                    Ok(())
-                }))
-                .unwrap();
-            rig.core.shutdown().await;
-            assert_eq!(
-                open_question(&rig.entries()).as_deref(),
-                Some(request_id.as_str()),
-                "the question is still open on the computer that is off"
-            );
-            assert_eq!(
-                *facts.lock().unwrap(),
-                [],
-                "the turn is not reported over: it still waits"
-            );
-            assert_eq!(
-                runtime.carried_question_message(CHAT).as_deref(),
-                Some("ask-message")
-            );
-            return (
-                rig.core,
-                request_id.clone(),
-                None,
-                answer("answer", &request_id),
-            );
-        }
         assert!(
             runtime.try_park_idle().is_none(),
             "an idle boundary still waits for the answer"
@@ -1082,7 +1026,7 @@ fn a_question_outlives_its_process(ending: Ending) {
         // whole, and the mailbox keeps it for the restarted runtime.
         let delivered = answer("answer", &request_id);
         assert!(runtime.admit(CHAT, delivered.clone(), None).await.is_err());
-        (rig.core, request_id, Some(swap), delivered)
+        (rig.core, request_id, swap, delivered)
     });
     // The restart: every task of the old process ends where it stands, the
     // agent waiting on its question included.

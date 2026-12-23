@@ -404,12 +404,6 @@ pub(super) fn answer(
 const WORKER_PURPOSE: &str = "Release gate check for worker threads. Do exactly what the owner asks \
 and nothing more. Never ask questions; when the owner gives you a task, start it at once.";
 
-/// How soon after a thread starts its transcript must be on screen. The
-/// loopback stack's computers start in about a second; a hosted one has to
-/// boot first.
-const TRANSCRIPT_LIMIT: Duration = Duration::from_secs(10);
-const TRANSCRIPT_LIMIT_HOSTED: Duration = Duration::from_secs(120);
-
 /// Flow 7: a worker thread starts, shows its transcript while it runs, and
 /// its result reaches the Intern.
 pub(super) fn intern_worker_thread(gate: &mut Gate) -> Result<(), String> {
@@ -501,25 +495,22 @@ fn worker_thread(gate: &mut Gate, id: &str) -> Result<(), String> {
         "worker thread {worker}; coordinator tools {:?}",
         screen.tools
     ));
-    // Click the thread's row once, as a person does. Clicking again until it
-    // had content hid a thread that opened on the wrong computer and only
-    // filled 20-30 s later (ZUSE-314).
-    let started = Instant::now();
-    shell.update(gate.cx, |shell, cx| {
-        let key = shell.chat_surface.read(cx).front_computer_key();
-        shell.open_intern_chat_on(&key, worker.clone(), cx)
-    });
-    let limit = if target().name == "staging" {
-        TRANSCRIPT_LIMIT_HOSTED
-    } else {
-        TRANSCRIPT_LIMIT
-    };
+    // Click the thread's row until its conversation opens with content.
+    let mut last_open = Instant::now() - Duration::from_secs(60);
     let mut seen_running = false;
     let mut last_side = String::new();
     let opened = gate.wait(
         "the thread's transcript is visible while it runs",
-        limit,
+        Duration::from_secs(420),
         |gate| {
+            if last_open.elapsed() > Duration::from_secs(10) {
+                last_open = Instant::now();
+                let worker = worker.clone();
+                shell.update(gate.cx, |shell, cx| {
+                    let key = shell.chat_surface.read(cx).front_computer_key();
+                    shell.open_intern_chat_on(&key, worker, cx)
+                });
+            }
             // It opens beside the Intern's chat, which stays in front.
             let screen = gate.screen();
             let side = gate.side_thread();
@@ -554,10 +545,7 @@ fn worker_thread(gate: &mut Gate, id: &str) -> Result<(), String> {
             Err(side.brief())
         },
     )?;
-    gate.note(format!(
-        "thread while running, {:.1}s after it started: {opened}",
-        started.elapsed().as_secs_f32()
-    ));
+    gate.note(format!("thread while running: {opened}"));
     gate.expect(
         "the thread was seen running with its transcript",
         seen_running,

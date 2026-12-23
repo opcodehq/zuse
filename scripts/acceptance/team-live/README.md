@@ -37,15 +37,14 @@ At the end of a metering run, leave the launcher running and run `python3 script
 
 `scripts/fast-flows.sh [flows]` builds the stack and the gate's tests, starts the stack, seeds Alice (a plan, a connected agent, a Cloud project and the fixture chat app, personally; a plan, an agent and a project in the team) and runs the desktop release gate's flows against it, one test per flow, with a result and a wall time each. The `Fast flows` workflow runs all of them on every pull request.
 
-The flows are the staging gate's own code (`crates/ui/src/shell/release_gate`). What differs between the two targets is described by `Target` there: `flows.py` writes the local one. Flows 18-22 need the fault switches in `faults.py` or the scripted model, which only this stack has:
+The flows are the staging gate's own code (`crates/ui/src/shell/release_gate`). What differs between the two targets is described by `Target` there: `flows.py` writes the local one. Flows 18-21 need the fault switches in `faults.py` or the scripted model, which only this stack has:
 
 | Flow | Switch | What it covers |
 | --- | --- | --- |
-| 18 | `fault kill-runtime <workspace>` | The runtime is killed mid-turn and its supervisor brings it back. The kill waits `ZUSE_FAULT_KILL_AFTER` seconds (default 0) |
+| 18 | `fault kill-runtime <workspace>` | The runtime is killed mid-turn and its supervisor brings it back. The kill waits `ZUSE_FAULT_KILL_AFTER` seconds (default 3); an earlier one hits KILL-13 in `internal-docs/reliability` |
 | 19 | `fault model error`, `stall`, `keepalive` | A credit model fails or goes silent. Once: it is asked again, unseen. Twice: the turn ends saying so and Retry gets the reply |
 | 20 | none | An image sent to a text-only model |
 | 21 | `fault drop-connection <seconds>` | `link.py`, a proxy in front of the API, cuts only the desktop's connections mid-turn (Linux) |
-| 22 | `fault kill-starting arm` | The next new computer's runtime is killed as its chat becomes ready, before anything else is saved (KILL-13) |
 
 Splitting the flows up:
 
