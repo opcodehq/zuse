@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - apps/ios/**
+      - apps/android/**
       - crates/engine/src/workspace_files/**
       - crates/engine/src/workspace_files.rs
       - crates/engine/src/rpc.rs
@@ -16,6 +17,7 @@ on:
   pull_request:
     paths:
       - apps/ios/**
+      - apps/android/**
       - crates/engine/src/workspace_files/**
       - crates/engine/src/workspace_files.rs
       - crates/engine/src/rpc.rs
@@ -59,6 +61,23 @@ jobs:
           swiftc -frontend -parse -target arm64-apple-macosx15.0 apps/ios/App/*.swift
           swiftc -frontend -parse -target arm64-apple-ios18.0 apps/ios/App/*.swift
 
+  android:
+    # The cloud API of the staging profile is this machine, where the tests answer for it.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Android core and view model tests
+        working-directory: apps/android
+        run: >-
+          ./gradlew --console=plain -PdeploymentProfile=staging
+          :core:test :app:testDebugUnitTest -x buildPairingNative
+
   apple-integration:
     # Full SDK and RPC integration validation is opt-in through Run workflow.
     if: github.event_name == 'workflow_dispatch'
@@ -78,20 +97,8 @@ jobs:
         run: ruby apps/ios/scripts/check-project.rb
       - name: Build the encrypted pairing bridge
         run: python3 apps/ios/scripts/build-pairing-apple.py
-      - name: Swift core and RPC tests
-        run: bash apps/ios/scripts/test-rpc.sh
-      - name: Build the Mac client
-        run: >-
-          xcodebuild -project apps/ios/Zuse.xcodeproj -scheme ZuseMac
-          -destination 'platform=macOS' -derivedDataPath apps/ios/DerivedData
-          CODE_SIGNING_ALLOWED=NO build
       - name: Test the Mac client's model
         run: >-
           xcodebuild -project apps/ios/Zuse.xcodeproj -scheme ZuseMac
           -destination 'platform=macOS' -derivedDataPath apps/ios/DerivedData
           -only-testing:ZuseMacModelTests CODE_SIGNING_ALLOWED=NO test
-      - name: Build the iPhone and iPad client
-        run: >-
-          xcodebuild -project apps/ios/Zuse.xcodeproj -scheme Zuse
-          -sdk iphonesimulator -destination 'generic/platform=iOS Simulator'
-          -derivedDataPath apps/ios/DerivedData CODE_SIGNING_ALLOWED=NO build

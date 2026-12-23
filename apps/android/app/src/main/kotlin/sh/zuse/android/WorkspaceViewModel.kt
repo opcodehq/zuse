@@ -2551,8 +2551,20 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         if (current == sessionGeneration) flushOutbox()
     }
 
+<<<<<<< HEAD
     fun flushOutbox(retryId: String? = null) = action {
         val queued = pending.any { !it.attempted && it.rejected == null }
+=======
+    /**
+     * Whether a message goes out by itself: the server knows it by its id, so the very request it
+     * was first asked with is safe to repeat.
+     */
+    fun sendsItself(item: PendingMessage): Boolean =
+        item.rejected == null && (!item.attempted || (cloudTakesMessages && item.request != null))
+
+    fun flushOutbox(retryId: String? = null) = action {
+        val queued = pending.any(::sendsItself)
+>>>>>>> swarajbachu/foundation-web-phones-submit
         if (!AIConsent.allowsFlush(retry = retryId != null, queued = queued)) return@action
         if (retryId != null) requestedRetries.add(retryId)
         if (sending) {
@@ -2576,7 +2588,11 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
                     val retry = requestedRetries.remove(item.id)
                     // A refused message holds the queue so later messages cannot overtake it.
                     if (item.rejected != null && !retry) break
+<<<<<<< HEAD
                     if (item.attempted && !retry) continue
+=======
+                    if (!retry && !sendsItself(item)) continue
+>>>>>>> swarajbachu/foundation-web-phones-submit
                     val workspaceId = (source as? Source.Cloud)?.chat?.workspaceId
                     // The request of a first attempt is the message's for good.
                     val request =
@@ -3012,8 +3028,12 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
                 while (isActive && current == sessionGeneration) {
                     if (foreground && inputsReady && launches[sessionId] == null) {
                         val answered = refreshCloudQueue(sessionId, current)
+<<<<<<< HEAD
                         if (answered && cloudTakesMessages && pending.any { !it.attempted && it.rejected == null })
                             flushOutbox()
+=======
+                        if (answered && cloudTakesMessages && pending.any(::sendsItself)) flushOutbox()
+>>>>>>> swarajbachu/foundation-web-phones-submit
                     }
                     val lively =
                         !inputsReady ||

@@ -1759,6 +1759,7 @@ private fun PendingRow(workspace: WorkspaceViewModel, item: PendingMessage) {
         Text(
             when {
                 rejected != null -> "Not sent · $rejected"
+                item.attempted && workspace.sendsItself(item) -> "Not delivered yet. Trying again…"
                 item.attempted -> "Delivery unconfirmed. Check the reply before sending again."
                 item.followUp -> "Waiting to queue for after this turn"
                 else -> "Waiting to send"
@@ -1770,7 +1771,7 @@ private fun PendingRow(workspace: WorkspaceViewModel, item: PendingMessage) {
                 else MaterialTheme.colorScheme.onSurfaceVariant,
         )
         JoinedButtons(Modifier.padding(top = 6.dp)) {
-            val retries = rejected != null || item.attempted
+            val retries = !workspace.sendsItself(item)
             JoinedButton(
                 "Remove",
                 if (retries) Joined.Start else Joined.Alone,

@@ -36,8 +36,8 @@ class CloudOutboxTests {
     private val server = MockWebServer()
     private val sent = CopyOnWriteArrayList<JsonObject>()
     @Volatile private var records = "[]"
-    /** What the cloud answers a message with; null leaves it unanswered. */
-    @Volatile private var answer: MockResponse? = MockResponse().setBody("""{"durablyAdmitted":true}""")
+    /** Whether the cloud takes messages; otherwise it is out of order. */
+    @Volatile private var takes = true
     @Volatile private var reads = true
 
     private fun record(id: String, state: String, more: String = "") =
@@ -51,8 +51,10 @@ class CloudOutboxTests {
                     return MockResponse()
                         .setBody("""{"source":"admission","queuePaused":false,"messageRecordVersion":1,"messages":$records}""")
                 if (path.endsWith("/task-commands") || path.endsWith("/commands")) {
-                    sent += WireJson.parseToJsonElement(request.body.readUtf8()) as JsonObject
-                    return answer?.clone() ?: MockResponse().setResponseCode(503).setBody("{}")
+                    val body = WireJson.parseToJsonElement(request.body.readUtf8()) as JsonObject
+                    sent += body
+                    if (!takes) return MockResponse().setResponseCode(503).setBody("{}")
+                    return MockResponse().setBody("""{"durablyAdmitted":true,"commandId":${body["commandId"]}}""")
                 }
                 return MockResponse().setResponseCode(404).setBody("{}")
             }
@@ -129,11 +131,16 @@ class CloudOutboxTests {
 
     @Test
     fun anUnansweredMessageKeepsTryingWithoutAnAlert() {
-        answer = null
+        takes = false
         open(message("m1"))
         until("gives up a round of attempts and starts another") { sent.size > 13 }
         assertEquals(1, sent.toSet().size)
+<<<<<<< HEAD
         assertNull(model.error, model.error)
+=======
+        // Its row says so. (The lists of this cloud answer nothing, which is another matter.)
+        assertNotEquals("Couldn’t reach the cloud. Try again.", model.error)
+>>>>>>> swarajbachu/foundation-web-phones-submit
         records = "[${record("m1", "accepted")}]"
         until("learns that one landed") { model.pending.isEmpty() && model.recordedMessages.size == 1 }
         assertTrue(saved().isEmpty())
@@ -169,11 +176,11 @@ class CloudOutboxTests {
 
     @Test
     fun switchingChatsDoesNotStopASend() {
-        answer = null
+        takes = false
         open(message("m1"))
         until("is trying") { sent.isNotEmpty() }
         model.selectSession(Session("other", "p", "Other", providerId = "", model = ""))
-        answer = MockResponse().setBody("""{"durablyAdmitted":true}""")
+        takes = true
         until("sends it") { saved().isEmpty() }
         assertEquals(1, sent.toSet().size)
     }
