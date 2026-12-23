@@ -61,11 +61,11 @@ async fn record(f: &Fixture, message: &str) -> MessageRecord {
     assert!(found.next().is_none(), "one message, one record");
     one
 }
-async fn shown(f: &Fixture, message: &str) -> (w::MessageState, Option<String>) {
+pub(super) async fn shown(f: &Fixture, message: &str) -> (w::MessageState, Option<String>) {
     let record = record(f, message).await;
     (record.state, record.held_reason)
 }
-async fn admission(f: &Fixture, message: &str) -> Value {
+pub(super) async fn admission(f: &Fixture, message: &str) -> Value {
     history(f).await["commandAdmissions"]
         .as_array()
         .unwrap()
