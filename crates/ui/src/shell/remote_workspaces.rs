@@ -3798,7 +3798,14 @@ mod tests {
     #[gpui::test]
     fn computer_connections_reuse_one_window_and_retain_workspace_drafts(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
-        cx.update(gpui_tokio::init);
+        // The connection it starts is never run: a runtime with its own
+        // threads would refuse it at some moment of the test and wake this
+        // window from one of them, which the test scheduler rejects.
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        cx.update(|cx| gpui_tokio::init_from_handle(cx, runtime.handle().clone()));
         init_app(dir.path(), cx);
         let boot = test_boot(dir.path());
         let authority = zuse_remote::authority::Authority::open(dir.path()).unwrap();
