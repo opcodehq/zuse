@@ -44,6 +44,10 @@ pub(super) enum Placed {
     Stopped(String),
 }
 
+/// A chat that isn't working this long after it got a conflict has stopped.
+const HANDED_OVER_MS: i64 = 60_000;
+const RESOLVING: &str = " is resolving it.";
+
 fn below_changed(number: u64) -> String {
     format!("#{number} below it changed")
 }
@@ -54,7 +58,7 @@ impl PullRequestWork {
         let (url, repository, _) = parts(url).map_err(other)?;
         let github = &self.inner.github;
         // Someone may have opened or merged one since the list was read.
-        github.flow_forget(&repository).await;
+        github.flow_reread(&repository).await;
         let detail = github.flow_detail(&url).await.map_err(other)?;
         let mut entries: Vec<PullRequestStackEntry> = detail
             .stack
@@ -94,13 +98,37 @@ impl PullRequestWork {
             .await
             .map_err(other)?;
         stack.number = pull.stack;
-        // A release pull request from the default branch isn't part of a stack.
-        if let Some(end) = stack
+        // A stack ends at a branch other work lands on, even when that branch
+        // has a pull request of its own, like a release from `develop`.
+        let bases = &stack.entries[..stack.entries.len() - 1];
+        let ends = futures::future::join_all(bases.iter().map(|pr| async {
+            if pr.base_ref_name == pull.default_branch {
+                return Ok(true);
+            }
+            let owner = github.flow_owner(&repository, &pr.base_ref_name).await?;
+            match owner {
+                Some(owner) => {
+                    github
+                        .flow_long_lived(&repository, &pr.base_ref_name, &owner)
+                        .await
+                }
+                None => Ok(false),
+            }
+        }))
+        .await
+        .into_iter()
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(other)?;
+        let own = stack
             .entries
             .iter()
-            .position(|pr| pr.base_ref_name == pull.default_branch)
-        {
-            stack.entries.truncate(end + 1);
+            .position(|pr| pr.number == detail.number)
+            .unwrap_or_default();
+        if let Some(end) = ends.iter().skip(own).position(|end| *end) {
+            stack.entries.truncate(own + end + 1);
+        }
+        if let Some(above) = ends.iter().take(own).rposition(|end| *end) {
+            stack.entries.drain(..=above);
         }
         // Each pull request against the one below it, a few reads at a time.
         let pairs: Vec<_> = stack
@@ -142,14 +170,55 @@ impl PullRequestWork {
             let last = stack.entries.last_mut().expect("a stack has an entry");
             last.needs_restack = Some(format!("#{parent} below it merged"));
         }
-        if github
-            .flow_queue(&url)
-            .await
-            .is_ok_and(|queue| queue.enabled)
-        {
-            stack.merge_service = MergeService::Github;
+        if let Ok(queue) = github.flow_queue(&url).await {
+            stack.merge_method = queue.method;
+            if queue.enabled {
+                stack.merge_service = MergeService::Github;
+            }
         }
+        self.follow_conflicts(&stack)?;
         Ok(stack)
+    }
+
+    /// A conflict handed to a chat ends when its branch fits again, or when
+    /// the chat stopped without getting there.
+    fn follow_conflicts(&self, stack: &PullRequestStack) -> Result<(), EngineError> {
+        let handed: Vec<Restack> = self
+            .store()
+            .state
+            .restacks
+            .iter()
+            .map(|r| r.view.clone())
+            .filter(|r| r.repository.eq_ignore_ascii_case(&stack.repository))
+            .collect();
+        for restack in handed {
+            let Some(pr) = restack
+                .items
+                .iter()
+                .find(|item| item.step == RestackStep::Conflict)
+                .and_then(|item| stack.entries.iter().find(|pr| pr.number == item.number))
+            else {
+                continue;
+            };
+            if pr.needs_restack.is_none() {
+                self.change(|state| state.restacks.retain(|r| r.view.id != restack.id))?;
+            } else if restack.state == RestackState::Conflict
+                && crate::now_ms() - restack.updated_at > HANDED_OVER_MS
+                && restack
+                    .chat_id
+                    .as_ref()
+                    .is_some_and(|chat| !self.inner.host.busy(chat))
+            {
+                self.update_restack(&restack.id, |view| {
+                    view.state = RestackState::Failed;
+                    view.message = view
+                        .message
+                        .take()
+                        .map(|text| text.replace(RESOLVING, " stopped before resolving it."));
+                });
+            }
+        }
+        Ok(())
     }
 
     /// Where `pr` belongs: on the open pull request below it, or, once that
@@ -184,17 +253,17 @@ impl PullRequestWork {
             let Some(owner) = owner.filter(|owner| owner.default_branch != below.base) else {
                 break;
             };
-            if owner.open {
-                below.parent.get_or_insert(owner.number);
-                below.trunk = false;
-                break;
-            }
             if owner.base == below.base
                 || github
-                    .flow_long_lived(repository, &below.base)
+                    .flow_long_lived(repository, &below.base, &owner)
                     .await
                     .map_err(other)?
             {
+                break;
+            }
+            if owner.open {
+                below.parent.get_or_insert(owner.number);
+                below.trunk = false;
                 break;
             }
             if !owner.merged {
@@ -495,6 +564,8 @@ impl PullRequestWork {
             .checkout(&record.view.repository, record.chat_id.as_deref())
             .await?;
         let result = self.rebase_steps(record, &checkout).await;
+        // The scratch worktree is shared: another rebase may be using it.
+        let _one = self.inner.rebasing.lock().await;
         checkout.finish().await;
         result
     }
@@ -523,7 +594,7 @@ impl PullRequestWork {
         }
         // Refuse before moving anything, not halfway up.
         for pr in &steps {
-            if let Some(reason) = self.occupied(checkout, pr).await? {
+            if let Some(reason) = self.occupied(checkout, repository, pr).await? {
                 return Err(other(reason));
             }
         }
@@ -586,6 +657,7 @@ impl PullRequestWork {
     async fn occupied(
         &self,
         checkout: &Repository,
+        repository: &str,
         pr: &PullRequestStackEntry,
     ) -> Result<Option<String>, EngineError> {
         if let Some(chat) = self.chat_on(checkout, &pr.head_ref_name)
@@ -599,8 +671,12 @@ impl PullRequestWork {
         let head = checkout
             .fetch(&[format!("refs/heads/{}", pr.head_ref_name)])
             .await?;
+        let was = self.store().state.rewritten(repository, &pr.head_ref_name);
         Ok(
-            match checkout.check_owner(&pr.head_ref_name, &head[0]).await {
+            match checkout
+                .check_owner(&pr.head_ref_name, &head[0], &was)
+                .await
+            {
                 Ok(()) => None,
                 Err(Blocked::Unpushed) => Some(format!(
                     "#{} has changes on this computer that aren't pushed. Push or discard them first.",
@@ -656,7 +732,12 @@ impl PullRequestWork {
         );
         let commits = checkout.fetch(&sources).await?;
         let (head, onto) = (&commits[0], &commits[1]);
-        if checkout.check_owner(&pr.head_ref_name, head).await.is_err() {
+        let was = self.store().state.rewritten(repository, &pr.head_ref_name);
+        if checkout
+            .check_owner(&pr.head_ref_name, head, &was)
+            .await
+            .is_err()
+        {
             return Ok(Placed::Stopped(format!(
                 "#{} has changes on this computer that aren't pushed. Push or discard them first.",
                 pr.number
@@ -698,6 +779,9 @@ impl PullRequestWork {
                     });
                 }
             }
+            // Saved first: if this stops after the push, the local branch is
+            // known to be behind it rather than to have work of its own.
+            self.change(|state| state.rewriting(repository, &pr.head_ref_name, head))?;
             checkout
                 .push(&pr.head_ref_name, head, &new_head)
                 .await
@@ -708,6 +792,11 @@ impl PullRequestWork {
                         first_line(&error)
                     ))
                 })?;
+        }
+        // Whatever fails below, the checkout matches what was pushed.
+        let followed = checkout.follow(&pr.head_ref_name, &new_head).await;
+        if followed.is_ok() {
+            self.change(|state| state.followed(repository, &pr.head_ref_name))?;
         }
         self.retarget(repository, pr, below).await?;
         self.change(|state| {
@@ -720,7 +809,13 @@ impl PullRequestWork {
                     .map(|parent| (parent, onto.as_str())),
             )
         })?;
-        checkout.follow(&pr.head_ref_name, &new_head).await?;
+        followed.map_err(|error| {
+            other(format!(
+                "#{} is rebased and pushed, but its checkout here couldn't follow: {}",
+                pr.number,
+                first_line(&error)
+            ))
+        })?;
         Ok(if settled && pr.base_ref_name == below.base {
             Placed::Unchanged
         } else {
@@ -822,7 +917,7 @@ impl PullRequestWork {
         let prompt = conflict_prompt(pr, below, files, onto, old_base);
         match self.inner.host.send(&chat, &prompt).await {
             Ok(true) => (
-                format!("{conflict} “{}” is resolving it.", chat.title),
+                format!("{conflict} “{}”{RESOLVING}", chat.title),
                 Some(chat.id),
             ),
             Ok(false) => (

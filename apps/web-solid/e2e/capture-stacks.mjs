@@ -24,7 +24,7 @@ const fail = async (error) => {
   throw error;
 };
 const flows = () => engine.rpc("WatchPullRequestFlows");
-const shot = async (name) => { await wait(450); await page.screenshot(join(out, `${String(++count).padStart(2, "0")}-${name}.png`)); console.log("shot", name); };
+const shot = async (name) => { await page.call("Input.dispatchMouseEvent", { type: "mouseMoved", x: 2, y: 2 }); await wait(450); await page.screenshot(join(out, `${String(++count).padStart(2, "0")}-${name}.png`)); console.log("shot", name); };
 const says = (text, timeout = 20_000) => page.waitFor(`document.body.innerText.includes(${JSON.stringify(text)})`, timeout);
 const stackSays = (text, timeout = 30_000) => page.waitFor(`document.querySelector('[aria-label="Stack"]')?.innerText.includes(${JSON.stringify(text)})`, timeout);
 const press = async (selector) => { await page.waitFor(`!!document.querySelector(${JSON.stringify(selector)}) && !document.querySelector(${JSON.stringify(selector)}).disabled`); await page.press(selector); };
@@ -75,6 +75,8 @@ try {
   pr(41, "Add cart totals", "cart-totals", "main", { "src/totals.ts": "export const total = (cart: Cart) => cart.lines.reduce((sum, line) => sum + line.price, 0);\n" });
   pr(42, "Show the total at checkout", "checkout-total", "cart-totals", { "src/checkout.ts": 'import { total } from "./totals";\n\nexport function checkout(cart: Cart) {\n  show(total(cart));\n  return pay(cart);\n}\n' });
   pr(43, "Apply discount codes to the total", "discount-codes", "checkout-total", { "src/discounts.ts": "export const discount = (code: string) => codes.get(code) ?? 0;\n" });
+  pr(44, "Cache the product list", "product-cache", "main", { "src/cache.ts": "export const cache = new Map();\n" });
+  pr(45, "Refresh the cache every hour", "cache-refresh", "product-cache", { "src/refresh.ts": "setInterval(() => cache.clear(), 3_600_000);\n" }, { fails: true });
   pr(47, "Rank search results by popularity", "search-ranking", "main", { "src/search.ts": "export const search = (query: string) => rank(index.find(query));\n" });
   pr(48, "Search by product code", "search-codes", "search-ranking", { "src/search.ts": "export const search = (query: string) => rank(index.find(query) ?? codes.find(query));\n" });
   world.next = 49;
@@ -87,7 +89,7 @@ try {
   await page.eval(`localStorage.setItem('zuse.web.preferences.v1', JSON.stringify({ rightPanelWidth: 560, rightPanelSized: true }))`);
   const deviceId = await page.eval(`window.__zuse.state.localDeviceId`);
   await engine.rpc("Mutate", { op: "createSpace", spaceId: "store", deviceId, path: github.work, name: "storefront", gitDetected: true });
-  for (const number of [48, 47, 38, 43, 42, 41]) {
+  for (const number of [48, 47, 45, 38, 43, 42, 41]) {
     const row = world.prs.get(number), id = `chat-${number}`;
     await engine.rpc("Mutate", { op: "createChat", chatId: id, spaceId: "store", deviceId, cwd: github.checkout(row.head), branch: row.head, config: { harness: "claude-code", model: null, reasoning: null, sandbox: "workspace-write" } });
     await engine.rpc("Mutate", { op: "renameChat", chatId: id, title: row.title });
@@ -100,6 +102,15 @@ try {
   await stackSays("Apply discount codes to the total");
   await stackSays("Add cart totals");
   await shot("stack-of-three");
+  await theme("light");
+  await shot("stack-of-three-light");
+  await theme("dark");
+
+  // Queueing the middle one alone is refused, with what to do instead.
+  await press(".ws-pr-merge button");
+  await pressText("Merge when ready", ".menu");
+  await says("It is stacked on #41.");
+  await shot("refused");
 
   // The bottom changes, so the ones above need a restack.
   github.push("cart-totals", "main", "Count quantities in the total", { "src/totals.ts": "export const total = (cart: Cart) => cart.lines.reduce((sum, line) => sum + line.price * line.quantity, 0);\n" });
@@ -119,21 +130,36 @@ try {
   // Merge all of it, bottom first.
   for (const number of [42, 43]) world.prs.get(number).checkMs = 20_000;
   await pressText("Merge stack", '[aria-label="Stack"]');
+  await page.waitFor(`!!document.querySelector('.menu')`);
+  await shot("merge-stack-menu");
   await pressText("Squash and merge", ".menu");
   await stackSays("1 of 3 merged", 90_000);
-  await stackSays("Waiting for checks", 60_000);
+  await stackSays("Waiting on checks", 60_000);
   await shot("merging-the-stack");
   await entry(43, "merged", 180_000);
   assert.deepEqual(world.writes.filter((write) => write.startsWith("merge")), ["merge #41", "merge #42", "merge #43"]);
   await stackSays("Merged");
 
+  // One that fails stops its stack, and says so there.
+  await engine.rpc("MergePullRequestStack", { url: github.url(45), method: "squash" });
+  await openPanel("chat-45", 45);
+  await stackSays("Stopped at #45: Check test failed.", 90_000);
+  await shot("stopped");
+
   // Start one on top.
   await openPanel("chat-38", 38);
   await press('[aria-label="Pull request actions"]');
+  await page.waitFor(`!!document.querySelector('.menu')`);
+  await shot("actions-menu");
   await pressText("Start a pull request on top", ".menu");
   await page.waitFor(`document.activeElement?.closest('.ws-stack-start')`);
   await page.type("Show rounded prices in the cart");
   await shot("start-on-top");
+  world.refuse = "Validation Failed: you can't open more pull requests today";
+  await pressText("Start", ".dialog-footer");
+  await page.waitFor(`document.querySelector('.ws-stack-start')?.innerText.includes("Validation Failed")`, 60_000);
+  await shot("start-failed");
+  world.refuse = null;
   await pressText("Start", ".dialog-footer");
   await page.waitFor(`window.__zuse.view.selectedChatId !== 'chat-38'`, 60_000);
   await stackSays("Round prices to the customer's currency", 60_000);
@@ -145,7 +171,7 @@ try {
   world.prs.get(38).checkMs = 1;
   await stackSays("Show rounded prices in the cart");
   await press(".ws-pr-merge button");
-  await says("Merge when ready: squash and merge");
+  await page.waitFor(`document.querySelector('.menu')?.innerText.includes("Merge when ready")`);
   await shot("merge-when-ready");
   await page.key("Escape", "Escape", 27);
   await queue(36);
@@ -154,22 +180,25 @@ try {
   await queue(40);
   await queue(37);
   await press(".ws-pr-merge button");
-  await pressText("Merge when ready: squash and merge", ".menu");
+  await pressText("Merge when ready", ".menu");
   await entry(40, "removed");
   await entry(39, "waitingForReview");
   await entry(37, "waitingForChecks");
-  await says("Queued, number 3");
+  await says("3rd in queue");
+  await press('[aria-label="All pull requests"]');
+  await page.waitFor(`document.querySelector('.ws-linked-pr-list')?.innerText.includes("3rd in queue")`);
+  await shot("linked-list");
   await page.eval(`[...document.querySelectorAll('.sb-nav button, nav button, button')].find(e => e.innerText.trim() === 'Pull requests').click()`);
-  await page.waitFor(`document.querySelectorAll('.ws-queue-item').length === 8`);
-  await says("test failed.");
+  await page.waitFor(`document.querySelectorAll('.ws-queue-item').length === 3`);
+  await says("Left the queue: Check test failed");
   await shot("merge-queue");
   await theme("light");
   await shot("merge-queue-light");
   await theme("dark");
 
   // Why it left, on the pull request itself.
-  await pressText("Upgrade the build tools", ".ws-queue");
-  await page.waitFor(`document.querySelector('.ws-pr-props')?.innerText.includes('test failed.')`);
+  await pressText("Upgrade the build tools", ".ws-pr-list");
+  await page.waitFor(`document.querySelector('.ws-pr-props')?.innerText.includes('Check test failed')`);
   await shot("removed-with-reason");
 
   // A restack that conflicts goes to that pull request's chat.
@@ -178,6 +207,7 @@ try {
   await stackSays("Needs restack");
   await pressText("Restack", '[aria-label="Stack"]');
   await stackSays("Conflict");
+  await page.waitFor(`!/Restack|Merge stack/.test(document.querySelector('[aria-label="Stack"] .ws-pr-section-head').innerText)`);
   await shot("conflict-handed-over");
 
   // A repository with GitHub's own queue uses that one.
@@ -186,8 +216,19 @@ try {
   await wait(1500);
   await press(".ws-pr-merge button");
   await pressText("Add to GitHub's merge queue", ".menu");
-  await page.waitFor(`/Waiting for checks/.test(document.querySelector('.ws-pr-props')?.innerText) && document.querySelector('.ws-pr-props').innerText.includes("GitHub's merge queue")`, 60_000);
+  await page.waitFor(`/Waiting on checks/.test(document.querySelector('.ws-pr-props')?.innerText) && document.querySelector('.ws-pr-props').innerText.includes("GitHub's merge queue")`, 60_000);
   await shot("github-merge-queue");
+  await page.eval(`[...document.querySelectorAll('button')].find(e => e.innerText.trim() === 'Pull requests').click()`);
+  await page.waitFor(`document.querySelector('.ws-queue')?.innerText.includes("GitHub's merge queue")`);
+  await shot("github-merge-queue-list");
+
+  // The pane at its narrowest: titles give way before the status does.
+  await page.eval(`localStorage.setItem('zuse.web.preferences.v1', JSON.stringify({ rightPanelWidth: 340, rightPanelSized: true }))`);
+  await page.call("Page.reload");
+  await page.waitFor(`window.__zuse?.state.workspaceSynced`);
+  await openPanel("chat-48", 48);
+  await stackSays("Search by product code");
+  await shot("narrow-pane");
 
   assert.deepEqual(page.errors, []);
   console.log("stacks ok", { out, repository: REPOSITORY });

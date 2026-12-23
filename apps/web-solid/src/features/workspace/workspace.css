@@ -432,7 +432,8 @@
 .ws-check-mark[data-tone="failed"] { color: color-mix(in srgb, var(--danger) 85%, var(--text-faint)); }
 .ws-check-mark[data-tone="running"] { color: var(--text-muted); }
 .ws-check-skip { width: 8px; height: 1.5px; border-radius: 1px; background: var(--text-faint); }
-.ws-stack-label { padding: 0; }
+/* As tall as its actions, so the rows stay put when those come and go. */
+.ws-stack-section > .ws-pr-section-head { height: 26px; }
 .ws-stack { display: flex; flex-direction: column; margin: 0 -8px; }
 .ws-stack-row {
   position: relative; display: flex; align-items: center; gap: 8px; width: 100%; height: 28px; padding: 0 8px; border: 0; border-radius: var(--radius-sm);
@@ -453,11 +454,10 @@ button.ws-stack-row[aria-current] { background: color-mix(in srgb, var(--text) 7
 .ws-flow-status[data-tone="merged"] { color: var(--status-merged); }
 .ws-flow-note { display: flex; align-items: center; gap: 8px; padding-top: 6px; color: var(--text-muted); font-size: var(--text-xs); line-height: 1.45; }
 .ws-flow-note[data-tone="danger"] { color: var(--danger); }
-.ws-queue { flex: none; max-height: 45%; overflow: auto; padding: 8px 0 4px; border-bottom: 1px solid var(--border); }
-.ws-queue-label { padding: 0 12px 2px; }
+.ws-queue { flex: none; margin-bottom: 4px; padding: 4px 0; border-bottom: 1px solid var(--border); }
+.ws-queue > .ws-section-label { padding: 0 12px 2px; }
 .ws-queue-item { display: flex; align-items: center; padding-right: 8px; }
 .ws-queue-item .ws-pr-row { flex: 1; min-width: 0; padding-right: 8px; }
-.ws-queue-item[data-finished] .ws-pr-row-title { color: var(--text-muted); }
 .ws-queue-place { width: 14px; flex: none; text-align: center; color: var(--text-faint); font-size: var(--text-xs); font-variant-numeric: tabular-nums; }
 .ws-queue .ws-flow-note { padding: 4px 12px; }
 .ws-fb-list { display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; }

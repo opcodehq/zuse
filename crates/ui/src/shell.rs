@@ -2341,6 +2341,8 @@ pub struct ChatSurface {
     session_panels_save_task: Option<Task<()>>,
     restoring_session_panels: bool,
     terminal_observe_sub: Option<Subscription>,
+    /// The merge queue's word on the linked pull requests, once listed.
+    merge_queue: Option<Entity<crate::pull_request_flows::MergeQueue>>,
 }
 
 impl ChatSurface {
@@ -2399,6 +2401,7 @@ impl ChatSurface {
             session_panels_save_task: None,
             restoring_session_panels: false,
             terminal_observe_sub: None,
+            merge_queue: None,
         });
         cx.observe(&surface, |_, _, cx| cx.notify()).detach();
         surface

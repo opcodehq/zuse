@@ -58,6 +58,10 @@ struct Github {
     fresh: Option<&'static str>,
     writes: Vec<String>,
     lose_merge_receipt: bool,
+    /// Merge requests that fail before anything happens.
+    failing_merges: usize,
+    /// A pull request's base can't be changed.
+    fixed_bases: bool,
     own_queue: bool,
     in_queue: HashMap<u64, &'static str>,
     stacks: Vec<Vec<u64>>,
@@ -157,7 +161,9 @@ impl FakeGithub {
                 "pullRequest": {
                     "headRefOid": head, "baseRefOid": sh(&self.bare, &["rev-parse", "main"]),
                     "statusCheckRollup": {
-                        "commit": { "oid": head }, "state": state,
+                        // GitHub still answers for an older commit.
+                        "commit": { "oid": if state == "UNKNOWN" { "0".repeat(40) } else { head.clone() } },
+                        "state": state,
                         "contexts": {
                             "totalCount": 1,
                             "nodes": [{ "name": "build", "status": "COMPLETED", "conclusion": conclusion }],
@@ -230,6 +236,9 @@ impl FakeGithub {
         }
         if let Some(number) = path.strip_prefix("/pulls/") {
             let number: u64 = number.parse().unwrap();
+            if method == "PATCH" && github.fixed_bases {
+                return Err("HTTP 502: Bad gateway".into());
+            }
             if method == "PATCH" {
                 let pr = github.prs.iter_mut().find(|p| p.number == number).unwrap();
                 pr.base = body["base"].as_str().unwrap().to_owned();
@@ -283,6 +292,10 @@ impl FakeGithub {
         }
         github.writes.push(format!("{} {number}", args[0]));
         let base_sha = sh(&self.bare, &["rev-parse", &base]);
+        if args[0] == "merge" && github.failing_merges > 0 {
+            github.failing_merges -= 1;
+            return Err("HTTP 502: Bad gateway".into());
+        }
         if args[0] == "merge" && github.own_queue {
             github.in_queue.insert(number, "AWAITING_CHECKS");
             return Ok(json!({}));
@@ -674,7 +687,7 @@ async fn a_failing_check_removes_only_that_pull_request() {
     settle(&work).await;
     assert_eq!(
         shown(&work, 1),
-        (State::Removed, None, Some("build failed.".into()))
+        (State::Removed, None, Some("Check build failed".into()))
     );
     assert_eq!(shown(&work, 2).0, State::Merged);
 
@@ -697,7 +710,7 @@ async fn a_conflict_with_the_new_base_removes_it_with_the_reason() {
     assert_eq!(shown(&work, 1).0, State::Merged);
     assert_eq!(
         shown(&work, 2),
-        (State::Removed, None, Some("It conflicts with main.".into()))
+        (State::Removed, None, Some("It conflicts with main".into()))
     );
     assert_eq!(world.merges(), ["merge 1"]);
 }
@@ -776,10 +789,10 @@ async fn changes_made_by_someone_else_are_noticed() {
     settle(&work).await;
     assert_eq!(
         shown(&work, 1).2.as_deref(),
-        Some("It was closed without merging.")
+        Some("It was closed without merging")
     );
     assert_eq!(shown(&work, 2).0, State::Merged);
-    assert_eq!(shown(&work, 3).2.as_deref(), Some("It is a draft."));
+    assert_eq!(shown(&work, 3).2.as_deref(), Some("It is a draft"));
     assert!(world.merges().is_empty());
 }
 
@@ -825,7 +838,7 @@ async fn githubs_own_queue_is_used_where_the_repository_has_one() {
     settle(&work).await;
     assert_eq!(
         shown(&work, 1).2.as_deref(),
-        Some("GitHub took it out of its merge queue.")
+        Some("GitHub took it out of its merge queue")
     );
 }
 
@@ -1168,10 +1181,10 @@ async fn a_stack_stops_at_the_first_that_cannot_merge() {
     assert_eq!(shown(&work, 2).0, State::Updating);
     world.checks(2, "FAILURE");
     settle(&work).await;
-    assert_eq!(shown(&work, 2).2.as_deref(), Some("build failed."));
+    assert_eq!(shown(&work, 2).2.as_deref(), Some("Check build failed"));
     assert_eq!(
         shown(&work, 3).2.as_deref(),
-        Some("#2 below it left the queue without merging.")
+        Some("#2 below it left the queue without merging")
     );
     assert_eq!(world.merges(), ["merge 1"]);
 }
@@ -1202,4 +1215,211 @@ async fn a_pull_request_on_top_gets_its_own_branch_and_chat() {
     assert_eq!(stack.number, Some(900));
     assert_eq!(stack.entries.len(), 2);
     assert!(!stack.needs_restack());
+}
+
+/// The wait after an unanswered merge request is over.
+fn wait_out_the_merge(work: &PullRequestWork) {
+    work.change(|state| {
+        for entry in &mut state.queue {
+            if let Some((_, at)) = &mut entry.merging {
+                *at = 0;
+            }
+        }
+    })
+    .unwrap();
+}
+
+#[tokio::test]
+async fn a_merge_request_that_fails_is_sent_again() {
+    let world = World::new();
+    world.open(1, "main", "a.txt", "a\n");
+    world.github().failing_merges = 1;
+    let work = world.work();
+    queue(&work, 1).await.unwrap();
+    settle(&work).await;
+    let (state, _, reason) = shown(&work, 1);
+    assert_eq!(state, State::Merging);
+    assert!(reason.unwrap().ends_with("Trying again."));
+    assert_eq!(world.merges(), ["merge 1"]);
+    wait_out_the_merge(&work);
+    settle(&work).await;
+    assert_eq!(shown(&work, 1), (State::Merged, None, None));
+    assert_eq!(world.merges(), ["merge 1", "merge 1"]);
+}
+
+#[tokio::test]
+async fn a_merge_that_never_goes_through_is_given_up_with_the_reason() {
+    let world = World::new();
+    world.open(1, "main", "a.txt", "a\n");
+    world.github().failing_merges = usize::MAX;
+    let work = world.work();
+    queue(&work, 1).await.unwrap();
+    for _ in 0..10 {
+        settle(&work).await;
+        wait_out_the_merge(&work);
+    }
+    assert_eq!(
+        shown(&work, 1),
+        (
+            State::Removed,
+            None,
+            Some("GitHub didn't confirm the merge after 5 tries".into())
+        )
+    );
+    assert_eq!(world.merges().len(), 5);
+}
+
+#[tokio::test]
+async fn checks_github_does_not_report_are_waited_for() {
+    let world = World::new();
+    world.open(1, "main", "a.txt", "a\n");
+    world.checks(1, "UNKNOWN");
+    let work = world.work();
+    queue(&work, 1).await.unwrap();
+    // Long enough for a pull request without checks to merge.
+    work.change(|state| state.queue[0].head_since = 0).unwrap();
+    settle(&work).await;
+    assert_eq!(shown(&work, 1).0, State::WaitingForChecks);
+    assert!(world.merges().is_empty());
+    work.change(|state| state.queue[0].unknown_since = Some(0))
+        .unwrap();
+    settle(&work).await;
+    assert_eq!(
+        shown(&work, 1).2.as_deref(),
+        Some("GitHub didn't report its checks")
+    );
+    assert!(world.merges().is_empty());
+}
+
+#[tokio::test]
+async fn a_second_change_to_the_trunk_moves_only_its_own_commits() {
+    let world = World::new();
+    world.open(1, "main", "a.txt", "a\n");
+    world.open(2, "change-1", "b.txt", "b\n");
+    let work = world.work();
+    merge_stack(&work, 2).await.unwrap();
+    pass(&work).await;
+    pass(&work).await;
+    assert_eq!(shown(&work, 2).0, State::Updating);
+    world.checks(2, "PENDING");
+    settle(&work).await;
+    assert_eq!(shown(&work, 2).0, State::WaitingForChecks);
+    // The same lines as the one that landed, which aren't this one's.
+    world.push_elsewhere("main", "a.txt", "changed since\n");
+    settle(&work).await;
+    assert_eq!(shown(&work, 2), (State::Merged, None, None));
+    assert_eq!(
+        sh(&world.github.bare, &["show", "main:a.txt"]),
+        "changed since"
+    );
+}
+
+#[tokio::test]
+async fn a_stack_with_a_draft_is_not_queued_at_all() {
+    let world = World::new();
+    world.stack();
+    world.change(2, |pr| pr.draft = true);
+    let work = world.work();
+    let error = merge_stack(&work, 1).await.unwrap_err().to_string();
+    assert!(error.contains("#2 is a draft"), "{error}");
+    assert!(work.subscribe().borrow().queue.is_empty());
+}
+
+#[tokio::test]
+async fn finished_entries_leave_by_themselves() {
+    let world = World::new();
+    world.open(1, "main", "a.txt", "a\n");
+    world.open(2, "main", "b.txt", "b\n");
+    world.open(3, "main", "c.txt", "c\n");
+    world.checks(2, "FAILURE");
+    world.checks(3, "PENDING");
+    world.github().fresh = Some("PENDING");
+    let work = world.work();
+    for number in 1..=3 {
+        queue(&work, number).await.unwrap();
+    }
+    settle(&work).await;
+    let left = |hours: i64| {
+        work.change(|state| state.expire(crate::now_ms() + hours * 60 * 60_000))
+            .unwrap();
+        let flows = work.subscribe().borrow().clone();
+        flows.queue.iter().map(|e| e.number).collect::<Vec<_>>()
+    };
+    assert_eq!(left(0).len(), 3);
+    assert_eq!(left(2), [3, 2], "why it was removed stays longer");
+    assert_eq!(left(25), [3], "one that is waiting never expires");
+}
+
+#[tokio::test]
+async fn an_open_release_does_not_make_its_branch_part_of_a_stack() {
+    // One known by its name, one by what already merged into it.
+    for branch in ["develop", "integration"] {
+        let world = World::new();
+        let root = &world.host.root;
+        sh(root, &["branch", branch, "main"]);
+        sh(root, &["push", "--quiet", "origin", branch]);
+        world.open(4, branch, "d.txt", "d\n");
+        world.open(5, "change-4", "e.txt", "e\n");
+        let pr = |number, head: &str, base: &str, state| Pr {
+            number,
+            head: head.into(),
+            base: base.into(),
+            state,
+            draft: false,
+            review: "",
+            kept: (state == "MERGED").then(|| world.head(branch)),
+        };
+        let release = pr(3, branch, "main", "OPEN");
+        world.github().prs.push(release);
+        if branch == "integration" {
+            let merged = pr(2, "old-work", branch, "MERGED");
+            world.github().prs.push(merged);
+        }
+        world.push_elsewhere(branch, "other.txt", "other work\n");
+        let work = world.work();
+        let numbers = |stack: &zuse_protocol::pull_request_flows::PullRequestStack| {
+            stack.entries.iter().map(|p| p.number).collect::<Vec<_>>()
+        };
+        let stack = work.stack(&url(4)).await.unwrap();
+        assert_eq!(numbers(&stack), [5, 4], "{branch}");
+        assert_eq!(stack.base, branch);
+        assert!(!stack.needs_restack(), "{branch}");
+        assert_eq!(numbers(&work.stack(&url(3)).await.unwrap()), [3]);
+        assert_eq!(merge_stack(&work, 4).await.unwrap(), 2);
+        settle(&work).await;
+        assert_eq!(world.merges(), ["merge 4", "merge 5"], "{branch}");
+    }
+}
+
+#[tokio::test]
+async fn a_failure_after_the_push_leaves_the_checkout_where_github_is() {
+    let world = World::new();
+    world.stack();
+    let root = &world.host.root;
+    let chat = world.temp.path().join("chat-2");
+    sh(
+        root,
+        &["worktree", "add", chat.to_str().unwrap(), "change-2"],
+    );
+    let work = world.work();
+    work.stack(&url(2)).await.unwrap();
+    merge_bottom(&world, &work).await;
+    world.github().fixed_bases = true;
+    let before = world.head("change-2");
+    restacked(&work, 2).await;
+    let state = || work.subscribe().borrow().restacks[0].state;
+    assert_eq!(state(), RestackState::Failed);
+    assert_ne!(world.head("change-2"), before, "it was pushed");
+    assert_eq!(sh(&chat, &["rev-parse", "HEAD"]), world.head("change-2"));
+
+    // The engine stopped before the checkout could follow, too.
+    sh(&chat, &["reset", "--quiet", "--hard", &before]);
+    work.change(|state| state.rewriting("acme/app", "change-2", &before))
+        .unwrap();
+    world.github().fixed_bases = false;
+    restacked(&work, 2).await;
+    assert_eq!(state(), RestackState::Done);
+    assert_eq!(world.base_of(2), "main");
+    assert_eq!(world.commits("main", "change-3"), ["Change 3", "Change 2"]);
+    assert_eq!(sh(&chat, &["rev-parse", "HEAD"]), world.head("change-2"));
 }

@@ -1516,25 +1516,26 @@ impl PullRequestDetailPage {
                                 }),
                             ),
                         )
-                        .when(
-                            is_open && self.flows.read(cx).available(),
-                            |el| {
-                                el.child(
-                                    row(
-                                        "pr-menu-stack-start",
-                                        crate::icons::GIT_BRANCH,
-                                        "Start a pull request on top",
-                                    )
-                                    .on_click(cx.listener(|page, _, window, cx| {
-                                        page.more_open = false;
-                                        page.select_tab(Tab::Summary, cx);
-                                        page.flows.update(cx, |flows, cx| {
-                                            flows.begin_start(window, cx)
-                                        });
-                                    })),
+                        .when(is_open && self.flows.read(cx).available(), |el| {
+                            el.child(
+                                row(
+                                    "pr-menu-stack-start",
+                                    crate::icons::GIT_BRANCH,
+                                    "Start a pull request on top",
                                 )
-                            },
-                        )
+                                .on_click(cx.listener(
+                                    |page, _, window, cx| {
+                                        page.more_open = false;
+                                        let Some(detail) = &page.detail else { return };
+                                        let (number, branch) =
+                                            (detail.number, detail.head_ref_name.clone());
+                                        page.flows.update(cx, |flows, cx| {
+                                            flows.begin_start(number, branch, window, cx)
+                                        });
+                                    },
+                                )),
+                            )
+                        })
                         .child(crate::popover::menu_separator())
                     })
                     .child(
@@ -4392,6 +4393,13 @@ impl Render for PullRequestDetailPage {
                     .min_h_0()
                     .child(content),
             );
+        root = root.children(
+            crate::pull_request_flows::PullRequestFlowControl::start_dialog(
+                &self.flows,
+                window,
+                cx,
+            ),
+        );
         self.ensure_diagram_worker(cx);
         if let Some(preview) = &self.image_preview {
             let weak = cx.weak_entity();

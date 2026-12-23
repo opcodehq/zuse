@@ -22,10 +22,10 @@ import { addPrompt, checksSummary, checksTone, checkTone, cleanBody, fixAllPromp
 import { type DiffFocus } from "./placement";
 import { PatchDiff } from "./PatchDiff";
 import { PullRequestReview } from "../reviews/PullRequestReview";
-import { Banner, DiffStat, Empty, PrStateIcon } from "./parts";
+import { Banner, DiffStat, Empty, PrStateIcon, SectionHead } from "./parts";
 import { errorText, linkedPrMetadataFor, linkedPullRequests, linkRoute, liveSubscribe, readErrorText, setWorkspace, workspace, type Target } from "./store";
-import { createFlowRequest, createFlows, createStack, MERGE_METHODS as METHODS, QueueLabel, QueueList, QueueRow, queueItems, StackSection, StartOnTop, type MergeMethod as Method } from "./PullRequestFlows";
-import { finished, queued } from "./pull-request-flows";
+import { createFlowRequest, createFlows, createStack, MERGE_METHODS as METHODS, QueueLabel, QueueList, QueueRow, queueItem, StackSection, StartOnTop, type MergeMethod as Method } from "./PullRequestFlows";
+import { finished, queued, removalText, repositoryQueue } from "./pull-request-flows";
 import type { PullRequestEventAction, PullRequestPolicy } from "./types";
 import type { ChangeRequestCheck, ChangeRequestComment, ChangeRequestDetail, ChangeRequestListItem, ChangeRequestPage, ChangeRequestUpdate, SourceControlFrame } from "./types";
 import { copyText, plural, timeAgo } from "./util";
@@ -118,6 +118,10 @@ function PullRequestList(props: { target: Target; active: boolean; ownUrl: strin
   const [loaded, setLoaded] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
   const flows = createFlows(() => props.target);
+  const waiting = () => { const value = flows(), repo = repository(); return value && repo ? repositoryQueue(value, repo) : []; };
+  /** One waiting in the queue is already listed there. */
+  const rest = () => { const urls = new Set(waiting().map((entry) => entry.url)); return items().filter((item) => !urls.has(item.url)); };
+  const removed = (url: string) => { const value = flows(); return value ? removalText(queued(value, url)) : null; };
   let seq = 0;
   const connected = () => state.connection.kind === "connected";
   const cwd = () => (props.target.archived ? props.target.space?.path ?? props.target.cwd : props.target.cwd);
@@ -206,12 +210,12 @@ function PullRequestList(props: { target: Target; active: boolean; ownUrl: strin
         <Empty icon="pull-request" title="No GitHub repository" detail="This project has no GitHub remote, so it has no pull requests to show." />
       </Show>
       <Show when={repository()}>
-        <Show when={flows()}>{(value) => <QueueList target={props.target} repository={repository()!} flows={value()} onOpen={props.onOpen} />}</Show>
         <div class="ws-pr-list" role="list" aria-label="Pull requests">
+          <QueueList target={props.target} rows={waiting()} onOpen={props.onOpen} />
           <For
-            each={items()}
+            each={rest()}
             fallback={
-              <Show when={loaded() && !loading()}>
+              <Show when={loaded() && !loading() && !waiting().length}>
                 <Empty icon="pull-request" title="No pull requests" detail={filter() === "authored" ? "You have no open pull requests here." : filter() === "reviewing" ? "Nothing is waiting for your review." : "This repository has no open pull requests."} />
               </Show>
             }
@@ -228,8 +232,15 @@ function PullRequestList(props: { target: Target; active: boolean; ownUrl: strin
                       </Show>
                     </div>
                     <div class="ws-faint ws-small ws-truncate">
-                      #{item.number} · {item.author.login} · updated {timeAgo(item.updatedAt)}
-                      <Show when={item.ci && item.ci.state !== "unknown" && item.ci.state !== "noChecks"}> · <CiLabel state={item.ci!.state} /></Show>
+                      #{item.number} · {item.author.login} ·{" "}
+                      <Show when={removed(item.url)} fallback={
+                        <>
+                          updated {timeAgo(item.updatedAt)}
+                          <Show when={item.ci && item.ci.state !== "unknown" && item.ci.state !== "noChecks"}> · <CiLabel state={item.ci!.state} /></Show>
+                        </>
+                      }>
+                        {(text) => <span class="ws-danger" title={text()}>{text()}</span>}
+                      </Show>
                     </div>
                   </div>
                   <DiffStat additions={item.additions} deletions={item.deletions} />
@@ -363,6 +374,7 @@ function PullRequestDetail(props: { target: Target; url: string; own: boolean; o
   const stack = createStack(() => props.target, () => props.url, () => { const d = detail(); return d && `${d.state} ${d.headRefOid} ${d.baseRefName} ${refreshed()}`; }, flows);
   const flow = createFlowRequest(() => props.target, setNotice);
   const queueEntry = () => { const value = flows(); return value ? queued(value, props.url) : undefined; };
+  const inQueue = () => { const entry = queueEntry(); return !!entry && !finished(entry); };
   const connected = () => state.connection.kind === "connected";
   let seq = 0;
 
@@ -557,7 +569,7 @@ function PullRequestDetail(props: { target: Target; url: string; own: boolean; o
           <span class="ws-muted ws-small">{updating()}…</span>
         </Show>
         <Show when={open() && detail()}>
-          {(d) => <MergeControl detail={d()} busy={!!updating() || flow.busy()} queue={flows() && (!queueEntry() || finished(queueEntry()!)) ? queueItems(stack()?.mergeService ?? "zuse", (method) => void flow.send(M.ADD_TO_MERGE_QUEUE, { url: d().url, method })) : []} onMerge={(method) => update({ kind: "merge", method }, "Merging")} onReady={() => update({ kind: "markReady" }, "Marking ready")} />}
+          {(d) => <MergeControl detail={d()} busy={!!updating() || flow.busy()} queued={inQueue()} queue={stack() && !inQueue() ? queueItem(stack()!, (method) => void flow.send(M.ADD_TO_MERGE_QUEUE, { url: d().url, method })) : undefined} onMerge={(method) => update({ kind: "merge", method }, "Merging")} onReady={() => update({ kind: "markReady" }, "Marking ready")} />}
         </Show>
         <Show when={loading()} fallback={<IconButton icon="refresh" label="Refresh pull request" size="sm" iconSize={14} onClick={() => { read(); setRefreshed((n) => n + 1); }} />}>
           <span class="ws-icon-slot"><Spinner label="Loading pull request" /></span>
@@ -650,7 +662,7 @@ function PullRequestDetail(props: { target: Target; url: string; own: boolean; o
                   </dl>
                   <Description body={d().body} references={references()} chatId={props.target.chatId} />
                   <Show when={flows() && (stack()?.entries.length ?? 0) + (queueEntry()?.stack ? 1 : 0) > 1 && stack()}>
-                    {(value) => <StackSection target={props.target} url={props.url} stack={value()} flows={flows()!} request={flow} onStart={() => setStarting(true)} />}
+                    {(value) => <StackSection target={props.target} url={props.url} stack={value()} flows={flows()!} request={flow} />}
                   </Show>
                   <Show when={d().statusCheckRollup.length}>
                     <ChecksSection checks={d().statusCheckRollup} />
@@ -737,7 +749,7 @@ function reviewLabel(decision: string) {
     case "CHANGES_REQUESTED":
       return "Changes requested";
     case "REVIEW_REQUIRED":
-      return "Review required";
+      return "Awaiting review";
     default:
       return "";
   }
@@ -773,8 +785,8 @@ function StatusText(props: { detail: ChangeRequestDetail }) {
   );
 }
 
-/** A quiet merge button that turns primary only once the pull request is ready to merge. */
-function MergeControl(props: { detail: ChangeRequestDetail; busy: boolean; queue: MenuItem[]; onMerge: (method: Method) => void; onReady: () => void }) {
+/** A quiet merge button that turns primary only once merging it is the next step. */
+function MergeControl(props: { detail: ChangeRequestDetail; busy: boolean; queued: boolean; queue?: MenuItem; onMerge: (method: Method) => void; onReady: () => void }) {
   const conflicted = () => props.detail.mergeable.toUpperCase() === "CONFLICTING";
   return (
     <div class="ws-pr-merge">
@@ -782,13 +794,13 @@ function MergeControl(props: { detail: ChangeRequestDetail; busy: boolean; queue
         <Menu
           placement="bottom-end"
           trigger={(p) => (
-            <button {...p} type="button" class="btn" data-variant={statusLine(props.detail).ready ? "primary" : "default"} data-size="sm" disabled={props.busy || conflicted()}>
+            <button {...p} type="button" class="btn" data-variant={statusLine(props.detail).ready && !props.queued ? "primary" : "default"} data-size="sm" disabled={props.busy || conflicted()}>
               <Icon name="git-merge" size={14} />
               Merge
               <Icon name="alt-arrow-down" size={12} />
             </button>
           )}
-          items={[...METHODS.map((m) => ({ label: m.label, onSelect: () => props.onMerge(m.value) })), ...(props.queue.length ? [{ label: "", separator: true }, ...props.queue] : [])]}
+          items={[...METHODS.map((m) => ({ label: m.label, onSelect: () => props.onMerge(m.value) })), ...(props.queue ? [{ label: "", separator: true }, props.queue] : [])]}
         />
       </Show>
     </div>
@@ -820,20 +832,6 @@ function Description(props: { body: string; references: ReferenceCatalog; chatId
         </Show>
       </Show>
     </section>
-  );
-}
-
-function SectionHead(props: { label: string; count: number; open: boolean; onToggle: () => void; children?: JSX.Element }) {
-  return (
-    <div class="ws-pr-section-head">
-      <button type="button" class="ws-pr-section-toggle" aria-expanded={props.open ? "true" : "false"} onClick={() => props.onToggle()}>
-        {props.label}
-        <span class="ws-faint ws-count">{props.count}</span>
-        <Icon name={props.open ? "alt-arrow-down" : "alt-arrow-right"} size={12} class="ws-faint" />
-      </button>
-      <div class="ws-grow" />
-      {props.children}
-    </div>
   );
 }
 

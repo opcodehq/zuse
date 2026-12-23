@@ -19,6 +19,8 @@ pub(super) struct Comparison {
 pub(super) struct Pull {
     pub number: u64,
     pub open: bool,
+    /// An earlier pull request from the same branch already merged.
+    pub reused: bool,
     pub merged: bool,
     pub base: String,
     /// GitHub's stack number, when it is linked into one.
@@ -32,6 +34,8 @@ pub(super) struct GithubQueue {
     pub entry: Option<(String, Option<usize>)>,
     pub auto_merge: bool,
     pub id: String,
+    /// How the repository merges unless told otherwise.
+    pub method: Option<ChangeRequestMergeMethod>,
 }
 
 fn encode(part: &str) -> String {
@@ -45,10 +49,21 @@ fn encode(part: &str) -> String {
         .collect()
 }
 
+/// Names that only shared branches carry, for a new one nothing merged into yet.
+fn names_a_base(branch: &str) -> bool {
+    let name = branch.to_ascii_lowercase();
+    matches!(
+        name.as_str(),
+        "main" | "master" | "trunk" | "develop" | "development" | "dev" | "staging" | "next"
+    ) || name.starts_with("release/")
+        || name.starts_with("releases/")
+}
+
 fn pull(value: &Value) -> Option<Pull> {
     Some(Pull {
         number: value["number"].as_u64()?,
         open: value["state"].as_str() == Some("open"),
+        reused: false,
         merged: value["merged_at"].is_string(),
         base: value["base"]["ref"].as_str()?.to_owned(),
         stack: value["stack"]["number"].as_u64(),
@@ -81,13 +96,19 @@ impl GitHubCli {
         Ok((!ok).then(|| github_refusal(value["message"].as_str().unwrap_or_default().as_bytes())))
     }
 
-    /// What was read before a change, including which pull requests are open.
-    pub(super) async fn flow_forget(&self, repository: &str) {
-        self.invalidate_pr_cache().await;
+    /// Read which pull requests are open again, without disturbing anything
+    /// else that is cached or watched.
+    pub(super) async fn flow_reread(&self, repository: &str) {
         self.repo_metadata_cache
             .lock()
             .await
             .remove(&repository.to_ascii_lowercase());
+    }
+
+    /// After a write: what was read before it, here and in every open view.
+    pub(super) async fn flow_forget(&self, repository: &str) {
+        self.invalidate_pr_cache().await;
+        self.flow_reread(repository).await;
         self.invalidate_watches();
     }
 
@@ -151,12 +172,31 @@ impl GitHubCli {
             .filter_map(pull)
             .collect();
         pulls.sort_by_key(|pr| (pr.open, pr.number));
-        Ok(pulls.pop())
+        let newest = pulls.pop();
+        Ok(newest.map(|mut pr| {
+            pr.reused = pulls.iter().any(|older| older.merged);
+            pr
+        }))
     }
 
-    /// Whether other work lands on `branch`, so it outlives a pull request
-    /// opened from it (`develop` into `main`).
-    pub(super) async fn flow_long_lived(&self, repository: &str, branch: &str) -> Result<bool> {
+    /// Whether `branch` outlives `owner`, the pull request opened from it, as
+    /// `develop` outlives a release into `main`. Other work lands on such a
+    /// branch, so it is a base, never a part of a stack to rewrite.
+    pub(super) async fn flow_long_lived(
+        &self,
+        repository: &str,
+        branch: &str,
+        owner: &Pull,
+    ) -> Result<bool> {
+        if owner.open {
+            // GitHub itself says it is one of a stack.
+            if owner.stack.is_some() {
+                return Ok(false);
+            }
+            if owner.reused || names_a_base(branch) {
+                return Ok(true);
+            }
+        }
         let value = self
             .flow_get(format!(
                 "repos/{repository}/pulls?state=closed&per_page=20&base={}",
@@ -281,7 +321,7 @@ impl GitHubCli {
     pub(super) async fn flow_queue(&self, url: &str) -> Result<GithubQueue> {
         let (owner, name, number) =
             parse_pr_url_parts(url).ok_or(ChangeRequestError::UnsupportedRepository)?;
-        let query = "query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { id isMergeQueueEnabled autoMergeRequest { enabledAt } mergeQueueEntry { state position } } } }";
+        let query = "query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { viewerDefaultMergeMethod pullRequest(number: $number) { id isMergeQueueEnabled autoMergeRequest { enabledAt } mergeQueueEntry { state position } } } }";
         let (ok, value) = self
             .stack_api(
                 vec![
@@ -315,6 +355,12 @@ impl GitHubCli {
             }),
             auto_merge: pr["autoMergeRequest"].is_object(),
             id: pr["id"].as_str().unwrap_or_default().to_owned(),
+            method: match value["data"]["repository"]["viewerDefaultMergeMethod"].as_str() {
+                Some("SQUASH") => Some(ChangeRequestMergeMethod::Squash),
+                Some("MERGE") => Some(ChangeRequestMergeMethod::Merge),
+                Some("REBASE") => Some(ChangeRequestMergeMethod::Rebase),
+                _ => None,
+            },
         })
     }
 

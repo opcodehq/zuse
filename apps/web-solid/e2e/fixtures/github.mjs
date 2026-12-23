@@ -26,7 +26,7 @@ export async function startGithub(root) {
   git(root, "init", "--quiet", "--bare", bare);
   git(root, "clone", "--quiet", `git@github.com:${REPOSITORY}.git`, work);
 
-  const world = { prs: new Map(), stacks: [], githubQueue: false, inQueue: new Map(), writes: [], next: 44 };
+  const world = { prs: new Map(), stacks: [], githubQueue: false, /** Answer the next pull request with this error. */ refuse: null, inQueue: new Map(), writes: [], next: 44 };
   /** When each commit was first seen, so its checks take time to finish. */
   const seen = new Map();
   let branches = new Map();
@@ -80,7 +80,7 @@ export async function startGithub(root) {
 
   const graphql = (query, variables) => {
     if (query.includes("dequeuePullRequest")) { world.inQueue.delete(+variables.id.slice(3)); return { dequeuePullRequest: { clientMutationId: null } }; }
-    const repository = { nameWithOwner: REPOSITORY, defaultBranchRef: { name: "main" }, assignableUsers: { nodes: [] } };
+    const repository = { nameWithOwner: REPOSITORY, viewerDefaultMergeMethod: "SQUASH", defaultBranchRef: { name: "main" }, assignableUsers: { nodes: [] } };
     if (query.includes("search(query")) {
       const rows = /review-requested/.test(variables.search) ? [] : open();
       return { repository, search: { issueCount: rows.length, pageInfo: { hasNextPage: false, endCursor: null }, nodes: rows.map(node) } };
@@ -112,6 +112,7 @@ export async function startGithub(root) {
       if (method === "PATCH") { world.writes.push(`base #${id} ${body.base}`); pr.base = body.base; pr.updated = Date.now(); }
       return { status: 200, body: rest(pr), diff: () => git(bare, "diff", tryGit(bare, "merge-base", baseSha(pr), head(pr)), head(pr)) };
     }
+    if (kind === "pulls" && method === "POST" && world.refuse) return { status: 422, body: { message: world.refuse } };
     if (kind === "pulls" && method === "POST") {
       const pr = add({ number: world.next++, title: body.title, head: body.head, base: body.base, draft: body.draft });
       refresh();

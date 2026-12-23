@@ -161,13 +161,26 @@ impl Repository {
             .map(PathBuf::from)
     }
 
-    /// Local work on `branch` must all be in `head` before it is rewritten.
-    pub async fn check_owner(&self, branch: &str, head: &str) -> Result<(), Blocked> {
+    /// Local work on `branch` must all be on GitHub before it is rewritten: in
+    /// `head`, or in a commit it `was` at before a rewrite the local branch
+    /// hasn't followed yet.
+    pub async fn check_owner(
+        &self,
+        branch: &str,
+        head: &str,
+        was: &[String],
+    ) -> Result<(), Blocked> {
         let local = format!("refs/heads/{branch}");
         if let Ok(local) = text(&self.root, &["rev-parse", "--verify", "--quiet", &local]).await
             && !self.contains(head, &local).await
         {
-            return Err(Blocked::Unpushed);
+            let mut pushed = false;
+            for was in was {
+                pushed |= self.contains(was, &local).await;
+            }
+            if !pushed {
+                return Err(Blocked::Unpushed);
+            }
         }
         if let Some(owner) = self.owner(branch).await
             && text(&owner, &["status", "--porcelain", "--untracked-files=no"])

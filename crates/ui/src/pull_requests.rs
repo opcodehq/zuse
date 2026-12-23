@@ -11,6 +11,7 @@ use gpui::{
     AnyElement, Context, Entity, Focusable, IntoElement, ListOffset, ListState, Render,
     ScrollHandle, SharedString, Subscription, Task, Window, div, list, prelude::*, px,
 };
+use zuse_protocol::pull_request_flows::{MergeQueueEntry, MergeService};
 use zuse_protocol::{
     ChangeRequestFilter, ChangeRequestListItem, ChangeRequestMergeability, ChangeRequestPage,
     ChangeRequestReviewDecision, ChangeRequestState, Device,
@@ -22,6 +23,7 @@ use zuse_protocol::change_request_assessment::{Blocker, CiState, Facts};
 use crate::composer::{ComposerInput, ComposerInputEvent};
 use crate::icons::{self, icon};
 use crate::popover;
+use crate::pull_request_flows::MergeQueue;
 use crate::settings::plugins::catalog_ui;
 use crate::settings::widgets;
 use crate::state::AppState;
@@ -106,6 +108,12 @@ enum BoardRow {
         first: bool,
         last: bool,
     },
+    /// `index` into [`Board::queue`].
+    Queued {
+        index: usize,
+        first: bool,
+        last: bool,
+    },
     Footer,
 }
 
@@ -118,6 +126,8 @@ struct Board {
     stars: Vec<String>,
     collapsed: Vec<PullRequestGroup>,
     footer: bool,
+    /// What is waiting to merge, listed first and not again below.
+    queue: Vec<MergeQueueEntry>,
     /// The pull requests shown after the personal view's filter.
     items: Rc<Vec<ChangeRequestListItem>>,
     rows: Vec<BoardRow>,
@@ -130,6 +140,7 @@ impl Board {
         Some(match row {
             BoardRow::Group { group, .. } => format!("group:{}", group.key()),
             BoardRow::Item { index, .. } => format!("item:{}", self.items.get(*index)?.url),
+            BoardRow::Queued { index, .. } => format!("queue:{}", self.queue.get(*index)?.url),
             BoardRow::Footer => "footer".into(),
         })
     }
@@ -137,6 +148,8 @@ impl Board {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum PullRequestGroup {
+    /// Waiting to merge, in the order they will.
+    Queue,
     Attention,
     Review,
     Approved,
@@ -156,6 +169,7 @@ impl PullRequestGroup {
     ];
     fn label(self) -> &'static str {
         match self {
+            Self::Queue => "Merge queue",
             Self::Attention => "Needs attention",
             Self::Review => "Awaiting review",
             Self::Approved => "Approved",
@@ -166,6 +180,7 @@ impl PullRequestGroup {
     }
     fn key(self) -> &'static str {
         match self {
+            Self::Queue => "queue",
             Self::Attention => "attention",
             Self::Review => "review",
             Self::Approved => "approved",
@@ -376,8 +391,9 @@ pub struct PullRequestsPage {
     /// The results render through `board_list` this frame (not an empty,
     /// error or skeleton state), so the rail reads the list's geometry.
     board_list_active: bool,
-    /// The repository's merge queue, above the results.
-    merge_queue: Entity<crate::pull_request_flows::MergeQueueList>,
+    /// The repository's merge queue, the first group of the results.
+    merge_queue: Entity<MergeQueue>,
+    _merge_queue: Subscription,
     _search_events: Subscription,
     /// `None` keeps local calls direct; a value is forwarded by the relay.
     target_device: Option<String>,
@@ -452,12 +468,14 @@ impl PullRequestsPage {
         let mut collapsed: Vec<_> = self.collapsed_groups.iter().copied().collect();
         collapsed.sort_by_key(|group| group.key());
         let footer = self.paging.next_cursor.is_some();
+        let queue = self.waiting(cx);
         if let Some(board) = &self.board
             && Rc::ptr_eq(&board.sorted, &sorted)
             && board.personal_view == self.personal_view
             && board.stars == stars
             && board.collapsed == collapsed
             && board.footer == footer
+            && board.queue == queue
         {
             return board.clone();
         }
@@ -468,10 +486,27 @@ impl PullRequestsPage {
                 PersonalView::NeedsYou => !Facts::from_item(item).assess().attention.is_empty(),
                 PersonalView::Starred => stars.contains(&star_key(&item.url)),
             })
+            .filter(|item| queue.iter().all(|entry| entry.url != item.url))
             .cloned()
             .collect();
         let groups: Vec<_> = items.iter().map(request_group).collect();
         let mut rows = Vec::new();
+        if !queue.is_empty() {
+            let closed = collapsed.contains(&PullRequestGroup::Queue);
+            rows.push(BoardRow::Group {
+                group: PullRequestGroup::Queue,
+                count: queue.len(),
+                closed,
+                first: true,
+            });
+            if !closed {
+                rows.extend((0..queue.len()).map(|index| BoardRow::Queued {
+                    index,
+                    first: index == 0,
+                    last: index + 1 == queue.len(),
+                }));
+            }
+        }
         for group in PullRequestGroup::ALL {
             let members: Vec<_> = (0..items.len())
                 .filter(|index| groups[*index] == group)
@@ -509,6 +544,7 @@ impl PullRequestsPage {
             stars,
             collapsed,
             footer,
+            queue,
             items: Rc::new(items),
             rows,
         });
@@ -547,6 +583,19 @@ impl PullRequestsPage {
         }
         board
     }
+    /// What is waiting to merge. A search or a personal view lists only what
+    /// it picks, so the queue steps aside.
+    fn waiting(&self, cx: &gpui::App) -> Vec<MergeQueueEntry> {
+        match &self.repository {
+            Some(repository)
+                if self.query.is_empty() && self.personal_view == PersonalView::Everything =>
+            {
+                self.merge_queue.read(cx).waiting(repository)
+            }
+            _ => Vec::new(),
+        }
+    }
+
     /// The shell's titlebar clearance for the header, eased with the sidebar.
     pub(crate) fn set_header_inset(&mut self, inset: f32, cx: &mut Context<Self>) {
         if (self.header_inset - inset).abs() > 0.01 {
@@ -609,11 +658,12 @@ impl PullRequestsPage {
                 cx.notify();
             }
         });
-        let merge_queue =
-            cx.new(|_| crate::pull_request_flows::MergeQueueList::new(state.clone()));
+        let merge_queue = cx.new(|_| MergeQueue::new(state.clone()));
+        let queue_changes = cx.observe(&merge_queue, |_, _, cx| cx.notify());
         let mut page = Self {
             header_inset: 0.0,
             merge_queue,
+            _merge_queue: queue_changes,
             state,
             search,
             query: String::new(),
@@ -2563,6 +2613,9 @@ impl Render for PullRequestsPage {
                 (total as usize).max(self.items.len())
             })
         });
+        let (state, target) = (self.state.clone(), self.target_device.clone());
+        self.merge_queue
+            .update(cx, |queue, cx| queue.show(&state, target, cx));
         let board = self.board(cx);
         let items = board.items.clone();
         let layout = self
@@ -2838,12 +2891,10 @@ impl Render for PullRequestsPage {
                         )
                     }),
             );
-        self.merge_queue.update(cx, |queue, cx| {
-            queue.show(self.target_device.clone(), self.repository.clone(), cx)
-        });
         // Results render through the virtualized list; every other state is
         // a short page in an ordinary scroll view.
-        let board_list_active = !initial_loading && !self.items.is_empty() && !items.is_empty();
+        let board_list_active =
+            !initial_loading && !self.items.is_empty() && !board.rows.is_empty();
         self.board_list_active = board_list_active;
         let content = if board_list_active {
             None
@@ -2889,6 +2940,13 @@ impl Render for PullRequestsPage {
         let load_more = (!board_list_active && !initial_loading && !self.items.is_empty())
             .then(|| self.render_load_more(&theme, cx))
             .flatten();
+        // With nothing else to list, the queue still leads the page.
+        let queue =
+            (!board_list_active && !initial_loading && !board.queue.is_empty()).then(|| {
+                div().pb(px(32.0)).children(
+                    (0..board.rows.len()).map(|index| self.board_row(&board, index, &theme, cx)),
+                )
+            });
         let scrollbar = popover::rail(self, "pull-requests-scrollbar", &theme, cx);
         let results = match content {
             None => {
@@ -2930,6 +2988,7 @@ impl Render for PullRequestsPage {
                             .px(px(PR_PAGE_HORIZONTAL_PADDING))
                             .pt(px(8.0))
                             .pb(px(32.0))
+                            .children(queue)
                             .child(content)
                             .children(load_more),
                     ),
@@ -2946,14 +3005,6 @@ impl Render for PullRequestsPage {
             .flex_col()
             .pt(px(26.0))
             .child(header)
-            .child(
-                widgets::page_column()
-                    .max_w(px(PR_PAGE_MAX_WIDTH))
-                    .px(px(PR_PAGE_HORIZONTAL_PADDING))
-                    .py_0()
-                    .flex_none()
-                    .child(self.merge_queue.clone()),
-            )
             .child(
                 div()
                     .id("pull-requests-scroll-host")
@@ -2984,18 +3035,42 @@ impl PullRequestsPage {
         let Some(board) = self.board.clone() else {
             return div().into_any_element();
         };
+        let theme = Theme::of(cx).clone();
+        let content = self.board_row(&board, index, &theme, cx);
+        div()
+            .w_full()
+            .flex()
+            .justify_center()
+            .when(index == 0, |el| el.pt(px(8.0)))
+            .when(index + 1 == board.rows.len(), |el| el.pb(px(32.0)))
+            .child(
+                div()
+                    .w_full()
+                    .max_w(px(PR_PAGE_MAX_WIDTH))
+                    .px(px(PR_PAGE_HORIZONTAL_PADDING))
+                    .child(content),
+            )
+            .into_any_element()
+    }
+
+    fn board_row(
+        &mut self,
+        board: &Board,
+        index: usize,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let Some(row) = board.rows.get(index).copied() else {
             return div().into_any_element();
         };
-        let theme = Theme::of(cx).clone();
-        let content = match row {
+        match row {
             BoardRow::Group {
                 group,
                 count,
                 closed,
                 first,
             } => self
-                .render_group_header(group, count, closed, &theme, cx)
+                .render_group_header(group, count, closed, theme, cx)
                 .when(!first, |el| {
                     let previous_closed = matches!(
                         board.rows.get(index - 1),
@@ -3013,10 +3088,11 @@ impl PullRequestsPage {
                     .content_width
                     .map(table_layout)
                     .unwrap_or(PullRequestTableLayout::Narrow);
+                let removal = self.merge_queue.read(cx).removal(&item.url);
                 // Each row paints its slice of the group's card.
                 div()
                     .w_full()
-                    .bg(widgets::block_fill(&theme))
+                    .bg(widgets::block_fill(theme))
                     .when(first, |el| el.rounded_t(px(12.0)))
                     .when(last, |el| el.rounded_b(px(12.0)))
                     .child(render_table_row(
@@ -3028,29 +3104,25 @@ impl PullRequestsPage {
                         first,
                         last,
                         self.selected_url.as_deref() == Some(item.url.as_str()),
-                        &theme,
+                        removal,
+                        theme,
                         cx,
                     ))
                     .into_any_element()
             }
+            BoardRow::Queued { index, first, last } => div()
+                .w_full()
+                .bg(widgets::block_fill(theme))
+                .when(first, |el| el.rounded_t(px(12.0)))
+                .when(last, |el| el.rounded_b(px(12.0)))
+                .children(board.queue.get(index).map(|entry| {
+                    MergeQueue::row(&self.merge_queue, entry, (first, last), theme, cx)
+                }))
+                .into_any_element(),
             BoardRow::Footer => self
-                .render_load_more(&theme, cx)
+                .render_load_more(theme, cx)
                 .unwrap_or_else(|| div().into_any_element()),
-        };
-        div()
-            .w_full()
-            .flex()
-            .justify_center()
-            .when(index == 0, |el| el.pt(px(8.0)))
-            .when(index + 1 == board.rows.len(), |el| el.pb(px(32.0)))
-            .child(
-                div()
-                    .w_full()
-                    .max_w(px(PR_PAGE_MAX_WIDTH))
-                    .px(px(PR_PAGE_HORIZONTAL_PADDING))
-                    .child(content),
-            )
-            .into_any_element()
+        }
     }
 
     fn render_group_header(
@@ -3067,6 +3139,18 @@ impl PullRequestsPage {
             crate::motion::GLYPH_STATE,
             crate::motion::reduced_motion(cx),
         );
+        let label = match &self.board {
+            Some(board)
+                if group == PullRequestGroup::Queue
+                    && board
+                        .queue
+                        .first()
+                        .is_some_and(|entry| entry.service == MergeService::Github) =>
+            {
+                "GitHub's merge queue"
+            }
+            _ => group.label(),
+        };
         div().w_full().child(
             div()
                 .id(SharedString::from(format!(
@@ -3075,7 +3159,7 @@ impl PullRequestsPage {
                 )))
                 .debug_selector(move || format!("pull-requests-group-{}", group.key()))
                 .role(gpui::Role::Button)
-                .aria_label(format!("{}, {count} pull requests", group.label()))
+                .aria_label(format!("{label}, {count} pull requests"))
                 .aria_expanded(!closed)
                 .tab_index(0)
                 .min_h(px(24.0))
@@ -3098,7 +3182,7 @@ impl PullRequestsPage {
                             reveal * 0.25,
                         ))),
                 )
-                .child(widgets::section_label(theme, group.label()).px_0())
+                .child(widgets::section_label(theme, label).px_0())
                 .child(
                     div()
                         .text_size(crate::typography::text_xs())
@@ -3189,6 +3273,7 @@ fn render_table_row(
     first: bool,
     last: bool,
     selected: bool,
+    removal: Option<String>,
     theme: &Theme,
     cx: &gpui::App,
 ) -> AnyElement {
@@ -3286,7 +3371,7 @@ fn render_table_row(
                     .flex()
                     .items_center()
                     .gap(px(Theme::SPACE_MD))
-                    .child(render_pr_meta(item, tight, theme))
+                    .child(render_pr_meta(item, tight, removal, theme))
                     .when(!tight, |el| el.child(render_diff_stats(item, theme))),
             ),
     )
@@ -3366,7 +3451,12 @@ fn row_ci_label(item: &ChangeRequestListItem, tight: bool) -> String {
 
 /// The row's second line: author, number, CI and status. It never wraps;
 /// the status gives way first, then the CI label, when space runs short.
-fn render_pr_meta(item: &ChangeRequestListItem, tight: bool, theme: &Theme) -> AnyElement {
+fn render_pr_meta(
+    item: &ChangeRequestListItem,
+    tight: bool,
+    removal: Option<String>,
+    theme: &Theme,
+) -> AnyElement {
     let assessment = Facts::from_item(item).assess();
     let status = row_status(item, tight);
     let tone = if item.mergeability == ChangeRequestMergeability::Conflicting {
@@ -3473,6 +3563,23 @@ fn render_pr_meta(item: &ChangeRequestListItem, tight: bool, theme: &Theme) -> A
                     .child(status.trim_start_matches("Open · ").to_string()),
             )
         })
+        .children(removal.into_iter().flat_map(|text| {
+            [
+                dot().into_any_element(),
+                div()
+                    .id(SharedString::from(format!(
+                        "pr-left-queue-{}",
+                        pull_request_key(item)
+                    )))
+                    .flex_shrink(1.0)
+                    .min_w_0()
+                    .truncate()
+                    .text_color(theme.danger_muted)
+                    .tooltip(widgets::text_tooltip(SharedString::from(text.clone())))
+                    .child(text)
+                    .into_any_element(),
+            ]
+        }))
         .into_any_element()
 }
 

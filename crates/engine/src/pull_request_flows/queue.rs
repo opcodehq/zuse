@@ -31,6 +31,8 @@ const NO_CHECKS_MS: i64 = 15 * 60_000;
 const GITHUB_REBASE_MS: i64 = 90_000;
 /// How long a merge or update may stay unconfirmed.
 const CONFIRM_MS: i64 = 5 * 60_000;
+/// Merge requests sent for one entry before giving up on it.
+const MERGE_TRIES: u32 = 5;
 
 /// When each entry is next worth looking at. Not saved: a restart looks now.
 #[derive(Default)]
@@ -80,10 +82,10 @@ fn failed_checks(detail: &ChangeRequestDetail) -> String {
         })
         .collect();
     match names.as_slice() {
-        [] => "Checks failed.".into(),
-        [one] => format!("{one} failed."),
-        [one, two] => format!("{one} and {two} failed."),
-        [one, rest @ ..] => format!("{one} and {} other checks failed.", rest.len()),
+        [] => "Checks failed".into(),
+        [one] => format!("Check {one} failed"),
+        [one, two] => format!("Checks {one} and {two} failed"),
+        [one, rest @ ..] => format!("Check {one} and {} others failed", rest.len()),
     }
 }
 
@@ -95,6 +97,27 @@ fn moved(reason: &str) -> bool {
         "head branch was modified",
         "head sha",
         "still merging",
+    ]
+    .iter()
+    .any(|part| reason.contains(part))
+}
+
+/// GitHub or the network failed, so this says nothing about the pull request.
+fn unanswered(reason: &str) -> bool {
+    let reason = reason.to_ascii_lowercase();
+    [
+        "http 500",
+        "http 502",
+        "http 503",
+        "http 504",
+        "something went wrong",
+        "error connecting",
+        "connection re",
+        "timed out",
+        "timeout",
+        "no such host",
+        "network is unreachable",
+        "unexpected eof",
     ]
     .iter()
     .any(|part| reason.contains(part))
@@ -129,11 +152,14 @@ impl PullRequestWork {
             parent: None,
             trunk: detail.base_ref_name.clone(),
             landed: None,
+            placed: false,
             head: detail.head_ref_oid.clone(),
             head_since: now,
             had_checks: has_checks(detail),
             updating: None,
             merging: None,
+            unconfirmed: 0,
+            unknown_since: None,
             entered: false,
             missing: 0,
         })
@@ -206,6 +232,12 @@ impl PullRequestWork {
         let github = &self.inner.github;
         if stack.entries.len() < 2 {
             return Err(other("This pull request isn't part of a stack."));
+        }
+        if let Some(draft) = stack.entries.iter().rev().find(|pr| pr.is_draft) {
+            return Err(other(format!(
+                "#{} is a draft. Mark it ready for review first.",
+                draft.number
+            )));
         }
         let bottom = stack.entries.last().expect("checked above");
         if let Some(closed) = self
@@ -326,7 +358,8 @@ impl PullRequestWork {
 
     fn drop_out(&self, entry: &Queued, reason: impl Into<String>) -> Next {
         let reason = reason.into();
-        self.show(entry, State::Removed, Some(&reason));
+        // Shown after a label or a number, not as a sentence of its own.
+        self.show(entry, State::Removed, Some(reason.trim_end_matches('.')));
         Next::Finished
     }
 
@@ -408,13 +441,16 @@ impl PullRequestWork {
             entry.head = detail.head_ref_oid.clone();
             entry.head_since = now;
             entry.updating = None;
+            entry.unconfirmed = 0;
+            entry.unknown_since = None;
             entry.merging = entry
                 .merging
                 .filter(|_| entry.view.service == MergeService::Github);
         }
         entry.had_checks |= has_checks(&detail);
         entry.view.title = detail.title.clone();
-        if entry.view.reason.is_some() && entry.view.state != State::Updating {
+        let asked = matches!(&entry.merging, Some((sent, _)) if *sent == detail.head_ref_oid);
+        if entry.view.reason.is_some() && entry.view.state != State::Updating && !asked {
             // Whatever it was waiting on is looked at again below.
             entry.view.reason = None;
         }
@@ -429,11 +465,24 @@ impl PullRequestWork {
         if let Some((sent, at)) = &entry.merging
             && *sent == detail.head_ref_oid
         {
-            // The request may still land; ask again only once it clearly didn't.
+            // The request may still land; ask again only once it clearly
+            // didn't. Asking twice is safe: it is pinned to this commit.
             if now - at < CONFIRM_MS {
                 return Ok(Next::Hold(SOON));
             }
-            return Ok(self.drop_out(&entry, "GitHub didn't confirm the merge."));
+            if entry.unconfirmed + 1 >= MERGE_TRIES {
+                return Ok(self.drop_out(
+                    &entry,
+                    format!("GitHub didn't confirm the merge after {MERGE_TRIES} tries"),
+                ));
+            }
+            self.update(&entry, |saved| {
+                saved.merging = None;
+                saved.unconfirmed += 1;
+                saved.view.state = State::Queued;
+                saved.view.reason = None;
+            });
+            return Ok(Next::Hold(SOON));
         }
 
         let trunk = entry.trunk.clone();
@@ -446,10 +495,13 @@ impl PullRequestWork {
             .behind
             > 0;
         let displaced = detail.base_ref_name != trunk;
-        if let Some((parent, at)) = entry.landed
-            && (displaced || behind)
-        {
-            return self.move_onto_trunk(&entry, &own, parent, at).await;
+        if let Some((parent, at)) = entry.landed {
+            if displaced || behind {
+                return self.move_onto_trunk(&entry, &own, parent, at).await;
+            }
+            if !entry.placed {
+                self.update(&entry, |saved| saved.placed = true);
+            }
         }
         if displaced {
             return Ok(self.drop_out(
@@ -478,14 +530,31 @@ impl PullRequestWork {
             return self.join_github(&entry).await;
         }
         if behind {
-            return self.bring_up_to_date(&entry, &trunk).await;
+            return self
+                .bring_up_to_date(&entry, &own.head_ref_name, &trunk)
+                .await;
+        }
+        if detail.ci.state != CiState::Unknown && entry.unknown_since.is_some() {
+            self.update(&entry, |saved| saved.unknown_since = None);
         }
         match detail.ci.state {
+            // Not the same as having none: wait until GitHub says.
+            CiState::Unknown => {
+                let since = entry.unknown_since.unwrap_or(now);
+                if now - since >= NO_CHECKS_MS {
+                    return Ok(self.drop_out(&entry, "GitHub didn't report its checks"));
+                }
+                self.update(&entry, |saved| {
+                    saved.unknown_since = Some(since);
+                    saved.view.state = State::WaitingForChecks;
+                });
+                return Ok(Next::Hold(SOON));
+            }
             CiState::Pending => {
                 self.show(&entry, State::WaitingForChecks, None);
                 return Ok(Next::Hold(POLL));
             }
-            CiState::NoChecks | CiState::Unknown => {
+            CiState::NoChecks => {
                 let age = now - entry.head_since;
                 if entry.had_checks && age >= NO_CHECKS_MS {
                     return Ok(self.drop_out(&entry, "No checks started for its latest commit."));
@@ -516,7 +585,12 @@ impl PullRequestWork {
         let github = &self.inner.github;
         let result = github
             .flow_merge(&entry.view.url, entry.view.method, &entry.head)
-            .await;
+            .await
+            .map_err(|error| error.to_string());
+        let result = match result {
+            Ok(Some(reason)) if unanswered(&reason) => Err(reason),
+            result => result,
+        };
         match result {
             Ok(Some(reason)) if moved(&reason) => {
                 self.update(entry, |saved| {
@@ -529,14 +603,32 @@ impl PullRequestWork {
             }
             Ok(Some(reason)) => Ok(self.drop_out(entry, reason)),
             // Accepted, or no receipt: what GitHub shows next decides.
-            Ok(None) | Err(_) => match github.flow_detail(&entry.view.url).await {
-                Ok(detail) if detail.state.eq_ignore_ascii_case("merged") => Ok(self.landed(entry)),
-                _ => Ok(Next::Hold(SOON)),
-            },
+            result => {
+                if let Ok(detail) = github.flow_detail(&entry.view.url).await
+                    && detail.state.eq_ignore_ascii_case("merged")
+                {
+                    return Ok(self.landed(entry));
+                }
+                if let Err(error) = result {
+                    // It probably never arrived, so don't wait as long.
+                    let reason = format!("{}. Trying again.", error.trim_end_matches('.'));
+                    self.update(entry, |saved| {
+                        saved.view.reason = Some(reason);
+                        saved.merging =
+                            Some((entry.head.clone(), crate::now_ms() - CONFIRM_MS + SETTLE_MS));
+                    });
+                }
+                Ok(Next::Hold(SOON))
+            }
         }
     }
 
-    async fn bring_up_to_date(&self, entry: &Queued, trunk: &str) -> Result<Next, EngineError> {
+    async fn bring_up_to_date(
+        &self,
+        entry: &Queued,
+        branch: &str,
+        trunk: &str,
+    ) -> Result<Next, EngineError> {
         if entry.updating.as_deref() == Some(entry.head.as_str()) {
             // Requested; GitHub hasn't shown the new commit yet.
             if crate::now_ms() - entry.view.updated_at < CONFIRM_MS {
@@ -552,7 +644,10 @@ impl PullRequestWork {
             return Ok(Next::Finished);
         }
         // A stack has to stay linear for GitHub to merge it.
-        let rebase = entry.view.stack.is_some() || entry.landed.is_some();
+        let rebase = entry.view.stack.is_some();
+        if rebase {
+            self.change(|state| state.rewriting(&entry.view.repository, branch, &entry.head))?;
+        }
         let refused = self
             .inner
             .github
@@ -560,6 +655,10 @@ impl PullRequestWork {
             .await;
         match refused {
             Ok(None) => Ok(Next::Hold(SOON)),
+            Ok(Some(reason)) if unanswered(&reason) => {
+                self.update(entry, |saved| saved.updating = None);
+                Err(other(reason))
+            }
             Ok(Some(reason)) if reason.to_ascii_lowercase().contains("conflict") => {
                 Ok(self.drop_out(entry, format!("It conflicts with {trunk}.")))
             }
@@ -589,11 +688,13 @@ impl PullRequestWork {
             .map_err(other)?
             .stack
             .is_some();
-        if linked && crate::now_ms() - landed_at < GITHUB_REBASE_MS {
+        if linked && !entry.placed && crate::now_ms() - landed_at < GITHUB_REBASE_MS {
             return Ok(Next::Hold(SOON));
         }
+        // Once it left the merged one's commits behind, its own start at the
+        // trunk; measured from the merged one again, they would include trunk's.
         let below = Below {
-            parent: Some(parent),
+            parent: (!entry.placed).then_some(parent),
             base: entry.trunk.clone(),
             trunk: true,
             closed: None,
@@ -604,6 +705,7 @@ impl PullRequestWork {
         };
         match self.place(&checkout, repository, own, &below, true).await? {
             Placed::Unchanged | Placed::Moved => {
+                self.update(entry, |saved| saved.placed = true);
                 github.flow_forget(repository).await;
                 Ok(Next::Hold(SOON))
             }
@@ -637,7 +739,9 @@ impl PullRequestWork {
             .flow_enqueue(&entry.view.url, entry.view.method, &entry.head)
             .await
         {
-            Ok(Some(reason)) if !moved(&reason) => Ok(self.drop_out(entry, reason)),
+            Ok(Some(reason)) if !moved(&reason) && !unanswered(&reason) => {
+                Ok(self.drop_out(entry, reason))
+            }
             _ => Ok(Next::Pass(SOON)),
         }
     }

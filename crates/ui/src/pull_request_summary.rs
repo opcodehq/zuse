@@ -49,8 +49,6 @@ pub(super) enum MergeMenu {
     WhenReady,
     /// Ask GitHub to merge before checks pass.
     Anyway,
-    /// Join the merge queue.
-    Queue,
 }
 
 /// The lifecycle state's glyph, tint and word.
@@ -394,7 +392,7 @@ impl PullRequestDetailPage {
         } else {
             "Merge"
         };
-        let solid = !busy && (draft || live) && armed.is_none();
+        let solid = !busy && (draft || live) && armed.is_none() && !self.flows.read(cx).queued();
         let compact = self.page_width.is_some_and(|width| width < COMPACT_MERGE);
         // A solid near-white pill when it can merge, the toolbar's soft
         // pill otherwise; the glyphs match the label.
@@ -513,7 +511,7 @@ impl PullRequestDetailPage {
             // Waiting or forcing only means something while Merge can't
             // go straight through.
             let can_defer = can_defer_merge(detail) && !live;
-            let mode = if can_defer || self.merge_menu == MergeMenu::Queue {
+            let mode = if can_defer {
                 self.merge_menu
             } else {
                 MergeMenu::Now
@@ -629,10 +627,6 @@ impl PullRequestDetailPage {
                         el.on_click(cx.listener(move |page, _, _, cx| {
                             let update = if mode == MergeMenu::WhenReady {
                                 Update::EnableAutoMerge { method }
-                            } else if mode == MergeMenu::Queue {
-                                page.merge_menu = MergeMenu::Closed;
-                                page.flows.update(cx, |flows, cx| flows.queue(method, cx));
-                                return cx.notify();
                             } else {
                                 Update::Merge { method }
                             };
@@ -645,20 +639,8 @@ impl PullRequestDetailPage {
             let mut body: Vec<AnyElement> = Vec::new();
             let mut footer: Vec<AnyElement> = Vec::new();
             match mode {
-                MergeMenu::WhenReady | MergeMenu::Anyway | MergeMenu::Queue => {
-                    let (title, about) = if mode == MergeMenu::Queue {
-                        (
-                            "Merge when ready",
-                            match self.flows.read(cx).service() {
-                                MergeService::Github => {
-                                    "Adds it to GitHub's merge queue, which picks the method."
-                                }
-                                MergeService::Zuse => {
-                                    "Zuse updates it and merges it when its turn comes."
-                                }
-                            },
-                        )
-                    } else if mode == MergeMenu::WhenReady {
+                MergeMenu::WhenReady | MergeMenu::Anyway => {
+                    let (title, about) = if mode == MergeMenu::WhenReady {
                         (
                             "Enable auto-merge",
                             "Merges once checks pass and GitHub's requirements are met.",
@@ -732,22 +714,22 @@ impl PullRequestDetailPage {
                         );
                     }
                     if self.flows.read(cx).can_queue() {
+                        let (title, about) = match self.flows.read(cx).service() {
+                            MergeService::Github => {
+                                ("Add to GitHub's merge queue", "GitHub picks the method")
+                            }
+                            MergeService::Zuse => {
+                                ("Merge when ready", "Updated and merged in turn")
+                            }
+                        };
                         footer.push(
-                            choice(
-                                "pr-merge-queue",
-                                "Merge when ready",
-                                match self.flows.read(cx).service() {
-                                    MergeService::Github => "Add to GitHub's merge queue".into(),
-                                    MergeService::Zuse => "Add to the merge queue".into(),
-                                },
-                                true,
-                                true,
-                            )
-                            .on_click(cx.listener(|page, _, _, cx| {
-                                page.merge_menu = MergeMenu::Queue;
-                                cx.notify();
-                            }))
-                            .into_any_element(),
+                            choice("pr-merge-queue", title, about.into(), true, false)
+                                .on_click(cx.listener(|page, _, _, cx| {
+                                    page.merge_menu = MergeMenu::Closed;
+                                    page.flows.update(cx, |flows, cx| flows.queue(cx));
+                                    cx.notify();
+                                }))
+                                .into_any_element(),
                         );
                     }
                     if can_defer {
@@ -755,7 +737,7 @@ impl PullRequestDetailPage {
                             armed.is_none().then_some((
                                 "pr-merge-auto",
                                 "Enable auto-merge",
-                                "Merge when checks pass",
+                                "GitHub merges once checks pass",
                                 MergeMenu::WhenReady,
                             )),
                             Some((
@@ -2087,22 +2069,25 @@ impl PullRequestDetailPage {
             }
         };
 
-        let queue_row = self.flows.read(cx).queue_line().map(|(text, tone, reason)| {
-            status_row(
-                "pr-merge-queue-status",
-                mark(crate::icons::CLOCK_CIRCLE, tone.color(theme)),
-                theme,
-            )
-            .aria_label(text.clone())
-            .when_some(reason, |el, reason| el.tip(reason))
-            .child(label(text))
-            .child(div().flex_1())
-            .children(PullRequestFlowControl::remove_button(
-                &self.flows,
-                theme,
-                cx,
-            ))
-        });
+        let queue_row = self
+            .flows
+            .read(cx)
+            .queue_line()
+            .map(|(text, tone, reason)| {
+                status_row(
+                    "pr-merge-queue-status",
+                    mark(crate::icons::CLOCK_CIRCLE, tone.color(theme)),
+                    theme,
+                )
+                .aria_label(text.clone())
+                .when_some(reason, |el, reason| el.tip(reason))
+                .child(label(text))
+                .children(PullRequestFlowControl::remove_button(
+                    &self.flows,
+                    theme,
+                    cx,
+                ))
+            });
 
         let divider = || crate::card::card_divider(STATUS_PAD_X, theme);
         crate::card::card_base(theme)
@@ -2328,6 +2313,7 @@ impl PullRequestDetailPage {
             .position(|entry| entry.number == detail.number)?;
         let count = stack.len();
         let trunk = stack.last()?.base_ref_name.clone();
+        let merged = self.flows.read(cx).merged_rows();
         // A sibling opens on this page's device: its remote target, or this
         // computer named outright so nothing else picks one.
         let device = self
@@ -2345,6 +2331,47 @@ impl PullRequestDetailPage {
                 .w(px(1.0))
                 .bg(theme.border)
         };
+        let merged_device = device.clone();
+        let merged_rows = merged.into_iter().map(move |row| {
+            let (number, url, device) = (row.number, row.url, merged_device.clone());
+            let (glyph, color, state) = state_style("MERGED", false, theme);
+            div()
+                .id(SharedString::from(format!("pr-stack-merged-{number}")))
+                .relative()
+                .min_w_0()
+                .px(px(8.0))
+                .py(px(6.0))
+                .rounded(px(6.0))
+                .flex()
+                .items_center()
+                .gap(px(10.0))
+                .cursor_pointer()
+                .role(gpui::Role::Link)
+                .tab_index(0)
+                .hover(|style| style.bg(theme.glass_hover().opacity(0.6)))
+                .on_click(move |_, window, cx| {
+                    window
+                        .dispatch_action(Box::new(OpenPullRequest(url.clone(), device.clone())), cx)
+                })
+                .child(rail())
+                .child(crate::icons::icon(glyph).size(px(13.0)).text_color(color))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(crate::typography::text_sm())
+                        .text_color(theme.text_muted)
+                        .child(format!("#{number} {}", row.title)),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .text_size(crate::typography::text_xs())
+                        .text_color(color)
+                        .child(state),
+                )
+        });
         let rows = stack.iter().enumerate().map(|(ix, entry)| {
             let current = ix == position;
             let url = entry.url.clone();
@@ -2414,9 +2441,7 @@ impl PullRequestDetailPage {
                         .pt(px(2.0))
                         .text_size(crate::typography::text_xs())
                         .map(|el| match self.flows.read(cx).status(&entry.url) {
-                            Some((label, tone)) => {
-                                el.text_color(tone.color(theme)).child(label)
-                            }
+                            Some((label, tone)) => el.text_color(tone.color(theme)).child(label),
                             None => el
                                 .text_color(theme.text_muted)
                                 .child(format!("{}/{count}", count - ix)),
@@ -2455,6 +2480,7 @@ impl PullRequestDetailPage {
                         )),
                 )
                 .children(rows)
+                .children(merged_rows)
                 .child(
                     div()
                         .relative()

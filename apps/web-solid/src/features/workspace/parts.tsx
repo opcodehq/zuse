@@ -29,6 +29,21 @@ export function PrStateIcon(props: { state: ChangeRequestState | string; draft?:
   return <Icon name={name()} size={props.size ?? 14} class="ws-pr-icon" data-tone={tone()} label={props.draft ? `Draft, ${props.state}` : props.state} />;
 }
 
+/** A section's label, count and chevron, with its actions on the right. */
+export function SectionHead(props: { label: string; count: number; open: boolean; onToggle: () => void; children?: JSX.Element }) {
+  return (
+    <div class="ws-pr-section-head">
+      <button type="button" class="ws-pr-section-toggle" aria-expanded={props.open ? "true" : "false"} onClick={() => props.onToggle()}>
+        {props.label}
+        <span class="ws-faint ws-count">{props.count}</span>
+        <Icon name={props.open ? "alt-arrow-down" : "alt-arrow-right"} size={12} class="ws-faint" />
+      </button>
+      <div class="ws-grow" />
+      {props.children}
+    </div>
+  );
+}
+
 export function FileIcon(props: { name: string; directory?: boolean; open?: boolean; size?: number }) {
   return (
     <Show

@@ -5,8 +5,12 @@ use serde::{Deserialize, Serialize};
 use std::path::Path;
 use zuse_protocol::pull_request_flows::{MergeQueueEntry, MergeQueueState, Restack};
 
-/// Finished queue entries kept per repository.
+/// Finished queue entries kept per repository, and for how long: a merged one
+/// while its stack's progress is on screen, a removed one while its reason is news.
 const KEEP_FINISHED: usize = 10;
+const KEEP_MERGED_MS: i64 = 60 * 60_000;
+const KEEP_REMOVED_MS: i64 = 24 * 60 * 60_000;
+const KEEP_REWRITES: usize = 200;
 const KEEP_RESTACKS: usize = 20;
 const KEEP_LINKS: usize = 2_000;
 
@@ -22,6 +26,9 @@ pub(super) struct Queued {
     pub trunk: String,
     /// The one below merged, and when: this one now belongs on `trunk`.
     pub landed: Option<(u64, i64)>,
+    /// It is on `trunk` without the commits of the one that landed.
+    #[serde(default)]
+    pub placed: bool,
     /// The commit it was last seen at, and since when.
     pub head: String,
     pub head_since: i64,
@@ -31,6 +38,12 @@ pub(super) struct Queued {
     pub updating: Option<String>,
     /// The commit a merge was requested for, and when.
     pub merging: Option<(String, i64)>,
+    /// Merge requests that came to nothing.
+    #[serde(default)]
+    pub unconfirmed: u32,
+    /// Since when GitHub hasn't said what its checks are doing.
+    #[serde(default)]
+    pub unknown_since: Option<i64>,
     /// GitHub's queue had it; missing from there this many times since.
     pub entered: bool,
     pub missing: u32,
@@ -58,12 +71,21 @@ pub(super) struct Link {
     pub sha: String,
 }
 
+/// A branch rewritten on GitHub whose local copy may still be at `was`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(super) struct Rewrite {
+    pub repository: String,
+    pub branch: String,
+    pub was: String,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub(super) struct State {
     pub queue: Vec<Queued>,
     pub restacks: Vec<Restacking>,
     pub links: Vec<Link>,
+    pub rewrites: Vec<Rewrite>,
 }
 
 impl State {
@@ -97,6 +119,46 @@ impl State {
         self.links.drain(..excess);
     }
 
+    /// Note that `branch` is about to be rewritten from `was`.
+    pub fn rewriting(&mut self, repository: &str, branch: &str, was: &str) {
+        let rewrite = Rewrite {
+            repository: repository.to_ascii_lowercase(),
+            branch: branch.to_owned(),
+            was: was.to_owned(),
+        };
+        if !self.rewrites.contains(&rewrite) {
+            self.rewrites.push(rewrite);
+        }
+        let excess = self.rewrites.len().saturating_sub(KEEP_REWRITES);
+        self.rewrites.drain(..excess);
+    }
+
+    /// The commits `branch` was at before rewrites its local copy didn't follow.
+    pub fn rewritten(&self, repository: &str, branch: &str) -> Vec<String> {
+        self.rewrites
+            .iter()
+            .filter(|r| r.branch == branch && r.repository.eq_ignore_ascii_case(repository))
+            .map(|r| r.was.clone())
+            .collect()
+    }
+
+    pub fn followed(&mut self, repository: &str, branch: &str) {
+        self.rewrites
+            .retain(|r| !(r.branch == branch && r.repository.eq_ignore_ascii_case(repository)));
+    }
+
+    /// Finished entries leave by themselves.
+    pub fn expire(&mut self, now: i64) {
+        self.queue.retain(|e| {
+            let keep = match e.view.state {
+                MergeQueueState::Merged => KEEP_MERGED_MS,
+                MergeQueueState::Removed => KEEP_REMOVED_MS,
+                _ => return true,
+            };
+            now - e.view.updated_at < keep
+        });
+    }
+
     pub fn active(&self, repository: &str) -> impl Iterator<Item = &Queued> {
         self.queue
             .iter()
@@ -120,6 +182,7 @@ impl State {
             {
                 above.parent = None;
                 above.landed = Some((number, now));
+                above.placed = false;
             }
         }
     }
@@ -140,7 +203,7 @@ impl State {
             let entry = &mut self.queue[ix];
             entry.view.state = MergeQueueState::Removed;
             entry.view.reason = Some(format!(
-                "#{} below it left the queue without merging.",
+                "#{} below it left the queue without merging",
                 entry.parent.unwrap_or_default()
             ));
             entry.view.updated_at = crate::now_ms();

@@ -1,5 +1,7 @@
 // Stacks and the merge queue as the engine reports them, and what each row says. The engine owns
 // both; mirrors crates/protocol/src/pull_request_flows.rs.
+export const CAPABILITY = "pull-request-flows-v1";
+
 export type MergeService = "zuse" | "github";
 export type MergeQueueState = "queued" | "updating" | "waitingForChecks" | "waitingForReview" | "merging" | "merged" | "removed";
 export type RestackStep = "waiting" | "rebasing" | "done" | "conflict" | "skipped";
@@ -22,6 +24,8 @@ export interface PullRequestStack {
   entries: StackEntry[];
   number?: number;
   mergeService: MergeService;
+  /** How the repository merges unless told otherwise. */
+  mergeMethod?: MergeQueueEntry["method"];
 }
 
 export interface Restack {
@@ -59,8 +63,8 @@ export interface PullRequestFlows {
 const STATE_LABELS: Record<MergeQueueState, string> = {
   queued: "Queued",
   updating: "Updating",
-  waitingForChecks: "Waiting for checks",
-  waitingForReview: "Waiting for review",
+  waitingForChecks: "Waiting on checks",
+  waitingForReview: "Awaiting review",
   merging: "Merging",
   merged: "Merged",
   removed: "Removed",
@@ -76,18 +80,31 @@ export interface RowStatus {
 }
 
 export const finished = (entry: MergeQueueEntry) => entry.state === "merged" || entry.state === "removed";
-export const serviceName = (service: MergeService) => (service === "github" ? "GitHub's merge queue" : "Zuse merge queue");
+
+/** "2nd in queue". */
+export function place(position: number): string {
+  const tens = position % 100;
+  const suffix = tens > 10 && tens < 14 ? "th" : (["th", "st", "nd", "rd"][position % 10] ?? "th");
+  return `${position}${suffix} in queue`;
+}
 
 export function queueStatus(entry: MergeQueueEntry): RowStatus {
-  const label = entry.state === "queued" && entry.position ? `Queued, number ${entry.position}` : STATE_LABELS[entry.state];
+  const label = entry.state === "queued" && entry.position ? place(entry.position) : STATE_LABELS[entry.state];
   const tone: Tone = entry.state === "merged" ? "merged" : entry.state === "removed" ? "danger" : entry.state === "updating" || entry.state === "merging" ? "running" : "muted";
   return { label, tone, detail: entry.reason };
 }
 
 export const queued = (flows: PullRequestFlows, url: string) => flows.queue.find((entry) => entry.url === url);
 
+/** What is waiting to merge. Finished ones show on the pull request itself. */
 export const repositoryQueue = (flows: PullRequestFlows, repository: string) =>
-  flows.queue.filter((entry) => entry.repository.toLowerCase() === repository.toLowerCase());
+  flows.queue.filter((entry) => !finished(entry) && entry.repository.toLowerCase() === repository.toLowerCase());
+
+/** Why a pull request is no longer in the queue, for the lists it is in. */
+export function removalText(entry: MergeQueueEntry | undefined): string | null {
+  if (entry?.state !== "removed") return null;
+  return entry.reason ? `Left the queue: ${entry.reason}` : "Left the queue";
+}
 
 /** The latest restack that touched the stack `url` is in: one that starts higher up doesn't list those below it. */
 export function restackFor(flows: PullRequestFlows, url: string, stack: PullRequestStack | null): Restack | undefined {
@@ -136,8 +153,28 @@ export function afterRestack(stack: PullRequestStack, restack: Restack): PullReq
   return { ...stack, entries: stack.entries.map((entry) => (done.has(entry.url) ? { ...entry, needsRestack: undefined } : entry)) };
 }
 
-/** The one sentence under the stack: why it needs attention, or how far a merge has come. */
-export function stackNote(stack: PullRequestStack, flows: PullRequestFlows, url: string): { text: string; tone: "danger" | "warning" | "muted"; chatId?: string } | null {
+/** A chat has the conflict and is working on it, so there is nothing else to do here. */
+export function handedOver(stack: PullRequestStack, flows: PullRequestFlows, url: string): boolean {
+  const restack = restackFor(flows, url, stack);
+  const conflict = restack?.items.find((item) => item.step === "conflict");
+  return restack?.state === "conflict" && !!restack.chatId && stack.entries.some((entry) => entry.url === conflict?.url);
+}
+
+export interface StackNote {
+  text: string;
+  tone: "danger" | "warning" | "muted";
+  chatId?: string;
+}
+
+/** What is under the stack: why it needs attention, how far a merge has come, or why it can't start. */
+export function stackNote(stack: PullRequestStack, flows: PullRequestFlows, url: string): StackNote | null {
+  const note = progressNote(stack, flows, url);
+  const blocked = stackActions(stack, flows, url).blocked;
+  if (!blocked) return note;
+  return note ? { ...note, text: `${note.text} ${blocked}` } : { text: blocked, tone: "muted" };
+}
+
+function progressNote(stack: PullRequestStack, flows: PullRequestFlows, url: string): StackNote | null {
   const restack = restackFor(flows, url, stack);
   if (restack?.state === "running") return null;
   const group = queued(flows, url)?.stack;
@@ -148,8 +185,8 @@ export function stackNote(stack: PullRequestStack, flows: PullRequestFlows, url:
   // The first that couldn't merge explains the rest, which left because of it.
   const stopped = members.filter((entry) => entry.state === "removed").sort((a, b) => a.number - b.number)[0];
   const newest = Math.max(0, ...members.map((entry) => entry.updatedAt));
-  if (restack && restack.state !== "done" && restack.message && restack.updatedAt >= newest) return { text: restack.message, tone: "danger", chatId: restack.chatId };
-  if (stopped && (!restack || newest > restack.updatedAt)) return { text: `Stopped at #${stopped.number}: ${stopped.reason ?? "It left the queue."}`, tone: "danger" };
+  if (restack && restack.state !== "done" && restack.message && restack.updatedAt >= newest) return { text: restack.message, tone: handedOver(stack, flows, url) ? "muted" : "danger", chatId: restack.chatId };
+  if (stopped && (!restack || newest > restack.updatedAt)) return { text: `Stopped at #${stopped.number}: ${stopped.reason ?? "It left the queue"}.`, tone: "danger" };
   const behind = [...stack.entries].reverse().find((entry) => entry.needsRestack);
   return behind ? { text: `#${behind.number} needs a restack: ${behind.needsRestack}.`, tone: "warning" } : null;
 }
@@ -157,19 +194,19 @@ export function stackNote(stack: PullRequestStack, flows: PullRequestFlows, url:
 export interface StackActions {
   restack: boolean;
   merge: boolean;
-  /** Why the stack can't be merged now, as a hint on the disabled control. */
+  /** Why the stack can't be merged when nothing else is under way. */
   blocked?: string;
 }
 
 export function stackActions(stack: PullRequestStack, flows: PullRequestFlows, url: string): StackActions {
-  const running = restackFor(flows, url, stack)?.state === "running";
-  const merging = stack.entries.some((entry) => { const row = queued(flows, entry.url); return !!row && !finished(row); });
-  const behind = stack.entries.some((entry) => entry.needsRestack);
+  const busy = restackFor(flows, url, stack)?.state === "running" || handedOver(stack, flows, url);
+  const waiting = stack.entries.filter((entry) => { const row = queued(flows, entry.url); return !!row && !finished(row); }).length;
+  const mergeable = stack.entries.length > 1 && !busy && waiting < stack.entries.length;
   const draft = [...stack.entries].reverse().find((entry) => entry.isDraft);
   return {
-    restack: behind && !running && !merging,
-    merge: stack.entries.length > 1 && !running && !stack.entries.every((entry) => { const row = queued(flows, entry.url); return !!row && !finished(row); }),
-    blocked: draft ? `#${draft.number} is a draft.` : undefined,
+    restack: stack.entries.some((entry) => entry.needsRestack) && !busy && !waiting,
+    merge: mergeable && !draft,
+    blocked: mergeable && !waiting && draft ? `#${draft.number} is a draft, so the stack can't merge yet.` : undefined,
   };
 }
 

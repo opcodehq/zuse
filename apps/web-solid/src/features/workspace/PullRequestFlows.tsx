@@ -7,10 +7,10 @@ import { state } from "@/core/store";
 import { openChat } from "@/core/view";
 import { Icon } from "@/ui/Icon";
 import { TerminalSpinner } from "@/ui/loaders";
-import { Button, Dialog, IconButton, Menu, TextField, toast, type MenuItem } from "@/ui/primitives";
+import { Button, Dialog, Menu, TextField, toast, type MenuItem } from "@/ui/primitives";
 import { type Accessor, createEffect, createMemo, createSignal, For, Show, untrack } from "solid-js";
-import { PrStateIcon } from "./parts";
-import { afterRestack, finished, queued, queueStatus, repositoryQueue, restackFor, serviceName, stackActions, stackKey, stackNote, stackRows, type MergeQueueEntry, type MergeService, type PullRequestFlows, type PullRequestStack, type RowStatus } from "./pull-request-flows";
+import { PrStateIcon, SectionHead } from "./parts";
+import { afterRestack, CAPABILITY, finished, queued, queueStatus, restackFor, stackActions, stackKey, stackNote, stackRows, type MergeQueueEntry, type PullRequestFlows, type PullRequestStack, type RowStatus } from "./pull-request-flows";
 import { errorText, liveSubscribe, openPanel, openPullRequest, type Target } from "./store";
 
 export type MergeMethod = "squash" | "merge" | "rebase";
@@ -22,10 +22,10 @@ export const MERGE_METHODS: { value: MergeMethod; label: string }[] = [
 
 const params = (target: Target, extra: Record<string, unknown>) => ({ ...extra, chatId: target.chatId || undefined, targetDeviceId: target.deviceId });
 
-/** What the engine hosting `target` is doing across pull requests; null until it answers. */
+/** What the engine hosting `target` is doing across pull requests; null until it answers, or when it is too old to. */
 export function createFlows(target: () => Target): Accessor<PullRequestFlows | null> {
   const [flows, setFlows] = createSignal<PullRequestFlows | null>(null);
-  const source = createMemo(() => [target().deviceId, state.connection.kind === "connected", state.epoch] as const, { equals: (a, b) => a.every((value, ix) => value === b[ix]) });
+  const source = createMemo(() => [target().deviceId, state.connection.kind === "connected" && !!state.devices[target().deviceId ?? state.localDeviceId ?? ""]?.capabilities?.includes(CAPABILITY), state.epoch] as const, { equals: (a, b) => a.every((value, ix) => value === b[ix]) });
   createEffect(source, ([targetDeviceId, live]) => {
     setFlows(null);
     if (!live) return;
@@ -85,10 +85,9 @@ export function createFlowRequest(target: () => Target, onError: (message: strin
 }
 export type FlowRequest = ReturnType<typeof createFlowRequest>;
 
-/** "Merge when ready" for the merge menu. GitHub's own queue picks the method itself. */
-export function queueItems(service: MergeService, add: (method: MergeMethod) => void): MenuItem[] {
-  if (service === "github") return [{ label: "Add to GitHub's merge queue", icon: "clock-circle", onSelect: () => add("squash") }];
-  return MERGE_METHODS.map((m) => ({ label: `Merge when ready: ${m.label.toLowerCase()}`, icon: "clock-circle", onSelect: () => add(m.value) }));
+/** "Merge when ready" for the merge menu, the way the repository merges. GitHub's own queue picks the method itself. */
+export function queueItem(stack: PullRequestStack, add: (method: MergeMethod) => void): MenuItem {
+  return { label: stack.mergeService === "github" ? "Add to GitHub's merge queue" : "Merge when ready", onSelect: () => add(stack.mergeMethod ?? "squash") };
 }
 
 function Status(props: { status: RowStatus }) {
@@ -100,51 +99,55 @@ function Status(props: { status: RowStatus }) {
   );
 }
 
-export function StackSection(props: { target: Target; url: string; stack: PullRequestStack; flows: PullRequestFlows; request: FlowRequest; onStart: () => void }) {
+export function StackSection(props: { target: Target; url: string; stack: PullRequestStack; flows: PullRequestFlows; request: FlowRequest }) {
+  const [open, setOpen] = createSignal(true);
   const rows = () => stackRows(props.stack, props.flows, props.url);
   const actions = () => stackActions(props.stack, props.flows, props.url);
   const note = () => stackNote(props.stack, props.flows, props.url);
+  const merge = (method: MergeMethod) => void props.request.send(M.MERGE_PULL_REQUEST_STACK, { url: props.url, method });
+  const hint = "Merge every pull request from the bottom up, each once its checks pass";
   return (
-    <section class="ws-pr-section" aria-label="Stack">
-      <div class="ws-pr-section-head">
-        <span class="ws-section-label ws-stack-label">Stack <span class="ws-faint ws-count">{rows().length}</span></span>
-        <div class="ws-grow" />
+    <section class="ws-pr-section ws-stack-section" aria-label="Stack">
+      <SectionHead label="Stack" count={rows().length} open={open()} onToggle={() => setOpen(!open())}>
         <Show when={actions().restack}>
           <Button size="sm" variant="ghost" icon="refresh" disabled={props.request.busy()} onClick={() => void props.request.send(M.RESTACK_PULL_REQUESTS, { url: props.url })}>Restack</Button>
         </Show>
         <Show when={actions().merge}>
-          <Menu
-            placement="bottom-end"
-            trigger={(p) => (
-              <button {...p} type="button" class="btn" data-variant="ghost" data-size="sm" title={actions().blocked ?? "Merge every pull request from the bottom up, each once its checks pass"} disabled={props.request.busy() || !!actions().blocked}>
-                <Icon name="git-merge" size={14} />
-                Merge stack
-                <Icon name="alt-arrow-down" size={12} />
-              </button>
-            )}
-            items={MERGE_METHODS.map((m) => ({ label: m.label, onSelect: () => void props.request.send(M.MERGE_PULL_REQUEST_STACK, { url: props.url, method: m.value }) }))}
-          />
+          <Show when={props.stack.mergeService !== "github"} fallback={<Button size="sm" variant="ghost" icon="git-merge" title={hint} disabled={props.request.busy()} onClick={() => merge("squash")}>Merge stack</Button>}>
+            <Menu
+              placement="bottom-end"
+              trigger={(p) => (
+                <button {...p} type="button" class="btn" data-variant="ghost" data-size="sm" title={hint} disabled={props.request.busy()}>
+                  <Icon name="git-merge" size={14} />
+                  Merge stack
+                  <Icon name="alt-arrow-down" size={12} />
+                </button>
+              )}
+              items={MERGE_METHODS.map((m) => ({ label: m.label, onSelect: () => merge(m.value) }))}
+            />
+          </Show>
         </Show>
-        <IconButton icon="plus" label="Start a pull request on top" size="sm" iconSize={14} disabled={props.request.busy()} onClick={() => props.onStart()} />
-      </div>
-      <div class="ws-stack" role="list" aria-label="Pull requests in this stack, top first">
-        <For each={rows()} keyed={(row) => row.url}>
-          {(row) => (
-            <div role="listitem">
-              <button type="button" class="ws-stack-row" aria-current={row().url === props.url ? "true" : undefined} title={row().branch || undefined} onClick={() => row().url !== props.url && openPullRequest(props.target.chatId, row().url)}>
-                <PrStateIcon state={row().state} draft={row().isDraft} />
-                <span class="ws-linked-pr-number">#{row().number}</span>
-                <span class="ws-linked-pr-title">{row().title}</span>
-                <Show when={row().status}>{(status) => <Status status={status()} />}</Show>
-              </button>
-            </div>
-          )}
-        </For>
-        <div class="ws-stack-row ws-stack-base" role="listitem">
-          <span class="ws-check-mark"><span class="ws-stack-dot" /></span>
-          <span class="ws-truncate">{props.stack.base}</span>
+      </SectionHead>
+      <Show when={open()}>
+        <div class="ws-stack" role="list" aria-label="Pull requests in this stack, top first">
+          <For each={rows()} keyed={(row) => row.url}>
+            {(row) => (
+              <div role="listitem">
+                <button type="button" class="ws-stack-row" aria-current={row().url === props.url ? "true" : undefined} title={row().branch || undefined} onClick={() => row().url !== props.url && openPullRequest(props.target.chatId, row().url)}>
+                  <PrStateIcon state={row().state} draft={row().isDraft} />
+                  <span class="ws-linked-pr-number">#{row().number}</span>
+                  <span class="ws-linked-pr-title">{row().title}</span>
+                  <Show when={row().status}>{(status) => <Status status={status()} />}</Show>
+                </button>
+              </div>
+            )}
+          </For>
+          <div class="ws-stack-row ws-stack-base" role="listitem">
+            <span class="ws-check-mark"><span class="ws-stack-dot" /></span>
+            <span class="ws-truncate">{props.stack.base}</span>
+          </div>
         </div>
-      </div>
+      </Show>
       <Show when={note()}>
         {(value) => (
           <div class="ws-flow-note" data-tone={value().tone} role={value().tone === "danger" ? "alert" : "status"}>
@@ -161,12 +164,13 @@ export function StackSection(props: { target: Target; url: string; stack: PullRe
 
 /** Where the pull request is in the queue, for the detail's properties. */
 export function QueueRow(props: { entry: MergeQueueEntry; request: FlowRequest }) {
-  const status = () => queueStatus(props.entry);
+  const detail = () => props.entry.reason ?? (props.entry.service === "github" ? "GitHub's merge queue" : null);
   return (
     <>
-      <Status status={status()} />
-      <span class="ws-faint ws-truncate" title={props.entry.reason}>{props.entry.reason ?? `· ${serviceName(props.entry.service)}`}</span>
-      <div class="ws-grow" />
+      <Status status={queueStatus(props.entry)} />
+      <Show when={detail()}>
+        {(text) => <><span class="ws-faint">·</span><span class="ws-muted ws-truncate" title={text()}>{text()}</span></>}
+      </Show>
       <Remove entry={props.entry} request={props.request} />
     </>
   );
@@ -175,46 +179,38 @@ export function QueueRow(props: { entry: MergeQueueEntry; request: FlowRequest }
 function Remove(props: { entry: MergeQueueEntry; request: FlowRequest }) {
   return (
     <Show when={props.entry.state !== "merging"}>
-      <IconButton
-        icon="close"
-        label={finished(props.entry) ? "Clear from the list" : `Remove #${props.entry.number} from the merge queue`}
-        size="sm"
-        iconSize={12}
-        disabled={props.request.busy()}
-        onClick={() => void props.request.send(M.REMOVE_FROM_MERGE_QUEUE, { url: props.entry.url })}
-      />
+      <Button size="sm" variant="ghost" title={finished(props.entry) ? undefined : `Remove #${props.entry.number} from the merge queue`} disabled={props.request.busy()} onClick={() => void props.request.send(M.REMOVE_FROM_MERGE_QUEUE, { url: props.entry.url })}>
+        {finished(props.entry) ? "Clear" : "Remove"}
+      </Button>
     </Show>
   );
 }
 
-/** The repository's queue, above its pull requests. */
-export function QueueList(props: { target: Target; repository: string; flows: PullRequestFlows; onOpen: (url: string) => void }) {
+/** What is waiting to merge, as the first group of the repository's pull requests. */
+export function QueueList(props: { target: Target; rows: MergeQueueEntry[]; onOpen: (url: string) => void }) {
   const [error, setError] = createSignal<string | null>(null);
   const request = createFlowRequest(() => props.target, setError);
-  const rows = () => repositoryQueue(props.flows, props.repository);
   return (
-    <Show when={rows().length}>
-      <section class="ws-queue" aria-label="Merge queue">
-        <div class="ws-section-label ws-queue-label">{rows()[0]!.service === "github" ? "GitHub's merge queue" : "Merge queue"}</div>
-        <div role="list">
-          <For each={rows()} keyed={(entry) => entry.url}>
-            {(entry) => (
-              <div class="ws-queue-item" role="listitem" data-finished={finished(entry()) ? "" : undefined}>
-                <button type="button" class="ws-pr-row" onClick={() => props.onOpen(entry().url)}>
-                  <span class="ws-queue-place">{entry().position ?? ""}</span>
-                  <div class="ws-pr-row-main">
-                    <div class="ws-pr-row-title"><span class="ws-truncate">{entry().title}</span></div>
-                    <div class="ws-faint ws-small ws-truncate" title={entry().reason}>#{entry().number}{entry().reason ? ` · ${entry().reason}` : ""}</div>
-                  </div>
-                  <Status status={{ ...queueStatus(entry()), label: queueStatus({ ...entry(), position: undefined }).label }} />
-                </button>
-                <Remove entry={entry()} request={request} />
-              </div>
-            )}
-          </For>
-        </div>
+    <Show when={props.rows.length}>
+      <div class="ws-queue" role="group" aria-label="Merge queue">
+        <div class="ws-section-label">{props.rows[0]!.service === "github" ? "GitHub's merge queue" : "Merge queue"} <span class="ws-count">{props.rows.length}</span></div>
+        <For each={props.rows} keyed={(entry) => entry.url}>
+          {(entry) => (
+            <div class="ws-queue-item" role="listitem">
+              <button type="button" class="ws-pr-row" onClick={() => props.onOpen(entry().url)}>
+                <span class="ws-queue-place">{entry().position ?? ""}</span>
+                <div class="ws-pr-row-main">
+                  <div class="ws-pr-row-title"><span class="ws-truncate">{entry().title}</span></div>
+                  <div class="ws-faint ws-small ws-truncate" title={entry().reason}>#{entry().number}{entry().reason ? ` · ${entry().reason}` : ""}</div>
+                </div>
+                <Status status={queueStatus({ ...entry(), position: undefined })} />
+              </button>
+              <Remove entry={entry()} request={request} />
+            </div>
+          )}
+        </For>
         <Show when={error()}>{(text) => <div class="ws-flow-note" data-tone="danger" role="alert">{text()}</div>}</Show>
-      </section>
+      </div>
     </Show>
   );
 }

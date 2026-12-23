@@ -440,6 +440,16 @@ impl ChatSurface {
         let rows = self.linked_pr_rows(&row, cx);
         let theme = Theme::of(cx).clone();
         let device = self.chat_pull_request_device(None, cx);
+        let state = self.conversation_state(cx);
+        let queue = self
+            .merge_queue
+            .get_or_insert_with(|| {
+                let queue = cx.new(|_| crate::pull_request_flows::MergeQueue::new(state.clone()));
+                cx.observe(&queue, |_, _, cx| cx.notify()).detach();
+                queue
+            })
+            .clone();
+        queue.update(cx, |queue, cx| queue.show(&state, device.clone(), cx));
         div()
             .id("chat-pull-request-list")
             .size_full()
@@ -502,6 +512,13 @@ impl ChatSurface {
                             .text_color(theme.text)
                             .child(SharedString::from(row.title)),
                     )
+                    .children(queue.read(cx).status(&row.url).map(|(label, tone)| {
+                        div()
+                            .flex_none()
+                            .text_size(px(11.0))
+                            .text_color(tone.color(&theme))
+                            .child(label)
+                    }))
                     .children(counts.map(|(additions, deletions)| {
                         div()
                             .flex_none()

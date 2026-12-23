@@ -87,6 +87,9 @@ pub struct PullRequestStack {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub number: Option<u64>,
     pub merge_service: MergeService,
+    /// How the repository merges unless told otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub merge_method: Option<ChangeRequestMergeMethod>,
 }
 
 impl PullRequestStack {
@@ -180,8 +183,8 @@ impl MergeQueueState {
         match self {
             Self::Queued => "Queued",
             Self::Updating => "Updating",
-            Self::WaitingForChecks => "Waiting for checks",
-            Self::WaitingForReview => "Waiting for review",
+            Self::WaitingForChecks => "Waiting on checks",
+            Self::WaitingForReview => "Awaiting review",
             Self::Merging => "Merging",
             Self::Merged => "Merged",
             Self::Removed => "Removed",

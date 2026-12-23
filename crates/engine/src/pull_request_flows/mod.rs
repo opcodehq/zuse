@@ -123,6 +123,9 @@ impl PullRequestWork {
                     _ = cancel.cancelled() => return,
                     _ = work.advance_queues(&mut schedule) => {}
                 }
+                if let Err(error) = work.change(|state| state.expire(crate::now_ms())) {
+                    tracing::warn!(%error, "finished queue entries not cleared");
+                }
                 let idle = !work.store().state.queue.iter().any(store::Queued::active);
                 let nap = Duration::from_secs(if idle { 60 } else { 2 });
                 tokio::select! {
