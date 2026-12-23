@@ -151,7 +151,14 @@ async fn bring(world: &mut World<'_>, id: &str, phase: Phase) -> Result<String, 
                 world.step(Step::Ack(command.clone())).await?;
             }
             Phase::Starting => world.step(Step::Begin(command.clone())).await?,
-            Phase::Running => world.step(Step::Run(command.clone())).await?,
+            Phase::Running => {
+                world.step(Step::Run(command.clone())).await?;
+                if !world.computer.old {
+                    // It launches once the server took its start.
+                    reports(world).await?;
+                    world.step(Step::Launch(command.clone())).await?;
+                }
+            }
             Phase::Acted => {
                 if !world.computer.old {
                     // It says that it acts, and acts once the server knows.
@@ -1655,6 +1662,7 @@ case!(
         reports(world).await?;
         world.step(Step::Run("own:1".into())).await?;
         reports(world).await?;
+        world.step(Step::Launch("own:1".into())).await?;
         expect(
             world,
             state(world, &own) == Some(S::Started),
@@ -1991,3 +1999,88 @@ case!(act_names_a_message_by_its_queue_id, old = false, |world| {
     bring(world, &m3, Phase::Ended).await?;
     bring(world, &m2, Phase::Ended).await?;
 });
+
+// The computer says that M1's turn starts and is lost before the server took
+// that report: the agent was never launched. M1 runs again by itself, once.
+case!(
+    start_report_lost_before_the_server_took_it_means_the_turn_has_not_launched,
+    old = false,
+    |world| {
+        launch_done(world).await?;
+        let m1 = send(world, 0, false).await?;
+        let first = bring(world, &m1, Phase::Starting).await?;
+        world.step(Step::Run(first.clone())).await?;
+        expect(
+            world,
+            !world.computer.journal[&first].launched && world.model.known[&m1].starts.is_empty(),
+            "no agent to be launched before the server took the turn's start",
+        )?;
+        lose(world).await?;
+        expect(
+            world,
+            attempt(world, &m1) == 2,
+            &format!(
+                "M1 to run again by itself: its start never reached the server; it is {:?}, attempt {}",
+                state(world, &m1),
+                attempt(world, &m1)
+            ),
+        )?;
+        woken(world).await?;
+        bring(world, &m1, Phase::Ended).await?;
+        expect(
+            world,
+            state(world, &m1) == Some(S::Finished)
+                && attempt(world, &m1) == 2
+                && world.model.known[&m1].starts.len() == 1,
+            &format!(
+                "M1 to finish as attempt 2, launched once; it is {:?}, attempt {}, launched {} times",
+                state(world, &m1),
+                attempt(world, &m1),
+                world.model.known[&m1].starts.len()
+            ),
+        )?;
+    }
+);
+
+// The server took the turn's start and the runtime restarts before it
+// launched the agent. A started attempt is never run again by itself: M1
+// ends with Retry, the agent was never launched, M2 runs.
+case!(
+    restart_between_the_start_taken_and_the_launch_ends_with_retry,
+    old = false,
+    |world| {
+        launch_done(world).await?;
+        let m1 = send(world, 0, false).await?;
+        let first = bring(world, &m1, Phase::Starting).await?;
+        world.step(Step::Run(first.clone())).await?;
+        reports(world).await?;
+        let m2 = send(world, 1, false).await?;
+        kill_and_restart(world).await?;
+        reports(world).await?;
+        world.step(Step::Launch(first.clone())).await?;
+        expect(
+            world,
+            matches!(state(world, &m1), Some(S::Failed | S::Interrupted))
+                && attempt(world, &m1) == 1
+                && world.last.messages[&m1].notice,
+            &format!(
+                "M1 to end with Retry on attempt 1; it is {:?}, attempt {}, notice {}",
+                state(world, &m1),
+                attempt(world, &m1),
+                world.last.messages[&m1].notice
+            ),
+        )?;
+        expect(
+            world,
+            world.model.known[&m1].starts.is_empty(),
+            "the agent of M1 never to be launched",
+        )?;
+        bring(world, &m2, Phase::Ended).await?;
+        expect(
+            world,
+            state(world, &m2) == Some(S::Finished),
+            "M2 to finish",
+        )?;
+        expect(world, !world.last.busy(), "the conversation to be idle")?;
+    }
+);

@@ -52,6 +52,9 @@ pub(super) struct Turn {
     /// The server has its record. Always so for a turn the server sent; for
     /// one the computer started, once the server took what it was told.
     pub told: bool,
+    /// Its agent was launched. A runtime that waits for the server to take
+    /// the turn's start says `running` first and launches after the answer.
+    pub launched: bool,
 }
 
 #[derive(Clone)]
@@ -135,6 +138,7 @@ impl Computer {
                 intends: false,
                 own: false,
                 told: true,
+                launched: false,
             },
         );
     }
@@ -163,6 +167,7 @@ impl Computer {
                 intends: false,
                 own: true,
                 told: false,
+                launched: false,
             },
         );
         self.advance(&command, Phase::Starting, None);
@@ -311,6 +316,16 @@ impl Computer {
                 // that keeps its messages: it still waits.
                 Phase::Acted if !self.old && self.journal[&command].asking.is_some() => {
                     said.push(format!("{command}: carried, still asking"));
+                }
+                // It had said that it starts and had not launched: it asks
+                // again, and launches only if the server still wants it.
+                Phase::Running
+                    if !self.old
+                        && !self.journal[&command].launched
+                        && !self.journal[&command].own =>
+                {
+                    self.append(&command, E::Running, None, Some(false));
+                    said.push(format!("{command}: not launched, asking the server again"));
                 }
                 Phase::Running | Phase::Acted => self.lost(&command, &mut said),
                 // A turn of its own that had not run yet died with the

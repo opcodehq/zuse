@@ -69,6 +69,8 @@ pub(super) enum Step {
     Ack(String),
     Begin(String),
     Run(String),
+    /// The agent is launched: the server took the turn's start.
+    Launch(String),
     /// The turn says that it is about to act (a runtime that knows `acted`).
     Intend(String),
     Act(String),
@@ -530,6 +532,13 @@ impl<'a> World<'a> {
             }
             for command in self.computer.in_phase(Phase::Running) {
                 let turn = &self.computer.journal[&command];
+                if !turn.launched {
+                    // It launches only once the server took its start.
+                    if !self.computer.outbox.iter().any(|r| r.command == command) {
+                        steps.push((8, Step::Launch(command)));
+                    }
+                    continue;
+                }
                 if self.computer.old {
                     steps.push((5, Step::Act(command.clone())));
                 } else if !turn.intends {
@@ -1351,9 +1360,38 @@ impl<'a> World<'a> {
                 self.computer.advance(&command, Phase::Starting, None);
                 self.say("runtime", format!("starting command={command}"));
             }
+            Step::Run(command) if !self.computer.old => {
+                // It says that the turn starts, and launches after the answer.
+                self.computer.advance(&command, Phase::Running, None);
+                self.say("runtime", format!("start_announced command={command}"));
+            }
+            Step::Launch(command) => {
+                let turn = &self.computer.journal[&command];
+                if turn.phase != Phase::Running
+                    || turn.launched
+                    || self.computer.outbox.iter().any(|r| r.command == command)
+                {
+                    // The server said the attempt is over, or has not answered.
+                    return Ok(did);
+                }
+                invariants::may_start(self, &command)?;
+                self.computer.journal.get_mut(&command).unwrap().launched = true;
+                let (message, attempt) = self.model.attempt_of[&command].clone();
+                self.model
+                    .known
+                    .get_mut(&message)
+                    .unwrap()
+                    .starts
+                    .push((attempt, command.clone()));
+                self.say(
+                    "runtime",
+                    format!("started message={message} attempt={attempt} command={command}"),
+                );
+            }
             Step::Run(command) => {
                 invariants::may_start(self, &command)?;
                 self.computer.advance(&command, Phase::Running, None);
+                self.computer.journal.get_mut(&command).unwrap().launched = true;
                 let (message, attempt) = self.model.attempt_of[&command].clone();
                 self.model
                     .known
@@ -1915,8 +1953,17 @@ impl<'a> World<'a> {
                         self.step(Step::Run(command)).await?;
                     }
                 }
+                for _ in 0..self.computer.outbox.len() {
+                    self.step(Step::Report { heard: true }).await?;
+                }
                 for command in self.computer.in_phase(Phase::Running) {
-                    if !self.computer.old && !self.computer.journal[&command].intends {
+                    if !self.computer.journal[&command].launched {
+                        self.step(Step::Launch(command)).await?;
+                    }
+                }
+                for command in self.computer.in_phase(Phase::Running) {
+                    let turn = &self.computer.journal[&command];
+                    if !self.computer.old && turn.launched && !turn.intends {
                         self.step(Step::Intend(command)).await?;
                     }
                 }
@@ -1924,6 +1971,9 @@ impl<'a> World<'a> {
                     self.step(Step::Report { heard: true }).await?;
                 }
                 for command in self.computer.in_phase(Phase::Running) {
+                    if !self.computer.journal[&command].launched {
+                        continue;
+                    }
                     if self.computer.old
                         || (self.computer.journal[&command].intends
                             && !self.computer.outbox.iter().any(|r| r.command == command))
@@ -1994,8 +2044,14 @@ impl<'a> World<'a> {
             .values()
             .map(|turn| {
                 format!(
-                    "{}:{:?}:{}:{:?}:{}:{}",
-                    turn.command, turn.phase, turn.acked, turn.asking, turn.intends, turn.told
+                    "{}:{:?}:{}:{:?}:{}:{}:{}",
+                    turn.command,
+                    turn.phase,
+                    turn.acked,
+                    turn.asking,
+                    turn.intends,
+                    turn.told,
+                    turn.launched
                 )
             })
             .collect();
