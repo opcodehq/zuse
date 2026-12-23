@@ -193,12 +193,12 @@ run("real stack: the web outbox sends, resends, queues, edits, moves, cancels an
   // A submit the server refuses is final: nothing is sent again, and the draft is back with the words.
   const submits = () => saved.replies.filter(item => item.call === "SubmitMessage").length;
   const sentBefore = submits();
-  const unknown = send("No computer has this agent.", "queue", { ...settings, harness: "no-such-agent" });
+  const unknown = send("No such agent exists.", "queue", { ...settings, harness: "no-such-agent" });
   await until("the refused message is a draft again", () => saved.drafts.some(draft => draft.row.messageId === unknown));
   show("refused submit", { reply: answerTo(unknown), why: saved.drafts.find(draft => draft.row.messageId === unknown)?.why });
   assert.equal(submits(), sentBefore + 1, "a refusal is not sent again");
-  assert.equal((answerTo(unknown)?.body as { reason?: string }).reason, "model-not-offered");
-  assert.match(saved.drafts.find(draft => draft.row.messageId === unknown)!.why, /\(model-not-offered\)$/);
+  assert.equal((answerTo(unknown)?.body as { reason?: string }).reason, "invalid");
+  assert.match(saved.drafts.find(draft => draft.row.messageId === unknown)!.why, /\(invalid\)$/);
   assert.equal(await read(unknown), undefined, "a refused message has no record");
 
   // A message naming a file the server does not hold.
