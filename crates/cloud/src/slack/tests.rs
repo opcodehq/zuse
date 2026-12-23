@@ -327,10 +327,7 @@ async fn slack_signed_retries_restart_accept_one_message_and_preserve_source() {
         .fetch_one(&pool)
         .await
         .unwrap();
-    let context = format!(
-        "task-command-v2:user-bob:{}:{}:queue:{command}",
-        CHAT.0, CHAT.1
-    );
+    let context = format!("task-command-v2:user-bob:{}:{}:queue:{command}", CHAT.0, CHAT.1);
     let payload: Value =
         serde_json::from_slice(&slack.master.open_api(&context, &sealed).unwrap()).unwrap();
     assert_eq!(payload["source"]["author"], "Ada Lovelace");
@@ -2841,7 +2838,10 @@ fn a_chat_app_never_sends_a_request_again_and_failures_read_by_cause() {
     };
     let status = |execution: Option<&str>, delivery: &str, code: Option<&str>| json!({"executionState":execution,"deliveryState":delivery,"errorCode":code,"createdAt":1});
     let interrupted = status(Some("cancelled"), "applied", Some("turn-interrupted"));
-    assert_eq!(task_end(&interrupted, false), TaskEnd::Failed(INTERRUPTED));
+    assert_eq!(
+        task_end(&interrupted, false),
+        TaskEnd::Failed(INTERRUPTED)
+    );
     // A person pressed Stop: theirs.
     assert_eq!(task_end(&interrupted, true), TaskEnd::Failed(STOPPED));
     for lost in [
