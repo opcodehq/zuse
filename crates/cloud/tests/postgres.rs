@@ -3825,9 +3825,8 @@ for line in sys.stdin:
         drop(messages);
         connection.closed.cancel();
         drop(connection);
-        // Fail the receipt commit after the engine took the message, and
-        // every step of its turn after that: this runtime dies having
-        // recorded neither a start nor an end of it.
+        // Fail every step of the message's turn and its receipt: this runtime
+        // dies having recorded neither a start nor an end of it.
         let db = rusqlite_for_acceptance(&db_path);
         db.execute_batch("CREATE TRIGGER fail_receipt BEFORE UPDATE OF acknowledgment ON zuse_cloud_command_receipts WHEN NEW.acknowledgment IS NOT NULL BEGIN SELECT RAISE(FAIL,'receipt failure fixture'); END; CREATE TRIGGER fail_progress BEFORE UPDATE OF state ON zuse_task_execution_progress WHEN NEW.state<>OLD.state BEGIN SELECT RAISE(FAIL,'progress failure fixture'); END;").unwrap();
         drop(db);
@@ -3858,13 +3857,9 @@ for line in sys.stdin:
             .unwrap();
         // The restarted runtime still holds the message it had taken and
         // not started: it runs it, as the same attempt, and it ends once.
-        // The other ending, a turn lost after it started, can't be built here:
-        // the stand-in agent's turn reports no start. It is held at the
-        // server by `message_record.rs`
-        // `a_runtime_that_restarts_after_its_start_was_taken_does_not_run_the_turn`.
         api.wait_attempts(
             "mailbox-receipt-gap",
-            json!([{"command":"mailbox-receipt-gap:1","state":"completed","error":null,"started":false}]),
+            json!([{"command":"mailbox-receipt-gap:1","state":"completed","error":null,"started":true}]),
             &log,
         )
         .await;
@@ -3872,6 +3867,38 @@ for line in sys.stdin:
         assert_eq!(
             (record["state"].as_str(), record["attempt"].as_i64()),
             (Some("finished"), Some(1)),
+            "{record}"
+        );
+        // The other side: the server took this turn's start, and the runtime
+        // dies before it recorded the end. It may have acted, so nothing runs
+        // it again: it is over as its first attempt and offers Retry.
+        let db = rusqlite_for_acceptance(&db_path);
+        db.execute_batch("CREATE TRIGGER fail_receipt BEFORE UPDATE OF acknowledgment ON zuse_cloud_command_receipts WHEN NEW.acknowledgment IS NOT NULL BEGIN SELECT RAISE(FAIL,'receipt failure fixture'); END; CREATE TRIGGER fail_end BEFORE UPDATE OF state ON zuse_task_execution_progress WHEN NEW.state NOT IN ('starting','running') BEGIN SELECT RAISE(FAIL,'progress failure fixture'); END;").unwrap();
+        drop(db);
+        api.send("session-bob", "mailbox-lost-turn", "Lose this turn")
+            .await;
+        let status = tokio::time::timeout(Duration::from_secs(15), recovered.wait())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!status.success(), "a turn it can't record must stop it");
+        let db = rusqlite_for_acceptance(&db_path);
+        db.execute_batch("DROP TRIGGER fail_receipt; DROP TRIGGER fail_end;")
+            .unwrap();
+        drop(db);
+        let mut recovered = guest_command(&api, &directory, &checkout, None, &log)
+            .spawn()
+            .unwrap();
+        api.wait_attempts(
+            "mailbox-lost-turn",
+            json!([{"command":"mailbox-lost-turn:1","state":"outcome-unknown","error":"runtime-process-lost","started":true}]),
+            &log,
+        )
+        .await;
+        let record = api.record("mailbox-lost-turn").await;
+        assert_eq!(
+            (record["state"].as_str(), record["attempt"].as_i64(), record["canRetry"].as_bool()),
+            (Some("interrupted"), Some(1), Some(true)),
             "{record}"
         );
         let connection = api.client().await;
