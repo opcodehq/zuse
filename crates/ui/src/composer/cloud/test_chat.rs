@@ -65,25 +65,29 @@ impl Chat {
         let target = self
             .composer
             .read_with(cx, |c, _| c.native_cloud_target().cloned().unwrap());
-        self.composer = cx.new(|cx| Composer::new(self.state.clone(), cx));
-        // The chat's own state went with its view.
-        self.state.update(cx, |state, _| {
-            for id in state
-                .pending_echoes()
-                .iter()
-                .map(|echo| echo.id.clone())
-                .collect::<Vec<_>>()
-            {
-                state.remove_echo("session", &id);
-            }
+        // Closed first: another workspace's composer is in front meanwhile.
+        self.composer = cx.new(|cx| {
+            let elsewhere = cx.new(|_| crate::state::AppState::new());
+            Composer::new(elsewhere, cx)
         });
         self.settle(cx);
-        self.composer.update(cx, |c, cx| {
-            let config = json!({"agent":"codex","model":"gpt-6.1-sol",
-                "runtimeMode":"full-access","queueRunSelectionVersion":1});
-            c.set_cloud_task(target, config, cx);
-            c.sync_draft_disk(cx);
+        cx.update(|cx| {
+            // The chat's own state went with its view.
+            self.state.update(cx, |state, _| {
+                let shown = state.pending_echoes().iter().map(|echo| echo.id.clone());
+                for id in shown.collect::<Vec<_>>() {
+                    state.remove_echo("session", &id);
+                }
+            });
+            // Bound at once, as the app does: its drafts go by its computer.
+            self.composer = cx.new(|cx| Composer::new(self.state.clone(), cx));
+            self.composer.update(cx, |c, cx| {
+                let config = json!({"agent":"codex","model":"gpt-6.1-sol",
+                    "runtimeMode":"full-access","queueRunSelectionVersion":1});
+                c.set_cloud_task(target, config, cx);
+            });
         });
+        self.composer.update(cx, |c, cx| c.sync_draft_disk(cx));
         self.asked(methods::WATCH_MESSAGES, cx)
     }
     /// The same chat on this computer's own engine.
