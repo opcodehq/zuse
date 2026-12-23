@@ -118,7 +118,8 @@ impl RuntimeControl {
         if !transitions::dismiss_tx(&mut **tx, id, session, command, now).await? {
             return Err(error("cloud_task_unknown_outcome_not_found"));
         }
-        // Nothing asks for its files again (`assets/release.rs`).
+        // Its files stay for the message those apps send next with them,
+        // until they expire (`assets/release.rs`).
         self.settle_command_assets_tx(tx, id, command, now).await?;
         Ok(json!({"reviewed":true,"interruptedCommandId":command}))
     }
@@ -203,6 +204,23 @@ impl RuntimeControl {
                     json!(FailureClass::from_error_code(item["error_code"].as_str()));
             }
             result.push(value);
+        }
+        // Those apps read an attempt its computer has not taken yet, behind
+        // an interrupted message that shows its notice, as held until a
+        // person reviews that message. Nothing is held for that: it reads as
+        // starting.
+        let notice = result
+            .iter()
+            .filter(|row| row["executionState"] == "outcome-unknown")
+            .filter(|row| row["unknownReviewed"] == false)
+            .filter_map(|row| row["createdAt"].as_i64())
+            .min();
+        if let Some(notice) = notice {
+            for row in &mut result {
+                if row["executionState"] == "queued" && row["createdAt"].as_i64() >= Some(notice) {
+                    row["executionState"] = json!("starting");
+                }
+            }
         }
         Ok(result)
     }
