@@ -147,7 +147,7 @@ function ItemView(props: { item: Item; entry: SessionMessageEntry; ctx: EntryCon
   const group: GroupContext = { harness: () => props.ctx.harness(), model: () => props.ctx.model?.() };
   const streaming = () => props.entry.status === "streaming";
   return (
-    <div class="t-item" data-kind={props.item.kind}>
+    <div class="t-item" data-kind={props.item.kind} data-part={props.item.kind === "text" ? props.item.part.id : undefined}>
       <Switch>
         <Match when={props.item.kind === "text" && props.item}>
           {(it) => <TextItem part={it().part} live={streaming()} ctx={props.ctx} />}

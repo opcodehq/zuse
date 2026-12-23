@@ -1,6 +1,7 @@
 // The chat transcript: conversation tabs, a virtualized message list that sticks to the bottom while it streams,
 // the outline rail, "Jump to latest", and the docked answer surface for the agent's open request.
 import { registerShortcut } from "@/core/keys";
+import { messageTarget } from "@/core/messageTarget";
 import type { SessionMessageEntry } from "@/core/protocol";
 import { state } from "@/core/store";
 import { openChat, view } from "@/core/view";
@@ -89,7 +90,8 @@ function ChatTranscript(props: { chatId: string }) {
     if (!selectionSnapshot()) setSelectionSnapshot(snapshotStore(messages()));
   };
   // Keyed by chat above, so the chat never changes under this component.
-  const saved = untrack(() => viewports.get(props.chatId));
+  // A search result opens at its message instead of where the chat was left.
+  const saved = untrack(() => (messageTarget()?.chatId === props.chatId ? undefined : viewports.get(props.chatId)));
   const [pinned, setPinned] = createSignal(saved?.pinned ?? true);
   const [jump, setJump] = createSignal(false);
   const [width, setWidth] = createSignal(0);

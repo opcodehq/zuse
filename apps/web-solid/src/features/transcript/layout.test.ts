@@ -6,7 +6,7 @@ import type { MessagePart, SessionMessageEntry } from "@/core/protocol";
 
 // The transcript model re-exports a harness icon helper, whose module needs the Solid JSX compiler; bun has none.
 mock.module("@/ui/harness", () => ({ harnessIcon: () => "" }));
-const { buildItems, foldsTurn } = await import("./layout");
+const { buildItems, foldedText, foldsTurn } = await import("./layout");
 
 const filledOf = (parts: readonly MessagePart[]) =>
   parts.map((part) => (part.kind === "text" || part.kind === "reasoning" ? part.text.trim().length > 0 : true));
@@ -28,4 +28,21 @@ test("uiBlock and visual keep their position relative to the reply when a turn s
 
   assert.deepEqual(liveItems.map((item) => item.kind), ["group", "uiBlock", "visual", "text"]);
   assert.deepEqual(settledItems.map((item) => item.kind), ["fold", "uiBlock", "visual", "text"]);
+});
+
+test("text before the closing reply is folded once its turn settles", () => {
+  const parts: MessagePart[] = [
+    { id: "note", kind: "text", text: "Looking first." },
+    { id: "t1", kind: "tool", call: { kind: "exec", name: "exec", command: "ls" }, resolved: true },
+    { id: "a", kind: "text", text: "Found it." },
+    { id: "b", kind: "text", text: "Fixed." },
+    { id: "blank", kind: "text", text: "\n" },
+  ];
+  const settled: SessionMessageEntry = { id: "m1", role: "assistant", deviceId: "local", createdAt: 0, status: "complete", parts };
+  const shown = (part: string) => !foldedText(settled, part);
+  assert.deepEqual(["note", "a", "b", "missing"].map(shown), [false, true, true, true]);
+  // The same parts the settled layout leaves outside its fold.
+  const items = buildItems(settled.id, parts, filledOf(parts), false, true);
+  assert.deepEqual(items.flatMap((item) => (item.kind === "text" ? [item.part.id] : [])), ["a", "b"]);
+  assert.equal(foldedText({ ...settled, status: "streaming" }, "note"), false);
 });
