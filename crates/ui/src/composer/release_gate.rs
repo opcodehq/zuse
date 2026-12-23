@@ -23,15 +23,15 @@ impl Composer {
         Some(format!("{title}: {}", tray::send_failure_detail(message)))
     }
 
+    /// What the row about a message that ended badly says.
+    pub(crate) fn gate_outcome(&self) -> Option<String> {
+        self.cloud_outcome_title().map(str::to_owned)
+    }
+
     /// The failed turn the tray offers to retry: its message as shown.
     pub(crate) fn gate_failed_turn(&self, cx: &App) -> Option<String> {
         let (_, message) = tray::latest_transcript_error(&self.state.read(cx).transcript)?;
         (!self.run_live(cx)).then_some(message)
-    }
-
-    /// What the row about a message that ended badly says.
-    pub(crate) fn gate_outcome(&self) -> Option<String> {
-        self.cloud_outcome_title().map(str::to_owned)
     }
 
     /// Attach `paths` as the paperclip and a drop do.

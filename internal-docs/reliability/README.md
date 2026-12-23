@@ -58,11 +58,10 @@ Status counts come from each file's Invariants table:
 | **Total (excluding reconnect)** | | **174** | **87** | **50** | **37** |
 | **Total (excluding reconnect)** | | **175** | **87** | **51** | **37** |
 | **Total (excluding reconnect)** | | **177** | **87** | **53** | **37** |
-| **Total (excluding reconnect)** | | **180** | **87** | **56** | **37** |
-| **Total (excluding reconnect)** | | **185** | **87** | **61** | **37** |
-| **Total (excluding reconnect)** | | **190** | **87** | **66** | **37** |
 | **Total (excluding reconnect)** | | **185** | **87** | **61** | **37** |
 | **Total (excluding reconnect)** | | **194** | **87** | **70** | **37** |
+| **Total (excluding reconnect)** | | **199** | **87** | **75** | **37** |
+| **Total (excluding reconnect)** | | **200** | **87** | **75** | **38** |
 
 Open work that will flip rows from Missing to Tested when it merges:
 
