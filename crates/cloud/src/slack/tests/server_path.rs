@@ -123,9 +123,18 @@ async fn a_thread_on_a_computer_from_before_server_messages_is_told_so() {
         .await
         .unwrap();
     ingress(&slack, MENTION).await;
-    for _ in 0..3 {
+    for _ in 0..2 {
         step(&slack, "Ev_MENTION").await;
     }
+    // The refusal ends the step, and is what the thread is told next.
+    sqlx::query("UPDATE zuse_rust_slack_jobs SET next_at=0 WHERE event_id='Ev_MENTION'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        slack.work_once().await.unwrap_err().code,
+        "server_command_admission_update_required"
+    );
     step(&slack, "Ev_MENTION").await;
     assert_eq!(phase(&pool, "Ev_MENTION").await, "done");
     let kept: i64 = sqlx::query_scalar("SELECT (SELECT COUNT(*) FROM zuse_rust_mailbox_commands)+(SELECT COUNT(*) FROM zuse_rust_task_command_queue)")
