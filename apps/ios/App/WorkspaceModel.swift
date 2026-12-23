@@ -196,6 +196,8 @@ private struct CloudLaunch {
   @ObservationIgnored private var outboxListed: [String: Task<Void, Error>] = [:]
   /// How often the senders were ended: what began before the last time starts none again.
   @ObservationIgnored private var outboxStops = 0
+  /// Chats already looked through, this launch, for what an earlier version left unsent.
+  @ObservationIgnored private var adopted = Set<String>()
   /// Ids the open chat shows already: in its transcript, or as a record of the server's.
   private var shownIDs: Set<String> {
     Set(transcript.messages.suffix(500).flatMap { [$0.id, $0.content["_entryId"].string ?? ""] })
@@ -965,6 +967,7 @@ private struct CloudLaunch {
         guard account.generation == accountGeneration, catalogRequest == request else { return }
         if let cached {
           cloudChats = (try? cached["chats"].decode([CloudChat].self)) ?? []
+          Task { await adoptPending(stops) }
           // Computers are the account's; switching workspaces doesn't go back to older ones.
           if environments.isEmpty {
             environments = (try? cached["environments"].decode([RemoteEnvironment].self)) ?? []
@@ -990,6 +993,7 @@ private struct CloudLaunch {
     switch chatsResult {
     case .success(let rows):
       cloudChats = rows
+      Task { await adoptPending(stops) }
       cloudCatalogProblem = nil
     case .failure(let failure):
       account.recordAuthenticationFailure(failure)
@@ -2334,10 +2338,24 @@ private struct CloudLaunch {
       await outbox.start()
     }
   }
+  /// What an earlier version of the app left unsent in the listed cloud chats goes out under
+  /// the ids it had, at launch: no chat needs to be opened for it.
+  private func adoptPending(_ stops: Int) async {
+    for chat in cloudChats {
+      for sessionID in Set([chat.initialSessionId, chat.sessionID])
+      where outboxStops == stops && adopted.insert(chat.workspaceId + "/" + sessionID).inserted {
+        guard let archive = try? makeArchive(for: .cloud(chat.workspaceId), existing: true),
+          (try? await archive.adoptPending(sessionID, workspaceID: chat.workspaceId)) == true
+        else { continue }
+        await (try? await messageOutbox(chat.workspaceId, archive: archive))?.start()
+      }
+    }
+  }
   /// Ends every sender: the account is leaving this device, or (in a test) the app is.
   func stopOutboxes() async {
     queueTask?.cancel()
     outboxStops += 1
+    adopted = []
     let stopped = Array(outboxes.values)
     outboxes = [:]
     outboxListed = [:]

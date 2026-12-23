@@ -287,14 +287,23 @@ private struct Bench {
   #expect(saved.outbox?.isEmpty == true && saved.draft == "")
 }
 
-@Test func messagesOfAnEarlierVersionGoOutUnderTheirOwnIds() async throws {
+@Test func messagesOfTheReleasedAppGoOutUnderTheirOwnIds() async throws {
   let bench = try Bench()
-  try await bench.store.enqueue(PendingMessage(sessionID: "s", text: "Old", messageID: "old-1"))
-  try await bench.store.adoptPending("s", workspaceID: "w")
+  // The file 0.29.4 kept for a cloud chat, as it stored it.
+  let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+    .deletingLastPathComponent().appendingPathComponent(
+      "Fixtures/released-0.29.4-cloud-session.json")
+  let released = try JSONDecoder().decode(SessionArchive.self, from: Data(contentsOf: file))
+  try await bench.store.save(released, sessionID: "s")
+  #expect(try await bench.store.adoptPending("s", workspaceID: "w"))
+  #expect(try await !bench.store.adoptPending("s", workspaceID: "w"))
+  let row = try #require(try await bench.rows().first)
+  #expect(row.messageID == "1B9D6BCD-BBFD-4B2D-9B5D-AB8DFBBD4BED" && row.followUp)
+  #expect(row.text == "Sent by the released app" && row.attachments.count == 1)
   await bench.outbox().start()
   try await bench.quiet()
   let saved = try await bench.store.load("s")
-  #expect(bench.fake.accepted == ["old-1"] && saved.pending.isEmpty)
+  #expect(bench.fake.accepted == [row.messageID] && saved.pending.isEmpty)
 }
 
 private final class Gate: @unchecked Sendable {

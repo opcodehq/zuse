@@ -50,8 +50,18 @@ import ZuseCore
       }
     }
 
+    /// The account's chat list, once a test gives one.
+    var chats: String? {
+      get { lock.withLock { listed } }
+      set { lock.withLock { listed = newValue } }
+    }
+    private var listed: String?
+
     func handle(_ request: URLRequest) -> (Int, String)? {
       let path = request.url?.path ?? ""
+      if path == "/v1/cloud/workspaces", request.httpMethod == "GET", let chats {
+        return (200, #"{"workspaces":[\#(chats)]}"#)
+      }
       if path.hasSuffix("/task-history") {
         // What an older server put here is nobody's to read any more.
         return (
@@ -293,6 +303,33 @@ import ZuseCore
     try await until("its row goes") { try await self.saved(reopened).outbox?.isEmpty == true }
     XCTAssertNil(reopened.selectedSession, "still nothing open")
     XCTAssertEqual(Set(cloud.submits).count, 1)
+  }
+
+  func testAMessageTheReleasedAppLeftIsSentAtLaunchWithoutItsChatBeingOpened() async throws {
+    // What 0.29.4 saved for a cloud chat whose message never got an answer.
+    let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+      .deletingLastPathComponent().appendingPathComponent(
+        "Tests/Fixtures/released-0.29.4-cloud-session.json")
+    let released = try JSONDecoder().decode(SessionArchive.self, from: Data(contentsOf: file))
+    XCTAssertEqual(released.pending.count, 1)
+    let archive = try model.makeArchive(for: .cloud("w"))
+    for message in released.pending { try await archive.enqueue(message) }
+    cloud.chats =
+      #"{"workspaceId":"w","projectId":"p","chatId":"c","initialSessionId":"s","state":"running"}"#
+    let launched = WorkspaceModel()
+    defer { Task { await launched.stopOutboxes() } }
+    await launched.refreshCloud(reportErrors: false)
+    try await until("sends it") { cloud.accepted == released.pending.map(\.messageID) }
+    try await until("nothing is left") {
+      let saved = try await self.saved(launched)
+      return saved.pending.isEmpty && saved.outbox?.isEmpty == true
+    }
+    XCTAssertNil(launched.selectedSession, "no chat was opened")
+    try await Task.sleep(for: .milliseconds(500))
+    XCTAssertEqual(cloud.accepted.count, 1, "delivered once")
+    XCTAssertEqual(Set(cloud.submits).count, 1)
+    XCTAssertTrue(cloud.submits[0].contains("/home/zuse/uploads/notes.txt"), "with its file")
+    XCTAssertTrue(cloud.submits[0].contains(#""intent":"queue""#), "as a follow-up")
   }
 
   func testARefusalLooksDifferentFromUncertainty() async throws {

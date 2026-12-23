@@ -1,0 +1,25 @@
+{
+  "attachments": [],
+  "draft": "",
+  "messages": [],
+  "pending": [
+    {
+      "id": "6E0F4C1B-58A7-4C55-9A0B-0D6C1A2B3C4D",
+      "messageID": "1B9D6BCD-BBFD-4B2D-9B5D-AB8DFBBD4BED",
+      "sessionID": "s",
+      "text": "Sent by the released app",
+      "input": {
+        "text": "Sent by the released app",
+        "attachments": [{ "path": "/home/zuse/uploads/notes.txt" }],
+        "fileRefs": [],
+        "skillRefs": [],
+        "annotations": []
+      },
+      "modelOptions": { "reasoning": "high" },
+      "createdAt": 788184000.5,
+      "delivery": "uncertain",
+      "followUp": true
+    }
+  ],
+  "savedAt": 788184001.25
+}

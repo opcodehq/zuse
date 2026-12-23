@@ -137,9 +137,12 @@ extension ArchiveStore {
     try save(record, sessionID: row.sessionID)
   }
   /// Messages an earlier version of the app left in a cloud chat go out under the ids they had.
-  public func adoptPending(_ sessionID: String, workspaceID: String) throws {
+  /// True when there were any.
+  @discardableResult public func adoptPending(_ sessionID: String, workspaceID: String) throws
+    -> Bool
+  {
     var record = try load(sessionID)
-    guard !record.pending.isEmpty else { return }
+    guard !record.pending.isEmpty else { return false }
     try index(sessionID, has: true)
     let rows = record.pending.compactMap { message in
       try? OutboxRow(
@@ -151,6 +154,7 @@ extension ArchiveStore {
     record.outbox = (record.outbox ?? []) + rows
     record.pending = []
     try save(record, sessionID: sessionID)
+    return true
   }
   /// On the account's own store: the workspaces that have had messages to send, each with the
   /// organization it is in. Written before a workspace's first row, so a launch finds them all.
