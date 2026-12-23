@@ -74,6 +74,8 @@ pub(super) struct Seen {
     /// Its current attempt reported that it runs.
     pub ran: bool,
     pub position: i64,
+    /// The server gave its current attempt to a computer.
+    pub leased: bool,
     pub row: Value,
 }
 
@@ -98,7 +100,7 @@ impl Snapshot {
             .execute(&mut *tx)
             .await
             .unwrap();
-        let rows: Vec<(Value, Option<Value>)> = sqlx::query_as("SELECT to_jsonb(q),to_jsonb(e) FROM zuse_rust_task_command_queue q LEFT JOIN zuse_rust_task_command_execution e ON e.workspace_id=q.workspace_id AND e.command_id=q.claimed_command_id WHERE q.workspace_id=$1 ORDER BY q.created_at,q.message_id")
+        let rows: Vec<(Value, Option<Value>, Option<bool>)> = sqlx::query_as("SELECT to_jsonb(q),to_jsonb(e),(SELECT c.ever_leased FROM zuse_rust_mailbox_commands c WHERE c.workspace_id=q.workspace_id AND c.command_id=q.claimed_command_id) FROM zuse_rust_task_command_queue q LEFT JOIN zuse_rust_task_command_execution e ON e.workspace_id=q.workspace_id AND e.command_id=q.claimed_command_id WHERE q.workspace_id=$1 ORDER BY q.created_at,q.message_id")
             .bind(&ids.workspace).fetch_all(&mut *tx).await.unwrap();
         let strays: Vec<String> = sqlx::query_scalar("SELECT e.command_id FROM zuse_rust_task_command_execution e WHERE e.workspace_id=$1 AND e.message_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM zuse_rust_task_command_queue q WHERE q.workspace_id=e.workspace_id AND q.session_id=e.session_id AND (q.message_id=e.message_id OR q.claimed_command_id=e.command_id)) ORDER BY 1")
             .bind(&ids.workspace).fetch_all(&mut *tx).await.unwrap();
@@ -123,7 +125,7 @@ impl Snapshot {
         tx.commit().await.unwrap();
         let mut messages = BTreeMap::new();
         let mut doubled = vec![];
-        for (row, attempt) in rows {
+        for (row, attempt, leased) in rows {
             let id = row["message_id"].as_str().unwrap_or_default().to_owned();
             let text = |value: &Value| value.as_str().map(str::to_owned);
             let seen = Seen {
@@ -137,6 +139,7 @@ impl Snapshot {
                 notice: attempt.as_ref().is_some_and(|a| a["notice_open"] == true),
                 ran: attempt.as_ref().is_some_and(|a| !a["started_at"].is_null()),
                 position: row["position"].as_i64().unwrap_or(0),
+                leased: leased == Some(true),
                 row,
             };
             if messages.insert(id.clone(), seen).is_some() {
@@ -185,6 +188,9 @@ pub(super) struct Known {
     pub starts: Vec<(i64, String)>,
     /// Attempts whose turn made a tool call or output.
     pub acted: BTreeSet<i64>,
+    /// Attempts the server was told acted: a report that says so was taken,
+    /// or one of a running turn from a computer that does not say.
+    pub told: BTreeSet<i64>,
     /// The computer ran a turn of it to its end.
     pub finished: bool,
     /// Computer starts the server made while it was waiting.
@@ -240,6 +246,28 @@ fn legal(from: S, to: S) -> bool {
 }
 
 impl Model {
+    /// Whether `attempt` of `id` acted. The plan's I4 means what the turn
+    /// did; its retry rule reads what the server was told. While they differ
+    /// (`Gap::ActedUnreported`) the model follows the rule.
+    pub(super) fn acted(&self, id: &str, attempt: i64) -> bool {
+        self.known.get(id).is_some_and(|known| {
+            if gaps::open(Gap::ActedUnreported) {
+                known.told.contains(&attempt)
+            } else {
+                known.acted.contains(&attempt)
+            }
+        })
+    }
+    /// The last attempt of `id` that acted, by the same reading.
+    pub(super) fn last_acted(&self, id: &str) -> Option<i64> {
+        let known = self.known.get(id)?;
+        if gaps::open(Gap::ActedUnreported) {
+            known.told.iter().max().copied()
+        } else {
+            known.acted.iter().max().copied()
+        }
+    }
+
     pub(super) fn automatic_retries(&self, id: &str, attempt: i64) -> i64 {
         attempt - 1 - self.known.get(id).map_or(0, |known| known.retries_asked)
     }
@@ -253,12 +281,7 @@ impl Model {
         ran: bool,
     ) -> bool {
         let lost = cause.is_some_and(|cause| LOST.contains(&cause));
-        let did_nothing = gaps::open(Gap::RetryRule)
-            || !ran
-            || !self
-                .known
-                .get(id)
-                .is_some_and(|known| known.acted.contains(&attempt));
+        let did_nothing = gaps::open(Gap::RetryRule) || !ran || !self.acted(id, attempt);
         lost && did_nothing && self.automatic_retries(id, attempt) < 3
     }
 
@@ -509,9 +532,7 @@ impl Model {
                 let asked = known.retries_asked > 0;
                 let revived = known.cancelled && gaps::open(Gap::CancelReceipt);
                 let ahead = match (waits.attempt > 1, left.attempt > 1) {
-                    (true, true) => {
-                        accepted(other) < accepted(id) && !gaps::open(Gap::RetryOrder)
-                    }
+                    (true, true) => accepted(other) < accepted(id) && !gaps::open(Gap::RetryOrder),
                     (true, false) => {
                         !self.known[id].moved
                             && !(self.rearranged && gaps::open(Gap::RetryKeepsPlace))
@@ -561,13 +582,32 @@ impl Model {
             if !self.plan {
                 return Err("I6: the server started the computer without a plan".into());
             }
-            for id in waiting {
-                let known = self.known.get_mut(id).unwrap();
-                known.wakes += 1;
-                if known.wakes > 3 && !gaps::open(Gap::WakeRule) {
+            // Each start uses one wake of every message it was for. Which
+            // those are is the server's count on the row; a start that no
+            // waiting message is counted for is a start for none.
+            let used = |snapshot: &Snapshot, id: &String| {
+                snapshot
+                    .messages
+                    .get(id)
+                    .and_then(|seen| seen.row["wake_attempts"].as_i64())
+                    .unwrap_or(0)
+            };
+            let counted: Vec<&String> = waiting
+                .into_iter()
+                .filter(|id| used(after, id) > used(before, id))
+                .collect();
+            if counted.is_empty() {
+                return Err(
+                    "I6: the server started the computer and counted the wake for no unstarted message"
+                        .into(),
+                );
+            }
+            for id in counted {
+                let wakes = used(after, id);
+                self.known.get_mut(id).unwrap().wakes = wakes as u32;
+                if wakes > 3 && !gaps::open(Gap::WakeRule) {
                     return Err(format!(
-                        "I6: the computer was started {} times for {id}; the rule stops at 3",
-                        known.wakes
+                        "I6: the computer was started {wakes} times for {id}; the rule stops at 3"
                     ));
                 }
             }

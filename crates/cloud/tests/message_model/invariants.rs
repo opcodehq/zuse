@@ -70,7 +70,10 @@ pub(super) fn as_sent(world: &World<'_>, command: &str) -> Result<(), String> {
             turn.plan
         ));
     }
-    if *attempt > 1 && !world.computer.old && !turn.cut_off && known.acted.contains(&(attempt - 1))
+    if *attempt > 1
+        && !world.computer.old
+        && !turn.cut_off
+        && world.model.acted(message, attempt - 1)
     {
         return Err(format!(
             "retry: attempt {attempt} of {message} follows one that acted and is not sent as a continuation (cutOff)"
@@ -97,7 +100,7 @@ pub(super) fn may_start(world: &World<'_>, command: &str) -> Result<(), String> 
         ));
     }
     if !gaps::open(Gap::RetryRule)
-        && let Some(acted) = known.acted.iter().max()
+        && let Some(acted) = world.model.last_acted(message)
         && known.retries_asked == 0
     {
         return Err(format!(
@@ -164,15 +167,9 @@ pub(super) fn act_answered(
             S::Started | S::Finished | S::Failed | S::Interrupted
         )
     });
-    // A computer was handed this attempt: from then on it is the computer's,
-    // and the server cannot know that it will not start.
-    let handed = was.is_some_and(|seen| {
-        world
-            .model
-            .attempt_of
-            .values()
-            .any(|(id, attempt)| id == message && *attempt == seen.attempt)
-    });
+    // The server gave this attempt to a computer: from then on it is the
+    // computer's, and the server cannot know that it will not start.
+    let handed = was.is_some_and(|seen| seen.leased);
     match reply {
         server::Reply::None(_) => Ok(()),
         server::Reply::Receipt(receipt) => {
@@ -402,12 +399,13 @@ pub(super) async fn at_rest(world: &World<'_>) -> Result<(), String> {
             S::Sealed | S::Waiting => {
                 let asleep = lifecycle::machine(&snapshot.workspace) != Machine::Up;
                 let behind = seen.state == S::Waiting && first_waiting.as_ref() != Some(id);
+                let wakes = seen.row["wake_attempts"].as_i64().unwrap_or(0);
                 let wake_spent = if gaps::open(Gap::WakeRule)
                     || (seen.state == S::Sealed && gaps::open(Gap::SealedWake))
                 {
-                    known.wakes >= 1
+                    wakes >= 1
                 } else {
-                    known.wakes >= 3
+                    wakes >= 3
                 };
                 let justified = !world.model.plan || behind || (asleep && wake_spent);
                 if !justified {
@@ -416,7 +414,7 @@ pub(super) async fn at_rest(world: &World<'_>) -> Result<(), String> {
                         seen.state,
                         seen.held,
                         lifecycle::machine(&snapshot.workspace),
-                        known.wakes
+                        wakes
                     ));
                 }
                 if seen.state == S::Waiting && !behind && seen.held.is_none() {

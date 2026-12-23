@@ -43,10 +43,19 @@ pub(super) enum Gap {
     /// looks at a sealed message on a timer: when that start fails it stays
     /// sealed on a sleeping computer after one wake.
     SealedWake,
+    /// I4: an attempt that acted never runs again by itself. The retry rule
+    /// reads the last report the server took; a turn that acted and whose
+    /// computer was lost before that report arrived runs again.
+    ActedUnreported,
 }
 
 /// Empty when the server branch implements the plan.
-pub(super) const OPEN: &[Gap] = &[Gap::FileExpiry, Gap::RetryOrder, Gap::SealedWake];
+pub(super) const OPEN: &[Gap] = &[
+    Gap::FileExpiry,
+    Gap::RetryOrder,
+    Gap::SealedWake,
+    Gap::ActedUnreported,
+];
 
 /// Named cases that fail today because of an open gap: the case, the finding
 /// reported to the server stream, and words its failure must contain. A

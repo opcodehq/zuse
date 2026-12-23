@@ -1138,6 +1138,19 @@ impl<'a> World<'a> {
                     let (message, _) = self.model.attempt_of[&report.command].clone();
                     self.model.known.get_mut(&message).unwrap().finished = true;
                 }
+                let faulted = answer.as_ref().err().map(String::as_str) == Some("fault_after_write");
+                let taken = faulted || answer.as_ref().is_ok_and(|taken| taken["superseded"] != true);
+                let says_acted = match report.acted {
+                    Some(acted) => acted,
+                    None => !matches!(
+                        report.state,
+                        wire::ExecutionState::Queued | wire::ExecutionState::Starting
+                    ),
+                };
+                if taken && says_acted {
+                    let (message, attempt) = self.model.attempt_of[&report.command].clone();
+                    self.model.known.get_mut(&message).unwrap().told.insert(attempt);
+                }
                 let made = if heard {
                     self.computer.reported(&answer)
                 } else {
