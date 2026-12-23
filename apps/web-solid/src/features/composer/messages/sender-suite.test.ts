@@ -23,7 +23,7 @@ let base = "";
 const HANG = new Promise<never>(() => {});
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 const post = (path: string, body: unknown = {}) => fetch(`${base}${path}`, { method: "POST", body: JSON.stringify(body) }).then(reply => { assert.equal(reply.status, 200, path); });
-const log = async () => (await (await fetch(`${base}/__fake/log`)).json()) as Log;
+const fakeLog = async () => (await (await fetch(`${base}/__fake/log`)).json()) as Log;
 async function until<T>(what: string, check: () => Promise<T | false> | T | false): Promise<T> {
   for (const stop = Date.now() + 10_000; ; await sleep(15)) {
     const found = await check();
@@ -51,6 +51,8 @@ async function run(scenario: Scenario, killAfter: number | null) {
   let online = true;
   let back: (() => void)[] = [];
   let page = open("ws-1");
+  /** What the server saw of this run. A request of an earlier run's dead page can still arrive after the reset. */
+  const log = async () => { const seen = await fakeLog(); const mine = new Set([...ids.values()].map(value => value.id)); return { ...seen, accepted: seen.accepted.filter(item => mine.has(item.messageId)), cancelledUnseen: seen.cancelledUnseen.filter(id => mine.has(id)) }; };
 
   function open(workspace: string) {
     const here = { workspace, alive: true, stop: new AbortController(), box: null as unknown as Outbox };
@@ -71,8 +73,9 @@ async function run(scenario: Scenario, killAfter: number | null) {
       act: (conversation, messageId, bytes) => ask("POST", conversation, `/${messageId}/act`, bytes),
       read: (conversation, since) => ask("GET", conversation, since === null ? "" : `?since=${since}`),
       upload: async row => {
-        if (!here.alive) return HANG;
         if (!online) throw new Error("offline");
+        await sleep(0);
+        if (!here.alive) return HANG;
         return Promise.all(saved.files.get(row.messageId)!.map(async file => {
           const reply = await fetch(`${base}/uploads/${file.name}`, { method: "PUT", body: new Uint8Array(file.bytes), signal: here.stop.signal });
           if (reply.status !== 200) throw new Error(`upload ${reply.status}`);
