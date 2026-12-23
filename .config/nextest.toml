@@ -2,6 +2,12 @@
 # A test that runs past a minute is hung, not slow: kill it and say which one.
 slow-timeout = { period = "15s", terminate-after = 4 }
 
+[[profile.default.overrides]]
+# A model seed that fails once and passes again is a finding, never flaky: no
+# profile retries it (the ci profile says the same below).
+filter = 'package(zuse-cloud) & test(message_model)'
+retries = 0
+
 [profile.ci]
 # One retry: a test that fails and then passes is reported as FLAKY in the
 # log instead of failing the whole run. A test that fails twice still fails.
