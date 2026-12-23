@@ -326,8 +326,71 @@ fn open_cloud_here(
         .update(cx, |state, _| state.draft_home = Some(home("work")));
     chat.composer
         .update(cx, |composer, cx| composer.sync_draft_disk(cx));
-    chat.settle(cx);
+    chat.wait(ENGINE_LOOK, cx);
     (chat, here)
+}
+
+/// A message written before a crash goes out at the next start, as soon as
+/// this computer's engine is there, though no window shows its chat.
+#[gpui::test]
+fn a_message_left_by_a_crash_goes_out_with_no_window_open(cx: &mut TestAppContext) {
+    use serde_json::{Value, json};
+    use zuse_protocol::methods;
+    let dir = tempfile::tempdir().unwrap();
+    launch(dir.path(), cx);
+    let mut chat = open_cloud(cx);
+    chat.send("Ship it", false, cx);
+    let (_, sent) = chat.handed_over(cx);
+    assert_eq!(messages(dir.path()), 1);
+
+    // It crashes here. The next run has this computer's engine and no window.
+    launch(dir.path(), cx);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let (send, mut requests) = tokio::sync::mpsc::channel::<String>(64);
+    let (replies, answers) = tokio::sync::mpsc::channel::<String>(64);
+    let here = {
+        let _entered = runtime.enter();
+        let engine =
+            crate::state::EngineHandle::from_test_client(zuse_rpc::RpcClient::new(send, answers));
+        cx.new(|_| {
+            let mut state = AppState::new();
+            state.set_test_engine(engine);
+            state
+        })
+    };
+    cx.update(|cx| cx.set_global(crate::computers::ThisComputer(here.downgrade())));
+    let settle = |cx: &mut TestAppContext| {
+        for _ in 0..8 {
+            cx.run_until_parked();
+            runtime.block_on(async { tokio::task::yield_now().await });
+        }
+        cx.run_until_parked();
+    };
+    let mut asked = |cx: &mut TestAppContext| -> Vec<Value> {
+        settle(cx);
+        std::iter::from_fn(|| requests.try_recv().ok())
+            .map(|line| serde_json::from_str::<Value>(line.trim()).unwrap())
+            .filter(|request| request["method"] == methods::OUTBOX_SEND)
+            .collect()
+    };
+    cx.executor().advance_clock(ENGINE_LOOK);
+    let handed = asked(cx);
+    assert_eq!(handed.len(), 1, "{handed:?}");
+    let params = &handed[0]["params"];
+    assert_eq!(params["submit"]["messageId"], sent.submit.message_id);
+    assert_eq!(params["submit"]["content"]["text"], "Ship it");
+    let frame = json!({"id": handed[0]["id"], "ok": params});
+    runtime
+        .block_on(replies.send(format!("{frame}\n")))
+        .unwrap();
+    settle(cx);
+    assert_eq!(messages(dir.path()), 0);
+    // Once: nothing asks again.
+    cx.executor().advance_clock(ENGINE_LOOK * 5);
+    assert!(asked(cx).is_empty());
 }
 
 /// The app stops between the engine saving a message and the app hearing so.

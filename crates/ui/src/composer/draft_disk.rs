@@ -62,6 +62,8 @@ const SENT_FILES: &str = "out";
 const VERSION: u32 = 1;
 const CANVAS: &str = "canvas-";
 /// How long typing goes on before it is saved.
+/// How often the start looks for this computer's engine.
+const ENGINE_LOOK: Duration = Duration::from_secs(1);
 const SAVE_AFTER: Duration = Duration::from_millis(500);
 const MAX_RECORD_BYTES: u64 = 16 * 1024 * 1024;
 /// The pasted files one draft keeps copies of; the rest come back as missing.
@@ -133,6 +135,14 @@ pub(crate) fn init(data_dir: &Path, cx: &mut App) {
     cx.background_executor()
         .spawn(async move { sweep(&root, &shared, std::time::SystemTime::now()) })
         .detach();
+    // What an earlier run left goes out whether or not its chat is opened.
+    let executor = cx.background_executor().clone();
+    cx.spawn(async move |cx| {
+        while !cx.update(hand_over_left) {
+            executor.timer(ENGINE_LOOK).await;
+        }
+    })
+    .detach();
 }
 
 /// Whose drafts they are: an account's (empty when signed out) in one of its
@@ -998,13 +1008,14 @@ fn left_messages(root: &Path, out: &HashSet<PathBuf>) -> Vec<(PathBuf, outbox::S
 
 /// Hand this computer's engine the messages an earlier run wrote and could
 /// not hand over before it stopped. Once per run, as soon as the engine is
-/// there; the same id is the same message, however often it is handed over.
-pub(super) fn hand_over_left(cx: &mut App) {
+/// there, with or without a window; the same id is the same message, however
+/// often it is handed over. `false`: the engine is not there yet.
+fn hand_over_left(cx: &mut App) -> bool {
     if !cx.has_global::<DraftDisk>() || cx.global::<DraftDisk>().handing_left {
-        return;
+        return true;
     }
     let Some(controller) = crate::computers::local_controller(cx) else {
-        return;
+        return false;
     };
     let disk = cx.global_mut::<DraftDisk>();
     disk.handing_left = true;
@@ -1033,6 +1044,7 @@ pub(super) fn hand_over_left(cx: &mut App) {
         }
     })
     .detach();
+    true
 }
 
 /// The message of `take` is saved elsewhere: its draft leaves the disk now,
@@ -1158,7 +1170,6 @@ impl Composer {
         if !cx.has_global::<DraftDisk>() {
             return;
         }
-        hand_over_left(cx);
         if self.state.read(cx).workspace_content_revoked {
             // The account lost the workspace; so did its drafts.
             let lost = self.state.read(cx).workspace_name_open();
