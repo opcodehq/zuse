@@ -26,7 +26,7 @@ import sh.zuse.core.*
 /**
  * What the app does with a cloud chat's messages, through its view model, against the three message
  * routes answered on this device; needs `-PdeploymentProfile=staging`. The chat's computer is asleep
- * throughout. The shared sender suite's driver (`fake-messages` in place of [api]) belongs here too.
+ * throughout. SenderSuiteTests runs the shared sender suite the same way against `fake-messages`.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
@@ -82,7 +82,7 @@ class CloudOutboxTests {
                 }
                 if (path.endsWith("/act")) {
                     val id = path.removeSuffix("/act").substringAfterLast("/")
-                    val verb = WireJson.parseToJsonElement(request.body.readUtf8()).field("verb").text("type")
+                    val verb = WireJson.parseToJsonElement(request.body.readUtf8()).text("verb")
                     acts += "$verb $id"
                     if (!takes) return out
                     if (verb == "cancel" && states[id] != "started") states[id] = "cancelled"
@@ -103,7 +103,6 @@ class CloudOutboxTests {
             "/v1/environments" to """{"environments":[]}""",
         )
     private val unknown = CopyOnWriteArrayList<String>()
-    @Volatile private var trace: String? = null
 
     private val chat = CloudChat("w", "p", "c", "s", title = "Chat", repositoryDisplayName = "acme/web", state = "paused", runtimeState = "paused")
     private val key = "${BuildConfig.API_URL}|user_test|personal|workspace:w|s"
@@ -211,7 +210,7 @@ class CloudOutboxTests {
         // Once: as the server's own, with nothing beside it that asks to be checked or sent again.
         assertEquals(listOf("Hi"), model.recordedMessages.map { it.text })
         assertTrue(model.pending.isEmpty() && model.refusedMessages.isEmpty())
-        assertEquals("saved=${saved()}", "", model.draft)
+        assertEquals("", model.draft)
     }
 
     @Test
@@ -301,22 +300,19 @@ class CloudOutboxTests {
 
     @Test
     fun aFileTheComputerDoesNotHaveSaysSoAtSendWhileItSleeps() {
+        val file = obj("path" to "photo.png".json())
+        vault { updateMetadata(key) { it.copy(attachments = listOf(file)) } }
         open()
         // Whatever the app says, however briefly: a computer that can't be reached clears it again.
         val said = CopyOnWriteArrayList<String>()
-        val watch =
-            androidx.compose.runtime.snapshots.Snapshot.registerGlobalWriteObserver {
-                model.error?.let(said::add)
-                if (said.isNotEmpty() && model.draft == "" && trace == null) trace = Throwable().stackTraceToString().take(3000)
-            }
-        model.attachments.add(obj("path" to "photo.png".json()))
+        val watch = androidx.compose.runtime.snapshots.Snapshot.registerGlobalWriteObserver { model.error?.let(said::add) }
         model.updateDraft("Look")
         model.send()
         until("says why") { said.any { it.contains("Upload this attachment") } }
         watch.dispose()
         // Nothing was sent or lost: it is all still in the composer.
-        assertEquals("trace=$trace saved=${saved()}", "Look", model.draft)
-        assertEquals(1, model.attachments.size)
+        assertEquals("Look", model.draft)
+        assertEquals(listOf<JsonElement>(file), model.attachments.toList())
         assertTrue(bodies.isEmpty() && saved().outbox.isEmpty())
         until("can send again") { !model.sending }
     }

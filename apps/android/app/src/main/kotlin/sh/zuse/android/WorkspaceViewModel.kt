@@ -103,7 +103,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         get() {
             if (outboxRows.none { it.refusal == null }) return emptyList()
             val shown = shownIds()
-            return outboxRows.filter { it.refusal == null && it.messageId !in shown && conversation?.has(it.messageId) != true }
+            return outboxRows.filter { it.refusal == null && it.body.isNotEmpty() && it.messageId !in shown && conversation?.has(it.messageId) != true }
         }
 
     /** What the server refused: back in the composer, with why. */
@@ -2493,20 +2493,23 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         val text = draft
         val refs = attachments.toList()
         sending = true
-        inputJob?.cancel()
-        draftRevision++
-        val submittedInputs = inputsSnapshot().copy(draft = "")
-        val sent: (SessionMetadata) -> SessionMetadata = {
-            it.copy(attachments = it.attachments.filterNot { ref -> ref in refs }).withInputs(submittedInputs)
-        }
         try {
+            // Whatever can stop a cloud message from being sent says so before the composer lets go of it.
+            val row = if (source is Source.Cloud) cloudRow(session, text.trim(), refs) else null
+            if (current != sessionGeneration || draft != text) return@action
+            inputJob?.cancel()
+            draftRevision++
+            val submittedInputs = inputsSnapshot().copy(draft = "")
+            val sent: (SessionMetadata) -> SessionMetadata = {
+                it.copy(attachments = it.attachments.filterNot { ref -> ref in refs }).withInputs(submittedInputs)
+            }
             val archive =
-                if (source is Source.Cloud) {
+                if (row != null) {
                     // Out of the composer before it is saved: whatever the outbox gives back comes after.
                     draft = ""
                     attachments.removeAll(refs.toSet())
                     try {
-                        sendToCloud(session, text.trim(), refs, sent)
+                        app.outbox.send(key, row, sent)
                     } catch (failure: Throwable) {
                         // Nothing was saved: the composer has it again.
                         if (current == sessionGeneration && draftRevision == submittedInputs.draftRevision) {
@@ -2552,7 +2555,9 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         text: String,
         refs: List<JsonElement>,
         alongside: (SessionMetadata) -> SessionMetadata,
-    ): SessionMetadata {
+    ): SessionMetadata = app.outbox.send(archiveKey(session), cloudRow(session, text, refs), alongside)
+
+    private suspend fun cloudRow(session: Session, text: String, refs: List<JsonElement>): OutboxRow {
         val chat = (source as Source.Cloud).chat
         val messageId = uuid()
         val files = PendingMessage("", messageId, session.id, text, attachments = refs).files()
@@ -2563,18 +2568,16 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
                 cloudSettings(session),
                 if (activeTurnId != null) CloudMessages.Intent.Queue else CloudMessages.Intent.Run,
             )
-        val row =
-            OutboxRow(
-                messageId,
-                chat.workspaceId,
-                session.id,
-                body,
-                text,
-                refs,
-                System.currentTimeMillis(),
-                account.workspace.organizationId,
-            )
-        return app.outbox.send(archiveKey(session), row, alongside)
+        return OutboxRow(
+            messageId,
+            chat.workspaceId,
+            session.id,
+            body,
+            text,
+            refs,
+            System.currentTimeMillis(),
+            account.workspace.organizationId,
+        )
     }
 
     private fun showOutbox(fresh: List<OutboxRow>) {
@@ -2595,8 +2598,8 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
             is OutboxEvent.Changed -> showOutbox(event.saved.outbox)
             is OutboxEvent.GivenBack -> {
                 showOutbox(event.saved.outbox)
-                // Already read with the chat, when it was opened since.
-                if (event.saved.draftRevision <= savedDraftRevision) return
+                // Read with the chat when it is still opening, or was opened since.
+                if (!inputsReady || event.saved.draftRevision <= savedDraftRevision) return
                 val given = event.row
                 if (given.text.isNotEmpty()) draft = if (draft.isBlank()) given.text else given.text + "\n\n" + draft
                 attachments.addAll(0, given.attachments.filterNot { it in attachments })
@@ -3109,6 +3112,13 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
     /** Takes a waiting message back into the composer, ahead of anything typed since. */
     fun rewrite(row: MessageQueue.Row) = action {
         val current = sessionGeneration
+        val session = selectedSession ?: return@action
+        (source as? Source.Cloud)?.chat?.let { chat ->
+            // Saved first: once the server says it is cancelled, the outbox gives its text back.
+            app.outbox.takeBack(archiveKey(session), row.messageId, chat.workspaceId, session.id, row.text, account.workspace.organizationId)
+            focusComposer = true
+            return@action
+        }
         if (!act(QueueAction.Remove, row) || current != sessionGeneration) return@action
         val typed = draft.trim()
         draft = if (typed.isEmpty()) row.text else row.text + "\n\n" + draft
@@ -4391,7 +4401,8 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
             if (vault.hasUnindexed()) runCatching { vault.adopt(accountLegacyRecords()) }
             if (signedIn) refreshCloud()
             val previous = vault.read("last-source")?.let(WireJson::parseToJsonElement)
-            if (previous != null) {
+            // Whoever opened a chat meanwhile keeps it.
+            if (previous != null && source == null) {
                 val target: Source = previous.field("source").decode()
                 if (
                     (target is Source.Device && devices.any { it.id == target.device.id }) ||

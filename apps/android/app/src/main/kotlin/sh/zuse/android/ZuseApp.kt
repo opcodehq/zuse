@@ -1719,6 +1719,20 @@ private fun SessionSnapshot(workspace: WorkspaceViewModel, session: Session) {
     }
 }
 
+/** A message's code and reference, for support: a tap copies it. */
+@Composable
+private fun SupportDetail(detail: String) {
+    val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
+    Text(
+        detail,
+        Modifier.padding(top = 2.dp, end = 4.dp).clickable(onClickLabel = "Copy") {
+            clipboard.setText(androidx.compose.ui.text.AnnotatedString(detail))
+        },
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+}
+
 /** A message that ended without an answer, until somebody retries or dismisses it. */
 @Composable
 private fun MessageNotice(workspace: WorkspaceViewModel, notice: MessageRecord) {
@@ -1729,6 +1743,7 @@ private fun MessageNotice(workspace: WorkspaceViewModel, notice: MessageRecord) 
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+        SupportDetail(notice.detail)
         JoinedButtons(Modifier.padding(top = 6.dp)) {
             JoinedButton(
                 "Dismiss",
@@ -1768,6 +1783,7 @@ private fun SendingRow(workspace: WorkspaceViewModel, row: OutboxRow) {
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+        if (slow) SupportDetail(row.detail)
         if (slow && !row.cancelling)
             JoinedButtons(Modifier.padding(top = 6.dp)) {
                 JoinedButton("Remove", Joined.Alone, { workspace.removeSending(row.messageId) })
@@ -1785,6 +1801,7 @@ private fun RefusedRow(workspace: WorkspaceViewModel, row: OutboxRow) {
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.error,
         )
+        SupportDetail(row.detail)
         JoinedButtons(Modifier.padding(top = 6.dp)) {
             JoinedButton("Dismiss", Joined.Alone, { workspace.dismissRefused(row.messageId) })
         }
