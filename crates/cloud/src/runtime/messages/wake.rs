@@ -165,6 +165,19 @@ impl Wanting {
     }
 }
 
+/// What a wake that was tried is in the timeline of a message that was due
+/// for it: started, failed, or failed with no wake left for this message.
+fn tried(wake: &Wake, message: &Wanting) -> Option<(trace::Event, Option<&'static str>)> {
+    match wake {
+        Wake::Started(_) => Some((trace::Event::WakeStarted, None)),
+        Wake::Failed(code) | Wake::GaveUp(code) if message.attempts + 1 >= ATTEMPTS => {
+            Some((trace::Event::WakeExhausted, Some(*code)))
+        }
+        Wake::Failed(code) | Wake::GaveUp(code) => Some((trace::Event::WakeFailed, Some(*code))),
+        _ => None,
+    }
+}
+
 async fn wanting_tx(
     tx: &mut Transaction<'_, Postgres>,
     workspace: &str,
@@ -256,6 +269,16 @@ impl RuntimeControl {
                 transitions::hold_first_tx(&mut **tx, id, session, Some(code), now).await?;
             }
         }
+        // After the hold, so a message out of wakes reads as that last.
+        for message in &due {
+            if let Some((event, code)) = tried(&wake, message) {
+                let of = trace::Of::Message {
+                    session: &message.session,
+                    message: &message.message,
+                };
+                trace::note_tx(&mut **tx, id, of, event, code, now).await;
+            }
+        }
         Ok(wake)
     }
 
@@ -289,7 +312,6 @@ impl RuntimeControl {
                 if !matches!(wake["state"].as_str(), Some("waking" | "restarting")) {
                     return Ok(Wake::Underway(wake));
                 }
-                tracing::info!(workspace = %id, session = %first.session, message_id = %first.message, attempt, event = "wake_started", "Computer starts for a message");
                 Wake::Started(wake)
             }
             Err(refused) => {
@@ -303,7 +325,6 @@ impl RuntimeControl {
                     }));
                 }
                 let last = due.iter().all(|m| m.attempts + 1 >= ATTEMPTS);
-                tracing::warn!(workspace = %id, session = %first.session, message_id = %first.message, attempt, code, event = if last { "wake_exhausted" } else { "wake_failed" }, "Computer could not start for a message");
                 let code = if held::wake_failed(code) {
                     code
                 } else {

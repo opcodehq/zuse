@@ -15,6 +15,7 @@ use std::{
 };
 use tokio::sync::{Notify, broadcast, watch};
 use tokio_util::sync::CancellationToken;
+use zuse_message_trace::{Event, Ids};
 use zuse_engine::{
     EngineCore, JournaledEvent,
     execution_progress::{Fact, State},
@@ -399,6 +400,9 @@ impl Publisher {
         // What the agent did since the last report belongs in this one: a
         // turn that acts and ends in one breath still ends as acted.
         let acted = self.acted_since(&command, state.terminal()) && acted_tx(&tx, &command)?;
+        if acted {
+            trace_tx(&tx, &command, Event::Acted, None);
+        }
         self.append_report_tx(
             &tx,
             &command,
@@ -532,6 +536,7 @@ impl Publisher {
             return Ok(());
         }
         self.append_report_tx(&tx, command, state, assistant.as_deref(), None, true)?;
+        trace_tx(&tx, command, Event::Acted, None);
         tx.commit()?;
         self.changed.notify_one();
         Ok(())
@@ -601,6 +606,11 @@ impl Publisher {
             params![command, revision, serde_json::to_string(&report)?],
         )?;
         tx.execute("UPDATE zuse_task_execution_progress SET state=?2,revision=?3,assistant_id=?4 WHERE command_id=?1",params![command,state_str,revision,assistant])?;
+        if prior != state_str
+            && let Some(event) = event_of(state)
+        {
+            trace_tx(tx, command, event, code);
+        }
         Ok(())
     }
     /// Queue a heartbeat for every live turn that still shows progress: an
@@ -911,6 +921,33 @@ fn acts(event: &AgentEvent) -> bool {
 }
 /// The state and error code a turn fact reports. A failed or unknown turn
 /// carries its fixed failure class, never the provider's text.
+/// The event of a message's life that an attempt reaching `state` is. The
+/// server stores the same one from the report (`Progress`).
+fn event_of(state: ExecutionState) -> Option<Event> {
+    match state {
+        ExecutionState::Queued => None,
+        ExecutionState::Starting => Some(Event::Claimed),
+        ExecutionState::Running => Some(Event::Started),
+        ExecutionState::WaitingInput => Some(Event::WaitingInput),
+        ExecutionState::Completed => Some(Event::Finished),
+        ExecutionState::Cancelled => Some(Event::Cancelled),
+        ExecutionState::Failed | ExecutionState::OutcomeUnknown => Some(Event::Failed),
+    }
+}
+/// Log one event of the message `command` is an attempt at, with the field
+/// names every hop uses (`zuse_message_trace::line`). A command that is no
+/// message's logs nothing, and nothing here can fail a report.
+fn trace_tx(tx: &rusqlite::Transaction<'_>, command: &str, event: Event, code: Option<&str>) {
+    let ids = tx.query_row(
+        "SELECT workspace_id,session_id,message_id FROM zuse_task_execution_progress WHERE command_id=?1",
+        [command],
+        |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?)),
+    );
+    if let Ok((workspace, session, Some(message))) = ids {
+        let ids = Ids::new(&workspace, &session, &message).command(command);
+        zuse_message_trace::line::emit(event, ids, code, None);
+    }
+}
 fn execution_report(fact: &Fact) -> (ExecutionState, Option<&'static str>) {
     match fact.state {
         State::Running => (ExecutionState::Running, None),
@@ -1996,3 +2033,37 @@ mod tests {
 
 #[cfg(test)]
 mod executor_tests;
+
+#[cfg(test)]
+mod trace_tests {
+    use super::*;
+
+    /// Each state an attempt reports is one event of its message, by the
+    /// name the server stores for the same report; an end the agent did not
+    /// choose is a failure, and waiting for its lease is no event.
+    #[test]
+    fn each_reported_state_is_one_event_of_the_message() {
+        use ExecutionState::*;
+        let names = |state| event_of(state).map(Event::as_str);
+        assert_eq!(names(Queued), None);
+        assert_eq!(names(Starting), Some("claimed"));
+        assert_eq!(names(Running), Some("started"));
+        assert_eq!(names(WaitingInput), Some("waiting_input"));
+        assert_eq!(names(Completed), Some("finished"));
+        assert_eq!(names(Cancelled), Some("cancelled"));
+        assert_eq!(names(Failed), Some("failed"));
+        assert_eq!(names(OutcomeUnknown), Some("failed"));
+    }
+
+    /// A line is about a message: a command that is none's logs nothing, and
+    /// reading its ids never fails the report.
+    #[test]
+    fn a_line_needs_no_row_and_no_message() {
+        let mut db = Connection::open_in_memory().unwrap();
+        let tx = db.transaction().unwrap();
+        trace_tx(&tx, "nobody", Event::Started, None);
+        tx.execute_batch("CREATE TABLE zuse_task_execution_progress(command_id TEXT PRIMARY KEY,workspace_id TEXT,session_id TEXT,message_id TEXT);INSERT INTO zuse_task_execution_progress VALUES('control','w','s',NULL),('run','w','s','m');").unwrap();
+        trace_tx(&tx, "control", Event::Started, None);
+        trace_tx(&tx, "run", Event::Failed, Some("stalled"));
+    }
+}

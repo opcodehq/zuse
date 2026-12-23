@@ -347,7 +347,10 @@ enum Command {
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    // One JSON object a line: the fields of a line (`message_id`, `ref`,
+    // `code`, ...) are found by name, not cut out of a sentence.
     tracing_subscriber::fmt()
+        .json()
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .with_span_events(
             if std::env::var("ZUSE_DEPLOYMENT_ENVIRONMENT").as_deref() == Ok("staging")
@@ -1695,6 +1698,7 @@ async fn main() -> Result<()> {
             ];
             let mut asset_cleanup_at = 0;
             let mut intern_reports_at = 0;
+            let mut message_watch_at = 0;
             let mut idle_sleep_at = 0;
             // Condition-based retirement sweeps have no due time; they run as
             // hourly maintenance (and after a missed-notification wake).
@@ -1959,6 +1963,14 @@ async fn main() -> Result<()> {
                     }
                     intern_reports_at = now_ms() + 1000;
                 }
+                // Messages that sit where none should become operator alerts
+                // within a minute; timeline rows past their retention go.
+                if now_ms() >= message_watch_at {
+                    if let Err(error) = runtime.watch_messages_once(now_ms()).await {
+                        tracing::warn!(code = error.code, "Message watch deferred");
+                    }
+                    message_watch_at = now_ms() + 60_000;
+                }
                 // Expired uploads are already unauthorized. Their physical
                 // purge is bounded maintenance, not part of every task wake.
                 if now_ms() >= asset_cleanup_at {
@@ -2053,6 +2065,7 @@ async fn main() -> Result<()> {
                         Some(idle_sleep_at),
                         Some(asset_cleanup_at),
                         Some(intern_reports_at),
+                        Some(message_watch_at),
                     ]);
                     zuse_cloud::db::wake::next_wait(now_ms(), next, cadence)
                 };
