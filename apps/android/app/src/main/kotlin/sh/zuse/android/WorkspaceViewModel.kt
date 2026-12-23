@@ -2557,10 +2557,15 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         alongside: (SessionMetadata) -> SessionMetadata,
     ): SessionMetadata = app.outbox.send(archiveKey(session), cloudRow(session, text, refs), alongside)
 
-    /** How a cloud chat's next message is meant: while a turn runs it waits for the turn to end. */
+    /**
+     * How a cloud chat's next message is meant. While a turn runs, an Intern's chat always takes it
+     * into that turn, whatever was picked for it: settings apply from the next turn. In any other
+     * chat it waits for the turn to end.
+     */
     private fun cloudIntent(session: Session): CloudMessages.Intent =
         when {
             activeTurnId == null -> CloudMessages.Intent.Run
+            interns.owner(session.id) != null -> CloudMessages.Intent.JoinTurn
             else -> CloudMessages.Intent.Queue
         }
 
