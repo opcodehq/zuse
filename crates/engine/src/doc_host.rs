@@ -42,7 +42,7 @@ use crate::http_error::describe_http_error;
 use crate::project_actions::{
     ProjectActionSetupHandoff, ProjectActionsStore, launch_project_setup_action,
 };
-use crate::sessions::{SessionsEngine, SteerOutcome};
+use crate::sessions::{SessionsEngine, SteerOutcome, TurnReading};
 use crate::workspace_host::WorkspaceHost;
 use crate::{EngineError, Terminals, new_id, now_ms};
 
@@ -4549,9 +4549,14 @@ impl DocHost {
             // Explicit send-now/steer and fresh prompt paths bypass this drain
             // and start a new turn before thawing the queue, so Errored does
             // not permanently prevent deliberate recovery.
-            if sessions
-                .session_status(&handle.chat_id)
-                .is_some_and(|session| session.status == zuse_protocol::SessionStatus::Errored)
+            //
+            // The turn is read ONCE per pass. Asking "failed?" here and "in
+            // flight?" below as two readings let a turn fail between them:
+            // the first saw it running, the second saw it over, and the next
+            // row went out behind the failure. A turn that ends after this
+            // reading is the status watcher's to drain.
+            let turn = sessions.turn_reading(&handle.chat_id);
+            if turn == TurnReading::Failed
                 && handle.doc.read_queue().is_ok_and(|rows| !rows.is_empty())
             {
                 handle.set_queue_paused(true);
@@ -4587,7 +4592,7 @@ impl DocHost {
             // the turn too, and the composer queues on the same reading. Taking
             // `AwaitingInput` for idle would send the follow-up as a fresh turn
             // and abandon the question.
-            if sessions.turn_in_flight(&handle.chat_id) {
+            if turn == TurnReading::InFlight {
                 return; // All queued messages wait, including rows from older clients.
             }
             // A row from another device names its images by `pending://` ref
