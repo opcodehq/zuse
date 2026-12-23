@@ -32,9 +32,7 @@ pub(super) struct LocalNavigation {
 pub(super) struct Cloud {
     pub mode: bool,
     command_api_ready: bool,
-    pub(super) command_admissions: Vec<Value>,
     messages: messages::State,
-    reviewed_commands: std::collections::HashSet<(String, String)>,
     registered_conversations: Vec<Value>,
     command_api_version: Option<u64>,
     account_events: account_events::State,
@@ -681,8 +679,6 @@ impl WorkspaceView {
         self.cloud.retained_history_refresh = false;
         self.cloud.target = None;
         self.cloud.command_api_ready = false;
-        self.cloud.command_admissions.clear();
-        self.cloud.reviewed_commands.clear();
         self.cloud.registered_conversations.clear();
         self.cloud.connected_epoch = None;
         self.cloud.reconnect_transport = false;
@@ -738,10 +734,6 @@ impl WorkspaceView {
             target[key] = seed[key].clone();
         }
         self.cloud.target = Some(target);
-        self.cloud.command_admissions = seed["commandAdmissions"]
-            .as_array()
-            .cloned()
-            .unwrap_or_default();
         self.cloud.registered_conversations = seed["registeredConversations"]
             .as_array()
             .cloned()
@@ -1017,7 +1009,6 @@ impl WorkspaceView {
                         self.cloud.guest_status["commandApiAuthorized"] = json!(false);
                         self.cloud.guest_status["taskCommandCanEdit"] = json!(false);
                         self.cloud.local_navigation = None;
-                        self.cloud.command_admissions.clear();
                         self.cloud.heads.clear();
                         self.messages.clear();
                         self.chats.clear();
@@ -1486,10 +1477,6 @@ impl WorkspaceView {
                     }
                     if frame["cachedHistory"] != true && value["provisional"] != true {
                         if value["historyPage"] != true {
-                            self.cloud.command_admissions = value["commandAdmissions"]
-                                .as_array()
-                                .cloned()
-                                .unwrap_or_default();
                             self.cloud.registered_conversations = value["registeredConversations"]
                                 .as_array()
                                 .cloned()
@@ -2068,7 +2055,6 @@ impl WorkspaceView {
                     view.restore_failed_draft(draft, cx);
                 }
             }
-            view.keep_cloud_admissions(&self.cloud.command_admissions);
             view.show_cloud_records();
             view.providers = self.providers.clone();
             view.preferences = self.preferences.clone();
@@ -2174,7 +2160,7 @@ impl WorkspaceView {
                                     let id=this.call(method,Value::Object(params));
                                     this.cloud.forwards.insert(id,(child_id,method.to_owned()));return;
                                 }
-                                if target["commandDeliveryMode"]=="server-admitted-v2"&&method==methods::CLOUD_TASK_COMMAND&&matches!(request["params"]["request"]["action"]["type"].as_str(),Some("pause-queue"|"review-unknown")){
+                                if target["commandDeliveryMode"]=="server-admitted-v2"&&method==methods::CLOUD_TASK_COMMAND&&matches!(request["params"]["request"]["action"]["type"].as_str(),Some("pause-queue")){
                                     let id=this.call(methods::CLOUD_TASK_COMMAND,json!({"workspaceId":target["workspaceId"],"expectedAccountId":this.cloud.account,"expectedOrganizationId":this.cloud.organization,"request":request["params"]["request"]}));
                                     this.cloud.forwards.insert(id,(child_id,method.to_owned()));return;
                                 }

@@ -308,7 +308,6 @@ pub struct WorkspaceView {
     queue: Vec<Value>,
     queue_paused: bool,
     queue_pause_request: Option<(u64, String)>,
-    unknown_review_request: Option<(u64, String, String)>,
     queue_watch: Option<u64>,
     queue_edit: Option<queue_edit::QueueEdit>,
     queue_actions: HashMap<u64, queue::PendingQueueAction>,
@@ -972,7 +971,6 @@ impl WorkspaceView {
             queue: vec![],
             queue_paused: false,
             queue_pause_request: None,
-            unknown_review_request: None,
             queue_watch: None,
             queue_edit: None,
             queue_actions: HashMap::new(),
@@ -1596,9 +1594,6 @@ impl WorkspaceView {
             return;
         }
         if self.receive_queue_edit(id, &frame, cx) {
-            return;
-        }
-        if self.receive_unknown_review(id, &frame, cx) {
             return;
         }
         if self.receive_queue_pause(id, &frame, cx) {

@@ -103,7 +103,6 @@ impl WorkspaceView {
             || self.is_working()
             || self.provider_update_notice()
             || self.has_cloud_creation_notice()
-            || self.cloud_unreviewed_command().is_some()
             || self.cloud_ended_badly().is_some()
             || self.cloud_held_notice().is_some()
     }
@@ -191,15 +190,6 @@ impl WorkspaceView {
                         }),
                     ),
             );
-        }
-        if self.cloud_unreviewed_command().is_some() {
-            let pending = self.unknown_review_request.is_some();
-            view=view.child(row().min_h(px(38.)).px_3().gap_2()
-                .child(column().flex_1().min_w_0().child(label("Check the earlier action before continuing"))
-                    .child(label("It may have executed. Check files and running commands first. This review allows new messages; it never retries the earlier action.").text_size(px(11.))))
-                .child(control("cloud-review-unknown",if pending{"Reviewing…"}else{"Allow new messages"})
-                    .when(pending,|view|view.opacity(0.35))
-                    .when(!pending,|view|view.on_click(cx.listener(|this,_,_,cx|this.review_unknown_command(cx))))));
         }
 
         if self.has_cloud_creation_notice() {
