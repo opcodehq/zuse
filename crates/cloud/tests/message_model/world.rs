@@ -667,7 +667,13 @@ impl<'a> World<'a> {
         if let Step::Press { client, .. } = &picked {
             let client = *client;
             // Half the time an id the server never saw, else any message.
-            let ids: Vec<String> = self.last.messages.keys().cloned().collect();
+            let ids: Vec<String> = self
+                .last
+                .messages
+                .iter()
+                .filter(|(_, seen)| seen.origin.as_deref() != Some("self-started"))
+                .map(|(id, _)| id.clone())
+                .collect();
             let id = if self.rng.percent(50) || ids.is_empty() {
                 format!("never-sent-{}", self.pressed)
             } else {
@@ -1171,6 +1177,39 @@ impl<'a> World<'a> {
                         let opened = server::open(&self.servers[0], &ids, lease).await;
                         let command = lease.command.command_id.clone();
                         let (kind, request) = server::kind(&opened);
+                        if kind == "steer" && self.computer.journal.contains_key(&command) {
+                            self.computer.take(lease, &opened);
+                            self.say("runtime", format!("handed_again command={command}"));
+                            continue;
+                        }
+                        if kind == "steer" {
+                            // A message for the running turn: the computer
+                            // hands it to that turn and says it is done.
+                            self.computer.take(lease, &opened);
+                            let owner: Option<(String, i32)> = sqlx::query_as("SELECT message_id,attempt FROM zuse_rust_task_command_queue WHERE workspace_id=$1 AND claimed_command_id=$2")
+                                .bind(&ids.workspace).bind(&command).fetch_optional(&self.db.pool).await.unwrap();
+                            let Some((message, attempt)) = owner else {
+                                return Err(format!(
+                                    "I1/I10: the computer was given the steer {command}, which is no message's current attempt"
+                                ));
+                            };
+                            let turn = &self.computer.journal[&command];
+                            if turn.text != self.model.known[&message].text {
+                                return Err(format!(
+                                    "I8/I1: {message} joins the turn with the text {:?}; it was sent as {:?}",
+                                    turn.text, self.model.known[&message].text
+                                ));
+                            }
+                            self.model
+                                .attempt_of
+                                .insert(command.clone(), (message.clone(), attempt as i64));
+                            self.computer.join(&command);
+                            self.say(
+                                "runtime",
+                                format!("joined_turn message={message} attempt={attempt} command={command}"),
+                            );
+                            continue;
+                        }
                         if kind != "run" {
                             // Not a turn: an answer or another control. The
                             // computer takes it and says so at once.

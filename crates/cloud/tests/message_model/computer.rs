@@ -118,7 +118,12 @@ impl Computer {
                     .as_str()
                     .unwrap_or_default()
                     .to_owned(),
-                text: request["prompt"].as_str().unwrap_or_default().to_owned(),
+                // A message that joins a running turn carries only its text.
+                text: request["prompt"]
+                    .as_str()
+                    .or(opened["payload"]["prompt"].as_str())
+                    .unwrap_or_default()
+                    .to_owned(),
                 sandbox: request["sandbox"].clone(),
                 // Plan mode off is sent by leaving the field out.
                 plan: Value::Bool(request["plan"] == true),
@@ -162,6 +167,14 @@ impl Computer {
         );
         self.advance(&command, Phase::Starting, None);
         command
+    }
+
+    /// A leased message joins the turn that runs: it is taken, handed to
+    /// that turn, and done.
+    pub(super) fn join(&mut self, command: &str) {
+        self.advance(command, Phase::Admitted, None);
+        self.advance(command, Phase::Starting, None);
+        self.advance(command, Phase::Ended, None);
     }
 
     /// Turns in `phase`, oldest lease first.

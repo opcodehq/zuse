@@ -304,9 +304,11 @@ impl Model {
         cause: Option<&str>,
         ran: bool,
     ) -> bool {
+        // Amended: only an attempt that never started on the computer.
+        // Whatever it said of `acted` cannot make a started turn run again.
         let lost = cause.is_some_and(|cause| LOST.contains(&cause));
-        let did_nothing = gaps::open(Gap::RetryRule) || !ran || !self.acted(id, attempt);
-        lost && did_nothing && self.automatic_retries(id, attempt) < 3
+        let never_started = gaps::open(Gap::RetryRule) || !ran;
+        lost && never_started && self.automatic_retries(id, attempt) < 3
     }
 
     /// The same rule read as a duty: a turn the plan says runs again by
@@ -325,7 +327,8 @@ impl Model {
             .get(id)
             .is_some_and(|known| known.acted.contains(&attempt) || known.told.contains(&attempt));
         cause.is_some_and(|cause| LOST.contains(&cause))
-            && (!ran || !acted)
+            && !ran
+            && !acted
             && self.automatic_retries(id, attempt) < 3
     }
 
@@ -466,7 +469,7 @@ impl Model {
                     {
                         let known = &self.known[id];
                         return Err(format!(
-                            "I4: {id} runs again by itself as attempt {} (was {:?}, cause {:?}, ran={}, acted={}, automatic retries before={}); the rule allows it only for a turn lost before it acted, three times",
+                            "I4: {id} runs again by itself as attempt {} (was {:?}, cause {:?}, ran={}, acted={}, automatic retries before={}); the rule allows it only for an attempt lost before it started on the computer, three times",
                             now.attempt,
                             was.state,
                             cause,

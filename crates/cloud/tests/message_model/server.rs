@@ -537,7 +537,12 @@ pub(super) async fn report(
         storage_incarnation_id: ids.disk.clone(),
         revision: report.revision,
         state: report.state,
-        turn_id: None,
+        // A turn that runs names itself: a message can join it by that name.
+        turn_id: (!matches!(
+            report.state,
+            wire::ExecutionState::Queued | wire::ExecutionState::Starting
+        ))
+        .then(|| format!("turn-of-{}", report.command)),
         error_code: report.code.map(str::to_owned),
         acted: report.acted,
     };

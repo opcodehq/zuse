@@ -385,7 +385,7 @@ pub(super) async fn at_rest(world: &World<'_>) -> Result<(), String> {
                 });
                 if seen.notice
                     && files
-                    && seen.origin.as_deref() != Some("chat")
+                    && !matches!(seen.origin.as_deref(), Some("chat" | "self-started"))
                     && !gaps::open(Gap::RetryRule)
                     && world
                         .model
@@ -393,7 +393,7 @@ pub(super) async fn at_rest(world: &World<'_>) -> Result<(), String> {
                     && world.model.plan
                 {
                     return Err(format!(
-                        "liveness: {id} was lost (code {lost:?}, ran={}) before it acted, has retries left, and was not run again",
+                        "liveness: {id} was lost (code {lost:?}, ran={}) before it started, has retries left, and was not run again",
                         seen.ran
                     ));
                 }
@@ -510,7 +510,11 @@ pub(super) async fn at_rest(world: &World<'_>) -> Result<(), String> {
                 record.attempt, seen.attempt
             ));
         }
-        if seen.state == S::Interrupted && seen.notice && !record.can_retry {
+        if seen.state == S::Interrupted
+            && seen.notice
+            && !record.can_retry
+            && seen.origin.as_deref() != Some("self-started")
+        {
             let files = world.model.known[id]
                 .file
                 .as_ref()
