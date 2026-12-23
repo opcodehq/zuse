@@ -193,6 +193,19 @@ impl ChatRuntime {
         self.runs.carried_question_message(chat)
     }
 
+    /// End the question `message` carried in this chat without an answer: its
+    /// card closes and its turn is reported cancelled. `false` if there is none.
+    pub fn end_carried_question(&self, chat: &str, message: &str) -> Result<bool, EngineError> {
+        self.runs
+            .end_carried_question(chat, |kept| kept.message_id == message)
+    }
+
+    /// Call before the shutdown of a computer about to be replaced: it carries
+    /// no question over (see [`SessionsEngine::end_questions_for_replacement`]).
+    pub fn end_questions_for_replacement(&self) -> Result<(), EngineError> {
+        self.runs.end_questions_for_replacement()
+    }
+
     /// Any turn working or waiting on input, or a live voice session: state
     /// an in-place restart would lose. Not activity; see [`Self::any_working`].
     pub fn any_active(&self) -> bool {
