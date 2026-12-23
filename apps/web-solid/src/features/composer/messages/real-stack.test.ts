@@ -14,7 +14,7 @@ import test, { after, before } from "node:test";
 import { RpcClient } from "@/core/rpc";
 import type { Transport } from "@/core/transport";
 import { MESSAGES } from "@/features/connection/cloud";
-import { contentOf, type MessageRecord, type Reply } from "./contract";
+import { contentOf, referenceOf, type MessageRecord, type Reply, type RunSelection } from "./contract";
 import { Outbox, type Port, type Row } from "./outbox";
 
 const stack = process.env.ZUSE_REAL_STACK;
@@ -50,17 +50,17 @@ interface Who { expectedAccountId: string; expectedOrganizationId: string | null
 let who: Who;
 /** A browser's saved rows and the drafts that came back, with every reply of the server as it arrived. */
 function browser(workspaceId: string) {
-  const saved = { rows: [] as Row[], drafts: [] as { row: Row; why: string }[], replies: [] as { call: string; reply: Reply }[] };
+  const saved = { rows: [] as Row[], drafts: [] as { row: Row; why: string }[], replies: [] as { call: string; sent: unknown; reply: Reply }[] };
   const of = (conversation: string) => ({ ...who, workspaceId, sessionId: conversation.slice(conversation.indexOf("/") + 1) });
   // The binding's own reading of the engine's answer (messages/index.ts).
   const answer = ({ receipt, refusal }: { receipt?: unknown; refusal?: unknown }): Reply => (receipt ? { status: 200, body: receipt } : { status: refusal ? 409 : 0, body: refusal });
-  const seen = (call: string, reply: Reply) => { saved.replies.push({ call, reply }); show(call, reply); return reply; };
+  const seen = (call: string, sent: unknown, reply: Reply) => { saved.replies.push({ call, sent, reply }); show(`${call} ${JSON.stringify(sent)} ->`, reply); return reply; };
   const port: Port = {
     online: () => true,
     whenOnline: () => Promise.resolve(),
-    submit: async (conversation, bytes) => seen("SubmitMessage", answer(await rpc.call(MESSAGES.submit, { ...of(conversation), submit: JSON.parse(bytes) }))),
-    act: async (conversation, messageId, bytes) => seen(`ActOnMessage ${bytes}`, answer(await rpc.call(MESSAGES.act, { ...of(conversation), messageId, act: JSON.parse(bytes) }))),
-    read: async (conversation, since) => seen(`ReadMessages since=${since}`, { status: 200, body: await rpc.call(MESSAGES.read, { ...of(conversation), ...(since === null ? {} : { since }) }) }),
+    submit: async (conversation, bytes) => seen("SubmitMessage", JSON.parse(bytes), answer(await rpc.call(MESSAGES.submit, { ...of(conversation), submit: JSON.parse(bytes) }))),
+    act: async (conversation, messageId, bytes) => seen("ActOnMessage", JSON.parse(bytes), answer(await rpc.call(MESSAGES.act, { ...of(conversation), messageId, act: JSON.parse(bytes) }))),
+    read: async (conversation, since) => seen("ReadMessages", { since }, { status: 200, body: await rpc.call(MESSAGES.read, { ...of(conversation), ...(since === null ? {} : { since }) }) }),
     upload: () => Promise.reject(new Error("no files here")),
     wait: sleep,
     load: () => structuredClone(saved.rows),
@@ -107,11 +107,12 @@ run("real stack: the web outbox sends, resends, queues, edits, moves, cancels an
   const { saved, box } = browser(chat.workspaceId);
   const record = (messageId: string): MessageRecord | undefined => box.view(conversation).records.find(item => item.messageId === messageId);
   const read = async (messageId: string) => { await box.read(conversation); return record(messageId); };
-  const send = (text: string, intent: Row["intent"]) => {
+  const send = (text: string, intent: Row["intent"], settings: RunSelection | null = null, attachments: Record<string, unknown>[] = []) => {
     const messageId = crypto.randomUUID();
-    box.send({ messageId, conversation, createdAt: Date.now(), content: contentOf(text), settings: null, intent, draft: null, files: [] });
+    box.send({ messageId, conversation, createdAt: Date.now(), content: contentOf(text, [], attachments), settings, intent, draft: null, files: [] });
     return messageId;
   };
+  const answerTo = (messageId: string) => saved.replies.filter(item => item.call === "SubmitMessage" && (item.sent as { messageId?: string }).messageId === messageId).at(-1)?.reply;
   const ended = (state?: string) => !!state && !["accepted", "delivered", "started", "held"].includes(state);
 
   // The chat's first message went with the request that made it: the conversation is read from nothing first.
@@ -124,7 +125,7 @@ run("real stack: the web outbox sends, resends, queues, edits, moves, cancels an
   assert.ok(record(first), "a receipt makes a record at once");
   await until("the first message's turn ends", async () => ended((await read(first))?.state), 240);
   show("first message", record(first));
-  assert.ok(saved.replies.some(item => /since=\d/.test(item.call)), "a later read names the revision it has");
+  assert.ok(saved.replies.some(item => item.call === "ReadMessages" && typeof (item.sent as { since: number | null }).since === "number"), "a later read names the revision it has");
 
   // The same bytes twice are one record.
   const row = { messageId: crypto.randomUUID(), conversation, createdAt: Date.now(), content: contentOf("Reply with the single word two. Use no tools."), settings: null, intent: "run" as const, draft: null, files: [] };
@@ -175,7 +176,39 @@ run("real stack: the web outbox sends, resends, queues, edits, moves, cancels an
   assert.equal(record(other)?.state, "cancelled");
   assert.equal(saved.drafts.length, 1, "a removed message is nobody's draft");
 
-  // A submit the server refuses is final: the draft is back with the words.
-  const stop = await box.act(conversation, long, { verb: "cancel" }).then(() => null, (error: Error) => error.message);
-  show("cancel of the running message", { refused: stop, record: record(long) });
+  // The receipt's reference is the one the web derives for the same id.
+  assert.equal((answerTo(long)?.body as { reference?: string }).reference, await referenceOf(long));
+
+  // A message that names what it runs with, as the composer's messages do: the conversation's settings follow it.
+  const settings = box.view(conversation).settings!.settings as RunSelection;
+  const other2 = settings.model === "claude-haiku-4-5" ? "claude-sonnet-5" : "claude-haiku-4-5";
+  const chosen = send("Reply with the single word six. Use no tools.", "queue", { ...settings, model: other2 });
+  await until("the message with settings is answered for", () => !saved.rows.length);
+  await box.read(conversation);
+  show("with settings", { record: record(chosen), settings: box.view(conversation).settings, drafts: saved.drafts.length });
+  assert.equal(record(chosen)?.state, "held");
+  assert.equal(box.view(conversation).settings?.settings?.model, other2);
+  await box.act(conversation, chosen, { verb: "cancel" }, undefined, true);
+
+  // A submit the server refuses is final: nothing is sent again, and the draft is back with the words.
+  const submits = () => saved.replies.filter(item => item.call === "SubmitMessage").length;
+  const sentBefore = submits();
+  const unknown = send("This model is not on offer.", "queue", { ...settings, model: "no-such-model" });
+  await until("the refused message is a draft again", () => saved.drafts.some(draft => draft.row.messageId === unknown));
+  show("refused submit", { reply: answerTo(unknown), why: saved.drafts.find(draft => draft.row.messageId === unknown)?.why });
+  assert.equal(submits(), sentBefore + 1, "a refusal is not sent again");
+  assert.equal((answerTo(unknown)?.body as { reason?: string }).reason, "model-not-offered");
+  assert.match(saved.drafts.find(draft => draft.row.messageId === unknown)!.why, /\(model-not-offered\)$/);
+  assert.equal(await read(unknown), undefined, "a refused message has no record");
+
+  // A message naming a file the server does not hold.
+  const gone = send("This names a file nobody uploaded.", "queue", null, [{ assetId: `asset_${crypto.randomUUID().replace(/-/g, "")}`, mimeType: "text/plain", originalName: "gone.txt", sizeBytes: 3, sha256: "0".repeat(64) }]);
+  await until("the message with a missing file is a draft again", () => saved.drafts.some(draft => draft.row.messageId === gone));
+  show("file-missing", { reply: answerTo(gone), why: saved.drafts.find(draft => draft.row.messageId === gone)?.why });
+  assert.equal((answerTo(gone)?.body as { reason?: string }).reason, "file-missing");
+
+  // Cancelling a message that has started changes nothing: the receipt says where it is.
+  await box.act(conversation, long, { verb: "cancel" });
+  assert.equal(record(long)?.state, "started");
+  assert.equal(saved.drafts.some(draft => draft.row.messageId === long), false);
 });
