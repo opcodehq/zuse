@@ -179,12 +179,15 @@ impl RuntimeControl {
         turn: &Turn,
         clock: fn() -> i64,
     ) -> Result<Outcome, ApiError> {
+        if !turn.marked {
+            return Ok(Outcome::Void);
+        }
         match turn.hand {
             Hand::Rest => Ok(Outcome::Idle(turn.decision.check_at)),
             Hand::Continue => self.continue_operation(adapters, turn, clock).await,
             Hand::Capture => {
                 if self
-                    .begin_recovery(turn.computer(), clock())
+                    .begin_recovery(turn.computer(), clock(), true)
                     .await?
                     .is_none()
                 {
@@ -307,7 +310,7 @@ impl RuntimeControl {
                 .bind(id).fetch_optional(&self.pool).await?;
             if let Some((operation, at)) = due {
                 if at <= now {
-                    if let Err(error) = self.recreation_step(&operation, now).await {
+                    if let Err(error) = self.recreation_step(&operation, now, true).await {
                         self.recreation_attention(&operation, error.code, now)
                             .await?;
                     }
