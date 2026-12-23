@@ -341,9 +341,14 @@ class SenderSuiteTests(private val name: String, private val killAfter: Int) {
                         // The server's by now, maybe since the tap above, which then did nothing: the
                         // person sees it turn into a waiting message and acts on that.
                         now == null && !asRecord -> {
-                            asRecord = true
-                            val shown = model.queue.rows.firstOrNull { it.messageId == message.id } ?: MessageQueue.Row(message.id, message.id, message.text, 0, false, 0)
-                            if (discard) model.actOnQueue(QueueAction.Remove, shown) else model.rewrite(shown)
+                            val waiting = log().array("accepted").any { it.text("messageId") == message.id && it.text("state") == "held" }
+                            val shown = model.queue.rows.firstOrNull { it.messageId == message.id }
+                            // A waiting message is tapped where it is listed, which it is a moment after the chat opens.
+                            if (shown != null || !waiting) {
+                                asRecord = true
+                                val row = shown ?: MessageQueue.Row(message.id, message.id, message.text, 0, false, 0)
+                                if (discard) model.actOnQueue(QueueAction.Remove, row) else model.rewrite(row)
+                            }
                             false
                         }
                         else -> false
