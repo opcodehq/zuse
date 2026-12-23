@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { contentOf, notice, onItsWay, queuedRecords, type Receipt, type Refusal, type RunSelection } from "./contract";
-import { Outbox, type Port, type Row } from "./outbox";
+import { Outbox, TIMING, type Port, type Row } from "./outbox";
 
 const selection: RunSelection = { harness: "codex", model: "m", reasoning: "high", modelOptions: {}, sandbox: "workspace-write", plan: false };
 const settle = async () => { for (let i = 0; i < 200; i++) await Promise.resolve(); };
 const HANG = new Promise<never>(() => {});
+const ok = (body: unknown) => ({ status: 200, body });
+const no = (body: Refusal) => ({ status: 409, body });
 
 /**
  * A server that keeps records the way the contract says, a browser's storage, and a clock. An attempt never times out
@@ -22,12 +24,12 @@ function world(storage: { rows: Row[] } = { rows: [] }, server = { records: [] a
     receipt(record: Stored): Receipt { return { messageId: record.messageId, state: record.state as Receipt["state"], heldReason: record.heldReason as string | undefined, attempt: 1, revision: record.revision }; },
     put(messageId: string, change: Record<string, unknown>) {
       const old = server.records.find(item => item.messageId === messageId);
-      const next = { messageId, sessionId: "s", attempt: 1, acceptedAt: server.revision, input: { text: messageId, attachments: [] }, ...old, ...change, revision: ++server.revision } as Stored;
+      const next = { messageId, sessionId: "s", attempt: 1, waitingForPerson: false, noticeOpen: false, canRetry: false, acceptedAt: server.revision, input: { text: messageId, attachments: [] }, ...old, ...change, revision: ++server.revision } as Stored;
       server.records = [...server.records.filter(item => item !== old), next];
       return next;
     },
     accept(bytes: string): Receipt {
-      const { messageId, content, settings, intent } = JSON.parse(bytes);
+      const { messageId, content, settings = null, intent } = JSON.parse(bytes);
       const known = server.records.find(item => item.messageId === messageId);
       if (known) return w.receipt(known);
       if (settings) server.settings = settings;
@@ -42,28 +44,29 @@ function world(storage: { rows: Row[] } = { rows: [] }, server = { records: [] a
       const fault = w.faults.shift();
       if (fault === "hang") return HANG;
       if (fault === "down") throw new Error("502");
-      if (fault && fault !== "lost") return fault;
+      if (fault && fault !== "lost") return no(fault);
       const receipt = w.accept(bytes);
       if (fault === "lost") throw new Error("connection closed");
-      return receipt;
+      return ok(receipt);
     },
     act: async (_, messageId, bytes) => {
       w.acts.push({ messageId, bytes });
-      if (w.refuse) return w.refuse;
+      if (w.refuse) return no(w.refuse);
       const { verb, ...rest } = JSON.parse(bytes);
       const change: Record<string, unknown> = verb === "cancel" ? { state: "cancelled" } : verb === "retry" ? { state: "accepted", noticeOpen: false, canRetry: false } : verb === "dismiss" ? { noticeOpen: false }
         : verb === "edit" ? { input: rest.content } : verb === "move" ? { position: rest.toIndex - 0.5 } : { state: "accepted", heldReason: undefined };
-      return w.receipt(w.put(messageId, change));
+      return ok(w.receipt(w.put(messageId, change)));
     },
     read: async (_, since) => {
       w.reads.push(since);
       const changed = server.records.filter(item => item.revision > (since ?? -1)).sort((a, b) => a.revision - b.revision);
       const records = changed.slice(0, w.page);
-      return { records, revision: records.length < changed.length ? records.at(-1)!.revision : server.revision, more: records.length < changed.length, settings: { sessionId: "s", revision: server.revision, settings: server.settings, fixed: [] } };
+      return ok({ records, revision: records.length < changed.length ? records.at(-1)!.revision : server.revision, more: records.length < changed.length, settings: { sessionId: "s", revision: server.revision, settings: server.settings, fixed: [] } });
     },
     upload: async row => { w.uploads.push(...row.files); return row.files.map(name => ({ assetId: `asset-${name}` })); },
-    wait: ms => (ms === 20_000 || --w.patience < 0 ? HANG : Promise.resolve()),
+    wait: ms => (ms === TIMING.attemptMs || --w.patience < 0 ? HANG : Promise.resolve()),
     load: () => structuredClone(w.storage.rows), save: rows => { w.storage.rows = structuredClone(rows); },
+    here: row => !row.conversation.startsWith("elsewhere/"),
     back: (row, why) => { w.backs.push({ text: row.content.text, why }); },
     changed: () => {},
   };
@@ -195,7 +198,7 @@ test("files go up before the request is fixed, and never twice", async () => {
   assert.deepEqual(JSON.parse(w.submits[0]!).content.attachments, [{ assetId: "asset-shot.png" }]);
   assert.equal(new Set(w.submits).size, 1);
   const gone = world();
-  gone.port.upload = async () => { throw { reason: "file-missing", code: "local" }; };
+  gone.port.upload = async () => { throw no({ reason: "file-missing", code: "local" }); };
   gone.send("See this", { files: ["shot.png"] });
   await settle();
   assert.deepEqual([gone.backs.map(back => back.why), gone.submits], [["An attached file is no longer available. Attach it again."], []]);
@@ -268,4 +271,13 @@ test("a model pick is the draft's until a message carries it", async () => {
   refused.send("Hi", { settings: picked });
   await settle();
   assert.deepEqual(refused.view().pick, pick);
+});
+
+test("a message of another workspace is sent from here; its draft and its files wait for its own page", async () => {
+  const row = (messageId: string, more: Partial<Row>): Row => ({ messageId, conversation: "elsewhere/s", createdAt: 1, content: contentOf(messageId), settings: selection, intent: "run", draft: null, pick: null, files: [], ...more });
+  const w = world({ rows: [row("sent", { conversation: "elsewhere/a" }), row("refused", { conversation: "elsewhere/b", back: "Refused." }), row("filed", { conversation: "elsewhere/c", files: ["shot.png"] }), row("after", { conversation: "elsewhere/c" })] });
+  await settle();
+  assert.deepEqual(w.server.records.map(record => record.messageId), ["sent"]);
+  assert.deepEqual([w.backs, w.uploads], [[], []]);
+  assert.deepEqual(w.storage.rows.map(item => item.messageId), ["refused", "filed", "after"], "kept, in order, for their own page");
 });

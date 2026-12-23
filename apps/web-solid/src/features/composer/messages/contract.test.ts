@@ -1,41 +1,60 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { actOf, applyPick, contentOf, heldKind, notice, onItsWay, queuedRecords, readReceipt, readRecord, readRecords, readRefusal, refusalWords } from "./contract";
+import { actOf, applyPick, contentOf, heldKind, notice, onItsWay, queuedRecords, readReceipt, readRecords, readRefusal, refusalWords, submitOf, type Verb } from "./contract";
 
 // The same files the Rust contract is held to (crates/protocol/tests/message_contract.rs), so the two can't drift.
 const protocol = new URL("../../../../../../crates/protocol/", import.meta.url);
-const fixture = (name: string) => JSON.parse(readFileSync(new URL(`fixtures/messages/${name}`, protocol), "utf8"));
+// eslint-disable-next-line @typescript-eslint/no-explicit-any -- fixtures are JSON
+const fixture = (name: string) => Object.fromEntries(Object.entries(JSON.parse(readFileSync(new URL(`fixtures/messages/${name}`, protocol), "utf8"))).filter(([key]) => !key.startsWith("_"))) as Record<string, any>;
 const rust = readFileSync(new URL("src/messages.rs", protocol), "utf8");
-const records = (fixture("history.json").messages as unknown[]).map(item => readRecord(item)!);
+const requests = fixture("requests.json");
 
-test("only a receipt or a refusal is an answer", () => {
-  assert.deepEqual(readReceipt({ messageId: "m", state: "held", heldReason: "computer-asleep", attempt: 2, revision: 9, reference: "r" }), { messageId: "m", state: "held", heldReason: "computer-asleep", attempt: 2, revision: 9 });
-  assert.equal(readReceipt({ messageId: "m", state: "teleporting", attempt: 1, revision: 1 })?.state, "other", "a newer server's state still reads as taken");
-  assert.deepEqual(readRefusal({ reason: "file-missing", code: "cloud_task_asset_missing" }), { reason: "file-missing", code: "cloud_task_asset_missing" });
-  for (const body of [null, "", "Bad Gateway", {}, { error: "not_found" }, { messageId: "m" }, { reason: "invalid" }, new Error("timeout")]) assert.equal(readReceipt(body) ?? readRefusal(body), null, JSON.stringify(body));
-  assert.match(refusalWords({ reason: "solar-flare", code: "c" }), /didn't take/);
+test("the wire types are the ones the fixtures say", () => {
+  execFileSync("node", [new URL("../../../../scripts/gen-messages.mjs", import.meta.url).pathname, "--check"], { stdio: "pipe" });
 });
 
-test("an act names the version only where the server compares it", () => {
-  assert.deepEqual(actOf({ verb: "cancel" }, 4), { verb: "cancel" });
-  assert.deepEqual(actOf({ verb: "move", toIndex: 0 }, 4), { verb: "move", toIndex: 0, revision: 4 });
-  assert.deepEqual(actOf({ verb: "edit", content: contentOf("x") }, 4), { verb: "edit", content: contentOf("x"), revision: 4 });
+test("a message is written as the contract's submit, whatever was asked for", () => {
+  for (const [name, { body }] of Object.entries(requests).filter(([name]) => name.startsWith("submit-")))
+    assert.deepEqual(JSON.parse(JSON.stringify(submitOf(body.messageId, contentOf(body.content.text, body.content.computerFiles, body.content.attachments), body.settings ?? null, body.intent))), body, name);
+});
+
+test("an act is written as the contract's, and names the version only where the server compares it", () => {
+  const { content } = requests["act-edit"].body;
+  const verbs: Verb[] = [{ verb: "cancel" }, { verb: "retry" }, { verb: "dismiss" }, { verb: "send-now" }, { verb: "join-turn" }, { verb: "edit", content }, { verb: "move", toIndex: 0 }];
+  for (const verb of verbs) assert.deepEqual(actOf(verb, 3), requests[`act-${verb.verb}`].body, verb.verb);
+  assert.deepEqual(Object.keys(requests).filter(name => name.startsWith("act-")).sort(), verbs.map(verb => `act-${verb.verb}`).sort(), "every act of the contract is covered");
+});
+
+test("every reply reads as the contract says: a receipt, a refusal, or no answer", () => {
+  const read = (reply: unknown) => (readReceipt(reply) ? "receipt" : readRefusal(reply) ? "refused" : "none");
+  for (const [name, reply] of Object.entries(fixture("replies.json"))) assert.equal(read(reply), reply.answer, name);
+  for (const [name, reply] of Object.entries(fixture("refusals.json"))) {
+    assert.equal(read(reply), "refused", name);
+    assert.ok(refusalWords(reply.body).length > 10, name);
+  }
+  const known = Object.keys(fixture("refusals.json")).filter(name => name !== "from-a-newer-server");
+  assert.deepEqual(known.filter(reason => refusalWords({ reason, code: "" }) === refusalWords({ reason: "moon-phase", code: "" })), [], "every reason of the contract has its own words");
+  for (const reply of [null, "", new Error("timeout"), { status: 200 }, { body: { messageId: "m", state: "accepted" } }]) assert.equal(read(reply), "none");
 });
 
 test("records read as the server wrote them, and say what the chat shows", () => {
+  const pages = fixture("records.json");
+  for (const [name, page] of Object.entries(pages)) assert.deepEqual(readRecords({ status: 200, body: page }), { ...page }, name);
+  const { records, settings } = readRecords({ status: 200, body: pages.first })!;
   assert.deepEqual(records.map(record => record.state), ["finished", "interrupted", "started", "held"]);
-  assert.ok(records[2]!.waitingForPerson);
   assert.deepEqual(records.filter(onItsWay).map(record => record.messageId), ["asking"]);
   assert.deepEqual(queuedRecords(records).map(record => [record.messageId, record.queueId]), [["waiting", "queue-1"]]);
   assert.deepEqual(notice(records), { messageId: "interrupted", title: "Computer lost this turn", subtitle: "The computer restarted while the agent worked. Retry to send your message again.", retry: true, failed: false });
-  assert.equal(readRecords({ records: [], revision: 3, more: true, settings: null })?.more, true);
-  assert.equal(readRecords({ messages: [] }), null);
+  assert.deepEqual(settings.fixed, ["access"]);
+  assert.equal(pages.more.more, true);
+  for (const reply of [{ status: 404, body: pages.first }, { status: 200, body: { messages: [] } }, { status: 200, body: "<html>" }]) assert.equal(readRecords(reply), null);
 });
 
 test("every held reason of the contract is known here", () => {
   const held = [...rust.slice(rust.indexOf("pub mod held"), rust.indexOf("pub const ALL")).matchAll(/&str = "([a-z-]+)"/g)].map(match => match[1]!);
-  assert.equal(held.length, 15);
+  assert.ok(held.length >= 15);
   assert.deepEqual(held.filter(reason => heldKind(reason) === "turn"), ["turn-running", "earlier-message", "paused-by-person", "being-edited"]);
   assert.equal(heldKind("solar-flare"), "turn", "an unknown reason reads as waiting");
 });

@@ -1,17 +1,19 @@
-// The messages of one cloud workspace that the server has not answered for, and what it says of the rest. A message is
-// a row saved first, then the same bytes sent until a receipt or a refusal; nothing else ends a send.
-import { actOf, readReceipt, readRecords, readRefusal, refusalWords, type Content, type Intent, type MessageRecord, type Receipt, type Refusal, type RunSelection, type SettingsPick, type SettingsView, type Verb } from "./contract";
+// The messages of this account that the server has not answered for, and what it says of the open workspace's. A
+// message is a row saved first, then the same bytes sent until a receipt or a refusal; nothing else ends a send. Any
+// page of the account sends every row, so a message doesn't wait for its own workspace to be opened again.
+import { actOf, readReceipt, readRecords, readRefusal, refusalWords, submitOf, type Content, type Intent, type MessageRecord, type Receipt, type Refusal, type Reply, type RunSelection, type SettingsPick, type SettingsView, type Verb } from "./contract";
 
-/** Rows are kept under this, by account and workspace, so closing the tab loses nothing. Signing out clears them. */
+/** Rows are kept under this, by account, so closing the tab loses nothing. Signing out clears them. */
 export const OUTBOX = "zuse.web.outbox.v2:";
 export function clearOutboxes(storage: Pick<Storage, "length" | "key" | "removeItem"> = localStorage) {
   for (const key of Array.from({ length: storage.length }, (_, index) => storage.key(index))) if (key?.startsWith(OUTBOX)) storage.removeItem(key);
 }
-const ATTEMPT_MS = 20_000;
-export const backoff = (retry: number) => Math.min(500 * 2 ** Math.min(retry - 1, 4), 5_000);
+/** How long an attempt gets, and the pauses between attempts; the last one repeats. */
+export const TIMING = { attemptMs: 20_000, backoffMs: [500, 1_000, 2_000, 4_000, 5_000] };
 
 /** A message only this browser has. `draft` is the composer's own; it goes back there unread. */
 export interface Row {
+  /** `conversation` names the workspace and the chat; only the page decides how. */
   messageId: string; conversation: string; createdAt: number; content: Content; settings: RunSelection | null; intent: Intent;
   draft: unknown; pick: SettingsPick | null;
   /** Files still on this device. They are uploaded before the request is fixed. */
@@ -25,15 +27,17 @@ export interface Port {
   /** The cloud, not the computer: a sleeping or starting computer is online. */
   online(): boolean;
   whenOnline(): Promise<void>;
-  /** Each answers with the reply's body, whatever its status. Rejecting is no answer. */
-  submit(conversation: string, bytes: string): Promise<unknown>;
-  act(conversation: string, messageId: string, bytes: string): Promise<unknown>;
-  read(conversation: string, since: number | null): Promise<unknown>;
-  /** Uploads the row's files and answers with what the message names them as. Rejects with a refusal when a file is gone. */
+  /** Each answers with what came back, whatever its status. Rejecting is no answer. */
+  submit(conversation: string, bytes: string): Promise<Reply>;
+  act(conversation: string, messageId: string, bytes: string): Promise<Reply>;
+  read(conversation: string, since: number | null): Promise<Reply>;
+  /** Uploads the row's files and answers with what the message names them as. Rejects with a refusal's reply when a file is gone. */
   upload(row: Row): Promise<Content["attachments"]>;
   wait(ms: number): Promise<void>;
   load(): Row[];
   save(rows: Row[]): void;
+  /** Whether this page is the row's own workspace: only there are its files and its composer. */
+  here(row: Row): boolean;
   /** The draft is the person's again. Called until it returns; it may be called twice for one message. */
   back(row: Row, why: string): void;
   changed(conversation: string): void;
@@ -45,7 +49,7 @@ export class Outbox {
   private chats = new Map<string, Chat>();
   private lanes = new Set<string>();
 
-  constructor(private readonly port: Port) {
+  constructor(private readonly port: Port, private readonly timing = TIMING) {
     for (const row of port.load()) if (row.back !== undefined) this.handBack(row); else void this.lane(row.conversation);
   }
   private chat(conversation: string): Chat {
@@ -79,7 +83,10 @@ export class Outbox {
   private async lane(conversation: string) {
     if (this.lanes.has(conversation)) return;
     this.lanes.add(conversation);
-    try { for (let next; (next = this.rows(conversation)[0]); ) await this.deliver(next); } finally { this.lanes.delete(conversation); }
+    try {
+      // A message whose files are on another page waits for that page, and the ones after it with it.
+      for (let next; (next = this.rows(conversation)[0]) && (next.bytes || !next.files.length || this.port.here(next)); ) await this.deliver(next);
+    } finally { this.lanes.delete(conversation); }
   }
   private async deliver(row: Row) {
     const here = () => this.rows(row.conversation).some(item => item.messageId === row.messageId);
@@ -88,11 +95,12 @@ export class Outbox {
       if (!files) return;
       if ("reason" in files) return this.answered(row, files);
       const { messageId, content, settings, intent } = row;
-      row = this.edit(messageId, { bytes: JSON.stringify({ messageId, content: { ...content, attachments: files }, settings, intent }) }) ?? row;
+      row = this.edit(messageId, { bytes: JSON.stringify(submitOf(messageId, { ...content, attachments: files }, settings, intent)) }) ?? row;
     }
     const answer = await this.insist(() => this.port.submit(row.conversation, row.bytes!), here, readReceipt);
     if (answer) this.answered(row, answer);
   }
+  private pause(retry: number) { return this.timing.backoffMs[Math.min(retry, this.timing.backoffMs.length) - 1]!; }
   /** A file takes as long as it takes; a failed upload starts again where it stopped. */
   private async upload(row: Row, wanted: () => boolean): Promise<Content["attachments"] | Refusal | null> {
     for (let retry = 1; wanted(); retry++) {
@@ -100,19 +108,19 @@ export class Outbox {
       try { return await this.port.upload(row); } catch (error) {
         const refusal = readRefusal(error);
         if (refusal) return refusal;
-        await this.port.wait(backoff(retry));
+        await this.port.wait(this.pause(retry));
       }
     }
     return null;
   }
-  /** The same call until it is answered: 20 s an attempt, then a pause that grows to 5 s, for as long as there is a connection. */
+  /** The same call until it is answered: an attempt, a pause that grows, the next attempt, for as long as there is a connection. */
   private async insist<T>(call: () => Promise<unknown>, wanted: () => boolean, read: (body: unknown) => T | null, attempts = Infinity): Promise<T | Refusal | null> {
     for (let retry = 1; wanted(); retry++) {
       if (!this.port.online()) await this.port.whenOnline();
-      const body = await Promise.race([call(), this.port.wait(ATTEMPT_MS)]).catch((error: unknown) => error);
+      const body = await Promise.race([call(), this.port.wait(this.timing.attemptMs)]).catch((error: unknown) => error);
       const answer = read(body) ?? readRefusal(body);
       if (answer || retry >= attempts) return answer;
-      await this.port.wait(backoff(retry));
+      await this.port.wait(this.pause(retry));
     }
     return null;
   }
@@ -128,11 +136,12 @@ export class Outbox {
     // Until a read brings the record, the receipt and the row say all of it.
     if (answer.revision > (chat.records.get(row.messageId)?.revision ?? -1)) chat.records.set(row.messageId, { ...answer, sessionId: row.conversation, waitingForPerson: false, noticeOpen: false, canRetry: false, acceptedAt: row.createdAt, input: { ...row.content, ...(row.settings ? { runSelection: row.settings } : {}) } });
     // An accepted message's settings are the conversation's from then on.
-    if (row.settings && chat.settings) chat.settings = { ...chat.settings, settings: row.settings };
+    if (row.settings && chat.settings) chat.settings = { ...chat.settings, settings: row.settings as SettingsView["settings"] };
     this.port.changed(row.conversation);
     void this.read(row.conversation);
   }
   private handBack(row: Row) {
+    if (!this.port.here(row)) return;
     this.port.back(row, row.back ?? "");
     this.edit(row.messageId, null);
     this.port.changed(row.conversation);
@@ -164,10 +173,12 @@ export class Outbox {
   async act(conversation: string, messageId: string, verb: Verb, revision = this.chat(conversation).records.get(messageId)?.revision) {
     const bytes = JSON.stringify(actOf(verb, revision));
     const answer = await this.insist(() => this.port.act(conversation, messageId, bytes), () => true, readReceipt, 3);
-    // A cancelled message that was still being sent goes back to the composer by this read, or by its own answer.
     void this.read(conversation);
     if (!answer) throw new Error("Couldn't reach the cloud. Try again.");
     if ("reason" in answer) throw new Error(refusalWords(answer));
+    // Cancelled before the server ever had it: no read shows that, so the draft goes back here.
+    const row = this.rows(conversation).find(item => item.messageId === messageId);
+    if (row && answer.state === "cancelled") this.answered(row, answer);
   }
   /** Changes what the next message runs with. Nobody else sees it until that message is sent. */
   pick(conversation: string, pick: SettingsPick) {

@@ -1,37 +1,28 @@
-// The message contract (crates/protocol/src/messages.rs), held to the same fixtures by contract.test.ts
-// (crates/protocol/fixtures/messages), and what its records mean on screen. Every set of strings here can grow: an
-// unknown held reason reads as waiting, an unknown state as sent, an unknown refusal keeps the general wording.
+// The message contract (crates/protocol/src/messages.rs) as the web uses it, and what its records mean on screen. What
+// the server says is typed by wire.ts, generated from the contract's fixtures; contract.test.ts holds what the web
+// writes to the same fixtures. Every set of strings can grow: an unknown held reason reads as waiting, an unknown state
+// as sent, an unknown refusal keeps the general wording.
 import { failureClass, failureWording } from "../failureClass";
+import type { Act, Receipt, Records, Refusal } from "./wire";
 
+export type { Receipt, Refusal, Records } from "./wire";
+export type MessageRecord = Records["records"][number];
+export type SettingsView = Records["settings"];
 type Json = Record<string, unknown>;
 
 /** What a message runs with, as the composer showed it. */
 export interface RunSelection { harness: string; model: string; reasoning?: string | null; modelOptions: Json; sandbox: string; payer?: Json; plan?: boolean }
-export interface Content { text: string; attachments: Json[]; computerFiles: string[]; fileRefs: string[]; skillRefs: string[]; annotations: string[]; asGoal: boolean }
-export const contentOf = (text: string, computerFiles: string[] = []): Content => ({ text, attachments: [], computerFiles, fileRefs: [], skillRefs: [], annotations: [], asGoal: false });
+export interface Content { text: string; attachments: Json[]; computerFiles?: string[]; fileRefs: string[]; skillRefs: string[]; annotations: string[]; asGoal: boolean }
+export const contentOf = (text: string, computerFiles: string[] = [], attachments: Json[] = []): Content => ({ text, attachments, fileRefs: [], skillRefs: [], annotations: [], asGoal: false, ...(computerFiles.length ? { computerFiles } : {}) });
 export type Intent = "run" | "queue" | "join-turn";
-export interface Submit { messageId: string; content: Content; settings: RunSelection | null; intent: Intent }
+/** The one request a message is sent as. */
+export const submitOf = (messageId: string, content: Content, settings: RunSelection | null, intent: Intent) => ({ messageId, content, ...(settings ? { settings } : {}), intent });
 export type Verb = { verb: "cancel" | "retry" | "dismiss" | "send-now" | "join-turn" } | { verb: "edit"; content: Content } | { verb: "move"; toIndex: number };
 /** An act names the record's revision only where the server compares it. */
-export const actOf = (verb: Verb, revision: number | undefined) => ({ ...verb, ...((verb.verb === "edit" || verb.verb === "move") && revision !== undefined ? { revision } : {}) });
+export const actOf = (verb: Verb, revision: number | undefined): Act => ({ ...verb, ...((verb.verb === "edit" || verb.verb === "move") && revision !== undefined ? { revision } : {}) });
 
-const STATES = ["accepted", "held", "delivered", "started", "finished", "failed", "cancelled", "interrupted"] as const;
-export type MessageState = (typeof STATES)[number] | "other";
-const stateOf = (value: unknown): MessageState => (STATES as readonly unknown[]).includes(value) ? (value as MessageState) : "other";
-
-export interface Input extends Omit<Content, "computerFiles"> { runSelection?: RunSelection; computerFiles?: string[] }
-export interface MessageRecord {
-  messageId: string; sessionId: string; state: MessageState; heldReason?: string; outcomeCode?: string; waitingForPerson: boolean;
-  attempt: number; retryCause?: string; noticeOpen: boolean; canRetry: boolean; revision: number; position?: number; queueId?: string;
-  turnId?: string; acceptedAt: number; input: Input;
-}
-export interface Receipt { messageId: string; state: MessageState; heldReason?: string; attempt: number; revision: number }
-export interface Refusal { reason: string; code: string }
-export interface SettingsView { sessionId: string; settings: RunSelection | null; revision: number; changedBy?: string; changedAt?: number; fixed: string[] }
-export interface Records { records: MessageRecord[]; revision: number; more: boolean; settings: SettingsView | null }
-export interface ModelPick { harness: string; model: string; reasoning?: string; modelOptions: Json; payer?: Json }
 /** What the person changed in the composer and no message has carried yet. */
-export interface SettingsPick { model?: ModelPick; access?: string; plan?: boolean }
+export interface SettingsPick { model?: { harness: string; model: string; reasoning?: string; modelOptions: Json; payer?: Json }; access?: string; plan?: boolean }
 export const applyPick = <T extends { harness: string; model?: string | null; sandbox?: string | null }>(settings: T, pick: SettingsPick | null): T => ({
   ...settings,
   ...(pick?.model ? { payer: undefined, ...pick.model, reasoning: pick.model.reasoning ?? null } : {}),
@@ -39,47 +30,24 @@ export const applyPick = <T extends { harness: string; model?: string | null; sa
   ...(pick?.plan !== undefined ? { plan: pick.plan } : {}),
 });
 
+/** What came back for a request: the status and the body, read as JSON when it is. */
+export interface Reply { status: number; body: unknown }
 const object = (value: unknown): Json | null => (value && typeof value === "object" && !Array.isArray(value) ? (value as Json) : null);
-const text = (value: unknown) => (typeof value === "string" ? value : undefined);
-const number = (value: unknown) => (typeof value === "number" ? value : undefined);
-const list = <T>(value: unknown) => (Array.isArray(value) ? (value as T[]) : []);
-
-function readInput(value: unknown): Input {
-  const row = object(value) ?? {};
-  const selection = object(row.runSelection);
-  return { ...contentOf(text(row.text) ?? "", list(row.computerFiles)), attachments: list(row.attachments), fileRefs: list(row.fileRefs), skillRefs: list(row.skillRefs), annotations: list(row.annotations), asGoal: row.asGoal === true, ...(selection ? { runSelection: selection as unknown as RunSelection } : {}) };
+const reply = (value: unknown) => { const row = object(value); return { status: typeof row?.status === "number" ? row.status : 0, body: object(row?.body) }; };
+/** A receipt is a 200 that names the message and its state. Anything else is no answer. */
+export function readReceipt(value: unknown): Receipt | null {
+  const { status, body } = reply(value);
+  return status === 200 && typeof body?.messageId === "string" && typeof body.state === "string" ? (body as unknown as Receipt) : null;
 }
-export function readRecord(value: unknown): MessageRecord | null {
-  const row = object(value);
-  const messageId = text(row?.messageId);
-  if (!row || !messageId) return null;
-  return {
-    messageId, sessionId: text(row.sessionId) ?? "", state: stateOf(row.state), heldReason: text(row.heldReason), outcomeCode: text(row.outcomeCode),
-    waitingForPerson: row.waitingForPerson === true, attempt: number(row.attempt) ?? 1, retryCause: text(row.retryCause), noticeOpen: row.noticeOpen === true,
-    canRetry: row.canRetry === true, revision: number(row.revision) ?? 0, position: number(row.position), queueId: text(row.queueId), turnId: text(row.turnId),
-    acceptedAt: number(row.acceptedAt) ?? 0, input: readInput(row.input),
-  };
+/** A refusal is a 4xx whose body names a reason and a code. It is final; anything else is no answer. */
+export function readRefusal(value: unknown): Refusal | null {
+  const { status, body } = reply(value);
+  return status >= 400 && status < 500 && typeof body?.reason === "string" && typeof body.code === "string" ? (body as unknown as Refusal) : null;
 }
-/** Null for anything that isn't a receipt: that is no answer. */
-export function readReceipt(body: unknown): Receipt | null {
-  const row = object(body);
-  const messageId = text(row?.messageId);
-  return row && messageId && typeof row.state === "string" ? { messageId, state: stateOf(row.state), heldReason: text(row.heldReason), attempt: number(row.attempt) ?? 1, revision: number(row.revision) ?? 0 } : null;
-}
-/** Null for anything that isn't a refusal: that is no answer either. */
-export function readRefusal(body: unknown): Refusal | null {
-  const row = object(body);
-  return row && typeof row.reason === "string" && typeof row.code === "string" ? { reason: row.reason, code: row.code } : null;
-}
-function readSettings(value: unknown): SettingsView | null {
-  const row = object(value);
-  if (!row || typeof row.sessionId !== "string" || typeof row.revision !== "number") return null;
-  return { sessionId: row.sessionId, settings: object(row.settings) as RunSelection | null, revision: row.revision, changedBy: text(row.changedBy), changedAt: number(row.changedAt), fixed: list(row.fixed) };
-}
-export function readRecords(body: unknown): Records | null {
-  const row = object(body);
-  if (!row || !Array.isArray(row.records) || typeof row.revision !== "number") return null;
-  return { records: row.records.flatMap(item => readRecord(item) ?? []), revision: row.revision, more: row.more === true, settings: readSettings(row.settings) };
+export function readRecords(value: unknown): Records | null {
+  const { status, body } = reply(value);
+  if (status !== 200 || !Array.isArray(body?.records) || typeof body.revision !== "number") return null;
+  return { ...(body as unknown as Records), records: (body.records as MessageRecord[]).filter(record => typeof record?.messageId === "string") };
 }
 
 // ---- what a record means on screen

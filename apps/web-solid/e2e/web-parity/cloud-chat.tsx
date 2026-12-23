@@ -37,7 +37,7 @@ const bound = (extra: Row) => ({ accountId: ACCOUNT, organizationId: "org_acme",
 /** Writes a record the way the server does: every change gets the next revision. */
 function put(messageId: unknown, change: Row) {
   const old = server.messages.find(item => item.messageId === messageId);
-  const next = { messageId, sessionId: "chat1", attempt: 1, acceptedAt: Date.now(), ...old, ...change, revision: ++server.revision };
+  const next = { messageId, sessionId: "chat1", attempt: 1, waitingForPerson: false, noticeOpen: false, canRetry: false, acceptedAt: Date.now(), ...old, ...change, revision: ++server.revision };
   server.messages = [...server.messages.filter(item => item !== old), next];
   return next;
 }
@@ -56,16 +56,16 @@ world.extra = {
   [MESSAGES.submit]: async (params: Row) => {
     const { messageId, content, settings, intent } = params.submit as { messageId: string; content: Row; settings: Row | null; intent: string };
     if (server.hang) await new Promise(() => {});
-    if (server.refuse) return server.refuse;
+    if (server.refuse) return { refusal: server.refuse };
     const known = server.messages.find(item => item.messageId === messageId);
-    if (known) return receipt(known);
+    if (known) return { receipt: receipt(known) };
     if (settings) server.settings = { ...server.settings, revision: ++server.revision, settings: settings as typeof server.settings.settings };
     const state = server.held ? { state: "held", heldReason: server.held } : intent === "queue" ? { state: "held", heldReason: "turn-running", position: 1 } : { state: "accepted" };
-    return receipt(put(messageId, { ...state, input: { ...content, runSelection: settings } }));
+    return { receipt: receipt(put(messageId, { ...state, input: content })) };
   },
   [MESSAGES.act]: (params: Row) => {
     const { verb, content } = params.act as { verb: string; content?: Row };
-    return receipt(put(params.messageId, verb === "cancel" ? { state: "cancelled" } : verb === "retry" ? { state: "started", noticeOpen: false, canRetry: false, attempt: 5 } : verb === "dismiss" ? { noticeOpen: false } : verb === "edit" ? { input: content } : {}));
+    return { receipt: receipt(put(params.messageId, verb === "cancel" ? { state: "cancelled" } : verb === "retry" ? { state: "started", noticeOpen: false, canRetry: false, attempt: 5 } : verb === "dismiss" ? { noticeOpen: false } : verb === "edit" ? { input: content } : {})) };
   },
   [MESSAGES.read]: (params: Row) => ({ records: server.messages.filter(item => Number(item.revision) > Number(params.since ?? -1)), revision: server.revision, more: false, settings: server.settings }),
   [M.CLOUD_TASK_COMMAND]: (params: Row) => {
