@@ -271,34 +271,41 @@ impl RuntimeControl {
     /// A message that names an agent or model this computer does not offer is
     /// refused, whether it would be sent at once, wait or join the turn:
     /// nothing it could wait for brings the model. Asked before anything of
-    /// the message is kept.
+    /// the message is kept. One that names none runs on the conversation's.
     async fn offered_tx(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         row: &Value,
         request: &wire::Request,
     ) -> Result<(), ApiError> {
-        let waiting;
-        let run = match &request.action {
+        let (harness, model, reasoning, options) = match &request.action {
             wire::Action::Submit {
                 payload: Payload::Run { request, .. },
                 ..
-            } => request,
+            } => (
+                request.harness,
+                request.model.as_deref(),
+                request.reasoning,
+                &request.model_options,
+            ),
             wire::Action::Queue {
-                message_id, input, ..
-            } => {
-                waiting = self
-                    .queued_run_tx(tx, row, &request.session_id, message_id, input)
-                    .await?;
-                let Payload::Run { request, .. } = &waiting else {
-                    return Ok(());
-                };
-                request
-            }
+                input:
+                    Input {
+                        run_selection: Some(named),
+                        ..
+                    },
+                ..
+            } => (
+                Some(named.harness),
+                Some(named.model.as_str()),
+                named.reasoning,
+                &named.model_options,
+            ),
             _ => return Ok(()),
         };
         let (policy, _) = self.task_policy_tx(tx, row).await?;
-        super::super::task_commands::require_offered(&policy, run).map(drop)
+        super::super::task_commands::require_offered(&policy, harness, model, reasoning, options)
+            .map(drop)
     }
 
     pub(super) async fn not_now_tx(

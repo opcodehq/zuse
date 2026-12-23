@@ -787,7 +787,13 @@ impl RuntimeControl {
                 model,
                 billing,
                 payer: requested,
-            } = super::require_offered(&policy, request)?;
+            } = super::require_offered(
+                &policy,
+                request.harness,
+                request.model.as_deref(),
+                request.reasoning,
+                &request.model_options,
+            )?;
             let harness = &harness;
             // A message sent before the computer's runtime has started runs
             // on its base's runtime, which is the one judged here.

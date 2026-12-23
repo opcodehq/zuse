@@ -85,7 +85,7 @@ pub(in crate::runtime) fn require_model<'a>(
     }
     Ok(model)
 }
-/// The agent and model a run names, as this computer offers them, and who
+/// The agent and model a message names, as this computer offers them, and who
 /// pays for the turn.
 pub(in crate::runtime) struct Offered<'a> {
     pub harness: zuse_protocol::HarnessId,
@@ -93,24 +93,22 @@ pub(in crate::runtime) struct Offered<'a> {
     pub billing: zuse_protocol::cloud_launch::Billing,
     pub payer: &'static str,
 }
-/// Whether this computer offers the agent and model a run names. The one
-/// answer for every message, however it is sent: asked when it is accepted
-/// and again when it is sent.
+/// Whether this computer offers the agent and model a message names. The
+/// one answer for every message, however it is sent: asked when it is
+/// accepted and again when it is sent.
 pub(in crate::runtime) fn require_offered<'a>(
     policy: &'a Policy,
-    request: &zuse_protocol::RunRequest,
+    harness: Option<zuse_protocol::HarnessId>,
+    model: Option<&str>,
+    reasoning: Option<zuse_protocol::ReasoningLevel>,
+    options: &serde_json::Map<String, Value>,
 ) -> Result<Offered<'a>, ApiError> {
-    let harness = request
-        .harness
-        .ok_or_else(|| error("cloud_task_agent_required"))?;
+    let harness = harness.ok_or_else(|| error("cloud_task_agent_required"))?;
     let catalog = policy.catalog_for(&harness)?;
-    let selected = request
-        .model
-        .as_deref()
-        .ok_or_else(|| error("cloud_task_model_required"))?;
-    let mut options = request.model_options.clone();
+    let selected = model.ok_or_else(|| error("cloud_task_model_required"))?;
+    let mut options = options.clone();
     drop_device_model_options(&mut options);
-    let model = require_model(catalog, selected, request.reasoning, &options)?;
+    let model = require_model(catalog, selected, reasoning, &options)?;
     let billing = zuse_protocol::cloud_launch::Billing::of(harness, selected)
         .ok_or_else(|| error("cloud_task_agent_not_installed"))?;
     let payer =

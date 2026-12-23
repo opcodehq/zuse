@@ -27,11 +27,7 @@ pub(super) async fn launched_chat(slack: &Slack) {
             id: zuse_protocol::HarnessId::ClaudeCode,
             name: "Claude Code".into(),
             default_model: "claude-sonnet-4-6".into(),
-            // A computer offers the model it was launched with.
-            models: vec![serde_json::from_value(
-                json!({"id":"claude-sonnet-4-6","label":"Claude Sonnet 4.6"}),
-            )
-            .unwrap()],
+            models: vec![],
         },
     });
     let sealed = slack
