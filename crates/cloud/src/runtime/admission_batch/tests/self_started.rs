@@ -225,8 +225,13 @@ async fn a_self_started_turn_lost_with_its_computer_ends_and_is_never_run_again(
                 assert!(f.control.backstop_sleep_once(now).await.unwrap(), "{case}");
                 sqlx::query("UPDATE zuse_rust_lifecycle_operations SET phase='paused' WHERE workspace_id=$1")
                     .bind(WS).execute(&f.pool).await.unwrap();
-                let op: String = sqlx::query_scalar("SELECT operation_id FROM zuse_rust_lifecycle_operations WHERE workspace_id=$1")
-                    .bind(WS).fetch_one(&f.pool).await.unwrap();
+                let op: String = sqlx::query_scalar(
+                    "SELECT operation_id FROM zuse_rust_lifecycle_operations WHERE workspace_id=$1",
+                )
+                .bind(WS)
+                .fetch_one(&f.pool)
+                .await
+                .unwrap();
                 sleep(&f, &op, "paused").await;
             }
         }
