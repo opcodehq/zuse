@@ -63,13 +63,7 @@ pub(super) enum Gap {
 }
 
 /// Empty when the server branch implements the plan.
-pub(super) const OPEN: &[Gap] = &[
-    Gap::FileExpiry,
-    Gap::RetryOrder,
-    Gap::SealedWake,
-    Gap::LeaseWedge,
-    Gap::BusyAsleep,
-];
+pub(super) const OPEN: &[Gap] = &[];
 
 /// Named cases that fail today because of an open gap: the case, the finding
 /// reported to the server stream, and words its failure must contain. A
@@ -77,28 +71,7 @@ pub(super) const OPEN: &[Gap] = &[
 /// prints why; once it passes the test fails until its line is removed
 /// here, so a gap that closes is seen. A listed case that fails any other way
 /// fails the test.
-pub(super) const PENDING: &[(&str, &str, &str)] = &[
-    (
-        "steer_with_other_settings_joins_the_running_turn",
-        "ZUSE-316 (a steer with other settings joins the running turn; contract-3)",
-        "to join the running turn",
-    ),
-    (
-        "gap_wake_is_tried_three_times_then_asks_for_attention",
-        "finding 12 (a sealed message is not woken again after its computer's start failed)",
-        "wake 2 for M1",
-    ),
-    (
-        "file_is_kept_while_its_message_shows_retry",
-        "finding 9 (a file is deleted after seven days while its message shows Retry)",
-        "to be kept past seven days",
-    ),
-    (
-        "file_is_kept_while_its_message_waits",
-        "finding 9 (a file is deleted after seven days while its message shows Retry)",
-        "to be kept past seven days",
-    ),
-];
+pub(super) const PENDING: &[(&str, &str, &str)] = &[];
 
 pub(super) fn pending(case: &str) -> Option<(&'static str, &'static str)> {
     PENDING

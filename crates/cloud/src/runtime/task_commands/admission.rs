@@ -782,10 +782,19 @@ impl RuntimeControl {
         let (policy, revision) = self.task_policy_tx(tx, row).await?;
         let run = matches!(payload, SessionCommandPayload::Run { .. });
         if let SessionCommandPayload::Run { request, .. } = payload {
-            let harness = request
-                .harness
-                .as_ref()
-                .ok_or_else(|| error("cloud_task_agent_required"))?;
+            let super::Offered {
+                harness,
+                model,
+                billing,
+                payer: requested,
+            } = super::require_offered(
+                &policy,
+                request.harness,
+                request.model.as_deref(),
+                request.reasoning,
+                &request.model_options,
+            )?;
+            let harness = &harness;
             // A message sent before the computer's runtime has started runs
             // on its base's runtime, which is the one judged here.
             let runtime =
@@ -802,14 +811,13 @@ impl RuntimeControl {
                     )
                     .await);
             }
-            let catalog = policy.catalog_for(harness)?;
-            let selected = request
-                .model
-                .as_deref()
-                .ok_or_else(|| error("cloud_task_model_required"))?;
-            catalogs::cli::require_run(tx, id, *harness, selected).await?;
-            let model =
-                super::require_model(catalog, selected, request.reasoning, &request.model_options)?;
+            catalogs::cli::require_run(
+                tx,
+                id,
+                *harness,
+                request.model.as_deref().unwrap_or_default(),
+            )
+            .await?;
             // A turn whose launch path changed in a newer runtime waits for
             // that runtime instead of failing on the computer's older code
             // (typically the first message, on a runtime baked into an older
@@ -881,13 +889,6 @@ impl RuntimeControl {
                         .await);
                 }
             }
-            let billing = zuse_protocol::cloud_launch::Billing::of(
-                *harness,
-                request.model.as_deref().unwrap_or(""),
-            )
-            .ok_or_else(|| error("cloud_task_agent_not_installed"))?;
-            let requested = agents::payer_agent(billing)
-                .ok_or_else(|| error("cloud_task_agent_not_installed"))?;
             let initial = if policy.agent == "claude-code" {
                 "claude"
             } else {
@@ -977,6 +978,14 @@ impl RuntimeControl {
             }
             _ => None,
         };
+        // A message with no record yet is being sent at once: its first.
+        let attempt: Option<i32> = match payload {
+            SessionCommandPayload::Run { .. } | SessionCommandPayload::Steer { .. } => Some(
+                sqlx::query_scalar("SELECT attempt::int FROM zuse_rust_task_command_queue WHERE workspace_id=$1 AND session_id=$2 AND message_id=$3")
+                    .bind(id).bind(session).bind(message).fetch_optional(&mut **tx).await?.unwrap_or(1),
+            ),
+            _ => None,
+        };
         let native = CloudSessionCommand {
             command_id: command.into(),
             session_id: session.into(),
@@ -996,6 +1005,7 @@ impl RuntimeControl {
                     _ => ".".into(),
                 },
                 cut_off,
+                attempt,
                 attachments: assets.to_vec(),
                 session: if !run || session == row["initial_session_id"] {
                     None

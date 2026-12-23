@@ -189,6 +189,20 @@ impl RuntimeControl {
         .bind(id)
         .fetch_one(&mut **tx)
         .await?;
+        // A sleep the server forced: now that the computer sleeps, whatever
+        // it still held is over (`force_sleep_tx` settled at once the turns of
+        // a runtime that was gone; one that was there was asked to stop
+        // first). The retry rule sends again what had done nothing; the wake
+        // rule below decides whether the computer starts for it.
+        let forced: bool = crate::runtime::task_commands::command_mode(&row)
+            && sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM zuse_rust_lifecycle_operations WHERE workspace_id=$1 AND operation_id=$2 AND starts_with(command_id,$3))")
+                .bind(id).bind(pause).bind(super::backstop::FORCED).fetch_one(&mut **tx).await?;
+        if forced {
+            use crate::runtime::messages::transitions::Lost;
+            let lost =
+                super::backstop::settle_lost_turns_tx(tx, &row, Lost::ForcedAsleep, now).await?;
+            self.retry_lost_tx(tx, &row, &lost, now).await?;
+        }
         let wake = self.evaluate_tx(tx, &row, now).await?;
         if wake.started() {
             return Ok(true);
