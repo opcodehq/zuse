@@ -1277,6 +1277,83 @@ fn the_servers_placement_decides_the_queue_and_a_message_held_for_a_person_says_
     f.nothing_old_was_sent();
 }
 
+#[gpui::test]
+fn a_viewer_who_may_not_act_reads_the_records_and_sends_nothing(cx: &mut gpui::TestAppContext) {
+    let mut f = fixture(cx);
+    f.window
+        .update(cx, |view, _, cx| {
+            view.cloud.guest_status["commandApiAuthorized"] = json!(false);
+            view.cloud.guest_status["taskCommandCanEdit"] = json!(false);
+            // Opening the conversation reads its records.
+            let chat = view.selected.clone().unwrap();
+            assert!(view.select(chat, cx));
+        })
+        .unwrap();
+    cx.run_until_parked();
+    f.read(
+        cx,
+        5,
+        vec![
+            queued("q1", 5, 0),
+            record(
+                "next",
+                "held",
+                4,
+                json!({"heldReason":"plan-or-credits-needed","intent":"run"}),
+            ),
+            record("bad", "failed", 3, json!({"noticeOpen":true,"canRetry":true})),
+        ],
+    );
+    let row = f
+        .window
+        .update(cx, |view, _, _| {
+            assert_eq!(view.queue.len(), 1, "{:?}", view.queue);
+            assert_eq!(view.queue[0]["id"], "q1");
+            assert!(!view.queue_acts(), "a row to read, with no buttons");
+            assert!(view.cloud_held_notice().is_some());
+            assert!(view.cloud_ended_badly().is_some());
+            assert!(user_messages(view).contains(&"next".to_owned()));
+            view.queue[0].clone()
+        })
+        .unwrap();
+    // Nothing this viewer presses sends anything.
+    f.type_text(cx, "hello");
+    f.press_send(cx);
+    assert_eq!(f.composer(cx), "hello");
+    f.window
+        .update(cx, |view, _, cx| {
+            for (action, position) in [
+                (QueueAction::Steer, None),
+                (QueueAction::SendNow, None),
+                (QueueAction::Move, Some(0)),
+                (QueueAction::Remove, None),
+            ] {
+                view.queue_action(action, &row, position, cx);
+            }
+            view.begin_queue_edit(row.clone(), cx);
+            assert!(view.queue_edit.is_none());
+            view.pause_cloud_queue(true, cx);
+            view.retry_cloud_message("bad", cx);
+            view.dismiss_cloud_message("bad", cx);
+            view.refresh_queue_snapshot(&view.selected.clone().unwrap(), cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    // The refresh is a read, and the records are read on while one waits.
+    assert_eq!(f.read(cx, 5, vec![])["since"], 5);
+    f.tick(cx, 4);
+    assert_eq!(f.read(cx, 5, vec![])["since"], 5);
+    f.drain();
+    for frame in &f.sent {
+        let method = frame["method"].as_str().unwrap_or_default();
+        assert!(
+            method != methods::SUBMIT_MESSAGE && method != methods::ACT_ON_MESSAGE,
+            "a viewer who may not act sent {frame}"
+        );
+    }
+    f.nothing_old_was_sent();
+}
+
 fn history() -> Value {
     json!({"accountId":"owner","workspace":{"workspaceId":"workspace","state":"paused"},
         "head":{"schemaVersion":1,"payloadFormat":"zuse-cloud-admission-v1",

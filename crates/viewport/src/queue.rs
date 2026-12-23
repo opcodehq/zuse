@@ -136,6 +136,11 @@ impl WorkspaceView {
         self.queue_action(QueueAction::Move, &item, Some(position), cx);
     }
 
+    /// Whether the queue rows have their buttons: not for somebody who may
+    /// only read a cloud conversation.
+    pub(crate) fn queue_acts(&self) -> bool {
+        !self.cloud.guest || self.cloud_server_commands()
+    }
     pub(super) fn queue_action_blocked(&self) -> bool {
         self.queue_pause_request.is_some()
             || self.queue_edit.is_some()
