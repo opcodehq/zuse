@@ -182,14 +182,29 @@ private struct CloudLaunch {
     return sessionActivity.begin(.attachmentImport)
   }
   func endAttachmentImport(_ lease: SessionActivity.Lease) { sessionActivity.end(lease) }
+  /// A local computer's chat: messages waiting for its connection or a retry.
   var outbox: [PendingMessage] = []
   /// Sent from the open chat and not in its transcript yet.
   private var sent: [PendingMessage] = []
-  /// Sent messages shown at the end of the chat until the transcript catches up.
+  /// The open cloud chat's messages the server has not answered for yet, and which of them have
+  /// been asked for without an answer.
+  private var cloudRows: [OutboxRow] = []
+  private var cloudUnanswered = Set<String>()
+  /// Each cloud workspace's sender. It outlives chats, views and connections.
+  @ObservationIgnored private var outboxes: [String: MessageOutbox] = [:]
+  /// Ids the open chat shows already: in its transcript, or as a record of the server's.
+  private var shownIDs: Set<String> {
+    Set(transcript.messages.suffix(500).flatMap { [$0.id, $0.content["_entryId"].string ?? ""] })
+  }
+  /// Sent messages shown at the end of the chat until the transcript catches up. Each shows
+  /// once: the server's record of a message takes the place of this device's row.
   var sendingMessages: [ChatMessage] {
     let launch = selectedSession.flatMap { launchMessages[$0.id] }
+    let shown = shownIDs.union(conversation.records.map(\.messageID))
     return (launch.map { [$0] } ?? [])
       + recordedMessages
+      + cloudRows.filter { $0.refusal == nil && !$0.followUp && !shown.contains($0.id) }
+      .compactMap(\.preview)
       + sent.filter { message in
         deliversSoon || !outbox.contains { $0.id == message.id }
       }.compactMap(\.preview)
@@ -197,30 +212,38 @@ private struct CloudLaunch {
   /// What the server has for the chat's computer and the transcript doesn't show yet, from here or
   /// from another device.
   private var recordedMessages: [ChatMessage] {
-    guard let session = selectedSession, launchMessages[session.id] == nil,
-      let records = conversation?.records?.filter(\.onItsWay), !records.isEmpty
-    else { return [] }
-    let shown = Set((sent + outbox).map(\.messageID)).union(
-      transcript.messages.suffix(500).flatMap { [$0.id, $0.content["_entryId"].string ?? ""] })
-    return records.filter { !shown.contains($0.messageID) }.compactMap {
-      PendingMessage(sessionID: session.id, text: $0.text, messageID: $0.messageID).preview
-    }
+    guard let session = selectedSession, launchMessages[session.id] == nil else { return [] }
+    let shown = shownIDs.union(sent.map(\.messageID))
+    return conversation.records.filter { $0.onItsWay && !shown.contains($0.messageID) }
+      .compactMap {
+        PendingMessage(sessionID: session.id, text: $0.text, messageID: $0.messageID).preview
+      }
   }
-  /// Messages waiting for a connection or a retry.
+  /// A local computer's messages waiting for a connection or a retry.
   var waitingMessages: [PendingMessage] {
     guard deliversSoon else { return outbox }
     return outbox.filter { message in
       !sent.contains { $0.id == message.id } && !followUps.contains { $0.id == message.id }
     }
   }
-  /// The open cloud chat's messages and settings, as the server last said.
-  private var conversation: CloudConversation?
-  /// The cloud takes the open chat's messages itself, whether or not its computer is there.
-  var cloudTakesMessages: Bool { source?.isCloud == true && conversation?.records != nil }
+  /// Cloud messages asked for without an answer so far, or being removed: still on their way.
+  var unansweredMessages: [OutboxRow] {
+    let recorded = Set(conversation.records.map(\.messageID))
+    return cloudRows.filter {
+      $0.refusal == nil && !recorded.contains($0.id)
+        && ($0.cancelling || cloudUnanswered.contains($0.id))
+    }
+  }
+  /// Cloud messages the server refused. Their text is back in the composer.
+  var refusedMessages: [OutboxRow] { cloudRows.filter { $0.refusal != nil } }
+  /// The open cloud chat's messages and settings, as the server's records reads say.
+  private var conversation = CloudConversation()
+  /// The open chat is a cloud chat: the cloud answers for it whether or not its computer is up.
+  var isCloudChat: Bool { source?.isCloud == true }
   /// A message that ended without anybody having dealt with it.
   var messageNotice: MessageRecord? {
     guard transcript.activeTurnID == nil else { return nil }
-    return conversation?.notice
+    return conversation.notice
   }
   /// Waiting on the open chat's computer, or in the cloud, for the agent to finish.
   private var queue = MessageQueue()
@@ -235,10 +258,12 @@ private struct CloudLaunch {
   }
   /// The messages waiting for the agent, apart from those the chat shows already.
   var queuedMessages: [QueuedMessage] {
-    guard !queue.rows.isEmpty || !followUps.isEmpty else { return [] }
+    let waiting = cloudRows.filter { $0.followUp && $0.refusal == nil }
+    guard !queue.rows.isEmpty || !followUps.isEmpty || !waiting.isEmpty else { return [] }
     let shown = Set(sent.map(\.messageID)).union(
       transcript.messages.suffix(100).compactMap { $0.content["_entryId"].string })
     let known = shown.union(queue.rows.map(\.messageID))
+      .union(conversation.records.map(\.messageID))
     return queue.rows.filter { !shown.contains($0.messageID) }.map {
       QueuedMessage(id: $0.messageID, text: $0.text, files: $0.files, row: $0)
     }
@@ -246,6 +271,9 @@ private struct CloudLaunch {
         QueuedMessage(
           id: $0.messageID, text: $0.text, files: $0.input?["attachments"].array.count ?? 0,
           row: nil)
+      }
+      + waiting.filter { !known.contains($0.id) }.map {
+        QueuedMessage(id: $0.id, text: $0.text, files: $0.attachments.count, row: nil)
       }
   }
   var queuePaused: Bool { queue.paused && transcript.activeTurnID == nil }
@@ -255,7 +283,7 @@ private struct CloudLaunch {
   private var historyTask: Task<Void, Never>?
   /// Sent messages are on their way, or will be once the cloud chat's computer is up.
   private var deliversSoon: Bool {
-    connectionState == "Connected" || cloudTakesMessages || (isCloudActive && !connectionIssue)
+    connectionState == "Connected" || isCloudChat
   }
   /// What each new cloud chat was started with, by session, shown until its transcript has it.
   private var launchMessages: [String: ChatMessage] = [:]
@@ -276,8 +304,6 @@ private struct CloudLaunch {
   private var checkpointID = UUID()
   private var checkpointRevision = UUID()
   private var heartbeatTask: Task<Void, Never>?
-  /// Cloud workspaces whose runtime only takes server-admitted commands.
-  private var admittedWorkspaces = Set<String>()
   /// The open chat's settings, as its next message uses them.
   struct ChatSettings: Equatable {
     let chat: String
@@ -960,6 +986,7 @@ private struct CloudLaunch {
     switch chatsResult {
     case .success(let rows):
       cloudChats = rows
+      startOutboxes()
       cloudCatalogProblem = nil
     case .failure(let failure):
       account.recordAuthenticationFailure(failure)
@@ -1466,6 +1493,7 @@ private struct CloudLaunch {
     attachments = []
     outbox = []
     sent = []
+    cloudRows = []
     clearQueue()
     historyTask?.cancel()
     loadingHistory = false
@@ -1571,7 +1599,7 @@ private struct CloudLaunch {
       let saved = CanonicalWorkspace.session(chat)
     {
       // Where the server keeps the settings, the computer's row only follows them.
-      let config = conversation?.settings?.settings ?? chat["config"]
+      let config = conversation.settings?.settings ?? chat["config"]
       if source?.isCloud == true { cloudChoices.settle(chat: open.id, config: config) }
       showSettings(config, of: open)
       let row = withCloudChoice(saved)
@@ -1726,6 +1754,7 @@ private struct CloudLaunch {
       draft = drafts[session.id] ?? ""
       outbox = []
       sent = []
+      cloudRows = []
       attachments = []
       clearQueue()
     }
@@ -1734,6 +1763,9 @@ private struct CloudLaunch {
       do {
         guard let archive else {
           throw ClientError("Reconnect to restore this chat's local storage.")
+        }
+        if case .cloud(let workspaceID) = source {
+          try await archive.adoptPending(session.id, workspaceID: workspaceID)
         }
         let record = try await archive.load(session.id)
         guard generation == sessionGeneration, !Task.isCancelled else { return }
@@ -1747,8 +1779,13 @@ private struct CloudLaunch {
         sent.removeAll { message in record.pending.contains { $0.id == message.id } }
         followUps.removeAll { message in record.pending.contains { $0.id == message.id } }
         attachments = record.attachments ?? []
+        cloudRows = record.outbox ?? []
         sessionActivity.restored(generation: generation)
         loadCloudHistory(session.id, generation: generation)
+        if case .cloud(let workspaceID) = source {
+          let outbox = messageOutbox(workspaceID, archive: archive)
+          Task { await outbox.start() }
+        }
         followQueue(session.id, generation: generation)
         subscribe(session.id)
         let metadata = try JSONDecoder().decode(
@@ -2029,26 +2066,50 @@ private struct CloudLaunch {
     let generation = lease.generation
     defer { sessionActivity.end(lease) }
     do {
-      let input: JSONValue? =
-        submittedAttachments.isEmpty
-        ? nil
-        : PendingMessage.input(text: text, attachments: submittedAttachments)
-      let pending = PendingMessage(
-        sessionID: session.id, text: text, input: input, modelOptions: selectedModelOptions,
-        followUp: transcript.activeTurnID != nil)
+      var row: OutboxRow?
+      var pending: PendingMessage?
+      if case .cloud(let workspaceID) = source {
+        // The message runs with what the chat shows now, whatever is picked while it is sent.
+        await settingsChange?.value
+        let settings = await cloudSettings(of: session)
+        guard generation == sessionGeneration else { return }
+        row = try OutboxRow(
+          workspaceID: workspaceID, sessionID: session.id, text: text,
+          attachments: submittedAttachments, settings: settings,
+          followUp: transcript.activeTurnID != nil)
+      } else {
+        let input: JSONValue? =
+          submittedAttachments.isEmpty
+          ? nil
+          : PendingMessage.input(text: text, attachments: submittedAttachments)
+        pending = PendingMessage(
+          sessionID: session.id, text: text, input: input, modelOptions: selectedModelOptions,
+          followUp: transcript.activeTurnID != nil)
+      }
       // Shown before it is saved or sent, so sending feels immediate.
       draft = ""
       attachments = []
-      if pending.followUp == true { followUps.append(pending) } else { sent.append(pending) }
-      do { try await archive.enqueue(pending) } catch {
+      if let row { cloudRows.append(row) }
+      if let pending {
+        if pending.followUp == true { followUps.append(pending) } else { sent.append(pending) }
+      }
+      do {
+        if let row {
+          // Saved first; from here the outbox sends it, whatever happens to this chat's view.
+          try await messageOutbox(row.workspaceID, archive: archive).send(row)
+        } else if let pending {
+          try await archive.enqueue(pending)
+        }
+      } catch {
         // Back in this chat's composer, ahead of anything typed since, even if another chat is
         // open by now.
         func restored(_ typed: String) -> String {
           typed.isEmpty || typed == originalDraft ? originalDraft : originalDraft + "\n\n" + typed
         }
         if selectedSession?.id == session.id, self.archive === archive {
-          sent.removeAll { $0.id == pending.id }
-          followUps.removeAll { $0.id == pending.id }
+          cloudRows.removeAll { $0.id == row?.id }
+          sent.removeAll { $0.id == pending?.id }
+          followUps.removeAll { $0.id == pending?.id }
           draft = restored(draft)
           attachments =
             submittedAttachments + attachments.filter { !submittedAttachments.contains($0) }
@@ -2061,7 +2122,7 @@ private struct CloudLaunch {
         }
         throw error
       }
-      guard generation == sessionGeneration else { return }
+      guard pending != nil, generation == sessionGeneration else { return }
       let pendingMessages = try await archive.load(session.id).pending
       guard generation == sessionGeneration else { return }
       outbox = pendingMessages
@@ -2075,6 +2136,12 @@ private struct CloudLaunch {
       throw ClientError("Open this chat to respond.")
     }
     let generation = sessionGeneration
+    if case .cloud(let workspaceID) = source {
+      let row = try OutboxRow(workspaceID: workspaceID, sessionID: message.sessionId, text: text)
+      try await messageOutbox(workspaceID, archive: archive).send(row, responseTo: message.id)
+      if generation == sessionGeneration { cloudRows.append(row) }
+      return
+    }
     try await archive.enqueue(
       PendingMessage(sessionID: message.sessionId, text: text), responseTo: message.id)
     guard generation == sessionGeneration else { return }
@@ -2083,29 +2150,20 @@ private struct CloudLaunch {
     outbox = pendingMessages
     await flushOutbox()
   }
-  /// Whether a message goes out by itself: the server knows it by its id, so the very request it
-  /// was first asked with is safe to repeat.
+  /// Whether a local computer's message goes out by itself: one it may already have isn't sent
+  /// again without being asked.
   func sendsItself(_ message: PendingMessage) -> Bool {
-    message.rejected == nil
-      && (message.delivery == .queued || (cloudTakesMessages && message.request != nil))
+    message.rejected == nil && message.delivery == .queued
   }
-  /// Whether something can go now: a refused message holds the ones after it.
-  private var outboxMoves: Bool {
-    outbox.first { $0.rejected != nil || sendsItself($0) }.map(sendsItself) ?? false
-  }
-  /// Sends what waits, in a task of its own: a reconnect or another chat being opened never stops a
-  /// message on its way.
+  /// Sends what waits for a local computer.
   func flushOutbox(retryID: String? = nil) async {
-    await Task { await sendWaiting(retryID: retryID) }.value
-  }
-  private func sendWaiting(retryID: String?) async {
     if !AIConsent.shared.allowed {
       // Waiting messages ask once by themselves; a retry always asks.
       let asks =
         retryID != nil || (!AIConsent.shared.declined && outbox.contains(where: sendsItself))
       guard asks, await AIConsent.shared.request() else { return }
     }
-    guard !sending, cloudTakesMessages || (connectionState == "Connected" && rpc != nil),
+    guard !sending, !isCloudChat, connectionState == "Connected", let rpc,
       let session = selectedSession, let archive
     else { return }
     guard let lease = sessionActivity.begin(.send) else { return }
@@ -2120,14 +2178,13 @@ private struct CloudLaunch {
         // A refused message holds the queue so later ones cannot overtake it.
         if message.rejected != nil, !retry { break }
         guard retry || sendsItself(message) else { continue }
-        guard try await deliver(message, of: session, archive: archive, generation: generation)
+        guard
+          try await deliver(
+            message, of: session, via: rpc, archive: archive, generation: generation)
         else { break }
         try await archive.remove(message.id, sessionID: session.id)
         guard generation == sessionGeneration else { return }
-        if source?.isCloud == true, cloudTakesMessages || message.followUp == true {
-          await refreshCloudQueue(session.id, generation: generation)
-        }
-        if generation == sessionGeneration { followUps.removeAll { $0.id == message.id } }
+        followUps.removeAll { $0.id == message.id }
       }
     } catch {
       if generation == sessionGeneration { self.error = error.localizedDescription }
@@ -2142,39 +2199,17 @@ private struct CloudLaunch {
       }
     }
   }
-  /// Sends one message of the open chat. False when it stays here: refused, offline or unanswered,
+  /// Sends one message to the open chat's local computer. False when it stays here, refused,
   /// which its row says.
   private func deliver(
-    _ message: PendingMessage, of session: SessionRow, archive: ArchiveStore, generation: UUID
+    _ message: PendingMessage, of session: SessionRow, via rpc: RPCClient, archive: ArchiveStore,
+    generation: UUID
   ) async throws -> Bool {
-    var workspaceID: String?
-    if case .cloud(let id) = source { workspaceID = id }
-    let cloud = cloud
-    let chatID = chat(of: session).id
     // Everything that can fail without the message having left comes before it is marked as
     // attempted.
-    var request = message.request
     var command: JSONValue?
-    var client: RPCClient?
     do {
-      if request == nil, workspaceID != nil, cloudTakesMessages, message.delivery == .queued {
-        request = try message.cloudRequest(settings: await cloudSettings(of: session))
-      }
-      if request == nil {
-        guard connectionState == "Connected", let rpc else {
-          // It went through its computer, which alone knows it by its id.
-          if message.delivery == .uncertain {
-            error = "This can be sent again once the chat’s computer is connected."
-          }
-          return false
-        }
-        client = rpc
-        if await rpc.canonical {
-          command = try await CanonicalWorkspace(rpc).runCommand(
-            message, choices: workspaceID != nil ? cloudChoices : nil,
-            addedTo: workspaceID != nil ? chatID : nil)
-        }
-      }
+      if await rpc.canonical { command = try await CanonicalWorkspace(rpc).runCommand(message) }
     } catch {
       guard !InternCommands.outcomeUnknown(error) else { throw error }
       try await archive.reject(
@@ -2182,65 +2217,35 @@ private struct CloudLaunch {
       return false
     }
     guard generation == sessionGeneration else { return false }
-    let attempt =
-      if let request {
-        try await archive.attempt(message.id, sessionID: session.id, request: request)
-      } else { try await archive.markAttempted(message.id, sessionID: session.id) }
-    // A transcript or a read of the chat may have shown it meanwhile.
-    guard let attempt else { return true }
+    // A transcript may have shown it meanwhile.
+    guard let attempt = try await archive.markAttempted(message.id, sessionID: session.id) else {
+      return true
+    }
     if generation == sessionGeneration, message.delivery == .uncertain,
       !sent.contains(where: { $0.id == message.id }), message.followUp != true
     {
       sent.append(message)
     }
     do {
-      if let workspaceID, let request {
-        // Nothing here waits for the chat's computer.
-        try await cloud.deliver(
-          workspaceID: workspaceID, request: request,
-          arrived: { [weak self] in
-            await self?.arrived(message, generation: generation) ?? false
-          })
-      } else if let command, let client {
+      if let command {
         try await deliver(
           command, chatID: session.id, commandID: "send-" + attempt.messageID,
-          via: CanonicalWorkspace(client), queued: attempt.followUp == true
-        ) { body in
-          _ = try await archive.attempt(message.id, sessionID: session.id, request: body)
-        }
-      } else if let client {
-        _ = try await client.call("messages.send", attempt.payload)
+          via: CanonicalWorkspace(rpc), queued: attempt.followUp == true)
+      } else {
+        _ = try await rpc.call("messages.send", attempt.payload)
       }
       return true
-    } catch CloudSendFailure.offline {
-      // It goes by itself once there is a connection. An attempt before this one may have arrived.
-      if message.delivery == .queued {
-        try await archive.requeue(message.id, sessionID: session.id)
-      }
-      return false
-    } catch CloudSendFailure.noAnswer {
-      // The next read of the chat settles it, or sends it again.
-      return false
     } catch {
-      guard let reason = Self.refusal(error) else { throw error }
-      try await archive.reject(message.id, sessionID: session.id, reason: reason)
+      guard let failure = error as? ClientError, failure.answered,
+        !InternCommands.outcomeUnknown(failure)
+      else { throw error }
+      try await archive.reject(message.id, sessionID: session.id, reason: failure.message)
       return false
     }
   }
-  private func arrived(_ message: PendingMessage, generation: UUID) -> Bool {
-    generation == sessionGeneration && conversation?.record(of: message) != nil
-  }
-  /// Why a message was certainly not taken; nil when that isn't known.
-  private static func refusal(_ error: Error) -> String? {
-    if case .refused(let reason) = error as? CloudSendFailure { return reason }
-    guard let failure = error as? ClientError, failure.answered,
-      !InternCommands.outcomeUnknown(failure)
-    else { return nil }
-    return failure.message
-  }
   /// What the open cloud chat's next message runs with; nil when that is the chat's own to say.
   private func cloudSettings(of session: SessionRow) async -> JSONValue? {
-    var settings = conversation?.settings?.settings
+    var settings = conversation.settings?.settings
     if settings == nil, let rpc, connectionState == "Connected" {
       settings = try? await chatConfig(session, via: rpc)
     }
@@ -2250,27 +2255,6 @@ private struct CloudLaunch {
     guard let archive, !sending else { return }
     let generation = sessionGeneration
     do {
-      if message.delivery == .uncertain, case .cloud(let workspaceID) = source {
-        // It may have arrived: then it is the server's to remove, not this device's to forget.
-        guard await refreshCloudQueue(message.sessionID, generation: generation) else {
-          if generation == sessionGeneration {
-            error = "Couldn’t check whether this message was sent. Try again."
-          }
-          return
-        }
-        guard generation == sessionGeneration else { return }
-        if let record = conversation?.record(of: message) {
-          guard record.wait != nil else {
-            error = "This message was already sent."
-            return
-          }
-          try await cloud.deliver(
-            workspaceID: workspaceID,
-            request: CloudMessages.act(.remove, on: record, commandID: UUID().uuidString))
-          await refreshCloudQueue(message.sessionID, generation: generation)
-          return
-        }
-      }
       try await archive.remove(message.id, sessionID: message.sessionID)
       let pending = try await archive.load(message.sessionID).pending
       if generation == sessionGeneration {
@@ -2281,6 +2265,74 @@ private struct CloudLaunch {
     } catch {
       self.error = error.localizedDescription
     }
+  }
+
+  // MARK: Cloud outbox
+
+  /// The sender of one cloud workspace's messages, made once and kept until sign-out.
+  private func messageOutbox(_ workspaceID: String, archive: ArchiveStore) -> MessageOutbox {
+    if let existing = outboxes[workspaceID] { return existing }
+    let client = cloud
+    let outbox = MessageOutbox(
+      workspaceID: workspaceID, store: archive,
+      transport: { await client.raw($0, $1, body: $2) },
+      notify: { [weak self] event in await self?.outboxChanged(event, in: workspaceID) })
+    outboxes[workspaceID] = outbox
+    return outbox
+  }
+  /// Sends what earlier launches left unanswered, whichever chats it belongs to.
+  private func startOutboxes() {
+    for workspaceID in Set(cloudChats.map(\.workspaceId)) {
+      guard let archive = try? makeArchive(for: .cloud(workspaceID), existing: true) else {
+        continue
+      }
+      let outbox = messageOutbox(workspaceID, archive: archive)
+      Task { await outbox.start() }
+    }
+  }
+  /// Ends every sender: the account is leaving this device, or (in a test) the app is.
+  func stopOutboxes() async {
+    let stopped = Array(outboxes.values)
+    outboxes = [:]
+    for outbox in stopped { await outbox.stop() }
+  }
+  private func outboxChanged(_ event: MessageOutbox.Event, in workspaceID: String) async {
+    guard case .cloud(let open) = source, open == workspaceID, let session = selectedSession
+    else { return }
+    switch event {
+    case .changed(session.id):
+      guard let state = await outboxes[workspaceID]?.rows(session.id),
+        selectedSession?.id == session.id
+      else { return }
+      cloudRows = state.rows
+      cloudUnanswered = state.unanswered
+    case .givenBack(session.id, let text, let files):
+      // Ahead of anything typed since.
+      draft = [text, draft].filter { !$0.isEmpty }.joined(separator: "\n\n")
+      attachments = files + attachments.filter { !files.contains($0) }
+      persistDraft(immediate: true)
+    case .receipt(session.id):
+      await refreshCloudQueue(session.id, generation: sessionGeneration)
+    default: break
+    }
+  }
+  /// What a cloud message's row says: why it was refused, or that it is still on its way.
+  static func status(of row: OutboxRow) -> String {
+    if let refusal = row.refusal { return "Not sent · " + refusal.words }
+    return row.cancelling ? "Removing…" : "Not delivered yet. Trying again…"
+  }
+  /// Removes a cloud message this device still holds. One nobody answered for goes through the
+  /// server's cancel, and comes back to the composer once that is answered; a refused one is
+  /// only its notice.
+  func remove(_ row: OutboxRow) async {
+    guard case .cloud(let workspaceID) = source, let outbox = outboxes[workspaceID] else { return }
+    do {
+      if row.refusal == nil {
+        try await outbox.cancel(row.id, sessionID: row.sessionID)
+      } else {
+        try await outbox.dismiss(row.id, sessionID: row.sessionID)
+      }
+    } catch { self.error = error.localizedDescription }
   }
   func stop() async {
     guard let session = selectedSession, let rpc else { return }
@@ -2408,7 +2460,7 @@ private struct CloudLaunch {
   }
   private func chatConfig(_ session: SessionRow, via rpc: RPCClient) async throws -> JSONValue {
     if source?.isCloud == true, selectedSession?.id == session.id,
-      let kept = conversation?.settings?.settings
+      let kept = conversation.settings?.settings
     {
       return kept
     }
@@ -2455,7 +2507,7 @@ private struct CloudLaunch {
   /// Shows a chat's saved config, with what is picked for its next message.
   private func showSettings(_ saved: JSONValue, of session: SessionRow) {
     guard case .object = saved, selectedSession?.id == session.id else { return }
-    let saved = conversation?.settings?.settings ?? saved
+    let saved = conversation.settings?.settings ?? saved
     let config =
       source?.isCloud == true ? cloudChoices.applied(to: saved, chat: session.id) : saved
     let settings = ChatSettings(
@@ -2481,7 +2533,6 @@ private struct CloudLaunch {
         if workspace.source?.isCloud == true {
           let config = try await workspace.chatConfig(session, via: rpc)
           workspace.cloudChoices.pick(reasoning: level, chat: session.id, config: config)
-          await workspace.savePick(over: config, chat: session.id)
         } else {
           try await CanonicalWorkspace(rpc).setReasoning(chatID: session.id, level: level)
         }
@@ -2509,7 +2560,6 @@ private struct CloudLaunch {
           cloudChoices.pick(reasoning: back ? nil : kept, chat: session.id, config: config)
           selectedSession = session.with(providerId: agent, model: model)
           showSettings(config, of: session)
-          await savePick(over: config, chat: session.id)
           return
         }
         let updated = try await CanonicalWorkspace(rpc).setModel(
@@ -2552,7 +2602,6 @@ private struct CloudLaunch {
         cloudChoices.pick(
           .sandbox, AccessLevel.sandbox(level), chat: session.id,
           saved: config["sandbox"].string ?? "")
-        await savePick(over: config, chat: session.id)
         return
       }
       try await CanonicalWorkspace(rpc).setAccess(chatID: session.id, level: level)
@@ -2561,44 +2610,20 @@ private struct CloudLaunch {
       await loadChatSettings()
     }
   }
-  /// Saves what was picked for everyone in the chat, where the server keeps its settings. The pick
-  /// stays on this device either way until the chat runs with it: the next message carries it.
-  private func savePick(over config: JSONValue, chat: String) async {
-    guard case .cloud(let workspaceID) = source, conversation?.settingsKept == true else { return }
-    let generation = sessionGeneration
-    let pick = CloudMessages.pick(from: config, to: cloudChoices.applied(to: config, chat: chat))
-    guard pick != .object([:]) else { return }
-    do {
-      let view = try await cloud.pickSettings(
-        workspaceID: workspaceID, sessionID: chat, pick: pick)
-      guard generation == sessionGeneration, let view, let known = conversation else { return }
-      show(known.with(view), of: chat)
-    } catch {
-      guard generation == sessionGeneration, case .refused(let reason) = CloudSendFailure(error)
-      else { return }
-      cloudChoices.forget(chat: chat)
-      if let open = selectedSession { showSettings(config, of: open) }
-      if let agent = config["harness"].string, let model = config["model"].string {
-        selectedSession = selectedSession?.with(providerId: agent, model: model)
-      }
-      self.error = reason
-    }
-  }
-  /// Takes in what the server says of the open chat's messages and settings.
+  /// Takes in what the server says of the open chat's messages and settings. What is picked on
+  /// this device stays here until a message carries it.
   private func show(_ fresh: CloudConversation, of chat: String) {
     guard fresh != conversation else { return }
-    let settings = conversation?.settings
+    let settings = conversation.settings
     conversation = fresh
-    if let records = fresh.records {
-      showQueue(fresh.queue)
-      // What waits its turn is the queue's to show, and what ended is the notice's.
-      let elsewhere = Set(
-        records.filter {
-          ($0.state == .held && $0.wait != .computer)
-            || [.failed, .cancelled, .interrupted].contains($0.state)
-        }.map(\.messageID))
-      sent.removeAll { elsewhere.contains($0.messageID) }
-    }
+    showQueue(fresh.queue)
+    // What waits its turn is the queue's to show, and what ended is the notice's.
+    let elsewhere = Set(
+      fresh.records.filter {
+        ($0.state == .held && $0.wait != .computer)
+          || [.failed, .cancelled, .interrupted].contains($0.state)
+      }.map(\.messageID))
+    sent.removeAll { elsewhere.contains($0.messageID) }
     guard let kept = fresh.settings, kept != settings, let config = kept.settings,
       let open = selectedSession, open.id == chat
     else { return }
@@ -2620,12 +2645,11 @@ private struct CloudLaunch {
     actingOnQueue.insert(notice.id)
     defer { if generation == sessionGeneration { actingOnQueue.remove(notice.id) } }
     do {
-      try await cloud.deliver(
-        workspaceID: workspaceID,
-        request: CloudMessages.act(
-          retry ? .retry : .dismiss, on: notice, commandID: UUID().uuidString))
+      _ = try await cloud.act(
+        retry ? .retry : .dismiss, workspaceID: workspaceID, sessionID: session.id,
+        messageID: notice.messageID)
     } catch {
-      if generation == sessionGeneration { self.error = CloudSendFailure(error).localizedDescription }
+      if generation == sessionGeneration { self.error = error.localizedDescription }
     }
     await refreshCloudQueue(session.id, generation: generation)
   }
@@ -2780,6 +2804,7 @@ private struct CloudLaunch {
     try await account.signIn()
     if previous != account.archiveIdentity {
       closeEverything()
+      await stopOutboxes()
       archives = [:]
       cloudChats = []
       pendingCloudActions = [:]
@@ -2816,6 +2841,7 @@ private struct CloudLaunch {
       archiveRoot.appendingPathComponent(ArchiveStore.storageID($0))
     }
     let retiredArchives = Array(archives.values)
+    await stopOutboxes()
     archives = [:]
     draftTask?.cancel()
     checkpointTask?.cancel()
@@ -2851,16 +2877,26 @@ private struct CloudLaunch {
     FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
       .appendingPathComponent("NativeArchives")
   }
-  func makeArchive(for source: Source) throws -> ArchiveStore {
+  /// With `existing`, only an archive this device already has; it throws rather than make one.
+  func makeArchive(for source: Source, existing: Bool = false) throws -> ArchiveStore {
     #if DEBUG
       if CloudPreview.answers != nil
         || ProcessInfo.processInfo.arguments.contains("--rpc-fixture")
       {
         let scope = "fixture" + source.key
         if let existing = archives[scope] { return existing }
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(
-          "ZuseNativeFixture-" + UUID().uuidString)
-        let key = SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }
+        // A test that launches the app twice keeps its archives in a folder of its own.
+        let directory =
+          CloudPreview.archives?.appendingPathComponent(scope)
+          ?? FileManager.default.temporaryDirectory.appendingPathComponent(
+            "ZuseNativeFixture-" + UUID().uuidString)
+        if existing, !FileManager.default.fileExists(atPath: directory.path) {
+          throw ClientError("Nothing is saved for this workspace.")
+        }
+        let key =
+          CloudPreview.archives == nil
+          ? SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }
+          : Data(repeating: 7, count: 32)
         let store = try ArchiveStore(directory: directory, key: key)
         archives[scope] = store
         return store
@@ -2882,6 +2918,15 @@ private struct CloudLaunch {
     }
     let scope = ArchiveStore.storageID(identity)
     if let existing = archives[scope] { return existing }
+    let owner: String
+    switch source {
+    case .remote: owner = "remote"
+    case .cloud, .environment: owner = ArchiveStore.storageID(account.archiveIdentity ?? "")
+    }
+    let directory = archiveRoot.appendingPathComponent(owner).appendingPathComponent(scope)
+    if existing, !FileManager.default.fileExists(atPath: directory.path) {
+      throw ClientError("Nothing is saved for this workspace.")
+    }
     let keyName = "archive-key-" + scope
     let key: Data
     if let stored = try Vault.read(keyName) {
@@ -2890,12 +2935,6 @@ private struct CloudLaunch {
       key = SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }
       try Vault.write(key, key: keyName)
     }
-    let owner: String
-    switch source {
-    case .remote: owner = "remote"
-    case .cloud, .environment: owner = ArchiveStore.storageID(account.archiveIdentity ?? "")
-    }
-    let directory = archiveRoot.appendingPathComponent(owner).appendingPathComponent(scope)
     let store = try ArchiveStore(directory: directory, key: key)
     archives[scope] = store
     return store
@@ -2959,77 +2998,45 @@ private struct CloudLaunch {
     heartbeatTask?.cancel()
     runtimeExpiryTask?.cancel()
   }
-  /// Sends one session command. A cloud chat whose runtime only takes server-admitted commands
-  /// gets it through the cloud API instead; the first refusal switches that workspace over.
-  /// A `queued` run waits for the agent to finish its turn. `admitting` is told the request the
-  /// cloud gets.
+  /// Sends one session command: to a local computer itself, and for a cloud chat to the cloud,
+  /// which hands it to the chat's computer. A `queued` run waits for the agent to finish its turn.
   private func deliver(
     _ command: JSONValue, chatID: String, commandID: String, via workspace: CanonicalWorkspace,
-    queued: Bool = false, admitting: (JSONValue) async throws -> Void = { _ in }
+    queued: Bool = false
   ) async throws {
-    if case .cloud(let workspaceID) = source, admittedWorkspaces.contains(workspaceID) {
-      try await admit(
-        command, chatID: chatID, commandID: commandID, workspaceID: workspaceID, queued: queued,
-        admitting: admitting)
-      return
+    if case .cloud(let workspaceID) = source {
+      try await cloud.submitTaskCommand(
+        workspaceID: workspaceID,
+        request: CloudTaskCommands.request(
+          commandID: commandID, sessionID: chatID, command: command))
+    } else if queued {
+      try await workspace.queueMessage(chatID: chatID, run: command)
+    } else {
+      try await workspace.queue(chatID: chatID, command: command)
     }
-    do {
-      if queued {
-        try await workspace.queueMessage(chatID: chatID, run: command)
-      } else {
-        try await workspace.queue(chatID: chatID, command: command)
-      }
-    } catch  where CloudTaskCommands.requiresAdmission(error) {
-      guard case .cloud(let workspaceID) = source else { throw error }
-      ZuseTrace.log(
-        "cloud", "\(workspaceID) takes server-admitted commands; sending through the API")
-      admittedWorkspaces.insert(workspaceID)
-      try await admit(
-        command, chatID: chatID, commandID: commandID, workspaceID: workspaceID, queued: queued,
-        admitting: admitting)
-    }
-  }
-  private func admit(
-    _ command: JSONValue, chatID: String, commandID: String, workspaceID: String, queued: Bool,
-    admitting: (JSONValue) async throws -> Void
-  ) async throws {
-    let started = ContinuousClock.now
-    let body =
-      queued
-      ? CloudTaskCommands.queue(commandID: commandID, sessionID: chatID, run: command)
-      : CloudTaskCommands.request(commandID: commandID, sessionID: chatID, command: command)
-    // Kept first: only the very same request is safe to send again.
-    try await admitting(body)
-    try await cloud.deliver(workspaceID: workspaceID, request: body)
-    ZuseTrace.log(
-      "cloud",
-      "command \(command["kind"].string ?? "?") admitted in \(ZuseTrace.ms(since: started))ms")
   }
   // MARK: Queue
 
   private func clearQueue() {
     queueTask?.cancel()
     queue = MessageQueue()
-    conversation = nil
+    conversation = CloudConversation()
+    cloudUnanswered = []
     followUps = []
     actingOnQueue = []
   }
-  /// Keeps `queue` up to date while the chat is open. The cloud's is read again now and then, and
-  /// more often while something in it can change.
+  /// Keeps `queue` up to date while the chat is open. A cloud chat's records are read again now
+  /// and then, and more often while something in them can change.
   private func followQueue(_ sessionID: String, generation: UUID) {
     queueTask?.cancel()
-    if source?.isCloud == true {
+    if isCloudChat {
       // The cloud answers for the chat while its computer sleeps.
       queueTask = Task {
         while !Task.isCancelled, generation == sessionGeneration {
-          let online = await refreshCloudQueue(sessionID, generation: generation)
-          // Not waited for: what the next read says may settle a message on its way.
-          if online, cloudTakesMessages, outboxMoves {
-            Task { await flushOutbox() }
-          }
+          await refreshCloudQueue(sessionID, generation: generation)
           let lively =
             transcript.activeTurnID != nil || !queue.rows.isEmpty || !recordedMessages.isEmpty
-            || !sent.isEmpty || !outbox.isEmpty
+            || !sent.isEmpty || !cloudRows.isEmpty
           try? await Task.sleep(for: .seconds(lively ? 3 : 15))
         }
       }
@@ -3053,38 +3060,25 @@ private struct CloudLaunch {
       }
     }
   }
-  /// True when the cloud answered.
-  @discardableResult
-  private func refreshCloudQueue(_ sessionID: String, generation: UUID) async -> Bool {
-    guard case .cloud(let workspaceID) = source, launches[sessionID] == nil else { return false }
-    var answered = false
-    if let read = try? await cloud.conversation(workspaceID: workspaceID, sessionID: sessionID) {
-      guard !Task.isCancelled, generation == sessionGeneration, selectedSession?.id == sessionID
-      else { return false }
-      answered = true
-      await settleOutbox(read.state, of: sessionID)
-      guard generation == sessionGeneration, selectedSession?.id == sessionID else { return false }
-      show(read.state.after(conversation), of: sessionID)
+  /// Reads what changed in the open cloud chat's records since the last read. A message the
+  /// server has a record of is the server's: this device's row of it goes.
+  private func refreshCloudQueue(_ sessionID: String, generation: UUID) async {
+    guard case .cloud(let workspaceID) = source else { return }
+    let client = cloud
+    var more = true
+    while more {
+      let since = conversation.revision
+      guard
+        let read = try? await client.records(
+          workspaceID: workspaceID, sessionID: sessionID, since: since),
+        generation == sessionGeneration, selectedSession?.id == sessionID
+      else { return }
+      var fresh = conversation
+      // A server that says "more" without moving on is not asked for ever.
+      more = fresh.merge(read) && fresh.revision != since
+      show(fresh, of: sessionID)
     }
-    // A server without message records has its queue on a page of its own.
-    guard !cloudTakesMessages,
-      let fresh = try? await cloud.messageQueue(workspaceID: workspaceID, sessionID: sessionID),
-      !Task.isCancelled, generation == sessionGeneration, selectedSession?.id == sessionID
-    else { return answered }
-    showQueue(fresh)
-    return true
-  }
-  /// A message the server has is the server's to show: whatever happened to its answer, it arrived.
-  private func settleOutbox(_ fresh: CloudConversation, of sessionID: String) async {
-    let arrived = outbox.filter { fresh.record(of: $0) != nil }
-    guard !arrived.isEmpty, let archive else { return }
-    let generation = sessionGeneration
-    for message in arrived { try? await archive.remove(message.id, sessionID: sessionID) }
-    guard generation == sessionGeneration else { return }
-    let ids = Set(arrived.map(\.id))
-    outbox.removeAll { ids.contains($0.id) }
-    sent.removeAll { ids.contains($0.id) }
-    followUps.removeAll { ids.contains($0.id) }
+    await outboxes[workspaceID]?.reconcile(sessionID: sessionID, records: conversation.records)
   }
   private func showQueue(_ fresh: MessageQueue) {
     if fresh != queue { queue = fresh }
@@ -3103,21 +3097,18 @@ private struct CloudLaunch {
         guard let rpc else { return false }
         return try await CanonicalWorkspace(rpc).act(action, on: row, chatID: session.id)
       }
-      if let record = conversation?.records?.first(where: { $0.messageID == row.messageID }) {
-        let verb: CloudMessages.Verb =
-          switch action {
-          case .steer: .joinTurn
-          case .send: .sendNow
-          case .remove: .remove
-          }
-        try await cloud.deliver(
-          workspaceID: workspaceID,
-          request: CloudMessages.act(verb, on: record, commandID: UUID().uuidString))
-      } else {
-        try await cloud.submitTaskCommand(
-          workspaceID: workspaceID,
-          request: CloudTaskCommands.act(
-            action, on: row, commandID: UUID().uuidString, sessionID: session.id))
+      let verb: CloudMessages.Verb =
+        switch action {
+        case .steer: .joinTurn
+        case .send: .sendNow
+        case .remove: .cancel
+        }
+      let receipt = try await cloud.act(
+        verb, workspaceID: workspaceID, sessionID: session.id, messageID: row.messageID)
+      // It had left the queue already: the records say where it is.
+      if action == .remove, !receipt.cancelled {
+        await refreshCloudQueue(session.id, generation: generation)
+        return false
       }
       guard generation == sessionGeneration else { return true }
       queue.rows.removeAll { $0.id == row.id }
@@ -3213,6 +3204,7 @@ private struct CloudLaunch {
       // delay cloud chats, and a slow cloud fetch must not delay the computer. A cloud failure
       // stays as a retryable notice rather than a one-shot alert.
       for place in places.values { place.drive { $0.cameToForeground() } }
+      for outbox in outboxes.values { Task { await outbox.start() } }
       Task { await refreshCloud(reportErrors: false) }
     } else {
       persistDraft(immediate: true)

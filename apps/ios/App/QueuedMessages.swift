@@ -81,7 +81,7 @@ struct QueuedMessages: View {
       }
     }
     .padding(.leading, 12).frame(height: Self.rowHeight)
-    .disabled(workspace.connectionState != "Connected" && !workspace.cloudTakesMessages)
+    .disabled(workspace.connectionState != "Connected" && !workspace.isCloudChat)
   }
   private func title(_ message: WorkspaceModel.QueuedMessage) -> String {
     let text = message.text.trimmingCharacters(in: .whitespacesAndNewlines)

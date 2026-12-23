@@ -1,5 +1,9 @@
 import Foundation
 
+#if canImport(FoundationNetworking)
+  import FoundationNetworking
+#endif
+
 /// The message contract (crates/protocol/src/messages.rs): three routes, and every shape that goes
 /// over them, here and nowhere else. Every set of strings can grow: an unknown held reason reads
 /// as waiting, an unknown state as sent, an unknown refusal says so in general words.

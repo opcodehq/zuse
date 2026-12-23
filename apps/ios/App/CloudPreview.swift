@@ -10,6 +10,8 @@
     }
     /// A test's own answers, before the fixtures.
     nonisolated(unsafe) static var answers: (@Sendable (URLRequest) -> (Int, String)?)?
+    /// Where a test keeps its archives, so a second `WorkspaceModel` finds what the first saved.
+    nonisolated(unsafe) static var archives: URL?
     static let baseURL = URL(string: "https://cloud-preview.zuse.invalid")!
     /// An unsigned token that only carries the claims the app reads.
     static var credentials: Data {

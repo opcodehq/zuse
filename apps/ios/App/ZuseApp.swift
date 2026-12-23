@@ -1297,7 +1297,10 @@ struct WorkspaceView: View {
           .allowsHitTesting(false)
         }
       }
-      if live, !workspace.waitingMessages.isEmpty || workspace.messageNotice != nil {
+      if live,
+        !workspace.waitingMessages.isEmpty || workspace.messageNotice != nil
+          || !workspace.unansweredMessages.isEmpty || !workspace.refusedMessages.isEmpty
+      {
         ScrollView(.horizontal) {
           HStack {
             if let notice = workspace.messageNotice {
@@ -1312,6 +1315,22 @@ struct WorkspaceView: View {
                 }
                 .disabled(workspace.actingOnQueue.contains(notice.id))
               }.font(.caption).padding(10).frame(maxWidth: 320).background(
+                .quaternary, in: RoundedRectangle(cornerRadius: 12))
+            }
+            // A refusal is final and says why; a message still on its way says only that.
+            ForEach(workspace.refusedMessages + workspace.unansweredMessages) { row in
+              VStack(alignment: .leading, spacing: 5) {
+                Text(row.text).lineLimit(2)
+                HStack {
+                  Text(waiting(row)).lineLimit(3)
+                    .foregroundStyle(row.refusal == nil ? .secondary : Color.red)
+                  if !row.cancelling {
+                    Button(row.refusal == nil ? "Remove" : "Dismiss", role: .destructive) {
+                      Task { await workspace.remove(row) }
+                    }
+                  }
+                }
+              }.font(.caption).padding(10).frame(maxWidth: 280).background(
                 .quaternary, in: RoundedRectangle(cornerRadius: 12))
             }
             ForEach(workspace.waitingMessages) { message in
@@ -1355,11 +1374,14 @@ struct WorkspaceView: View {
       if drawn && !live { await workspace.loadSessionPage(session.id) }
     }
   }
-  /// What a message still on this device waits for.
+  /// What a local computer's message still on this device waits for.
   private func waiting(_ message: PendingMessage) -> String {
     if let reason = message.rejected { return "Not sent · " + reason }
-    if message.delivery == .queued { return "Queued" }
-    return workspace.sendsItself(message) ? "Not delivered yet. Trying again…" : "Delivery unconfirmed"
+    return message.delivery == .queued ? "Queued" : "Delivery unconfirmed"
+  }
+  /// What a cloud message still on this device waits for.
+  private func waiting(_ row: OutboxRow) -> String {
+    WorkspaceModel.status(of: row)
   }
   /// The composer's place in a session that isn't open.
   private func restingComposer(_ session: SessionRow) -> some View {
