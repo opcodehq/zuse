@@ -61,7 +61,7 @@ struct Writers {
     function: String,
     found: Vec<(String, &'static str, String)>,
 }
-fn test_only(attrs: &[syn::Attribute]) -> bool {
+pub(super) fn test_only(attrs: &[syn::Attribute]) -> bool {
     use syn::__private::ToTokens;
     attrs.iter().any(|a| {
         let text = a.to_token_stream().to_string();
@@ -119,7 +119,7 @@ impl Writers {
     }
 }
 
-fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
+pub(super) fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
     for entry in std::fs::read_dir(dir).unwrap() {
         let path = entry.unwrap().path();
         let name = path.file_name().unwrap().to_string_lossy().into_owned();
@@ -169,11 +169,11 @@ fn each_message_transition_has_exactly_one_writer() {
         (
             "queue",
             "claimed",
-            &["LAUNCH", "sent_at_once_tx", "sent_tx"],
+            &["sent_at_once_tx", "sent_tx"],
         ),
         ("queue", "carried", &["carry_tx"]),
         ("queue", "deleted", &["carried_away_tx", "remove_tx"]),
-        ("execution", "queued", &["LAUNCH", "attempt_tx"]),
+        ("execution", "queued", &["attempt_tx"]),
         ("execution", "cancelled", &["cancel_tx"]),
         // The computer's answer and its reports carry the state they name.
         ("execution", "?", &["delivered_tx", "report_tx"]),
