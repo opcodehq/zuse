@@ -327,6 +327,7 @@ pub(super) async fn fixture_as(
         include_str!("../../../../migrations/0025_admission_read_batch.sql"),
         include_str!("../../../../migrations/0026_task_command_admission.sql"),
         crate::runtime::messages::MIGRATION,
+        zuse_message_trace::store::MIGRATION,
         include_str!("../../../../migrations/0034_runtime_releases.sql"),
         crate::runtime::assets::RELEASE_MIGRATION,
         include_str!("../../../../migrations/0063_direct_attachment_uploads.sql"),

@@ -31,6 +31,7 @@ pub mod refusal;
 mod retry;
 mod settings;
 mod state;
+pub(in crate::runtime) mod trace;
 pub(in crate::runtime) mod transitions;
 pub(in crate::runtime) mod wake;
 #[cfg(test)]

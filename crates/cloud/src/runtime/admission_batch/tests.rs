@@ -542,6 +542,7 @@ mod launch;
 mod launch_steer;
 mod message_record;
 mod routes;
+mod timeline;
 
 mod runtime_outdated;
 
