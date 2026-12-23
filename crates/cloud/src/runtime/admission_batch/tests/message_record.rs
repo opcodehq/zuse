@@ -937,6 +937,19 @@ async fn progress(
     code: Option<&str>,
     now: i64,
 ) -> Result<Value, ApiError> {
+    says(f, command, revision, state, code, None, now).await
+}
+/// A report from a runtime that says whether the attempt has acted
+/// (`None`: one from before it said).
+async fn says(
+    f: &Fixture,
+    command: &str,
+    revision: i64,
+    state: E,
+    code: Option<&str>,
+    acted: Option<bool>,
+    now: i64,
+) -> Result<Value, ApiError> {
     let fingerprint = attempt(f, command).await["fingerprint"]
         .as_str()
         .unwrap()
@@ -949,11 +962,36 @@ async fn progress(
         state,
         turn_id: None,
         error_code: code.map(str::to_owned),
-        acted: None,
+        acted,
     };
     f.control
         .task_command_progress(WS, "runtime-fixture", &report, now)
         .await
+}
+/// Leased and running, having done nothing yet.
+async fn runs_idle(f: &Fixture, command: &str, now: i64) {
+    execute(&f.control, command, &[], now).await;
+    for (revision, state) in [(1, E::Starting), (2, E::Running)] {
+        says(f, command, revision, state, None, Some(false), now)
+            .await
+            .unwrap();
+    }
+}
+/// The conversation's waiting messages, in the order they will be sent.
+async fn waiting(f: &Fixture) -> Vec<String> {
+    sqlx::query_scalar("SELECT message_id FROM zuse_rust_task_command_queue WHERE workspace_id=$1 AND session_id=$2 AND state='queued' ORDER BY position,queue_id")
+        .bind(WS).bind(SESSION).fetch_all(&f.application).await.unwrap()
+}
+async fn dismiss(f: &Fixture, command: &str, message: &str, now: i64) {
+    let dismiss = w::Request {
+        command_id: command.into(),
+        session_id: SESSION.into(),
+        wake: w::WakePolicy::PreserveSleep,
+        action: w::Action::Dismiss {
+            message_id: message.into(),
+        },
+    };
+    send(f, dismiss, now).await.unwrap();
 }
 fn retry(command: &str, message: &str) -> w::Request {
     w::Request {
@@ -1042,14 +1080,15 @@ async fn a_restarted_computer_keeps_the_messages_it_had() {
     let done = record(&f, "m:run:leased").await;
     assert_eq!((done.state, done.attempt), (w::MessageState::Finished, 1));
 
-    // An older runtime after a rollback, or the part off: interrupted as before.
+    // An older runtime after a rollback gave up what it had leased: that
+    // attempt ends, and the message waits again (`flow_18_old_runtime`).
     send(&f, run("run:old", &[]), f.now + 6).await.unwrap();
     assert_eq!(lease(&f, f.now + 6).await.len(), 1);
     restarted(&f, 5, false).await;
     assert!(lease(&f, f.now + 7).await.is_empty());
+    assert_eq!(attempt(&f, "run:old").await["state"], "outcome-unknown");
     let old = record(&f, "m:run:old").await;
-    assert_eq!(old.state, w::MessageState::Interrupted);
-    assert!(old.notice_open && old.can_retry);
+    assert_eq!((old.state, old.attempt), (w::MessageState::Accepted, 2));
     f.close().await;
 }
 
@@ -1077,77 +1116,279 @@ async fn a_message_that_ended_while_its_computer_was_away_is_not_reopened() {
     f.close().await;
 }
 
-/// MSG-11: an interrupted message runs again by itself, told it was cut off,
-/// at most three times; then a person decides. It stays one message.
+/// Flow 18 (I4): the runtime is killed in the middle of a turn that has
+/// acted. Running it again could repeat what it did, so the server leaves it
+/// interrupted with Retry and its files; what was sent after it runs, and the
+/// conversation goes idle. A person's Retry is its next attempt, told that
+/// the one before was cut off.
 #[tokio::test]
 #[ignore = "requires explicit isolated localhost PostgreSQL"]
-async fn an_interrupted_message_runs_again_three_times_then_offers_retry() {
+async fn flow_18_runtime_killed_mid_turn() {
+    use super::asset_release::upload;
     let f = idle().await;
     restarted(&f, 1, true).await;
-    send(&f, run("run:cut", &[]), f.now).await.unwrap();
-    let mut now = f.now;
-    let mut command = "run:cut".to_owned();
-    for n in 1..=4_i64 {
-        now += 10;
-        let first = sealed(&f, &command).await;
-        assert_eq!(first["payload"]["messageId"], "m:run:cut");
-        assert_eq!(
-            first["runtimeBinding"]["cutOff"] == true,
-            n > 1,
-            "attempt {n}"
-        );
-        execute(&f.control, &command, &[E::Starting, E::Running], now).await;
-        progress(
-            &f,
-            &command,
-            3,
-            E::OutcomeUnknown,
-            Some("runtime-process-lost"),
-            now,
-        )
+    let file = upload(&f.control, "m1", f.now).await;
+    let kept = |file: &Value| f.objects.keys(file["assetId"].as_str().unwrap());
+    let lost = Some("runtime-process-lost");
+    send(&f, run("run:m1", &[&file]), f.now).await.unwrap();
+    runs_idle(&f, "run:m1", f.now).await;
+    assert_eq!(attempt(&f, "run:m1").await["acted"], false);
+    // Its first tool call.
+    says(&f, "run:m1", 3, E::Running, None, Some(true), f.now + 1)
         .await
         .unwrap();
-        drain(&f, now + 1).await;
-        let next = record(&f, "m:run:cut").await;
-        if n <= 3 {
-            assert_eq!(next.state, w::MessageState::Accepted, "attempt {n}");
-            assert_eq!(i64::from(next.attempt), n + 1);
-            assert_eq!(next.retry_cause.as_deref(), Some("runtime-process-lost"));
-            assert!(!next.notice_open && !next.can_retry);
-        } else {
-            assert_eq!(next.state, w::MessageState::Interrupted);
-            assert!(next.notice_open && next.can_retry);
-        }
-        command = format!("m:run:cut:{}", n + 1);
-    }
-    // 0.29.3 sees one message, the last attempt, and offers its own Retry.
-    let shown = admission(&f, "m:run:cut").await;
-    assert_eq!(shown["commandId"], "m:run:cut:4");
-    assert_eq!(shown["unknownReviewed"], false);
-
-    // A person's Retry, pressed twice, is one more attempt.
-    for id in ["retry-1", "retry-2"] {
-        let reply = send(&f, retry(id, "m:run:cut"), now + 5).await.unwrap();
-        assert_eq!(reply["message"]["attempt"], 5);
-    }
-    drain(&f, now + 6).await;
-    assert_eq!(attempt(&f, "m:run:cut:5").await["state"], "queued");
-    execute(
-        &f.control,
-        "m:run:cut:5",
-        &[E::Starting, E::Completed],
-        now + 7,
-    )
-    .await;
-    let done = record(&f, "m:run:cut").await;
-    assert_eq!((done.state, done.attempt), (w::MessageState::Finished, 5));
-    assert_eq!(
-        send(&f, retry("retry-3", "m:run:cut"), now + 8)
+    // What it did is never undone by a later report, and a report sent twice
+    // is one report.
+    for _ in 0..2 {
+        says(&f, "run:m1", 4, E::Running, None, Some(false), f.now + 2)
             .await
-            .unwrap_err()
-            .code,
-        "cloud_task_message_not_retryable"
+            .unwrap();
+    }
+    assert_eq!(attempt(&f, "run:m1").await["acted"], true);
+    send(&f, queue("m2", "And then this"), f.now + 3)
+        .await
+        .unwrap();
+    assert_eq!(
+        shown(&f, "m2").await,
+        (w::MessageState::Held, Some("turn-running".into()))
     );
+
+    // Killed: the runtime that starts in its place reports the turn lost.
+    says(&f, "run:m1", 5, E::OutcomeUnknown, lost, Some(true), f.now + 4)
+        .await
+        .unwrap();
+    let interrupted = |m1: &MessageRecord| {
+        assert_eq!((m1.state, m1.attempt), (w::MessageState::Interrupted, 1));
+        assert!(m1.notice_open && m1.can_retry, "it shows Retry at once");
+    };
+    interrupted(&record(&f, "m:run:m1").await);
+    f.control
+        .sweep_asset_releases_once(f.now + 4)
+        .await
+        .unwrap();
+    assert_eq!(kept(&file), 2, "Retry needs its files");
+
+    // Nothing runs, so what waited behind it goes.
+    drain(&f, f.now + 5).await;
+    let states = [E::Starting, E::Running, E::Completed];
+    execute(&f.control, "m2:1", &states, f.now + 6).await;
+    assert_eq!(shown(&f, "m2").await.0, w::MessageState::Finished);
+    // The conversation is idle, and M1 still only offers Retry.
+    drain(&f, f.now + 7).await;
+    assert!(lease(&f, f.now + 7).await.is_empty());
+    assert!(waiting(&f).await.is_empty());
+    assert_eq!(count(&f, "SELECT count(*) FROM zuse_rust_task_command_execution WHERE workspace_id=$1 AND state IN ('queued','starting','running','waiting-input')").await, 0);
+    interrupted(&record(&f, "m:run:m1").await);
+    assert_eq!(kept(&file), 2);
+
+    // A person's Retry: attempt 2, waiting like any message.
+    let reply = send(&f, retry("retry-m1", "m:run:m1"), f.now + 8)
+        .await
+        .unwrap();
+    assert_eq!(reply["message"]["attempt"], 2);
+    let again = record(&f, "m:run:m1").await;
+    assert_eq!(again.attempt, 2);
+    assert!(!again.notice_open && !again.can_retry);
+    assert_eq!(waiting(&f).await, ["m:run:m1"]);
+    drain(&f, f.now + 9).await;
+    let second = sealed(&f, "m:run:m1:2").await;
+    assert_eq!(second["payload"]["messageId"], "m:run:m1");
+    assert_eq!(second["runtimeBinding"]["cutOff"], true);
+    assert_eq!(
+        second["runtimeBinding"]["attachments"][0]["assetId"],
+        file["assetId"]
+    );
+    execute(&f.control, "m:run:m1:2", &states, f.now + 10).await;
+    let done = record(&f, "m:run:m1").await;
+    assert_eq!((done.state, done.attempt), (w::MessageState::Finished, 2));
+    assert_eq!(kept(&file), 0, "finished: nothing asks for them again");
+    f.close().await;
+}
+
+/// Flow 18b (I4, I5): the runtime is killed before the turn did anything: it
+/// says it had not acted, or it never reported running. The server runs the
+/// message again by itself, ahead of everything that waits, at most three
+/// times; then a person decides. It stays one message.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn flow_18b_killed_before_it_acted() {
+    let lost = Some("runtime-process-lost");
+    for acted in [Some(false), None] {
+        let f = idle().await;
+        restarted(&f, 1, true).await;
+        // M1 waited its turn once, so it is not first by where it stood.
+        send(&f, queue("m1", "First"), f.now).await.unwrap();
+        drain(&f, f.now + 1).await;
+        let mut now = f.now;
+        let mut command = "m1:1".to_owned();
+        for n in 1..=4_i64 {
+            now += 10;
+            let first = sealed(&f, &command).await;
+            assert_eq!(first["payload"]["messageId"], "m1");
+            execute(&f.control, &command, &[], now).await;
+            says(&f, &command, 1, E::Starting, None, acted, now)
+                .await
+                .unwrap();
+            if acted.is_some() {
+                says(&f, &command, 2, E::Running, None, acted, now)
+                    .await
+                    .unwrap();
+            }
+            if n == 1 {
+                // Two wait behind it, the later one moved to the front.
+                send(&f, queue("m2", "Second"), now).await.unwrap();
+                send(&f, queue("m3", "Third"), now).await.unwrap();
+                let front = w::Request {
+                    command_id: "move-m3".into(),
+                    session_id: SESSION.into(),
+                    wake: w::WakePolicy::PreserveSleep,
+                    action: w::Action::Move {
+                        queue_id: "m3".into(),
+                        revision: 1,
+                        to_index: 0,
+                    },
+                };
+                send(&f, front, now).await.unwrap();
+                assert_eq!(waiting(&f).await, ["m3", "m2"]);
+            }
+            says(&f, &command, 3, E::OutcomeUnknown, lost, acted, now + 1)
+                .await
+                .unwrap();
+            let next = record(&f, "m1").await;
+            if n <= 3 {
+                assert_eq!(
+                    (next.state, i64::from(next.attempt)),
+                    (w::MessageState::Accepted, n + 1),
+                    "{acted:?} attempt {n}"
+                );
+                assert_eq!(next.retry_cause.as_deref(), lost);
+                assert!(!next.notice_open && !next.can_retry);
+                assert_eq!(waiting(&f).await, ["m1", "m3", "m2"], "{acted:?} {n}");
+                drain(&f, now + 2).await;
+                command = format!("m1:{}", n + 1);
+                assert_eq!(attempt(&f, &command).await["state"], "queued");
+                assert_eq!(waiting(&f).await, ["m3", "m2"]);
+            } else {
+                assert_eq!(
+                    (next.state, next.attempt),
+                    (w::MessageState::Interrupted, 4),
+                    "{acted:?}"
+                );
+                assert!(next.notice_open && next.can_retry);
+            }
+        }
+        // 0.29.4 sees one message, the last attempt, and offers its own Retry.
+        let shown = admission(&f, "m1").await;
+        assert_eq!(shown["commandId"], "m1:4");
+        assert_eq!(shown["unknownReviewed"], false);
+        // The conversation is not held up by it.
+        drain(&f, now + 2).await;
+        execute(&f.control, "m3:1", &[E::Starting, E::Completed], now + 3).await;
+
+        // A person's Retry, pressed twice, is one more attempt, ahead of M2.
+        for id in ["retry-1", "retry-2"] {
+            let reply = send(&f, retry(id, "m1"), now + 5).await.unwrap();
+            assert_eq!(reply["message"]["attempt"], 5);
+        }
+        assert_eq!(waiting(&f).await, ["m1", "m2"]);
+        drain(&f, now + 6).await;
+        assert_eq!(attempt(&f, "m1:5").await["state"], "queued");
+        execute(&f.control, "m1:5", &[E::Starting, E::Completed], now + 7).await;
+        let done = record(&f, "m1").await;
+        assert_eq!((done.state, done.attempt), (w::MessageState::Finished, 5));
+        assert_eq!(
+            send(&f, retry("retry-3", "m1"), now + 8)
+                .await
+                .unwrap_err()
+                .code,
+            "cloud_task_message_not_retryable"
+        );
+        f.close().await;
+    }
+}
+
+/// Flow 18 on runtimes from before `acted`. One that does not say whether a
+/// running turn acted is read as "it did": the message ends at Retry, as in
+/// flow 18. One from before the message lifecycle gave up what it had leased
+/// when it restarted: a message it never started runs again by itself, sent
+/// under `{id}:{attempt}` (it refuses a message id it has seen), and one it
+/// had started ends at Retry.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn flow_18_old_runtime() {
+    let lost = Some("runtime-process-lost");
+    let f = idle().await;
+    restarted(&f, 1, true).await;
+    send(&f, run("run:m1", &[]), f.now).await.unwrap();
+    execute(&f.control, "run:m1", &[E::Starting, E::Running], f.now).await;
+    assert!(attempt(&f, "run:m1").await["acted"].is_null());
+    send(&f, queue("m2", "And then this"), f.now + 1)
+        .await
+        .unwrap();
+    progress(&f, "run:m1", 3, E::OutcomeUnknown, lost, f.now + 2)
+        .await
+        .unwrap();
+    let m1 = record(&f, "m:run:m1").await;
+    assert_eq!((m1.state, m1.attempt), (w::MessageState::Interrupted, 1));
+    assert!(m1.notice_open && m1.can_retry);
+    drain(&f, f.now + 3).await;
+    execute(&f.control, "m2:1", &[E::Starting, E::Completed], f.now + 4).await;
+    assert_eq!(shown(&f, "m2").await.0, w::MessageState::Finished);
+    drain(&f, f.now + 5).await;
+    assert!(lease(&f, f.now + 5).await.is_empty());
+    assert_eq!(
+        record(&f, "m:run:m1").await.state,
+        w::MessageState::Interrupted
+    );
+
+    // Before the message lifecycle. One it had started is not run again
+    // without a person.
+    restarted(&f, 2, false).await;
+    let mut now = f.now + 10;
+    send(&f, run("run:began", &[]), now).await.unwrap();
+    execute(&f.control, "run:began", &[E::Starting, E::Running], now).await;
+    restarted(&f, 3, false).await;
+    assert!(lease(&f, now + 1).await.is_empty());
+    let began = record(&f, "m:run:began").await;
+    assert_eq!(
+        (began.state, began.attempt),
+        (w::MessageState::Interrupted, 1)
+    );
+    assert!(began.notice_open && began.can_retry);
+
+    // Leased, never started, and the computer restarts: three times by itself.
+    send(&f, run("run:old", &[]), now + 2).await.unwrap();
+    let mut command = "run:old".to_owned();
+    for n in 1..=4_i64 {
+        now += 10;
+        let leased = lease(&f, now).await;
+        assert_eq!(leased.len(), 1, "attempt {n}");
+        assert_eq!(leased[0].command.command_id, command);
+        let seen = sealed(&f, &command).await;
+        let sent_as = if n == 1 {
+            "m:run:old".to_owned()
+        } else {
+            format!("m:run:old:{n}")
+        };
+        assert_eq!(seen["payload"]["messageId"], sent_as.as_str());
+        assert!(seen["runtimeBinding"]["cutOff"].is_null(), "it can't read it");
+        restarted(&f, 3 + n, false).await;
+        assert!(lease(&f, now + 1).await.is_empty(), "nothing is redelivered");
+        assert_eq!(attempt(&f, &command).await["state"], "outcome-unknown");
+        let old = record(&f, "m:run:old").await;
+        if n <= 3 {
+            assert_eq!(
+                (old.state, i64::from(old.attempt)),
+                (w::MessageState::Accepted, n + 1),
+                "attempt {n}"
+            );
+            drain(&f, now + 2).await;
+            command = format!("m:run:old:{}", n + 1);
+        } else {
+            assert_eq!(old.state, w::MessageState::Interrupted);
+            assert!(old.notice_open && old.can_retry);
+        }
+    }
     f.close().await;
 }
 
@@ -1161,7 +1402,7 @@ async fn an_interrupted_message_runs_right_after_the_turn_that_overtook_it() {
     let f = idle().await;
     restarted(&f, 1, true).await;
     send(&f, run("run:cut", &[]), f.now).await.unwrap();
-    execute(&f.control, "run:cut", &[E::Starting, E::Running], f.now + 1).await;
+    runs_idle(&f, "run:cut", f.now + 1).await;
     let steer = serde_json::from_value(json!({"commandId":"steer:next","sessionId":SESSION,"action":{"type":"submit","messageId":"m:steer:next","payload":{"kind":"steer","messageId":"m:steer:next","prompt":"and this"}}})).unwrap();
     send(&f, steer, f.now + 2).await.unwrap();
     assert_eq!(
@@ -1170,7 +1411,7 @@ async fn an_interrupted_message_runs_right_after_the_turn_that_overtook_it() {
         "the steer is handed out"
     );
     let lost = Some("runtime-process-lost");
-    progress(&f, "run:cut", 3, E::OutcomeUnknown, lost, f.now + 4)
+    says(&f, "run:cut", 3, E::OutcomeUnknown, lost, Some(false), f.now + 4)
         .await
         .unwrap();
     drain(&f, f.now + 5).await;
@@ -1196,34 +1437,30 @@ async fn an_interrupted_message_runs_right_after_the_turn_that_overtook_it() {
     f.close().await;
 }
 
-/// What must not run again by itself: a message whose agent failed, one a
-/// person stopped, one from a chat app (which asks again itself), any on an
-/// older runtime, and all with the part off.
+/// What must not run again by itself, though it had done nothing yet: a
+/// message whose agent failed, one a person stopped, and all with the part
+/// off. And one that had acted (flow 18).
 #[tokio::test]
 #[ignore = "requires explicit isolated localhost PostgreSQL"]
 async fn only_a_message_lost_with_its_computer_runs_again_by_itself() {
     use crate::runtime::messages::{Part, Parts};
     let mut f = idle().await;
     let cases = [
-        ("failed", "unknown", true),
-        ("stopped", "runtime-process-lost", true),
-        ("chat", "runtime-process-lost", true),
-        ("older", "runtime-process-lost", false),
-        ("off", "runtime-process-lost", true),
+        ("failed", "unknown", false),
+        ("stopped", "runtime-process-lost", false),
+        ("acted", "runtime-process-lost", true),
+        ("off", "runtime-process-lost", false),
     ];
     let mut now = f.now;
-    for (case, code, lifecycle) in cases {
+    restarted(&f, 1, true).await;
+    for (case, code, acted) in cases {
         now += 100;
-        restarted(&f, 1, lifecycle).await;
         let command = format!("run:{case}");
         send(&f, run(&command, &[]), now).await.unwrap();
-        execute(&f.control, &command, &[E::Starting, E::Running], now).await;
+        runs_idle(&f, &command, now).await;
         match case {
             "stopped" => {
                 sqlx::query("UPDATE zuse_rust_task_command_sessions SET queue_paused=true WHERE workspace_id=$1").bind(WS).execute(&f.pool).await.unwrap();
-            }
-            "chat" => {
-                sqlx::query("UPDATE zuse_rust_task_command_queue SET origin='chat' WHERE workspace_id=$1 AND message_id='m:run:chat'").bind(WS).execute(&f.pool).await.unwrap();
             }
             "off" => {
                 std::sync::Arc::get_mut(&mut f.control)
@@ -1232,9 +1469,17 @@ async fn only_a_message_lost_with_its_computer_runs_again_by_itself() {
             }
             _ => {}
         }
-        progress(&f, &command, 3, E::OutcomeUnknown, Some(code), now + 1)
-            .await
-            .unwrap();
+        says(
+            &f,
+            &command,
+            3,
+            E::OutcomeUnknown,
+            Some(code),
+            Some(acted),
+            now + 1,
+        )
+        .await
+        .unwrap();
         let message = format!("m:{command}");
         let left = record(&f, &message).await;
         assert_eq!(
@@ -1257,24 +1502,6 @@ async fn only_a_message_lost_with_its_computer_runs_again_by_itself() {
                 now + 4,
             )
             .await;
-        }
-        if case == "older" {
-            // An older computer refuses a message id it has seen: it gets the
-            // retry under a new one, and the message stays one here.
-            send(&f, retry("retry-older", &message), now + 2)
-                .await
-                .unwrap();
-            drain(&f, now + 3).await;
-            let command = sealed(&f, "m:run:older:2").await;
-            assert_eq!(command["payload"]["messageId"], "m:run:older:2");
-            execute(
-                &f.control,
-                "m:run:older:2",
-                &[E::Starting, E::Completed],
-                now + 4,
-            )
-            .await;
-            assert_eq!(record(&f, &message).await.state, w::MessageState::Finished);
         }
         if case == "off" {
             assert_eq!(
@@ -1496,8 +1723,10 @@ async fn a_computer_an_older_server_started_leaves_nothing_stuck() {
     f.close().await;
 }
 
-/// MSG-16: a message keeps its files until its turn can't run again. Files that
-/// are gone end the message; they never hold up the ones behind it.
+/// MSG-16 (I7): a message keeps its files until it is over: it finished, was
+/// stopped, or failed or was interrupted and someone dismissed it. While it
+/// shows Retry they stay, so no retry finds them gone. Files that expired end
+/// the message; they never hold up the ones behind it.
 #[tokio::test]
 #[ignore = "requires explicit isolated localhost PostgreSQL"]
 async fn an_interrupted_message_with_files_runs_again_with_them() {
@@ -1507,41 +1736,79 @@ async fn an_interrupted_message_with_files_runs_again_with_them() {
     let file = upload(&f.control, "file", f.now).await;
     let kept = |file: &Value| f.objects.keys(file["assetId"].as_str().unwrap());
     let lost = Some("runtime-process-lost");
+    let states = [E::Starting, E::Running, E::Completed];
+    // Lost after it may have acted: it shows Retry, and keeps its files.
     send(&f, run("run:file", &[&file]), f.now).await.unwrap();
     execute(&f.control, "run:file", &[E::Starting, E::Running], f.now).await;
     assert_eq!(kept(&file), 2, "the turn may have to run again");
     progress(&f, "run:file", 3, E::OutcomeUnknown, lost, f.now + 1)
         .await
         .unwrap();
+    f.control
+        .sweep_asset_releases_once(f.now + 1)
+        .await
+        .unwrap();
+    let shows = record(&f, "m:run:file").await;
+    assert_eq!(shows.state, w::MessageState::Interrupted);
+    assert!(shows.notice_open && shows.can_retry);
+    assert_eq!(kept(&file), 2, "Retry needs it");
+    send(&f, retry("retry-file", "m:run:file"), f.now + 2)
+        .await
+        .unwrap();
+    f.control
+        .sweep_asset_releases_once(f.now + 2)
+        .await
+        .unwrap();
+    assert_eq!(kept(&file), 2, "it waits to run again");
     drain(&f, f.now + 2).await;
     let again = sealed(&f, "m:run:file:2").await;
     assert_eq!(
         again["runtimeBinding"]["attachments"][0]["assetId"],
         file["assetId"]
     );
-    let states = [E::Starting, E::Running, E::Completed];
     execute(&f.control, "m:run:file:2", &states, f.now + 3).await;
-    assert_eq!(kept(&file), 0, "nothing can ask for it any more");
+    assert_eq!(kept(&file), 0, "finished: nothing can ask for it any more");
 
-    // Stopped by a person, and dismissed after a failure: neither runs again.
-    for (name, end) in [("stopped", E::Cancelled), ("failed", E::Failed)] {
+    // Lost before it did anything: it runs again by itself, with its files.
+    let file = upload(&f.control, "idle", f.now).await;
+    send(&f, run("run:idle", &[&file]), f.now + 3)
+        .await
+        .unwrap();
+    runs_idle(&f, "run:idle", f.now + 3).await;
+    says(&f, "run:idle", 3, E::OutcomeUnknown, lost, Some(false), f.now + 3)
+        .await
+        .unwrap();
+    f.control
+        .sweep_asset_releases_once(f.now + 3)
+        .await
+        .unwrap();
+    assert_eq!(kept(&file), 2);
+    drain(&f, f.now + 3).await;
+    let again = sealed(&f, "m:run:idle:2").await;
+    assert_eq!(
+        again["runtimeBinding"]["attachments"][0]["assetId"],
+        file["assetId"]
+    );
+    execute(&f.control, "m:run:idle:2", &states, f.now + 3).await;
+    assert_eq!(kept(&file), 0);
+
+    // Stopped by a person, and dismissed after it failed or was interrupted:
+    // none runs again.
+    let ends = [
+        ("stopped", E::Cancelled),
+        ("failed", E::Failed),
+        ("interrupted", E::OutcomeUnknown),
+    ];
+    for (name, end) in ends {
         let file = upload(&f.control, name, f.now).await;
         let command = format!("run:{name}");
         send(&f, run(&command, &[&file]), f.now + 4).await.unwrap();
         let states = [E::Starting, E::Running, end];
         execute(&f.control, &command, &states, f.now + 4).await;
-        if end == E::Failed {
+        if end != E::Cancelled {
             f.control.sweep_asset_releases_once(f.now).await.unwrap();
             assert_eq!(kept(&file), 2, "Retry still needs it");
-            let dismiss = w::Request {
-                command_id: "dismiss".into(),
-                session_id: SESSION.into(),
-                wake: w::WakePolicy::PreserveSleep,
-                action: w::Action::Dismiss {
-                    message_id: "m:run:failed".into(),
-                },
-            };
-            send(&f, dismiss, f.now + 5).await.unwrap();
+            dismiss(&f, &format!("dismiss-{name}"), &format!("m:{command}"), f.now + 5).await;
             f.control.sweep_asset_releases_once(f.now).await.unwrap();
         }
         assert_eq!(kept(&file), 0, "{name}");
@@ -1598,52 +1865,54 @@ fn from_chat(command: &str) -> crate::runtime::messages::NewMessage {
     }
 }
 
-/// MSG-18: a chat app's request is the server's to run again, like anyone's:
-/// the one its computer was created for, and a follow-up in its chat. Each
-/// lost turn runs once more, and what the chat app polls reads it as on its
-/// way, so it neither sends it again nor reports a failure.
+/// MSG-18: a request from a chat app (the one its computer was created for,
+/// and a follow-up in its chat) is the server's to run again, by the same rule
+/// as anyone's, and the chat app never sends it again. Lost before it did
+/// anything, it runs once more and what the chat app polls reads it as on its
+/// way. Lost after it acted, it is not run again: the chat app reads that and
+/// tells the member.
 #[tokio::test]
 #[ignore = "requires explicit isolated localhost PostgreSQL"]
-async fn a_chat_apps_lost_turn_runs_once_more_and_only_the_server_runs_it() {
+async fn a_chat_apps_lost_turn_runs_again_only_by_the_servers_rule() {
     let lost = Some("runtime-process-lost");
     let origin = json!({"launchIntent":{"origin":"chat"}});
     let f = super::asset_release::fixture_as(&[], &access(), origin, "").await;
     paid(&f).await;
     restarted(&f, 1, true).await;
     let ran = "SELECT count(*) FROM zuse_rust_task_command_execution WHERE workspace_id=$1 AND state='completed'";
-    let polled = |command: String| {
+    let failed = |command: String| {
         let control = f.control.clone();
         async move {
             let status = control
                 .task_command_status(WS, &access(), &command)
                 .await
                 .unwrap();
-            assert!(!crate::intern_chat::task_failed(&status), "{status}");
+            crate::intern_chat::task_failed(&status)
         }
     };
 
-    // The request its computer was created for.
+    // The request its computer was created for, lost before it did anything.
     let first = format!("turn:{WS}");
-    execute(&f.control, &launch(), &[E::Starting, E::Running], f.now).await;
-    progress(&f, &launch(), 3, E::OutcomeUnknown, lost, f.now + 1)
+    runs_idle(&f, &launch(), f.now).await;
+    says(&f, &launch(), 3, E::OutcomeUnknown, lost, Some(false), f.now + 1)
         .await
         .unwrap();
     let again = record(&f, &first).await;
     assert_eq!((again.state, again.attempt), (w::MessageState::Accepted, 2));
-    polled(launch()).await;
+    assert!(!failed(launch()).await);
     drain(&f, f.now + 2).await;
-    polled(launch()).await;
+    assert!(!failed(launch()).await);
     let states = [E::Starting, E::Running, E::Completed];
     execute(&f.control, &format!("{first}:2"), &states, f.now + 3).await;
     let done = record(&f, &first).await;
     assert_eq!((done.state, done.attempt), (w::MessageState::Finished, 2));
-    polled(launch()).await;
+    assert!(!failed(launch()).await);
     drain(&f, f.now + 4).await;
     assert!(lease(&f, f.now + 4).await.is_empty(), "once more, not twice");
     assert_eq!(count(&f, ran).await, 1);
 
-    // A follow-up in its chat. Sent again by a worker pass that repeats, it
-    // is one message.
+    // A follow-up in its chat, lost after it acted. Sent again by a worker
+    // pass that repeats, it is one message.
     let message = "cloud-chat-1-message";
     for _ in 0..2 {
         f.control
@@ -1652,30 +1921,24 @@ async fn a_chat_apps_lost_turn_runs_once_more_and_only_the_server_runs_it() {
             .unwrap();
     }
     drain(&f, f.now + 6).await;
-    let claimed = || async {
-        stored(&f, message).await["claimed_command_id"]
-            .as_str()
-            .expect("sealed for the computer")
-            .to_owned()
-    };
-    let command = claimed().await;
-    execute(&f.control, &command, &[E::Starting, E::Running], f.now + 7).await;
-    progress(&f, &command, 3, E::OutcomeUnknown, lost, f.now + 8)
+    let command = stored(&f, message).await["claimed_command_id"]
+        .as_str()
+        .expect("sealed for the computer")
+        .to_owned();
+    runs_idle(&f, &command, f.now + 7).await;
+    says(&f, &command, 3, E::Running, None, Some(true), f.now + 7)
         .await
         .unwrap();
-    let again = record(&f, message).await;
-    assert_eq!((again.state, again.attempt), (w::MessageState::Accepted, 2));
-    polled("cloud-chat-1".into()).await;
+    says(&f, &command, 4, E::OutcomeUnknown, lost, Some(true), f.now + 8)
+        .await
+        .unwrap();
+    let left = record(&f, message).await;
+    assert_eq!((left.state, left.attempt), (w::MessageState::Interrupted, 1));
+    assert!(left.notice_open && left.can_retry);
+    assert!(failed("cloud-chat-1".into()).await, "the member is told");
     drain(&f, f.now + 9).await;
-    let second = claimed().await;
-    assert_ne!(second, command);
-    execute(&f.control, &second, &states, f.now + 10).await;
-    let done = record(&f, message).await;
-    assert_eq!((done.state, done.attempt), (w::MessageState::Finished, 2));
-    polled("cloud-chat-1".into()).await;
-    drain(&f, f.now + 11).await;
-    assert!(lease(&f, f.now + 11).await.is_empty(), "once more, not twice");
-    assert_eq!(count(&f, ran).await, 2);
+    assert!(lease(&f, f.now + 9).await.is_empty(), "nobody runs it again");
+    assert_eq!(count(&f, ran).await, 1);
     f.close().await;
 }
 
