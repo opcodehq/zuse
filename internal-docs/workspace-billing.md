@@ -51,6 +51,10 @@ A budget is money, not minutes. There are three levels, all off until someone se
 - a member's month inside it;
 - one Intern's day, or one automation's run and day (`interns.md`, `automations.md`).
 
+Workspace and member budgets are set in Settings: on desktop and hosted web under
+Workspace, and under General in the web app of a computer, which has no Workspace page.
+Everyone sees progress on the Usage page.
+
 Whoever sets a workspace or member budget (owners, admins and billing members) chooses
 what happens when it is used up: notify, or pause. The arithmetic is shared by the
 engine and the cloud API (`crates/protocol/src/budget.rs`). A level that pauses caps the

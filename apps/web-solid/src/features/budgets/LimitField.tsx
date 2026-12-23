@@ -1,8 +1,9 @@
 // A dollar limit that saves when it is left or on Enter, beside an Intern or one of its automations.
+import { Tooltip } from "@/ui/primitives";
 import { createEffect, createMemo, createSignal, Show } from "solid-js";
 import { asText, parseAmount } from "./model";
 
-export function LimitField(props: { label: string; unit: string; value: number | null | undefined; busy?: boolean; onSave: (micros: number | null) => void }) {
+export function LimitField(props: { label: string; name: string; hint?: string; value: number | null | undefined; busy?: boolean; onSave: (micros: number | null) => void }) {
   const [typed, setTyped] = createSignal("");
   const [wrong, setWrong] = createSignal(false);
   const reset = () => { setTyped(asText(props.value)); setWrong(false); };
@@ -18,11 +19,11 @@ export function LimitField(props: { label: string; unit: string; value: number |
   };
   return (
     <label class="zp-limit" data-wrong={wrong() ? "true" : undefined}>
-      <span>{props.label}</span>
+      <Show when={props.hint} fallback={<span>{props.label}</span>}>{hint => <Tooltip content={hint()}>{props.label}</Tooltip>}</Show>
       <span class="zp-limit-field">
         <span>$</span>
         <input
-          inputmode="decimal" placeholder="No limit" aria-label={`Spend limit ${props.label.toLowerCase()} ${props.unit}`.trim()} aria-invalid={wrong() ? "true" : undefined}
+          inputmode="decimal" placeholder="No limit" aria-label={props.name} aria-invalid={wrong() ? "true" : undefined}
           value={typed()} disabled={props.busy}
           onInput={event => { setTyped(event.currentTarget.value); setWrong(false); }}
           onBlur={save}

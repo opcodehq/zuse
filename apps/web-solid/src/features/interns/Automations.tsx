@@ -127,8 +127,8 @@ export function Automations(props: { intern: Intern }) {
                       </Show>
                       <div class="zp-limits">
                         <span class="zp-auto-note">Spend limit</span>
-                        <LimitField label="A run" unit="" value={row.config.spendLimit?.perRunMicros} busy={busy()} onSave={perRunMicros => setLimit(row, { perRunMicros })} />
-                        <LimitField label="A day" unit="" value={row.config.spendLimit?.perDayMicros} busy={busy()} onSave={perDayMicros => setLimit(row, { perDayMicros })} />
+                        <LimitField label="A run" name="Spend limit a run" value={row.config.spendLimit?.perRunMicros} busy={busy()} onSave={perRunMicros => setLimit(row, { perRunMicros })} />
+                        <LimitField label="A day" name="Spend limit a day" value={row.config.spendLimit?.perDayMicros} busy={busy()} onSave={perDayMicros => setLimit(row, { perDayMicros })} />
                       </div>
                       <div class="zp-auto-actions">
                         <Show when={row.needsApproval}><Button size="sm" variant="primary" disabled={busy()} onClick={() => setEnabled(row, true)}>Turn on</Button></Show>
@@ -141,9 +141,12 @@ export function Automations(props: { intern: Intern }) {
               }}
             </For>
             <Show when={list.daily !== undefined}>
-              <Tooltip content="Estimated from tokens at published prices, for everything this Intern does. When it's reached, new work waits until tomorrow.">
-                <div class="zp-auto-line"><LimitField label="Daily spend limit" unit="" value={list.daily} onSave={micros => void saveDaily(micros)} /></div>
-              </Tooltip>
+              <div class="zp-auto-line">
+                <LimitField
+                  label="Daily spend limit" name="Daily spend limit" value={list.daily} onSave={micros => void saveDaily(micros)}
+                  hint="Estimated from tokens at published prices, for everything this Intern does. When it's reached, new work waits until tomorrow."
+                />
+              </div>
             </Show>
           </>
         )}

@@ -53,7 +53,11 @@ require("readline").createInterface({ input: process.stdin }).on("line", line =>
     return;
   }
   if (message.type !== "user") return;
+  // The real CLI says how far it got with each message; the engine ends a turn on that.
+  const at = state => message.uuid && say({ type: "command_lifecycle", command_uuid: message.uuid, state });
+  at("queued");
   chain = chain.then(async () => {
+    at("started");
     const { cost, hold, reply } = JSON.parse(fs.readFileSync(${q(turn)}, "utf8"));
     if (!started) { started = true; say({ type: "system", subtype: "init", session_id: session, model: "claude-opus-5", tools: [] }); }
     const usage = { input_tokens: 40000, output_tokens: 900 };
@@ -64,6 +68,7 @@ require("readline").createInterface({ input: process.stdin }).on("line", line =>
     for (const text of reply.match(/.{1,12}/gs)) say({ type: "stream_event", event: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text } } });
     say({ type: "assistant", message: { role: "assistant", model: "claude-opus-5", content: [{ type: "text", text: reply }], usage } });
     say({ type: "result", subtype: "success", session_id: session, is_error: false, result: reply, usage, modelUsage: { "claude-opus-5": { contextWindow: 200000 } } });
+    at("completed");
   });
 }).on("close", () => chain.then(() => process.exit(0)));
 `;
@@ -153,6 +158,7 @@ async function local() {
     await send("Refunds should go back to the gift card first.");
     await replied("back on the gift card first");
     await says("Monthly budget reached");
+    await settled();
     next({ cost: 0.3, reply: "Updated the changelog." });
     await send("Add a line to the changelog.");
     await sleep(2500);
@@ -171,9 +177,16 @@ async function local() {
     await silent("Monthly budget reached", "a raised budget");
     await shot("raised-and-resumed");
 
+    await press("Usage limits");
+    await press("Full usage");
+    await press("Refresh usage");
+    await page.waitFor(`document.querySelector('.us-budgets')?.innerText.includes("$21.00")`, 60000);
+    await says("Estimated");
+    await shot("usage-local-budget");
+
     // An Intern's automation with a limit a run.
     await page.eval(`localStorage.setItem("zuse.web.experimental.zappers:device:${deviceId}", "true")`);
-    await engine.rpc("InternCommand", { internId: "scout", requestId: crypto.randomUUID(), action: { type: "create", config: { name: "Scout", purpose: "Keeps an eye on the storefront.", homeDeviceId: deviceId, repositories: [{ deviceId, spaceId: "shop" }], coordinatorModel: { harness: "claude-code", model: "claude-opus-5" }, workerDeviceId: deviceId, maxConcurrentWorkers: 2, maxFollowups: 3 } } });
+    await engine.rpc("InternCommand", { internId: "scout", expectedRevision: null, commandId: crypto.randomUUID(), action: { type: "create", config: { name: "Scout", purpose: "Keeps an eye on the storefront.", homeDeviceId: deviceId, repositories: [{ deviceId, spaceId: "shop" }], coordinatorModel: { harness: "claude-code", model: "claude-opus-5" }, workerDeviceId: deviceId, maxConcurrentWorkers: 2, maxFollowups: 3 } } });
     await engine.rpc("InternAutomations", { internId: "scout", action: "save", automation: { name: "Dependency sweep", prompt: "Look for outdated dependencies and list the ones worth updating this week.", triggers: [{ _tag: "schedule", cron: "0 7 * * 1", timezone: "UTC" }], enabled: true } });
     await page.call("Page.reload", {});
     await sleep(500);
