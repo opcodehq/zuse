@@ -83,7 +83,8 @@ fn jira_json(issue: &Issue, whole: bool) -> Value {
     });
     if whole {
         fields["description"] = json!({"type":"doc","version":1,"content":[
-            {"type":"paragraph","content":[{"type":"text","text":"Steps to reproduce"}]}]});
+            {"type":"paragraph","content":[{"type":"text","text":"Steps to reproduce"}]},
+            {"type":"paragraph","content":[{"type":"text","text":"Open the last step"}]}]});
         fields["comment"] = json!({"comments": issue.comments.iter().enumerate().map(|(n, body)| json!({
             "id": n.to_string(), "author": {"displayName":"Ana Silva"}, "created": format!("2026-12-01T10:00:0{n}.000+0000"),
             "body": {"type":"doc","version":1,"content":[{"type":"paragraph","content":[{"type":"text","text":body}]}]}
@@ -473,7 +474,7 @@ async fn an_assigned_jira_issue_starts_one_chat_with_the_issue_attached_and_answ
     for part in [
         "# WEB-7 Checkout fails",
         "https://acme.atlassian.net/browse/WEB-7",
-        "Steps to reproduce",
+        "Steps to reproduce\n\nOpen the last step",
         "Ana Silva",
         "Happens on Safari",
         "blocks WEB-99 Release",

@@ -721,6 +721,11 @@ fn body(value: &Value) -> String {
         }
         for inner in node["content"].as_array().into_iter().flatten() {
             visit(inner, out);
+            if node["type"] == "doc" {
+                // Blocks stay apart as Markdown.
+                out.truncate(out.trim_end().len());
+                out.push_str("\n\n");
+            }
         }
         let kind = node["type"].as_str().unwrap_or_default();
         if matches!(kind, "paragraph" | "heading" | "codeBlock" | "hardBreak")
