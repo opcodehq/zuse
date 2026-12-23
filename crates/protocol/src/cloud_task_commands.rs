@@ -195,19 +195,6 @@ impl RunSelection {
         let catalog = catalog.filter(|catalog| catalog.id == active.harness);
         self.normalized(catalog) == active.normalized(catalog)
     }
-    /// Compare against the immutable catalog sealed when the turn started.
-    /// A refreshed catalog may have removed this model or changed its defaults.
-    pub fn steers_into_with_catalog(
-        &self,
-        active: &RunSelection,
-        current: Option<&crate::cloud_catalog::CloudAgentModels>,
-        sealed: Option<&crate::cloud_catalog::CloudAgentModels>,
-    ) -> bool {
-        let catalog = sealed
-            .filter(|c| c.id == active.harness && c.resolve_model(&active.model).is_some())
-            .or(current);
-        self.steers_into(active, catalog)
-    }
     fn normalized(
         &self,
         catalog: Option<&crate::cloud_catalog::CloudAgentModels>,
@@ -488,7 +475,7 @@ mod steer_selection_tests {
     }
 
     #[test]
-    fn running_model_uses_its_sealed_defaults_after_catalog_refresh() {
+    fn a_model_the_catalog_no_longer_lists_is_compared_as_written() {
         let sealed: CloudAgentModels = serde_json::from_value(json!({"id":"codex","name":"Codex","defaultModel":"gpt-6.1-sol","models":[
             {"id":"gpt-6.1-sol","label":"GPT-6.1-Sol","reasoningLevels":["low","medium","high"],"options":[
                 {"id":"serviceTier","label":"Tier","defaultChoice":"default","choices":[{"id":"default","label":"Standard"},{"id":"fast","label":"Fast"}]}]}]})).unwrap();
@@ -509,11 +496,11 @@ mod steer_selection_tests {
             .model_options
             .insert("serviceTier".into(), json!("default"));
         assert!(!followup.steers_into(&active, Some(&current)));
-        assert!(followup.steers_into_with_catalog(&active, Some(&current), Some(&sealed)));
+        assert!(followup.steers_into(&active, Some(&sealed)));
         followup
             .model_options
             .insert("serviceTier".into(), json!("fast"));
-        assert!(!followup.steers_into_with_catalog(&active, Some(&current), Some(&sealed)));
+        assert!(!followup.steers_into(&active, Some(&sealed)));
     }
 
     #[test]
@@ -560,10 +547,8 @@ mod steer_selection_tests {
     }
 
     #[test]
-    fn alias_defaults_and_option_spellings_use_sealed_catalog() {
+    fn alias_defaults_and_option_spellings_use_the_catalog() {
         let sealed = claude();
-        let mut current = sealed.clone();
-        current.models.clear();
         let active = selection(|s| s.reasoning = None);
         let followup = selection(|s| {
             s.model = "opus".into();
@@ -572,7 +557,7 @@ mod steer_selection_tests {
                 .insert("contextWindow".into(), json!("200k"));
             s.model_options.insert("fastMode".into(), json!("off"));
         });
-        assert!(followup.steers_into_with_catalog(&active, Some(&current), Some(&sealed)));
+        assert!(followup.steers_into(&active, Some(&sealed)));
     }
 
     #[test]

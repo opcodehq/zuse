@@ -1252,10 +1252,18 @@ async fn a_question_waiting_for_its_answer_is_not_work_and_survives_a_memory_sle
     assert!(!runtime.any_working(), "a waiting turn is not work");
     assert_eq!(runtime.latest_working_run_alive_at(), None);
     assert!(!runtime.agents_working(&[HarnessId::Mock]));
-    let adopt = runtime
-        .try_park_for_cli(&[HarnessId::Mock])
-        .expect("a waiting turn holds no CLI adoption, not even its own agent's");
-    runtime.resume(adopt).unwrap();
+    // Asked for as the runtime asks: again while the chat worker's queue
+    // drain, an admitted operation, is in flight for a moment.
+    let mut adopt = None;
+    wait_for(
+        || {
+            adopt = runtime.try_park_for_cli(&[HarnessId::Mock]);
+            adopt.is_some()
+        },
+        "a waiting turn holds no CLI adoption, not even its own agent's",
+    )
+    .await;
+    runtime.resume(adopt.unwrap()).unwrap();
     // Still a turn in flight: an idle boundary would lose it.
     assert!(runtime.turn_in_flight(CHAT));
     assert!(runtime.any_active());

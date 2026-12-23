@@ -147,10 +147,9 @@ fn only_a_new_intern_on_its_own_computer_and_model_is_sealed() {
 /// never on a slower path.
 #[test]
 fn every_brokered_managed_start_runs_alongside_checkout() {
-    assert!(starts_alongside_checkout(true, true, true));
-    assert!(!starts_alongside_checkout(false, true, true));
-    assert!(!starts_alongside_checkout(true, false, true));
-    assert!(!starts_alongside_checkout(true, true, false));
+    assert!(starts_alongside_checkout(true, true));
+    assert!(!starts_alongside_checkout(false, true));
+    assert!(!starts_alongside_checkout(true, false));
 }
 
 /// A thread an Intern delegates is named for its task: the header that tells

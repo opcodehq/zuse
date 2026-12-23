@@ -168,6 +168,12 @@
   "text": "The files of this message are no longer stored. Send it again with its files."
  },
  {
+  "code": "cloud_computer_recreate_required",
+  "class": "person",
+  "retryable": false,
+  "text": "This computer is too old to bring back. Create a new computer to continue."
+ },
+ {
   "code": "upload-failed",
   "class": "transient",
   "retryable": true,

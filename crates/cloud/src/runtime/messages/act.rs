@@ -167,7 +167,8 @@ impl RuntimeControl {
         now: i64,
     ) -> Result<Receipt, ApiError> {
         let id = required(row, "workspace_id")?;
-        let stored: Option<Value> = sqlx::query_scalar("SELECT to_jsonb(q) FROM zuse_rust_task_command_queue q WHERE workspace_id=$1 AND session_id=$2 AND message_id=$3 FOR UPDATE")
+        // By its message id, or for one an older app queued, its queue id.
+        let stored: Option<Value> = sqlx::query_scalar("SELECT to_jsonb(q) FROM zuse_rust_task_command_queue q WHERE workspace_id=$1 AND session_id=$2 AND (message_id=$3 OR queue_id=$3) ORDER BY (message_id=$3) DESC LIMIT 1 FOR UPDATE")
             .bind(id).bind(session).bind(message).fetch_optional(&mut **tx).await?;
         let Some(stored) = stored else {
             if act.verb != Verb::Cancel {
@@ -184,6 +185,7 @@ impl RuntimeControl {
             transitions::tombstone_tx(&mut **tx, id, session, message, actor, now).await?;
             return self.receipt_tx(tx, id, session, message).await;
         };
+        let message = required(&stored, "message_id")?;
         let before = self.receipt_tx(tx, id, session, message).await?;
         let attempt = stored["attempt"].as_i64().unwrap_or(1);
         let command = act_command(sender, session, message, attempt, act);
@@ -273,6 +275,12 @@ impl RuntimeControl {
             // A savepoint: a message that can't join the turn stays the next
             // one, with nothing of the try left behind.
             let mut attempt = sqlx::Acquire::begin(&mut **tx).await?;
+            if stored["edit_lease_hash"].is_string() {
+                // A released app is editing it. The act wins: that app's
+                // finish is refused by the lease it no longer has.
+                sqlx::query("UPDATE zuse_rust_task_command_queue SET edit_lease_hash=NULL,edit_actor_id=NULL,edit_device_id=NULL,edit_instance_id=NULL,edit_expires_at=NULL WHERE workspace_id=$1 AND session_id=$2 AND message_id=$3")
+                    .bind(id).bind(session).bind(message).execute(&mut *attempt).await?;
+            }
             match self
                 .task_command_submit_tx(&mut attempt, row, sender, &request, Origin::App, now)
                 .await

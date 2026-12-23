@@ -535,43 +535,6 @@ pub(crate) async fn compute_allowance(
     Ok(true)
 }
 
-pub(crate) async fn source_for(
-    tx: &mut Transaction<'_, Postgres>,
-    pin: Option<&StagingBasePin>,
-    owner: &str,
-    provider: &str,
-    agent: &str,
-    model: &str,
-    size: &str,
-    organization: bool,
-    now: i64,
-) -> Result<Value, ApiError> {
-    if let Some(pin) = pin.filter(|p| p.applies(owner, provider)) {
-        if organization != owner.starts_with("organization:")
-            || organization && pin.actor_id.is_none()
-        {
-            return Err(ApiError::forbidden(
-                "staging_candidate_actor_scope_required",
-            ));
-        }
-        let c = pin.load(tx, now, true).await?;
-        let agent = if agent == "claude-code" {
-            "claude"
-        } else {
-            agent
-        };
-        if !super::supports_model(&c.manifest, &c.harnesses, agent, model)
-            || !c.capabilities.sizes.iter().any(|s| s.id == size)
-        {
-            return Err(ApiError::conflict(
-                "staging_candidate_unavailable_for_agent",
-            ));
-        }
-        return Ok(json!({"build_id":null,"snapshot_id":c.artifact_id,"settings":c.settings(pin)}));
-    }
-    super::source_for(tx, provider, agent, model, size, organization).await
-}
-
 impl crate::store::Store {
     /// Discovery must describe an unusable pin without turning account reads into
     /// admission attempts. The strict loader remains authoritative for writes.

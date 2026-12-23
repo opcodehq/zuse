@@ -126,8 +126,9 @@ impl RuntimeControl {
     }
 
     /// The conversation's settings follow the message that was just accepted,
-    /// and only then: a message promoted later never brings back what it was
-    /// queued with. Settings this computer does not offer are not recorded.
+    /// and one that joins a running turn, which keeps its own. Only then: a
+    /// message promoted later never brings back what it was queued with.
+    /// Settings this computer does not offer are not recorded.
     /// The message itself tells apps that something changed.
     pub(in crate::runtime) async fn record_settings_tx(
         &self,
