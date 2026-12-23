@@ -273,6 +273,10 @@ A capture always starts from an asleep computer, as a child job that wakes and s
 
 **One limit covers the whole way to serving.** `unmet_since` is when a computer that is wanted awake stopped serving. After 10 minutes (30 from an archive) the controller gives up, whatever mixture of causes used the time. When the runtime runs but cannot reach us the limit is 1 hour, so our own outage does not put working computers to sleep.
 
+**As built, a runtime that is gone.** The rows only show that a runtime's credential ran out. That can be its end or an outage of ours. The controller counts from its own first look: after three more minutes of silence the runtime counts as not started, so it is started again when somebody waits, and the computer sleeps when nobody does. After an outage every runtime therefore has three minutes to come back. If only the API is down while the worker runs, a computer is acted on about as early as the older code does.
+
+**As built, a wish has one chance.** When a computer is put to sleep because nothing holds it any more, everybody who asked up to then counts as answered (`answered`). A message that no runtime ever takes keeps its computer awake for at most an hour, and does not wake it again. A later message does. The same holds for a computer the older code had put to sleep before a takeover.
+
 Because updates are considered only for a computer that already serves, an update can never stand between a message and its turn (START-7, UPD-01). Because there is one step slot, sleep and swap cannot overlap.
 
 ### 2.5 Typed causes and the policy table
@@ -286,7 +290,7 @@ Because updates are considered only for a computer that already serves, an updat
 | `ResumeUnconfirmed` | supervisor code `runtime_supervisor_resume_unconfirmed` | Look, then deliver the same start again. **Never touch the binary.** | 10 min, then sleep and show |
 | `GuestBusy` | repair, recovery or restore in progress in the supervisor | Look, then the same step | 10 min |
 | `GuestFenced` | supervisor identity mismatch, runtime revoked | Look; if the generation is current, `Repair` | 1, then show |
-| `OutOfMemory` | killed, and the service cgroup's `oom_kill` count rose | Start the same version | 3 in a row, then sleep and show "ran out of memory" |
+| `OutOfMemory` | killed, and the service cgroup's `oom_kill` count rose | Start the same version | The third within 10 minutes, also when it served in between: sleep and show `cloud_computer_out_of_memory`. As built: the supervisor makes these starts by itself; once it stops, the server asks it why before it starts the runtime again. |
 | `Killed` | any other signal, or Rust panic exit 101 after proof | Start the same version | 3 in a row, then `Repair` once |
 | `ProviderUnavailable` | timeout, 5xx, rate limit | Same step, with backoff | 10 min |
 | `ProviderOutcomeUnknown` | the call may have been accepted | Look; resubmit only when proven not done | 90 s settle, 10 min |
@@ -763,8 +767,8 @@ So the pull request before phase 3 adds a mode in which the local computer runs 
 
 **Open after phases 1 to 5**
 
-- A working turn has no maximum yet in practice (COST-15): each heartbeat moves the start the rows show, so the 8 hours never pass. As before this change.
-- The server does not read the supervisor's `facts`, so the cause it shows for a failed swap is less exact than the supervisor's.
+- The 8 hours of a working turn count from its start, or from the wake after it waited asleep for an answer. Heartbeats do not move them. At the end the computer sleeps, and the turn is not ended with a message of its own yet (decision 3).
+- The server reads the supervisor's `facts` only before it starts a lost runtime again, so the cause it shows for a failed swap is less exact than the supervisor's.
 - Nothing of this has run on a real provider or in the real app.
 
 **Not determined from the code**

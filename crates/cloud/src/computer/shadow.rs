@@ -56,14 +56,7 @@ impl Controller {
                     }
                 }
                 if now >= forget_at {
-                    self.forget_old(now).await?;
-                    let strays = self.clear_stray_markers().await?;
-                    if strays > 0 {
-                        tracing::error!(
-                            strays,
-                            "Computers had a controller marker without a record"
-                        );
-                    }
+                    self.tidy(now).await?;
                     forget_at = now + 60 * 60 * 1000;
                 }
                 Ok::<_, ApiError>(())

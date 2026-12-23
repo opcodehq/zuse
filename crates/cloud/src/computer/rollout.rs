@@ -27,12 +27,25 @@ impl Switch {
     }
     /// Nothing stored, or a word this version does not know, means off.
     fn stored(word: Option<&str>) -> Self {
-        let Some(word) = word else { return Self::Off };
-        Self::parse(word).unwrap_or_else(|| {
+        let known = word.map_or(Some(Self::Off), Self::parse);
+        if Self::newly_unknown(word.filter(|_| known.is_none())) {
             tracing::error!(word, "Unknown computer controller switch: it is off");
-            Self::Off
-        })
+        }
+        known.unwrap_or(Self::Off)
     }
+    /// Several loops read the switch every few seconds; one line says it.
+    fn newly_unknown(word: Option<&str>) -> bool {
+        static LAST: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+        let mut last = LAST.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        another(&mut last, word)
+    }
+}
+
+/// Whether `word` is there and is not the one of the last time.
+pub(super) fn another(last: &mut Option<String>, word: Option<&str>) -> bool {
+    let new = word.is_some() && word != last.as_deref();
+    *last = word.map(str::to_owned);
+    new
 }
 
 /// What came of one look at the rollout.
@@ -368,6 +381,25 @@ impl Controller {
         })
     }
 
+    /// Hourly work of the worker. Off, it reads no workspace unless something
+    /// of the controller is left: its tables are empty where it never ran, and
+    /// a marker nobody explains can only come from the time around a change of
+    /// the switch.
+    pub(super) async fn tidy(&self, now: Millis) -> Result<(), ApiError> {
+        const AFTER_A_CHANGE: Millis = 24 * 60 * 60 * 1000;
+        let (kept, markers): (bool, bool) = sqlx::query_as("SELECT EXISTS(SELECT 1 FROM zuse_rust_computers) OR EXISTS(SELECT 1 FROM zuse_rust_computer_steps) OR EXISTS(SELECT 1 FROM zuse_rust_computer_comparisons),EXISTS(SELECT 1 FROM zuse_rust_computers WHERE mode<>'legacy') OR EXISTS(SELECT 1 FROM zuse_rust_computer_switch WHERE value IN ('shadow','on') OR updated_at>$1)")
+            .bind(now - AFTER_A_CHANGE).fetch_one(&self.pool).await?;
+        if kept {
+            self.forget_old(now).await?;
+        }
+        if markers {
+            let strays = self.clear_stray_markers().await?;
+            if strays > 0 {
+                tracing::error!(strays, "Computers had a controller marker without a record");
+            }
+        }
+        Ok(())
+    }
     /// Drops what is older than its keeping time.
     pub async fn forget_old(&self, now: Millis) -> Result<(), ApiError> {
         const KEEP: Millis = 30 * 24 * 60 * 60 * 1000;

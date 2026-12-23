@@ -481,6 +481,16 @@ async fn without_a_word_or_with_an_unknown_one_the_switch_is_off() {
     f.close().await;
 }
 
+#[test]
+fn an_unknown_switch_is_said_once_per_change() {
+    let mut last = None;
+    let said: Vec<bool> = [None, Some("a"), Some("a"), Some("b"), None, Some("b")]
+        .into_iter()
+        .map(|word| rollout::another(&mut last, word))
+        .collect();
+    assert_eq!(said, [false, true, false, true, false, true]);
+}
+
 /// Off, it does not even look at the workspaces.
 #[tokio::test]
 #[ignore = "requires isolated localhost PostgreSQL"]
@@ -493,6 +503,12 @@ async fn off_or_with_nobody_asked_for_no_workspace_is_read() {
         .await
         .unwrap();
     controller.apply_rollout(NOW).await.unwrap();
+    // Where the switch was never set, the hourly work looks at none either.
+    f.run("DELETE FROM zuse_rust_computer_switch")
+        .await
+        .unwrap();
+    controller.tidy(NOW).await.unwrap();
+    controller.set_switch(Switch::On, NOW).await.unwrap();
     controller
         .set_mode(&Scope::All, Some(Mode::Controller), NOW)
         .await
@@ -500,6 +516,9 @@ async fn off_or_with_nobody_asked_for_no_workspace_is_read() {
     assert!(controller.apply_rollout(NOW).await.is_err());
     controller.set_switch(Switch::Off, NOW).await.unwrap();
     controller.apply_rollout(NOW).await.unwrap();
+    // For a day after a change it looks for markers that were left behind.
+    assert!(controller.tidy(NOW).await.is_err());
+    controller.tidy(NOW + 25 * 60 * MINUTE).await.unwrap();
     f.close().await;
 }
 
