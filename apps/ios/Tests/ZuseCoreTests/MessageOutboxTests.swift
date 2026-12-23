@@ -184,15 +184,17 @@ private struct Bench {
   let outbox = bench.outbox(bench.gated(online))
   try await outbox.send(try bench.row("m1"))
   try await Task.sleep(for: .milliseconds(30))
+  try await bench.store.saveDraft("typed since", sessionID: "s")
   try await outbox.cancel("m1", sessionID: "s", text: "Hi")
-  // Not a draft yet: nobody has answered.
+  // Why it was taken back is saved before the server is asked.
   var saved = try await bench.store.load("s")
-  #expect(saved.draft == "" && saved.outbox?.first?.cancelling == true)
+  #expect(saved.draft == "typed since" && saved.outbox?.first?.cancelling == .discard)
   online.set()
   try await bench.quiet()
   saved = try await bench.store.load("s")
   #expect(bench.fake.cancelsAsked == 1 && bench.fake.accepted.isEmpty)
-  #expect(saved.draft == "Hi" && saved.outbox?.isEmpty == true)
+  // Removed: gone, and the composer is as it was.
+  #expect(saved.draft == "typed since" && saved.outbox?.isEmpty == true)
   // A copy of the submit that arrives late does not run either.
   let late = bench.fake.handle(
     "POST", CloudMessages.path(workspaceID: "w", sessionID: "s"),
@@ -200,6 +202,26 @@ private struct Bench {
   #expect(
     CloudMessages.answer(late, messageID: "m1")
       == .receipt(.init(messageID: "m1", state: .cancelled)))
+}
+
+@Test func takingAMessageBackToWriteItAgainMakesItADraftEvenAcrossAKill() async throws {
+  let bench = try Bench()
+  let online = Gate()
+  var outbox = bench.outbox(bench.gated(online))
+  try await outbox.send(try bench.row("m1"))
+  try await Task.sleep(for: .milliseconds(30))
+  try await outbox.cancel("m1", sessionID: "s", text: "Hi", toEdit: true)
+  var saved = try await bench.store.load("s")
+  #expect(saved.draft == "" && saved.outbox?.first?.cancelling == .edit)
+  // The app dies before the server was ever asked; the next launch still knows which it was.
+  await outbox.stop()
+  online.set()
+  outbox = bench.outbox()
+  await outbox.start()
+  try await bench.quiet()
+  saved = try await bench.store.load("s")
+  #expect(bench.fake.cancelsAsked >= 1 && bench.fake.accepted.isEmpty)
+  #expect(saved.draft == "Hi" && saved.outbox?.isEmpty == true)
 }
 
 @Test func removingAMessageThatAlreadyStartedLeavesItWithTheServer() async throws {

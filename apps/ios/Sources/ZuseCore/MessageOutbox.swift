@@ -14,8 +14,14 @@ public struct OutboxRow: Codable, Identifiable, Sendable, Equatable {
   /// It waits for the turn before it rather than starting one.
   public let followUp: Bool
   public let createdAt: Date
-  /// The person removed it: the server is asked to cancel it rather than to take it.
-  public var cancelling = false
+  /// Why the person took it back; the server is asked to cancel it rather than to take it.
+  public enum Cancel: String, Codable, Sendable {
+    /// Removed: once cancelled it is gone.
+    case discard
+    /// To be written again: once cancelled its text and files are a draft.
+    case edit
+  }
+  public var cancelling: Cancel?
   /// The server refused it. Its text is back in the composer; the row only says why.
   public var refusal: CloudMessages.Refusal?
   public var id: String { messageID }
@@ -35,10 +41,11 @@ public struct OutboxRow: Codable, Identifiable, Sendable, Equatable {
       messageID: messageID, text: text, files: CloudMessages.files(attachments),
       settings: settings, intent: followUp ? .queue : .run)
   }
-  /// As its chat shows it until the server's record takes its place.
   /// A row that only asks the server to cancel a message it already has.
-  public init(cancelling messageID: String, workspaceID: String, sessionID: String, text: String)
-  {
+  public init(
+    cancelling messageID: String, to cancel: Cancel, workspaceID: String, sessionID: String,
+    text: String
+  ) {
     self.messageID = messageID
     self.workspaceID = workspaceID
     self.sessionID = sessionID
@@ -47,8 +54,9 @@ public struct OutboxRow: Codable, Identifiable, Sendable, Equatable {
     followUp = false
     createdAt = Date()
     body = ""
-    cancelling = true
+    cancelling = cancel
   }
+  /// As its chat shows it until the server's record takes its place.
   public var preview: ChatMessage? {
     PendingMessage(sessionID: sessionID, text: text, messageID: messageID).preview
   }
@@ -93,7 +101,7 @@ extension ArchiveStore {
     try save(record, sessionID: row.sessionID)
   }
   /// Replaces one row with `next`, or removes it. With `giveBack`, the same write puts its text
-  /// and files at the front of the chat's draft. Returns the row as it was; nil when it is gone.
+  /// and files at the front of the chat's draft, unless it was removed for good. Returns the row as it was; nil when it is gone.
   @discardableResult public func settleOutbox(
     _ messageID: String, sessionID: String, giveBack: Bool = false,
     as next: @Sendable (OutboxRow) -> OutboxRow? = { _ in nil }
@@ -103,7 +111,7 @@ extension ArchiveStore {
       let row = record.outbox?[index]
     else { return nil }
     if let next = next(row) { record.outbox?[index] = next } else { record.outbox?.remove(at: index) }
-    if giveBack {
+    if giveBack, row.cancelling != .discard {
       // A form it answered can be answered again.
       record.responses = record.responses?.filter { $0.value != messageID }
       record.draft = [row.text, record.draft].filter { !$0.isEmpty }.joined(separator: "\n\n")
@@ -121,7 +129,7 @@ extension ArchiveStore {
     var rows = record.outbox ?? []
     if let index = rows.firstIndex(where: { $0.id == row.id }) {
       guard rows[index].refusal == nil else { return }
-      rows[index].cancelling = true
+      rows[index].cancelling = row.cancelling
     } else {
       rows.append(row)
     }
@@ -144,6 +152,19 @@ extension ArchiveStore {
     record.pending = []
     try save(record, sessionID: sessionID)
   }
+  /// On the account's own store: the workspaces that have had messages to send, each with the
+  /// organization it is in. Written before a workspace's first row, so a launch finds them all.
+  public func outboxWorkspaces() throws -> [String: JSONValue] {
+    if case .object(let all)? = try load("outbox-workspaces").metadata { return all }
+    return [:]
+  }
+  public func noteOutboxWorkspace(_ workspaceID: String, organizationID: String?) throws {
+    var all = try outboxWorkspaces()
+    let organization = organizationID.map(JSONValue.string) ?? .null
+    guard all[workspaceID] != organization else { return }
+    all[workspaceID] = organization
+    try saveMetadata(.object(all), sessionID: "outbox-workspaces")
+  }
 }
 
 /// Sends a cloud workspace's messages: each row's own bytes, again and again, until the server
@@ -153,7 +174,7 @@ public actor MessageOutbox {
   public enum Event: Sendable, Equatable {
     /// The chat's rows are not what they were.
     case changed(sessionID: String)
-    /// A message is a draft again: cancelled, or refused.
+    /// A message is a draft again: taken back to be written again, or refused.
     case givenBack(sessionID: String, text: String, attachments: [JSONValue])
     /// The server has a message: its records say more.
     case receipt(sessionID: String)
@@ -207,12 +228,16 @@ public actor MessageOutbox {
     for lane in lanes.values { lane.cancel() }
     lanes = [:]
   }
-  /// Removes a message: the server is asked to cancel it, so that a copy still on its way never
-  /// runs, and its text comes back once the server says `cancelled`. Saved first, like a send.
-  public func cancel(_ messageID: String, sessionID: String, text: String) async throws {
+  /// Takes a message back: the server is asked to cancel it, so that a copy still on its way
+  /// never runs. Once the server says `cancelled` it is gone, or with `toEdit` a draft again.
+  /// Which of the two is saved first, like a send.
+  public func cancel(
+    _ messageID: String, sessionID: String, text: String, toEdit: Bool = false
+  ) async throws {
     try await store.cancelOutbox(
       OutboxRow(
-        cancelling: messageID, workspaceID: workspaceID, sessionID: sessionID, text: text))
+        cancelling: messageID, to: toEdit ? .edit : .discard, workspaceID: workspaceID,
+        sessionID: sessionID, text: text))
     ZuseTrace.log("outbox", "message=\(messageID) cancelling")
     await notify(.changed(sessionID: sessionID))
     kick(sessionID)
@@ -228,7 +253,7 @@ public actor MessageOutbox {
     for row in rows where row.refusal == nil {
       guard let record = records.first(where: { $0.messageID == row.messageID }),
         // A cancel is the server's to answer, not a read's.
-        !row.cancelling || record.state == .cancelled
+        row.cancelling == nil || record.state == .cancelled
       else { continue }
       await settle(row, cancelled: record.state == .cancelled)
     }
@@ -284,10 +309,10 @@ public actor MessageOutbox {
   private func attempt(_ row: OutboxRow) async -> Bool {
     ZuseTrace.log(
       "outbox",
-      "\(row.cancelling ? "cancel_sent" : "submit_sent") message_id=\(row.messageID)"
+      "\(row.cancelling != nil ? "cancel_sent" : "submit_sent") message_id=\(row.messageID)"
         + " ref=\(CloudMessages.reference(of: row.messageID))")
     let reply =
-      row.cancelling
+      row.cancelling != nil
       ? await transport(
         "POST",
         CloudMessages.actPath(
@@ -302,13 +327,13 @@ public actor MessageOutbox {
     case .receipt(let receipt):
       ZuseTrace.log("outbox", "message=\(row.messageID) receipt state=\(receipt.state.rawValue)")
       return await settle(row, cancelled: receipt.cancelled)
-    case .refusal(let refusal) where row.cancelling:
+    case .refusal(let refusal) where row.cancelling != nil:
       ZuseTrace.log("outbox", "message=\(row.messageID) cancel refused code=\(refusal.code)")
       // A message that was only ever a cancel has nothing else to ask.
       return await change(row) {
         guard !$0.body.isEmpty else { return nil }
         var row = $0
-        row.cancelling = false
+        row.cancelling = nil
         return row
       }
     case .refusal(let refusal):
@@ -327,7 +352,8 @@ public actor MessageOutbox {
       return false
     }
   }
-  /// The server has answered for the row: it leaves, as a draft when the answer was `cancelled`.
+  /// The server has answered for the row: it leaves, as a draft when the answer was `cancelled`
+  /// and the person did not remove it for good.
   @discardableResult private func settle(_ row: OutboxRow, cancelled: Bool) async -> Bool {
     guard await change(row, giveBack: cancelled, as: { _ in nil }) else { return false }
     if !cancelled { await notify(.receipt(sessionID: row.sessionID)) }
@@ -341,8 +367,8 @@ public actor MessageOutbox {
       let was = try await store.settleOutbox(
         row.messageID, sessionID: row.sessionID, giveBack: giveBack, as: next)
       unanswered.remove(row.messageID)
-      guard was != nil else { return true }
-      if giveBack {
+      guard let was else { return true }
+      if giveBack, was.cancelling != .discard {
         await notify(
           .givenBack(sessionID: row.sessionID, text: row.text, attachments: row.attachments))
       }
