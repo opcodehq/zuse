@@ -60,7 +60,7 @@ function Budgets(props: { status: BudgetStatus }) {
       <Show when={typed() !== null}>
         <Row
           title="When it's used up"
-          description={draft.atLimit === "pause" ? "Running turns finish. New messages wait until someone raises the budget or the month ends." : "Everyone keeps working. A notice at 80% and at 100%."}
+          description={draft.atLimit === "pause" ? "Running turns finish. New messages wait until it's raised or the month ends." : "Everyone keeps working. A notice at 80% and at 100%."}
           action={<Segmented class="ws-sharing" label="When it's used up" items={AT_LIMIT} value={draft.atLimit} disabled={budgets.busy} onChange={value => setDraft(d => { d.atLimit = value; })} />}
         />
       </Show>

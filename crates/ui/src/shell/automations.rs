@@ -1832,6 +1832,9 @@ impl Shell {
                     if let Some(duration) = format::run_duration(&run, now) {
                         time.push_str(&format!(" · {duration}"));
                     }
+                    if let Some(spent) = run.spent_micros {
+                        time.push_str(&format!(" · {}", zuse_protocol::budget::dollars(spent)));
+                    }
                     let active = matches!(
                         run.status,
                         a::AutomationRunStatus::Queued | a::AutomationRunStatus::Running
@@ -2148,6 +2151,7 @@ impl Shell {
                     error: error.map(str::to_owned),
                     output: None,
                     cloud: None,
+                    spent_micros: None,
                 };
                 self.automations.history = Some(HistorySheet {
                     automation: triage,

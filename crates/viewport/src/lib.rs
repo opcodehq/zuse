@@ -13,6 +13,7 @@ pub mod archive_cards;
 pub mod assets;
 pub mod branding;
 mod browser;
+pub mod budgets;
 pub mod chat_sharing;
 mod cloud;
 mod keyboard_shortcuts;

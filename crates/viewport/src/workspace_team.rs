@@ -11,6 +11,7 @@ use gpui::{prelude::*, *};
 use serde_json::{Value, json};
 use zuse_protocol::methods;
 mod admin;
+mod budgets;
 mod defaults;
 mod dialogs;
 mod fixture;
@@ -24,6 +25,9 @@ pub use invite::InviteStatus;
 /// Monogram avatar shared with the chat Share popover.
 pub(crate) use style::avatar;
 pub use switcher::AccountMenu;
+
+/// Marks a request the Budgets section sent, whose replies go back to it.
+const BUDGET_REQUEST: u64 = 1 << 62;
 
 /// Local host navigation, never forwarded to the engine or account API.
 pub const OPEN_SETTINGS: &str = "ui.workspace.settings";
@@ -156,6 +160,9 @@ pub struct TeamCard {
     invite: invite::Draft,
     welcome: Option<Welcome>,
     last_focus_refresh: Option<std::time::Instant>,
+    budgets: Entity<budgets::BudgetCard>,
+    /// The page is showing the budgets, so a refresh reads them too.
+    budgets_shown: bool,
 }
 impl EventEmitter<Request> for TeamCard {}
 impl TeamCard {
@@ -183,6 +190,15 @@ impl TeamCard {
         let confirm_input = cx.new(|cx| TextInput::new("Workspace name", window, cx));
         events.push(cx.observe(&rename, |_, _, cx| cx.notify()));
         events.push(cx.observe(&confirm_input, |_, _, cx| cx.notify()));
+        let budgets = cx.new(|cx| budgets::BudgetCard::new(window, cx));
+        cx.subscribe(&budgets, |_, _, request: &Request, cx| {
+            cx.emit(Request {
+                id: BUDGET_REQUEST | request.id,
+                method: request.method,
+                params: request.params.clone(),
+            })
+        })
+        .detach();
         Self {
             owner: None,
             account_name: None,
@@ -222,6 +238,8 @@ impl TeamCard {
             invite: Default::default(),
             welcome: None,
             last_focus_refresh: None,
+            budgets,
+            budgets_shown: false,
         }
     }
     /// The workspace name and invite fields with their Enter and edit handlers.
@@ -276,6 +294,8 @@ impl TeamCard {
         let same_account = self.owner.as_ref().map(|(account, _)| account)
             == owner.as_ref().map(|(account, _)| account);
         self.owner = owner;
+        self.budgets.update(cx, |budgets, cx| budgets.clear(cx));
+        self.budgets_shown = false;
         self.quiet_request = None;
         self.switcher_open = false;
         self.menu = None;
@@ -348,6 +368,21 @@ impl TeamCard {
         self.last_focus_refresh = Some(std::time::Instant::now());
         self.request_list(cx);
         self.refresh_invitations(cx);
+        if self.budgets_shown {
+            self.budgets.update(cx, |budgets, cx| budgets.refresh(cx));
+        }
+    }
+    /// The Budgets section, read once it is on screen.
+    fn budgets_section(&mut self, cx: &mut Context<Self>) -> Entity<budgets::BudgetCard> {
+        let members = self.members();
+        let first = !std::mem::replace(&mut self.budgets_shown, true);
+        self.budgets.update(cx, |budgets, cx| {
+            budgets.members = members;
+            if first {
+                budgets.refresh(cx);
+            }
+        });
+        self.budgets.clone()
     }
     /// Throttled refresh when the desktop window regains focus so external
     /// org/workspace membership changes appear without restarting the app.
@@ -644,6 +679,12 @@ impl TeamCard {
         cx.notify();
     }
     pub fn receive(&mut self, id: u64, result: Result<Value, String>, cx: &mut Context<Self>) {
+        if id & BUDGET_REQUEST != 0 {
+            self.budgets.update(cx, |budgets, cx| {
+                budgets.receive(id & !BUDGET_REQUEST, result, cx)
+            });
+            return;
+        }
         if self.incoming.request == Some(id) {
             self.receive_invitations(result, cx);
             return;

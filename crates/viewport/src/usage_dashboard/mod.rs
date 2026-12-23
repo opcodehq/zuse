@@ -65,6 +65,7 @@ enum Kind {
     Report,
     Sessions,
     Limits,
+    Budgets,
 }
 #[derive(Clone)]
 enum Action {
@@ -110,6 +111,7 @@ pub struct UsageDashboard {
     page_error: Option<String>,
     accounts: AgentAccountsSnapshot,
     limits_error: Option<String>,
+    budgets: Option<zuse_protocol::budget::BudgetStatus>,
     next: u64,
     requests: BTreeMap<u64, Kind>,
     query: Entity<TextInput>,
@@ -183,6 +185,7 @@ impl UsageDashboard {
             page_error: None,
             accounts: Default::default(),
             limits_error: None,
+            budgets: None,
             next: 0,
             requests: Default::default(),
             query,
@@ -258,6 +261,7 @@ impl UsageDashboard {
             if owner {
                 self.accounts = Default::default();
                 self.limits_error = None;
+                self.budgets = None;
             }
         }
         if self.visible && (changed || availability_changed) {
@@ -272,6 +276,7 @@ impl UsageDashboard {
         {
             self.accounts = Default::default();
             self.limits_error = None;
+            self.budgets = None;
             self.report_cache.clear();
             self.report = None;
             self.cloud_report = None;
@@ -372,6 +377,7 @@ impl UsageDashboard {
                     self.page_error = Some("Computer unavailable. Reconnect and retry.".into())
                 }
                 Kind::Limits => self.limits_error = Some("Computer unavailable.".into()),
+                Kind::Budgets => {}
             };
             cx.notify();
             return;
@@ -418,6 +424,7 @@ impl UsageDashboard {
             return;
         }
         self.report_error = None;
+        self.request(Kind::Budgets, methods::BUDGETS, json!({}), cx);
         if self.cloud {
             let request = self.query_request(cx);
             self.cancel(Kind::Report, cx);
@@ -524,6 +531,14 @@ impl UsageDashboard {
                 }
                 Err(e) => self.page_error = Some(e),
             },
+            // An older computer has none, and a failed read keeps the last.
+            Kind::Budgets => {
+                if let Ok(status) =
+                    result.and_then(|v| serde_json::from_value(v).map_err(|e| e.to_string()))
+                {
+                    self.budgets = Some(status);
+                }
+            }
             Kind::Limits => match result.and_then(|v| {
                 serde_json::from_value::<AgentAccountsSnapshot>(v)
                     .map_err(|_| "Usage limits are unavailable.".into())

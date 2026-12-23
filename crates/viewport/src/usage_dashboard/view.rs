@@ -342,6 +342,10 @@ impl UsageDashboard {
             );
         }
         body = body.child(frame().child(cards));
+        if self.cloud_machine.is_none() && self.cloud_chat.is_none() && self.cloud_intern.is_none()
+        {
+            body = body.children(self.budgets(cx));
+        }
 
         if let Some(team) = &report.team_minutes {
             use crate::cloud_settings::kit;
@@ -720,6 +724,7 @@ impl UsageDashboard {
             body = body
                 .child(self.usage_chart(&report, wide, window, cx))
                 .child(self.metrics(&report, wide))
+                .children(self.budgets(cx))
                 .child(self.limits(wide, cx))
                 .child(self.contributors(&report, window, cx))
                 .child(self.sessions(&report, window, cx));
@@ -1423,6 +1428,115 @@ impl UsageDashboard {
             )
             .child(cards)
             .into_any_element()
+    }
+    /// Each budget's month against its limit. Nothing without a budget.
+    pub(super) fn budgets(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let status = self.budgets.as_ref()?;
+        let interns = &self.properties.interns;
+        let rows = crate::budgets::usage_rows(status, |id| {
+            let intern = interns.iter().find(|intern| intern.id == id)?;
+            Some(intern.label.clone())
+        });
+        if rows.is_empty() {
+            return None;
+        }
+        let mut list = card();
+        for (index, (name, budget)) in rows.into_iter().enumerate() {
+            let limit = budget.limit_micros;
+            let spent = zuse_protocol::budget::dollars(budget.spent_micros);
+            let figure = match limit {
+                Some(limit) => format!("{spent} of {}", crate::budgets::amount(limit)),
+                None => spent,
+            };
+            let day = budget.scope == zuse_protocol::budget::BudgetScope::Intern;
+            let tone: Hsla = if budget.reached() {
+                style::destructive_text()
+            } else if budget.warned() {
+                rgb(0xe2b876).into()
+            } else {
+                crate::cloud_settings::kit::accent()
+            };
+            let fraction = limit.map(|limit| match limit {
+                0 => 1.,
+                limit => budget.spent_micros as f32 / limit as f32,
+            });
+            list = list.child(
+                row()
+                    .min_h(px(52.))
+                    .px(px(16.))
+                    .py(px(8.))
+                    .gap(px(24.))
+                    .justify_between()
+                    .when(index > 0, |v| {
+                        v.border_t_1().border_color(rgb(BORDER).opacity(0.6))
+                    })
+                    .child(
+                        column()
+                            .min_w_0()
+                            .child(label(name, 12.).font_weight(FontWeight::MEDIUM).truncate())
+                            .child(
+                                label(crate::budgets::detail(budget, status), 11.)
+                                    .text_color(rgb(MUTED))
+                                    .truncate(),
+                            ),
+                    )
+                    .child(
+                        column()
+                            .flex_none()
+                            .w(px(240.))
+                            .gap(px(6.))
+                            .items_end()
+                            .child(label(
+                                if day { format!("{figure} today") } else { figure },
+                                12.,
+                            ))
+                            .when_some(fraction, |v, fraction| {
+                                v.child(div().w_full().child(
+                                    crate::cloud_settings::kit::meter_colored(
+                                        fraction.clamp(0., 1.),
+                                        4.,
+                                        tone,
+                                    ),
+                                ))
+                            }),
+                    ),
+            );
+        }
+        let mut note = tr(cx, msg::usage::usage_dashboard_budgets_estimated).to_string();
+        if status.partial {
+            note = format!(
+                "{note} {}",
+                tr(cx, msg::usage::usage_dashboard_budgets_partial)
+            );
+        }
+        Some(
+            frame()
+                .child(
+                    row()
+                        .px(px(12.))
+                        .py(px(8.))
+                        .justify_between()
+                        .child(
+                            label(tr(cx, msg::usage::usage_dashboard_budgets), 14.)
+                                .font_weight(FontWeight::MEDIUM),
+                        )
+                        .child(
+                            label(
+                                format!("Resets {}", crate::budgets::reset_day(status)),
+                                11.,
+                            )
+                            .text_color(rgb(MUTED)),
+                        ),
+                )
+                .child(list)
+                .child(
+                    label(note, 11.)
+                        .px(px(12.))
+                        .py(px(8.))
+                        .text_color(rgb(MUTED)),
+                )
+                .into_any_element(),
+        )
     }
     fn contributors(
         &mut self,

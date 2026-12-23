@@ -35,6 +35,8 @@ enum Field {
     Prompt,
     Rate,
     Concurrency,
+    SpendPerRun,
+    SpendPerDay,
     Trigger(u64),
     Notification(u64),
 }
@@ -100,6 +102,8 @@ pub(super) struct Editor {
     model_picker: Entity<crate::pickers::Pickers>,
     rate: Entity<ComposerInput>,
     concurrency: Entity<ComposerInput>,
+    spend_per_run: Entity<ComposerInput>,
+    spend_per_day: Entity<ComposerInput>,
     triggers: Vec<TriggerDraft>,
     notifications: Vec<NotificationDraft>,
     next_key: u64,
@@ -144,6 +148,16 @@ impl Editor {
 
 /// Field problems the host would reject regardless of policy (the PR's
 /// `formErrors`, minus fields this contract does not have).
+/// A saved limit as its field shows it: "2", "2.50" or blank.
+pub(super) fn amount_text(micros: Option<i64>) -> String {
+    micros.map_or_else(String::new, |micros| {
+        let text = zuse_protocol::budget::dollars(micros);
+        text.trim_start_matches('$')
+            .trim_end_matches(".00")
+            .to_owned()
+    })
+}
+
 fn form_errors(config: &a::AutomationConfig) -> BTreeMap<String, String> {
     let mut errors = BTreeMap::new();
     if config.name.trim().is_empty() {
@@ -199,6 +213,11 @@ fn form_errors(config: &a::AutomationConfig) -> BTreeMap<String, String> {
             "queue".into(),
             "Allow between 1 and 20 concurrent runs.".into(),
         );
+    }
+    if let Some(limit) = &config.spend_limit
+        && [limit.per_run_micros, limit.per_day_micros].contains(&Some(0))
+    {
+        errors.insert("spendLimit".into(), "Enter an amount above $0.".into());
     }
     errors
 }
@@ -365,6 +384,7 @@ impl Shell {
             notifications: vec![],
             cloud_machine: None,
             only_when_new: false,
+            spend_limit: None,
         }
     }
 
@@ -560,6 +580,14 @@ impl Shell {
             &mut subs,
             cx,
         );
+        let spend = c.spend_limit.unwrap_or_default();
+        let [spend_per_run, spend_per_day] = [
+            (spend.per_run_micros, Field::SpendPerRun),
+            (spend.per_day_micros, Field::SpendPerDay),
+        ]
+        .map(|(micros, field)| {
+            self.automation_input("No limit", true, &amount_text(micros), field, &mut subs, cx)
+        });
         let mut next_key = 0;
         let mut triggers = Vec::new();
         for trigger in &c.triggers {
@@ -593,6 +621,8 @@ impl Shell {
             model_picker,
             rate,
             concurrency,
+            spend_per_run,
+            spend_per_day,
             triggers,
             notifications,
             next_key,
@@ -662,6 +692,18 @@ impl Shell {
             Field::Rate => e.config.rate_limit.count = text(&e.rate).trim().parse().unwrap_or(0),
             Field::Concurrency => {
                 e.config.queue.max_concurrency = text(&e.concurrency).trim().parse().unwrap_or(0)
+            }
+            Field::SpendPerRun | Field::SpendPerDay => {
+                // Anything that isn't an amount reads as zero, which no limit
+                // may be, so the form says so.
+                let micros = |input| {
+                    zuse_protocol::budget::parse_dollars(&text(input)).unwrap_or(Some(0))
+                };
+                let limit = a::AutomationSpendLimit {
+                    per_run_micros: micros(&e.spend_per_run),
+                    per_day_micros: micros(&e.spend_per_day),
+                };
+                e.config.spend_limit = (limit != Default::default()).then_some(limit);
             }
             Field::Trigger(key) => {
                 let Some(index) = e.trigger_index(key) else {
@@ -772,6 +814,8 @@ impl Shell {
                 e.config.intern_id = None;
             }
         });
+        // Choosing a cloud agent left the typed limit out.
+        self.automation_input_edited(Field::SpendPerRun, cx);
     }
 
     /// Runs on: a new cloud agent for each run.
@@ -791,6 +835,8 @@ impl Shell {
                 provider_id: "boxd".into(),
                 base_ref: project.map(|p| p.branch).unwrap_or_else(|| "main".into()),
             });
+            // Cloud runs follow the workspace's budgets.
+            e.config.spend_limit = None;
             // A cloud agent always starts fresh in its own machine.
             e.config.worktree = false;
             e.config.reuse_session = false;
@@ -1790,6 +1836,10 @@ mod tests {
         }];
         c.rate_limit.count = 0;
         c.queue.max_concurrency = 21;
+        c.spend_limit = Some(a::AutomationSpendLimit {
+            per_run_micros: Some(2_000_000),
+            per_day_micros: Some(0),
+        });
         let errors = form_errors(&c);
         assert_eq!(errors["name"], "Name the automation.");
         assert_eq!(errors["prompt"], "Describe what the agent should do.");
@@ -1798,6 +1848,7 @@ mod tests {
         assert_eq!(errors["notification-0"], "Enter an email address.");
         assert_eq!(errors["rateLimit"], "Allow between 1 and 10,000 runs.");
         assert_eq!(errors["queue"], "Allow between 1 and 20 concurrent runs.");
+        assert_eq!(errors["spendLimit"], "Enter an amount above $0.");
         c.triggers.clear();
         assert_eq!(form_errors(&c)["triggers"], "Add at least one trigger.");
     }

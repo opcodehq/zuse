@@ -55,7 +55,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let editor = self.automations.editor.as_ref().unwrap();
-        let errors_shown = ["rateLimit", "queue"]
+        let errors_shown = ["rateLimit", "queue", "spendLimit"]
             .iter()
             .any(|k| editor.shown(k).is_some())
             || (0..editor.config.notifications.len())
@@ -351,6 +351,12 @@ impl Shell {
         let concurrency = editor.concurrency.clone();
         let rate_error = editor.shown("rateLimit");
         let queue_error = editor.shown("queue");
+        let spend_error = editor.shown("spendLimit");
+        let cloud = editor.config.cloud_machine.is_some();
+        let spend = [
+            (editor.spend_per_run.clone(), "a run"),
+            (editor.spend_per_day.clone(), "a day"),
+        ];
         let window = editor.config.rate_limit.window_seconds;
         let queue = editor.config.queue.enabled;
         let mut windows: Vec<(i64, String)> = f::RATE_WINDOWS
@@ -383,10 +389,39 @@ impl Shell {
         group(theme, "Limits")
             .child(c::row(
                 theme,
-                "Spend limit per session",
+                "Spend limit",
                 None,
-                muted(theme, "Unavailable in this environment."),
+                if cloud {
+                    muted(theme, "Cloud runs follow the workspace's budgets.")
+                } else {
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .children(spend.map(|(input, unit)| {
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.0))
+                                .child(div().text_color(theme.text_muted).child("$"))
+                                .child(div().w(px(76.0)).child(c::input_frame(
+                                    theme,
+                                    &input,
+                                    spend_error.is_some(),
+                                )))
+                                .child(div().text_color(theme.text_muted).child(unit))
+                        }))
+                },
             ))
+            .when_some(spend_error.clone(), |el, e| {
+                el.child(c::field_error(theme, e))
+            })
+            .when(editor.config.spend_limit.is_some() && !cloud, |el| {
+                el.child(muted(
+                    theme,
+                    "Estimated from tokens at published prices. A run that reaches it stops, and the automation turns off.",
+                ))
+            })
             .child(c::row(
                 theme,
                 "Max runs",

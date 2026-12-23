@@ -1571,6 +1571,8 @@ pub struct AppState {
     /// snapshots): real relay-leg progress for the sending thumbnail's
     /// percent ring, present exactly while bytes are moving.
     transfers: HashMap<String, (u64, u64)>,
+    /// Budgets of this workspace or computer, and the notice to show.
+    budgets: Option<zuse_protocol::budget::BudgetStatus>,
     /// Written by the changes pane, read by the composer.
     review_comments: HashMap<String, Vec<ReviewComment>>,
     /// File surfaces whose editor-backed comments currently cite a buffer
@@ -1799,6 +1801,7 @@ impl AppState {
             pending_send_tasks: HashMap::new(),
             upload_progress: None,
             transfers: HashMap::new(),
+            budgets: None,
             review_comments: HashMap::new(),
             review_comment_flushes: HashMap::new(),
             context_items: HashMap::new(),
@@ -4186,6 +4189,15 @@ impl AppState {
         true
     }
 
+    fn apply_budgets(&mut self, status: zuse_protocol::budget::BudgetStatus) -> bool {
+        let changed = self.budgets.as_ref() != Some(&status);
+        self.budgets = Some(status);
+        changed
+    }
+    pub(crate) fn budgets(&self) -> Option<&zuse_protocol::budget::BudgetStatus> {
+        self.budgets.as_ref()
+    }
+
     /// Percent of one queued attachment's relay transfer, by the uploadId
     /// its `pending://{uploadId}/…` ref names. Same 99-clamp as
     /// [`Self::upload_progress_percent`]: the last point belongs to the
@@ -5624,6 +5636,7 @@ impl AppState {
                 self.thread_goal = None;
                 self.upload_progress = None;
                 self.transfers.clear();
+                self.budgets = None;
                 self.chat_changes.clear();
                 self.unsaved_side_chat = false;
                 self.change_request_tasks.clear();
@@ -5731,6 +5744,7 @@ impl AppState {
         self.pending_send_tasks.clear();
         self.upload_progress = None;
         self.transfers.clear();
+        self.budgets = None;
         self.local_device_id = None;
         self.link_roots_revision = self.link_roots_revision.wrapping_add(1);
         cx.notify();
@@ -6610,6 +6624,12 @@ impl AppState {
             handle.clone(),
             methods::WATCH_TRANSFERS,
             AppState::apply_transfers,
+        ));
+        self.detail_tasks.push(spawn_watch(
+            cx,
+            handle.clone(),
+            methods::WATCH_BUDGETS,
+            AppState::apply_budgets,
         ));
         if !self.single_chat_only
             && handle
