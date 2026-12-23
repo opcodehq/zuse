@@ -7,6 +7,7 @@ pub mod agent;
 pub mod attachment_mentions;
 pub mod automation;
 pub mod branch_graph;
+pub mod budget;
 pub mod change_request_assessment;
 pub mod chat_bridges;
 pub mod chat_config;

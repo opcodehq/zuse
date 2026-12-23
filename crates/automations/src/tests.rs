@@ -37,6 +37,7 @@ fn config(trigger: AutomationTrigger) -> AutomationConfig {
         notifications: vec![],
         cloud_machine: None,
         only_when_new: false,
+        spend_limit: None,
     }
 }
 #[test]

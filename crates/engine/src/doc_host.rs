@@ -377,6 +377,8 @@ struct DocHostInner {
     /// Peer links (engine assembly, edge runtimes only) — the transport that
     /// pushes queued attachment bytes to a remote host.
     links: OnceLock<Arc<zuse_rpc::LinkCache>>,
+    /// Remembers chats whose queued message waits for a budget.
+    budget_waiter: OnceLock<Arc<dyn Fn(&str) + Send + Sync>>,
     /// Shared client for sidecar blob PUT/GET (30s timeout, uploads.rs
     /// discipline — diff_sync's untimed client hung on dead links).
     http: reqwest::Client,
@@ -1344,6 +1346,7 @@ impl DocHost {
                 connectivity_grace: Mutex::new(DegradeGrace::default()),
                 executing: Mutex::new(HashSet::new()),
                 links: OnceLock::new(),
+                budget_waiter: OnceLock::new(),
                 http: reqwest::Client::builder()
                     .pool_max_idle_per_host(2)
                     .pool_idle_timeout(std::time::Duration::from_secs(10))
@@ -4407,6 +4410,7 @@ impl DocHost {
         // Sending one now sends ONE: the lock keeps the flush out of the idle
         // window the interrupt opens, and out of the take itself.
         let _drain = handle.drain_lock.lock().await;
+        self.require_budget(chat_id).await?;
         if run_queue(chat_queue::claimable(
             &mut DocQueue::new(&handle),
             id,
@@ -4438,6 +4442,27 @@ impl DocHost {
         Ok(true)
     }
 
+    /// Refuse to start a turn a budget keeps waiting; its message stays queued.
+    async fn require_budget(&self, chat_id: &str) -> Result<(), EngineError> {
+        match self.sessions() {
+            Some(sessions) => match sessions.budget_refusal(chat_id).await {
+                Some(reason) => Err(EngineError::Other(reason)),
+                None => Ok(()),
+            },
+            None => Ok(()),
+        }
+    }
+
+    /// Called with each chat whose queued message a budget keeps waiting.
+    pub(crate) fn set_budget_waiter(&self, waiter: Arc<dyn Fn(&str) + Send + Sync>) {
+        let _ = self.inner.budget_waiter.set(waiter);
+    }
+    fn wait_for_budget(&self, chat_id: &str) {
+        if let Some(waiter) = self.inner.budget_waiter.get() {
+            waiter(chat_id);
+        }
+    }
+
     /// Promote one held row without ever interrupting a turn. A live,
     /// steerable turn receives it as steering; if that turn has already ended,
     /// it starts normally as the next turn. Turn-boundary providers retain it
@@ -4446,6 +4471,12 @@ impl DocHost {
         self.require_host(chat_id)?;
         let handle = self.open(chat_id)?;
         let _drain = handle.drain_lock.lock().await;
+        if self
+            .sessions()
+            .is_some_and(|sessions| !sessions.turn_in_flight(chat_id))
+        {
+            self.require_budget(chat_id).await?;
+        }
         if run_queue(chat_queue::claimable(
             &mut DocQueue::new(&handle),
             id,
@@ -4596,6 +4627,10 @@ impl DocHost {
                 tracing::info!(chat = %handle.chat_id, row = %head.id,
                 "queued row held: attachment bytes in transit");
                 self.arm_attachment_wait(handle);
+                return;
+            }
+            if sessions.budget_refusal(&handle.chat_id).await.is_some() {
+                self.wait_for_budget(&handle.chat_id);
                 return;
             }
             let send = QueueSend::NextTurn;
@@ -6836,6 +6871,20 @@ impl DocHost {
                     )?;
                     return Ok(Outcome::HeldUntilTurnEnd);
                 }
+                if !sessions.turn_in_flight(chat_id)
+                    && sessions.budget_refusal(chat_id).await.is_some()
+                {
+                    self.hold_until_turn_end(
+                        handle,
+                        message_id,
+                        &request.prompt,
+                        entry.issued_at,
+                        false,
+                        Some(&request),
+                    )?;
+                    self.wait_for_budget(chat_id);
+                    return Ok(Outcome::HeldForBudget);
+                }
                 // Timestamp canonicalization: the user message lands in
                 // history at the moment the user SENT it (the entry's
                 // issued_at, clamped against clock skew) — not whenever this
@@ -7180,6 +7229,15 @@ impl DocHost {
             let id = message_id.unwrap_or_else(new_id);
             self.hold_until_turn_end(handle, &id, &prompt, issued_at, true, None)?;
             return Ok(Outcome::HeldUntilTurnEnd);
+        }
+        if !prompt.trim().is_empty()
+            && !sessions.turn_in_flight(chat_id)
+            && sessions.budget_refusal(chat_id).await.is_some()
+        {
+            let id = message_id.unwrap_or_else(new_id);
+            self.hold_until_turn_end(handle, &id, &prompt, issued_at, true, None)?;
+            self.wait_for_budget(chat_id);
+            return Ok(Outcome::HeldForBudget);
         }
         // The transcript shows the send while mailbox backpressure holds it.
         // A pending agent update instead holds it in the queue below, where a

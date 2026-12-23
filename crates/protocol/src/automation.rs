@@ -108,6 +108,19 @@ pub struct AutomationConfig {
     /// call when there is nothing. Omitted when false (see `worktree`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub only_when_new: bool,
+    /// What this automation may spend. Omitted when unset (see `worktree`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spend_limit: Option<AutomationSpendLimit>,
+}
+/// Estimated spend, in millionths of a dollar, one run and one UTC day of runs
+/// may reach. Reaching either stops the run and turns the automation off.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AutomationSpendLimit {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub per_run_micros: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub per_day_micros: Option<i64>,
 }
 /// The scope of an automation that belongs to an Intern instead of one of its
 /// projects, stored as the automation's `projectId`. The `zapper:` prefix is
@@ -154,6 +167,12 @@ pub enum InternAutomationAction {
     },
     Runs {
         id: String,
+    },
+    SetSpendLimit {
+        id: String,
+        expected_revision: u64,
+        #[serde(default)]
+        spend_limit: Option<AutomationSpendLimit>,
     },
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -260,6 +279,9 @@ pub struct AutomationRun {
     pub output: Option<String>,
     #[serde(default)]
     pub cloud: Option<AutomationCloudRun>,
+    /// Estimated spend so far, measured for automations with a spend limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spent_micros: Option<i64>,
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

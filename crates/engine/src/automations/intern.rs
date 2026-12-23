@@ -51,7 +51,7 @@ impl Automations {
             .ok_or_else(|| "Interns are unavailable on this host".into())
     }
 
-    fn intern(&self, id: &str) -> Result<Intern> {
+    pub(super) fn intern(&self, id: &str) -> Result<Intern> {
         self.interns()?.get(id).map_err(|e| e.to_string())
     }
 
@@ -235,6 +235,32 @@ impl Automations {
                             config,
                         },
                         !enabled && old.needs_approval,
+                    )
+                    .await?;
+                to_json(&saved)
+            }
+            Action::SetSpendLimit {
+                id,
+                expected_revision,
+                spend_limit,
+            } => {
+                let old = find(&id)?;
+                if by_intern {
+                    return Err(
+                        "Only the owner can change what an automation may spend, on this Intern's page"
+                            .into(),
+                    );
+                }
+                let mut config = old.config;
+                config.spend_limit = spend_limit;
+                let saved = self
+                    .save_as(
+                        AutomationSave {
+                            id: Some(id),
+                            expected_revision: Some(expected_revision),
+                            config,
+                        },
+                        old.needs_approval,
                     )
                     .await?;
                 to_json(&saved)
@@ -442,6 +468,18 @@ impl Automations {
         Ok(())
     }
 
+    /// Stop the turn an Intern spends this run's money in.
+    pub(super) async fn stop_intern_turn(&self, run: &StoredRun) -> Result<()> {
+        if self.inner.sessions.turn_in_flight(&run.view.chat_id) {
+            self.inner
+                .sessions
+                .stop_turn(&run.view.chat_id)
+                .await
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+
     /// Take back a run the Intern hasn't started on.
     pub(super) fn withdraw(&self, run: &StoredRun) {
         if let (Some(id), Ok(interns)) = (run.config.intern_id.as_deref(), self.interns())
@@ -644,6 +682,7 @@ fn new_config(intern: &Intern, scope: String) -> Result<AutomationConfig> {
         notifications: vec![],
         cloud_machine: None,
         only_when_new: false,
+        spend_limit: None,
     })
 }
 

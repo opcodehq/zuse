@@ -366,6 +366,21 @@ pub fn validate_config(config: &AutomationConfig) -> Result<(), String> {
     if (config.worktree || config.reuse_session) && config.cloud_machine.is_some() {
         return Err("Cloud machines choose their own workspace for each run".into());
     }
+    if let Some(limit) = &config.spend_limit {
+        if config.cloud_machine.is_some() {
+            return Err(
+                "Spend limits cover runs on this computer. Cloud runs follow the workspace's budgets"
+                    .into(),
+            );
+        }
+        if [limit.per_run_micros, limit.per_day_micros]
+            .into_iter()
+            .flatten()
+            .any(|micros| micros == 0 || !zuse_protocol::budget::valid_limit(micros))
+        {
+            return Err("Enter a spend limit above $0".into());
+        }
+    }
     if config.notifications.len() > 20 {
         return Err("Choose up to 20 notifications".into());
     }

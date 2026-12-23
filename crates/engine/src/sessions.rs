@@ -469,6 +469,8 @@ struct Inner {
     /// Host settings a run must carry before it is routed (which Claude
     /// connection it launches against). Absent in bare tests.
     request_stamp: OnceLock<RequestStamp>,
+    /// Why a chat's next turn has to wait for a budget. Absent in bare tests.
+    budget_gate: OnceLock<BudgetGate>,
 }
 
 struct FilesystemAdmission {
@@ -492,6 +494,10 @@ impl Drop for FilesystemAdmission {
 /// Edits a run request on the host before it is routed (see
 /// [`Sessions::set_request_stamp`]).
 pub type RequestStamp = Arc<dyn Fn(&str, HarnessId, &mut RunRequest) + Send + Sync>;
+
+/// The reason a new turn in a chat has to wait for a budget, if it does.
+pub type BudgetGate =
+    Arc<dyn Fn(String) -> futures::future::BoxFuture<'static, Option<String>> + Send + Sync>;
 
 pub type TurnListener =
     Arc<dyn Fn(String, String) -> futures::future::BoxFuture<'static, ()> + Send + Sync>;
@@ -696,6 +702,7 @@ impl SessionsEngine {
                 questions_end: std::sync::atomic::AtomicBool::new(false),
                 scratch_root: OnceLock::new(),
                 turn_listener: OnceLock::new(),
+                budget_gate: OnceLock::new(),
                 provider_context: OnceLock::new(),
                 runtime_commands: OnceLock::new(),
                 execution_admission: OnceLock::new(),
@@ -838,6 +845,14 @@ impl SessionsEngine {
     /// Wire the turn-start listener (called once at engine assembly).
     pub fn set_turn_listener(&self, listener: TurnListener) {
         let _ = self.inner.turn_listener.set(listener);
+    }
+
+    pub(crate) fn set_budget_gate(&self, gate: BudgetGate) {
+        let _ = self.inner.budget_gate.set(gate);
+    }
+    /// Why a new turn in this chat has to wait for a budget.
+    pub(crate) async fn budget_refusal(&self, chat_id: &str) -> Option<String> {
+        self.inner.budget_gate.get()?(chat_id.to_owned()).await
     }
 
     pub fn set_execution_admission(
@@ -1853,6 +1868,21 @@ impl SessionsEngine {
         }
         if !self.agent_preparation_ready() {
             return Err(EngineError::Other("runtime_preparation_pending".into()));
+        }
+        // The doc host holds messages for a budget before they get here; this
+        // stops every other way a turn can start. A startup retry belongs to
+        // a turn that was already let in.
+        if !idle
+            && !startup_retry
+            && !self.turn_in_flight(chat_id)
+            && let Some(reason) = self.budget_refusal(chat_id).await
+        {
+            return Err(self.refuse_turn(
+                chat_id,
+                harness_id,
+                idle,
+                EngineError::Other(reason),
+            ));
         }
         let execution = self.inner.execution.enter()?;
         let dispatched = execution

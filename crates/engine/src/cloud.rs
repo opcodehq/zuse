@@ -1140,6 +1140,12 @@ impl CloudApi {
                     Some("cloud_member_limit_reached") => Some(
                         "You've used your monthly machine minutes in this workspace. Your cloud computers stay paused until an owner, admin or billing member raises your limit, or the plan renews.",
                     ),
+                    Some(zuse_protocol::budget::WORKSPACE_REACHED) => Some(
+                        "The workspace reached its monthly budget. Ask an owner or admin to raise it.",
+                    ),
+                    Some(zuse_protocol::budget::MEMBER_REACHED) => Some(
+                        "You reached your monthly budget in this workspace. Ask an owner or admin to raise it.",
+                    ),
                     Some(
                         "github_repository_access_denied"
                         | "github_installation_required"
@@ -1210,7 +1216,9 @@ impl CloudApi {
                     anyhow::bail!("{message}");
                 }
             }
-            if path.starts_with(&["v1", "cloud", "billing"]) || path.starts_with(&["v1", "billing"])
+            if path.starts_with(&["v1", "cloud", "billing"])
+                || path.starts_with(&["v1", "cloud", "budgets"])
+                || path.starts_with(&["v1", "billing"])
             {
                 let value: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
                 let message = match value["error"].as_str() {
@@ -1280,6 +1288,10 @@ impl CloudApi {
                     }
                     Some("member_limits_changed") => {
                         "Member limits changed elsewhere. Refresh and try again."
+                    }
+                    Some("invalid_budgets") => "Enter budgets as dollar amounts.",
+                    Some("budgets_changed") => {
+                        "Budgets changed elsewhere. Refresh and try again."
                     }
                     Some("prepaid_credit_exhausted") => {
                         "Prepaid credits for Zuse-billed models are used up. Add credits in billing to continue."
@@ -2321,6 +2333,33 @@ impl CloudApi {
                     )
                     .await?;
                 json!({"accountId":account,"organizationId":org,"data":value})
+            }
+            zuse_protocol::methods::CLOUD_BUDGETS
+            | zuse_protocol::methods::CLOUD_BUDGETS_UPDATE
+            | zuse_protocol::methods::CLOUD_BUDGETS_LOCAL_SPEND => {
+                use zuse_protocol::budget::{BudgetsUpdate, LocalSpend};
+                let mut params = params;
+                if let Some(fields) = params.as_object_mut() {
+                    fields.remove("expectedAccountId");
+                    fields.remove("expectedOrganizationId");
+                }
+                let mut path = vec!["v1", "cloud", "budgets"];
+                let body = match method {
+                    zuse_protocol::methods::CLOUD_BUDGETS_UPDATE => Some(serde_json::to_value(
+                        serde_json::from_value::<BudgetsUpdate>(params)?,
+                    )?),
+                    zuse_protocol::methods::CLOUD_BUDGETS_LOCAL_SPEND => {
+                        path.push("local-spend");
+                        Some(serde_json::to_value(
+                            serde_json::from_value::<LocalSpend>(params)?,
+                        )?)
+                    }
+                    _ => None,
+                };
+                let value = self
+                    .request_scoped(&token, &path, body, organization.as_deref(), &[])
+                    .await?;
+                json!({"accountId":account,"organizationId":organization,"data":value})
             }
             zuse_protocol::methods::CLOUD_IMAGE
             | zuse_protocol::methods::CLOUD_IMAGE_DELETE

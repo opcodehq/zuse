@@ -513,6 +513,20 @@ pub const CLOUD_PHONE_KEY_DISCONNECT: &str = "CloudPhoneKeyDisconnect";
 pub const CLOUD_BILLING_MEMBER_LIMITS: &str = "CloudBillingMemberLimits";
 /// Replace the per-member limits (owners, admins and billing members).
 pub const CLOUD_BILLING_MEMBER_LIMITS_UPDATE: &str = "CloudBillingMemberLimitsUpdate";
+/// Workspace, member and Intern budgets with this month's spend, as this
+/// computer enforces them (`crate::budget`).
+pub const BUDGETS: &str = "Budgets";
+pub const WATCH_BUDGETS: &str = "WatchBudgets";
+/// Replace the workspace and member budgets. A shared workspace's go to the
+/// cloud, which checks the role.
+pub const BUDGETS_UPDATE: &str = "BudgetsUpdate";
+pub const BUDGET_NOTICE_DISMISS: &str = "BudgetNoticeDismiss";
+pub const INTERN_BUDGET_UPDATE: &str = "InternBudgetUpdate";
+/// The same budgets read and replaced in the cloud, for clients without an engine.
+pub const CLOUD_BUDGETS: &str = "CloudBudgets";
+pub const CLOUD_BUDGETS_UPDATE: &str = "CloudBudgetsUpdate";
+/// This member's estimated spend on one computer, reported by its engine.
+pub const CLOUD_BUDGETS_LOCAL_SPEND: &str = "CloudBudgetsLocalSpend";
 
 pub const CLOUD_PROJECTS: &str = "CloudProjects";
 pub const CLOUD_PROJECT_CONNECT: &str = "CloudProjectConnect";

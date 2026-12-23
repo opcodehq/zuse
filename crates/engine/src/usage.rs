@@ -194,6 +194,33 @@ impl Usage {
         device_id: &str,
         force_refresh: bool,
     ) -> Result<Vec<zuse_usage::aggregate::AttributedRecord>, RpcError> {
+        self.attributed_within(
+            workspace,
+            device_id,
+            force_refresh,
+            Duration::from_secs(5),
+        )
+        .await
+    }
+
+    /// [`Self::attributed`] with every log written until now, reading only
+    /// the ones that changed.
+    pub(crate) async fn attributed_now(
+        &self,
+        workspace: &crate::workspace_host::WorkspaceHost,
+        device_id: &str,
+    ) -> Result<Vec<zuse_usage::aggregate::AttributedRecord>, RpcError> {
+        self.attributed_within(workspace, device_id, false, Duration::ZERO)
+            .await
+    }
+
+    async fn attributed_within(
+        &self,
+        workspace: &crate::workspace_host::WorkspaceHost,
+        device_id: &str,
+        force_refresh: bool,
+        max_age: Duration,
+    ) -> Result<Vec<zuse_usage::aggregate::AttributedRecord>, RpcError> {
         use std::collections::HashMap;
         use zuse_protocol::usage::MeteredRecord;
         use zuse_usage::aggregate::AttributedRecord;
@@ -202,7 +229,7 @@ impl Usage {
         let chats = workspace
             .read_chats()
             .map_err(|err| RpcError::Failed(err.to_string()))?;
-        let data = self.data(force_refresh, Duration::from_secs(5)).await?;
+        let data = self.data(force_refresh, max_age).await?;
         let local_chats: Vec<_> = chats
             .iter()
             .filter(|chat| chat.device_id == device_id)

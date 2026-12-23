@@ -60,6 +60,9 @@ pub struct StoredRun {
     pub cloud_attempts: u32,
     #[serde(default)]
     pub cloud_retry_at: i64,
+    /// Why Zuse, not the user, is stopping this run.
+    #[serde(default)]
+    pub stop_reason: Option<String>,
     #[serde(default)]
     pub notification_sent: bool,
     #[serde(default)]

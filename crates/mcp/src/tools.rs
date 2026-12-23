@@ -2005,10 +2005,11 @@ impl Tools {
                 });
             return Ok(
                 json!({"projectId":space.id,"automations":rows,"capabilities":capabilities,"templates":templates,
-                "configExample":a::AutomationConfig {project_id:space.id,name:"Daily review".into(),description:String::new(),enabled:false,triggers:vec![a::AutomationTrigger::Schedule {cron:"0 9 * * MON-FRI".into(),timezone:"UTC".into(),once_at:None}],action:a::AutomationAction::CodeScan,session_id:None,intern_id:None,worktree:false,reuse_session:false,prompt:"Review recent commits for bugs. Report findings without changing files.".into(),agent,queue:Default::default(),rate_limit:Default::default(),notifications:vec![],cloud_machine:None,only_when_new:false}}),
+                "configExample":a::AutomationConfig {project_id:space.id,name:"Daily review".into(),description:String::new(),enabled:false,triggers:vec![a::AutomationTrigger::Schedule {cron:"0 9 * * MON-FRI".into(),timezone:"UTC".into(),once_at:None}],action:a::AutomationAction::CodeScan,session_id:None,intern_id:None,worktree:false,reuse_session:false,prompt:"Review recent commits for bugs. Report findings without changing files.".into(),agent,queue:Default::default(),rate_limit:Default::default(),notifications:vec![],cloud_machine:None,only_when_new:false,spend_limit:None}}),
             );
         }
         let id = args["id"].as_str();
+        let mut owner_limit = None;
         if let Some(id) = id {
             let existing: a::Automation =
                 serde_json::from_value(self.zuse.call(a::GET, route(json!({"id":id}))).await?)?;
@@ -2016,12 +2017,13 @@ impl Tools {
                 existing.config.project_id == space.id,
                 "Automation belongs to another project"
             );
+            owner_limit = Some(existing.config.spend_limit);
         } else {
             anyhow::ensure!(name == "automation_save", "id is required");
         }
         let (method, params) = match name {
             "automation_save" => {
-                let config: a::AutomationConfig = serde_json::from_str(
+                let mut config: a::AutomationConfig = serde_json::from_str(
                     args["configJson"]
                         .as_str()
                         .ok_or_else(|| anyhow::anyhow!("configJson is required"))?,
@@ -2030,6 +2032,10 @@ impl Tools {
                     config.project_id == space.id,
                     "Automation must belong to the current project"
                 );
+                // An agent never raises or drops the limit its owner set.
+                if let Some(limit) = owner_limit {
+                    config.spend_limit = limit;
+                }
                 (
                     a::SAVE,
                     json!({"id":id,"expectedRevision":args["expectedRevision"],"config":config}),

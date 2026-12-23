@@ -43,6 +43,8 @@ pub(crate) enum Outcome {
     HeldUntilTurnEnd,
     /// Parked in the queue until the agent's update finishes.
     HeldForAgentUpdate,
+    /// Parked in the queue until a budget allows another turn.
+    HeldForBudget,
     /// A steer with no live turn to join, run as a new turn.
     QueuedAsNewTurn,
     /// An answer whose run died under the question, run as a new turn.
@@ -68,6 +70,7 @@ impl Outcome {
             | Self::CancelledByBoundStop
             | Self::HeldUntilTurnEnd
             | Self::HeldForAgentUpdate
+            | Self::HeldForBudget
             | Self::QueuedAsNewTurn
             | Self::AnsweredAsNewTurn => SessionCommandStatus::Applied,
             Self::Rejected(_) | Self::Unknown => SessionCommandStatus::Rejected,
@@ -85,6 +88,7 @@ impl Outcome {
             Self::CancelledByBoundStop => "cancelled by the authority-bound Stop",
             Self::HeldUntilTurnEnd => "held until the turn ends",
             Self::HeldForAgentUpdate => "held until the agent update finishes",
+            Self::HeldForBudget => "held until the budget allows it",
             Self::QueuedAsNewTurn => "queued as new turn",
             Self::AnsweredAsNewTurn => "answered as new turn",
             Self::Rejected(why) => why,

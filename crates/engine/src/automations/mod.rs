@@ -4,6 +4,7 @@ use zuse_automations::schedule;
 mod cloud;
 mod intern;
 mod notifications;
+mod spend;
 mod store;
 #[cfg(test)]
 mod tests;
@@ -41,6 +42,7 @@ struct Inner {
     notification_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     /// Check-ins reading Slack, by run ID.
     looks: Mutex<HashMap<String, intern::Look>>,
+    spend: spend::Spend,
 }
 impl Drop for Inner {
     fn drop(&mut self) {
@@ -95,6 +97,7 @@ impl Automations {
                 task: Mutex::new(None),
                 notification_task: Mutex::new(None),
                 looks: Mutex::new(HashMap::new()),
+                spend: Default::default(),
             }),
         })
     }
@@ -555,11 +558,18 @@ impl Automations {
                             .await
                             .map_err(|e| e.to_string())?;
                     }
+                } else if r.stop_reason.is_some() {
+                    // The Intern's own turn is the run that reached a limit.
+                    self.stop_intern_turn(&r).await?;
                 }
-                self.finish(&id, AutomationRunStatus::Cancelled, None)?;
+                self.finish(&id, AutomationRunStatus::Cancelled, r.stop_reason.clone())?;
+                self.settle_spend(&id).await?;
                 continue;
             }
             if r.view.status == AutomationRunStatus::Running {
+                if self.watch_spend(&r).await? {
+                    continue;
+                }
                 if r.config.action == AutomationAction::Intern {
                     // One Intern's trouble must not hold up the others.
                     if let Err(error) = self.reconcile_intern(&r) {
@@ -567,6 +577,12 @@ impl Automations {
                     }
                 } else {
                     self.reconcile(&r)?;
+                }
+                if r.config.spend_limit.is_some() {
+                    let ended = |r: &StoredRun| r.view.id == id && r.view.status.terminal();
+                    if self.inner.store.read().runs.iter().any(ended) {
+                        self.settle_spend(&id).await?;
+                    }
                 }
                 continue;
             }
@@ -607,6 +623,12 @@ impl Automations {
                     .any(|other| other.view.chat_id == r.view.chat_id)
                     || self.inner.sessions.turn_in_flight(&r.view.chat_id)
                 {
+                    continue;
+                }
+                if r.config.cloud_machine.is_none()
+                    && let Some(reason) = self.spend_refusal(&r).await?
+                {
+                    self.finish(&id, AutomationRunStatus::Skipped, Some(reason))?;
                     continue;
                 }
             }
@@ -1017,6 +1039,7 @@ fn admit(state: &mut State, event: AutomationDispatch, scheduled: bool) -> Resul
         error: skip.map(str::to_owned),
         output: None,
         cloud: None,
+        spent_micros: None,
     };
     state.runs.push(StoredRun {
         view: view.clone(),
@@ -1028,6 +1051,7 @@ fn admit(state: &mut State, event: AutomationDispatch, scheduled: bool) -> Resul
         cloud_owner: None,
         cloud_attempts: 0,
         cloud_retry_at: 0,
+        stop_reason: None,
         notification_sent: false,
         notification_delivered: vec![],
         notification_attempts: 0,

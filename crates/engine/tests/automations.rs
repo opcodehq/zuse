@@ -55,6 +55,7 @@ fn config(project: &str) -> AutomationConfig {
         notifications: vec![],
         cloud_machine: None,
         only_when_new: false,
+        spend_limit: None,
     }
 }
 fn event(id: &str, request: &str) -> AutomationDispatch {

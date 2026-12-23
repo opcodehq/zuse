@@ -58,6 +58,7 @@ mod api_origins;
 pub mod archives;
 pub mod auth;
 pub mod automations;
+pub mod budgets;
 mod blocking_watch;
 pub mod boot_timing;
 mod branch_graph;
@@ -271,6 +272,7 @@ pub struct EngineCore {
     pub terminals: Terminals,
     pub project_actions: ProjectActionsStore,
     pub automations: automations::Automations,
+    pub budgets: budgets::Budgets,
     pub project_creation: project_creation::ProjectCreationService,
     pub previews: zuse_preview::PreviewService,
     pub change_requests: CheckoutChangeRequests,
@@ -806,6 +808,15 @@ impl EngineCore {
                 tailscale: Some(tailscale_access.control()),
             });
         let usage = usage::Usage::local(profile.store_root().join("journals"));
+        let budgets = budgets::Budgets::open(
+            profile.store_root(),
+            profile.workspace().organization_id().is_some(),
+            usage.clone(),
+            workspace.clone(),
+            doc_host.clone(),
+            sessions.clone(),
+        )?;
+        automations.set_budgets(budgets.clone());
         let pr_watches =
             pr_watch::PrWatches::open(profile.store_root(), workspace.clone(), doc_host.clone())?;
         pr_watches.start();
@@ -886,6 +897,7 @@ impl EngineCore {
             terminals,
             project_actions,
             automations,
+            budgets,
             project_creation,
             previews,
             change_requests,
@@ -921,6 +933,7 @@ impl EngineCore {
             core.set_hosted_thread(thread);
         }
         core.automations.start();
+        core.budgets.start();
         boot.mark("links_start");
         boot.finish();
         Ok(core)
@@ -931,6 +944,7 @@ impl EngineCore {
     pub fn set_hosted_thread(&self, thread: &str) {
         self.automations.set_hosted(thread);
         self.interns.set_hosted(thread);
+        self.budgets.set_hosted();
     }
 
     pub fn workspace_scope(&self) -> WorkspaceScope {
@@ -940,6 +954,10 @@ impl EngineCore {
     /// Attach the auth service (before building the RPC service / relays).
     pub fn set_auth(&self, auth: Auth) {
         self.use_account_phones(
+            cloud::identity::CloudIdentity::workspace(auth.clone())
+                .with_account(Some(self.account.clone())),
+        );
+        self.budgets.set_cloud_identity(
             cloud::identity::CloudIdentity::workspace(auth.clone())
                 .with_account(Some(self.account.clone())),
         );
@@ -1096,6 +1114,7 @@ impl EngineCore {
         .with_project_creation(self.project_creation.clone())
         .with_github_launcher(self.github_launcher.clone())
         .with_usage(self.usage.clone())
+        .with_budgets(self.budgets.clone())
         .with_desktop_import(self.desktop_import_profile.clone())
         .with_visuals(self.visuals.clone())
         .with_simulators(self.simulators.clone())
@@ -1147,6 +1166,7 @@ impl EngineCore {
         self.tailscale_access.begin_close();
         self.pr_watches.shutdown();
         self.automations.shutdown().await;
+        self.budgets.stop();
         self.managed_host.begin_close();
         self.browser_access.begin_close();
         self.relay_access.begin_close();

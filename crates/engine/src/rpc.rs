@@ -785,6 +785,7 @@ pub struct EngineRpc {
     archives: crate::archives::Archives,
     code_reviews: crate::code_reviews::CodeReviews,
     usage: Option<crate::usage::Usage>,
+    budgets: Option<crate::budgets::Budgets>,
     paired_usage: usage::PairedUsageCache,
     pairings: Option<zuse_remote::authority::Authority>,
     browser_access: Option<crate::browser_access::BrowserAccess>,
@@ -874,6 +875,7 @@ impl EngineRpc {
             archives,
             code_reviews,
             usage: None,
+            budgets: None,
             paired_usage: Default::default(),
             pairings: None,
             browser_access: None,
@@ -944,6 +946,16 @@ impl EngineRpc {
     pub fn with_usage(mut self, usage: crate::usage::Usage) -> Self {
         self.usage = Some(usage);
         self
+    }
+
+    pub fn with_budgets(mut self, budgets: crate::budgets::Budgets) -> Self {
+        self.budgets = Some(budgets);
+        self
+    }
+    fn budgets(&self) -> Result<&crate::budgets::Budgets, RpcError> {
+        self.budgets
+            .as_ref()
+            .ok_or_else(|| RpcError::Failed("Budgets are unavailable".into()))
     }
 
     pub fn with_desktop_import(mut self, profile: std::path::PathBuf) -> Self {
@@ -5541,6 +5553,24 @@ impl EngineRpc {
                     "chats": chats,
                     "resources": self.doc_host.sync_resources(),
                 }))
+            }
+            methods::BUDGETS => {
+                RpcReply::value(&self.budgets()?.read().await.map_err(failed)?)
+            }
+            methods::WATCH_BUDGETS => {
+                Ok(RpcReply::Stream(watch_stream(self.budgets()?.watch())))
+            }
+            methods::BUDGETS_UPDATE => {
+                let update = parse_params(params)?;
+                RpcReply::value(&self.budgets()?.update(update).await.map_err(failed)?)
+            }
+            methods::BUDGET_NOTICE_DISMISS => {
+                let p: zuse_protocol::budget::BudgetDismiss = parse_params(params)?;
+                RpcReply::value(&self.budgets()?.dismiss(&p.id).map_err(failed)?)
+            }
+            methods::INTERN_BUDGET_UPDATE => {
+                let update = parse_params(params)?;
+                RpcReply::value(&self.budgets()?.set_intern(update).await.map_err(failed)?)
             }
             methods::WATCH_CONNECTIVITY => Ok(RpcReply::Stream(watch_stream(
                 self.doc_host.watch_connectivity(),
