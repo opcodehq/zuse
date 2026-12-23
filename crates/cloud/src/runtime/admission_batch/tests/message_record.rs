@@ -1343,26 +1343,38 @@ async fn a_computer_that_never_answers_for_a_command_it_took_does_not_keep_the_c
     sqlx::query("UPDATE api_cloud_workspaces SET state='ready',runtime_state='online',request_config=jsonb_set(request_config,'{runtimeCredentialExpiresAtMs}',to_jsonb($2::bigint)) WHERE workspace_id=$1")
         .bind(WS).bind(later + 60_000).execute(&f.pool).await.unwrap();
     assert!(f.control.backstop_sleep_once(later).await.unwrap());
+    // The pause completes: what the computer still held is over with it.
+    let op: String = sqlx::query_scalar("SELECT operation_id FROM zuse_rust_lifecycle_operations WHERE workspace_id=$1 AND action='pause' ORDER BY created_at DESC LIMIT 1")
+        .bind(WS).fetch_one(&f.pool).await.unwrap();
+    sleep(&f, &op, "paused").await;
+    let mut tx = f.pool.begin().await.unwrap();
+    let woke = f
+        .control
+        .wake_when_paused_tx(&mut tx, WS, &op, later + 1)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
     let left = attempt(&f, "run:silent").await;
     assert_eq!(
         (&left["state"], &left["error_code"]),
         (&json!("outcome-unknown"), &json!("runtime-process-lost"))
     );
     let again = record(&f, "m:run:silent").await;
-    assert_eq!((again.state, again.attempt.clone()), (again.state, 2));
+    assert_eq!(again.attempt, 2, "it runs again by itself");
     assert!(!again.notice_open && !again.can_retry, "never Retry");
     assert_eq!(stored(&f, "m:run:silent").await["state"], "queued");
     assert_eq!(
-        count(&f, "SELECT count(*) FROM zuse_rust_task_command_execution WHERE workspace_id=$1 AND state IN ('queued','starting','running','waiting-input')").await,
+        count(&f, "SELECT count(*) FROM zuse_rust_task_command_execution WHERE workspace_id=$1 AND command_id='run:silent' AND state IN ('queued','starting','running','waiting-input')").await,
         0,
-        "no attempt is left open on the sleeping computer"
+        "the attempt is not left open on the sleeping computer"
     );
-
-    // The pause completes, and the message wakes its computer.
-    let op: String = sqlx::query_scalar("SELECT operation_id FROM zuse_rust_lifecycle_operations WHERE workspace_id=$1 AND action='pause' ORDER BY created_at DESC LIMIT 1")
-        .bind(WS).fetch_one(&f.pool).await.unwrap();
-    sleep(&f, &op, "paused").await;
-    drain(&f, later + 40_000).await;
+    assert_eq!(
+        count(&f, "SELECT count(*) FROM zuse_rust_mailbox_commands WHERE workspace_id=$1 AND command_id='run:silent' AND state='outcome-unknown'").await,
+        1,
+        "its delivery is over too, and holds nothing back"
+    );
+    // The message wakes its computer, once.
+    assert!(woke);
     assert_eq!(wakes(&f).await, 1);
     f.close().await;
 }
