@@ -206,6 +206,30 @@ async fn a_message_sent_at_once_has_a_record_and_the_same_one_again_is_not_a_sec
     f.close().await;
 }
 
+/// A person stopped a turn, which pauses the queue, and the computer fell
+/// asleep. The message they send next is what resumes the queue: it starts
+/// the computer too, and is never sealed for one that stays asleep.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_message_sent_after_a_stop_wakes_its_sleeping_computer() {
+    let f = idle().await;
+    sqlx::query(
+        "UPDATE zuse_rust_task_command_sessions SET queue_paused=true WHERE workspace_id=$1",
+    )
+    .bind(WS)
+    .execute(&f.pool)
+    .await
+    .unwrap();
+    sleep(&f, "pause", "paused").await;
+    let mut request = run("run:after-stop", &[]);
+    request.wake = w::WakePolicy::ExplicitResume;
+    let accepted = send(&f, request, f.now).await.unwrap();
+    assert_eq!(wakes(&f).await, 1, "{accepted}");
+    assert_eq!(accepted["wake"]["state"], "waking");
+    assert_eq!(count(&f, "SELECT count(*) FROM zuse_rust_task_command_sessions WHERE workspace_id=$1 AND queue_paused").await, 0);
+    f.close().await;
+}
+
 #[tokio::test]
 #[ignore = "requires explicit isolated localhost PostgreSQL"]
 async fn a_message_whose_wake_fails_waits_and_wakes_the_computer_once_it_can() {
