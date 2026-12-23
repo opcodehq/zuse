@@ -262,17 +262,14 @@ fn a_crash_while_a_message_is_on_its_way_shows_it_once(cx: &mut TestAppContext) 
         assert_eq!(records(dir.path()), 1, "cloud: {cloud}");
 
         // Saved, not taken yet. The draft doesn't wait for a pause in typing.
-        let on_its_way = answered(&request["params"], OutgoingState::Sending);
-        let saved = if cloud {
-            on_its_way.clone()
-        } else {
-            json!({"commandId":"c"})
-        };
-        chat.answer(&request, saved, cx);
-        assert_eq!(records(dir.path()), 0, "cloud: {cloud}");
         if !cloud {
+            chat.answer(&request, json!({"commandId":"c"}), cx);
+            assert_eq!(records(dir.path()), 0);
             continue;
         }
+        let on_its_way = answered(&request["params"], OutgoingState::Sending);
+        chat.answer(&request, on_its_way.clone(), cx);
+        assert_eq!(records(dir.path()), 0);
 
         // The app crashed there and starts again: the message, no draft.
         launch(dir.path(), cx);
