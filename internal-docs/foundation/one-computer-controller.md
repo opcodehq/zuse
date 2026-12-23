@@ -566,6 +566,7 @@ rows ─▶ step(desired, observed, now) ─▶ plan ─▶ start / continue / r
 ```
 
 - **One actor per computer.** Taking a computer over writes `rustComputerController` into its `request_config` in the same transaction as the mode. Every older worker and automatic decider skips a computer that has it. Tests run the older workers against a controlled computer and expect no change, and a source test lists every file that starts an operation, so a new one fails CI until somebody has looked at it.
+- **The marker is what counts, not the record.** If the record says `controller` and the marker is missing, the older code runs the computer. One gap is known: the controller still goes on with a rebuild that is due. The workspace lock keeps the two from doing one step at the same time.
 - **Outside the fence on purpose:** the sweep that sleeps computers of an account without credit and the one that ends silent turns. They state a wish or a fact about a turn; the controller then acts on it.
 - **Going back is one row.** The rows stay as the older code wrote them, so it goes on where the controller stopped. An older server does not know the marker and simply runs the computer, which makes a server rollback safe.
 - **Children keep their own phases.** Rebuild, repair, archive, delete and create run their existing steps and deadlines. Only the controller moves them on.
@@ -589,7 +590,9 @@ An unreadable value stops the server at start instead of guessing. The table cha
 
 - `computer-differences` lists what the controller would have done differently, by kind, with an example computer. Known and wanted differences are marked `expected`.
 - The simulation runs every kind of step, with lost, late and doubled answers, bad releases, dead machines and clock jumps, over thousands of seeds, and fails if a kind of step hardly occurs.
-- Sequences of rows as the older code writes them (sleep, wake, update, failed update and restore, rebuild) are replayed through the controller. They are written from its transitions, not recorded in production.
+- Sequences of rows as the older code writes them are replayed through the controller: sleep and wake, a message during a sleep, an update, a failed update and its restore, a start confirmed late, a start that never succeeds, repair, rebuild, archive and delete. They are recorded from the older workers running against a fake machine (`crates/cloud/src/computer/replay/`), not in production. A database test records them again and fails when the older code no longer does the same. The machine sleeps by a full stop in them; memory sleep is not covered.
+- The same ten operations run under the controller against the same fake machine, with the older workers trying to act after every turn. The calls to the machine must be the same as the older code's, in the same order.
+- **Known gaps the replays show.** The report counts these as `different` although the controller, in the older code's place, does the same: a repair a person asked for, a rebuild while there is no machine, an update between its swap and its confirmation, an archive after it was admitted, and a start the older code has given up on. Read them as noise until `legacy::compare` knows them. One is a real difference: a computer taken over just after the older code gave up on its start gets one more round of tries.
 
 **Order:** shadow for all and read the report; new base and runtime; one own computer in `controller`; one team; all. Go back at the first unexplained difference.
 

@@ -23,6 +23,8 @@ mod holds;
 mod legacy;
 mod policy;
 mod record;
+#[cfg(test)]
+mod replay_tests;
 mod rollout;
 mod shadow;
 #[cfg(test)]
@@ -41,6 +43,8 @@ pub use record::{
     Desired, Effect, Fact, Failure, GuestAbility, InProgress, Machine, Millis, Observed, Presence,
     Runtime, Seen, Sha256, Sighting, Source, Step, StepKind, Storage, Subject, SwapSafety, Version,
 };
+#[cfg(test)]
+pub(crate) use replay_tests::merge;
 pub use rollout::{Difference, Report, Scope, Switch};
 pub(crate) use step::standing_order;
 pub use step::{Because, Decision, step};
