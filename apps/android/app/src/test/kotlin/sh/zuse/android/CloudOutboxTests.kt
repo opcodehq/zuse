@@ -89,10 +89,20 @@ class CloudOutboxTests {
                     return MockResponse().setBody("""{"messageId":"$id","state":"${states[id]}","attempt":1,"revision":8}""")
                 }
                 // The account's lists, which aren't what is tested, are empty.
-                if (request.method == "GET") return MockResponse().setBody("{}")
+                lists[path]?.let { return MockResponse().setBody(it) }
+                unknown += "${request.method} $path"
                 return MockResponse().setResponseCode(404).setBody("{}")
             }
         }
+
+    private val lists =
+        mapOf(
+            "/v1/cloud/workspaces" to """{"workspaces":[]}""",
+            "/v1/cloud/projects" to """{"projects":[]}""",
+            "/v1/workspaces" to """{"available":true,"workspaces":[]}""",
+            "/v1/environments" to """{"environments":[]}""",
+        )
+    private val unknown = CopyOnWriteArrayList<String>()
 
     private val chat = CloudChat("w", "p", "c", "s", title = "Chat", repositoryDisplayName = "acme/web", state = "paused", runtimeState = "paused")
     private val key = "${BuildConfig.API_URL}|user_test|personal|workspace:w|s"
@@ -120,7 +130,7 @@ class CloudOutboxTests {
             if (condition()) return
             Thread.sleep(4)
         }
-        fail("$what; error=${model.error}, draft=${model.draft}, sending=${model.sendingMessages}, refused=${model.refusedMessages}, bodies=${bodies.size}, accepted=$accepted, acts=$acts")
+        fail("$what; error=${model.error}, draft=${model.draft}, sending=${model.sendingMessages}, refused=${model.refusedMessages}, bodies=${bodies.size}, accepted=$accepted, acts=$acts, unknown=$unknown")
     }
 
     /** The vault's lock may wait for something on the main thread, so that keeps going meanwhile. */
@@ -140,7 +150,7 @@ class CloudOutboxTests {
         until("signs in") { model.signedIn }
         model.openCloud(chat)
         until("opens") { model.inputsReady }
-        assertNull(model.error)
+        assertNull("unknown=$unknown", model.error)
     }
 
     private fun send(text: String) {
@@ -249,7 +259,7 @@ class CloudOutboxTests {
         assertTrue(model.refusedMessages.isEmpty())
         assertEquals(listOf("Hi"), model.sendingMessages.map { it.text })
         assertEquals("", model.draft)
-        assertNull(model.error)
+        assertNull("unknown=$unknown", model.error)
         takes = true
         until("sends it") { accepted.size == 1 && saved().outbox.isEmpty() }
     }
