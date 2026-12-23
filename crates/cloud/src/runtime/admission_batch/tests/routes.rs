@@ -996,7 +996,11 @@ async fn a_record_says_its_origin_and_intent_and_a_read_says_paused() {
 
     sqlx::query("UPDATE zuse_rust_task_command_sessions SET queue_paused=true WHERE workspace_id=$1 AND session_id=$2")
         .bind(WS).bind(SESSION).execute(&f.pool).await.unwrap();
-    for query in [json!({}), json!({"since":page.revision}), json!({"ids":"nothing"})] {
+    for query in [
+        json!({}),
+        json!({"since":page.revision}),
+        json!({"ids":"nothing"}),
+    ] {
         let paused = read(&f, query.clone()).await;
         assert!(paused.paused.is_some(), "{query}");
         assert_eq!(json!(paused)["paused"], json!({}), "{query}");
@@ -1116,7 +1120,9 @@ async fn an_act_finds_a_message_by_its_message_id_or_its_queue_id() {
     );
     // Again by either id: the same receipt, and no row for the queue id.
     for id in ["q-one", "m-one"] {
-        let again = act(&f, id, json!({"verb":"cancel"}), now + 4).await.unwrap();
+        let again = act(&f, id, json!({"verb":"cancel"}), now + 4)
+            .await
+            .unwrap();
         assert_eq!(again, by_queue, "{id}");
     }
     assert_eq!(
