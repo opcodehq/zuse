@@ -7,6 +7,7 @@
 //! same entry the HTTP route calls (`task_command_submit`, which takes the
 //! workspace lock and calls `accept_tx`).
 use super::*;
+use std::collections::BTreeMap;
 use zuse_protocol::messages::{
     Act, Intent, MessageRecord, Receipt, Refusal, RefusalReason, Submit, Verb,
 };

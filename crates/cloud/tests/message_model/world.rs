@@ -5,6 +5,7 @@
 //! doing one thing (one request handled, one report sent, one process
 //! killed); the seed alone decides the order, so a failing seed replays.
 use super::*;
+use std::collections::BTreeMap;
 use client::{Answer, Client, Packet, RowState};
 use computer::{Computer, Phase};
 use lifecycle::Machine;
