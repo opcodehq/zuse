@@ -243,14 +243,14 @@ class MessageOutboxTests {
     }
 
     @Test
-    fun `after a start the server says which rows it already has`() = runBlocking {
+    fun `after a start what was saved goes again, and the server answers what it already has`() = runBlocking {
         store.remember(key)
         store.update(key) { it.copy(outbox = listOf(row("m1"), row("m2"))) }
         server.states["m1"] = "delivered"
         server.accepted += "m1"
         outbox().start("account")
         until("both are settled") { rows().isEmpty() }
-        assertEquals(listOf("GET", "POST m2"), server.asked.toList())
+        assertEquals(listOf("POST m1", "POST m2"), server.asked.toList())
         assertEquals(listOf("m1", "m2"), server.records)
     }
 

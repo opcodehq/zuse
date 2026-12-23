@@ -90,8 +90,6 @@ class MessageOutbox(
     private val scope = CoroutineScope(SupervisorJob() + context)
     private val lanes = HashMap<String, Job>()
     private val wanted = HashSet<String>()
-    /** Conversations whose rows are from before this start: the server may have them already. */
-    private val unread = HashSet<String>()
     private val changes = MutableSharedFlow<OutboxEvent>(extraBufferCapacity = 256)
     val events: SharedFlow<OutboxEvent>
         get() = changes
@@ -117,9 +115,7 @@ class MessageOutbox(
     /** Sends whatever was saved for conversations starting with [owner]; harmless to repeat. */
     suspend fun start(owner: String) {
         for (conversation in store.conversations()) {
-            if (!conversation.startsWith(owner)) continue
-            synchronized(lanes) { if (lanes[conversation] == null) unread.add(conversation) }
-            kick(conversation)
+            if (conversation.startsWith(owner)) kick(conversation)
         }
     }
 
@@ -129,7 +125,6 @@ class MessageOutbox(
             lanes.values.forEach { it.cancel() }
             lanes.clear()
             wanted.clear()
-            unread.clear()
         }
     }
 
@@ -223,12 +218,8 @@ class MessageOutbox(
 
     private suspend fun lane(conversation: String) {
         while (true) {
-            val first = synchronized(lanes) {
-                wanted.remove(conversation)
-                unread.remove(conversation)
-            }
+            synchronized(lanes) { wanted.remove(conversation) }
             try {
-                if (first) readFirst(conversation)
                 drain(conversation)
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -256,16 +247,6 @@ class MessageOutbox(
             log("outbox ${row.messageId} unanswered code=transport-failed: ${failure.message}")
             null
         }
-
-    /** After a start, rows may have landed before: the server says which. A failed read is no matter. */
-    private suspend fun readFirst(conversation: String) {
-        val rows = store.read(conversation).outbox.filter { it.refusal == null }
-        val row = rows.firstOrNull() ?: return
-        val answer = ask(row, "GET", CloudMessages.readPath(row.workspaceId, row.sessionId, ids = rows.map { it.messageId }), null)
-        if (answer?.status != 200) return
-        val page = runCatching { CloudRecords.parse(WireJson.parseToJsonElement(answer.body)) }.getOrNull() ?: return
-        reconcile(conversation, page.records)
-    }
 
     /** Sends the conversation's rows in order, each until it is answered, before the next. */
     private suspend fun drain(conversation: String) {

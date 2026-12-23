@@ -35,8 +35,9 @@ import sh.zuse.core.*
  *
  * Each scenario runs as written and, where it asks for it, once more per step with the app killed
  * and started again after that step. From a step that sends until the next step that isn't a send,
- * a kill or a restart, no message leaves the phone: "sent quickly" and "killed after Send" then
- * mean the same thing every run (the row is saved and nothing has left).
+ * a kill or a restart, nothing leaves the phone for that conversation: "sent quickly" and "killed
+ * after Send" then mean the same thing every run (the row is saved and nothing has left). The order
+ * of `accepted` is held per conversation, which is what I5 promises; two conversations race.
  */
 @RunWith(ParameterizedRobolectricTestRunner::class)
 @Config(sdk = [35])
@@ -64,8 +65,8 @@ class SenderSuiteTests(private val name: String, private val killAfter: Int) {
     private class Network(private val target: Int) {
         /** Every request fails before it leaves. */
         @Volatile var offline = false
-        /** Messages, acts and uploads fail before they leave; everything else gets through. */
-        @Volatile var holding = false
+        /** Messages and acts of these conversations (their paths) and uploads fail before they leave. */
+        @Volatile var holding = emptySet<String>()
         private val listener = ServerSocket().apply { reuseAddress = true; bind(java.net.InetSocketAddress(InetAddress.getByName("127.0.0.1"), 28700)) }
 
         init {
@@ -89,7 +90,7 @@ class SenderSuiteTests(private val name: String, private val killAfter: Int) {
             }
             val head = request.toString(Charsets.ISO_8859_1)
             val line = head.substringBefore("\r\n")
-            if (holding && ((line.startsWith("POST ") && "/messages" in line) || " /uploads/" in line)) return
+            if (holding.any { "POST $it" in line } || (holding.isNotEmpty() && " /uploads/" in line)) return
             val length = Regex("(?i)content-length: *(\\d+)").find(head)?.groupValues?.get(1)?.toInt() ?: 0
             repeat(length) { request.write(input.read().also { if (it < 0) return }) }
             Socket("127.0.0.1", target).use { server ->
@@ -222,6 +223,9 @@ class SenderSuiteTests(private val name: String, private val killAfter: Int) {
         send(ready.step, uploaded = true)
     }
 
+    /** What the outbox logged last. */
+    private fun said() = org.robolectric.shadows.ShadowLog.getLogsForTag("zuse-outbox").takeLast(30).map { it.msg }
+
     private fun until(what: String, seconds: Int = 10, condition: () -> Boolean) {
         val end = System.nanoTime() + seconds * 1_000_000_000L
         var turn = 0
@@ -231,7 +235,7 @@ class SenderSuiteTests(private val name: String, private val killAfter: Int) {
             if (turn++ % 8 == 0) neverBoth()
             Thread.sleep(4)
         }
-        fail("$name killed after step $killAfter: $what; draft=${model.draft} sending=${model.sendingMessages.map { it.text }} error=${model.error} log=${log()}")
+        fail("$name killed after step $killAfter: $what; draft=${model.draft} sending=${model.sendingMessages.map { it.text }} error=${model.error} outbox=${said()} log=${log()}")
     }
 
     private fun show(workspace: String, session: String) {
@@ -264,7 +268,7 @@ class SenderSuiteTests(private val name: String, private val killAfter: Int) {
         val workspace = step.text("workspace") ?: "ws-1"
         val session = step.text("session") ?: "session-1"
         val text = step.text("text")!!
-        if (!uploaded) network.holding = true
+        if (!uploaded) network.holding += CloudMessages.path(workspace, session)
         show(workspace, session)
         if (!uploaded && step.array("files").isNotEmpty()) {
             upload = Upload(step)
@@ -319,7 +323,7 @@ class SenderSuiteTests(private val name: String, private val killAfter: Int) {
 
     private fun run(step: JsonElement) {
         val kind = step.text("step")
-        if (kind !in listOf("send", "kill", "restart")) network.holding = false
+        if (kind !in listOf("send", "kill", "restart")) network.holding = emptySet()
         when (kind) {
             "send" -> send(step)
             "act" -> act(step)
@@ -346,8 +350,10 @@ class SenderSuiteTests(private val name: String, private val killAfter: Int) {
         val accepted = log.array("accepted")
         fun ids(labels: List<JsonElement>) = labels.map { sent[it.jsonPrimitive.content]?.id ?: "never sent: $it" }
         fun state(id: String) = accepted.firstOrNull { it.text("messageId") == id }?.text("state")
-        // I5: the order of sending is the order of accepting. I1: each id once.
-        if (accepted.map { it.text("messageId") } != ids(expect.array("accepted"))) wrong += "accepted ${accepted.map { it.text("messageId") }}, not ${ids(expect.array("accepted"))}"
+        // I5: within a conversation, the order of sending is the order of accepting. I1: each id once.
+        fun inOrder(all: List<String>) = all.groupBy { id -> sent.values.firstOrNull { it.id == id }?.let { it.workspace to it.session } }
+        val taken = accepted.map { it.text("messageId").orEmpty() }
+        if (inOrder(taken) != inOrder(ids(expect.array("accepted")))) wrong += "accepted $taken, not ${ids(expect.array("accepted"))}"
         if (log.array("cancelledUnseen").map { it.jsonPrimitive.content }.toSet() != ids(expect.array("cancelledUnseen")).toSet()) wrong += "cancelledUnseen ${log.field("cancelledUnseen")}"
         for ((label, wanted) in (expect.field("states") as? JsonObject).orEmpty())
             if (state(sent.getValue(label).id) != wanted.jsonPrimitive.content) wrong += "$label is ${state(sent.getValue(label).id)} at the server, not $wanted"
@@ -397,7 +403,7 @@ class SenderSuiteTests(private val name: String, private val killAfter: Int) {
         script(read.array("server"))
         launch()
         steps.forEach(::run)
-        network.holding = false
+        network.holding = emptySet()
         val expect = read.field("expect")
         var last = listOf("not checked")
         val end = System.nanoTime() + 10_000_000_000L
@@ -407,6 +413,6 @@ class SenderSuiteTests(private val name: String, private val killAfter: Int) {
             Thread.sleep(10)
         }
         neverBoth()
-        assertTrue("$name killed after step $killAfter: $last; log=${log()}", last.isEmpty())
+        assertTrue("$name killed after step $killAfter: $last; outbox=${said()} log=${log()}", last.isEmpty())
     }
 }
