@@ -7,14 +7,11 @@ import ZuseCore
 /// the app's own model against the real `fake-messages` server, and once more per step with the
 /// app killed and reopened there. The app's cloud requests are forwarded to the server as they
 /// are; a request that gets no answer fails the way a timeout does.
+///
+/// Two things here are the driver's own, because a phone has no such step after Send: a file is
+/// uploaded when it is attached (the driver's `PUT /uploads/{name}`, until it is taken), and
+/// there is no edit of a waiting message (the driver asks the server itself).
 @MainActor final class SenderSuiteTests: XCTestCase {
-  /// Scenarios a phone cannot run, and why.
-  private static let skipped = [
-    "file-uploaded-once": "a phone's files go to the chat's computer when attached; Send uploads nothing",
-    "kill-mid-upload": "a phone's files go to the chat's computer when attached; Send uploads nothing",
-    "upload-fails-then-works": "a phone's files go to the chat's computer when attached; Send uploads nothing",
-    "stale-edit-is-refused": "the phone apps have no edit of a waiting message",
-  ]
 
   private final class Wire: @unchecked Sendable {
     private let lock = NSLock()
@@ -178,10 +175,6 @@ import ZuseCore
     var ran = 0
     for scenario in Self.scenarios {
       let name = scenario["name"].string ?? "?"
-      if let why = Self.skipped[name] {
-        print("sender-suite: skipped \(name): \(why)")
-        continue
-      }
       let steps = scenario["client"].array
       var kills: [Int?] = [nil]
       if scenario["killAtEachStep"].bool { kills += steps.indices.map { Optional($0) } }
@@ -193,7 +186,7 @@ import ZuseCore
         ran += 1
       }
     }
-    print("sender-suite: \(ran) runs, \(Self.skipped.count) scenarios skipped")
+    print("sender-suite: \(Self.scenarios.count) scenarios, \(ran) runs")
   }
 
   private func play(_ scenario: JSONValue, killAfter: Int?, on wire: Wire) async throws {
@@ -226,12 +219,11 @@ import ZuseCore
     await model.stopOutboxes()
     _ = await until { wire.inFlight == 0 }
   }
-  /// The app again, from what it saved, on the chats that were open.
+  /// The app again, from what it saved, as a launch does it: no chat is opened.
   private func restart() async {
     model = WorkspaceModel()
-    let chats = opened
     opened = []
-    for chat in chats { await open(chat.workspace, chat.session) }
+    await model.refreshCloud(reportErrors: false)
   }
   private func open(_ workspace: String, _ session: String) async {
     opened.removeAll { $0 == (workspace, session) }
@@ -276,9 +268,15 @@ import ZuseCore
       let workspace = step["workspace"].string ?? opened.last?.workspace ?? "ws-1"
       let session = step["session"].string ?? "session-1"
       if opened.last.map({ $0 != (workspace, session) }) ?? true { await open(workspace, session) }
-      // A phone's files are on the chat's computer by the time Send is tapped.
-      let files: [JSONValue] = step["files"].array.map {
-        JSONValue.object(["path": .string("/home/zuse/uploads/" + ($0["name"].string ?? "file"))])
+      // A phone's files are on the chat's computer by the time Send is tapped: attaching one
+      // uploads it, again if that failed.
+      var files: [JSONValue] = []
+      for file in step["files"].array {
+        let name = file["name"].string ?? "file"
+        let bytes = Data(repeating: 7, count: file["bytes"].int ?? 1)
+        let taken = await until { wire.call("PUT", "/uploads/" + name, bytes).0 == 200 }
+        if !taken { failures.append("\(name) was never uploaded") }
+        files.append(.object(["path": .string("/home/zuse/uploads/" + name)]))
       }
       // What an earlier message left in the composer is set aside while this one is written.
       let aside = (model.draft, model.attachments)
@@ -296,14 +294,36 @@ import ZuseCore
         id: id, workspace: workspace, session: session, text: step["text"].string ?? "",
         files: files)
     case "act":
-      guard step["verb"].string == "cancel", let message = sent[label] else {
+      guard let message = sent[label] else { return false }
+      if step["verb"].string == "edit" {
+        // Not something a phone offers: the driver asks, and the app's message must stay as
+        // it is.
+        let target = CloudMessages.actPath(
+          workspaceID: message.workspace, sessionID: message.session, messageID: message.id)
+        let record = wire.json(
+          "GET",
+          CloudMessages.recordsPath(
+            workspaceID: message.workspace, sessionID: message.session, ids: [message.id])
+        )["records"].array.first
+        let revision = (record?["revision"].int ?? 0) - (step["stale"].bool ? 1 : 0)
+        _ = wire.json(
+          "POST", target,
+          .object([
+            "verb": .string("edit"), "content": .object(["text": step["text"]]),
+            "revision": .number(Double(revision)),
+          ]))
+        return true
+      }
+      guard step["verb"].string == "cancel" else {
         failures.append("act \(step["verb"].string ?? "?") on \(label) is not a phone's to do")
         return false
       }
       if opened.last.map({ $0 != (message.workspace, message.session) }) ?? true {
         await open(message.workspace, message.session)
       }
-      await model.cancelMessage(message.id, in: message.session, text: message.text)
+      // The suite's cancel is the one that takes a message back to write it again.
+      await model.cancelMessage(
+        message.id, in: message.session, text: message.text, toEdit: true)
     case "kill": await kill(wire)
     case "restart": await restart()
     case "offline": wire.offline = true
@@ -395,6 +415,13 @@ import ZuseCore
     }
     func requests(_ route: String) -> Int {
       log["requests"].array.filter { $0["route"].string == route }.count
+    }
+    for (name, count) in fields(expect["uploads"]) where fields(log["uploads"])[name] != count {
+      wrong.append("\(name) uploaded \(fields(log["uploads"])[name]?.int ?? 0) times")
+    }
+    for (name, count) in fields(expect["uploadsAtMost"])
+    where (fields(log["uploads"])[name]?.int ?? 0) > (count.int ?? 0) {
+      wrong.append("\(name) uploaded more than \(count.int ?? 0) times")
     }
     // How many requests it took depends on where the app was killed (a request on its way may
     // or may not have arrived); the end state does not. Counts are held in the unkilled run.
