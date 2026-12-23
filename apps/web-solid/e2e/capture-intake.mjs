@@ -4,7 +4,7 @@
 // Run: node e2e/capture-intake.mjs   (ZUSE_SHOTS=/dir sets the folder, ZUSE_ASSETS reuses a build)
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildApp, openBrowser, startEngine } from "./harness.mjs";
@@ -36,13 +36,19 @@ ${text(body)}`;
   writeFileSync(path, `#!/bin/sh
 case "$*" in *--version*) echo '2.1.0'; exit 0;; esac
 while IFS= read -r prompt; do
-  case "$prompt" in *'"subtype":"initialize"'*) exit 0;; *) break;; esac
+  case "$prompt" in
+    *'"subtype":"initialize"'*)
+      id=$(printf '%s' "$prompt" | sed -n 's/.*"request_id":"\\([^"]*\\)".*/\\1/p')
+      printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":{"commands":[]}}}\\n' "$id"
+      [ "$id" = "zuse-command-probe" ] && exit 0;;
+    *) break;;
+  esac
 done
 ${say({ type: "system", subtype: "init", session_id: "fixture", model: "fixture", tools: [] })}
 case "$prompt" in
   *WEB-142*) ${work(318, "The discount was applied after rounding, so the total was a cent off. I round once at the end, added a test, and opened a pull request.")};;
   *APP-57*) ${work(319, "The cart icon now updates when an item is removed. I added a test and opened a pull request.")};;
-  *) ${text("Use the card to finish connecting. I’ll wait here.")};;
+  *) while [ ! -f "${join(scratch, "card-shown")}" ]; do sleep 0.2; done; ${text("Use the card to finish connecting. I’ll wait here.")};;
 esac
 `);
   chmodSync(path, 0o700);
@@ -76,12 +82,18 @@ try {
 
   const shot = async (name) => { await sleep(500); await page.screenshot(join(out, `${name}.png`)); console.log(name); };
   const has = (text) => `document.body.innerText.includes(${JSON.stringify(text)})`;
-  const button = (label) => `[...document.querySelectorAll('button,[role=menuitem],[role=switch],a')].filter(e => e.offsetParent !== null || e.closest('[role=dialog]')).findLast(e => (e.getAttribute('aria-label') ?? e.textContent).trim() === ${JSON.stringify(label)} || e.textContent.trim() === ${JSON.stringify(label)})`;
+  const button = (label) => `[...document.querySelectorAll('button,[role=menuitem],[role=option],[role=switch],a')].filter(e => e.offsetParent !== null || e.closest('[role=dialog]')).findLast(e => (e.getAttribute('aria-label') ?? e.textContent).trim() === ${JSON.stringify(label)} || e.textContent.trim() === ${JSON.stringify(label)})`;
   const press = async (label) => {
     await page.waitFor(`(() => { const e = ${button(label)}; return !!e && !e.disabled })()`);
     const at = await page.eval(`(() => { const e = ${button(label)}; e.scrollIntoView({ block: "nearest" }); const r = e.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 } })()`);
     for (const type of ["mouseMoved", "mousePressed", "mouseReleased"]) await page.call("Input.dispatchMouseEvent", { type, ...at, button: type === "mouseMoved" ? "none" : "left", clickCount: 1 });
     await sleep(150);
+  };
+  const openChat = async (text) => {
+    const at = `[...document.querySelectorAll('.sb-row')].findLast(e => e.textContent.includes(${JSON.stringify(text)}))`;
+    await page.waitFor(`!!${at}`);
+    const box = await page.eval(`(() => { const r = ${at}.getBoundingClientRect(); return { x: r.x + 60, y: r.y + r.height / 2 } })()`);
+    for (const type of ["mouseMoved", "mousePressed", "mouseReleased"]) await page.call("Input.dispatchMouseEvent", { type, ...box, button: type === "mouseMoved" ? "none" : "left", clickCount: 1 });
   };
   const fill = async (label, text) => {
     await page.eval(`(() => { const e = [...document.querySelectorAll('[role=dialog] label, [role=dialog] .am-field')].find(e => e.textContent.trim().startsWith(${JSON.stringify(label)})).querySelector('input,textarea'); e.focus(); e.select(); return true })()`);
@@ -112,7 +124,7 @@ try {
   await fill("Status when work starts", "In Progress");
   await fill("Status when a pull request opens", "In Review");
   await shot("02-configure-the-jira-trigger");
-  await press("Save");
+  await press("Create");
   await closed();
 
   // 3. No account yet: the row says so and opens a chat to connect one.
@@ -125,9 +137,12 @@ try {
   await page.waitFor(`document.querySelector(".cmp-input")?.value === "Connect Jira"`);
   await page.eval(`(document.querySelector(".cmp-input").focus(), true)`);
   await page.key("Enter", "Enter", 13);
+  await page.waitFor(`Object.values(window.__zuse.state.chats).length === 1`);
+  const chatId = await page.eval(`Object.values(window.__zuse.state.chats)[0]?.id`);
+  const card = { chatId, spec: 'root = Connect("jira", "Start chats from issues assigned to you.")' };
+  await until(() => engine.rpc("PublishUiBlock", card).then(() => true, () => false), "the agent's turn");
+  writeFileSync(join(scratch, "card-shown"), "");
   await page.waitFor(has("Use the card to finish connecting."), 30000);
-  const chatId = await page.eval(`Object.values(window.__zuse.state.chats).find(chat => chat.spaceId === "storefront")?.id`);
-  await engine.rpc("PublishUiBlock", { chatId, spec: 'root = Connect("jira", "Start chats from issues assigned to you.")' });
   await page.waitFor(`!!document.querySelector(".t-connect-card button:not(:disabled)")`, 30000);
   await shot("04-connect-jira-in-the-chat");
   await page.eval(`(document.querySelector(".t-connect-card button").click(), true)`);
@@ -150,10 +165,11 @@ try {
   await page.waitFor(has("off by a cent"));
   await page.waitFor(has("I round once at the end"), 30000);
   await shot("05-chat-started-from-the-jira-issue");
-  await page.eval(`([...document.querySelectorAll('button')].find(e => e.textContent.includes("WEB-142.md") || e.getAttribute("aria-label")?.includes("WEB-142.md"))?.click(), true)`);
-  await page.waitFor(has("Happens in Safari and Chrome."), 30000);
-  await shot("06-the-issue-the-agent-got");
-  await page.key("Escape", "Escape", 27);
+  const attached = readFileSync(await page.eval(`document.querySelector(".t-file-pill").title`), "utf8");
+  for (const wanted of ["# WEB-142 Checkout total is off by a cent", "https://acme.atlassian.net/browse/WEB-142", "apply SAVE10", "Happens in Safari and Chrome.", "WEB-150"]) assert.ok(attached.includes(wanted), `${wanted} missing from\n${attached}`);
+  console.log(attached);
+  await press("Show more");
+  await shot("06-the-issue-in-the-first-message");
 
   // 6. What was written on the issue.
   const written = issue("jira", "WEB-142").comments.filter((entry) => entry.author === USER.name);
@@ -165,7 +181,7 @@ try {
   // 7. The same from Linear.
   await press("Automations");
   await template("Start on My Linear Issues");
-  await press("Save");
+  await press("Create");
   await closed();
   await sleep(4000);
   assert.equal(await problem("Start on My Linear Issues"), null);
@@ -173,7 +189,7 @@ try {
   await until(() => issue("linear", "APP-57").comments.some((entry) => /pull\/319/.test(entry.body)), "the Linear comments", 180);
   const [run] = await engine.rpc("automation.runs", { id: (await row("Start on My Linear Issues")).id, limit: 50 });
   assert.equal(run.source, "linear");
-  await page.eval(`([...document.querySelectorAll('.sb-row')].find(e => e.textContent.includes("APP-57")).click(), true)`);
+  await openChat("APP-57");
   await page.waitFor(has("The cart icon now updates"), 30000);
   await shot("09-chat-started-from-the-linear-issue");
   record = await openBrowser(`${trackers.origin}/record`);
@@ -183,8 +199,7 @@ try {
   // 8. Pasting a link attaches the issue.
   await engine.rpc("Mutate", { op: "createChat", chatId: "paste", spaceId: "storefront", branch: "main", config: { harness: "claude-code", model: null, reasoning: null, sandbox: "workspace-write" } });
   await engine.rpc("Mutate", { op: "renameChat", chatId: "paste", title: "Footer" });
-  await page.waitFor(`[...document.querySelectorAll('.sb-row')].some(e => e.textContent.includes("Footer"))`);
-  await page.eval(`([...document.querySelectorAll('.sb-row')].find(e => e.textContent.includes("Footer")).click(), true)`);
+  await openChat("Footer");
   await page.waitFor(`document.querySelector(".cmp-input")?.value === ""`);
   await page.eval(`(() => { const e = document.querySelector(".cmp-input"); e.focus(); const data = new DataTransfer(); data.setData("text/plain", "https://acme.atlassian.net/browse/WEB-88"); if (e.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }))) document.execCommand("insertText", false, "https://acme.atlassian.net/browse/WEB-88"); return true })()`);
   await page.waitFor(has("WEB-88.md"), 30000);
