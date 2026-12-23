@@ -151,22 +151,31 @@ class CloudMessageTests {
         assertEquals("interrupted", known.notice?.messageId)
     }
 
+    /** The codes and references every part of Zuse shares: crates/message-trace/fixtures (ZUSE_TRACE until that tree is here). */
+    private fun trace(name: String) =
+        json(java.io.File(System.getenv("ZUSE_TRACE") ?: "../../../crates/message-trace/fixtures").resolve("$name.json").readText()).jsonArray
+
     @Test
     fun `a message's reference is the one every log names it by`() {
-        // crates/message-trace/fixtures/references.json
-        val references =
-            mapOf(
-                "m-1" to "MHGV8WPB",
-                "turn:workspace_52ded5c0a5b14eae8e68ac1033280f7f" to "D9Y341TC",
-                "cloud-slack-922af2ed5629cc0d7f102c808e1b84cdcca2474e23d1b2cd8f5d83392ac94bb0-message" to "0BTFXFBJ",
-                "0193e2a4-7b1c-7d3e-9f00-5a6b7c8d9e0f" to "S1WYFADV",
-                "" to "WERC8GMR",
-                "héllo ✓" to "ASBWVVWA",
-            )
-        for ((id, reference) in references) assertEquals(reference, CloudMessages.reference(id), id)
+        val references = trace("references")
+        assertTrue(references.size >= 7)
+        for (vector in references) assertEquals(vector.text("ref"), CloudMessages.reference(vector.text("messageId")!!), vector.toString())
+    }
+
+    @Test
+    fun `every code reads as the shared table says, with its code and reference`() {
+        assertEquals(trace("codes").associate { it.text("code")!! to it.text("text")!! }, MessageCodes.texts)
+        val reference = CloudMessages.reference("m-1")
         val refused = OutboxRow("m-1", "w", "s", "{}", "Hi", refusal = OutboxRow.Refusal("file-missing", "cloud_asset_not_found"))
-        assertEquals("cloud_asset_not_found · Reference: MHGV8WPB", refused.detail)
-        assertEquals("Reference: MHGV8WPB", refused.copy(refusal = null).detail)
+        assertEquals("An attached file is no longer available. Attach it again. (file-missing) Reference: $reference", refused.detail)
+        // A reason nobody worded yet keeps the server's own code.
+        assertEquals("Something went wrong (cloud_new_code) Reference: $reference", refused.copy(refusal = OutboxRow.Refusal("moon-phase", "cloud_new_code")).detail)
+        assertEquals("The server has not answered yet. Still sending. (no-answer) Reference: $reference", refused.copy(refusal = null).detail)
+        // Text that is not a code is never shown as one.
+        assertEquals("Something went wrong. Reference: $reference", MessageCodes.text("connection refused: http://10.0.0.1/?token=abc", "m-1"))
+        val interrupted = assertNotNull(MessageRecord.parse(json("""{"messageId":"m-1","state":"interrupted","outcomeCode":"runtime_lost"}""")))
+        assertEquals("The computer was lost while working on this. (runtime_lost) Reference: $reference", interrupted.detail)
+        assertEquals("A plan or more credits are needed to run this. (plan-or-credits-needed) Reference: $reference", held("plan-or-credits-needed").copy(messageId = "m-1").detail)
     }
 
     @Test

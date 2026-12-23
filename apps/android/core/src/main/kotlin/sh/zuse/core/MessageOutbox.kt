@@ -35,9 +35,9 @@ data class OutboxRow(
     val notSent: String?
         get() = refusal?.let { "Not sent · ${CloudMessages.Refusal(it.reason, it.code).words}" }
 
-    /** What support asks for: the server's code and the message's short name in every log. */
+    /** Why it isn't sent yet or won't be, with its code and the reference every log names it by. */
     val detail: String
-        get() = listOfNotNull(refusal?.code, "Reference: ${CloudMessages.reference(messageId)}").joinToString(" · ")
+        get() = MessageCodes.text(refusal?.let { if (it.reason in MessageCodes.texts) it.reason else it.code } ?: "no-answer", messageId)
 }
 
 /** Where rows are kept: beside each chat's draft, so that a row and its draft change in one write. */

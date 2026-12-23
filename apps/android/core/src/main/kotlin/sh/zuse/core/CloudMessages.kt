@@ -238,9 +238,9 @@ data class MessageRecord(
                 else -> null
             }
 
-    /** What support asks for: why it waits or ended, as a code, and its short name in every log. */
+    /** Why it waits or ended, with its code and the reference every log names it by. */
     val detail: String
-        get() = listOfNotNull(outcomeCode ?: heldReason, "Reference: ${CloudMessages.reference(messageId)}").joinToString(" · ")
+        get() = MessageCodes.text(outcomeCode ?: heldReason, messageId)
 
     /** Why it ended, in the words of crates/protocol/src/failure_class.rs. */
     val endText: String
@@ -355,7 +355,7 @@ data class CloudConversation(
                         it.files,
                         it.heldReason == "being-edited",
                         it.revision,
-                        it.waitText?.let { text -> "$text · ${it.detail}" },
+                        it.waitText?.let { _ -> it.detail },
                     )
                 },
                 waiting.any { it.heldReason == "paused-by-person" },
