@@ -1635,7 +1635,7 @@ impl Composer {
         // computer takes: the files past the limit are marked.
         let over = match self.cloud_attachment_limit(cx) {
             Some(limit) => limit.over(self.staged()),
-            None => HashSet::new(),
+            None => std::collections::HashSet::new(),
         };
         let tiles: Vec<_> = self
             .staged()

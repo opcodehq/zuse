@@ -121,7 +121,10 @@ impl Composer {
             .iter()
             .filter_map(|file| {
                 let entry = self.cloud.ahead.entries.get(&file.id)?;
-                (!entry.done.get()).then(|| (file.mention?, entry.ring.clone()))?
+                if entry.done.get() {
+                    return None;
+                }
+                Some((file.mention?, entry.ring.clone()))
             })
             .collect();
         self.input
