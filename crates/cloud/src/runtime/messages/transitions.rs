@@ -475,10 +475,12 @@ pub(in crate::runtime) async fn lost_tx(
             sqlx::query_as(&format!("{INTERRUPTED} state IN ('starting','running','waiting-input') {RETURNING}"))
                 .bind(workspace).bind(now).bind("runtime-process-lost").fetch_all(&mut *conn).await?
         }
-        // A message the computer took and had not begun is over with it too:
-        // nothing else takes it back from a computer that sleeps.
+        // A message the computer took and had not begun is over with it too,
+        // whether or not it ever answered for it (the end of a lease ends
+        // nothing by itself): nothing else takes it back from a computer
+        // that sleeps.
         Lost::ForcedAsleep => {
-            sqlx::query_as(&format!("{INTERRUPTED} (state IN ('starting','running') OR (state='queued' AND delivered_at IS NOT NULL)) {RETURNING}"))
+            sqlx::query_as(&format!("{INTERRUPTED} (state IN ('starting','running') OR (state='queued' AND runtime_generation IS NOT NULL)) {RETURNING}"))
                 .bind(workspace).bind(now).bind("runtime-process-lost").fetch_all(&mut *conn).await?
         }
         Lost::Stalled { command } => {

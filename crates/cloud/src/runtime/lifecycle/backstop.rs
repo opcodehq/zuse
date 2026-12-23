@@ -325,6 +325,12 @@ pub(in crate::runtime) async fn settle_lost_turns_tx(
         .await?
         .into_iter()
         .unzip();
+    for command in &commands {
+        // A delivery the computer never answered for is over with its
+        // attempt; one it answered keeps that truthful receipt.
+        sqlx::query("UPDATE zuse_rust_mailbox_commands SET state='outcome-unknown',category='runtime-process-lost',lease_token=NULL,lease_deadline=NULL,updated_at=$3 WHERE workspace_id=$1 AND command_id=$2 AND state NOT IN ('applied','rejected','expired','cancelled','outcome-unknown')")
+            .bind(id).bind(command).bind(now).execute(&mut **tx).await?;
+    }
     sessions.sort();
     sessions.dedup();
     if let Some(owner) = row["account_id"].as_str() {

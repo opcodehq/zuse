@@ -71,11 +71,7 @@ pub(super) const OPEN: &[Gap] = &[Gap::BusyAsleep];
 /// prints why; once it passes the test fails until its line is removed
 /// here, so a gap that closes is seen. A listed case that fails any other way
 /// fails the test.
-pub(super) const PENDING: &[(&str, &str, &str)] = &[(
-    "restart_between_the_start_taken_and_the_launch_ends_with_retry",
-    "finding 16 (a runtime that restarts after the server took the start and before the launch asks again and runs the turn; the rule says it ends with Retry)",
-    "to end with Retry",
-)];
+pub(super) const PENDING: &[(&str, &str, &str)] = &[];
 
 pub(super) fn pending(case: &str) -> Option<(&'static str, &'static str)> {
     PENDING
