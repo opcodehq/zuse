@@ -41,6 +41,12 @@ impl EngineExecutor {
 }
 #[async_trait::async_trait]
 impl crate::mailbox::Executor for EngineExecutor {
+    async fn never_launched(&self, command: &str) -> Result<bool> {
+        match &self.progress {
+            Some(progress) => progress.never_launched(command),
+            None => Ok(false),
+        }
+    }
     async fn quarantine(&self, session: &str, command: &str, fingerprint: &str) -> Result<()> {
         let Some(chat) = self.core.workspace.chat(session)? else {
             return Ok(());
