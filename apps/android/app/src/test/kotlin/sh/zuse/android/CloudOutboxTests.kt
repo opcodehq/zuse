@@ -301,10 +301,17 @@ class CloudOutboxTests {
     @Test
     fun aFileTheComputerDoesNotHaveSaysSoAtSendWhileItSleeps() {
         open()
+        // Whatever the app says, however briefly: a computer that can't be reached clears it again.
+        val said = CopyOnWriteArrayList<String>()
+        val watch =
+            androidx.compose.runtime.snapshots.Snapshot.registerGlobalWriteObserver {
+                model.error?.let(said::add)
+            }
         model.attachments.add(obj("path" to "photo.png".json()))
         model.updateDraft("Look")
         model.send()
-        until("says why") { model.error?.contains("Upload this attachment") == true }
+        until("says why") { said.any { it.contains("Upload this attachment") } }
+        watch.dispose()
         // Nothing was sent or lost: it is all still in the composer.
         assertEquals("Look", model.draft)
         assertEquals(1, model.attachments.size)
