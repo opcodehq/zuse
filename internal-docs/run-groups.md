@@ -16,7 +16,8 @@ and one kept.
    group's commit. The tabs above switch between the comparison and the chats.
 4. **Keep this one** makes that chat the thread and archives the others. **Keep
    none** archives all of them. When that would stop an agent still working,
-   Zuse asks first. Archived chats can be restored from Archive as usual.
+   Zuse asks first. The kept chat opens at once while the others are archived.
+   Archived chats can be restored from **Archived chats** as usual.
 
 ## Who owns what
 
