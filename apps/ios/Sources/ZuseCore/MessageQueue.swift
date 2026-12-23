@@ -13,6 +13,8 @@ public struct MessageQueue: Equatable, Sendable {
     public let editing: Bool
     /// The version a cloud change must name.
     let revision: Int
+    /// Set when it waits for a person rather than for the turn.
+    public var waitText: String? = nil
   }
   public var rows: [Row] = []
   /// Stopping the agent holds the queue until the next message.

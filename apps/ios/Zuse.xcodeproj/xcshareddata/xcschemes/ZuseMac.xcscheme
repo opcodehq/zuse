@@ -47,6 +47,16 @@
                ReferencedContainer = "container:Zuse.xcodeproj">
             </BuildableReference>
          </TestableReference>
+         <TestableReference
+            skipped = "NO">
+            <BuildableReference
+               BuildableIdentifier = "primary"
+               BlueprintIdentifier = "0D081CD0F9506C92B9D5FCB990D826A2"
+               BuildableName = "ZuseMacModelTests.xctest"
+               BlueprintName = "ZuseMacModelTests"
+               ReferencedContainer = "container:Zuse.xcodeproj">
+            </BuildableReference>
+         </TestableReference>
       </Testables>
    </TestAction>
    <LaunchAction

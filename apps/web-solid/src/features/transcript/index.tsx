@@ -22,6 +22,7 @@ import { ConversationTabs } from "./Tabs";
 import { Annotations } from "./Annotations";
 import { AT_BOTTOM_PX, nextPinned } from "./pin";
 import { entryForNode, selectionWindow } from "./selection";
+import { pendingEntries } from "@/features/composer/messages";
 import "./transcript.css";
 
 const JUMP_SHOW_PX = 320;
@@ -336,7 +337,10 @@ function ChatTranscript(props: { chatId: string }) {
     void list[list.length - 1]?.id;
     return railTicks(snapshotStore(list));
   });
-  const empty = () => state.transcript?.ready && messages().length === 0;
+  /** Sent to a cloud computer and not in its transcript yet. */
+  const pending = createMemo(() => pendingEntries(props.chatId));
+  const pendingCtx = ctxFor(() => messages().length);
+  const empty = () => state.transcript?.ready && messages().length === 0 && !pending().length;
   const intern = () => view.route.kind === "interns";
   const awaiting = createMemo(() => intern() && pendingInput());
   const width_ = () => {
@@ -397,6 +401,16 @@ function ChatTranscript(props: { chatId: string }) {
                 }}
               </For>
             </div>
+            <For each={pending().map(entry => entry.id)}>
+              {id => (
+                <div class="t-row" data-pending={id}>
+                  <div class="t-column"><Show when={pending().find(entry => entry.id === id)}>{entry => <Entry entry={entry()} ctx={pendingCtx} />}</Show></div>
+                </div>
+              )}
+            </For>
+            <Show when={pending().length && state.sessions[props.chatId]?.status !== "working"}>
+              <div class="t-row"><div class="t-column"><WorkingTrailer chatId={props.chatId} sending /></div></div>
+            </Show>
             <Show when={intern()}>
               <div class="t-row zp-requests">
                 <div class="t-column">
@@ -413,7 +427,7 @@ function ChatTranscript(props: { chatId: string }) {
               <WorkingTrailer chatId={props.chatId} />
             </div>
           </Show>
-          <Show when={!state.transcript?.ready && messages().length === 0}>
+          <Show when={!state.transcript?.ready && messages().length === 0 && !pending().length}>
             <div class="t-loading"><DitherRing size={12} tone="faint" label="Loading conversation" /></div>
           </Show>
         </div>
