@@ -5,12 +5,12 @@
 //! doing one thing (one request handled, one report sent, one process
 //! killed); the seed alone decides the order, so a failing seed replays.
 use super::*;
-use std::collections::BTreeMap;
 use client::{Answer, Client, Packet, RowState};
 use computer::{Computer, Phase};
 use lifecycle::Machine;
 use model::{Did, Known, Model, S, Snapshot};
 use server::Reply;
+use std::collections::BTreeMap;
 use zuse_protocol::messages::{Act, Intent, Verb};
 
 #[derive(Clone, Debug)]
@@ -975,9 +975,7 @@ impl<'a> World<'a> {
                     .computer
                     .journal
                     .values()
-                    .filter(|turn| {
-                        turn.phase >= Phase::Admitted && !turn.acked
-                    })
+                    .filter(|turn| turn.phase >= Phase::Admitted && !turn.acked)
                     .map(|turn| turn.command.clone())
                     .collect();
                 for command in unacked {
@@ -1075,10 +1073,22 @@ impl<'a> World<'a> {
     pub(super) async fn facts(&self) -> String {
         let mut out = String::from("--- stored at the failure ---\n");
         for (name, query) in [
-            ("message", "SELECT (to_jsonb(t)-'input'-'payload')::text FROM zuse_rust_task_command_queue t WHERE workspace_id=$1 ORDER BY 1"),
-            ("attempt", "SELECT (to_jsonb(t)-'input'-'payload')::text FROM zuse_rust_task_command_execution t WHERE workspace_id=$1 ORDER BY 1"),
-            ("command", "SELECT (to_jsonb(t)-'envelope'-'result_ciphertext')::text FROM zuse_rust_mailbox_commands t WHERE workspace_id=$1 ORDER BY workspace_sequence"),
-            ("lifecycle", "SELECT (to_jsonb(t)-'payload')::text FROM zuse_rust_lifecycle_operations t WHERE workspace_id=$1 ORDER BY 1"),
+            (
+                "message",
+                "SELECT (to_jsonb(t)-'input'-'payload')::text FROM zuse_rust_task_command_queue t WHERE workspace_id=$1 ORDER BY 1",
+            ),
+            (
+                "attempt",
+                "SELECT (to_jsonb(t)-'input'-'payload')::text FROM zuse_rust_task_command_execution t WHERE workspace_id=$1 ORDER BY 1",
+            ),
+            (
+                "command",
+                "SELECT (to_jsonb(t)-'envelope'-'result_ciphertext')::text FROM zuse_rust_mailbox_commands t WHERE workspace_id=$1 ORDER BY workspace_sequence",
+            ),
+            (
+                "lifecycle",
+                "SELECT (to_jsonb(t)-'payload')::text FROM zuse_rust_lifecycle_operations t WHERE workspace_id=$1 ORDER BY 1",
+            ),
         ] {
             let rows: Vec<String> = sqlx::query_scalar(query)
                 .bind(&self.db.ids.workspace)
