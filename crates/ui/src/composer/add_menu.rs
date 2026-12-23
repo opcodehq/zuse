@@ -134,6 +134,7 @@ impl Composer {
         let plan = self.plan_mode(cx);
         let plan_enabled = self.plan_item_enabled(cx);
         let (review, review_enabled) = self.review_loop_item(cx);
+        let review_reason = self.review_loop_reason(cx);
         let rows = ADD_MENU_ITEMS.into_iter().enumerate().map(|(index, item)| {
             let (icon, label, checked, enabled) = match item {
                 AddMenuItem::AttachImages => (
@@ -149,7 +150,7 @@ impl Composer {
                     plan_enabled,
                 ),
                 AddMenuItem::ReviewLoop => (
-                    icons::GIT_COMPARE,
+                    icons::GIT_STATE_REVIEW,
                     tr(cx, msg::native::review_loop),
                     review,
                     review_enabled,
@@ -171,6 +172,9 @@ impl Composer {
             .min_h(px(32.))
             .when(!enabled && item == AddMenuItem::PlanMode, |row| {
                 row.tip(tr(cx, msg::native::composer_plan_mode_unavailable))
+            })
+            .when(!enabled && item == AddMenuItem::ReviewLoop, |row| {
+                row.when_some(review_reason.clone(), |row, reason| row.tip(reason))
             })
             .when(item != AddMenuItem::AttachImages, |row| {
                 row.aria_toggled(if checked {

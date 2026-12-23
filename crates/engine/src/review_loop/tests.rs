@@ -183,15 +183,19 @@ impl Fixture {
     }
 
     fn send(&self, text: &str) {
+        self.send_to("chat", text);
+    }
+
+    fn send_to(&self, chat: &str, text: &str) {
         let request = self
             .core
             .doc_host
-            .request_from_chat_row("chat", text)
+            .request_from_chat_row(chat, text)
             .unwrap();
         self.core
             .doc_host
             .queue_command(
-                "chat",
+                chat,
                 SessionCommandPayload::Run {
                     request,
                     message_id: crate::new_id(),
@@ -232,6 +236,38 @@ impl Fixture {
         })
         .await;
         self.rows()
+    }
+
+    /// Another conversation works in the same checkout until it is stopped.
+    async fn occupy(&self) {
+        let chat = self.core.workspace.chat("chat").unwrap().unwrap();
+        self.core
+            .workspace
+            .create_chat(
+                "other",
+                None,
+                Some(&self.core.device_id),
+                chat.config,
+                chat.cwd,
+            )
+            .unwrap();
+        self.send_to("other", "Read around");
+        self.asked(1).await;
+    }
+
+    /// Wait until the writer's agent was given its `n`th turn.
+    async fn asked(&self, n: usize) {
+        self.until("the writer's turn", |f| {
+            f.writer.requests.lock().unwrap().len() == n
+        })
+        .await;
+    }
+
+    async fn found(&self) {
+        self.until("the findings to wait", |f| {
+            f.rows().last().map(|r| r.state) == Some(ReviewState::Found)
+        })
+        .await;
     }
 
     fn phase(&self) -> ReviewLoopPhase {
@@ -296,7 +332,7 @@ async fn findings_go_to_the_writer_and_the_fix_is_reviewed() {
     let entries = f.core.doc_host.chat_entries("chat").unwrap();
     assert!(entries.iter().flat_map(|e| &e.parts).any(|part| matches!(
         part,
-        MessagePart::MessageSource { source: MessageSource::Review { text }, .. }
+        MessagePart::MessageSource { source: MessageSource::Review { text, to_reviewer: false }, .. }
             if text.starts_with("1. code.txt:1 Wrong value")
     )));
     f.core.shutdown().await;
@@ -342,6 +378,11 @@ async fn stopping_ends_the_review_and_keeps_the_loop_on() {
     let f = Fixture::new(2, &[Turn::Write("one\n")], &[Turn::Hang]).await;
     f.send("Say one");
     f.until("the review", Fixture::reviewing).await;
+    // A running turn is not a missing one.
+    f.until("the turn to be seen", |f| {
+        f.core.review_loops.missing().is_empty()
+    })
+    .await;
     let status = f.core.review_loops.stop("chat").await.unwrap();
     assert_eq!(status.phase, ReviewLoopPhase::Idle);
     assert!(status.settings.enabled);
@@ -416,6 +457,172 @@ async fn a_review_cut_short_by_a_restart_runs_again() {
     assert_eq!(rows[0].reviewer_chat_id, before[0].reviewer_chat_id);
     let again = f.reviewer.requests.lock().unwrap()[0].clone();
     assert!(again.plan && again.prompt.contains("-zero\n+one"));
+    f.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn findings_wait_for_a_busy_checkout_and_go_once_it_is_free() {
+    let f = Fixture::new(
+        2,
+        &[Turn::Hang, Turn::Write("one\n"), Turn::Write("two\n")],
+        &[FINDING, CLEAN],
+    )
+    .await;
+    f.occupy().await;
+    f.send("Say two");
+    f.found().await;
+    assert_eq!(f.writer.requests.lock().unwrap().len(), 2);
+    f.core.sessions.interrupt("other").await.unwrap();
+    f.ends_with(&[ReviewState::Findings, ReviewState::Clean])
+        .await;
+    f.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_before_the_findings_went_out_keeps_them() {
+    let f = Fixture::new(
+        2,
+        &[
+            Turn::Hang,
+            Turn::Write("one\n"),
+            Turn::Say("ok"),
+            Turn::Say("ok"),
+        ],
+        &[FINDING],
+    )
+    .await;
+    f.occupy().await;
+    f.send("Say two");
+    f.found().await;
+    f.send("Wait, why?");
+    let rows = f.ends_with(&[ReviewState::Interrupted]).await;
+    assert_eq!(
+        rows[0].summary(),
+        "Stopped by your message, 1 finding left, 1 note"
+    );
+    f.asked(3).await;
+    f.until("that turn's end", |f| {
+        !f.core.sessions.turn_in_flight("chat")
+    })
+    .await;
+    f.send("Go on");
+    f.asked(4).await;
+    let requests = f.writer.requests.lock().unwrap().clone();
+    assert!(
+        requests[2..]
+            .iter()
+            .any(|r| r.prompt.contains("Wrong value"))
+    );
+    f.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stopping_before_the_findings_went_out_keeps_them() {
+    let f = Fixture::new(
+        2,
+        &[Turn::Hang, Turn::Write("one\n"), Turn::Say("ok")],
+        &[FINDING],
+    )
+    .await;
+    f.occupy().await;
+    f.send("Say two");
+    f.found().await;
+    f.core.review_loops.stop("chat").await.unwrap();
+    let rows = f.ends_with(&[ReviewState::Stopped]).await;
+    assert_eq!(rows[0].summary(), "Stopped, 1 finding left, 1 note");
+    f.send("Fix it");
+    f.asked(3).await;
+    let next = f.writer.requests.lock().unwrap()[2].prompt.clone();
+    assert!(next.contains("Wrong value"));
+    f.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fix_that_is_stopped_or_fails_is_not_reviewed() {
+    let f = Fixture::new(
+        3,
+        &[
+            Turn::Write("one\n"),
+            Turn::Hang,
+            Turn::Write("three\n"),
+            Turn::Fail("Out of credits."),
+        ],
+        &[FINDING, FINDING],
+    )
+    .await;
+    f.send("Say two");
+    f.asked(2).await;
+    f.until("the fix", |f| f.phase() == ReviewLoopPhase::Fixing)
+        .await;
+    f.core.review_loops.stop("chat").await.unwrap();
+    // The findings did go out, and the row still says so.
+    f.ends_with(&[ReviewState::Findings]).await;
+    f.core.sessions.interrupt("chat").await.unwrap();
+    f.until("the fix to stop", |f| {
+        !f.core.sessions.turn_in_flight("chat")
+    })
+    .await;
+
+    f.send("Say two, please");
+    f.asked(4).await;
+    f.ends_with(&[ReviewState::Findings, ReviewState::Findings])
+        .await;
+    assert_eq!(f.reviewer.requests.lock().unwrap().len(), 2);
+    f.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fix_cut_short_by_a_restart_ends_the_loop() {
+    let mut f = Fixture::new(2, &[Turn::Write("one\n"), Turn::Hang], &[FINDING]).await;
+    f.send("Say two");
+    f.asked(2).await;
+    f.core.shutdown().await;
+    let dir = f.dir;
+    drop(f.core);
+    let (core, [writer, reviewer]) = assemble(dir.path(), &[], &[]);
+    f = Fixture {
+        core,
+        writer,
+        reviewer,
+        dir,
+    };
+    assert_eq!(f.phase(), ReviewLoopPhase::Fixing);
+    f.ends_with(&[ReviewState::Findings]).await;
+    f.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_round_that_cannot_start_gets_a_row_of_its_own() {
+    let f = Fixture::new(2, &[Turn::Write("one\n")], &[CLEAN]).await;
+    f.send("Say one");
+    f.ends_with(&[ReviewState::Clean]).await;
+    let loops = &f.core.review_loops;
+    let turn = loops.turn_of("chat");
+    let held = turn.lock().await;
+    let mut record = loops.record("chat").unwrap();
+    record.at = Position {
+        stage: Stage::Checking,
+        round: 2,
+    };
+    loops.commit(record).unwrap();
+    loops.fail("chat", "No agent here can review");
+    drop(held);
+    let rows = f
+        .ends_with(&[ReviewState::Clean, ReviewState::Failed])
+        .await;
+    assert_eq!((rows[0].round, rows[1].round), (1, 2));
+    f.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deleted_chat_takes_its_loop_along() {
+    let f = Fixture::new(2, &[], &[]).await;
+    assert!(f.core.review_loops.record("chat").is_some());
+    f.core.workspace.delete_chat("chat").unwrap();
+    f.until("the loop to go", |f| {
+        f.core.review_loops.record("chat").is_none()
+    })
+    .await;
     f.core.shutdown().await;
 }
 

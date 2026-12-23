@@ -2,17 +2,19 @@
 //! conversation of the same thread, and blocking findings go back to the
 //! writer, up to a round limit (`internal-docs/review-loop.md`).
 //!
-//! One task owns every loop. It wakes on session changes, reads what the
-//! transcripts say happened, and asks [`machine`] what follows. Each step is
-//! saved before it is carried out and uses fixed message ids, so a restart in
-//! the middle repeats a step at most into the same message.
+//! One task owns every loop. It wakes when a session, a chat's queue or a loop
+//! changes, looks at the chats concerned, and asks [`machine`] what follows.
+//! A transcript is read only once the turn waited for is no longer running.
+//! Each step is saved before it is carried out and uses fixed message ids, so
+//! a restart in the middle repeats a step at most into the same message.
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+use futures::{StreamExt, stream::FuturesUnordered};
 use serde::{Deserialize, Serialize};
-use tokio::sync::{Notify, watch};
+use tokio::sync::{Notify, broadcast::error::RecvError, watch};
 use tokio_util::sync::CancellationToken;
 use zuse_doc::{SessionCommandPayload, SessionCommandStatus};
 use zuse_model::{MessagePart, MessageRole, MessageStatus, SessionMessageEntry};
@@ -34,8 +36,8 @@ mod prompt;
 #[cfg(test)]
 mod tests;
 
-/// How often an active loop is looked at without a session change.
-const TICK: Duration = Duration::from_secs(1);
+/// How soon findings are offered again to a chat that looked free but was not.
+const RETRY: Duration = Duration::from_secs(1);
 /// How long a turn may be missing before the loop gives up on it: a restart
 /// resumes an interrupted turn well within this.
 const MISSING_TURN: Duration = Duration::from_secs(60);
@@ -128,13 +130,23 @@ impl Record {
             phase: match self.at.stage {
                 Stage::Idle => ReviewLoopPhase::Idle,
                 Stage::Checking | Stage::Reviewing => ReviewLoopPhase::Reviewing,
-                Stage::Fixing => ReviewLoopPhase::Fixing,
+                Stage::Returning | Stage::Fixing => ReviewLoopPhase::Fixing,
             },
             round: self.at.round,
             automatic_reviewer: self.automatic.clone(),
             reviewer_chat_id: self.reviewer_chat_id.clone(),
             unavailable: None,
         }
+    }
+
+    /// Names the round's row, and its first message to the reviewer.
+    fn round_key(&self) -> String {
+        crate::chat_runtime::key(&[
+            &self.chat_id,
+            self.seen_turn.as_deref().unwrap_or_default(),
+            &self.at.round.to_string(),
+            "review",
+        ])
     }
 }
 
@@ -233,11 +245,12 @@ struct Inner {
     repos: Repos,
     registry: Arc<HarnessRegistry>,
     chats: ChatRuntime,
-    /// Held for every step and every request, so a Stop never lands between
-    /// a step's decision and its effect.
-    turn: tokio::sync::Mutex<()>,
+    /// By chat, held for every step and every request, so a Stop never lands
+    /// between a step's decision and its effect.
+    turns: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     wake: Arc<Notify>,
-    /// Since when an active loop's turn has been missing (see [`MISSING_TURN`]).
+    /// Since when an active loop's turn has been missing without a break (see
+    /// [`MISSING_TURN`]).
     missing: Mutex<HashMap<String, Instant>>,
     /// Loops that were active when this engine started, until their turn is
     /// accounted for: quitting ends a turn just as a person's Stop does.
@@ -252,14 +265,40 @@ pub struct ReviewLoops {
 
 /// How the turn answering one message stands.
 enum Turn {
-    /// The message is not in the transcript yet.
+    /// The message is not in the transcript.
     Absent,
-    Running,
-    /// Not running and unanswered, or cut short by a restart that resumes it.
+    /// Unanswered, or cut short by a restart that resumes it.
     Missing,
     Done(String),
     Failed(String),
     Stopped,
+}
+
+/// What a look at the chats found.
+struct Seen {
+    event: Event,
+    review: Option<prompt::Review>,
+    diff: Option<crate::DiffSnapshot>,
+}
+
+impl From<Event> for Seen {
+    fn from(event: Event) -> Self {
+        Self {
+            event,
+            review: None,
+            diff: None,
+        }
+    }
+}
+
+/// When a chat is looked at again after a step.
+enum Next {
+    /// When a turn, a message or a request changes something.
+    OnChange,
+    /// Its finished turn waits for what the person has queued.
+    HeldBack,
+    /// Its chat is free, yet did not take the findings.
+    Retry,
 }
 
 impl ReviewLoops {
@@ -292,7 +331,7 @@ impl ReviewLoops {
                 repos,
                 registry,
                 chats,
-                turn: tokio::sync::Mutex::new(()),
+                turns: Mutex::default(),
                 wake: Arc::default(),
                 missing: Mutex::default(),
                 carried: Mutex::new(carried),
@@ -306,6 +345,9 @@ impl ReviewLoops {
         let cancel = self.inner.shutdown.clone();
         let wake = self.inner.wake.clone();
         let mut sessions = self.inner.sessions.watch_sessions();
+        let mut chats = self.inner.workspace.watch_chats();
+        let mut documents = self.inner.docs.document_changes();
+        chats.mark_changed();
         tokio::spawn(async move {
             let completed = |rows: &[Session]| -> HashMap<String, Option<String>> {
                 rows.iter()
@@ -313,39 +355,170 @@ impl ReviewLoops {
                     .collect()
             };
             let mut seen = completed(&sessions.borrow_and_update());
-            // Chats whose writer finished a turn nobody looked at yet.
-            let mut finished = HashSet::new();
+            // Chats to look at, and whether their agent just finished a turn.
+            let mut due: HashMap<String, bool> = HashMap::new();
+            let mut held: HashSet<String> = HashSet::new();
+            let mut retry = false;
+            // One step at a time for each chat; no chat waits for another's.
+            let mut stepping: HashSet<String> = HashSet::new();
+            let mut steps = FuturesUnordered::new();
+            let mut look = true;
             loop {
                 let Some(inner) = weak.upgrade() else { return };
                 let service = Self { inner };
-                for chat in service.due(&finished) {
-                    if cancel.is_cancelled() {
-                        return;
-                    }
-                    let _turn = service.inner.turn.lock().await;
-                    if let Err(error) = service.advance(&chat).await {
-                        tracing::warn!(chat = %chat, %error, "review loop step failed");
-                        service.fail(&chat, &error.to_string());
+                if std::mem::take(&mut look) {
+                    for chat in service.active().into_iter().chain(held.iter().cloned()) {
+                        due.entry(chat).or_default();
                     }
                 }
-                finished.retain(|chat| service.held_back(chat));
-                let busy =
-                    !finished.is_empty() || service.store().records.values().any(Record::active);
+                due.retain(|chat, finished| {
+                    if !stepping.insert(chat.clone()) {
+                        return true;
+                    }
+                    let (service, chat, finished) = (service.clone(), chat.clone(), *finished);
+                    let id = chat.clone();
+                    let step = tokio::spawn(async move { service.step(&id, finished).await });
+                    steps.push(async move { (chat, step.await) });
+                    false
+                });
+                let wait = retry.then_some(RETRY).into_iter();
+                let wait = wait.chain(service.grace()).min();
                 // Waiting must not keep a retired engine alive.
                 drop(service);
                 tokio::select! {
-                    _ = cancel.cancelled() => return,
-                    _ = wake.notified() => {}
-                    _ = tokio::time::sleep(TICK), if busy => {}
-                    changed = sessions.changed() => if changed.is_err() { return },
-                }
-                for (chat, turn) in completed(&sessions.borrow_and_update()) {
-                    if turn.is_some() && seen.insert(chat.clone(), turn.clone()) != Some(turn) {
-                        finished.insert(chat);
+                    _ = cancel.cancelled() => {
+                        while steps.next().await.is_some() {}
+                        return;
+                    }
+                    Some((chat, next)) = steps.next() => {
+                        stepping.remove(&chat);
+                        held.remove(&chat);
+                        match next {
+                            Ok(Next::HeldBack) => { held.insert(chat); }
+                            Ok(Next::Retry) => retry = true,
+                            Ok(Next::OnChange) => {}
+                            Err(error) => tracing::warn!(chat = %chat, %error, "review loop step died"),
+                        }
+                    }
+                    _ = wake.notified() => look = true,
+                    _ = tokio::time::sleep(wait.unwrap_or_default()), if wait.is_some() => {
+                        retry = false;
+                        look = true;
+                    }
+                    changed = sessions.changed() => {
+                        if changed.is_err() { return }
+                        for (chat, turn) in completed(&sessions.borrow_and_update()) {
+                            if turn.is_some() && seen.insert(chat.clone(), turn.clone()) != Some(turn) {
+                                due.insert(chat, true);
+                            }
+                        }
+                        look = true;
+                    }
+                    changed = documents.recv() => match changed {
+                        Ok(document) => {
+                            let Some(inner) = weak.upgrade() else { return };
+                            let service = Self { inner };
+                            if held.contains(&document) || service.waits_on(&document) {
+                                look = true;
+                            }
+                        }
+                        Err(RecvError::Lagged(_)) => look = true,
+                        Err(RecvError::Closed) => return,
+                    },
+                    changed = chats.changed() => {
+                        if changed.is_err() { return }
+                        let ids: HashSet<String> =
+                            chats.borrow_and_update().iter().map(|c| c.id.clone()).collect();
+                        let Some(inner) = weak.upgrade() else { return };
+                        for chat in (Self { inner }).without_chat(&ids) {
+                            due.entry(chat).or_default();
+                        }
                     }
                 }
             }
         });
+    }
+
+    /// One look at `chat`, taking every step that is due.
+    async fn step(&self, chat: &str, finished: bool) -> Next {
+        let turn = self.turn_of(chat);
+        let _turn = turn.lock().await;
+        if self.adopt(chat).await.is_none() {
+            return Next::OnChange;
+        }
+        if let Err(error) = self.advance(chat, finished).await {
+            tracing::warn!(chat = %chat, %error, "review loop step failed");
+            self.fail(chat, &error.to_string());
+        }
+        match self.record(chat) {
+            Some(r) if r.at.stage == Stage::Returning && self.free(chat) => Next::Retry,
+            // What the person has queued starts a turn of its own, or is
+            // withdrawn.
+            Some(r)
+                if r.settings.enabled
+                    && !r.active()
+                    && !self.inner.sessions.turn_in_flight(chat)
+                    && !self.settled(chat) =>
+            {
+                Next::HeldBack
+            }
+            _ => Next::OnChange,
+        }
+    }
+
+    fn turn_of(&self, chat: &str) -> Arc<tokio::sync::Mutex<()>> {
+        lock(&self.inner.turns)
+            .entry(chat.to_owned())
+            .or_default()
+            .clone()
+    }
+
+    /// Time left of each short wait for a turn that should be there.
+    fn grace(&self) -> Vec<Duration> {
+        let left = |since: &Instant, window: Duration| {
+            window
+                .checked_sub(since.elapsed())
+                .map(|left| left + Duration::from_millis(1))
+        };
+        let missing = self.missing();
+        let carried = lock(&self.inner.carried);
+        missing
+            .values()
+            .filter_map(|since| left(since, MISSING_TURN))
+            .chain(
+                carried
+                    .values()
+                    .filter_map(|since| left(since, RESUME_WINDOW)),
+            )
+            .collect()
+    }
+
+    fn active(&self) -> Vec<String> {
+        self.store()
+            .records
+            .values()
+            .filter(|r| r.active())
+            .map(|r| r.chat_id.clone())
+            .collect()
+    }
+
+    /// Whether a change to this chat can matter to a loop. While its turn
+    /// runs it can't: the end of the turn is a session change.
+    fn waits_on(&self, chat: &str) -> bool {
+        let part = self.store().records.values().any(|r| {
+            r.active() && (r.chat_id == chat || r.reviewer_chat_id.as_deref() == Some(chat))
+        });
+        part && !self.inner.sessions.turn_in_flight(chat)
+    }
+
+    /// Loops whose chat is not among `chats` any more.
+    fn without_chat(&self, chats: &HashSet<String>) -> Vec<String> {
+        self.store()
+            .records
+            .keys()
+            .filter(|id| !chats.contains(*id))
+            .cloned()
+            .collect()
     }
 
     pub fn shutdown(&self) {
@@ -356,57 +529,34 @@ impl ReviewLoops {
         self.inner.updates.subscribe()
     }
 
-    /// Active loops, and enabled ones whose writer just finished.
-    fn due(&self, finished: &HashSet<String>) -> Vec<String> {
-        let mut due: Vec<String> = self
-            .store()
-            .records
-            .values()
-            .filter(|r| r.active())
-            .map(|r| r.chat_id.clone())
-            .collect();
-        for chat in finished {
-            if !due.contains(chat) && self.adopt(chat).is_some_and(|r| r.settings.enabled) {
-                due.push(chat.clone());
-            }
-        }
-        due
-    }
-
-    /// A finished turn waits while something the person sent is still to run:
-    /// that starts a turn of its own, or is withdrawn.
-    fn held_back(&self, chat: &str) -> bool {
-        self.record(chat)
-            .is_some_and(|r| r.settings.enabled && !r.active())
-            && !self.inner.sessions.turn_in_flight(chat)
-            && !self.settled(chat)
-    }
-
     /// The chat's loop; a new chat without one takes the saved default.
-    fn adopt(&self, chat_id: &str) -> Option<Record> {
-        if let Some(record) = self.store().records.get(chat_id) {
-            return Some(record.clone());
-        }
-        let defaults = self.store().defaults.clone();
+    async fn adopt(&self, chat_id: &str) -> Option<Record> {
+        let defaults = {
+            let store = self.store();
+            if let Some(record) = store.records.get(chat_id) {
+                return Some(record.clone());
+            }
+            store.defaults.clone()
+        };
+        let since = defaults.since.filter(|_| defaults.settings.enabled)?;
         let chat = self.inner.workspace.chat(chat_id).ok()??;
-        let covered = defaults.settings.enabled
-            && defaults.since.is_some_and(|since| {
-                // Chats keep whole milliseconds.
-                chat.created_at.timestamp_millis() >= since.timestamp_millis()
-            })
-            && self.refusal(&chat).is_none()
-            && !self.started_by_automation(chat_id);
-        if !covered {
+        // Chats keep whole milliseconds.
+        if chat.created_at.timestamp_millis() < since.timestamp_millis()
+            || self.refusal(&chat).is_some()
+            || self.started_by_automation(chat_id).await
+        {
             return None;
         }
-        let record = Record::new(chat_id, defaults.settings);
-        self.commit(record.clone()).ok()?;
-        Some(record)
+        // A choice made in the meantime stands.
+        if self.record(chat_id).is_none() {
+            self.commit(Record::new(chat_id, defaults.settings)).ok()?;
+        }
+        self.record(chat_id)
     }
 
     /// Scheduled work keeps to what its schedule asked for.
-    fn started_by_automation(&self, chat_id: &str) -> bool {
-        self.entries(chat_id).is_ok_and(|entries| {
+    async fn started_by_automation(&self, chat_id: &str) -> bool {
+        self.entries(chat_id).await.is_ok_and(|entries| {
             entries
                 .iter()
                 .any(|e| e.role == MessageRole::User && e.id.starts_with("automation-message:"))
@@ -454,6 +604,7 @@ impl ReviewLoops {
         let chat = self.chat(chat_id)?;
         let record = self
             .adopt(chat_id)
+            .await
             .unwrap_or_else(|| Record::new(chat_id, ReviewLoopSettings::default()));
         let mut status = record.status();
         status.unavailable = self.unavailable(&chat).await;
@@ -475,9 +626,11 @@ impl ReviewLoops {
             check_reviewer(&settings)?;
         }
         let automatic = self.automatic_reviewer(&chat).await;
-        let _turn = self.inner.turn.lock().await;
+        let turn = self.turn_of(chat_id);
+        let _turn = turn.lock().await;
         let mut record = self
             .adopt(chat_id)
+            .await
             .unwrap_or_else(|| Record::new(chat_id, ReviewLoopSettings::default()));
         if settings.enabled && !record.settings.enabled {
             // Only turns finished from now on are reviewed. A running one
@@ -485,7 +638,7 @@ impl ReviewLoops {
             record.seen_turn = if self.inner.sessions.turn_in_flight(chat_id) {
                 None
             } else {
-                last_reply(&self.entries(chat_id)?).map(|e| e.id.clone())
+                last_reply(&self.entries(chat_id).await?).map(|e| e.id.clone())
             };
         }
         let stop = !settings.enabled && record.active();
@@ -493,15 +646,16 @@ impl ReviewLoops {
         record.automatic = automatic;
         self.commit(record)?;
         if stop {
-            self.apply(chat_id, Event::Stop, None).await?;
+            self.apply(chat_id, Event::Stop.into()).await?;
         }
         self.status(chat_id)
     }
 
     /// End what the loop is doing now; the next change is reviewed again.
     pub async fn stop(&self, chat_id: &str) -> Result<ReviewLoopStatus, EngineError> {
-        let _turn = self.inner.turn.lock().await;
-        self.apply(chat_id, Event::Stop, None).await?;
+        let turn = self.turn_of(chat_id);
+        let _turn = turn.lock().await;
+        self.apply(chat_id, Event::Stop.into()).await?;
         self.status(chat_id)
     }
 
@@ -573,37 +727,32 @@ impl ReviewLoops {
 
     // --- Steps ---
 
-    /// Look at the chat and take every step that is due. The caller holds
-    /// `turn`.
-    async fn advance(&self, chat_id: &str) -> Result<(), EngineError> {
+    /// Look at the chat and take every step that is due. The caller holds the
+    /// chat's turn. `finished`: its agent completed a turn since the last look.
+    async fn advance(&self, chat_id: &str, finished: bool) -> Result<(), EngineError> {
         // Each pass takes at most one transition; a loop never takes more
         // than a few in a row without a turn in between.
         for _ in 0..4 {
             let Some(record) = self.record(chat_id) else {
                 return Ok(());
             };
-            let chat = match self.inner.workspace.chat(chat_id)? {
-                Some(chat) => chat,
-                None => {
-                    let mut store = self.store();
-                    store.forget(chat_id)?;
-                    self.inner.updates.send_replace(statuses(&store));
-                    return Ok(());
+            let Some(chat) = self.inner.workspace.chat(chat_id)? else {
+                if record.at.stage == Stage::Reviewing {
+                    self.stop_reviewer(&record).await;
                 }
+                return self.forget(chat_id);
             };
             if chat.archived || !self.inner.workspace.is_host(chat_id) {
-                return self.apply(chat_id, Event::Stop, None).await;
+                return self.apply(chat_id, Event::Stop.into()).await;
             }
-            let Some((event, review)) = self.observe_event(&record).await? else {
+            let Some(seen) = self.look(&record, finished).await? else {
                 return Ok(());
             };
             // A shutdown ends the turns too; the next start reads them.
             if self.inner.shutdown.is_cancelled() {
                 return Ok(());
             }
-            self.missing().remove(chat_id);
-            lock(&self.inner.carried).remove(chat_id);
-            self.apply(chat_id, event, review).await?;
+            self.apply(chat_id, seen).await?;
             if self.record(chat_id).as_ref() == Some(&record) {
                 return Ok(());
             }
@@ -612,21 +761,19 @@ impl ReviewLoops {
         Ok(())
     }
 
-    /// What happened since the last step, if anything did.
-    async fn observe_event(
-        &self,
-        record: &Record,
-    ) -> Result<Option<(Event, Option<prompt::Review>)>, EngineError> {
+    /// What happened since the last step, if anything did. This runs on every
+    /// change, so a transcript is read only when no turn is awaited.
+    async fn look(&self, record: &Record, finished: bool) -> Result<Option<Seen>, EngineError> {
         let chat_id = record.chat_id.as_str();
-        let entries = self.entries(chat_id)?;
-        let writing = self.inner.sessions.turn_in_flight(chat_id);
-        let person_wrote =
-            || writing || newest(&entries) != record.anchor.as_deref() || !self.settled(chat_id);
+        let sessions = &self.inner.sessions;
+        let writing = sessions.turn_in_flight(chat_id);
+        let person_writes = writing || !self.settled(chat_id);
         let event = match record.at.stage {
             Stage::Idle => {
-                if writing || !self.settled(chat_id) || !record.settings.enabled {
+                if person_writes || !record.settings.enabled {
                     return Ok(None);
                 }
+                let entries = self.entries(chat_id).await?;
                 let Some(reply) = last_reply(&entries) else {
                     return Ok(None);
                 };
@@ -640,50 +787,70 @@ impl ReviewLoops {
                     answers_findings: answers(&entries, record),
                 }
             }
+            Stage::Checking | Stage::Reviewing | Stage::Returning if person_writes => {
+                Event::PersonWrote
+            }
             Stage::Checking => {
-                if person_wrote() {
+                if self.wrote_since(record).await? {
                     Event::PersonWrote
                 } else {
-                    // Read in `apply`'s ReadDiff; reached only after a restart.
-                    return Ok(Some((self.read_diff(record).await?, None)));
+                    let diff = self.diff(chat_id).await?;
+                    return Ok(Some(Seen {
+                        event: Event::Diff {
+                            changed: diff.as_ref().is_some_and(|diff| !diff.files.is_empty()),
+                        },
+                        review: None,
+                        diff,
+                    }));
                 }
             }
             Stage::Reviewing => {
-                if person_wrote() {
-                    return Ok(Some((Event::PersonWrote, None)));
-                }
                 let (Some(reviewer), Some(command)) =
                     (&record.reviewer_chat_id, &record.review_command)
                 else {
-                    return Ok(Some((Event::ReviewFailed, None)));
+                    return Ok(Some(Event::ReviewFailed.into()));
                 };
+                // The review's own turn or one after it; either way there is
+                // nothing to read until it ends.
+                let running = sessions.turn_in_flight(reviewer);
+                if running {
+                    self.missing().remove(chat_id);
+                }
+                if (finished || !running) && self.wrote_since(record).await? {
+                    return Ok(Some(Event::PersonWrote.into()));
+                }
+                if running {
+                    return Ok(None);
+                }
                 if self.inner.workspace.chat(reviewer)?.is_none() {
                     self.explain(chat_id, "its conversation was deleted")?;
-                    return Ok(Some((Event::ReviewFailed, None)));
+                    return Ok(Some(Event::ReviewFailed.into()));
                 }
-                match self.turn(reviewer, message_id(command))? {
-                    Turn::Running => return Ok(None),
+                match turn(&self.entries(reviewer).await?, message_id(command)) {
                     Turn::Stopped | Turn::Failed(_) if self.carried(chat_id) => {
                         if self.resumes_soon(chat_id) {
                             return Ok(None);
                         }
-                        lock(&self.inner.carried).remove(chat_id);
                         let mut record = record.clone();
                         record.restarts += 1;
-                        self.start_review(record).await?;
+                        self.start_review(record, None).await?;
                         return Ok(None);
                     }
                     Turn::Absent | Turn::Missing => {
                         if let Some(reason) = self.refused(reviewer, &command.id)? {
                             self.explain(chat_id, &reason)?;
                             Event::ReviewFailed
-                        } else if self.gone(chat_id) {
-                            self.explain(chat_id, "the reviewer didn't answer")?;
-                            Event::ReviewFailed
                         } else {
-                            // Saved but perhaps never sent: the same id makes
-                            // sending again harmless.
-                            self.send_review(record).await?;
+                            match self.missed_for(chat_id) {
+                                // Saved but perhaps never sent: the same id
+                                // makes sending again harmless.
+                                None => self.send_review(record).await?,
+                                Some(time) if time > MISSING_TURN => {
+                                    self.explain(chat_id, "the reviewer didn't answer")?;
+                                    return Ok(Some(Event::ReviewFailed.into()));
+                                }
+                                Some(_) => {}
+                            }
                             return Ok(None);
                         }
                     }
@@ -694,8 +861,13 @@ impl ReviewLoops {
                     Turn::Stopped => Event::Stop,
                     Turn::Done(text) => match prompt::read_review(&text) {
                         Some(review) => {
-                            let blocking = !review.blocking.is_empty();
-                            return Ok(Some((Event::Reviewed { blocking }, Some(review))));
+                            return Ok(Some(Seen {
+                                event: Event::Reviewed {
+                                    blocking: !review.blocking.is_empty(),
+                                },
+                                review: Some(review),
+                                diff: None,
+                            }));
                         }
                         None => {
                             self.explain(chat_id, "the reviewer gave no verdict")?;
@@ -704,24 +876,47 @@ impl ReviewLoops {
                     },
                 }
             }
+            Stage::Returning => {
+                let Some(hand_back) = &record.hand_back else {
+                    return Ok(Some(Event::Stop.into()));
+                };
+                // Another conversation may be working in the same checkout.
+                if !self.free(chat_id) {
+                    return Ok(None);
+                }
+                let entries = self.entries(chat_id).await?;
+                let last = newest(&entries);
+                // Written by an earlier run that ended before it was sent.
+                let written = last == Some(hand_back.id.as_str());
+                if !written && last != record.anchor.as_deref() {
+                    Event::PersonWrote
+                } else {
+                    self.send_hand_back(record, hand_back, written).await?;
+                    return Ok(None);
+                }
+            }
             Stage::Fixing => {
                 let Some(hand_back) = &record.hand_back else {
-                    return Ok(Some((Event::Stop, None)));
+                    return Ok(Some(Event::Stop.into()));
                 };
-                match self.turn(chat_id, &hand_back.id)? {
-                    Turn::Absent if person_wrote() => Event::PersonWrote,
-                    Turn::Absent => {
-                        self.send_hand_back(record, hand_back).await?;
-                        return Ok(None);
-                    }
-                    Turn::Running => return Ok(None),
-                    Turn::Missing if self.gone(chat_id) => Event::Stop,
-                    Turn::Missing => return Ok(None),
+                if writing {
+                    self.missing().remove(chat_id);
+                    return Ok(None);
+                }
+                let entries = self.entries(chat_id).await?;
+                match turn(&entries, &hand_back.id) {
+                    Turn::Missing => match self.missed_for(chat_id) {
+                        Some(time) if time > MISSING_TURN => {
+                            self.keep_findings(chat_id, &hand_back.shown);
+                            Event::Stop
+                        }
+                        _ => return Ok(None),
+                    },
                     Turn::Failed(_) | Turn::Stopped if self.resumes_soon(chat_id) => {
                         return Ok(None);
                     }
                     Turn::Failed(_) | Turn::Stopped if answers(&entries, record) => Event::Stop,
-                    _ if writing || !self.settled(chat_id) => return Ok(None),
+                    _ if person_writes => return Ok(None),
                     _ if answers(&entries, record) => Event::TurnDone {
                         answers_findings: true,
                     },
@@ -730,19 +925,27 @@ impl ReviewLoops {
                 }
             }
         };
-        Ok(Some((event, None)))
+        Ok(Some(event.into()))
+    }
+
+    /// Whether anything but the loop's rows was added since the step began.
+    async fn wrote_since(&self, record: &Record) -> Result<bool, EngineError> {
+        let entries = self.entries(&record.chat_id).await?;
+        Ok(newest(&entries) != record.anchor.as_deref())
     }
 
     /// Take one transition: save it, then carry out its action.
-    async fn apply(
-        &self,
-        chat_id: &str,
-        event: Event,
-        review: Option<prompt::Review>,
-    ) -> Result<(), EngineError> {
+    async fn apply(&self, chat_id: &str, seen: Seen) -> Result<(), EngineError> {
+        let Seen {
+            event,
+            review,
+            diff,
+        } = seen;
         let Some(mut record) = self.record(chat_id) else {
             return Ok(());
         };
+        self.missing().remove(chat_id);
+        lock(&self.inner.carried).remove(chat_id);
         let was = record.at;
         let (at, action) = step(was, record.settings.max_rounds, event);
         record.at = at;
@@ -753,7 +956,7 @@ impl ReviewLoops {
             row.round.notes = count(&review.notes);
         }
         if let Event::TurnDone { answers_findings } = event {
-            let entries = self.entries(chat_id)?;
+            let entries = self.entries(chat_id).await?;
             record.seen_turn = last_reply(&entries).map(|e| e.id.clone());
             record.anchor = newest(&entries).map(str::to_owned);
             if !answers_findings {
@@ -765,11 +968,11 @@ impl ReviewLoops {
         match action {
             // The next pass of `advance` reads the diff, so a restart does too.
             Action::None | Action::ReadDiff => self.commit(record)?,
-            Action::Review => self.start_review(record).await?,
+            Action::Review => self.start_review(record, diff).await?,
             Action::HandBack => {
                 let review = review.unwrap_or_default();
                 if let Some(row) = &mut record.row {
-                    row.round.state = ReviewState::Findings;
+                    row.round.state = ReviewState::Found;
                     let findings = prompt::findings_text(&review.blocking);
                     record.hand_back = Some(HandBack {
                         id: crate::chat_runtime::key(&[&row.id, "findings"]),
@@ -784,23 +987,21 @@ impl ReviewLoops {
                 if let Some(row) = &mut record.row {
                     row.round.state = state;
                     if state == ReviewState::CapReached && was.stage == Stage::Checking {
-                        row.round.detail = Some("the writer changed nothing".into());
+                        row.round.detail = Some("the agent changed nothing".into());
                     }
                 }
                 self.commit(record.clone())?;
                 self.write_row(&record)?;
-                if let Some(review) = review
-                    && state == ReviewState::CapReached
+                // Nobody handed these over, and the next message may well be
+                // "fix the rest".
+                if was.stage == Stage::Returning
+                    && let Some(hand_back) = &record.hand_back
                 {
-                    // Nobody handed these over, and the next message may well
-                    // be "fix the rest".
-                    self.inner.chats.keep_for_next_turn(
-                        chat_id,
-                        format!(
-                            "A second model reviewed your last change and these problems are left:\n\n{}",
-                            prompt::findings_text(&review.blocking)
-                        ),
-                    );
+                    self.keep_findings(chat_id, &hand_back.shown);
+                } else if state == ReviewState::CapReached
+                    && let Some(review) = review
+                {
+                    self.keep_findings(chat_id, &prompt::findings_text(&review.blocking));
                 }
                 if was.stage == Stage::Reviewing
                     && matches!(state, ReviewState::Stopped | ReviewState::Interrupted)
@@ -812,13 +1013,13 @@ impl ReviewLoops {
         Ok(())
     }
 
-    async fn read_diff(&self, record: &Record) -> Result<Event, EngineError> {
-        Ok(Event::Diff {
-            changed: self
-                .diff(&record.chat_id)
-                .await?
-                .is_some_and(|diff| !diff.files.is_empty()),
-        })
+    fn keep_findings(&self, chat_id: &str, findings: &str) {
+        self.inner.chats.keep_for_next_turn(
+            chat_id,
+            format!(
+                "A second model reviewed your last change and these problems are left:\n\n{findings}"
+            ),
+        );
     }
 
     async fn diff(&self, chat_id: &str) -> Result<Option<crate::DiffSnapshot>, EngineError> {
@@ -830,13 +1031,19 @@ impl ReviewLoops {
             .map(Some)
     }
 
-    /// Save this round's review, write its row and send it.
-    async fn start_review(&self, mut record: Record) -> Result<(), EngineError> {
+    /// Save this round's review, write its row and send it. `diff` is the
+    /// turn's, when it was just read.
+    async fn start_review(
+        &self,
+        mut record: Record,
+        diff: Option<crate::DiffSnapshot>,
+    ) -> Result<(), EngineError> {
         let chat = self.chat(&record.chat_id)?;
-        let diff = self
-            .diff(&record.chat_id)
-            .await?
-            .ok_or_else(|| other("The turn's changes are no longer available"))?;
+        let diff = match diff {
+            Some(diff) => Some(diff),
+            None => self.diff(&record.chat_id).await?,
+        }
+        .ok_or_else(|| other("The turn's changes are no longer available"))?;
         let reviewer = match &record.settings.reviewer {
             Some(reviewer) => reviewer.clone(),
             None => {
@@ -848,7 +1055,7 @@ impl ReviewLoops {
             }
         };
         let reviewer_chat = self.prepare_reviewer(&record, &chat, &reviewer).await?;
-        let entries = self.entries(&record.chat_id)?;
+        let entries = self.entries(&record.chat_id).await?;
         let prompt = prompt::review_request(
             record.at.round,
             record.settings.max_rounds,
@@ -860,9 +1067,7 @@ impl ReviewLoops {
                 truncated: diff.truncated,
             },
         );
-        let turn = record.seen_turn.clone().unwrap_or_default();
-        let round = record.at.round.to_string();
-        let row = crate::chat_runtime::key(&[&record.chat_id, &turn, &round, "review"]);
+        let row = record.round_key();
         let id = match record.restarts {
             0 => row.clone(),
             n => crate::chat_runtime::key(&[&row, &n.to_string()]),
@@ -901,6 +1106,9 @@ impl ReviewLoops {
         });
         self.commit(record.clone())?;
         self.write_row(&record)?;
+        lock(&self.inner.carried).remove(&record.chat_id);
+        self.missing()
+            .insert(record.chat_id.clone(), Instant::now());
         self.send_review(&record).await
     }
 
@@ -971,11 +1179,15 @@ impl ReviewLoops {
         else {
             return Ok(());
         };
-        let shown = format!(
-            "Review round {} of {}",
-            row.round.round, row.round.max_rounds
-        );
-        self.write_message(chat, message_id, &request.prompt, shown)?;
+        let shown = format!("Review {} of {}", row.round.round, row.round.max_rounds);
+        if !self
+            .entries(chat)
+            .await?
+            .iter()
+            .any(|e| &e.id == message_id)
+        {
+            self.write_message(chat, message_id, &request.prompt, shown, true)?;
+        }
         self.inner
             .docs
             .admit_computer_command(chat, command.clone())
@@ -984,8 +1196,16 @@ impl ReviewLoops {
 
     /// Give the writer the findings as soon as the chat is idle. It goes the
     /// way CI repair does, so nothing the person sends or stops is overtaken.
-    async fn send_hand_back(&self, record: &Record, back: &HandBack) -> Result<(), EngineError> {
+    async fn send_hand_back(
+        &self,
+        record: &Record,
+        back: &HandBack,
+        written: bool,
+    ) -> Result<(), EngineError> {
         let chat = self.chat(&record.chat_id)?;
+        if chat.config.as_ref().is_some_and(|config| config.plan) {
+            return Err(other("the chat is in Plan mode"));
+        }
         let cwd = chat
             .cwd
             .as_deref()
@@ -1005,10 +1225,34 @@ impl ReviewLoops {
                 branch,
                 &back.prompt,
                 &back.id,
-                || self.write_message(&chat.id, &back.id, &back.prompt, back.shown.clone()),
+                || {
+                    if !written {
+                        self.write_message(
+                            &chat.id,
+                            &back.id,
+                            &back.prompt,
+                            back.shown.clone(),
+                            false,
+                        )?;
+                    }
+                    self.returned(&chat.id)
+                },
             )
             .await?;
         Ok(())
+    }
+
+    /// The findings are on their way: only now does the row say so.
+    fn returned(&self, chat_id: &str) -> Result<(), EngineError> {
+        let Some(mut record) = self.record(chat_id) else {
+            return Ok(());
+        };
+        record.at = step(record.at, record.settings.max_rounds, Event::Returned).0;
+        if let Some(row) = &mut record.row {
+            row.round.state = ReviewState::Findings;
+        }
+        self.commit(record.clone())?;
+        self.write_row(&record)
     }
 
     async fn stop_reviewer(&self, record: &Record) {
@@ -1028,7 +1272,8 @@ impl ReviewLoops {
         }
     }
 
-    /// A step that could not be carried out ends the loop with its reason.
+    /// A step that could not be carried out ends the loop with its reason, on
+    /// the row of the round it belongs to.
     fn fail(&self, chat_id: &str, reason: &str) {
         let Some(mut record) = self.record(chat_id) else {
             return;
@@ -1036,31 +1281,41 @@ impl ReviewLoops {
         if !record.active() {
             return;
         }
-        let mut row = record.row.take().unwrap_or_else(|| Row {
-            id: format!("review:{}", record.seen_turn.as_deref().unwrap_or(chat_id)),
-            round: ReviewRound {
-                round: record.at.round,
-                max_rounds: record.settings.max_rounds,
-                reviewer: record
-                    .settings
-                    .reviewer
-                    .clone()
-                    .or_else(|| record.automatic.clone())
-                    .unwrap_or_else(|| Reviewer {
-                        harness: self.inner.docs.harness_for(chat_id),
-                        model: None,
-                        reasoning: None,
-                    }),
-                reviewer_chat_id: record.reviewer_chat_id.clone().unwrap_or_default(),
-                state: ReviewState::Failed,
-                findings: 0,
-                notes: 0,
-                detail: None,
-            },
-        });
-        record.at.stage = Stage::Idle;
-        row.round.state = ReviewState::Failed;
+        let kept = record.row.take();
+        let mut row = kept
+            .filter(|row| row.round.round == record.at.round)
+            .unwrap_or_else(|| Row {
+                id: format!("review:{}", record.round_key()),
+                round: ReviewRound {
+                    round: record.at.round,
+                    max_rounds: record.settings.max_rounds,
+                    reviewer: record
+                        .settings
+                        .reviewer
+                        .clone()
+                        .or_else(|| record.automatic.clone())
+                        .unwrap_or_else(|| Reviewer {
+                            harness: self.inner.docs.harness_for(chat_id),
+                            model: None,
+                            reasoning: None,
+                        }),
+                    reviewer_chat_id: record.reviewer_chat_id.clone().unwrap_or_default(),
+                    state: ReviewState::Failed,
+                    findings: 0,
+                    notes: 0,
+                    detail: None,
+                },
+            });
+        // The review itself is done once there are findings to send.
+        row.round.state = match (record.at.stage, &record.hand_back) {
+            (Stage::Returning | Stage::Fixing, Some(hand_back)) => {
+                self.keep_findings(chat_id, &hand_back.shown);
+                ReviewState::Stopped
+            }
+            _ => ReviewState::Failed,
+        };
         row.round.detail = Some(first_line(reason));
+        record.at.stage = Stage::Idle;
         record.row = Some(row);
         let saved = self
             .commit(record.clone())
@@ -1071,34 +1326,6 @@ impl ReviewLoops {
     }
 
     // --- Reading and writing the chats ---
-
-    fn turn(&self, chat: &str, message: &str) -> Result<Turn, EngineError> {
-        let entries = self.entries(chat)?;
-        let Some(at) = entries.iter().position(|e| e.id == message) else {
-            return Ok(Turn::Absent);
-        };
-        let rest = &entries[at + 1..];
-        let next = rest.iter().position(|e| e.role == MessageRole::User);
-        let answer: Vec<_> = rest[..next.unwrap_or(rest.len())]
-            .iter()
-            .filter(|e| e.role == MessageRole::Assistant)
-            .collect();
-        if next.is_none() && self.inner.sessions.turn_in_flight(chat) {
-            return Ok(Turn::Running);
-        }
-        let Some(last) = answer.last() else {
-            return Ok(Turn::Missing);
-        };
-        Ok(match (last.status, error_of(last)) {
-            (Some(MessageStatus::Streaming), _) => Turn::Missing,
-            (Some(MessageStatus::Aborted), Some(error)) if error.ends_with(RESUMING) => {
-                Turn::Missing
-            }
-            (Some(MessageStatus::Aborted), None) => Turn::Stopped,
-            (_, Some(error)) => Turn::Failed(first_line(error)),
-            _ => Turn::Done(text_of(last)),
-        })
-    }
 
     /// Why the reviewer's turn never ran, if it was turned away.
     fn refused(&self, chat: &str, command: &str) -> Result<Option<String>, EngineError> {
@@ -1115,13 +1342,21 @@ impl ReviewLoops {
             .map(|c| c.resolution.unwrap_or_else(|| "it was turned away".into())))
     }
 
-    /// Whether the awaited turn has been missing for too long.
-    fn gone(&self, chat: &str) -> bool {
-        self.missing()
-            .entry(chat.to_owned())
-            .or_insert_with(Instant::now)
-            .elapsed()
-            > MISSING_TURN
+    /// How long the awaited turn has been missing; `None` the first time.
+    fn missed_for(&self, chat: &str) -> Option<Duration> {
+        use std::collections::hash_map::Entry;
+        match self.missing().entry(chat.to_owned()) {
+            Entry::Occupied(since) => Some(since.get().elapsed()),
+            Entry::Vacant(slot) => {
+                slot.insert(Instant::now());
+                None
+            }
+        }
+    }
+
+    /// Whether the chat would take the findings now.
+    fn free(&self, chat: &str) -> bool {
+        self.inner.docs.ci_repair_idle(chat).unwrap_or(false)
     }
 
     fn carried(&self, chat: &str) -> bool {
@@ -1147,22 +1382,23 @@ impl ReviewLoops {
             })
     }
 
-    fn entries(&self, chat: &str) -> Result<Vec<SessionMessageEntry>, EngineError> {
-        self.inner.docs.chat_entries(chat)
+    /// The whole transcript, decoded away from the async workers.
+    async fn entries(&self, chat: &str) -> Result<Vec<SessionMessageEntry>, EngineError> {
+        let (docs, chat) = (self.inner.docs.clone(), chat.to_owned());
+        tokio::task::spawn_blocking(move || docs.chat_entries(&chat))
+            .await
+            .map_err(other)?
     }
 
-    /// A message no person typed, written once under `id`; the run that
-    /// follows uses it.
+    /// A message no person typed; the run that follows uses its `id`.
     fn write_message(
         &self,
         chat: &str,
         id: &str,
         prompt: &str,
         shown: String,
+        to_reviewer: bool,
     ) -> Result<(), EngineError> {
-        if self.entries(chat)?.iter().any(|e| e.id == id) {
-            return Ok(());
-        }
         self.push(
             chat,
             id,
@@ -1174,7 +1410,10 @@ impl ReviewLoops {
                 },
                 MessagePart::MessageSource {
                     id: "source".into(),
-                    source: MessageSource::Review { text: shown },
+                    source: MessageSource::Review {
+                        text: shown,
+                        to_reviewer,
+                    },
                 },
             ],
         )
@@ -1259,9 +1498,30 @@ impl ReviewLoops {
             return Ok(());
         }
         store.save(record)?;
-        self.inner.updates.send_replace(statuses(&store));
+        self.publish(&store);
         self.inner.wake.notify_one();
         Ok(())
+    }
+
+    /// The chat is gone, and its loop with it.
+    fn forget(&self, chat_id: &str) -> Result<(), EngineError> {
+        let mut store = self.store();
+        store.forget(chat_id)?;
+        self.publish(&store);
+        drop(store);
+        self.missing().remove(chat_id);
+        lock(&self.inner.carried).remove(chat_id);
+        lock(&self.inner.turns).remove(chat_id);
+        Ok(())
+    }
+
+    fn publish(&self, store: &Store) {
+        let next = statuses(store);
+        self.inner.updates.send_if_modified(|rows| {
+            let changed = *rows != next;
+            *rows = next;
+            changed
+        });
     }
 
     fn store(&self) -> MutexGuard<'_, Store> {
@@ -1279,8 +1539,14 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+/// Every loop that is on. A chat clients don't find here has none running.
 fn statuses(store: &Store) -> Vec<ReviewLoopStatus> {
-    let mut statuses: Vec<_> = store.records.values().map(Record::status).collect();
+    let mut statuses: Vec<_> = store
+        .records
+        .values()
+        .filter(|r| r.settings.enabled || r.active())
+        .map(Record::status)
+        .collect();
     statuses.sort_by(|a, b| a.chat_id.cmp(&b.chat_id));
     statuses
 }
@@ -1298,6 +1564,28 @@ fn message_id(command: &zuse_doc::SessionCommandEntry) -> &str {
     match &command.payload {
         SessionCommandPayload::Run { message_id, .. } => message_id,
         _ => &command.id,
+    }
+}
+
+/// How the turn answering `message` ended, once none is running.
+fn turn(entries: &[SessionMessageEntry], message: &str) -> Turn {
+    let Some(at) = entries.iter().position(|e| e.id == message) else {
+        return Turn::Absent;
+    };
+    let Some(last) = entries[at + 1..]
+        .iter()
+        .take_while(|e| e.role != MessageRole::User)
+        .filter(|e| e.role == MessageRole::Assistant)
+        .last()
+    else {
+        return Turn::Missing;
+    };
+    match (last.status, error_of(last)) {
+        (Some(MessageStatus::Streaming), _) => Turn::Missing,
+        (Some(MessageStatus::Aborted), Some(error)) if error.ends_with(RESUMING) => Turn::Missing,
+        (Some(MessageStatus::Aborted), None) => Turn::Stopped,
+        (_, Some(error)) => Turn::Failed(first_line(error)),
+        _ => Turn::Done(text_of(last)),
     }
 }
 

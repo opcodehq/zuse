@@ -103,6 +103,8 @@ pub struct ReviewLoopStatus {
 #[serde(rename_all = "camelCase")]
 pub enum ReviewState {
     Reviewing,
+    /// Findings wait until the writer's chat is free.
+    Found,
     /// Findings went back to the writer.
     Findings,
     /// Nothing blocking.
@@ -111,7 +113,7 @@ pub enum ReviewState {
     CapReached,
     /// The person stopped the loop.
     Stopped,
-    /// The person wrote to the chat while the review ran.
+    /// The person wrote to the chat before the findings were back in it.
     Interrupted,
     /// The review itself failed; `detail` says why.
     Failed,
@@ -145,28 +147,32 @@ impl ReviewRound {
             1 => ", 1 note".into(),
             n => format!(", {n} notes"),
         };
+        let detail = match &self.detail {
+            Some(detail) => format!(": {detail}"),
+            None => String::new(),
+        };
+        // Findings nobody has handled when the loop ends.
+        let left = match self.findings {
+            0 => String::new(),
+            n => format!(", {} left{notes}", findings(n)),
+        };
         match self.state {
             ReviewState::Reviewing => "Reviewing the change…".into(),
+            ReviewState::Found => {
+                format!("{} waiting to be sent{notes}", findings(self.findings))
+            }
             ReviewState::Findings => {
-                format!("{} sent to the writer{notes}", findings(self.findings))
+                format!("{} sent to the agent{notes}", findings(self.findings))
             }
             ReviewState::Clean => format!("Clean{notes}"),
             ReviewState::CapReached => format!(
-                "Stopped after {} round{}{}, {} left{notes}",
+                "Stopped after {} round{}{detail}{left}",
                 self.round,
                 if self.round == 1 { "" } else { "s" },
-                self.detail
-                    .as_ref()
-                    .map(|detail| format!(": {detail}"))
-                    .unwrap_or_default(),
-                findings(self.findings)
             ),
-            ReviewState::Stopped => "Stopped".into(),
-            ReviewState::Interrupted => "Stopped by your message".into(),
-            ReviewState::Failed => match &self.detail {
-                Some(detail) => format!("Review failed: {detail}"),
-                None => "Review failed".into(),
-            },
+            ReviewState::Stopped => format!("Stopped{detail}{left}"),
+            ReviewState::Interrupted => format!("Stopped by your message{left}"),
+            ReviewState::Failed => format!("Review failed{detail}"),
         }
     }
 }
@@ -196,7 +202,19 @@ mod tests {
         }))
         .unwrap();
         // Only findings are sent; the web client's test has the same words.
-        assert_eq!(round.summary(), "1 finding sent to the writer, 2 notes");
+        assert_eq!(round.summary(), "1 finding sent to the agent, 2 notes");
+        let ended = |state| ReviewRound {
+            state,
+            ..round.clone()
+        };
+        assert_eq!(
+            ended(ReviewState::Found).summary(),
+            "1 finding waiting to be sent, 2 notes"
+        );
+        assert_eq!(
+            ended(ReviewState::Interrupted).summary(),
+            "Stopped by your message, 1 finding left, 2 notes"
+        );
         let bare: SetReviewLoopRequest =
             serde_json::from_value(serde_json::json!({ "chatId": "c" })).unwrap();
         assert_eq!(bare.settings, ReviewLoopSettings::default());

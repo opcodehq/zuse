@@ -47,11 +47,21 @@ function agent() {
     const reviewing = args[args.indexOf("--permission-mode") + 1] === "plan";
     const size = prompt.includes("10 MB");
     const second = prompt.includes("round 2 of");
-    const fixing = !reviewing && prompt.includes("A second model reviewed your last change");
+    const fixing = !reviewing && prompt.includes("A second model reviewed your last change (round");
+    // Later requests; what they change and what the reviewer says matters less than how the round ends.
+    const later = [
+      ["Show upload progress", "  await send(file, { onProgress });\n", "`upload()` now reports progress.", "The callback is passed through."],
+      ["Log each upload", "  console.info(\"upload\");\n  await send(file);\n", "Each upload is now logged.", ""],
+      ["Log the file size too", "  console.info(\"upload\", file.size);\n  await send(file);\n", "The log now has the file size.", ""],
+      ["Use debug level", "  console.debug(\"upload\", file.size);\n  await send(file);\n", "The log is at debug level now.", "The log is quiet by default.\n\nVerdict: clean"],
+    ].filter(([asked]) => prompt.includes(asked)).at(-1);
     emit({ type: "system", subtype: "init", session_id: "fixture", model: "fixture", tools: [] });
-    await wait(reviewing ? 5000 : fixing ? 4000 : 800);
+    await wait(reviewing ? 6000 : fixing ? 4000 : 800);
     let reply;
-    if (reviewing && size) reply = second
+    if (later) {
+      if (!reviewing) writeFileSync("src/upload.ts", `export async function upload(file: File) {\n${later[1]}}\n`);
+      reply = later[reviewing ? 3 : 2];
+    } else if (reviewing && size) reply = second
       ? "The message is right now, but the limit still runs after the file is read.\n\n- [Blocking] src/upload.ts:2 Large files are read before the check. A 2 GB file still fills memory before it is refused. Check file.size first.\n\nVerdict: changes needed"
       : "I read the change and the callers of upload().\n\n- [Blocking] src/upload.ts:2 The limit uses 1000 instead of 1024. A 10 MB file is refused.\n- [Blocking] src/upload.ts:3 The error has no message. The person only sees that the upload failed.\n\nVerdict: changes needed";
     else if (reviewing) reply = second
@@ -107,45 +117,59 @@ try {
   page = await openBrowser(engine.url, { width: 1440, height: 900 });
   await page.waitFor(`window.__zuse?.state.connection.kind === "connected" && window.__zuse.state.workspaceSynced && window.__zuse.state.spaces["photo-app"]`);
   await page.waitFor(`!!document.querySelector(".cmp-input") && !!document.querySelector(".cmp-model-label")`);
+  const chip = '.cmp-chip[aria-label^="Review loop"]';
+  const item = `[...document.querySelectorAll(".cmp-menu-row")].find((e) => e.querySelector(".cmp-menu-title")?.textContent === "Review loop")`;
+  await page.press('.cmp-key[aria-label="Add to message"]');
+  await page.waitFor(`(${item})?.hasAttribute("data-disabled") && (${item}).textContent.includes("Needs a Git project")`);
+  await page.key("Escape", "Escape", 27);
+  await page.waitFor(`!(${item})`);
   await pressText(".cmp-tray-chip", "No project");
   await pressText(".cmp-menu-row", "photo-app");
   await page.waitFor(`window.__zuse.view.draftProjectPath === ${q(project)}`);
 
-  // Turning it on, and choosing who reviews.
+  // Turning it on, and what it can be set to.
   await page.press('.cmp-key[aria-label="Add to message"]');
-  await page.waitFor(`[...document.querySelectorAll(".cmp-menu-title")].some((e) => e.textContent === "Review loop")`);
+  await page.waitFor(`!!(${item})`);
   await shot("turn-it-on-in-the-add-menu");
   await pressText(".cmp-menu-row", "Review loop");
+  await page.waitFor(`!!document.querySelector(${q(chip)})`);
+  await settle();
+  assert.equal(await page.eval(`!!document.querySelector(".review-menu")`), false, "turning it on opens no menu");
+  await page.press(chip);
   await page.waitFor(`!!document.querySelector(".review-menu")`);
   await shot("reviewer-and-rounds");
+  await page.press(chip);
+  await page.waitFor(`!document.querySelector(".review-menu")`);
+
+  // Findings, then clean, with the reviewer left on Automatic.
+  await send("Retry failed uploads up to three times");
+  await lastRow("Reviewing the change…");
+  await page.press(chip);
+  await page.waitFor(`document.querySelector(".review-menu")?.textContent.includes("Stop this review")`);
+  await shot("stop-or-turn-off-while-it-runs");
   await page.press(".review-menu .model-select-trigger");
   await page.waitFor(`document.querySelectorAll(".model-select-row").length > 1`);
   await shot("choose-the-reviewer");
-  await pressText(".model-select-row", "Sonnet");
-  await page.waitFor(`document.querySelector(".review-menu .model-select-trigger")?.textContent.includes("Sonnet")`);
+  const list = await page.eval(`(({ top, bottom }) => ({ top, bottom }))(document.querySelector(".model-select-popover").getBoundingClientRect())`);
+  assert.ok(list.top >= 0 && list.bottom <= 900, "the reviewer list stays in the window");
   // The model list finishes closing first; until then Escape is its own.
+  await page.key("Escape", "Escape", 27);
   await settle();
   await page.key("Escape", "Escape", 27);
   await page.waitFor(`!document.querySelector(".review-menu")`);
-
-  // Findings, then clean.
-  await send("Retry failed uploads up to three times");
-  await lastRow("Reviewing the change…");
-  await shot("review-starts-after-the-change");
-  await page.press('.cmp-chip[aria-label^="Review loop"]');
-  await page.waitFor(`document.querySelector(".review-menu")?.textContent.includes("Stop this review")`);
-  await shot("stop-or-turn-off-while-it-runs");
-  await page.press('.cmp-chip[aria-label^="Review loop"]');
-  await lastRow("1 finding sent to the writer, 1 note");
+  await lastRow("1 finding sent to the agent, 1 note");
   await page.waitFor(`document.querySelector('.cmp-chip[aria-label^="Review loop"] .cmp-chip-text')?.textContent === "Fixing 1 of 2"`);
-  await shot("findings-go-back-to-the-writer");
+  await shot("findings-go-back-to-the-agent");
   await lastRow("Clean");
   const chat = await page.eval(`window.__zuse.view.selectedChatId`);
   assert.deepEqual(await page.eval(`(${rows}).length`), 2);
   await shot("clean-after-the-fix");
   const theme = await page.eval(`document.documentElement.dataset.theme ?? ""`);
   await page.eval(`document.documentElement.dataset.theme = ${q(theme === "light" ? "dark" : "light")}; true`);
-  await shot("clean-after-the-fix-other-theme");
+  await page.press(chip);
+  await page.waitFor(`!!document.querySelector(".review-menu")`);
+  await shot("other-theme");
+  await page.press(chip);
   await page.eval(`document.documentElement.dataset.theme = ${q(theme)}; true`);
 
   // The reviewer's own conversation.
@@ -164,13 +188,29 @@ try {
   await lastRow("Stopped after 2 rounds, 1 finding left", 60000);
   await shot("stopped-at-the-limit");
 
+  // The other ways a round ends.
+  await send("Show upload progress");
+  await lastRow("Review failed: the reviewer gave no verdict");
+  await send("Log each upload");
+  await lastRow("Reviewing the change…");
+  await page.press(chip);
+  await pressText(".review-menu .cmp-menu-row", "Stop this review");
+  await lastRow("Stopped");
+  await send("Log the file size too");
+  await lastRow("Reviewing the change…");
+  await send("Use debug level for these logs");
+  await lastRow("Clean");
+  assert.deepEqual((await page.eval(rows)).slice(-4).map((text) => text.split(" · ")[1]), ["Review failed: the reviewer gave no verdict", "Stopped", "Stopped by your message", "Clean"]);
+  await shot("failed-and-stopped-reviews");
+
   // The default for new chats.
   await page.eval(`window.__zuse.navigate?.({ kind: "settings" }); true`);
   if (!(await page.eval(`!!document.querySelector(".st-title, .st-nav")`))) await page.key(",", "Comma", 188, 2);
   await pressText("nav a, nav button, .st-nav button, .st-nav a, [role=tab]", "Default models");
   await page.waitFor(`!!document.querySelector('.toggle[aria-label="Review loop"]')`);
+  await shot("default-off");
   await page.press('.toggle[aria-label="Review loop"]');
-  await page.waitFor(`document.querySelector('.toggle[aria-label="Review loop"]').getAttribute("aria-checked") === "true" && !!document.querySelector(".review-rounds")`);
+  await page.waitFor(`document.querySelector('.toggle[aria-label="Review loop"]').getAttribute("aria-checked") === "true" && !!document.querySelector('.st-segmented[aria-label="Rounds"]')`);
   await shot("default-for-new-chats");
   assert.equal((await engine.rpc("GetReviewLoopDefaults")).enabled, true);
   assert.deepEqual(page.errors.filter((e) => !/favicon/i.test(e)), [], "the page logs no errors");

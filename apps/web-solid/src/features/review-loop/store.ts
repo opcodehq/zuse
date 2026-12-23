@@ -32,6 +32,20 @@ const receive = (status: ReviewLoopStatus, observed: boolean) =>
     const known = draft.chats[status.chatId];
     draft.chats[status.chatId] = { ...status, unavailable: observed ? status.unavailable : known?.unavailable, automaticReviewer: status.automaticReviewer ?? known?.automaticReviewer };
   });
+/** The stream lists the loops that are on, so a chat it leaves out has none. */
+function follow(host: string, rows: ReviewLoopStatus[]) {
+  for (const row of rows) receive(row, false);
+  const on = new Set(rows.map(row => row.chatId));
+  setLoops(draft => {
+    for (const status of Object.values(draft.chats)) {
+      if (!status.enabled || on.has(status.chatId) || hostKey(state.chats[status.chatId]?.deviceId) !== host) continue;
+      status.enabled = false;
+      status.phase = "idle";
+    }
+  });
+}
+const readDefault = (host: string) =>
+  void rpc.call<ReviewLoopSettings>(M.GET_REVIEW_LOOP_DEFAULTS, target(host)).then(value => setLoops(draft => { draft.defaults[host] = value; }), () => {});
 
 createRoot(() => {
   // The automatic reviewer follows the writer's model, so a new choice asks again.
@@ -50,7 +64,7 @@ createRoot(() => {
       const chat = selectedChat();
       return [chat && !openCloud && supported(chat.deviceId) ? hostKey(chat.deviceId) : null, state.epoch, connected()] as const;
     },
-    ([host, , live]) => (host && live ? liveSubscribe<ReviewLoopStatus[]>(M.WATCH_REVIEW_LOOPS, target(host), rows => { for (const row of rows) receive(row, false); }) : undefined),
+    ([host, , live]) => (host && live ? liveSubscribe<ReviewLoopStatus[]>(M.WATCH_REVIEW_LOOPS, target(host), rows => follow(host, rows)) : undefined),
   );
   keyedWatch(
     () => {
@@ -58,7 +72,14 @@ createRoot(() => {
       return [!cloudTarget() && !openCloud && supported(device) ? hostKey(device) : null, state.epoch, connected()] as const;
     },
     ([host, , live]) => {
-      if (host && live) void rpc.call<ReviewLoopSettings>(M.GET_REVIEW_LOOP_DEFAULTS, target(host)).then(value => setLoops(draft => { draft.defaults[host] = value; }), () => {});
+      if (host && host !== "local" && live) readDefault(host);
+    },
+  );
+  // Settings shows this computer's default whatever the composer points at.
+  keyedWatch(
+    () => [supported(null), state.epoch, connected()] as const,
+    ([here, , live]) => {
+      if (here && live) readDefault("local");
     },
   );
 });

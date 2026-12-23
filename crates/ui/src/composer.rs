@@ -15636,6 +15636,7 @@ impl Render for Composer {
         let review_chip = self
             .review_loop
             .clone()
+            .filter(|chip| chip.read(cx).enabled())
             .map(|chip| div().flex_none().opacity(beneath_voice).child(chip));
         // Plugins: a quiet `size-7` icon key beside the access chip that opens
         // the plugins page.

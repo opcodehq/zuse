@@ -1797,7 +1797,7 @@ settings-settings_page_show_again = Show again
 settings-settings_page_chat_defaults = Chat defaults
 
 # Source key: settings:settings_page_these_choices_apply_when_you_start_a_new_chat_you_can_still_change_eit
-settings-settings_page_these_choices_apply_when_you_start_a_new_chat_you_can_still_change_eit = These choices apply when you start a new chat. You can still change either one from the composer.
+settings-settings_page_these_choices_apply_when_you_start_a_new_chat_you_can_still_change_eit = These choices apply when you start a new chat. You can still change them from the composer.
 
 # Source key: settings:settings_page_default_model
 settings-settings_page_default_model = Default model

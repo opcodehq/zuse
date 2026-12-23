@@ -1802,13 +1802,22 @@
     "native-background_work_open_agent": "c60388a5e20e76cf6101246da02a010c9d41bdee4dc538a81ad99a3b8a3d4680",
     "native-context_for_message": "4f1ef2339fc726e383977b1f46f4aa4a2e5e5eeb4aac0e3e3366a048c28e4201",
     "native-review_loop": "0b4b593f9e303e5ecfb8a1ab9054d4a4a5831eac109c5ac89b92d60afa396a4c",
-    "native-review_loop_default": "5c864fb8ceb5598a7ba4a90a04b38d1026c6d6009df92255575c3707813ef00f",
+    "native-review_loop_default": "acdd32ae97716ce299d3446fd3dc64702b70138be5793117b9dd3ec56bb1e524",
     "native-review_loop_reviewer": "d29f46772c4aaacbbc35c3da380dcc9dfa2df19fa3992bdf6e725a2e09abd53b",
     "native-review_loop_reviewer_default": "9209530d8fe21c8d0bc8011d0c4325727d07b3b6f7a2bf1f34238152fae4e370",
     "native-review_loop_rounds": "e9af9cdec8eb574aa84bc53e9f6a338b06abee3a381af19f4494281b63f36fd4",
-    "native-review_loop_rounds_default": "da1657f3206a79f34d3421504b509837d891f0b0e2a610bc325fe47ecc80d808",
+    "native-review_loop_rounds_default": "5d7e9ef89847af0c9b87eb3c7a3a22e06463134457bcae4b4913f3ea86cc5e2e",
     "native-review_loop_stop": "73cf3990fb59eb1d6c72aeb7737baa79ec1d4c114378529eca54a64c870af796",
     "native-review_loop_off": "06f0e210b27d4d6215fba1ac31899dd4e95c6281888e2f107cfd19ed1dfda23f",
+    "native-review_loop_chip": "aff0766a5290e117b8433c351bae7b7b23bed682b2369bd822d88a647cc58512",
+    "native-review_loop_reviewing": "1d0434bfdd1597b7d2ba6f238576539af0723e7beacaddda44f9d538bfc85ede",
+    "native-review_loop_fixing": "ee2ca150cb24faa8c0577dbe19c135346712e0313a6af95a48a272941d23972f",
+    "native-review_loop_needs_local": "4d6b69bde5ca6ab2a410000d14e788a1f58a15fd033c8b675265957824a9b415",
+    "native-review_loop_needs_git": "e94f19db42dde5a968e564d1a91cd31e4e204080054fd40e3d6b24911838d4ca",
+    "native-review_loop_needs_chat": "74a5e231d73f74cc7d5683ca36888da517c27b93fc5d9c014a6d07dc9c7ddc0f",
+    "native-review_loop_needs_update": "41b09fcb20d49948390f972ede865644c6201d5b69352f8fedb1bc07c48db5da",
+    "native-review_loop_automatic": "d461a493a3753877c9486cffa3444265a33370af8a7fff242fb119b71750839c",
+    "native-review_loop_automatic_named": "96f135f893d629f6732bb2807700224052724e9e13289c5bacb69e5862152719",
     "onboarding-onboarding_wizard_skip": "28d03596d24eeb4eab2d6fe21ca1cb95be7cb1fa6f92933db05e2cc4f4cdfa06",
     "onboarding-onboarding_wizard_get_started": "61e8d44ad423a4a0951b21b9d11440a1c23a881fe79335c367f63be251c64800",
     "onboarding-appearance_choose_your_appearance": "d8af3ab96aa105ef97b62d44cadd48deb0e839ddbd788cf6c9ab5f77bd2b833d",
@@ -3379,7 +3388,7 @@
     "settings-settings_page_replay_the_first_launch_welcome_flow_your_existing_projects_and_creden": "277b65be1e02b89307aa92eb1c639041dce761e50c6e7bbbbaba91d46de3fb28",
     "settings-settings_page_show_again": "b800ebd32c8ec53f52c1854269b3468763c186604d500ece814de98ca44e77ad",
     "settings-settings_page_chat_defaults": "ba6b484b3f272fc7d56c1ccb32ac7a993ad09bcb893f2c7d297451265ddb47c1",
-    "settings-settings_page_these_choices_apply_when_you_start_a_new_chat_you_can_still_change_eit": "e910507f4357cb3bce0c46c556a8bc94a095e78eef7017973af04171119f8a45",
+    "settings-settings_page_these_choices_apply_when_you_start_a_new_chat_you_can_still_change_eit": "86fc17acb932ecad054db605dbcec49164fea2549667dd6cb6ea07873cd38891",
     "settings-settings_page_default_model": "3840d9d29421c46ceb5d40081c30a489a8e8d8d3f65108bd923251fc5b9ed731",
     "settings-settings_page_default_permission_mode": "fc302ad16d0806c11e5aa9d76379c4d59bcebacda8b04d4dcdc6e2f55d13ba42",
     "settings-settings_page_how_new_chats_handle_tool_calls_each_chat_can_override_this_from_the_c": "c6f3c78c7217e9b6b006144c5896a33ca5d40c5f46c337b32ba9a71533d0004e",
@@ -4573,6 +4582,10 @@
       "cli-local_only": {
         "status": "needs-review",
         "sourceHash": "b5f85c26352cb0f0bf59cae3f1c4666e48ec4df6956e6de00da1d324e777d661"
+      },
+      "settings-settings_page_these_choices_apply_when_you_start_a_new_chat_you_can_still_change_eit": {
+        "status": "needs-review",
+        "sourceHash": "e910507f4357cb3bce0c46c556a8bc94a095e78eef7017973af04171119f8a45"
       }
     },
     "zh-Hant": {
@@ -4675,6 +4688,10 @@
       "cli-local_only": {
         "status": "needs-review",
         "sourceHash": "b5f85c26352cb0f0bf59cae3f1c4666e48ec4df6956e6de00da1d324e777d661"
+      },
+      "settings-settings_page_these_choices_apply_when_you_start_a_new_chat_you_can_still_change_eit": {
+        "status": "needs-review",
+        "sourceHash": "e910507f4357cb3bce0c46c556a8bc94a095e78eef7017973af04171119f8a45"
       }
     },
     "ja": {
@@ -4777,6 +4794,10 @@
       "cli-local_only": {
         "status": "needs-review",
         "sourceHash": "b5f85c26352cb0f0bf59cae3f1c4666e48ec4df6956e6de00da1d324e777d661"
+      },
+      "settings-settings_page_these_choices_apply_when_you_start_a_new_chat_you_can_still_change_eit": {
+        "status": "needs-review",
+        "sourceHash": "e910507f4357cb3bce0c46c556a8bc94a095e78eef7017973af04171119f8a45"
       }
     },
     "de": {
@@ -4879,6 +4900,10 @@
       "cli-local_only": {
         "status": "needs-review",
         "sourceHash": "b5f85c26352cb0f0bf59cae3f1c4666e48ec4df6956e6de00da1d324e777d661"
+      },
+      "settings-settings_page_these_choices_apply_when_you_start_a_new_chat_you_can_still_change_eit": {
+        "status": "needs-review",
+        "sourceHash": "e910507f4357cb3bce0c46c556a8bc94a095e78eef7017973af04171119f8a45"
       }
     },
     "ko": {
@@ -4981,6 +5006,10 @@
       "cli-local_only": {
         "status": "needs-review",
         "sourceHash": "b5f85c26352cb0f0bf59cae3f1c4666e48ec4df6956e6de00da1d324e777d661"
+      },
+      "settings-settings_page_these_choices_apply_when_you_start_a_new_chat_you_can_still_change_eit": {
+        "status": "needs-review",
+        "sourceHash": "e910507f4357cb3bce0c46c556a8bc94a095e78eef7017973af04171119f8a45"
       }
     },
     "fr": {
@@ -5083,6 +5112,10 @@
       "cli-local_only": {
         "status": "needs-review",
         "sourceHash": "b5f85c26352cb0f0bf59cae3f1c4666e48ec4df6956e6de00da1d324e777d661"
+      },
+      "settings-settings_page_these_choices_apply_when_you_start_a_new_chat_you_can_still_change_eit": {
+        "status": "needs-review",
+        "sourceHash": "e910507f4357cb3bce0c46c556a8bc94a095e78eef7017973af04171119f8a45"
       }
     }
   }

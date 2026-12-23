@@ -45,7 +45,13 @@ pub enum MessageSource {
     },
     /// A turn the review loop started: the change sent to the reviewer, or
     /// the reviewer's findings sent to the writer.
-    Review { text: String },
+    #[serde(rename_all = "camelCase")]
+    Review {
+        text: String,
+        /// Sent to the reviewer, which makes that conversation the reviewer's.
+        #[serde(default)]
+        to_reviewer: bool,
+    },
     /// A workspace member who sent the message in a shared cloud chat.
     #[serde(rename_all = "camelCase")]
     Member {
@@ -72,7 +78,7 @@ impl MessageSource {
             Self::Slack { text, .. }
             | Self::Intern { text, .. }
             | Self::GitHub { text, .. }
-            | Self::Review { text } => Some(text),
+            | Self::Review { text, .. } => Some(text),
             Self::Member { .. } => None,
         }
     }

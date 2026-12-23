@@ -20,9 +20,7 @@ const errorText = (error: unknown) => (error instanceof Error ? error.message : 
 const save = (change: Partial<ReviewLoopSettings>) =>
   setReviewLoop(change).catch(error => toast(`Couldn't change the review loop: ${errorText(error)}`, "danger"));
 
-const [menuOpen, setMenuOpen] = createSignal(false);
-
-/** Sits below Plan mode in the composer's add menu. Turning it on opens the chip's menu, where the reviewer is chosen. */
+/** Sits below Plan mode in the composer's add menu. */
 export function ReviewLoopItem() {
   const loop = createMemo(reviewLoop);
   return (
@@ -32,9 +30,9 @@ export function ReviewLoopItem() {
       closeOnSelect
       checked={loop().enabled}
       disabled={!loop().enabled && !!loop().unavailable}
-      onChange={enabled => void save({ enabled }).then(() => enabled && setMenuOpen(reviewLoop().enabled))}
+      onChange={enabled => void save({ enabled })}
     >
-      <Glyph name="git-compare" size={15} style={{ color: "var(--text-muted)" }} />
+      <Glyph name="git-state-review" size={15} style={{ color: "var(--text-muted)" }} />
       <span class="cmp-menu-text">
         <span class="cmp-menu-title">Review loop</span>
         <span class="cmp-menu-desc">{(!loop().enabled && loop().unavailable) || "Reviews each change."}</span>
@@ -68,8 +66,8 @@ export function ReviewerPicker(props: { device: string | null | undefined; value
   return <ModelSelect label="Reviewer" width={props.width} options={options()} value={props.value ? `${props.value.harness}|${props.value.model ?? ""}` : ""} onChange={pick} />;
 }
 
-/** One to five, as the composer's other small choices look. */
-export function RoundsPicker(props: { value: number; onChange: (rounds: number) => void }) {
+/** One to five, as the model menu's small choices look. */
+function RoundsPicker(props: { value: number; onChange: (rounds: number) => void }) {
   const move = (event: KeyboardEvent) => {
     const step = event.key === "ArrowRight" || event.key === "ArrowUp" ? 1 : event.key === "ArrowLeft" || event.key === "ArrowDown" ? -1 : 0;
     const next = Math.min(MAX_ROUNDS, Math.max(1, props.value + step));
@@ -80,7 +78,7 @@ export function RoundsPicker(props: { value: number; onChange: (rounds: number) 
     if (next !== props.value) props.onChange(next);
   };
   return (
-    <div class="review-rounds" role="radiogroup" aria-label="Rounds" onKeyDown={move}>
+    <div class="cmp-detail-context" role="radiogroup" aria-label="Rounds" onKeyDown={move}>
       <For each={Array.from({ length: MAX_ROUNDS }, (_, index) => index + 1)}>
         {rounds => (
           <button type="button" role="radio" aria-checked={props.value === rounds ? "true" : "false"} tabindex={props.value === rounds ? 0 : -1} onClick={() => props.onChange(rounds)}>
@@ -95,13 +93,14 @@ export function RoundsPicker(props: { value: number; onChange: (rounds: number) 
 /** Beside the plan chip while the loop is on: what it is doing, and its settings. */
 export function ReviewChip() {
   const loop = createMemo(reviewLoop);
+  const [menuOpen, setMenuOpen] = createSignal(false);
   const busy = () => loop().phase !== "idle";
   const close = () => { setMenuOpen(false); focusComposer(); };
   return (
     <Show when={loop().enabled}>
       <Popover open={menuOpen()} onOpenChange={setMenuOpen} placement="top-start" gutter={8}>
         <Popover.Trigger class="cmp-chip" data-tone="accent" aria-label={`Review loop: ${chipLabel(loop())}`} title="Review loop">
-          <Glyph name="git-compare" size={14} />
+          <Glyph name="git-state-review" size={14} />
           <span class="cmp-chip-text">{chipLabel(loop())}</span>
         </Popover.Trigger>
         <Popover.Portal>

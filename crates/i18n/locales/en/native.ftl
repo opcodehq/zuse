@@ -945,7 +945,7 @@ native-context_for_message = Context for this message
 native-review_loop = Review loop
 
 # Context: Settings > Default models, under Review loop.
-native-review_loop_default = After each change in a new chat, another model reviews it and its findings go back to the chat's agent.
+native-review_loop_default = Another model reviews each change in new chats and sends back what it finds.
 
 # Context: the agent and model that reviews.
 native-review_loop_reviewer = Reviewer
@@ -957,10 +957,37 @@ native-review_loop_reviewer_default = Automatic picks a different model from the
 native-review_loop_rounds = Rounds
 
 # Context: Settings > Default models, under Rounds.
-native-review_loop_rounds_default = The most reviews one change gets.
+native-review_loop_rounds_default = Most reviews per change.
 
 # Context: composer's review loop menu; ends the running review and leaves the loop on.
 native-review_loop_stop = Stop this review
 
 # Context: composer's review loop menu.
 native-review_loop_off = Turn off
+
+# Context: composer chip while the review loop is on and nothing is being reviewed. Short.
+native-review_loop_chip = Review
+
+# Context: composer chip while the second model reviews a change. $round is the current review, $of the most this change gets. Short.
+native-review_loop_reviewing = Reviewing { $round } of { $of }
+
+# Context: composer chip while the agent works on what the review found. $round is the current review, $of the most this change gets. Short.
+native-review_loop_fixing = Fixing { $round } of { $of }
+
+# Context: tooltip on the disabled Review loop item in the composer's add menu.
+native-review_loop_needs_local = Not available in cloud chats
+
+# Context: tooltip on the disabled Review loop item in the composer's add menu.
+native-review_loop_needs_git = Needs a Git project
+
+# Context: tooltip on the disabled Review loop item in the composer's add menu.
+native-review_loop_needs_chat = Not available in this chat
+
+# Context: tooltip on the disabled Review loop item in the composer's add menu.
+native-review_loop_needs_update = Update Zuse on this computer to use it
+
+# Context: Reviewer choice; the app picks the agent and model.
+native-review_loop_automatic = Automatic
+
+# Context: Reviewer choice; $reviewer is the agent or model the app would pick now.
+native-review_loop_automatic_named = Automatic ({ $reviewer })

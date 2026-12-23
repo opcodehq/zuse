@@ -17,7 +17,7 @@ export interface ReviewRound {
   maxRounds: number;
   reviewer: Reviewer;
   reviewerChatId: string;
-  state: "reviewing" | "findings" | "clean" | "capReached" | "stopped" | "interrupted" | "failed";
+  state: "reviewing" | "found" | "findings" | "clean" | "capReached" | "stopped" | "interrupted" | "failed";
   findings?: number;
   notes?: number;
   detail?: string;
@@ -31,14 +31,18 @@ const count = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 export function roundSummary(round: ReviewRound): string {
   const findings = count(round.findings ?? 0, "finding");
   const notes = round.notes ? `, ${count(round.notes, "note")}` : "";
+  const detail = round.detail ? `: ${round.detail}` : "";
+  // Findings nobody has handled when the loop ends.
+  const left = round.findings ? `, ${findings} left${notes}` : "";
   switch (round.state) {
     case "reviewing": return "Reviewing the change…";
-    case "findings": return `${findings} sent to the writer${notes}`;
+    case "found": return `${findings} waiting to be sent${notes}`;
+    case "findings": return `${findings} sent to the agent${notes}`;
     case "clean": return `Clean${notes}`;
-    case "capReached": return `Stopped after ${count(round.round, "round")}${round.detail ? `: ${round.detail}` : ""}, ${findings} left${notes}`;
-    case "stopped": return "Stopped";
-    case "interrupted": return "Stopped by your message";
-    case "failed": return round.detail ? `Review failed: ${round.detail}` : "Review failed";
+    case "capReached": return `Stopped after ${count(round.round, "round")}${detail}${left}`;
+    case "stopped": return `Stopped${detail}${left}`;
+    case "interrupted": return `Stopped by your message${left}`;
+    case "failed": return `Review failed${detail}`;
     // A state from a newer engine.
     default: return "";
   }

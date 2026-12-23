@@ -1,5 +1,2 @@
 .review-menu { width: 300px; }
 .review-setting { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 36px; padding: 0 4px 0 8px; font-size: var(--text-sm); }
-.review-rounds { display: flex; gap: 2px; padding: 2px; border-radius: 8px; background: var(--wash); }
-.review-rounds button { min-width: 26px; padding: 4px 6px; border: 0; border-radius: 6px; background: transparent; color: var(--text-muted); font-size: 11px; cursor: pointer; }
-.review-rounds button[aria-checked="true"] { color: var(--text); background: color-mix(in srgb, var(--accent) 12%, transparent); }

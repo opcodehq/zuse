@@ -60,6 +60,24 @@ impl Composer {
         })
     }
 
+    /// Why the add menu's item is disabled.
+    pub(super) fn review_loop_reason(&self, cx: &App) -> Option<SharedString> {
+        if let Some(control) = &self.review_loop {
+            return control.read(cx).reason();
+        }
+        let state = self.state.read(cx);
+        let reason = if self.cached_cloud() || self.cloud_launch_pending(cx) {
+            tr(cx, msg::native::review_loop_needs_local)
+        } else if state.selected_chat.is_none() && state.selected_space_row().is_none() {
+            tr(cx, msg::native::review_loop_needs_git)
+        } else if self.side_chat || state.selected_chat_is_intern_coordinator() {
+            tr(cx, msg::native::review_loop_needs_chat)
+        } else {
+            tr(cx, msg::native::review_loop_needs_update)
+        };
+        Some(reason.into())
+    }
+
     pub(super) fn toggle_review_loop(&mut self, cx: &mut Context<Self>) {
         if let Some(control) = &self.review_loop {
             control.update(cx, |control, cx| {
