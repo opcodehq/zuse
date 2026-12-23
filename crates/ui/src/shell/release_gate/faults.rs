@@ -1,16 +1,22 @@
-//! Flows 18-22: what a person sees when something under the chat breaks. Each
-//! breaks it through the target's fault switches ([`Gate::fault`]), so they run
-//! on the local stack; the other two breakages are everyday flows: a computer
-//! asleep under a waiting question (15) and a server restart (3 and 9).
+//! Flows 18, 18b and 19-22: what a person sees when something under the chat
+//! breaks. Each breaks it through the target's fault switches
+//! ([`Gate::fault`]), so they run on the local stack; the other two breakages
+//! are everyday flows: a computer asleep under a waiting question (15) and a
+//! server restart (3 and 9).
 use super::cloud_chat;
 use super::team_intern;
 use super::*;
+use zuse_protocol::messages::{MessageRecord, MessageState};
 
 /// The scripted credit models (`services.py`, `CREDIT_MODELS`): only the
 /// second views images.
 const TEXT_ONLY_MODEL: &str = "managed/scripted-text";
 /// What a model that stopped responding reads as.
 const STOPPED: &str = "The model stopped responding. Try again.";
+/// How [`Gate::notices`] lists the row about a message that ended badly.
+const OUTCOME: &str = "message: ";
+/// That row's Retry, as painted.
+const RETRY: &str = "retry-cloud-message";
 
 impl Gate<'_> {
     /// Skip a flow whose target cannot break anything, before it starts one.
@@ -56,20 +62,137 @@ impl Gate<'_> {
     /// Wait for a new reply holding `word`, with the turn over.
     fn said(&mut self, word: &str, before: &str, expected: &str) -> Result<(), String> {
         self.wait_clean(expected, Duration::from_secs(180), |gate| {
-            let screen = gate.screen();
-            let now = screen.assistant.join("\n");
-            let new = now.strip_prefix(before).unwrap_or(&now);
-            if new.contains(word) && !screen.working() {
+            gate.answered(&[word], before)
+        })
+    }
+
+    /// The replies since `before` hold `words` in that order and the turn is
+    /// over; `Err` says what shows instead.
+    fn answered(&mut self, words: &[&str], before: &str) -> Result<(), String> {
+        let screen = self.screen();
+        let now = screen.assistant.join("\n");
+        let mut new = now.strip_prefix(before).unwrap_or(&now);
+        let mut all = true;
+        for word in words {
+            match new.split_once(word) {
+                Some((_, after)) => new = after,
+                None => all = false,
+            }
+        }
+        if all && !screen.working() {
+            Ok(())
+        } else {
+            Err(format!(
+                "{}; failed turn {:?}; queue {:?}",
+                screen.brief(),
+                self.failed_turn(),
+                self.queue()
+            ))
+        }
+    }
+
+    /// The server's record of the message holding `text`, as the composer in
+    /// front has it: what its notices and Retry are drawn from.
+    fn record(&mut self, text: &str) -> Option<MessageRecord> {
+        let shell = self.shell.clone();
+        self.cx.update(|_, cx| {
+            let composer = shell.read(cx).conversation_composer(cx);
+            let mut records = composer.read(cx).cloud_records().iter();
+            let found = records.rfind(|record| record.input.text.contains(text));
+            found.cloned()
+        })
+    }
+
+    /// The row about a message that ended badly, and whether its Retry is
+    /// painted.
+    fn outcome(&mut self) -> (Option<String>, bool) {
+        let row = self
+            .notices()
+            .into_iter()
+            .find(|notice| notice.starts_with(OUTCOME));
+        (row, self.cx.debug_bounds(RETRY).is_some())
+    }
+
+    /// [`Gate::wait_clean`] where an interrupted message is expected to say
+    /// so: its row is no error there, every other forbidden notice is.
+    fn wait_beside_outcome<T>(
+        &mut self,
+        expected: &str,
+        limit: Duration,
+        mut probe: impl FnMut(&mut Self) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let mut shown = None;
+        let value = self.wait(expected, limit, |gate| {
+            let forbidden = gate.notices().into_iter().find(|notice| {
+                !notice.starts_with(OUTCOME)
+                    && team_intern::FORBIDDEN
+                        .iter()
+                        .any(|text| notice.contains(text))
+            });
+            if forbidden.is_some() {
+                shown = forbidden;
+                return Ok(None);
+            }
+            probe(gate).map(Some)
+        })?;
+        match value {
+            Some(value) => Ok(value),
+            None => Err(self.failure(
+                &format!("{expected}, with no other error notice on screen"),
+                &shown.unwrap_or_default(),
+            )),
+        }
+    }
+
+    /// Wait until `also` holds and a model was given the message holding
+    /// `text` exactly `times` times. The stack is asked twice a second.
+    fn wait_asked(
+        &mut self,
+        expected: &str,
+        text: &str,
+        times: u64,
+        limit: Duration,
+        mut also: impl FnMut(&mut Self) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let mut read = Instant::now() - Duration::from_secs(1);
+        let mut requests = 0;
+        self.wait_beside_outcome(expected, limit, |gate| {
+            also(gate)?;
+            if read.elapsed() > Duration::from_millis(500) {
+                read = Instant::now();
+                requests = gate.prompts(text)?.0;
+            }
+            if requests == times {
                 Ok(())
             } else {
-                Err(format!(
-                    "{}; failed turn {:?}; queue {:?}",
-                    screen.brief(),
-                    gate.failed_turn(),
-                    gate.queue()
-                ))
+                Err(format!("a model was given it {requests} times"))
             }
         })
+    }
+
+    /// Let the window run on: a second copy or a second run shows shortly
+    /// after.
+    fn watch(&mut self, seconds: u64) {
+        let until = Instant::now() + Duration::from_secs(seconds);
+        while Instant::now() < until {
+            self.tick();
+        }
+    }
+}
+
+/// What a record says of its message, for a note or a failure.
+fn told(record: &Option<MessageRecord>) -> String {
+    match record {
+        Some(record) => format!(
+            "record: {:?}, attempt {}, notice open {}, Retry possible {}, outcome {:?}, retry cause {:?}",
+            record.state,
+            record.attempt,
+            record.notice_open,
+            record.can_retry,
+            record.outcome_code,
+            record.retry_cause
+        ),
+        None => "no record of the message".into(),
     }
 }
 
@@ -91,9 +214,11 @@ fn on_chat(
     checked.and(deleted)
 }
 
-/// Flow 18: the runtime dies while a turn runs, and a message is sent before
-/// it is back. The running turn's message stays, once, and runs again by
-/// itself; the new one is delivered to the model exactly once and answered.
+/// Flow 18: the runtime dies while a turn runs that has already acted (its
+/// first tool call shows), and a message is sent before it is back. The
+/// interrupted message is not run again by itself: it shows with Retry. The
+/// new one runs once and is answered, and the chat goes idle. Retry then
+/// runs the interrupted message again, once, as its second attempt.
 pub(super) fn runtime_killed_mid_turn(gate: &mut Gate) -> Result<(), String> {
     on_chat(gate, None, |gate, workspace| {
         const COMMAND: &str = "sleep 600";
@@ -105,22 +230,49 @@ pub(super) fn runtime_killed_mid_turn(gate: &mut Gate) -> Result<(), String> {
         gate.running(COMMAND)?;
         gate.fault("kill-runtime", &[workspace])?;
         let second = format!("second{}", team_intern::nonce());
-        gate.ask_word(
-            &second,
-            "recovered",
-            "the message sent while the runtime was down gets its reply",
+        let before = gate.screen().assistant.join("\n");
+        let how = gate.send(&format!("{second}: reply with the single word: recovered"))?;
+        gate.note(format!("sent while the runtime was down: {how}"));
+        gate.wait_beside_outcome(
+            "the message sent while the runtime was down gets its reply and the chat goes idle",
+            Duration::from_secs(180),
+            |gate| gate.answered(&["recovered"], &before),
         )?;
-        // A second copy or a second run shows shortly after.
-        let until = Instant::now() + Duration::from_secs(20);
-        while Instant::now() < until {
-            gate.tick();
-        }
+        let lost = gate.wait_beside_outcome(
+            "the interrupted message's record says interrupted on its first attempt, with its notice open and Retry possible",
+            Duration::from_secs(30),
+            |gate| match gate.record(&first) {
+                Some(record)
+                    if record.state == MessageState::Interrupted
+                        && record.attempt == 1
+                        && record.notice_open
+                        && record.can_retry =>
+                {
+                    Ok(Some(record))
+                }
+                seen => Err(told(&seen)),
+            },
+        )?;
+        gate.note(told(&lost));
+        gate.wait_beside_outcome(
+            "the interrupted message shows with Retry while the chat is idle",
+            Duration::from_secs(30),
+            |gate| match (gate.outcome(), gate.screen()) {
+                ((Some(_), true), screen) if !screen.working() => Ok(()),
+                (seen, screen) => Err(format!(
+                    "the message's row and whether its Retry is painted {seen:?}; failed turn {:?}; {}",
+                    gate.failed_turn(),
+                    screen.brief()
+                )),
+            },
+        )?;
+        gate.watch(20);
         let (shown_first, shown_second) = (gate.copies(&first), gate.copies(&second));
         let (ran_first, _) = gate.prompts(&first)?;
         let (ran_second, _) = gate.prompts(&second)?;
         let shown = gate.screen().brief();
         gate.note(format!(
-            "the interrupted message ran {ran_first} times; {shown}"
+            "before Retry the interrupted message ran {ran_first} times; {shown}"
         ));
         gate.expect(
             "both messages are in the conversation once",
@@ -128,14 +280,141 @@ pub(super) fn runtime_killed_mid_turn(gate: &mut Gate) -> Result<(), String> {
             format!("{shown_first} copies of the first, {shown_second} of the second"),
         )?;
         gate.expect(
-            "the interrupted message ran again by itself, once",
-            ran_first == 2,
+            "the interrupted message was not run again by itself",
+            ran_first == 1,
             format!("{ran_first} times"),
         )?;
         gate.expect(
             "the message sent while the runtime was down reached the model exactly once",
             ran_second == 1,
             format!("{ran_second} times"),
+        )?;
+        let Some(retry) = gate.cx.debug_bounds(RETRY) else {
+            return Err(gate.failure("Retry stays on screen", "it is gone"));
+        };
+        gate.cx
+            .simulate_click(retry.center(), gpui::Modifiers::default());
+        gate.note("clicked Retry");
+        gate.wait_asked(
+            "Retry runs the interrupted message again as its second attempt",
+            &first,
+            2,
+            Duration::from_secs(180),
+            |gate| match (gate.record(&first), gate.screen()) {
+                (Some(record), screen)
+                    if record.attempt == 2
+                        && record.state == MessageState::Started
+                        && screen.working() =>
+                {
+                    Ok(())
+                }
+                (seen, screen) => Err(format!("{}; {}", told(&seen), screen.brief())),
+            },
+        )?;
+        gate.watch(10);
+        let (ran_first, _) = gate.prompts(&first)?;
+        let (ran_second, _) = gate.prompts(&second)?;
+        let (record, row) = (gate.record(&first), gate.outcome());
+        let copies = gate.copies(&first);
+        gate.note(format!(
+            "after Retry: {copies} copies of the message in the conversation; {}",
+            told(&record)
+        ));
+        gate.expect(
+            "Retry ran the interrupted message exactly once more and nothing else again, and its row is gone",
+            ran_first == 2
+                && ran_second == 1
+                && record.as_ref().is_some_and(|record| record.attempt == 2)
+                && row == (None, false),
+            format!(
+                "the first ran {ran_first} times, the second {ran_second}; {}; row and Retry {row:?}",
+                told(&record)
+            ),
+        )?;
+        // The second attempt sleeps on; deleting the computer ends it.
+        gate.clean("Retry")
+    })
+}
+
+/// Flow 18b: the runtime dies while a turn runs that has not acted yet. The
+/// model is made to say nothing to the turn's first request, so the turn has
+/// started and cannot have called a tool when the runtime is killed. The
+/// interrupted message runs again by itself, once, ahead of the message sent
+/// while the runtime was down; that one runs once after it; no Retry shows.
+pub(super) fn runtime_killed_before_acting(gate: &mut Gate) -> Result<(), String> {
+    on_chat(gate, Some(TEXT_ONLY_MODEL), |gate, workspace| {
+        let first = format!("first{}", team_intern::nonce());
+        gate.fault("model", &["stall", "1"])?;
+        let before = gate.screen().assistant.join("\n");
+        let how = gate.send(&format!("{first}: reply with the single word: slept"))?;
+        gate.note(format!("sent to a model that says nothing once: {how}"));
+        gate.wait_asked(
+            "the turn has started and waits on its first request to the model, before any tool call",
+            &first,
+            1,
+            Duration::from_secs(30),
+            |gate| match (gate.record(&first), gate.screen()) {
+                (Some(record), screen)
+                    if record.state == MessageState::Started && screen.working() =>
+                {
+                    Ok(())
+                }
+                (seen, screen) => Err(format!("{}; {}", told(&seen), screen.brief())),
+            },
+        )?;
+        gate.fault("kill-runtime", &[workspace])?;
+        let second = format!("second{}", team_intern::nonce());
+        let how = gate.send(&format!("{second}: reply with the single word: recovered"))?;
+        gate.note(format!("sent while the runtime was down: {how}"));
+        gate.wait_clean(
+            "the interrupted message is answered by itself, then the one sent while the runtime was down, and the chat goes idle",
+            Duration::from_secs(180),
+            |gate| {
+                gate.answered(&["slept", "recovered"], &before)
+                    .map_err(|seen| {
+                        let (record, later) = (gate.record(&first), gate.record(&second));
+                        format!(
+                            "{seen}; the interrupted message: {}; the later one: {}",
+                            told(&record),
+                            told(&later)
+                        )
+                    })
+            },
+        )?;
+        gate.watch(20);
+        let (shown_first, shown_second) = (gate.copies(&first), gate.copies(&second));
+        let (ran_first, _) = gate.prompts(&first)?;
+        let (ran_second, _) = gate.prompts(&second)?;
+        let (record, later) = (gate.record(&first), gate.record(&second));
+        let shown = gate.screen().brief();
+        gate.note(format!(
+            "the interrupted message: {}; the later one: {}; {shown}",
+            told(&record),
+            told(&later)
+        ));
+        gate.expect(
+            "both messages are in the conversation once",
+            shown_first == 1 && shown_second == 1,
+            format!("{shown_first} copies of the first, {shown_second} of the second"),
+        )?;
+        gate.expect(
+            "the interrupted message ran again by itself, once: a second attempt, and the model was given it twice",
+            ran_first == 2
+                && record.as_ref().is_some_and(|record| {
+                    record.attempt == 2 && record.state == MessageState::Finished
+                }),
+            format!("the model was given it {ran_first} times; {}", told(&record)),
+        )?;
+        gate.expect(
+            "the message sent while the runtime was down reached the model exactly once",
+            ran_second == 1 && later.as_ref().is_some_and(|record| record.attempt == 1),
+            format!("{ran_second} times; {}", told(&later)),
+        )?;
+        let (row, failed) = (gate.outcome(), gate.failed_turn());
+        gate.expect(
+            "no Retry shows: no row about the message and no failed turn",
+            row == (None, false) && failed == (None, false),
+            format!("message row and its Retry {row:?}; failed turn and its Retry {failed:?}"),
         )?;
         gate.clean("the restart of the runtime")
     })
