@@ -281,6 +281,22 @@ fn a_message_takes_its_files_to_the_engine(cx: &mut gpui::TestAppContext) {
     assert!(chat.composer.read_with(cx, |c, _| c.staged().is_empty()));
 }
 
+/// A message with files sent while a turn runs still asks to join it, in
+/// its one call: the server says what becomes of it, never this app.
+#[gpui::test]
+fn a_message_with_files_sent_while_a_turn_runs_asks_to_join_it(cx: &mut gpui::TestAppContext) {
+    let mut chat = Chat::new(cx);
+    chat.composer.update(cx, |c, cx| {
+        let file = StagedAttachment::from_file("notes.txt", b"hello".to_vec());
+        c.adopt_staged_attachments(c.current_key.clone(), vec![file], cx)
+    });
+    chat.send("Read this", true, cx);
+    let (method, params) = one_call(&mut chat, cx);
+    assert_eq!(method, methods::OUTBOX_SEND);
+    assert_eq!(params["submit"]["intent"], "join-turn");
+    assert_eq!(params["files"][0]["name"], "notes.txt");
+}
+
 /// Three sent quickly are handed over one after another, in order (I5).
 #[gpui::test]
 fn messages_are_handed_over_in_the_order_they_were_sent(cx: &mut gpui::TestAppContext) {

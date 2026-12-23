@@ -554,10 +554,10 @@ mod tests {
                 SendKind::Steer,
             ),
             (
-                "cloud files wait in the queue",
+                "the server decides what cloud files do",
                 cloud_chat(),
                 steer_file,
-                SendKind::Queue,
+                SendKind::Steer,
             ),
             (
                 "a steer joins the turn, so it needs no queue",

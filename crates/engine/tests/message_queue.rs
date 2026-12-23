@@ -959,8 +959,10 @@ async fn a_send_into_a_working_intern_waits_for_the_turn_it_cannot_join() {
         .coordinator_chat_id;
     core.doc_host.open(&chat).unwrap();
     let (_, mut events) = core.sessions.subscribe(&chat, 0).unwrap();
-    let request: RunRequest =
-        serde_json::from_value(serde_json::json!({"cwd": ".", "prompt": "opening"})).unwrap();
+    let request: RunRequest = serde_json::from_value(serde_json::json!({
+        "cwd": ".", "prompt": "opening", "sandbox": zuse_protocol::SandboxLevel::Auto
+    }))
+    .unwrap();
     core.sessions
         .dispatch(&chat, HarnessId::Mock, request, None)
         .await
