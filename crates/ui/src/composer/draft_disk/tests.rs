@@ -219,6 +219,81 @@ fn a_sent_draft_leaves_the_disk_once_the_send_settles(cx: &mut TestAppContext) {
     assert_eq!(records(dir.path()), 0);
 }
 
+/// Once a message is saved it comes back by itself after a restart. From
+/// then on its draft is off the disk, however long the message is on its
+/// way, or a crash would show the text twice: sent, and waiting to be sent.
+#[gpui::test]
+fn a_crash_while_a_message_is_on_its_way_shows_it_once(cx: &mut TestAppContext) {
+    use super::super::cloud::test_chat::{Chat, answered};
+    use serde_json::json;
+    use zuse_protocol::{methods, submit::OutgoingState};
+    let written = |chat: &Chat, cx: &mut TestAppContext| {
+        write(&chat.composer, "Ship it", cx);
+        chat.wait(SAVE_AFTER, cx);
+    };
+    let open = |cloud: bool, cx: &mut TestAppContext| {
+        let chat = if cloud {
+            Chat::new(cx)
+        } else {
+            Chat::local(cx)
+        };
+        chat.state
+            .update(cx, |state, _| state.draft_home = Some(home("work")));
+        chat.composer
+            .update(cx, |composer, cx| composer.sync_draft_disk(cx));
+        chat.settle(cx);
+        chat
+    };
+    for cloud in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        launch(dir.path(), cx);
+        let mut chat = open(cloud, cx);
+        written(&chat, cx);
+        assert_eq!(records(dir.path()), 1);
+        chat.send("Ship it", false, cx);
+        let method = if cloud {
+            methods::SUBMIT_MESSAGE
+        } else {
+            methods::QUEUE_COMMAND
+        };
+        let request = chat.asked(method, cx);
+        // A crash now has only the draft.
+        chat.wait(SAVE_AFTER, cx);
+        assert_eq!(records(dir.path()), 1, "cloud: {cloud}");
+
+        // Saved, not taken yet. The draft doesn't wait for a pause in typing.
+        let on_its_way = answered(&request["params"], OutgoingState::Sending);
+        let saved = if cloud {
+            on_its_way.clone()
+        } else {
+            json!({"commandId":"c"})
+        };
+        chat.answer(&request, saved, cx);
+        assert_eq!(records(dir.path()), 0, "cloud: {cloud}");
+        if !cloud {
+            continue;
+        }
+
+        // The app crashed there and starts again: the message, no draft.
+        launch(dir.path(), cx);
+        let mut chat = open(true, cx);
+        let earlier = chat.earlier.clone();
+        chat.stream(&earlier, json!([on_its_way]), cx);
+        let shown = chat.echoed(cx);
+        assert_eq!(shown.len(), 1);
+        assert_eq!(shown[0].1, "Ship it");
+        assert_eq!(chat.draft(cx), "");
+
+        // One that comes back as a draft is on disk again.
+        chat.send("And this", false, cx);
+        let request = chat.asked(methods::SUBMIT_MESSAGE, cx);
+        chat.refuse(&request, "No room.", cx);
+        assert_eq!(chat.draft(cx), "And this");
+        chat.wait(SAVE_AFTER, cx);
+        assert_eq!(records(dir.path()), 1);
+    }
+}
+
 #[gpui::test]
 fn an_emptied_draft_leaves_the_disk(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();

@@ -10,7 +10,7 @@
 //! copied; only bytes with no file behind them (a pasted image) are. Back
 //! after a restart, a file that is gone or has changed stays on the draft as
 //! missing and says why. Nothing here knows how a message is sent: a draft
-//! taken for a send stays on disk until its [`DraftTake`] is dropped.
+//! taken for a send stays on disk until its [`DraftTake`] is dropped or settled.
 //!
 //! Kept like the workspace snapshots (`state/foreground.rs`): per account and
 //! workspace, private to the user, and deleted when the account signs out or
@@ -1032,6 +1032,17 @@ impl Composer {
             });
         })
         .detach();
+    }
+
+    /// A message sent from `scope`'s drafts is saved: it comes back by itself
+    /// after a restart, so its settled draft leaves the disk now, not at the
+    /// next pause in typing. Until then a crash would bring back both.
+    pub(super) fn sent_draft_is_safe(&mut self, scope: &str, cx: &mut Context<Self>) {
+        if self.profile_scope == scope {
+            self.save_drafts(cx);
+        } else {
+            self.save_profile_drafts(scope, cx);
+        }
     }
 
     /// A failed send handed its draft back to a profile not in front.

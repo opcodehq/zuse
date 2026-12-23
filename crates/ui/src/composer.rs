@@ -11775,20 +11775,21 @@ impl Composer {
         let route = Route::of_engine(&engine);
         let is_cloud = route.is_cloud();
         let task = cx.spawn(async move |this, cx| {
+            let take = std::cell::RefCell::new(take);
             // Hand the message over and wait until it is taken. The composer
             // takes the next one as soon as this one is saved.
             let hand_over = async |message: &Submission, cx: &mut gpui::AsyncApp| {
                 let executor = cx.background_executor().clone();
                 let outgoing = route.hand_over(&executor, message).await?;
-                if route.is_cloud() {
-                    this.update(cx, |composer, cx| {
-                        if composer.profile_epoch == send_profile_epoch {
-                            composer.sending = false;
-                            cx.notify();
-                        }
-                    })
-                    .ok();
-                }
+                take.replace_with(|take| std::mem::take(take).settled());
+                this.update(cx, |composer, cx| {
+                    composer.sent_draft_is_safe(&send_profile_scope, cx);
+                    if route.is_cloud() && composer.profile_epoch == send_profile_epoch {
+                        composer.sending = false;
+                        cx.notify();
+                    }
+                })
+                .ok();
                 route.taken(&executor, outgoing).await
             };
             let result: Result<Option<String>, String> = async {
@@ -12288,6 +12289,7 @@ impl Composer {
                 )
                 .await;
             }
+            let take = take.into_inner();
             this.update(cx, |composer, cx| {
                 if composer.profile_epoch != send_profile_epoch {
                     // Failure recovery belongs to the captured profile, never the

@@ -59,7 +59,7 @@ impl State {
 /// The drafts a message came from: the profile, and which opening of it.
 #[derive(Clone, PartialEq)]
 pub(in crate::composer) struct Origin {
-    scope: String,
+    pub(in crate::composer) scope: String,
     epoch: u64,
     key: String,
 }
@@ -222,7 +222,9 @@ impl Composer {
                 let executor = cx.background_executor().clone();
                 let outgoing = route.hand_over(&executor, &sent.message).await?;
                 drop(saved);
+                sent.take = std::mem::take(&mut sent.take).settled();
                 let _ = this.update(cx, |this, cx| {
+                    this.sent_draft_is_safe(&origin.scope, cx);
                     let sending = &mut this.cloud.sending.on_the_way;
                     if let Some(message) = sending.iter_mut().find(|m| m.id == sent.message.id) {
                         message.saved = true;
@@ -358,11 +360,12 @@ impl Composer {
             self.return_draft(take, &origin.key, &[], reason, cx);
             return;
         }
-        let drafts = &mut self.profile_drafts.entry(origin.scope).or_default().drafts;
-        let text = drafts.hand_back(take, &origin.key, &[]);
-        if drafts.text(&origin.key).is_empty() {
-            drafts.save_text(&origin.key, text);
+        let bin = self.profile_drafts.entry(origin.scope.clone()).or_default();
+        let text = bin.drafts.hand_back(take, &origin.key, &[]);
+        if bin.drafts.text(&origin.key).is_empty() {
+            bin.drafts.save_text(&origin.key, text);
         }
+        self.save_profile_drafts(&origin.scope, cx);
     }
 
     /// Send a message again under a new identity with its files uploaded

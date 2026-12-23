@@ -65,6 +65,8 @@ impl Composer {
             }
             cx.notify();
         });
+        // On disk until the message is saved, like any draft being sent.
+        let take = self.take_draft(text, false, cx);
         self.input.update(cx, |input, cx| input.set_text("", cx));
         self.failure = None;
         cx.emit(ComposerEvent::Sent {
@@ -79,7 +81,14 @@ impl Composer {
         let shown_in = self.state.downgrade();
         cx.spawn(async move |this, cx| {
             let executor = cx.background_executor().clone();
-            let Err(error) = route.send(&executor, &message).await else {
+            let mut take = take;
+            let sent = async {
+                let outgoing = route.hand_over(&executor, &message).await?;
+                take = std::mem::take(&mut take).settled();
+                let _ = this.update(cx, |this, cx| this.sent_draft_is_safe(&origin.scope, cx));
+                route.taken(&executor, outgoing).await
+            };
+            let Err(error) = sent.await else {
                 return;
             };
             tracing::warn!(%chat, message_id = %message.id, %error, "message send failed");
@@ -89,7 +98,6 @@ impl Composer {
                 cx.notify();
             });
             this.update(cx, |this, cx| {
-                let take = DraftTake::detached(text, Vec::new());
                 this.return_unsent(take, format!("Send failed: {error}"), origin, cx);
             })
             .ok();
