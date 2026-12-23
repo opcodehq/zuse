@@ -11544,7 +11544,7 @@ impl Transcript {
             RowKind::ForkMarker { source_title, .. } => fork_marker(source_title.clone(), &theme),
             RowKind::Moved { label } => labeled_rule(label.clone().into_any_element(), &theme),
             RowKind::CodeRestored { at, undone } => {
-                self.render_code_restored(row, at, *undone, &theme, cx)
+                self.render_code_restored(&row, at, *undone, &theme, cx)
             }
             RowKind::PullRequestCard { opened } => {
                 self.render_pull_request_card(&row.id, opened, cx)
