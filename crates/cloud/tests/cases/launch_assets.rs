@@ -112,6 +112,12 @@ async fn launch_assets_round_trip_before_allocation_and_expired_upload_cleanup()
         .execute(&pool)
         .await
         .unwrap();
+    sqlx::query("INSERT INTO zuse_rust_control_owners(resource_kind,resource_id,backend,generation,updated_at) VALUES('workspace',$1,'rust',1,$2)")
+        .bind(&workspace)
+        .bind(at)
+        .execute(&pool)
+        .await
+        .unwrap();
     let config = json!({"runtimeGeneration":1,"gatewayEpoch":1,"runtimeRpcProtocol":"zuse-rpc-v1","runtimeCredentialExpiresAtMs":at+60000,"runtimeBootstrapReceipt":{"workspaceId":workspace,"generation":1,"gatewayEpoch":1}});
     let credential = "private-runtime-asset-token";
     let hash = format!("{:x}", Sha256::digest(credential.as_bytes()));
