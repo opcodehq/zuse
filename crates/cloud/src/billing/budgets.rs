@@ -139,7 +139,7 @@ async fn spend(
     }
 
     // Zuse-billed models per computer, then the rest of what its agents used.
-    let mut models: BTreeMap<String, i64> = BTreeMap::new();
+    let mut models: BTreeMap<String, BTreeMap<Option<String>, i64>> = BTreeMap::new();
     if table(&mut *db, "api_cloud_model_usage").await? {
         let rows: Vec<(String, Option<String>, i64)> = sqlx::query_as("SELECT chat_id,membership_id,COALESCE(SUM(CASE WHEN state='settled' THEN charge_micros ELSE held_micros END),0)::bigint FROM api_cloud_model_usage WHERE account_id=$1 AND (state='settled' OR (state='held' AND expires_at>$4)) AND COALESCE(finished_at,created_at)>=$2 AND COALESCE(finished_at,created_at)<$3 GROUP BY 1,2")
             .bind(account)
@@ -150,21 +150,45 @@ async fn spend(
             .await?;
         for (computer, member, micros) in rows {
             spend.add(member.as_deref(), micros);
-            *models.entry(computer).or_default() += micros;
+            *models
+                .entry(computer)
+                .or_default()
+                .entry(member)
+                .or_default() += micros;
         }
     }
     if table(&mut *db, "zuse_cloud_agent_usage_records").await? {
-        let rows: Vec<(String, Option<String>, i64, bool)> = sqlx::query_as("SELECT w.workspace_id,w.request_config#>>'{sharingPolicy,creatorMembershipId}',LEAST(round(COALESCE(SUM((r.record->>'costUsd')::numeric),0)*1000000),$4)::bigint,bool_or(r.record->>'costUsd' IS NULL) FROM zuse_cloud_agent_usage_records r JOIN api_cloud_workspaces w USING(workspace_id) WHERE w.account_id=$1 AND r.started_at>=$2 AND r.started_at<$3 GROUP BY 1,2")
+        // Charged to who admission checks: the sender of the turn it ran in,
+        // or the computer's creator when no turn is recorded.
+        let sender = if super::turn_attribution::installed(&mut *db).await? {
+            "(SELECT e.usage_membership_id FROM zuse_rust_task_command_execution e WHERE e.workspace_id=r.workspace_id AND e.usage_membership_id IS NOT NULL AND e.usage_started_at<=r.started_at ORDER BY e.usage_started_at DESC,e.command_id DESC LIMIT 1)"
+        } else {
+            "NULL"
+        };
+        let rows: Vec<(String, Option<String>, i64, bool)> = sqlx::query_as(&format!("SELECT w.workspace_id,COALESCE({sender},w.request_config#>>'{{sharingPolicy,creatorMembershipId}}'),LEAST(round(COALESCE(SUM((r.record->>'costUsd')::numeric),0)*1000000),$4)::bigint,bool_or(r.record->>'costUsd' IS NULL) FROM zuse_cloud_agent_usage_records r JOIN api_cloud_workspaces w USING(workspace_id) WHERE w.account_id=$1 AND r.started_at>=$2 AND r.started_at<$3 GROUP BY 1,2"))
             .bind(account)
             .bind(start)
             .bind(end)
             .bind(MAX_MICROS)
             .fetch_all(&mut *db)
             .await?;
-        for (computer, creator, micros, unpriced) in rows {
-            let billed = models.get(&computer).copied().unwrap_or(0);
-            spend.add(creator.as_deref(), (micros - billed).max(0));
+        let mut agents: BTreeMap<String, Vec<(Option<String>, i64)>> = BTreeMap::new();
+        for (computer, member, micros, unpriced) in rows {
+            agents.entry(computer).or_default().push((member, micros));
             spend.partial |= unpriced;
+        }
+        for (computer, used) in agents {
+            let billed = models.remove(&computer).unwrap_or_default();
+            let total = |sum: i64, micros: i64| sum.saturating_add(micros);
+            let mut left = (used.iter().map(|(_, micros)| *micros).fold(0, total)
+                - billed.values().copied().fold(0, total))
+            .max(0);
+            for (member, micros) in used {
+                let own = micros - billed.get(&member).copied().unwrap_or(0);
+                let own = own.clamp(0, left);
+                left -= own;
+                spend.add(member.as_deref(), own);
+            }
         }
     }
     let local: Vec<(String, i64)> = sqlx::query_as("SELECT membership_id,LEAST(SUM(spent_micros),$3)::bigint FROM api_cloud_local_spend WHERE account_id=$1 AND month=$2 GROUP BY 1")

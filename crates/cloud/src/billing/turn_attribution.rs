@@ -5,7 +5,7 @@ use serde_json::Value;
 use sqlx::{PgConnection, Postgres, Transaction};
 use std::collections::BTreeMap;
 
-async fn installed(conn: &mut PgConnection) -> Result<bool, ApiError> {
+pub(super) async fn installed(conn: &mut PgConnection) -> Result<bool, ApiError> {
     Ok(sqlx::query_scalar(
         "SELECT EXISTS(SELECT FROM pg_attribute
          WHERE attrelid=to_regclass('zuse_rust_task_command_execution')

@@ -231,3 +231,45 @@ async fn one_request_seen_by_the_ledger_and_the_agent_counts_once() {
     assert_eq!(spend.members["om_bo"], 4 * DOLLAR);
     assert_eq!(spend.total, (8 + 4 + 1) * DOLLAR);
 }
+
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn agent_use_on_a_shared_computer_is_charged_to_who_sent_the_turn() {
+    let pool = database().await;
+    install(&pool).await;
+    sqlx::raw_sql("CREATE TABLE zuse_rust_task_command_execution(workspace_id text, command_id text, usage_membership_id text, usage_started_at bigint)")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let store = Store::from_pool(pool.clone());
+    let now = chrono::Utc::now();
+    // Inside the month whatever the time of day.
+    let ms = month(now).1 + 1_000;
+    for (turn, member, at) in [("t1", "om_bo", ms), ("t2", "om_ada", ms + 100)] {
+        sqlx::query("INSERT INTO zuse_rust_task_command_execution VALUES('ws-om_ada',$1,$2,$3)")
+            .bind(turn)
+            .bind(member)
+            .bind(at)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    // Before any turn, in Bo's turn on Ada's computer, then in Ada's own.
+    for (id, dollars, at) in [("a", 1, ms - 1), ("b", 6, ms + 50), ("c", 2, ms + 150)] {
+        agent_use(&pool, "om_ada", id, dollars * DOLLAR, at).await;
+    }
+    let mut db = pool.acquire().await.unwrap();
+    let seen = spend(&mut db, OWNER, now).await.unwrap();
+    assert_eq!(seen.members["om_bo"], 6 * DOLLAR);
+    assert_eq!(seen.members["om_ada"], 3 * DOLLAR);
+    assert_eq!(seen.total, 9 * DOLLAR);
+
+    // So Bo's own budget is the one that ends, not Ada's.
+    store
+        .set_budgets(OWNER, "user-owner", &update(0, None, Some(5)))
+        .await
+        .unwrap();
+    let at = now.timestamp_millis();
+    assert_eq!(start(&pool, "om_bo", at).await, Err(MEMBER_REACHED));
+    start(&pool, "om_ada", at).await.unwrap();
+}
