@@ -238,10 +238,11 @@ class CloudOutboxTests {
         until("sends them") { accepted.toList() == ids && saved().outbox.isEmpty() }
         assertEquals(ids, bodies.map { WireJson.parseToJsonElement(it).text("messageId") })
         assertEquals(listOf("run", "queue"), bodies.map { WireJson.parseToJsonElement(it).text("intent") })
-        // The first was written with model options: it is sent with exactly those, on the chat's settings
-        // for what the released app never saved with a message. The second had none: the chat's own.
+        // The first was written with model options: it is sent with exactly those (the released app kept
+        // the reasoning level among them), on the chat's settings for what it never saved with a
+        // message. The second had none: the chat's own.
         assertEquals(
-            WireJson.parseToJsonElement("""{"harness":"codex","model":"gpt-6.3-astra","modelOptions":{"reasoning":"high"},"sandbox":"workspace-write","plan":false,"reasoning":"high"}"""),
+            WireJson.parseToJsonElement("""{"harness":"codex","model":"gpt-6.3-astra","modelOptions":{"thinking":"on"},"sandbox":"workspace-write","plan":false,"reasoning":"low"}"""),
             WireJson.parseToJsonElement(bodies[0]).field("settings"),
         )
         assertFalse("settings" in WireJson.parseToJsonElement(bodies[1]).jsonObject)

@@ -16,7 +16,7 @@
         "attachments": [],
         "rejected": null,
         "followUp": false,
-        "modelOptions": {"reasoning": "high"}
+        "modelOptions": {"reasoning": "low", "thinking": "on"}
       },
       {
         "id": "a3d1b7c4-0f7e-4b0a-9f3e-5e2d6c8b9a02",
