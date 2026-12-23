@@ -78,7 +78,7 @@ jobs:
     # The cloud API of the staging profile is this machine: the tests answer for it, the sender
     # suite with the contract's own fake-messages.
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 40
     env:
       ZUSE_CONTRACT: ${{ github.workspace }}/.context/contract/crates/protocol/fixtures/messages
       ZUSE_TRACE: ${{ github.workspace }}/.context/contract/crates/message-trace/fixtures
@@ -125,7 +125,7 @@ jobs:
               2>&1 | tee "$RUNNER_TEMP/gradle.log" && exit 0
             grep -Fq 'Received status code 429' "$RUNNER_TEMP/gradle.log" || exit 1
             grep -Eq '^[A-Za-z.]+Tests? > .* FAILED' "$RUNNER_TEMP/gradle.log" && exit 1
-            sleep $((attempt * 30))
+            sleep $((attempt * 60))
           done
           exit 1
 
