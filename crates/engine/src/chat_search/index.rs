@@ -18,7 +18,10 @@ const TEXT_MAX: usize = 64 * 1024;
 /// Page cache per connection (there are two), in KiB.
 const CACHE_KIB: i64 = 4096;
 /// Best text matches considered before recency and archiving reorder them.
-const CANDIDATES: i64 = 200;
+const CANDIDATES: i64 = 400;
+/// Of those, the most from one chat. More than a chat may show, because its
+/// recent messages can outrank a slightly better match.
+const PER_CHAT: i64 = 12;
 
 const SCHEMA: &str = "
 CREATE TABLE chats (
@@ -299,18 +302,28 @@ impl Reader {
         Ok(Self { conn })
     }
 
-    pub fn search(&self, expression: &str) -> Result<Vec<Candidate>> {
+    /// The best text matches, and their texts as they were at that moment:
+    /// one read transaction, so indexing meanwhile takes nothing away.
+    pub fn search(&self, expression: &str) -> Result<(Vec<Candidate>, Texts<'_>)> {
+        let texts = Texts(self.conn.unchecked_transaction()?);
         // Prose counts most; a word inside an identifier or a code block is
-        // a weaker sign that the message is about it.
-        self.conn
+        // a weaker sign that the message is about it. The share per chat
+        // comes before the limit, or a few long chats would hide the rest.
+        let found = texts
+            .0
             .prepare_cached(
-                "SELECT p.id, p.chat_id, p.message_id, p.part_id, p.author, p.at, hit.score
-                 FROM (SELECT rowid AS id, bm25(passage_words, 1.0, 0.3, 0.5) AS score
-                       FROM passage_words WHERE passage_words MATCH ?1
-                       ORDER BY score LIMIT ?2) hit
-                 JOIN passages p ON p.id = hit.id",
+                "WITH hit AS MATERIALIZED (
+                     SELECT rowid AS id, bm25(passage_words, 1.0, 0.3, 0.5) AS score
+                     FROM passage_words WHERE passage_words MATCH ?1
+                 ), placed AS (
+                     SELECT p.id, p.chat_id, p.message_id, p.part_id, p.author, p.at, hit.score,
+                            row_number() OVER (PARTITION BY p.chat_id ORDER BY hit.score) AS place
+                     FROM hit CROSS JOIN passages p ON p.id = hit.id
+                 )
+                 SELECT id, chat_id, message_id, part_id, author, at, score
+                 FROM placed WHERE place <= ?2 ORDER BY score LIMIT ?3",
             )?
-            .query_map(params![expression, CANDIDATES], |row| {
+            .query_map(params![expression, PER_CHAT, CANDIDATES], |row| {
                 Ok(Candidate {
                     id: row.get(0)?,
                     chat: row.get(1)?,
@@ -325,11 +338,17 @@ impl Reader {
                     score: -row.get::<_, f64>(6)?,
                 })
             })?
-            .collect()
+            .collect::<Result<_>>()?;
+        Ok((found, texts))
     }
+}
 
-    pub fn text(&self, hit: &Candidate) -> Result<String> {
-        self.conn
+/// The texts of one search's candidates.
+pub(super) struct Texts<'a>(rusqlite::Transaction<'a>);
+
+impl Texts<'_> {
+    pub fn get(&self, hit: &Candidate) -> Result<String> {
+        self.0
             .prepare_cached("SELECT text FROM passages WHERE id = ?1")?
             .query_row([hit.id], |row| row.get(0))
     }

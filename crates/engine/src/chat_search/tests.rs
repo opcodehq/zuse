@@ -340,6 +340,47 @@ fn one_chat_cannot_fill_the_list_and_a_message_counts_once() {
 }
 
 #[test]
+fn long_chats_do_not_hide_the_others() {
+    let long = |chat: &str| -> Vec<_> {
+        (0..300)
+            .map(|ix| user(&format!("{chat}{ix}"), "flaky"))
+            .collect()
+    };
+    let wordy = format!("{} flaky", "and some other words ".repeat(40));
+    let fixture = fixture(&[
+        ("one", long("one")),
+        ("two", long("two")),
+        ("other", vec![agent("wordy", &wordy)]),
+    ]);
+    assert!(fixture.messages("flaky").contains(&"wordy".to_owned()));
+}
+
+#[test]
+fn a_letter_or_two_find_nothing() {
+    let fixture = fixture(&[("a", vec![user("m", "to be 搜索")])]);
+    assert!(fixture.messages("to").is_empty());
+    assert_eq!(fixture.messages("搜索"), ["m"]);
+}
+
+#[test]
+fn an_index_that_cannot_be_opened_does_not_claim_to_be_working() {
+    let dir = tempfile::tempdir().unwrap();
+    // A folder in the file's place can be neither opened nor removed.
+    std::fs::create_dir(index::path(dir.path())).unwrap();
+    let store = Arc::new(DocsStore::open(dir.path()).unwrap());
+    save(&store, "a", &[user("m", "hello there")]);
+    let (chats, _) = watch::channel(vec![chat("a")]);
+    let search = start(&store, dir.path(), &chats);
+    let fixture = Fixture {
+        dir,
+        store,
+        chats,
+        search,
+    };
+    assert!(fixture.hits("hello").is_empty());
+}
+
+#[test]
 fn another_devices_chats_workers_and_hidden_chats_are_left_out() {
     let said = |id: &str| vec![user(id, "shared phrase")];
     let fixture = fixture(&[
@@ -499,7 +540,21 @@ fn snippets_are_one_line_around_the_match() {
         "A retry budget:\n\n```rust\nlet left = 3;\n```\nDone.",
         &query,
     );
-    assert_eq!(found.text, "A retry budget: let left = 3; Done.");
+    assert_eq!(found.text, "A retry budget:…");
+    let found = snippet(
+        "The retry budget is spent.\n\n```\nlet left = 3;\n```",
+        &query,
+    );
+    assert_eq!(found.text, "The retry budget is spent.");
+    let code = Query::parse("left").unwrap();
+    let found = snippet("Set it:\n\n```rust\nlet left = 3;\n```\nDone.", &code);
+    assert_eq!(found.text, "…let left = 3;…");
+    let done = Query::parse("done").unwrap();
+    let found = snippet(
+        "Set it:\n\n```rust\nlet left = 3;\n}\n```\nAll done.",
+        &done,
+    );
+    assert_eq!(found.text, "…All done.");
 
     // Only what was typed of a longer word is marked.
     let found = snippet("Résumés überall", &Query::parse("resu").unwrap());

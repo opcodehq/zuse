@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::watch;
 use zuse_protocol::Chat;
 use zuse_protocol::message_search::{
-    MessageAuthor, MessageHit, SearchMessagesRequest, SearchMessagesResult,
+    MessageAuthor, MessageHit, SearchMessagesRequest, SearchMessagesResult, long_enough,
 };
 use zuse_protocol::presentation::intern_panel::{intern_chat_id, intern_thread_chat_id};
 use zuse_sync::DocsStore;
@@ -89,6 +89,9 @@ struct Shared {
     /// `None` until the file is open, and while it is being replaced.
     reader: Mutex<Option<Reader>>,
     caught_up: AtomicBool,
+    /// Nothing is being indexed: the file cannot be opened or written.
+    /// Asking again soon would find nothing new.
+    stalled: AtomicBool,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -140,10 +143,14 @@ impl ChatSearch {
             behind: VecDeque::new(),
             compare_at: None,
         };
+        let flags = shared.clone();
         let thread = std::thread::Builder::new()
             .name("chat-search".into())
             .spawn(move || worker.run(inbox))
-            .inspect_err(|error| tracing::warn!(%error, "chat search not started"))
+            .inspect_err(|error| {
+                flags.stalled.store(true, Ordering::Release);
+                tracing::warn!(%error, "chat search not started");
+            })
             .ok();
         Self {
             inner: Arc::new(Inner {
@@ -174,8 +181,12 @@ impl ChatSearch {
         let shared = &self.inner.shared;
         let mut result = SearchMessagesResult {
             hits: Vec::new(),
-            indexing: !shared.caught_up.load(Ordering::Acquire),
+            indexing: !shared.caught_up.load(Ordering::Acquire)
+                && !shared.stalled.load(Ordering::Acquire),
         };
+        if !long_enough(&request.query) {
+            return result;
+        }
         let Some(query) = text::Query::parse(&request.query) else {
             return result;
         };
@@ -195,12 +206,12 @@ impl ChatSearch {
         let Some(open) = reader.as_ref() else {
             return result;
         };
-        let found = open.search(&query.expression()).and_then(|found| {
+        let found = open.search(&query.expression()).and_then(|(found, texts)| {
             rank(found, &chats, chrono::Utc::now().timestamp_millis(), limit)
                 .into_iter()
                 .map(|hit| {
                     let text::Snippet { text, ranges, find } =
-                        text::snippet(&open.text(&hit)?, &query);
+                        text::snippet(&texts.get(&hit)?, &query);
                     Ok(MessageHit {
                         archived: chats.get(&hit.chat).copied().unwrap_or(false),
                         chat_id: hit.chat,
@@ -303,6 +314,7 @@ impl Worker {
             Ok(index) => index,
             Err(error) => {
                 tracing::warn!(%error, "chat search unavailable");
+                self.shared.stalled.store(true, Ordering::Release);
                 return;
             }
         };
@@ -352,6 +364,7 @@ impl Worker {
                     // Disk full, or a lock held too long. Chats that were
                     // not written stay out of date and are found again.
                     tracing::warn!(%error, "chat search index not updated");
+                    self.shared.stalled.store(true, Ordering::Release);
                     self.compare_soon(Duration::from_secs(60));
                     continue;
                 }
@@ -365,6 +378,7 @@ impl Worker {
                 Ok(index) => index,
                 Err(error) => {
                     tracing::warn!(%error, "chat search unavailable");
+                    self.shared.stalled.store(true, Ordering::Release);
                     return;
                 }
             };
@@ -441,6 +455,7 @@ impl Worker {
             Ok(versions) => versions.into_iter().collect(),
             Err(error) => {
                 tracing::warn!(%error, "chat search could not list chats");
+                self.shared.stalled.store(true, Ordering::Release);
                 self.compare_soon(Duration::from_secs(60));
                 return Ok(());
             }
@@ -467,6 +482,7 @@ impl Worker {
         for gone in known.into_keys() {
             index.remove(&gone)?;
         }
+        self.shared.stalled.store(false, Ordering::Release);
         Ok(())
     }
 

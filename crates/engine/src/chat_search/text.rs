@@ -350,8 +350,9 @@ pub(super) fn snippet(text: &str, query: &Query) -> Snippet {
         None => densest(&matches),
     };
 
-    let from = boundary_before(text, start);
-    let to = char_floor(text, from + SNIPPET_LEN);
+    let block = block_around(text, start);
+    let from = boundary_before(text, start).max(block.start);
+    let to = char_floor(text, from + SNIPPET_LEN).min(block.end);
     let shown: Vec<Range<usize>> = matches
         .into_iter()
         .map(|(_, at)| at)
@@ -393,6 +394,22 @@ fn densest(matches: &[(usize, Range<usize>)]) -> usize {
         }
     }
     best.1
+}
+
+/// The code block holding `at`, or the prose between two of them: a line of
+/// prose that runs into code reads as noise.
+fn block_around(text: &str, at: usize) -> Range<usize> {
+    let mut start = 0;
+    for code in code_blocks(text) {
+        if at < code.start {
+            return start..code.start;
+        }
+        if at < code.end {
+            return code;
+        }
+        start = code.end;
+    }
+    start..text.len()
 }
 
 fn char_floor(text: &str, mut ix: usize) -> usize {
@@ -470,7 +487,9 @@ fn one_line(text: &str, span: Range<usize>, marks: &[Range<usize>]) -> (String, 
     if let Some(start) = open {
         ranges.push((start, out.len() as u32));
     }
-    if span.end < text.trim_end().len() {
+    // Prose that ended its sentence before a code block needs no more dots.
+    let over = text[..span.end].ends_with('\n') && out.ends_with(['.', '!', '?']);
+    if span.end < text.trim_end().len() && !over {
         out.push('…');
     }
     (out, ranges)

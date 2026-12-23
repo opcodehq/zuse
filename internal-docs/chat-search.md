@@ -43,13 +43,15 @@ written without spaces are a word each.
 - The last word matches as a prefix, because it is still being typed.
 - `"quoted words"` must be next to each other, and so must the parts of a path.
 - Fewer than three letters search nothing (two are enough in scripts where two
-  characters make a word). `long_enough` holds the rule for both clients.
+  characters make a word). The engine applies `long_enough`; the clients check it
+  too, only to save a request.
 
-The best 200 text matches are then reordered: the user's own messages count
+The best 400 text matches, at most twelve from one chat, are then reordered: the user's own messages count
 1.2 times, age takes away up to half, an archived chat counts half. One message
 is one hit, and one chat gives at most three; find in chat has the rest.
 
-The engine also cuts the snippet, marks the matches in it as byte ranges, and
+The engine also cuts the snippet, which never runs from prose into a code block
+or back, marks the matches in it as byte ranges, and
 names the text to `find` in the opened chat. Clients do none of that.
 
 ## The file
@@ -80,7 +82,8 @@ One background thread does all the writing.
 - One chat is in memory at a time. The two connections cache 4 MiB each.
 
 While it catches up, answers say `indexing`. The palette shows what is there
-already and asks again.
+already and asks again. A file that cannot be opened or written does not count
+as catching up, so the palette stops asking.
 
 ## Speed
 
@@ -88,17 +91,17 @@ already and asks again.
 seeds 200 chats with 6,000 messages and prints the times.
 
 An unoptimized test build on a shared Linux VM (5.8 MB of text, a 9.4 MB file,
-indexed in 2.3 s without the rests), 40 runs each:
+indexed in 1.7 s without the rests), 40 runs each:
 
 | Query | Median | Slowest |
 | --- | --- | --- |
-| `ses` | 5.6 ms | 22.7 ms |
-| `the` (in nearly every message) | 6.0 ms | 25.9 ms |
-| `session token` | 10.9 ms | 30.5 ms |
-| `"session token"` | 6.4 ms | 16.6 ms |
-| `session token ret` | 17.2 ms | 42.3 ms |
-| `src/module_12/file` | 4.5 ms | 16.6 ms |
-| no match | 0.2 ms | 0.3 ms |
+| `ses` | 13.0 ms | 28.8 ms |
+| `the` (in nearly every message) | 13.4 ms | 14.6 ms |
+| `session token` | 17.3 ms | 30.7 ms |
+| `"session token"` | 9.2 ms | 9.7 ms |
+| `session token ret` | 17.5 ms | 30.4 ms |
+| `src/module_12/file` | 4.4 ms | 4.7 ms |
+| no match | 0.2 ms | 0.4 ms |
 
 The palette waits 80 ms after the last keystroke before it asks.
 
