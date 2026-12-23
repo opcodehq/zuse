@@ -783,6 +783,16 @@ mod tests {
             "manifest":{"managedBase":true,"rustRuntimeSupervisorVersion":1,"version":1,"buildId":"managed-fixture-v1","templateVersion":"fixture","configurationDigest":"fixture","planDigest":"c".repeat(64),"runtimeRpcProtocol":"zuse-rpc-v1","rustRuntimeStorageFormat":zuse_protocol::cloud::RUST_RUNTIME_STORAGE_FORMAT,"rustSessionCommandVersion":1,"credentialsRemoved":true,"repositories":[],"rustRepositoryFetchVersion":1,"rustEnvironmentRecipeVersion":1,"rustLaunchModelConfigVersion":1,"rustLaunchAssetsVersion":1}
         })).unwrap()
     }
+    /// [`release`] as every certified base is: the server takes its
+    /// computers' messages.
+    pub(super) fn admitted() -> ManagedBaseRelease {
+        let mut release = json!(release());
+        release["manifest"]["rustCommandAdmissionVersion"] = json!(2);
+        release["manifest"]["githubCli"] = json!({"version":"gh version 2.80.0","sha256":"a".repeat(64),"wrapperSha256":"b".repeat(64),"loginShellResolvedManaged":true});
+        release["manifest"]["rustGithubCliVersion"] = json!(1);
+        release["manifest"]["commandAdmission"] = json!({"version":1,"runtimeSha256":"a".repeat(64),"commandAdmissionVersion":2,"runtimeRpcProtocol":"zuse-rpc-v1","storageFormat":zuse_protocol::cloud::RUST_RUNTIME_STORAGE_FORMAT,"sessionCommandVersion":1,"executionProgressVersion":1});
+        serde_json::from_value(release).unwrap()
+    }
     #[test]
     fn a_base_that_lists_the_curated_antigravity_catalog_admits_antigravity() {
         // infra/cloud/managed-base-release.py adds this entry for every base
