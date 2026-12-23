@@ -125,7 +125,9 @@ impl RuntimeControl {
             } else {
                 Intent::Run
             },
-            settings_kept: None,
+            settings_kept: message
+                .and_then(|message| message["settings_kept"].as_str())
+                .map(str::to_owned),
         }))
     }
 
@@ -360,7 +362,7 @@ impl RuntimeControl {
                 .unwrap_or(1),
             revision: message["record_revision"].as_i64().unwrap_or(0),
             reference: Some(reference(message_id)),
-            settings_kept: None,
+            settings_kept: message["settings_kept"].as_str().map(str::to_owned),
         }))
     }
 }

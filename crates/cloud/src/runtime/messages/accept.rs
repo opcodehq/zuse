@@ -80,6 +80,15 @@ impl Accepted {
 }
 
 /// Whether `action` is a message this module accepts.
+/// Whether the settings a message names are judged when it is accepted
+/// ([`RuntimeControl::offered_tx`]). Only the released apps' adapter
+/// (`legacy.rs`) says they are not.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::runtime) enum Named {
+    Judged,
+    /// Taken as sent, and judged when the message is sent.
+    AsSent,
+}
 pub(in crate::runtime) fn is_message(action: &wire::Action) -> bool {
     matches!(
         action,
@@ -137,6 +146,7 @@ impl RuntimeControl {
     /// Accept one message under the workspace lock, after the sender, its
     /// plan and its files were checked. A message is sealed for the computer
     /// at once when it can be; otherwise it waits, saying why.
+    #[allow(clippy::too_many_arguments)]
     pub(in crate::runtime) async fn accept_tx(
         &self,
         tx: &mut Transaction<'_, Postgres>,
@@ -144,9 +154,10 @@ impl RuntimeControl {
         sender: &crate::access::Access,
         request: &wire::Request,
         origin: Origin,
+        named: Named,
         now: i64,
     ) -> Result<Accepted, ApiError> {
-        self.accept_labelled_tx(tx, row, sender, request, origin, None, now)
+        self.accept_labelled_tx(tx, row, sender, request, origin, named, None, now)
             .await
     }
 
@@ -161,6 +172,7 @@ impl RuntimeControl {
         sender: &crate::access::Access,
         request: &wire::Request,
         origin: Origin,
+        named: Named,
         source: Option<&zuse_protocol::slack::MessageSource>,
         now: i64,
     ) -> Result<Accepted, ApiError> {
@@ -172,8 +184,21 @@ impl RuntimeControl {
         if let Some(existing) = self.accepted_before_tx(tx, row, request).await? {
             return Ok(existing);
         }
-        self.offered_tx(tx, row, request).await?;
         let mut held = self.not_now_tx(tx, row, &request.session_id).await?;
+        if named == Named::Judged
+            && let Err(refused) = self.offered_tx(tx, row, request).await
+        {
+            // A running turn keeps what it runs with: a message that joins
+            // it needs none of the settings it names.
+            let joined = match held {
+                None => {
+                    self.join_keeping_settings_tx(tx, row, sender, request, origin, &refused, now)
+                        .await?
+                }
+                Some(_) => None,
+            };
+            return joined.ok_or(refused);
+        }
         let mut asleep = false;
         if held.is_none() && matches!(request.action, wire::Action::Submit { .. }) {
             // A savepoint: a computer that can't take it, or can't wake,
@@ -393,6 +418,77 @@ impl RuntimeControl {
             acceptance["wake"] = reply;
         }
         Ok(Accepted { acceptance, held })
+    }
+
+    /// A message for the running turn that names settings this computer does
+    /// not offer (`refused` says which way) joins it without them: the
+    /// conversation keeps its own, and the message says so (`settings_kept`).
+    /// `None`, with nothing left behind, when it does not join: it would run
+    /// with those settings, so the refusal stands.
+    #[allow(clippy::too_many_arguments)]
+    async fn join_keeping_settings_tx(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        row: &Value,
+        sender: &crate::access::Access,
+        request: &wire::Request,
+        origin: Origin,
+        refused: &ApiError,
+        now: i64,
+    ) -> Result<Option<Accepted>, ApiError> {
+        let wire::Action::Queue {
+            queue_id,
+            message_id,
+            input,
+            hold_for_turn_end,
+            join_turn: true,
+        } = &request.action
+        else {
+            return Ok(None);
+        };
+        let Some(reason) = refusal::reason_word(refused) else {
+            return Ok(None);
+        };
+        let unnamed = wire::Request {
+            command_id: request.command_id.clone(),
+            session_id: request.session_id.clone(),
+            wake: Default::default(),
+            action: wire::Action::Queue {
+                queue_id: queue_id.clone(),
+                message_id: message_id.clone(),
+                input: Input {
+                    run_selection: None,
+                    ..input.clone()
+                },
+                hold_for_turn_end: *hold_for_turn_end,
+                join_turn: true,
+            },
+        };
+        let mut attempt = sqlx::Acquire::begin(&mut **tx).await?;
+        let waiting = self
+            .task_queue_action_tx(&mut attempt, row, sender, &unnamed, origin, now)
+            .await?
+            .ok_or_else(|| error("cloud_task_queue_delivery_update_required"))?;
+        let revision = waiting["revision"].as_i64().unwrap_or(1);
+        let Some(acceptance) = self
+            .join_turn_tx(&mut attempt, row, sender, &unnamed, origin, revision, now)
+            .await?
+        else {
+            attempt.rollback().await?;
+            return Ok(None);
+        };
+        sqlx::query("UPDATE zuse_rust_task_command_queue SET settings_kept=$4 WHERE workspace_id=$1 AND session_id=$2 AND message_id=$3")
+            .bind(required(row, "workspace_id")?)
+            .bind(&request.session_id)
+            .bind(message_id)
+            .bind(reason)
+            .execute(&mut *attempt)
+            .await?;
+        attempt.commit().await?;
+        Ok(Some(Accepted {
+            acceptance,
+            held: None,
+        }))
     }
 
     /// A message meant for the running turn, just accepted as a waiting one,

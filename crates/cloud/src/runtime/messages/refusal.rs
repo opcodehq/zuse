@@ -105,6 +105,12 @@ pub fn refusal_of(error: &ApiError, message: Option<&str>) -> Option<Refusal> {
     })
 }
 
+/// The reason `error` is refused for, as the word senders read.
+pub(super) fn reason_word(error: &ApiError) -> Option<String> {
+    let reason = serde_json::to_value(refusal_of(error, None)?.reason).ok()?;
+    reason.as_str().map(str::to_owned)
+}
+
 impl crate::runtime::RuntimeControl {
     /// [`refusal_of`], and for a file that is missing, which of `files` (the
     /// asset ids the message carries) the server no longer holds ready.

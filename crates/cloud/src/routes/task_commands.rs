@@ -31,13 +31,7 @@ pub(super) async fn submit(
     let access = state.access(&headers, AccessKind::Content).await?;
     let session = request.session_id.clone();
     let response = match runtime(&state)?
-        .task_command_submit_with(
-            &id,
-            &access,
-            request,
-            crate::runtime::messages::Origin::App,
-            chrono::Utc::now().timestamp_millis(),
-        )
+        .released_app_submit(&id, &access, request, chrono::Utc::now().timestamp_millis())
         .await
     {
         Ok(response)
