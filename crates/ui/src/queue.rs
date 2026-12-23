@@ -1784,6 +1784,7 @@ impl Composer {
                             id: uuid::Uuid::new_v4().to_string(),
                             mention: None,
                             workspace_handoff: false,
+                            source: None,
                             name: loaded.name,
                             content: crate::attachments::AttachmentContent::Image(loaded.image),
                         })
@@ -2179,12 +2180,14 @@ impl Composer {
                             return Err(crate::composer::cloud::COMPUTER_TIMEOUT.into());
                         }
                     };
-                let paths = crate::composer::cloud::upload_to_computer(
+                let paths = crate::uploads::to_computer(
                     &engine,
                     cx.background_executor(),
                     &staged,
+                    &crate::uploads::Progress::new(&staged),
                 )
-                .await?;
+                .await
+                .map_err(|error| format!("The files couldn't reach the computer: {error}"))?;
                 let appshot_paths = staged
                     .iter()
                     .zip(&paths)

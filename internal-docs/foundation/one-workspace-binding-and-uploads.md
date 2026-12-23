@@ -56,9 +56,53 @@ once in its own words. Errors cross connections as text, so the texts that mean
 "staging is gone" are constants in `zuse_protocol::cloud_assets` and must keep
 their values: released engines send them.
 
-## Not done yet
+## The route is not the caller's choice
 
-- Drafts live in memory. A file attached but not sent does not survive an app
-  restart; keeping it means writing draft files to disk per account.
-- Who picks the route is still spread over the composer's callers; see the PR
-  for ZUSE-309.
+`uploads::to_cloud` picks it for a cloud computer: over the computer's
+connection when the caller has a live one, else (or when that fails or stalls)
+into object storage. `uploads::for_chat` does the same for whatever engine runs
+a chat. Every storage upload is `directOnly`: a service that can't hand out
+links refuses the file, it never receives the bytes.
+
+Two uploads name a computer on purpose, because the file is no use anywhere
+else: an edit to a message queued on it (`uploads::to_computer`), and files
+picked in the setup view (`cloud_history/shared.rs`), whose guest page takes
+paths only.
+
+The engine's device-to-device push (`doc_host.rs` `push_attachments`) stays
+apart. It runs without the app, on tokio, inside the durable queue: its retry
+is the queue's, it reads committed files rather than a draft, and it drops
+suspect peer links. The engine can't depend on the `ui` crate, and moving the
+chunk loop below both would share about 40 lines. The rule is shared instead:
+a peer that lost the chunks gets them again (`staging_missing`).
+
+## Drafts on disk
+
+`crates/ui/src/composer/draft_disk.rs`, kept the way the workspace snapshots
+are (`workspace-switching.md`):
+
+```text
+<data dir>/drafts/<account>/<workspace>/<chat>/draft.json
+                                              /<sha256>     a copy of a pasted file
+```
+
+- **Not an engine store.** A draft must be readable before an engine attaches,
+  and the engine may be another computer that is asleep.
+- **Files by path and hash.** Only bytes with no local file (a pasted image, a
+  converted BMP) are copied. A file that is gone, changed or unreadable stays
+  on the draft as missing, says why, and blocks the send until it is removed
+  or attached again. Put back unchanged, it is found again.
+- **Saved** half a second after typing rests, on a switch, on quit and when the
+  window closes. A late save never overwrites a newer one.
+- **Deleted** when the draft is emptied, its chat is deleted, or its send
+  settles. A `DraftTake` alive means the send isn't settled: whoever keeps the
+  message safe some other way drops the take or calls `settled()`.
+- **Deleted too** when the account signs out or loses the workspace, like its
+  snapshot.
+- **Bounded:** 96 MB of copies per draft, 300 drafts, 512 MB, 30 days.
+- A new chat has no lasting id. Its draft goes to the next new chat opened in
+  that workspace, newest first, one each.
+
+Not kept: review comments and context items staged on a draft, a queued
+message's edit in progress, and picks in a chat that already exists on this
+computer (those are saved with the chat).

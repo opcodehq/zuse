@@ -9,10 +9,12 @@
 //!
 //! Every surface uploads through [`upload_files`] (or [`upload_attachment`],
 //! one file through an engine), whichever computer the file is for; a
-//! [`Policy`] says how a route moves bytes. Why a file couldn't go is always
+//! [`Policy`] says how a route moves bytes. Callers say who the files are
+//! for, not how they get there: [`to_cloud`] picks the route to a cloud
+//! computer, and [`for_chat`] does for whatever runs a chat. Why a file couldn't go is always
 //! an [`UploadError`], decided in one place ([`UploadError::from_reply`]).
 use crate::attachments::StagedAttachment;
-use crate::state::{CloudTarget, Controller, EngineHandle};
+use crate::state::{CloudTarget, EngineHandle};
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use futures::FutureExt as _;
@@ -610,45 +612,200 @@ pub(crate) async fn upload_one(
         .to_owned())
 }
 
-/// [`Call`] to `workspace`'s object storage through the controller.
-pub(crate) fn asset_call<'a>(
-    controller: &'a Controller,
-    workspace: &'a str,
-    account: &'a str,
-    organization: Option<&'a str>,
+/// Files going straight to a connected computer that make no progress for
+/// this long go to object storage instead.
+pub(crate) const STALL: Duration = Duration::from_secs(30);
+
+/// Files going straight to a connected computer at once. Each file waits a
+/// round trip for its chunk and another for its commit, so screenshots
+/// (one chunk each since they go as JPEGs) overlap those waits; with each
+/// file's 3 chunks in flight this keeps at most 12 chunks (~8 MB) queued in
+/// the connection's relay, whose shared buffer closes connections that
+/// overfill it.
+const COMPUTER_FILES_AT_ONCE: usize = 4;
+
+/// The way files go to a cloud computer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Route {
+    /// Over its own connection.
+    Computer,
+    /// Into object storage, for it to fetch.
+    Storage,
+}
+
+/// Where a cloud computer finds the files, in their order.
+pub(crate) enum Placed {
+    /// Paths on the computer.
+    Computer(Vec<String>),
+    /// What storage recorded for each.
+    Stored(Vec<Value>),
+}
+
+/// Put `files` where cloud computer `target` can read them: straight to the
+/// computer over `computer`, its live connection, else (or if that fails or
+/// stalls) straight to object storage. No other way: a file's bytes never
+/// pass through the API server. `start` gives each route its progress, or
+/// `None` when nobody waits for the files any more.
+pub(crate) async fn to_cloud(
+    executor: &BackgroundExecutor,
+    target: &CloudTarget,
+    computer: Option<&EngineHandle>,
+    files: &[StagedAttachment],
+    mut start: impl FnMut(Route) -> Option<Progress>,
+) -> Result<Placed, Failure> {
+    let mut start = |route| {
+        start(route).ok_or_else(|| Failure {
+            file: String::new(),
+            name: String::new(),
+            error: UploadError::Stopped,
+        })
+    };
+    if let Some(engine) = computer {
+        let progress = start(Route::Computer)?;
+        match to_computer(engine, executor, files, &progress).await {
+            Ok(paths) => return Ok(Placed::Computer(paths)),
+            Err(error) => {
+                tracing::warn!(%error, "files go to object storage instead of their computer");
+            }
+        }
+    }
+    let progress = start(Route::Storage)?;
+    let call = storage_call(target);
+    upload_files(&call, executor, &STORAGE_ROUTE, files, &progress).await?;
+    Ok(Placed::Stored(progress.assets(files)))
+}
+
+/// Upload straight to the connected cloud computer behind `engine`, ending
+/// with an error when nothing moves for [`STALL`]. Returns their paths there,
+/// in order. For files that are no use anywhere else (an edit to a message
+/// queued on that computer); the rest go through [`to_cloud`].
+pub(crate) async fn to_computer(
+    engine: &EngineHandle,
+    executor: &BackgroundExecutor,
+    files: &[StagedAttachment],
+    progress: &Progress,
+) -> Result<Vec<String>, UploadError> {
+    use futures::{StreamExt as _, TryStreamExt as _};
+    let done = std::cell::Cell::new(0usize);
+    let upload = futures::stream::iter(files.iter())
+        .map(|file| {
+            let (done, sent) = (&done, progress.counter());
+            async move {
+                let path = upload_attachment(
+                    engine,
+                    executor,
+                    Destination::Computer,
+                    &file.id,
+                    file,
+                    Some(sent),
+                )
+                .await;
+                done.set(done.get() + 1);
+                path
+            }
+        })
+        .buffered(COMPUTER_FILES_AT_ONCE)
+        .try_collect::<Vec<_>>();
+    futures::pin_mut!(upload);
+    let mut seen = (progress.sent(), done.get());
+    let mut moved = executor.now();
+    loop {
+        match futures::future::select(upload.as_mut(), executor.timer(PAINT_INTERVAL)).await {
+            futures::future::Either::Left((result, _)) => return result,
+            futures::future::Either::Right(_) => {
+                let now = (progress.sent(), done.get());
+                if now != seen {
+                    seen = now;
+                    moved = executor.now();
+                } else if executor.now().duration_since(moved) >= STALL {
+                    return Err(UploadError::TimedOut);
+                }
+            }
+        }
+    }
+}
+
+/// Put `files` where the chat `engine` runs can read them, and return how its
+/// messages name them. On a cloud computer's engine they take [`to_cloud`];
+/// otherwise they go through the engine to `device`, its own by default.
+/// `upload_ids` go with `files`; `sent` counts bytes as they land.
+pub(crate) async fn for_chat(
+    executor: &BackgroundExecutor,
+    engine: &EngineHandle,
+    device: Option<&str>,
+    files: &[StagedAttachment],
+    upload_ids: &[String],
+    sent: Arc<AtomicU64>,
+) -> Result<Vec<String>, String> {
+    let Some(target) = engine.cloud_target() else {
+        let mut paths = Vec::new();
+        for (file, id) in files.iter().zip(upload_ids) {
+            let to = Destination::device(device);
+            let path = upload_attachment(engine, executor, to, id, file, Some(sent.clone()))
+                .await
+                .map_err(|error| Failure::of(file, error).to_string())?;
+            paths.push(path);
+        }
+        return Ok(paths);
+    };
+    let files = files.to_vec();
+    let files = executor
+        .spawn(async move { crate::attachments::shrink_for_cloud(files) })
+        .await;
+    let progress = Progress::counting(&files, sent, Default::default());
+    let computer = (!engine.connection_stopped()).then_some(engine);
+    let placed = to_cloud(executor, &target, computer, &files, |_| {
+        progress.set_sent(0);
+        Some(progress.clone())
+    });
+    match placed.await.map_err(|failure| failure.to_string())? {
+        Placed::Computer(paths) => Ok(paths),
+        Placed::Stored(assets) => assets
+            .into_iter()
+            .map(|asset| {
+                serde_json::from_value(asset)
+                    .map_err(anyhow::Error::from)
+                    .and_then(|asset| zuse_engine::cloud::task_commands::asset_ref(&asset))
+                    .map_err(|error| error.to_string())
+            })
+            .collect(),
+    }
+}
+
+/// Delete an upload in `target`'s object storage that no message took.
+pub(crate) async fn discard(target: &CloudTarget, upload: &str) -> Result<(), UploadError> {
+    let call = storage_call(target);
+    call(
+        zuse_protocol::cloud_assets::DISCARD,
+        json!({"uploadId": upload}),
+    )
+    .await
+    .map(|_| ())
+}
+
+/// [`Call`] to `target`'s object storage. The engine seals the bytes and puts
+/// them there itself (`directOnly`): a service that can't hand out links
+/// refuses the file instead of receiving it.
+fn storage_call<'a>(
+    target: &'a CloudTarget,
 ) -> impl Fn(&'static str, Value) -> LocalBoxFuture<'a, Result<Value, UploadError>> + 'a {
-    move |method, params| {
+    move |method, mut params| {
+        if method == methods::UPLOAD_CHUNK {
+            params["directOnly"] = json!(true);
+        }
         async move {
-            let reply = controller
+            let reply = target
+                .controller
                 .client()
                 .call_scoped(
                     methods::CLOUD_TASK_ASSET,
-                    json!({"workspaceId":workspace,"expectedAccountId":account,
-                        "expectedOrganizationId":organization,"method":method,"params":params}),
+                    json!({"workspaceId":target.workspace,"expectedAccountId":target.subject,
+                        "expectedOrganizationId":target.organization,"method":method,"params":params}),
                 )
                 .await?;
             Ok(reply["data"].clone())
         }
         .boxed_local()
-    }
-}
-
-/// [`asset_call`] for bytes that may only go straight to object storage,
-/// never through the server.
-pub(crate) fn direct_call<'a>(
-    target: &'a CloudTarget,
-) -> impl Fn(&'static str, Value) -> LocalBoxFuture<'a, Result<Value, UploadError>> + 'a {
-    let call = asset_call(
-        &target.controller,
-        &target.workspace,
-        &target.subject,
-        target.organization.as_deref(),
-    );
-    move |method, mut params| {
-        if method == methods::UPLOAD_CHUNK {
-            params["directOnly"] = json!(true);
-        }
-        call(method, params)
     }
 }
 

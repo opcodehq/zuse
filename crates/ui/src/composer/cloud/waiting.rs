@@ -211,13 +211,8 @@ impl Composer {
         copy.task = Some(cx.spawn(async move |this, cx| {
             let executor = cx.background_executor().clone();
             let result = {
-                let call = launch_upload::asset_call(
-                    &target.controller,
-                    &target.workspace,
-                    &target.subject,
-                    target.organization.as_deref(),
-                );
-                launch_upload::upload_files(&call, &executor, &launch_upload::STORAGE_ROUTE, &staged, &progress).await
+                // For a computer that isn't up, so never through it.
+                uploads::to_cloud(&executor, &target, None, &staged, |_| Some(progress.clone())).await
             };
             if let Err(failure) = result {
                 tracing::warn!(error = %failure.error, "a waiting message's file didn't reach server storage");

@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+## 0.29.4 - 2026-12-23
+
+### Added
+
+- Keyboard shortcuts to switch workspaces.
+- Interns can use the plugins connected to their chat.
+
+### Changed
+
+- Switching workspaces is instant: lists show from a saved copy instead of loading again.
+- Unsent drafts are kept on disk and survive a restart.
+- Attachments go straight to the computer, or to storage while it is away.
+
+### Fixed
+
+- Image and file uploads no longer fail after switching workspaces, and upload errors say what went wrong.
+- A message to an Intern is kept while its cloud computer sleeps or is still starting, and wakes it.
+- Late replies for the previous workspace no longer show as errors after a switch.
+
 ## 0.29.3 - 2026-12-22
 
 ### Added
