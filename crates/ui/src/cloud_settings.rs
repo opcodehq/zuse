@@ -4,27 +4,23 @@
 //! ```text
 //! the server's record ─▶ saved ───────────┐
 //! a pick here ─▶ picked (field by field) ─┴─▶ current() ─▶ picker, next message
-//!                  ├─ saved by the server for everyone in the chat
-//!                  └─ a server that doesn't keep picks: the next message carries it
+//!                  └─ the next message carries it; the server's record then has it
 //! ```
 //!
-//! The server owns the settings and orders every change; `picked` holds only
-//! what it has not confirmed yet, so a pick shows at once and survives the
-//! computer sleeping, a lost connection and the chat being reopened. The
+//! The server owns the settings and changes them only when it takes a
+//! message; `picked` holds only what no message carried yet, so a pick shows
+//! at once and survives the computer sleeping, a lost connection and the
+//! chat being reopened (a saved draft keeps it). The
 //! settings of a chat on this device or a paired one belong to that chat's
 //! own row instead ([`crate::chat_configuration`]).
 use crate::state::CloudTarget;
 use gpui::App;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 use zuse_protocol::{
     ChatConfig, ChatConfigPatch,
-    cloud_launch::Payer,
     cloud_task_commands::RunSelection,
-    messages::{
-        CONVERSATION_SETTINGS_VERSION, MessageRecord, MessageState, SettingsPick, SettingsView,
-    },
+    messages::{MessageRecord, MessageState, SettingsView},
 };
 
 /// Account, organization, computer, conversation.
@@ -50,12 +46,6 @@ struct State {
     unchecked: Option<Base>,
     /// The conversation was read.
     read: bool,
-    /// The server keeps picks. False for servers from before it did.
-    shared: bool,
-    /// `picked` is on its way to the server.
-    sharing: bool,
-    /// The server refused it. The next message carries it and says why.
-    refused: bool,
 }
 
 /// The settings a pick was made on top of.
@@ -77,8 +67,7 @@ pub(crate) struct UnsavedPick {
 pub(crate) struct Observed {
     /// `None` until something is picked or sent in a chat opened empty.
     config: Option<ChatConfig>,
-    /// `None` from a server that doesn't keep picks.
-    revision: Option<i64>,
+    revision: i64,
     running: Option<ChatConfig>,
 }
 
@@ -104,43 +93,18 @@ fn in_its_agent(mut config: ChatConfig) -> ChatConfig {
     config
 }
 
-/// The settings `history` records for `session`; `None` when it has none.
-pub(crate) fn read(history: &Value, session: &str) -> Option<Observed> {
-    let version = history["conversationSettingsVersion"].as_u64().unwrap_or(0);
-    if version < u64::from(CONVERSATION_SETTINGS_VERSION) {
-        // The record of the conversation follows every message; the
-        // computer's copy keeps the settings the chat was created with.
-        let registered: Vec<zuse_protocol::Chat> =
-            serde_json::from_value(history["registeredConversations"].clone()).unwrap_or_default();
-        return registered
-            .into_iter()
-            .find(|chat| chat.id == session)
-            .and_then(|chat| chat.config)
-            .filter(has_model)
-            .map(|config| Observed {
-                config: Some(in_its_agent(config)),
-                revision: None,
-                running: None,
-            });
-    }
-    let view: SettingsView = serde_json::from_value(history["conversationSettings"].clone())
-        .inspect_err(|error| tracing::warn!(%error, "conversation settings could not be read"))
-        .ok()?;
-    if view.session_id != session {
-        return None;
-    }
-    let messages: Vec<MessageRecord> =
-        serde_json::from_value(history["messages"].clone()).unwrap_or_default();
-    Some(Observed {
-        config: view.settings.map(config),
-        revision: Some(view.revision),
-        running: messages
-            .into_iter()
+/// What the server's `view` of a conversation and its `records` say.
+pub(crate) fn read(view: &SettingsView, records: &[MessageRecord]) -> Observed {
+    Observed {
+        config: view.settings.clone().map(config),
+        revision: view.revision,
+        running: records
+            .iter()
             .filter(|message| message.state == MessageState::Started)
             .max_by_key(|message| message.started_at)
-            .and_then(|message| message.input.run_selection)
+            .and_then(|message| message.input.run_selection.clone())
             .map(config),
-    })
+    }
 }
 fn has_model(config: &ChatConfig) -> bool {
     config
@@ -195,13 +159,10 @@ impl CloudSettings {
     }
     pub(crate) fn observe(&self, observed: Observed) {
         let mut state = self.0.borrow_mut();
-        state.shared = observed.revision.is_some();
-        if let Some(revision) = observed.revision {
-            if revision < state.revision {
-                return;
-            }
-            state.revision = revision;
+        if observed.revision < state.revision {
+            return;
         }
+        state.revision = observed.revision;
         state.running = observed.running;
         if observed.config.is_some() {
             state.saved = observed.config;
@@ -219,10 +180,7 @@ impl CloudSettings {
         state
             .picked
             .merge(ChatConfigPatch::between(current.as_ref(), config));
-        state.refused = false;
-        if !state.sharing {
-            state.settle();
-        }
+        state.settle();
     }
     /// The picks the conversation doesn't have yet, kept with a saved draft.
     pub(crate) fn unsaved(&self) -> Option<UnsavedPick> {
@@ -240,46 +198,13 @@ impl CloudSettings {
     /// pick here wins.
     pub(crate) fn restore(&self, pick: UnsavedPick) {
         let mut state = self.0.borrow_mut();
-        if state.picked.is_empty() && !state.sharing {
+        if state.picked.is_empty() {
             state.picked = pick.picked;
             state.unchecked = Some(pick.base);
             if state.read {
                 state.check();
             }
             state.settle();
-        }
-    }
-    /// The picks to save on the server now, if any. Answer with
-    /// [`Self::shared`].
-    pub(crate) fn share(&self, payer: Option<Payer>) -> Option<SettingsPick> {
-        let mut state = self.0.borrow_mut();
-        if !state.shared
-            || state.sharing
-            || state.refused
-            || state.unchecked.is_some()
-            || state.picked.is_empty()
-        {
-            return None;
-        }
-        state.sharing = true;
-        Some(state.picked.settings_pick(payer))
-    }
-    /// The server's answer. `Err(true)`: it will not take this pick; else it
-    /// was not reached, and the next read tries again.
-    pub(crate) fn shared(&self, answer: Result<SettingsView, bool>) {
-        let mut state = self.0.borrow_mut();
-        state.sharing = false;
-        match answer {
-            Ok(view) => {
-                if view.revision >= state.revision
-                    && let Some(settings) = view.settings
-                {
-                    state.revision = view.revision;
-                    state.saved = Some(config(settings));
-                }
-                state.settle();
-            }
-            Err(refused) => state.refused = refused,
         }
     }
 }
@@ -296,11 +221,10 @@ impl State {
     }
     /// Forget picks the conversation already has.
     fn settle(&mut self) {
-        if !self.sharing
-            && self
-                .saved
-                .as_ref()
-                .is_some_and(|saved| self.picked.apply_to(saved) == *saved)
+        if self
+            .saved
+            .as_ref()
+            .is_some_and(|saved| self.picked.apply_to(saved) == *saved)
         {
             self.picked = ChatConfigPatch::default();
         }
@@ -323,35 +247,34 @@ mod tests {
             plan: false,
         }
     }
-    fn view(revision: i64, model: &str, sandbox: SandboxLevel) -> Value {
-        json!({"sessionId":"s","revision":revision,
-            "settings":{"harness":"codex","model":model,"sandbox":sandbox}})
-    }
-    fn history(revision: i64, model: &str, sandbox: SandboxLevel) -> Value {
-        json!({"conversationSettingsVersion":1,"conversationSettings":view(revision, model, sandbox)})
+    fn seen(revision: i64, model: &str, sandbox: SandboxLevel) -> Observed {
+        let view = json!({"sessionId":"s","revision":revision,
+            "settings":{"harness":"codex","model":model,"sandbox":sandbox}});
+        read(&serde_json::from_value(view).unwrap(), &[])
     }
     const EDIT: SandboxLevel = SandboxLevel::WorkspaceWrite;
     const FULL: SandboxLevel = SandboxLevel::DangerFullAccess;
 
+    /// A pick is this person's until a message carries it: it shows at once,
+    /// others' changes of other settings stay, and the record of the message
+    /// that carried it settles it.
     #[test]
-    fn a_pick_shows_at_once_is_saved_for_everyone_and_keeps_others_changes() {
+    fn a_pick_shows_at_once_and_is_settled_by_the_message_that_carries_it() {
         let settings = CloudSettings::default();
         settings.seed(chose("launch", EDIT));
         assert_eq!(settings.current(), Some(chose("launch", EDIT)));
-        settings.observe(read(&history(3, "one", EDIT), "s").unwrap());
+        settings.observe(seen(3, "one", EDIT));
         settings.pick(chose("two", EDIT));
         assert_eq!(settings.current(), Some(chose("two", EDIT)));
-        let pick = settings.share(None).expect("the server keeps it");
-        assert_eq!(pick.model.unwrap().model, "two");
-        assert_eq!(pick.access, None, "only what changed");
-        assert!(settings.share(None).is_none(), "one at a time");
+        assert!(settings.unsaved().is_some(), "no message carried it yet");
         // Someone else changes access meanwhile; an older read arrives late.
-        settings.observe(read(&history(4, "one", FULL), "s").unwrap());
-        settings.observe(read(&history(2, "zero", EDIT), "s").unwrap());
+        settings.observe(seen(4, "one", FULL));
+        settings.observe(seen(2, "zero", EDIT));
         assert_eq!(settings.current(), Some(chose("two", FULL)));
-        settings.shared(Ok(serde_json::from_value(view(5, "two", FULL)).unwrap()));
+        // The message that carried it was taken.
+        settings.observe(seen(5, "two", FULL));
         assert_eq!(settings.current(), Some(chose("two", FULL)));
-        assert!(settings.share(None).is_none(), "nothing left to save");
+        assert_eq!(settings.unsaved(), None, "nothing left to carry");
     }
 
     /// A draft kept over a restart brings back its own pick, not the access
@@ -359,16 +282,15 @@ mod tests {
     #[test]
     fn a_restored_pick_keeps_what_others_changed_since() {
         let before = CloudSettings::default();
-        before.observe(read(&history(1, "one", EDIT), "s").unwrap());
+        before.observe(seen(1, "one", EDIT));
         assert_eq!(before.unsaved(), None);
         before.pick(chose("two", EDIT));
         let kept = serde_json::to_value(before.unsaved().unwrap()).unwrap();
 
         let after = CloudSettings::default();
-        after.observe(read(&history(2, "one", FULL), "s").unwrap());
+        after.observe(seen(2, "one", FULL));
         after.restore(serde_json::from_value(kept).unwrap());
         assert_eq!(after.current(), Some(chose("two", FULL)));
-        assert_eq!(after.share(None).unwrap().access, None);
     }
 
     /// Someone else picked another model while this app was closed. Theirs is
@@ -376,96 +298,56 @@ mod tests {
     #[test]
     fn a_restored_pick_never_undoes_a_newer_one_of_the_same_setting() {
         let before = CloudSettings::default();
-        before.observe(read(&history(1, "one", EDIT), "s").unwrap());
+        before.observe(seen(1, "one", EDIT));
         before.pick(chose("two", FULL));
         let kept = serde_json::to_value(before.unsaved().unwrap()).unwrap();
         for read_first in [true, false] {
             let after = CloudSettings::default();
             after.seed(chose("one", EDIT));
-            let now = || read(&history(2, "three", EDIT), "s").unwrap();
             if read_first {
-                after.observe(now());
+                after.observe(seen(2, "three", EDIT));
             }
             after.restore(serde_json::from_value(kept.clone()).unwrap());
             if !read_first {
-                assert!(after.share(None).is_none(), "nobody asked the server yet");
-                after.observe(now());
+                after.observe(seen(2, "three", EDIT));
             }
             assert_eq!(after.current(), Some(chose("three", FULL)));
-            let shared = after.share(None).unwrap();
-            assert_eq!(shared.model, None);
-            assert_eq!(shared.access, Some(FULL));
         }
     }
 
     /// A chat opened empty takes a pick before it has any settings.
     #[test]
-    fn the_first_pick_of_an_empty_chat_is_saved_too() {
+    fn the_first_pick_of_an_empty_chat_is_kept_for_its_first_message() {
         let settings = CloudSettings::default();
-        let history = json!({"conversationSettingsVersion":1,
-            "conversationSettings":{"sessionId":"s","revision":0}});
-        settings.observe(read(&history, "s").unwrap());
+        let view = json!({"sessionId":"s","revision":0});
+        settings.observe(read(&serde_json::from_value(view).unwrap(), &[]));
         assert_eq!(settings.current(), None);
         settings.pick(chose("one", EDIT));
         assert_eq!(settings.current(), Some(chose("one", EDIT)));
-        assert_eq!(settings.share(None).unwrap().model.unwrap().model, "one");
     }
 
     #[test]
-    fn a_pick_changed_back_while_it_is_saved_goes_back_there_too() {
+    fn a_pick_changed_back_is_no_pick() {
         let settings = CloudSettings::default();
-        settings.observe(read(&history(1, "one", EDIT), "s").unwrap());
+        settings.observe(seen(1, "one", EDIT));
         settings.pick(chose("two", EDIT));
-        settings.share(None).unwrap();
         settings.pick(chose("one", EDIT));
-        settings.shared(Ok(serde_json::from_value(view(2, "two", EDIT)).unwrap()));
         assert_eq!(settings.current(), Some(chose("one", EDIT)));
-        assert_eq!(settings.share(None).unwrap().model.unwrap().model, "one");
-    }
-
-    #[test]
-    fn an_unreached_server_is_tried_again_and_a_refusal_waits_for_the_message() {
-        let settings = CloudSettings::default();
-        settings.observe(read(&history(1, "one", EDIT), "s").unwrap());
-        settings.pick(chose("two", EDIT));
-        for (refused, again) in [(false, true), (true, false)] {
-            settings.share(None).unwrap();
-            settings.shared(Err(refused));
-            assert_eq!(settings.current(), Some(chose("two", EDIT)), "kept");
-            assert_eq!(settings.share(None).is_some(), again);
-            settings.shared(Err(false));
-        }
-    }
-
-    /// A server from before it kept picks: the next message carries them, and
-    /// the record that follows messages settles them.
-    #[test]
-    fn an_older_server_learns_a_pick_from_the_next_message() {
-        let recorded = |model: &str| {
-            json!({"registeredConversations":[{"id":"s","deviceId":"d","archived":false,
-                "createdAt":"2026-12-01T00:00:00Z","config":chose(model, EDIT)}]})
-        };
-        let settings = CloudSettings::default();
-        settings.observe(read(&recorded("one"), "s").unwrap());
-        settings.pick(chose("two", EDIT));
-        assert!(settings.share(None).is_none());
-        settings.observe(read(&recorded("one"), "s").unwrap());
-        assert_eq!(settings.current(), Some(chose("two", EDIT)));
-        settings.observe(read(&recorded("two"), "s").unwrap());
-        settings.observe(read(&recorded("three"), "s").unwrap());
-        assert_eq!(settings.current(), Some(chose("three", EDIT)));
+        assert_eq!(settings.unsaved(), None);
     }
 
     /// A saved pick is not what the running turn uses: a message sent now
     /// waits for the next turn instead of joining with other settings.
     #[test]
     fn the_running_turn_keeps_the_settings_it_started_with() {
-        let mut history = history(9, "two", EDIT);
-        history["messages"] = json!([{"messageId":"m","sessionId":"s","state":"started",
+        let view = json!({"sessionId":"s","revision":9,
+            "settings":{"harness":"codex","model":"two","sandbox":EDIT}});
+        let records = json!([{"messageId":"m","sessionId":"s","state":"started",
             "attempt":1,"revision":1,"acceptedAt":1,"startedAt":2,
             "input":{"text":"go","runSelection":{"harness":"codex","model":"one","sandbox":EDIT}}}]);
+        let records: Vec<MessageRecord> = serde_json::from_value(records).unwrap();
         let settings = CloudSettings::default();
-        settings.observe(read(&history, "s").unwrap());
+        settings.observe(read(&serde_json::from_value(view).unwrap(), &records));
         assert_eq!(settings.current(), Some(chose("two", EDIT)));
         assert_eq!(settings.running(), Some(chose("one", EDIT)));
     }

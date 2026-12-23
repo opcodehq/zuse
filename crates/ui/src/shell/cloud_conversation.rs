@@ -1561,7 +1561,7 @@ impl CloudConversation {
         self.project_saved_history(&head, cx);
         self.composer.update(cx, |composer, cx| {
             composer.set_cloud_task(self.target.clone(), self.config.clone(), cx);
-            composer.observe_cloud_settings(&value, head.chat.config.clone(), cx);
+            composer.seed_cloud_settings(head.chat.config.clone(), cx);
         });
         self.learn_harness(cx);
         self.apply(availability::Event::HistoryApplied, cx);

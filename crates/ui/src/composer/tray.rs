@@ -1087,8 +1087,8 @@ impl Composer {
         } else if let Some(notice) = self.cloud_model_notice_row(&theme, cx) {
             rows.push(TrayRow::Pill(notice));
         }
-        rows.extend(self.cloud_unconfirmed_row(&theme, cx).map(TrayRow::Pill));
         rows.extend(self.cloud_outcome_row(&theme, cx).map(TrayRow::Pill));
+        rows.extend(self.cloud_held_row().map(TrayRow::Pill));
         rows.extend(self.cloud_runtime_update_row(&theme, cx).map(TrayRow::Pill));
         rows.extend(self.live_cloud_row(&theme, cx).map(TrayRow::Pill));
         rows.extend(
@@ -1099,7 +1099,6 @@ impl Composer {
         rows.extend(self.held_send_row(&theme, cx).map(TrayRow::Pill));
         rows.extend(self.connection_row(cx).map(TrayRow::Pill));
         rows.extend(self.attachment_limit_row(cx).map(TrayRow::Pill));
-        rows.extend(self.cloud_refused_row(&theme, cx).map(TrayRow::Pill));
         rows.extend(self.project_creation_row(&theme, cx).map(TrayRow::Pill));
         rows.extend(self.queued_after_turn_row(cx).map(TrayRow::Pill));
         rows.extend(
@@ -1239,76 +1238,6 @@ impl Composer {
         })
     }
 
-    /// A refused cloud message back in the draft: why, Discard, and Split
-    /// when its files are only too large together.
-    pub(super) fn cloud_refused_row(
-        &self,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> Option<TrayPill> {
-        let tray = self.cloud_refused_tray(cx)?;
-        let discard = div()
-            .id("cloud-refused-discard")
-            .debug_selector(|| "cloud-refused-discard".into())
-            .h(px(TEXT_ACTION_HEIGHT - 4.0))
-            .flex_none()
-            .px(px(8.0))
-            .flex()
-            .items_center()
-            .rounded(px(6.0))
-            .cursor_pointer()
-            .role(gpui::Role::Button)
-            .aria_label("Discard this message")
-            .text_color(theme.text_muted)
-            .hover({
-                let (hover, text) = (theme.element_hover, theme.text);
-                move |s| s.bg(hover).text_color(text)
-            })
-            .child("Discard")
-            .on_click(cx.listener(|this, _, _, cx| this.discard_cloud_refused(cx)));
-        let split = tray.split.map(|n| {
-            crate::popover::solid_key(
-                div()
-                    .id("cloud-refused-split")
-                    .debug_selector(|| "cloud-refused-split".into())
-                    .role(gpui::Role::Button)
-                    .aria_label(format!("Send the files in {n} messages that fit"))
-                    .h(px(TEXT_ACTION_HEIGHT - 4.0))
-                    .flex_none()
-                    .px(px(10.0))
-                    .flex()
-                    .items_center()
-                    .rounded(px(6.0))
-                    .cursor_pointer()
-                    .font_weight(FontWeight::MEDIUM)
-                    .hover(|s| s.opacity(0.9)),
-                theme,
-                crate::popover::ActionTone::Primary,
-                6.0,
-            )
-            .child(
-                div()
-                    .relative()
-                    .child(SharedString::from(format!("Split into {n}"))),
-            )
-            .tip(format!(
-                "Send the files in {n} messages that each fit, the text with the first"
-            ))
-            .on_click(cx.listener(|this, _, _, cx| this.split_cloud_refused(cx)))
-        });
-        let pill = TrayPill::new("cloud-refused", tray.reason)
-            .icon_element(
-                icon(icons::DANGER_TRIANGLE)
-                    .size(px(GLYPH))
-                    .text_color(theme.warning),
-            )
-            .detail(tray.detail)
-            .action(discard);
-        Some(match split {
-            Some(split) => pill.action(split),
-            None => pill,
-        })
-    }
 
     /// A quiet note while a cloud draft holds just what fit after files were
     /// left out at its limit; it goes once the draft's files change.
@@ -1702,12 +1631,11 @@ impl Composer {
             })
             .detach();
         }
-        let over = self.cloud_refused_over();
         let tiles: Vec<_> = self
             .staged()
             .iter()
             .map(|att| StagedTile {
-                over: over.contains(&att.id),
+                over: false,
                 missing: att.missing().map(|missing| missing.why.sentence(&att.name)),
                 id: att.id.clone(),
                 name: self

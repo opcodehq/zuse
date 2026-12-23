@@ -14,13 +14,10 @@
 
 use super::ChatRef;
 use crate::state::{AppState, EngineHandle};
-use crate::submit::Route;
+use crate::submit::{Intent, Message, Place, Route};
 use gpui::{App, Context, Entity, EventEmitter, Subscription, Task};
 use std::collections::{BTreeMap, HashMap};
-use zuse_protocol::{
-    capabilities,
-    submit::{Intent, Place, Submission},
-};
+use zuse_protocol::capabilities;
 
 /// A message Send was pressed on in one of this computer's chats while it
 /// was offline. It goes once the computer is back, whichever chat is open.
@@ -265,11 +262,12 @@ impl RemoteComputerSource {
         for (chat, held) in ready {
             let engine = engine.clone();
             let route = Route::of_engine(&engine);
-            let message = Submission {
+            let message = Message {
                 id: uuid::Uuid::new_v4().to_string(),
-                conversation: route.conversation(&chat),
+                chat: chat.clone(),
                 text: held.text.clone(),
                 files: Vec::new(),
+                local: Vec::new(),
                 settings: None,
                 intent: Intent::Queue,
                 place: Place::default(),

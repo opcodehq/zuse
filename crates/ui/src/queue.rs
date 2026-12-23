@@ -2322,7 +2322,8 @@ impl Composer {
         // so cancelled — the move still in flight, leaving the optimistic list
         // showing an order the doc never got.
         cx.spawn(async move |this, cx| {
-            match route.queue_verb(method, params).await {
+            let executor = cx.background_executor().clone();
+            match route.queue_verb(&executor, method, params).await {
                 Ok(reply) if queue_mutation_acknowledged(method, &reply) => {
                     // The host has adopted this message. Clear even if the
                     // user switched chats and its transcript is no longer watched.

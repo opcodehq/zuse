@@ -1,102 +1,76 @@
-//! A cloud chat's messages on their way out. Each is in the chat (or the
-//! queue) the moment it is sent; this computer's engine keeps it from the
-//! hand-over on, across a lost connection and this app closing.
+//! A cloud chat's messages on their way out, and what became of them.
 //!
 //! ```text
-//! send ─▶ shown ─▶ files uploaded ─▶ handed over (saved) ─┬─▶ taken
-//!                                                          ├─▶ refused ─▶ back in the draft, with why
-//!                                                          └─▶ unconfirmed ─▶ stays, with Retry and Edit
+//! send ─▶ shown ─▶ handed to this computer's engine (saved, with its files)
+//!                      │  the engine uploads, sends and keeps at it
+//!                      ▼
+//! what the engine says of the chat (one read, for whoever shows it)
+//!   ├─ a row still sending ─▶ shown, for as long as it takes; never a draft
+//!   ├─ a row refused or cancelled ─▶ its text and files back in the draft,
+//!   │                               saved, then acknowledged: the row goes
+//!   └─ the server's records ─▶ a message that ended badly: Retry, Dismiss
 //! ```
 //!
-//! The engine keeps a refused message until its text is saved in a draft, so
-//! nothing here depends on this composer: a message whose chat was closed
-//! meanwhile is taken up by the composer that opens it next. An unconfirmed
-//! one may be running: Retry sends the same id, and Edit first makes sure the
-//! cloud doesn't have it.
-//!
-//! Messages are handed over in the order they were sent: one written while an
-//! earlier one's files upload waits behind it.
+//! Nothing here depends on the composer that sent a message: one that opens
+//! the chat later reads the same rows and records. A message leaves the chat
+//! for the draft in one place only ([`Composer::take_back`]).
 use super::*;
 use crate::composer::draft_disk;
 use crate::composer::tray::{TrayPill, TrayTone, tray_text_action};
-use crate::submit::{NotSent, Taken, settled};
+use crate::submit::{Message, Settings, Taken, refusal_text};
 use futures::channel::oneshot;
 use gpui::{AsyncApp, WeakEntity};
 use std::sync::{LazyLock, Mutex, PoisonError};
-use zuse_protocol::submit::{FileRef, Outgoing as Held, OutgoingState, Settings, Verb};
+use zuse_protocol::failure_class::{FailureClass, Wording};
+use zuse_protocol::messages::{Act, MessageRecord, MessageState, Verb, held};
+use zuse_protocol::methods::outbox::{Conversation, LocalFile, Row, RowState, Watched};
 
-/// How long a draft may take to be read or saved before a refused message is
-/// left with the engine, for the next time its chat opens.
-const DRAFT_WAIT: Duration = Duration::from_secs(60);
 const LOOK_AGAIN: Duration = Duration::from_secs(1);
 
-/// Messages some composer returns to a draft if they are refused. The one
-/// that sent a message has its files, so others showing the chat leave it be.
-static RETURNED_BY: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Mutex::default);
-pub(in crate::composer) struct Claim(String);
-impl Claim {
-    pub(in crate::composer) fn of(id: &str) -> Option<Self> {
-        let mut claimed = RETURNED_BY.lock().unwrap_or_else(PoisonError::into_inner);
-        claimed.insert(id.to_owned()).then(|| Self(id.to_owned()))
-    }
-}
-impl Drop for Claim {
-    fn drop(&mut self) {
-        let mut claimed = RETURNED_BY.lock().unwrap_or_else(PoisonError::into_inner);
-        claimed.remove(&self.0);
-    }
-}
-
-/// Messages nobody confirmed in time, by chat and id, oldest first.
-#[derive(Default)]
-pub(in crate::composer) struct Unconfirmed {
-    messages: Vec<(String, String)>,
-    /// Retry or Edit on its way.
-    acting: bool,
-}
-
-/// A message as it was sent, with the draft it came from.
-#[derive(Clone)]
-pub(super) struct Sent {
-    pub(super) message: Submission,
-    /// Its text and files, handed back to the draft if it is not sent.
-    pub(super) take: DraftTake,
+/// Messages on their way back into a draft, in any window: one composer
+/// does it. `true` once its draft has the text, so nothing puts it there
+/// twice while the engine still lists the row.
+static RETURNING: LazyLock<Mutex<HashMap<String, bool>>> = LazyLock::new(Mutex::default);
+fn returning() -> std::sync::MutexGuard<'static, HashMap<String, bool>> {
+    RETURNING.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 #[derive(Default)]
 pub(in crate::composer) struct State {
     /// Closes once the newest message is saved: the next one goes after it.
     last: Option<oneshot::Receiver<()>>,
-    /// Messages no conversation has yet, oldest first.
-    on_the_way: Vec<OnTheWay>,
-}
-struct OnTheWay {
-    id: String,
-    /// Shown in the queue, whose row says it is being sent.
-    queued: bool,
-    /// The engine has it: closing the app no longer loses it.
-    saved: bool,
-    unconfirmed: bool,
+    /// Messages only this window has: the engine has not saved them yet.
+    /// Each with whether it was queued.
+    handing: Vec<(String, bool)>,
+    /// The conversation being read, and the read.
+    watch: Option<(Conversation, Task<()>)>,
+    /// What the engine said last: this device's rows and the server's records.
+    rows: Vec<Row>,
+    records: Vec<MessageRecord>,
+    /// Refused or cancelled rows another window is returning to its draft.
+    elsewhere: HashSet<String>,
+    /// Retry or Dismiss on its way.
+    acting: bool,
+    /// Notices retried or dismissed here, by message and attempt: an older
+    /// read can't bring them back, and the next failure of the message is
+    /// news.
+    settled: HashSet<(String, u32)>,
 }
 impl State {
-    pub(super) fn has(&self, id: &str) -> bool {
-        self.on_the_way.iter().any(|message| message.id == id)
-    }
     /// A message only this window has.
     pub(super) fn holds_unsaved(&self) -> bool {
-        self.on_the_way.iter().any(|message| !message.saved)
+        !self.handing.is_empty()
     }
     pub(super) fn sending(&self) -> bool {
-        self.on_the_way
-            .iter()
-            .any(|message| !message.queued && !message.unconfirmed)
+        self.handing.iter().any(|(_, queued)| !queued)
+            || self.rows.iter().any(|row| {
+                row.state == RowState::Sending && row.submit.intent != Intent::Queue
+            })
+            || self.acting
     }
     #[cfg(test)]
     pub(super) fn count(&self) -> usize {
-        self.on_the_way.len()
-    }
-    fn forget(&mut self, id: &str) {
-        self.on_the_way.retain(|message| message.id != id);
+        self.handing.len() + self.rows.len()
     }
 }
 
@@ -106,6 +80,74 @@ pub(in crate::composer) struct Origin {
     pub(in crate::composer) scope: String,
     epoch: u64,
     key: String,
+}
+
+/// The files of a message as files on this device, for the engine to copy.
+fn written(id: &str, files: &[StagedAttachment]) -> std::io::Result<Vec<LocalFile>> {
+    if files.is_empty() {
+        return Ok(Vec::new());
+    }
+    let folder = std::env::temp_dir().join("zuse-outgoing").join(id);
+    std::fs::create_dir_all(&folder)?;
+    let mut local = Vec::new();
+    for (index, file) in files.iter().enumerate() {
+        let name = file.name.replace(['/', '\\'], "_");
+        let path = folder.join(format!("{index}-{name}"));
+        std::fs::write(&path, file.bytes())?;
+        local.push(LocalFile {
+            name: file.name.clone(),
+            mime_type: match file.image() {
+                Some(image) => image.format.mime_type().to_owned(),
+                None => "application/octet-stream".to_owned(),
+            },
+            path: path.to_string_lossy().into_owned(),
+        });
+    }
+    Ok(local)
+}
+/// A file the engine kept of a message that came back. `Err`: its name.
+fn restaged(file: &LocalFile) -> Result<StagedAttachment, String> {
+    let path = std::path::Path::new(&file.path);
+    let mut staged = crate::attachments::stage_file_verbatim(path).or_else(|_| {
+        std::fs::read(path)
+            .map(|bytes| StagedAttachment::from_file(&file.name, bytes))
+            .map_err(|_| file.name.clone())
+    })?;
+    staged.name = file.name.clone();
+    // The engine's copy goes with the row: the draft keeps its own.
+    staged.source = None;
+    Ok(staged)
+}
+
+/// Why the server holds a message, when the person would want to know.
+fn held_wording(reason: &str) -> Option<(&'static str, &'static str)> {
+    Some(match reason {
+        held::COMPUTER_UPDATING | held::AGENT_UPDATING => (
+            "Updating the computer",
+            "Your message runs as soon as the update is done.",
+        ),
+        held::COMPUTER_RECREATING | held::COMPUTER_RESTARTING => (
+            "Restarting the computer",
+            "Your message runs as soon as it is back.",
+        ),
+        held::COMPUTER_NEEDS_ATTENTION => (
+            "The computer needs attention",
+            "Your message runs once the computer starts again.",
+        ),
+        held::PLAN_OR_CREDITS_NEEDED => (
+            "A plan or credits are needed",
+            "Your message runs once the workspace can run again.",
+        ),
+        held::SENDER_ACCESS_CHANGED => (
+            "Your access changed",
+            "This message can't run with the access you have now.",
+        ),
+        held::MOVING => (
+            "Moving to another computer",
+            "Your message runs once the move is done.",
+        ),
+        _ => return None,
+    })
 }
 
 impl Composer {
@@ -135,17 +177,10 @@ impl Composer {
             cx.notify();
             return true;
         }
-        // A refused message back in the draft waits until it fits what its
-        // computer takes; the tray on the composer says what to remove.
-        if self.cloud_refused_blocks_send() {
-            cx.notify();
-            return true;
-        }
         let changed = self.pickers.read(cx).cloud_task_selection_changed();
         let target = send_plan::Target::CloudChat {
             limit: AttachmentLimit::new(task.attachment_limit),
-            queue_keeps_choice: task.queue_selection_version
-                == zuse_protocol::cloud_task_commands::QUEUE_RUN_SELECTION_VERSION,
+            queue_keeps_choice: true,
             steers_mid_turn: !changed,
         };
         let outgoing = Outgoing {
@@ -175,12 +210,14 @@ impl Composer {
         // What the agent reads; the take keeps the user's own words and the
         // staged context apart, so a returned message restages both.
         let prompt = crate::context_items::with_contexts(&text, &self.staged_contexts(cx));
-        let take = self.take_cloud_draft(text, &target, cx);
-        let message = Submission {
+        let mut take = self.take_draft(text, false, cx);
+        take.unfold(&uuid::Uuid::new_v4().to_string());
+        let message = Message {
             id: uuid::Uuid::new_v4().to_string(),
-            conversation: Route::Cloud(target.clone()).conversation(&target.initial_session),
+            chat: target.initial_session.clone(),
             text: prompt,
             files: Vec::new(),
+            local: Vec::new(),
             settings: settings.ok(),
             intent: match kind {
                 SendKind::Steer => Intent::JoinTurn,
@@ -189,11 +226,12 @@ impl Composer {
             },
             place: Place::default(),
         };
-        self.clear_sent_text(cx);
-        self.deliver(Sent { message, take }, cx);
+        self.input.update(cx, |input, cx| input.set_text("", cx));
+        self.deliver(Route::Cloud(target), message, take, cx);
         true
     }
-    /// The settings the picker shows for this chat.
+    /// The settings the picker shows for this chat: the server's, with what
+    /// this person picked since. The message carries them.
     fn cloud_task_settings(&self, cx: &App) -> Result<Settings, Refusal> {
         let pickers = self.pickers.read(cx);
         let choice = pickers
@@ -208,6 +246,66 @@ impl Composer {
         })
     }
 
+    /// Send the draft to a cloud computer that is not connected (asleep,
+    /// waking, starting, reconnecting): it reads as sent, the way a local
+    /// chat's does, and the server wakes the computer for it. `false` when
+    /// this is no such computer, or when the message carries files or notes
+    /// (those wait in the draft).
+    pub(in crate::composer) fn send_while_away(&mut self, cx: &mut Context<Self>) -> bool {
+        let state = self.state.read(cx);
+        if !(state.cloud_computer_coming_up() || state.cloud_wake_failed()) {
+            return false;
+        }
+        let (Some(chat), Some(target)) = (state.selected_chat.clone(), state.cloud_target(cx))
+        else {
+            return false;
+        };
+        let text = self.input.read(cx).text().to_owned();
+        if chat != self.current_key
+            || text.trim().is_empty()
+            || !self.staged().is_empty()
+            || !self.staged_appshots().is_empty()
+            || self.staged_note_count(cx) > 0
+        {
+            return false;
+        }
+        // The chat's own settings are read from its computer: until they are
+        // known here the message carries none, and the chat's apply.
+        let settings = state.selected_chat_row().map(|_| {
+            self.pickers
+                .read(cx)
+                .resolved(cx)
+                .settings(crate::settings::current(cx).prompt_suggestions_enabled)
+        });
+        let message = Message {
+            id: uuid::Uuid::new_v4().to_string(),
+            chat: chat.clone(),
+            text: text.clone(),
+            files: Vec::new(),
+            local: Vec::new(),
+            settings,
+            // Behind a turn that still runs, or a message sent before it.
+            intent: if self.run_live(cx) {
+                Intent::Queue
+            } else {
+                Intent::Run
+            },
+            place: Place::default(),
+        };
+        if message.intent == Intent::Run {
+            let id = message.id.clone();
+            self.state.update(cx, |state, _| {
+                state.begin_pending_send(&chat, &id, chrono::Utc::now())
+            });
+        }
+        let take = self.take_draft(text, false, cx);
+        self.input.update(cx, |input, cx| input.set_text("", cx));
+        // The server wakes it for the message; this opens the live view.
+        crate::state::AppState::wake_computer(self.state.clone(), cx);
+        self.deliver(Route::Cloud(target), message, take, cx);
+        true
+    }
+
     pub(in crate::composer) fn origin(&self) -> Origin {
         Origin {
             scope: self.profile_scope.clone(),
@@ -215,337 +313,158 @@ impl Composer {
             key: self.current_key.clone(),
         }
     }
-    /// Show a message where it belongs and see it out.
-    pub(super) fn deliver(&mut self, mut sent: Sent, cx: &mut Context<Self>) {
-        let Some(target) = self.cloud_command_target() else {
-            return;
-        };
-        self.show_sent(&sent, cx);
+
+    /// Show `message` where it belongs and hand it to this computer's
+    /// engine, after the messages sent before it. Its files are the draft's.
+    fn deliver(
+        &mut self,
+        route: Route,
+        mut message: Message,
+        take: DraftTake,
+        cx: &mut Context<Self>,
+    ) {
+        let queued = message.intent == Intent::Queue;
+        let files = take.files().iter();
+        let files = files.map(|file| format!("pending/{}/{}", file.id, file.name));
+        let files = queued.then(|| files.collect());
+        self.show(&message.chat, &message.id, &take.prompt(), files, cx);
         self.failure = None;
-        self.cloud.sending.on_the_way.push(OnTheWay {
-            id: sent.message.id.clone(),
-            queued: sent.message.intent == Intent::Queue,
-            saved: false,
-            unconfirmed: false,
-        });
+        self.cloud.sending.handing.push((message.id.clone(), queued));
         let (saved, next) = oneshot::channel::<()>();
         let earlier = self.cloud.sending.last.replace(next);
         let origin = self.origin();
-        let claim = Claim::of(&sent.message.id);
+        self.watch_outbox(cx);
+        if !queued {
+            cx.emit(ComposerEvent::Sent {
+                chat_id: message.chat.clone(),
+                message_id: message.id.clone(),
+            });
+        }
         cx.spawn(async move |this, cx| {
             if let Some(earlier) = earlier {
                 let _ = earlier.await;
             }
-            let route = Route::Cloud(target.clone());
-            let staged = sent.take.files().to_vec();
-            let result = async {
-                if sent.message.files.len() != staged.len() {
-                    let files = send_upload::deliver(
-                        &this,
-                        cx,
-                        &target,
-                        &sent.message.id,
-                        &staged,
-                        origin.epoch,
-                        &origin.key,
-                    )
-                    .await;
-                    let _ = this.update(cx, |this, cx| {
-                        this.finish_send_upload();
-                        cx.notify();
-                    });
-                    sent.message.files = files.map_err(|failed| match failed {
-                        send_upload::Failed::Gone => {
-                            "This chat closed before its files uploaded.".to_owned()
-                        }
-                        send_upload::Failed::Unavailable(failure) => failure.to_string(),
-                        send_upload::Failed::Unreadable(error) => {
-                            tracing::warn!(%error, "a stored file could not be read back");
-                            "Its files couldn't be saved. Attach them again.".to_owned()
-                        }
-                    })?;
+            let mut take = take;
+            let staged = take.files().to_vec();
+            let id = message.id.clone();
+            let files = cx
+                .background_executor()
+                .spawn(async move { written(&id, &staged) })
+                .await;
+            let result = match files {
+                Ok(files) => {
+                    message.local = files;
+                    Self::send_out(&this, &route, &message, &mut take, cx).await
                 }
-                let id = sent.message.id.clone();
-                let on_saved = move |this: &mut Self, cx: &mut Context<Self>| {
-                    drop(saved);
-                    let sending = &mut this.cloud.sending.on_the_way;
-                    if let Some(message) = sending.iter_mut().find(|m| m.id == id) {
-                        message.saved = true;
-                        cx.notify();
-                    }
-                };
-                Self::send_out(&this, &route, &sent.message, &mut sent.take, on_saved, cx).await
-            }
-            .await;
-            if result.is_ok() {
-                // Only a message its conversation took moves the chat's
-                // default computer to the one it was sent from.
-                let executor = cx.background_executor().clone();
-                let (chat, id) = (target.initial_session.clone(), sent.message.id.clone());
-                let target = target.clone();
-                cx.spawn(async move |_| {
-                    super::computers::claim_primary(target, chat, Some(id), executor).await
-                })
+                Err(error) => {
+                    tracing::warn!(message = %message.id, %error, "a message's files could not be written");
+                    Err("Its files couldn't be read. Attach them again.".to_owned())
+                }
+            };
+            // The engine has its own copies now, or the draft has them back.
+            let folder = std::env::temp_dir().join("zuse-outgoing").join(&message.id);
+            cx.background_executor()
+                .spawn(async move { std::fs::remove_dir_all(folder) })
                 .detach();
-            }
-            Self::conclude(&this, &route, sent, result, origin, claim, cx).await;
+            drop(saved);
+            let _ = this.update(cx, |this, cx| {
+                let sending = if this.profile_epoch == origin.epoch
+                    || this.profile_scope == origin.scope
+                {
+                    Some(&mut this.cloud.sending)
+                } else {
+                    let parked = this.profile_drafts.get_mut(&origin.scope);
+                    parked.map(|parked| &mut parked.cloud.sending)
+                };
+                if let Some(sending) = sending {
+                    sending.handing.retain(|(id, _)| *id != message.id);
+                }
+                match result {
+                    Ok(_) => this.saved(&route, &message, cx),
+                    // It never left this window: the draft has it again.
+                    Err(reason) => {
+                        tracing::warn!(chat = %message.chat, message = %message.id, error = %reason, "a message was not saved for sending");
+                        this.unshow(&message.chat, &message.id, cx);
+                        this.return_unsent(take, format!("Send failed: {reason}"), origin, cx);
+                    }
+                }
+                cx.notify();
+            });
         })
         .detach();
         cx.notify();
     }
+    /// The engine has `message`: it is sent however long that takes.
+    fn saved(&mut self, route: &Route, message: &Message, cx: &mut Context<Self>) {
+        if let Route::Cloud(target) = route {
+            // Only a message this device holds moves the chat's default
+            // computer to the one it was sent from.
+            let executor = cx.background_executor().clone();
+            let (target, chat, id) = (target.clone(), message.chat.clone(), message.id.clone());
+            cx.spawn(async move |_, _| {
+                super::computers::claim_primary(target, chat, Some(id), executor).await
+            })
+            .detach();
+        }
+        cx.emit(ComposerEvent::CloudLaunchChanged);
+    }
 
-    /// Hand `message` over and see it through. `on_saved` runs once it is safe
-    /// from this app quitting. Every message goes out through here.
+    /// Hand `message` over. Once this returns `Ok` it is safe from this app
+    /// quitting, and its draft is off the disk. Every message goes out
+    /// through here.
     pub(in crate::composer) async fn send_out(
         this: &WeakEntity<Self>,
         route: &Route,
-        message: &Submission,
+        message: &Message,
         take: &mut DraftTake,
-        on_saved: impl FnOnce(&mut Self, &mut Context<Self>),
         cx: &mut AsyncApp,
-    ) -> Result<Taken, NotSent> {
+    ) -> Result<Taken, String> {
         // Without its composer the message is back in the chat's draft.
-        this.update(cx, |this, _| {
-            this.followed.insert(message.id.clone());
-            this.handing_over(take);
-        })
-        .map_err(|_| "This chat closed before the message was sent.")?;
+        this.update(cx, |this, _| this.handing_over(take))
+            .map_err(|_| "This chat closed before the message was sent.")?;
         let executor = cx.background_executor().clone();
-        let outgoing = match route.hand_over(&executor, message).await {
-            Ok(outgoing) => outgoing,
+        match route.send(&executor, message).await {
+            Ok(taken) => {
+                cx.update(|cx| draft_disk::sent(take, cx));
+                *take = std::mem::take(take).settled();
+                Ok(taken)
+            }
             Err(reason) => {
-                let alive = this.update(cx, |this, _| this.followed.remove(&message.id));
-                if alive.is_err() {
+                if this.upgrade().is_none() {
                     cx.update(|cx| draft_disk::left(take, cx));
                 }
-                return Err(reason.into());
-            }
-        };
-        cx.update(|cx| draft_disk::sent(take, cx));
-        *take = std::mem::take(take).settled();
-        let _ = this.update(cx, on_saved);
-        let chat = &message.conversation.chat_id;
-        Self::see_out(this, route, chat, &message.id, outgoing.state, cx).await
-    }
-    /// Wait for the conversation to take or refuse a message the engine has,
-    /// however long that is.
-    async fn see_out(
-        this: &WeakEntity<Self>,
-        route: &Route,
-        chat: &str,
-        id: &str,
-        mut state: OutgoingState,
-        cx: &mut AsyncApp,
-    ) -> Result<Taken, NotSent> {
-        let executor = cx.background_executor().clone();
-        loop {
-            let unconfirmed = state == OutgoingState::NotSent;
-            let _ = this.update(cx, |this, cx| {
-                this.mark_unconfirmed(chat, id, unconfirmed, cx)
-            });
-            if let Some(settled) = settled(&state) {
-                if settled.is_ok() {
-                    let _ = this.update(cx, |this, _| this.followed.remove(id));
-                }
-                return settled;
-            }
-            match route.next(&executor, chat, id, &state).await {
-                Some(next) => state = next,
-                // Dropped, or its engine is gone; its record will say.
-                None => state = Taken::default().into(),
+                Err(reason)
             }
         }
-    }
-    /// The end of a cloud chat's message.
-    async fn conclude(
-        this: &WeakEntity<Self>,
-        route: &Route,
-        sent: Sent,
-        result: Result<Taken, NotSent>,
-        origin: Origin,
-        claim: Option<Claim>,
-        cx: &mut AsyncApp,
-    ) {
-        let id = sent.message.id.clone();
-        let _ = this.update(cx, |this, _| {
-            if this.profile_epoch == origin.epoch || this.profile_scope == origin.scope {
-                this.cloud.sending.forget(&id);
-            } else if let Some(parked) = this.profile_drafts.get_mut(&origin.scope) {
-                parked.cloud.sending.forget(&id);
-            }
-        });
-        match result {
-            Ok(taken) => {
-                let _ = this.update(cx, |this, cx| this.settle_sent(sent, taken, origin, cx));
-            }
-            Err(not_sent) => {
-                let chat = sent.message.conversation.chat_id;
-                Self::give_back(
-                    this, route, &chat, &id, sent.take, not_sent, origin, claim, cx,
-                )
-                .await;
-            }
-        }
-    }
-    /// A message that was not sent leaves the chat and goes back to the draft
-    /// it came from. Only then does the engine forget it.
-    #[allow(clippy::too_many_arguments)]
-    pub(in crate::composer) async fn give_back(
-        this: &WeakEntity<Self>,
-        route: &Route,
-        chat: &str,
-        id: &str,
-        take: DraftTake,
-        not_sent: NotSent,
-        origin: Origin,
-        claim: Option<Claim>,
-        cx: &mut AsyncApp,
-    ) {
-        let NotSent { reason, kept } = not_sent;
-        tracing::warn!(%chat, message_id = %id, error = %reason, "message send failed");
-        let executor = cx.background_executor().clone();
-        let mut claim = claim.or_else(|| Claim::of(id));
-        while claim.is_none() {
-            executor.timer(LOOK_AGAIN).await;
-            let left = route.left_behind(chat).await;
-            if left.is_ok_and(|left| !left.iter().any(|held| held.submission.id == id)) {
-                // It is back in a draft, from another window.
-                let _ = this.update(cx, |this, cx| {
-                    this.followed.remove(id);
-                    this.unshow(chat, id, cx);
-                });
-                return;
-            }
-            claim = Claim::of(id);
-        }
-        let scope = origin.scope.clone();
-        let started = executor.now();
-        // What the disk has of this draft may say it already.
-        while this
-            .read_with(cx, |this, cx| {
-                kept && this.profile_scope == scope && !this.draft_is_read(&origin.key, cx)
-            })
-            .unwrap_or(false)
-            && executor.now().duration_since(started) < DRAFT_WAIT
-        {
-            executor.timer(LOOK_AGAIN).await;
-        }
-        let returned = this.update(cx, |this, cx| {
-            this.unshow(chat, id, cx);
-            this.return_unsent(take, reason, origin, cx);
-        });
-        if returned.is_ok() && kept {
-            Self::drop_returned(this, route, chat, id, &scope, cx).await;
-        }
-    }
-    /// The text of a refused message is back in a draft of `scope`: once that
-    /// is on disk, the engine may forget the message.
-    pub(in crate::composer) async fn drop_returned(
-        this: &WeakEntity<Self>,
-        route: &Route,
-        chat: &str,
-        id: &str,
-        scope: &str,
-        cx: &mut AsyncApp,
-    ) {
-        let executor = cx.background_executor().clone();
-        let started = executor.now();
-        loop {
-            let Ok(safe) = this.update(cx, |this, cx| this.drafts_are_safe(scope, cx)) else {
-                return;
-            };
-            if safe.await {
-                break;
-            }
-            if executor.now().duration_since(started) > DRAFT_WAIT {
-                tracing::warn!(%chat, message_id = %id, "a returned message's draft wasn't saved; it is kept");
-                return;
-            }
-            executor.timer(LOOK_AGAIN).await;
-        }
-        if let Err(error) = route.act(chat, id, Verb::Dismiss).await {
-            tracing::warn!(%chat, message_id = %id, %error, "a returned message could not be dropped");
-        }
-        let _ = this.update(cx, |this, _| this.followed.remove(id));
     }
 
     /// A sent or steered message joins the chat, a queued one the queue (the
     /// server's row replaces it, same id).
-    fn show_sent(&mut self, sent: &Sent, cx: &mut Context<Self>) {
-        let (id, text) = (&sent.message.id, sent.take.prompt());
-        let session = &sent.message.conversation.chat_id;
-        if sent.message.intent == Intent::Queue {
-            let files = sent
-                .take
-                .files()
-                .iter()
-                .map(|file| format!("pending/{}/{}", file.id, file.name))
-                .collect();
-            self.show_optimistic_queued(session, id, &text, files, cx);
+    fn show(
+        &mut self,
+        chat: &str,
+        id: &str,
+        text: &str,
+        queued: Option<Vec<String>>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(files) = queued {
+            self.show_optimistic_queued(chat, id, text, files, cx);
         } else {
-            self.push_cloud_echo(session, id, &text, cx);
+            self.push_cloud_echo(chat, id, text, cx);
         }
     }
-    fn unshow(&mut self, session: &str, id: &str, cx: &mut Context<Self>) {
+    fn unshow(&mut self, chat: &str, id: &str, cx: &mut Context<Self>) {
         self.state.update(cx, |state, cx| {
-            state.remove_echo(session, id);
-            state.end_pending_send(session, id);
-            state.drop_optimistic_queued(session, id);
+            state.remove_echo(chat, id);
+            state.end_pending_send(chat, id);
+            state.drop_optimistic_queued(chat, id);
             cx.notify();
         });
     }
-    fn settle_sent(&mut self, sent: Sent, taken: Taken, origin: Origin, cx: &mut Context<Self>) {
-        let (session, id) = (
-            sent.message.conversation.chat_id.clone(),
-            sent.message.id.clone(),
-        );
-        if self.profile_epoch != origin.epoch {
-            return;
-        }
-        let waiting = taken
-            .waiting_for
-            .as_deref()
-            .and_then(waiting::waiting)
-            .is_some();
-        let queued = sent.message.intent == Intent::Queue || taken.queue_id.is_some();
-        if queued {
-            if sent.message.intent != Intent::Queue {
-                // The running turn didn't take it: it waits for the turn.
-                self.unshow(&session, &id, cx);
-                self.show_optimistic_queued(&session, &id, &sent.take.prompt(), Vec::new(), cx);
-            }
-            // Saved: the row stays until the server's queue lists it.
-            let revision = taken.revision.unwrap_or(1);
-            self.state.update(cx, |state, cx| {
-                state.remember_queued_revision(&session, &id, revision);
-                state.set_optimistic_queued(
-                    &session,
-                    &id,
-                    crate::state::OptimisticState::Saved(chrono::Utc::now().timestamp_millis()),
-                );
-                cx.notify();
-            });
-        } else {
-            cx.emit(ComposerEvent::Sent {
-                chat_id: session,
-                message_id: id.clone(),
-            });
-            if sent.message.intent == Intent::Run && !waiting && self.is_native_cloud() {
-                self.cloud.admitted_native = Some(id);
-                cx.emit(ComposerEvent::CloudForegroundAdmitted);
-            }
-        }
-        if waiting {
-            // The computer may be replaced meanwhile, with its files.
-            self.keep_waiting_files_on_server(&sent, &taken, cx);
-        }
-        // Kept until the computer takes them, in case they go missing there.
-        self.keep_cloud_files(sent);
-        cx.emit(ComposerEvent::CloudLaunchChanged);
-        cx.notify();
-    }
-    /// A message that was not sent goes back to the draft it came from.
-    pub(in crate::composer) fn return_unsent(
+    /// A message that was never handed over goes back to the draft it came
+    /// from.
+    fn return_unsent(
         &mut self,
         take: DraftTake,
         reason: String,
@@ -563,30 +482,10 @@ impl Composer {
         self.save_profile_drafts(&origin.scope, cx);
     }
 
-    /// Send a message again under a new identity with its files uploaded
-    /// again; it keeps its place in the chat. Returns its new id.
-    pub(super) fn send_cloud_message_again(
-        &mut self,
-        mut sent: Sent,
-        cx: &mut Context<Self>,
-    ) -> String {
-        let id = uuid::Uuid::new_v4().to_string();
-        let old = std::mem::replace(&mut sent.message.id, id.clone());
-        sent.message.files.clear();
-        let session = &sent.message.conversation.chat_id;
-        self.state.update(cx, |state, cx| {
-            if state.rekey_echo(session, &old, &id) {
-                cx.notify();
-            }
-        });
-        self.deliver(sent, cx);
-        id
-    }
-
-    /// Messages sent from this device that no conversation took yet, whoever
-    /// showed the chat then: they are in it again, and one that was refused
-    /// returns to the draft. Looked up each time a chat comes in front.
-    pub(in crate::composer) fn adopt_outgoing(&mut self, cx: &mut Context<Self>) {
+    /// Read what this computer's engine says of the chat in front: the
+    /// messages this device still holds for it and the server's records.
+    /// Looked up each time a chat comes in front.
+    pub(in crate::composer) fn watch_outbox(&mut self, cx: &mut Context<Self>) {
         let route = self.route(cx).filter(Route::is_cloud);
         let chat = match self.cloud_command_target() {
             Some(target) => target.initial_session,
@@ -595,222 +494,342 @@ impl Composer {
         let conversation = route
             .as_ref()
             .filter(|_| !chat.is_empty())
-            .map(|route| route.conversation(&chat));
-        if self.adopted == conversation {
+            .and_then(|route| route.conversation(&chat));
+        let sending = &mut self.cloud.sending;
+        if sending.watch.as_ref().map(|(of, _)| of) == conversation.as_ref() {
             return;
         }
-        self.adopted = conversation.clone();
-        let Some(route) = route.filter(|_| conversation.is_some()) else {
+        sending.watch = None;
+        sending.rows.clear();
+        sending.records.clear();
+        sending.elsewhere.clear();
+        let (Some(route), Some(conversation)) = (route, conversation) else {
+            cx.notify();
             return;
         };
-        let origin = self.origin();
-        cx.spawn(async move |this, cx| {
+        let of = conversation.clone();
+        let task = cx.spawn(async move |this, cx| {
             let executor = cx.background_executor().clone();
+            // The stream ends when the engine is replaced; the next one has
+            // the same messages.
             loop {
-                match route.left_behind(&chat).await {
-                    Ok(left) => {
-                        for held in left {
-                            let _ = this.update(cx, |this, cx| {
-                                this.take_up(route.clone(), held, origin.clone(), cx)
+                match route.watch(&chat).await {
+                    Ok(mut said) => {
+                        while let Some(said) = said.recv().await {
+                            let watched = match serde_json::from_value::<Watched>(said) {
+                                Ok(watched) => watched,
+                                Err(error) => {
+                                    tracing::warn!(%chat, %error, "the chat's messages could not be read");
+                                    continue;
+                                }
+                            };
+                            let applied = this.update(cx, |this, cx| {
+                                this.apply_watched(&route, &of, watched, cx)
                             });
+                            if applied.is_err() {
+                                return;
+                            }
                         }
-                        return;
                     }
                     Err(error) => {
-                        tracing::warn!(%chat, %error, "unsent messages could not be listed");
+                        tracing::debug!(%chat, %error, "the chat's messages are not readable yet");
                     }
                 }
                 executor.timer(LOOK_AGAIN).await;
-                let wanted = this.read_with(cx, |this, _| this.adopted == conversation);
-                if !wanted.unwrap_or(false) {
-                    return;
-                }
             }
-        })
-        .detach();
-    }
-    /// See a message through that this composer didn't send, or sent before
-    /// its chat was last closed.
-    fn take_up(&mut self, route: Route, held: Held, origin: Origin, cx: &mut Context<Self>) {
-        let message = held.submission;
-        let (id, files) = (message.id.clone(), message.files.clone());
-        let sent = Sent {
-            take: DraftTake::from_prompt(&message.text, Vec::new(), &id),
-            message,
-        };
-        let shown = |file: &FileRef| match file {
-            FileRef::Held(asset) => zuse_engine::cloud::task_commands::asset_ref(asset).ok(),
-            FileRef::Path(path) => Some(path.clone()),
-        };
-        let shown: Vec<String> = files.iter().filter_map(shown).collect();
-        if sent.message.intent == Intent::Queue {
-            let chat = &sent.message.conversation.chat_id;
-            self.show_optimistic_queued(chat, &id, &sent.message.text, shown, cx);
-        } else {
-            let text =
-                zuse_protocol::message_attachments::with_attachments(&sent.message.text, &shown);
-            self.push_cloud_echo(&sent.message.conversation.chat_id, &id, &text, cx);
-        }
-        if !self.followed.insert(id.clone()) {
-            return;
-        }
-        if self.is_native_cloud() {
-            self.cloud.sending.on_the_way.push(OnTheWay {
-                id: id.clone(),
-                queued: sent.message.intent == Intent::Queue,
-                saved: true,
-                unconfirmed: false,
-            });
-        }
-        cx.spawn(async move |this, cx| {
-            let chat = sent.message.conversation.chat_id.clone();
-            let mut result = Self::see_out(&this, &route, &chat, &id, held.state, cx).await;
-            if let Err(not_sent) = &mut result
-                && !files.is_empty()
-            {
-                let names: Vec<_> = files.iter().map(file_name).collect();
-                not_sent.reason += &format!(" Attach {} again to send it.", names.join(", "));
-            }
-            Self::conclude(&this, &route, sent, result, origin, None, cx).await;
-        })
-        .detach();
+        });
+        self.cloud.sending.watch = Some((conversation, task));
         cx.notify();
     }
-    /// The copy an older server gets of a message it can't retry: `prompt`
-    /// is shown under `id` already.
-    pub(super) async fn follow_copy(
-        this: &WeakEntity<Self>,
-        route: &Route,
-        chat: &str,
-        id: &str,
-        prompt: &str,
-        origin: Origin,
-        cx: &mut AsyncApp,
-    ) {
-        let first = this.update(cx, |this, _| this.followed.insert(id.to_owned()));
-        if !first.unwrap_or(false) {
-            return;
-        }
-        let state = OutgoingState::Sending;
-        if let Err(not_sent) = Self::see_out(this, route, chat, id, state, cx).await {
-            let take = DraftTake::from_prompt(prompt, Vec::new(), id);
-            Self::give_back(this, route, chat, id, take, not_sent, origin, None, cx).await;
-        }
-    }
-
-    fn mark_unconfirmed(
+    fn apply_watched(
         &mut self,
-        chat: &str,
-        id: &str,
-        unconfirmed: bool,
+        route: &Route,
+        of: &Conversation,
+        watched: Watched,
         cx: &mut Context<Self>,
     ) {
-        let listed = &mut self.unconfirmed.messages;
-        let had = listed.len();
-        listed.retain(|(_, listed)| listed != id);
-        if unconfirmed {
-            listed.push((chat.to_owned(), id.to_owned()));
-            // Nothing works on it as far as anyone knows.
-            self.state
-                .update(cx, |state, _| state.end_pending_send(chat, id));
+        let sending = &mut self.cloud.sending;
+        if sending.watch.as_ref().map(|(watched, _)| watched) != Some(of) {
+            return;
         }
-        if let Some(message) = self
+        let chat = of.session_id.clone();
+        let before = std::mem::replace(&mut sending.rows, watched.sending);
+        sending.records = watched.records;
+        let listed = |rows: &[Row], id: &str| rows.iter().any(|row| row.submit.message_id == id);
+        sending
+            .handing
+            .retain(|(id, _)| !listed(&sending.rows, id));
+        if let Some(view) = &watched.settings {
+            let observed = crate::cloud_settings::read(view, &sending.records);
+            self.pickers.update(cx, |pickers, cx| {
+                pickers.observe_cloud_settings(Some(observed), None, cx)
+            });
+        }
+        // What left the outbox since the last read.
+        for row in &before {
+            let id = &row.submit.message_id;
+            if listed(&self.cloud.sending.rows, id) {
+                continue;
+            }
+            let queued = row.submit.intent == Intent::Queue;
+            if row.state != RowState::Sending {
+                // A draft has it: here it is no message any more.
+                if self.cloud.sending.elsewhere.remove(id) {
+                    self.unshow(&chat, id, cx);
+                }
+            } else if queued {
+                // Saved: the row stays until the server's queue lists it.
+                self.state.update(cx, |state, _| {
+                    state.set_optimistic_queued(
+                        &chat,
+                        id,
+                        crate::state::OptimisticState::Saved(chrono::Utc::now().timestamp_millis()),
+                    );
+                });
+            } else if row.submit.intent == Intent::Run && self.is_native_cloud() {
+                self.cloud.admitted_native = Some(id.clone());
+                cx.emit(ComposerEvent::CloudForegroundAdmitted);
+            }
+        }
+        for row in self.cloud.sending.rows.clone() {
+            let id = row.submit.message_id.clone();
+            if row.state == RowState::Sending {
+                // Sent before this chat was last closed, or from another window.
+                let files = row.files.iter();
+                let files = files.map(|file| format!("pending/{id}/{}", file.name));
+                let files = (row.submit.intent == Intent::Queue).then(|| files.collect());
+                self.show(&chat, &id, &row.submit.content.text, files, cx);
+            } else {
+                self.take_back(route.clone(), row, cx);
+            }
+        }
+        // The server names each waiting row's revision: Send next and Steer
+        // act on it.
+        let waiting: Vec<_> = self
             .cloud
             .sending
-            .on_the_way
-            .iter_mut()
-            .find(|message| message.id == id)
-        {
-            message.unconfirmed = unconfirmed;
-        }
-        if unconfirmed || had != self.unconfirmed.messages.len() {
-            cx.notify();
-        }
-    }
-    /// The chat's history lists a message nobody confirmed: it arrived.
-    /// Sending it again under its id gets the answer that was lost.
-    pub(super) fn confirm_from_history(&mut self, history: &Value, cx: &mut Context<Self>) {
-        let rows = || {
-            [&history["messages"], &history["commandAdmissions"]]
-                .into_iter()
-                .filter_map(Value::as_array)
-                .flatten()
-        };
-        let arrived: Vec<_> = self
-            .unconfirmed
-            .messages
+            .records
             .iter()
-            .filter(|(_, id)| rows().any(|row| row["messageId"] == id.as_str()))
-            .cloned()
-            .collect();
-        let Some(route) = self.route(cx).filter(|_| !arrived.is_empty()) else {
-            return;
-        };
-        for (chat, id) in arrived {
-            self.mark_unconfirmed(&chat, &id, false, cx);
-            let route = route.clone();
-            cx.spawn(async move |_, _| {
-                if let Err(error) = route.act(&chat, &id, Verb::Retry).await {
-                    tracing::warn!(%chat, message_id = %id, %error, "a message could not be confirmed");
-                }
+            .filter(|record| record.position.is_some())
+            .map(|record| {
+                let id = record.queue_id.as_ref().unwrap_or(&record.message_id);
+                (id.clone(), record.revision)
             })
-            .detach();
+            .collect();
+        self.state.update(cx, |state, _| {
+            for (id, revision) in waiting {
+                state.remember_queued_revision(&chat, &id, revision);
+            }
+        });
+        if let Some(admitted) = &self.cloud.admitted_native {
+            let recorded = |record: &MessageRecord| record.message_id == *admitted;
+            if self.cloud.sending.records.iter().any(recorded) {
+                self.cloud.admitted_native = None;
+            }
         }
+        cx.emit(ComposerEvent::CloudLaunchChanged);
+        cx.notify();
     }
-    /// The oldest message of the chat in front that nobody confirmed.
-    fn unconfirmed_here(&self) -> Option<(String, String)> {
-        let chat = match self.native_cloud_target() {
-            Some(target) => target.initial_session.as_str(),
-            None => &self.current_key,
+
+    /// The one place a sent message becomes a draft again: the server
+    /// refused it, or confirmed that the person cancelled it before it ran.
+    /// Its text and files go back into the draft of its chat; once that is
+    /// on disk the engine is told to let go of it.
+    fn take_back(&mut self, route: Route, row: Row, cx: &mut Context<Self>) {
+        let id = row.submit.message_id.clone();
+        let chat = row.conversation.session_id.clone();
+        let scope = self.profile_scope.clone();
+        let restored = {
+            let mut returning = returning();
+            match returning.get(&id) {
+                // Another composer is at it.
+                Some(false) => {
+                    self.cloud.sending.elsewhere.insert(id);
+                    return;
+                }
+                // Its draft has it; the engine didn't hear so yet.
+                Some(true) => true,
+                None => {
+                    returning.insert(id.clone(), false);
+                    false
+                }
+            }
         };
-        self.unconfirmed
-            .messages
-            .iter()
-            .find(|(of, _)| of == chat)
-            .cloned()
+        let key = self.current_key.clone();
+        let reason = match &row.state {
+            RowState::Refused { refusal } => {
+                tracing::warn!(%chat, message = %id, code = %refusal.code, "a message was refused");
+                Some(refusal_text(refusal))
+            }
+            _ => None,
+        };
+        cx.spawn(async move |this, cx| {
+            let executor = cx.background_executor().clone();
+            if !restored {
+                let kept = row.files.clone();
+                let files = executor
+                    .spawn(async move { kept.iter().map(restaged).collect::<Vec<_>>() })
+                    .await;
+                let returned = this.update(cx, |this, cx| {
+                    if this.profile_scope != scope {
+                        return false;
+                    }
+                    let (files, lost): (Vec<_>, Vec<_>) =
+                        files.into_iter().partition(Result::is_ok);
+                    let lost: Vec<String> = lost.into_iter().filter_map(Result::err).collect();
+                    let reason = match (reason, lost.is_empty()) {
+                        (reason, true) => reason,
+                        (reason, false) => Some(format!(
+                            "{} Attach {} again to send it.",
+                            reason.unwrap_or_default(),
+                            lost.join(", ")
+                        )),
+                    };
+                    this.unshow(&chat, &id, cx);
+                    let take = DraftTake::from_prompt(
+                        &row.submit.content.text,
+                        files.into_iter().filter_map(Result::ok).collect(),
+                        &id,
+                    );
+                    this.return_draft(take, &key, &[], reason.map(Into::into), cx);
+                    true
+                });
+                if returned.ok() != Some(true) {
+                    // Whoever opens the chat next does it.
+                    returning().remove(&id);
+                    return;
+                }
+                returning().insert(id.clone(), true);
+            }
+            // Only a draft that is on disk lets the engine forget the message.
+            loop {
+                let Ok(safe) = this.update(cx, |this, cx| this.drafts_are_safe(&scope, cx)) else {
+                    return;
+                };
+                if safe.await {
+                    break;
+                }
+                executor.timer(LOOK_AGAIN).await;
+            }
+            match route.ack(&chat, &id).await {
+                Ok(()) => {
+                    returning().remove(&id);
+                }
+                Err(error) => {
+                    tracing::warn!(%chat, message = %id, %error, "a returned message could not be acknowledged");
+                }
+            }
+        })
+        .detach();
     }
-    pub(in crate::composer) fn cloud_unconfirmed_row(
+
+    /// Clicking the chat's note: the draft it points to takes focus.
+    pub(crate) fn focus_cloud_draft(&mut self, cx: &mut Context<Self>) {
+        self.focus_pending = true;
+        cx.notify();
+    }
+
+    /// The newest message, when it ended badly and nobody acted on it.
+    fn cloud_notice(&self) -> Option<&MessageRecord> {
+        let sending = &self.cloud.sending;
+        sending
+            .records
+            .iter()
+            .max_by_key(|record| record.accepted_at)
+            .filter(|record| record.notice_open)
+            .filter(|record| {
+                !sending
+                    .settled
+                    .contains(&(record.message_id.clone(), record.attempt))
+            })
+    }
+    #[cfg(all(test, feature = "release-gate"))]
+    pub(in crate::composer) fn cloud_outcome_title(&self) -> Option<&'static str> {
+        self.cloud_notice().map(|record| notice_wording(record).title)
+    }
+    /// A message that failed, or that its computer lost part way, once
+    /// nothing will retry it by itself: why, with Retry and Dismiss. It
+    /// never blocks another message.
+    pub(in crate::composer) fn cloud_outcome_row(
         &self,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Option<TrayPill> {
-        if self.unconfirmed.acting {
+        let record = self.cloud_notice()?;
+        if self.cloud.sending.acting
+            || self.run_live(cx)
+            || super::super::tray::latest_transcript_error(&self.state.read(cx).transcript)
+                .is_some()
+        {
             return None;
         }
-        self.unconfirmed_here()?;
+        let Wording { title, next } = notice_wording(record);
+        let code = record.outcome_code.as_deref().unwrap_or("interrupted");
+        let pill = TrayPill::new("cloud-message-outcome", title)
+            .subtitle(format!("{next} ({code})"))
+            .tone(TrayTone::Warning)
+            .glyph(crate::icons::ALERT_CIRCLE);
         let button = |id: &'static str, label: &'static str, verb: Verb| {
             tray_text_action(id, label, None, theme)
                 .debug_selector(move || id.into())
-                .on_click(
-                    cx.listener(move |this, _, _, cx| this.act_on_unconfirmed(verb.clone(), cx)),
-                )
+                .on_click(cx.listener(move |this, _, _, cx| this.act_on_outcome(verb.clone(), cx)))
         };
+        let pill = if record.can_retry {
+            pill.action(button("retry-cloud-message", "Retry", Verb::Retry))
+        } else {
+            pill
+        };
+        Some(pill.action(button("dismiss-cloud-message", "Dismiss", Verb::Dismiss)))
+    }
+    /// Why the server holds the chat's messages, when it is no everyday wait.
+    pub(in crate::composer) fn cloud_held_row(&self) -> Option<TrayPill> {
+        let record = self
+            .cloud
+            .sending
+            .records
+            .iter()
+            .find(|record| record.state == MessageState::Held)?;
+        let reason = record.held_reason.as_deref()?;
+        let (title, next) = held_wording(reason)?;
         Some(
-            TrayPill::new("unconfirmed-message", "Couldn't confirm this message")
-                .subtitle("The cloud didn't answer. Retry never sends it twice.")
-                .tone(TrayTone::Warning)
-                .glyph(crate::icons::ALERT_CIRCLE)
-                .action(button("retry-unconfirmed", "Retry", Verb::Retry))
-                .action(button("edit-unconfirmed", "Edit", Verb::TakeBack)),
+            TrayPill::new("cloud-message-held", title)
+                .subtitle(format!("{next} ({reason})"))
+                .glyph(crate::icons::CLOUD),
         )
     }
-    /// Retry, or take back into the draft, the message the row is about.
-    pub(in crate::composer) fn act_on_unconfirmed(&mut self, verb: Verb, cx: &mut Context<Self>) {
-        let (Some((chat, id)), Some(route)) = (self.unconfirmed_here(), self.route(cx)) else {
+    /// Retry or dismiss the message the row is about. Retry runs the same
+    /// message again: never another one.
+    pub(in crate::composer) fn act_on_outcome(&mut self, verb: Verb, cx: &mut Context<Self>) {
+        let (Some(record), Some(route)) = (self.cloud_notice().cloned(), self.route(cx)) else {
             return;
         };
-        if std::mem::replace(&mut self.unconfirmed.acting, true) {
+        if std::mem::replace(&mut self.cloud.sending.acting, true) {
             return;
         }
         self.failure = None;
+        let retry = verb == Verb::Retry;
         cx.spawn(async move |this, cx| {
-            let result = route.act(&chat, &id, verb).await;
+            let executor = cx.background_executor().clone();
+            let act = Act {
+                verb,
+                revision: None,
+            };
+            let (chat, id) = (&record.session_id, &record.message_id);
+            let result = route.act(&executor, chat, id, act).await;
             let _ = this.update(cx, |this, cx| {
-                this.unconfirmed.acting = false;
-                // What became of it shows by itself.
-                if let Err(error) = result {
-                    this.failure = Some(error.to_string().into());
-                    this.failure_key = None;
+                let sending = &mut this.cloud.sending;
+                sending.acting = false;
+                match result {
+                    Ok(_) => {
+                        sending.settled.insert((id.clone(), record.attempt));
+                        cx.emit(ComposerEvent::CloudLaunchChanged);
+                    }
+                    Err(error) => {
+                        let action = if retry { "retry" } else { "dismiss" };
+                        this.failure =
+                            Some(format!("Couldn't {action} the message: {error}").into());
+                        this.failure_key = None;
+                    }
                 }
                 cx.notify();
             });
@@ -820,9 +839,26 @@ impl Composer {
     }
 }
 
-fn file_name(file: &FileRef) -> String {
-    match file {
-        FileRef::Held(asset) => asset.original_name.clone(),
-        FileRef::Path(path) => path.rsplit('/').next().unwrap_or(path).to_owned(),
-    }
+fn notice_wording(record: &MessageRecord) -> Wording {
+    let class: Option<FailureClass> = record
+        .outcome_code
+        .as_ref()
+        .and_then(|code| serde_json::from_value(json!(code)).ok());
+    class
+        .and_then(FailureClass::wording)
+        .unwrap_or(match (record.state == MessageState::Interrupted, record.can_retry) {
+            (true, false) => Wording {
+                title: "Couldn't confirm this message",
+                next: "It may have run. Check its reply.",
+            },
+            (_, true) => Wording {
+                title: "Message didn't go through",
+                next: "The computer couldn't run it. Retry to send it again.",
+            },
+            (false, false) => Wording {
+                title: "Message didn't go through",
+                next: "The computer couldn't run it. Send it as a new message.",
+            },
+        })
 }
+

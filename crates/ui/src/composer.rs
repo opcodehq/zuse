@@ -49,7 +49,6 @@ use gpui::{
 use unicode_segmentation::UnicodeSegmentation;
 
 use zuse_doc::{MessagePart, MessageRole, SessionCommandPayload, SessionMessageEntry};
-use zuse_protocol::submit::{Intent, Place, Submission};
 use zuse_protocol::{
     FileSearchMatch, HarnessId, SandboxLevel, SlashCommand, UserInputAnswer, UserInputQuestion,
     capabilities,
@@ -63,7 +62,7 @@ use crate::motion;
 use crate::pickers::Pickers;
 use crate::settings::{ComposerSendBehavior, platform_combo};
 use crate::state::{AppState, Indicator};
-use crate::submit::{NotSent, Route, file_ref};
+use crate::submit::{Intent, Message, Place, Route};
 use crate::theme::Theme;
 use crate::uploads;
 
@@ -76,7 +75,6 @@ mod editing;
 mod message_recall;
 mod moved;
 pub use editing::StashedPrompt;
-mod away_send;
 mod project_creation;
 mod send_plan;
 pub(crate) mod tray;
@@ -6844,13 +6842,6 @@ pub struct Composer {
     profile_scope: String,
     pub(crate) profile_epoch: u64,
     profile_drafts: HashMap<String, ProfileDrafts>,
-    /// The conversation whose unsent messages were last looked up.
-    adopted: Option<zuse_protocol::submit::Conversation>,
-    /// Messages this composer sees through, until the conversation has them
-    /// or their text is back in a draft.
-    followed: HashSet<String>,
-    /// Those nobody confirmed in time.
-    unconfirmed: cloud::Unconfirmed,
     /// Drafts being written to disk.
     draft_saves: usize,
     cloud: cloud::Launch,
@@ -7900,9 +7891,6 @@ impl Composer {
             profile_scope,
             profile_epoch: 0,
             profile_drafts: HashMap::new(),
-            adopted: None,
-            followed: Default::default(),
-            unconfirmed: Default::default(),
             draft_saves: 0,
             state,
             input,
@@ -8534,8 +8522,6 @@ impl Composer {
             input.set_attachment_chips(&scope, attachments, cx)
         });
         self.draft_changed(cx);
-        // A cloud chat's files upload as soon as they're attached.
-        self.reconcile_pre_uploads(cx);
     }
 
     /// Keep staged attachments and their chips in step: one whose last chip is
@@ -10513,7 +10499,6 @@ impl Composer {
         self.cloud_canvas_scope = restored.cloud_canvas_scope;
         self.profile_scope = scope;
         self.profile_epoch = self.profile_epoch.wrapping_add(1);
-        self.adopted = None;
         self.file_picker_generation = self.file_picker_generation.wrapping_add(1);
         self.flash_seq = self.flash_seq.wrapping_add(1);
         self.picker_task = None;
@@ -10690,7 +10675,7 @@ impl Composer {
             let from = std::mem::take(&mut self.current_key);
             self.swap_cloud_launch(&from, &key, cx);
             self.current_key = key;
-            self.adopt_outgoing(cx);
+            self.watch_outbox(cx);
             self.intern_prompt = Default::default();
             self.recall.reset();
             self.escape_presses.reset();
@@ -11249,10 +11234,9 @@ impl Composer {
             message_id: message_id.clone(),
             text: format!("/{name}"),
         };
-        let verb = zuse_protocol::submit::Verb::Control { command };
         let failure_chat = chat_id.clone();
         self.action_task = Some(cx.spawn(async move |this, cx| {
-            if let Err(err) = route.act(&chat_id, &message_id, verb).await {
+            if let Err(err) = route.control_as(&chat_id, &message_id, command).await {
                 this.update(cx, |composer, cx| {
                     composer.failure = Some(format!("Couldn't run /mcp: {err}").into());
                     composer.failure_key = Some(failure_chat);
@@ -11781,39 +11765,32 @@ impl Composer {
         let err_message_id = message_id.clone();
         let send_profile_epoch = self.profile_epoch;
         let send_profile_scope = self.profile_scope.clone();
-        let (drop_chat_id, drop_message_id, drop_scope) = (
-            chat_id.clone(),
-            message_id.clone(),
-            send_profile_scope.clone(),
-        );
         let settings = resolved
             .clone()
             .settings(crate::settings::current(cx).prompt_suggestions_enabled);
         let route = Route::of_engine(&engine);
         let is_cloud = route.is_cloud();
-        let claim = is_cloud.then(|| cloud::Claim::of(&message_id));
         let task = cx.spawn(async move |this, cx| {
             let take = std::cell::RefCell::new(take);
             // Hand the message over and wait until it is taken. The composer
             // takes the next one as soon as this one is saved.
-            let hand_over = async |message: &Submission, cx: &mut gpui::AsyncApp| {
-                let cloud = route.is_cloud();
-                let on_saved = |composer: &mut Self, cx: &mut Context<Self>| {
-                    if cloud && composer.profile_epoch == send_profile_epoch {
-                        composer.sending = false;
-                        cx.notify();
-                    }
-                };
+            let hand_over = async |message: &Message, cx: &mut gpui::AsyncApp| {
                 let mut taken = take.take();
-                let sent =
-                    Self::send_out(&this, &route, message, &mut taken, on_saved, cx).await;
+                let sent = Self::send_out(&this, &route, message, &mut taken, cx).await;
                 take.replace(taken);
-                sent.map_err(|mut not_sent| {
-                    not_sent.reason = format!("Send failed: {not_sent}");
-                    not_sent
-                })
+                if sent.is_ok() && route.is_cloud() {
+                    // This computer's engine has it: the composer takes the
+                    // next one, and the chat says what becomes of this one.
+                    let _ = this.update(cx, |composer, cx| {
+                        if composer.profile_epoch == send_profile_epoch {
+                            composer.sending = false;
+                            cx.notify();
+                        }
+                    });
+                }
+                sent.map_err(|reason| format!("Send failed: {reason}"))
             };
-            let result: Result<Option<String>, NotSent> = async {
+            let result: Result<Option<String>, String> = async {
                 // Attachments stage FIRST — before the chat row or anything
                 // else exists. Staging is chat-independent (keyed by
                 // uploadId), and ordering it first makes a new-chat send
@@ -11893,14 +11870,8 @@ impl Composer {
                         &upload_ids,
                         progress,
                     );
-                    let uploaded = if engine.cloud_target().is_some() {
-                        cloud::send_upload::painting(&this, cx, upload)
-                            .await
-                            .map_err(|_| "This chat closed before its files uploaded.".to_owned())?
-                    } else {
-                        // Goes on even if this window closes meanwhile.
-                        upload.await
-                    };
+                    // Goes on even if this window closes meanwhile.
+                    let uploaded = upload.await;
                     attachment_paths = uploaded.inspect_err(|error| {
                         tracing::warn!(%error, "attachment upload failed");
                     })?;
@@ -12122,11 +12093,12 @@ impl Composer {
                     } else {
                         queue_body.as_str()
                     };
-                    let message = Submission {
+                    let message = Message {
                         id: message_id.clone(),
-                        conversation: route.conversation(&chat_id),
+                        chat: chat_id.clone(),
                         text: queue_text.to_string(),
-                        files: attachment_paths.iter().map(|path| file_ref(path)).collect(),
+                        files: attachment_paths.clone(),
+                        local: Vec::new(),
                         settings: Some(settings),
                         intent: Intent::Queue,
                         place: Place::default(),
@@ -12137,17 +12109,6 @@ impl Composer {
                         .filter(|id| !id.is_empty())
                         .or_else(|| route.is_cloud().then(|| message_id.clone()))
                         .ok_or_else(|| "Send failed: queue did not return an id".to_string())?;
-                    // The server names the row's revision: Send next and
-                    // Steer act on it before any queue read lists the row
-                    // (ZAP-46).
-                    if let Some(revision) = taken.revision {
-                        let (chat, id) = (chat_id.clone(), queue_id.clone());
-                        let _ = this.update(cx, |composer, cx| {
-                            composer.state.update(cx, |state, _| {
-                                state.remember_queued_revision(&chat, &id, revision)
-                            })
-                        });
-                    }
                     return Ok(Some(queue_id));
                 }
 
@@ -12170,11 +12131,12 @@ impl Composer {
                         body
                     }
                 };
-                let message = Submission {
+                let message = Message {
                     id: message_id.clone(),
-                    conversation: route.conversation(&chat_id),
+                    chat: chat_id.clone(),
                     text: written,
-                    files: attachment_paths.iter().map(|path| file_ref(path)).collect(),
+                    files: attachment_paths.clone(),
+                    local: Vec::new(),
                     settings: Some(settings),
                     intent: Intent::Run,
                     place: if route.is_cloud() {
@@ -12307,8 +12269,7 @@ impl Composer {
                 .await;
             }
             let take = take.into_inner();
-            let kept = result.as_ref().is_err_and(|not_sent| not_sent.kept);
-            let returned = this.update(cx, |composer, cx| {
+            let _ = this.update(cx, |composer, cx| {
                 if composer.profile_epoch != send_profile_epoch {
                     // Failure recovery belongs to the captured profile, never the
                     // currently visible editor. Preserve drafts created meanwhile.
@@ -12343,7 +12304,7 @@ impl Composer {
                         composer.steer_queued_message(&err_chat_id, message_id.clone(), cx);
                     }
                 }
-                if let Err(NotSent { reason: message, .. }) = result {
+                if let Err(message) = result {
                     // Failure: red banner, echo removed, prompt back in the
                     // draft, staged files back in the stash. A failed NEW
                     // chat restores to the CANVAS (key "") and navigates back
@@ -12384,18 +12345,6 @@ impl Composer {
                 }
                 cx.notify();
             });
-            if kept && keep_draft {
-                // No draft has its text: the engine keeps it, and the chat
-                // finds it there the next time it opens.
-                let _ = this.update(cx, |composer, _| {
-                    composer.followed.remove(&drop_message_id);
-                    composer.adopted = None;
-                });
-            } else if kept && returned.is_ok() {
-                let (chat, id, scope) = (&drop_chat_id, &drop_message_id, &drop_scope);
-                Self::drop_returned(&this, &route, chat, id, scope, cx).await;
-            }
-            drop(claim);
         });
         if is_cloud {
             // A message waiting for a connection must not end with the next send.

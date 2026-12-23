@@ -1,30 +1,35 @@
 //! How this app hands a message to a conversation, wherever it runs.
 //!
 //! A conversation on an engine this app is connected to (this computer, a
-//! paired one) gets the engine's own queue call. One on a cloud computer goes
-//! to this computer's engine, which saves it, sends it to the server and
-//! keeps at it ([`zuse_protocol::submit`]): the computer may sleep, start or
-//! reconnect meanwhile. Nothing here retries, wakes a computer or knows a
-//! server version.
+//! paired one) gets the engine's own queue call, whose answer is its receipt
+//! ([`zuse_protocol::methods::local`]). One on a cloud computer goes to this
+//! computer's engine, which saves it first, uploads its files, sends it and
+//! keeps at it ([`zuse_protocol::methods::outbox`]): the computer may sleep,
+//! start or reconnect meanwhile. What became of it is in what the engine
+//! says of the conversation ([`Route::watch`]), never in the answer to the
+//! send. Nothing here retries a message, wakes a computer or knows a server
+//! version.
 use crate::state::{AppState, CloudTarget, EngineHandle};
 use serde_json::{Value, json};
 use std::time::Duration;
 use zuse_protocol::{
-    messages::{SettingsPick, SettingsView},
-    methods,
+    cloud_task_commands as wire,
+    messages::{Act, Content, Receipt, Refusal, Submit, Verb},
+    methods::{self, local, outbox},
     session_commands::SessionCommandPayload,
-    submit::{
-        Act, CloudPlace, Conversation, FileRef, Outgoing, OutgoingState, PickSettings, Submission,
-        Verb, engine_accepted, engine_act, engine_call,
-    },
 };
-use zuse_rpc::RpcError;
+use zuse_rpc::{RpcError, RpcSubscription};
+
+pub(crate) use local::{Place, Settings, Taken};
+pub(crate) use zuse_protocol::messages::Intent;
 
 /// An engine that doesn't answer a local queue call by then won't.
 const ENGINE_ANSWER: Duration = Duration::from_secs(30);
-/// The engine's connection may be replaced during a hand-over; the same
-/// message is then handed over again.
-const HAND_OVER_TRIES: usize = 4;
+/// This computer's engine may be replaced while it is asked; the same call
+/// is then made again.
+const ASK_AGAIN: Duration = Duration::from_secs(1);
+/// How often an act is asked again when nobody answered it.
+const ACT_TRIES: usize = 4;
 
 /// Where a conversation takes messages.
 #[derive(Clone)]
@@ -33,73 +38,79 @@ pub(crate) enum Route {
     Engine(EngineHandle),
 }
 
-/// What a conversation that took a message said about it.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct Taken {
-    /// Its row, when it waits in the queue.
-    pub(crate) queue_id: Option<String>,
-    pub(crate) revision: Option<i64>,
-    pub(crate) command_id: Option<String>,
-    /// Why the server holds it, when it does.
-    pub(crate) waiting_for: Option<String>,
+/// A message for a conversation.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Message {
+    /// Minted once. Sending it again is the same message.
+    pub(crate) id: String,
+    pub(crate) chat: String,
+    pub(crate) text: String,
+    /// Files the conversation's computer or the server already has, by the
+    /// reference their upload returned.
+    pub(crate) files: Vec<String>,
+    /// Files on this device, which this computer's engine uploads. Only a
+    /// cloud conversation takes them.
+    pub(crate) local: Vec<outbox::LocalFile>,
+    pub(crate) settings: Option<Settings>,
+    pub(crate) intent: Intent,
+    pub(crate) place: Place,
 }
 
-impl From<Taken> for OutgoingState {
-    fn from(taken: Taken) -> Self {
-        Self::Accepted {
-            queue_id: taken.queue_id,
-            revision: taken.revision,
-            command_id: taken.command_id,
-            waiting_for: taken.waiting_for,
+impl Message {
+    /// What a cloud conversation is sent.
+    fn submit(&self) -> Submit {
+        let mut content = Content::text(&self.text);
+        for file in &self.files {
+            match zuse_engine::cloud::task_commands::parse_asset_ref(file) {
+                Ok(asset) => content.attachments.push(asset),
+                Err(_) => content.computer_files.push(file.clone()),
+            }
+        }
+        Submit {
+            message_id: self.id.clone(),
+            content,
+            settings: self.settings.as_ref().and_then(Settings::selection),
+            intent: self.intent,
+        }
+    }
+    fn local(&self) -> local::Message {
+        local::Message {
+            id: self.id.clone(),
+            chat_id: self.chat.clone(),
+            text: self.text.clone(),
+            files: self.files.clone(),
+            settings: self.settings.clone(),
+            intent: self.intent,
+            place: self.place.clone(),
         }
     }
 }
-/// Why a message was not sent. Never a guess: a message nobody confirmed is
-/// still on its way.
+
+/// What a refusal says to the person.
+pub(crate) fn refusal_text(refusal: &Refusal) -> String {
+    let said = match refusal.code.as_str() {
+        outbox::FILE_TOO_LARGE => Some("A file is too large to send."),
+        outbox::FILE_UNREADABLE => Some("A file couldn't be read. Attach it again."),
+        outbox::FILE_REFUSED => Some("A file couldn't be uploaded. Attach it again."),
+        code => zuse_engine::cloud::task_commands::refusal_message(code),
+    };
+    let reference = refusal
+        .reference
+        .as_ref()
+        .map(|reference| format!(" Reference: {reference}"))
+        .unwrap_or_default();
+    match said {
+        Some(said) => format!("{said} ({}){reference}", refusal.code),
+        None => format!("Something went wrong ({}).{reference}", refusal.code),
+    }
+}
+
+/// What the server answered to an act.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct NotSent {
-    /// A sentence to show.
-    pub(crate) reason: String,
-    /// The engine keeps it until it is dismissed, which is for whoever has
-    /// saved its text somewhere else.
-    pub(crate) kept: bool,
-}
-impl From<String> for NotSent {
-    fn from(reason: String) -> Self {
-        Self {
-            reason,
-            kept: false,
-        }
-    }
-}
-impl From<&str> for NotSent {
-    fn from(reason: &str) -> Self {
-        reason.to_owned().into()
-    }
-}
-impl std::fmt::Display for NotSent {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.reason)
-    }
-}
-/// What a message's state means for the app; `None` while it is on its way
-/// or unconfirmed.
-pub(crate) fn settled(state: &OutgoingState) -> Option<Result<Taken, NotSent>> {
-    match state.clone() {
-        OutgoingState::Sending | OutgoingState::NotSent => None,
-        OutgoingState::Accepted {
-            queue_id,
-            revision,
-            command_id,
-            waiting_for,
-        } => Some(Ok(Taken {
-            queue_id,
-            revision,
-            command_id,
-            waiting_for,
-        })),
-        OutgoingState::Refused { reason } => Some(Err(NotSent { reason, kept: true })),
-    }
+pub(crate) enum Acted {
+    Receipt(Box<Receipt>),
+    /// It was still in this device's outbox, which acts on it.
+    Outbox,
 }
 
 impl Route {
@@ -120,52 +131,59 @@ impl Route {
     pub(crate) fn is_cloud(&self) -> bool {
         matches!(self, Self::Cloud(_))
     }
-    pub(crate) fn conversation(&self, chat: &str) -> Conversation {
-        Conversation {
-            chat_id: chat.to_owned(),
-            cloud: match self {
-                Self::Cloud(target) => Some(CloudPlace {
-                    account_id: target.subject.clone(),
-                    organization_id: target.organization.clone(),
-                    workspace_id: target.workspace.clone(),
-                }),
-                Self::Engine(_) => None,
-            },
+    /// The cloud conversation `chat` is, for this device's outbox.
+    pub(crate) fn conversation(&self, chat: &str) -> Option<outbox::Conversation> {
+        match self {
+            Self::Cloud(target) => Some(outbox::Conversation {
+                account_id: target.subject.clone(),
+                organization_id: target.organization.clone(),
+                workspace_id: target.workspace.clone(),
+                session_id: chat.to_owned(),
+            }),
+            Self::Engine(_) => None,
         }
     }
 
-    /// Hand `message` over. Once this returns it is safe from this app
-    /// quitting; [`Self::next`] says what becomes of it.
-    pub(crate) async fn hand_over(
+    /// Hand `message` over. Once this returns `Ok` it is safe from this app
+    /// quitting. A conversation on an engine has taken it then; a cloud one
+    /// is sent it by this computer's engine for as long as that takes, and
+    /// [`Self::watch`] says what became of it.
+    pub(crate) async fn send(
         &self,
         executor: &gpui::BackgroundExecutor,
-        message: &Submission,
-    ) -> Result<Outgoing, String> {
+        message: &Message,
+    ) -> Result<Taken, String> {
         match self {
             Self::Cloud(target) => {
-                let mut tries = 1;
-                let reply = loop {
+                let send = json!(outbox::Send {
+                    conversation: outbox::Conversation {
+                        account_id: target.subject.clone(),
+                        organization_id: target.organization.clone(),
+                        workspace_id: target.workspace.clone(),
+                        session_id: message.chat.clone(),
+                    },
+                    submit: message.submit(),
+                    files: message.local.clone(),
+                });
+                loop {
                     let reply = target
                         .controller
                         .client()
-                        .call_scoped(methods::OUTBOX_SEND, json!(message))
+                        .call_scoped(methods::OUTBOX_SEND, send.clone())
                         .await;
                     match reply {
-                        // It may be saved already: the same id is the same message.
-                        Err(RpcError::Closed | RpcError::Transport(_))
-                            if tries < HAND_OVER_TRIES =>
-                        {
-                            tries += 1;
-                            executor.timer(Duration::from_secs(1)).await;
+                        // It may be saved already: the same id is the same
+                        // message, so it is asked until someone answers.
+                        Err(RpcError::Closed | RpcError::Transport(_)) => {
+                            executor.timer(ASK_AGAIN).await;
                         }
-                        reply => break reply.map_err(|error| error.to_string())?,
+                        Ok(_) => return Ok(Taken::default()),
+                        Err(error) => return Err(error.to_string()),
                     }
-                };
-                serde_json::from_value(reply)
-                    .map_err(|_| "The message was not confirmed as saved.".to_owned())
+                }
             }
             Self::Engine(engine) => {
-                let (method, params) = engine_call(message)?;
+                let (method, params) = local::engine_call(&message.local())?;
                 let reply = crate::attachments::call_with_timeout(
                     engine,
                     executor,
@@ -174,139 +192,91 @@ impl Route {
                     ENGINE_ANSWER,
                 )
                 .await?;
-                Ok(Outgoing {
-                    state: engine_accepted(&reply),
-                    created_at: 0,
-                    submission: message.clone(),
-                })
+                Ok(local::engine_accepted(&reply))
             }
         }
     }
 
-    /// The messages of `chat` no conversation took yet, whoever sent them and
-    /// whenever, those that were refused included.
-    pub(crate) async fn left_behind(&self, chat: &str) -> Result<Vec<Outgoing>, String> {
-        let Self::Cloud(target) = self else {
-            return Ok(Vec::new());
+    /// What this computer's engine says of cloud conversation `chat`, now
+    /// and on every change: a stream of [`outbox::Watched`].
+    pub(crate) async fn watch(&self, chat: &str) -> Result<RpcSubscription, RpcError> {
+        let (Self::Cloud(target), Some(conversation)) = (self, self.conversation(chat)) else {
+            return Err(RpcError::BadParams("not a cloud conversation".into()));
         };
-        let watch = json!({ "conversation": self.conversation(chat) });
-        let messages = target
+        target
             .controller
             .client()
-            .subscribe_scoped(methods::OUTBOX_WATCH, watch)
+            .subscribe_scoped(methods::OUTBOX_WATCH, json!(outbox::Watch { conversation }))
             .await
-            .map_err(|error| error.to_string())?
-            .recv()
-            .await
-            .ok_or("the list of unsent messages ended")?;
-        Ok(serde_json::from_value::<Vec<Outgoing>>(messages)
-            .map_err(|error| error.to_string())?
-            .into_iter()
-            .filter(|message| !matches!(message.state, OutgoingState::Accepted { .. }))
-            .collect())
     }
-    /// The next state of message `id` after `state`. `None`: the engine that
-    /// had it is gone or forgot it.
-    pub(crate) async fn next(
+    /// The text and files of refused or cancelled message `id` are saved in
+    /// a draft: the engine lets go of it.
+    pub(crate) async fn ack(&self, chat: &str, id: &str) -> Result<(), RpcError> {
+        let (Self::Cloud(target), Some(conversation)) = (self, self.conversation(chat)) else {
+            return Ok(());
+        };
+        let ack = outbox::Ack {
+            conversation,
+            message_id: id.to_owned(),
+        };
+        target
+            .controller
+            .client()
+            .call_scoped(methods::OUTBOX_ACK, json!(ack))
+            .await
+            .map(|_| ())
+    }
+
+    /// Act on message `id` of cloud conversation `chat`. Every act can be
+    /// asked again, so one nobody answered is.
+    pub(crate) async fn act(
         &self,
         executor: &gpui::BackgroundExecutor,
         chat: &str,
         id: &str,
-        state: &OutgoingState,
-    ) -> Option<OutgoingState> {
+        act: Act,
+    ) -> Result<Acted, RpcError> {
         let Self::Cloud(target) = self else {
-            return None;
+            return Err(RpcError::BadParams("This message can't be changed.".into()));
         };
-        let watch = json!({ "conversation": self.conversation(chat) });
-        // The stream ends when the engine is replaced; the next one has the
-        // same messages.
-        for _ in 0..5 {
-            if let Ok(mut messages) = target
+        let params = json!({
+            "expectedAccountId": target.subject,
+            "expectedOrganizationId": target.organization,
+            "workspaceId": target.workspace,
+            "sessionId": chat,
+            "messageId": id,
+            "act": act,
+        });
+        let mut tries = 1;
+        let reply = loop {
+            let reply = target
                 .controller
                 .client()
-                .subscribe_scoped(methods::OUTBOX_WATCH, watch.clone())
-                .await
-            {
-                while let Some(messages) = messages.recv().await {
-                    let messages: Vec<Outgoing> = match serde_json::from_value(messages) {
-                        Ok(messages) => messages,
-                        Err(error) => {
-                            tracing::warn!(%error, "outgoing messages could not be read");
-                            return None;
-                        }
-                    };
-                    match messages.into_iter().find(|m| m.submission.id == id) {
-                        Some(message) if message.state == *state => {}
-                        found => return found.map(|message| message.state),
-                    }
+                .call_scoped(methods::ACT_ON_MESSAGE, params.clone())
+                .await;
+            match reply {
+                Err(
+                    RpcError::Closed
+                    | RpcError::Transport(_)
+                    | RpcError::Capability(_),
+                ) if tries < ACT_TRIES => {
+                    tries += 1;
+                    executor.timer(ASK_AGAIN).await;
                 }
+                reply => break reply?,
             }
-            executor.timer(Duration::from_secs(2)).await;
+        };
+        if reply["outbox"] == true {
+            return Ok(Acted::Outbox);
         }
-        None
+        if let Ok(refusal) = serde_json::from_value::<Refusal>(reply["refusal"].clone()) {
+            return Err(RpcError::Failed(refusal_text(&refusal)));
+        }
+        serde_json::from_value(reply["receipt"].clone())
+            .map(|receipt| Acted::Receipt(Box::new(receipt)))
+            .map_err(|_| RpcError::Failed("The answer could not be read.".into()))
     }
 
-    /// Hand `message` over from outside its chat. If it can't be sent, it is
-    /// there when the chat is opened.
-    pub(crate) async fn send(
-        &self,
-        executor: &gpui::BackgroundExecutor,
-        message: &Submission,
-    ) -> Result<(), String> {
-        self.hand_over(executor, message).await.map(|_| ())
-    }
-
-    /// Act on a message of `chat`.
-    pub(crate) async fn act(
-        &self,
-        chat: &str,
-        message: &str,
-        verb: Verb,
-    ) -> Result<Value, RpcError> {
-        let act = Act {
-            conversation: self.conversation(chat),
-            message_id: message.to_owned(),
-            verb,
-        };
-        match self {
-            Self::Cloud(target) => {
-                target
-                    .controller
-                    .client()
-                    .call_scoped(methods::OUTBOX_ACT, json!(act))
-                    .await
-            }
-            Self::Engine(engine) => {
-                let (method, params) = engine_act(&act)
-                    .ok_or_else(|| RpcError::BadParams("Send this message again.".into()))?;
-                engine.client().call(method, params).await
-            }
-        }
-    }
-    /// Change `chat`'s settings for everyone in it. `Err(true)`: refused;
-    /// else the server was not reached.
-    pub(crate) async fn pick(&self, chat: &str, pick: SettingsPick) -> Result<SettingsView, bool> {
-        let Self::Cloud(target) = self else {
-            return Err(true);
-        };
-        let params = json!(PickSettings {
-            conversation: self.conversation(chat),
-            pick,
-        });
-        let reply = target
-            .controller
-            .client()
-            .call_scoped(methods::PICK_CONVERSATION_SETTINGS, params)
-            .await
-            .map_err(|error| {
-                tracing::warn!(%chat, %error, "a settings pick was not saved");
-                matches!(error, RpcError::Failed(_))
-            })?;
-        serde_json::from_value(reply).map_err(|error| {
-            tracing::warn!(%chat, %error, "conversation settings could not be read");
-            false
-        })
-    }
     /// Answer a question, stop the turn or a background task.
     pub(crate) async fn control(
         &self,
@@ -314,29 +284,74 @@ impl Route {
         command: SessionCommandPayload,
     ) -> Result<Value, RpcError> {
         let id = uuid::Uuid::new_v4().to_string();
-        self.act(chat, &id, Verb::Control { command }).await
+        self.control_as(chat, &id, command).await
+    }
+    /// The same under an id the caller chose.
+    pub(crate) async fn control_as(
+        &self,
+        chat: &str,
+        id: &str,
+        command: SessionCommandPayload,
+    ) -> Result<Value, RpcError> {
+        let target = match self {
+            Self::Engine(engine) => {
+                let params = json!({ "chatId": chat, "command": command });
+                return engine.client().call(methods::QUEUE_COMMAND, params).await;
+            }
+            Self::Cloud(target) => target,
+        };
+        let request = wire::Request {
+            command_id: id.to_owned(),
+            session_id: chat.to_owned(),
+            wake: match command {
+                SessionCommandPayload::RespondInput { .. } => wire::WakePolicy::ExplicitResume,
+                _ => wire::WakePolicy::PreserveSleep,
+            },
+            action: wire::Action::Submit {
+                message_id: id.to_owned(),
+                payload: command,
+                attachments: vec![],
+                based_on: None,
+            },
+        };
+        target
+            .controller
+            .client()
+            .call_scoped(
+                methods::CLOUD_TASK_COMMAND,
+                json!({
+                    "workspaceId": target.workspace,
+                    "expectedAccountId": target.subject,
+                    "expectedOrganizationId": target.organization,
+                    "request": request,
+                }),
+            )
+            .await
     }
 
     /// A queue verb by its engine method.
-    pub(crate) async fn queue_verb(&self, method: &str, params: Value) -> Result<Value, RpcError> {
+    pub(crate) async fn queue_verb(
+        &self,
+        executor: &gpui::BackgroundExecutor,
+        method: &str,
+        params: Value,
+    ) -> Result<Value, RpcError> {
         let target = match self {
             Self::Engine(engine) => return engine.client().call(method, params).await,
             Self::Cloud(target) => target,
         };
-        let revision = params["revision"].as_i64();
-        let verb = match method {
+        let (verb, done) = match method {
             methods::REMOVE_QUEUED_MESSAGE if params["leaseId"].is_null() => {
-                Verb::Cancel { revision }
+                (Verb::Cancel, "removed")
             }
-            methods::MOVE_QUEUED_MESSAGE => Verb::Move {
-                revision,
-                to_index: params["toIndex"].as_u64().unwrap_or_default() as usize,
-            },
-            methods::SEND_QUEUED_MESSAGE_NOW => Verb::SendNext { revision },
-            methods::STEER_QUEUED_MESSAGE_NOW => Verb::Join {
-                revision,
-                explicit: params["explicit"].as_bool().unwrap_or(true),
-            },
+            methods::MOVE_QUEUED_MESSAGE => (
+                Verb::Move {
+                    to_index: params["toIndex"].as_u64().unwrap_or_default() as usize,
+                },
+                "changed",
+            ),
+            methods::SEND_QUEUED_MESSAGE_NOW => (Verb::SendNow, "sent"),
+            methods::STEER_QUEUED_MESSAGE_NOW => (Verb::JoinTurn, "sent"),
             // An edit holds a lease on the row, which only its own calls do.
             _ => {
                 let mut params = params;
@@ -345,14 +360,16 @@ impl Route {
             }
         };
         let text = |key: &str| params[key].as_str().unwrap_or_default().to_owned();
-        self.act(&text("chatId"), &text("id"), verb).await
-    }
-}
-
-/// A file by the reference its upload returned.
-pub(crate) fn file_ref(path: &str) -> FileRef {
-    match zuse_engine::cloud::task_commands::parse_asset_ref(path) {
-        Ok(asset) => FileRef::Held(asset),
-        Err(_) => FileRef::Path(path.to_owned()),
+        let act = Act {
+            verb,
+            revision: params["revision"].as_i64(),
+        };
+        let acted = self.act(executor, &text("chatId"), &text("id"), act).await?;
+        let mut reply = json!({ done: true });
+        if let Acted::Receipt(receipt) = acted {
+            reply["revision"] = json!(receipt.revision);
+            reply["state"] = json!(receipt.state);
+        }
+        Ok(reply)
     }
 }

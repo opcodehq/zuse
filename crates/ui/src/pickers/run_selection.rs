@@ -51,7 +51,7 @@ pub struct ResolvedRunConfig {
 
 impl ResolvedRunConfig {
     /// The settings a message sent now carries.
-    pub(crate) fn settings(self, prompt_suggestions: bool) -> zuse_protocol::submit::Settings {
+    pub(crate) fn settings(self, prompt_suggestions: bool) -> crate::submit::Settings {
         let mut model_options = self.model_options;
         if prompt_suggestions {
             model_options.insert(
@@ -59,7 +59,7 @@ impl ResolvedRunConfig {
                 serde_json::Value::Bool(true),
             );
         }
-        zuse_protocol::submit::Settings {
+        crate::submit::Settings {
             harness: self.harness,
             model: self.model,
             reasoning: self.reasoning,

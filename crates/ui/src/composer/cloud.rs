@@ -3,17 +3,11 @@ use super::*;
 use crate::turn_activity::{self, TurnActivity};
 use serde_json::{Value, json};
 mod launch_upload;
-mod outcome;
-mod pre_upload;
-mod refused;
-mod reupload;
 mod runtime_update;
-pub(super) mod send_upload;
 mod sending;
 pub(super) use sending::{Claim, Unconfirmed};
 #[cfg(test)]
 pub(crate) mod test_chat;
-mod waiting;
 /// Shown when a message is sent before the server has recorded its new
 /// conversation; cleared once it has.
 const STILL_OPENING: &str =
@@ -37,8 +31,6 @@ pub(super) struct Launch {
     /// First messages the server refused while a newer draft was in the box.
     pub(super) rejected_drafts: Vec<DraftTake>,
     pause_command: Option<String>,
-    /// A message that ended badly.
-    pub(super) outcome: outcome::State,
     /// Update computer, started from here.
     pub(super) runtime: runtime_update::State,
     /// Where the conversation's computer update is ("Backing up files…"),
@@ -46,10 +38,6 @@ pub(super) struct Launch {
     pub(super) update_step: Option<&'static str>,
     /// Messages on their way out (see [`sending`]).
     pub(super) sending: sending::State,
-    /// Admitted messages' files, kept until their computer takes them.
-    pub(super) reupload: reupload::State,
-    /// A message its computer refused, back in the draft.
-    pub(super) refused: refused::State,
     /// The cloud computer's stage, set by the conversation that owns this
     /// composer and shown in the tray's single status line.
     status: Option<(String, bool)>,
@@ -69,14 +57,6 @@ pub(super) struct Launch {
     /// The new chat's first-message files uploading while its computer
     /// starts (see [`launch_upload`]).
     upload: Option<launch_upload::Progress>,
-    /// A waiting message's files being copied to server storage.
-    waiting_copy: Option<waiting::WaitingCopy>,
-    /// The files of the message being sent, while they upload (see
-    /// [`send_upload`]).
-    send_upload: Option<send_upload::Upload>,
-    /// The draft's files uploading as soon as they were attached (see
-    /// [`pre_upload`]).
-    pre_upload: pre_upload::State,
     /// A conversation just added beside the computer's others is still being
     /// recorded by the server (a few tens of milliseconds, no computer work):
     /// a send waits for it, so it never reaches the server unregistered.
@@ -278,34 +258,25 @@ impl Composer {
             ),
         });
         self.cloud.cached = None;
-        // The draft's files go up now (or again, for a different computer).
-        self.reconcile_pre_uploads(cx);
-        self.adopt_outgoing(cx);
+        self.watch_outbox(cx);
         cx.notify();
     }
-    /// The settings in the conversation's record; until it has any, those its
-    /// saved `chat` row was created with.
-    pub(crate) fn observe_cloud_settings(
+    /// Until the conversation's record has settings, those its saved `chat`
+    /// row was created with. The record's own arrive with its messages.
+    pub(crate) fn seed_cloud_settings(
         &mut self,
-        history: &Value,
         chat: Option<zuse_protocol::ChatConfig>,
         cx: &mut Context<Self>,
     ) {
-        let Some(target) = self.native_cloud_target() else {
+        if self.native_cloud_target().is_none() {
             return;
-        };
-        let observed = crate::cloud_settings::read(history, &target.initial_session);
-        self.pickers.update(cx, |pickers, cx| {
-            pickers.observe_cloud_settings(observed, chat, cx)
-        });
+        }
+        self.pickers
+            .update(cx, |pickers, cx| pickers.observe_cloud_settings(None, chat, cx));
     }
     pub(crate) fn clear_cloud_task(&mut self, cx: &mut Context<Self>) {
-        self.cloud.outcome = Default::default();
         self.cloud.runtime = Default::default();
-        self.cloud.reupload = Default::default();
-        self.cloud.refused = Default::default();
         self.cloud.sending = Default::default();
-        self.adopted = None;
         self.cloud.native = None;
         self.cloud.admitted_native = None;
         self.cloud.admissions = Value::Null;
@@ -350,8 +321,6 @@ impl Composer {
         if !registering {
             // Its notices (held send, retried attempt) are resolved now.
             self.failure = None;
-            // Files attached meanwhile go up now.
-            self.reconcile_pre_uploads(cx);
         }
         cx.notify();
     }
@@ -454,28 +423,6 @@ impl Composer {
             cx.notify();
         });
     }
-    /// Take the draft for a message to `target`: the files already going up
-    /// to it are the message's now, so letting go of the draft doesn't stop
-    /// them. A prompt sent again has its context items unfolded.
-    fn take_cloud_draft(
-        &mut self,
-        text: String,
-        target: &crate::state::CloudTarget,
-        cx: &mut Context<Self>,
-    ) -> DraftTake {
-        let staged = self.staged().to_vec();
-        self.claim_pre_uploads(target, &staged, cx);
-        let mut take = self.take_draft(text, false, cx);
-        take.unfold(&uuid::Uuid::new_v4().to_string());
-        take
-    }
-    /// The sent text leaves the editor; delivery continues behind it.
-    fn clear_sent_text(&mut self, cx: &mut Context<Self>) {
-        // A refused message that came back has gone out again.
-        self.settle_cloud_refused();
-        self.input.update(cx, |input, cx| input.set_text("", cx));
-        cx.notify();
-    }
     /// Run a send without losing what is being typed.
     pub(super) fn keeping_draft<R>(
         &mut self,
@@ -564,7 +511,7 @@ impl Composer {
         Some(turn_activity::cloud::Facts {
             local,
             outbox: self.cloud_activity(),
-            refused: self.cloud_refused_note(cx),
+            refused: false,
             admissions: &self.cloud.admissions,
             transcript: &state.transcript,
         })
@@ -646,20 +593,6 @@ impl Composer {
                             .debug_selector(|| "delete-cloud-launch".into())
                             .on_click(cx.listener(|this, _, _, cx| this.discard_cloud_launch(cx))),
                     ),
-            );
-        }
-        if let Some(upload) = self.cloud_send_upload() {
-            // A message's files on their way: how far along they are.
-            return Some(
-                super::tray::TrayPill::new("cloud-send-upload", upload.label())
-                    .subtitle(upload.detail())
-                    .icon_element(crate::loaders::mini_mono_spinner(
-                        "cloud-send-upload-spinner",
-                        2.,
-                        theme.text_muted,
-                        cx.entity_id(),
-                        cx,
-                    )),
             );
         }
         let (label, busy) = self.cloud.status.clone()?;
@@ -767,11 +700,7 @@ impl Composer {
     }
     /// The stage of a message still on its way to the agent.
     pub(crate) fn cloud_activity(&self) -> Option<&str> {
-        if self.cloud_reupload_in_flight() {
-            // Its files are going to the computer again: still just waiting.
-            return Some("Waiting for agent…");
-        }
-        if self.cloud.sending.sending() || self.cloud_outcome_retrying() {
+        if self.cloud.sending.sending() {
             return Some("Sending message…");
         }
         self.cloud
@@ -780,7 +709,7 @@ impl Composer {
             .map(|_| "Waiting for agent…")
     }
     pub(crate) fn needs_cloud_response_activity(&self) -> bool {
-        self.cloud.reupload.has_kept() || self.cloud.admitted_native.is_some()
+        self.cloud.admitted_native.is_some()
     }
 
     pub(crate) fn apply_cloud_response_activity_from_state(
@@ -793,7 +722,6 @@ impl Composer {
         }
         let started = {
             let messages = &state.read(cx).transcript;
-            self.observe_cloud_reupload_transcript(messages);
             self.cloud
                 .admitted_native
                 .as_deref()
@@ -812,10 +740,6 @@ impl Composer {
             self.cloud.admissions = admissions.clone();
             cx.notify();
         }
-        self.confirm_from_history(history, cx);
-        self.observe_cloud_outcome(history, cx);
-        self.observe_cloud_reupload(admissions, cx);
-        self.observe_cloud_refused(admissions, cx);
         let Some(pending) = self.cloud.admitted_native.as_ref() else {
             return;
         };

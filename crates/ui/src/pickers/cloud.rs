@@ -573,8 +573,6 @@ impl Pickers {
         if let Some(config) = created_with {
             binding.settings.seed(config);
         }
-        // A pick that could not be saved yet goes now.
-        self.share_cloud_settings(cx);
         self.cloud_settings_changed(cx);
     }
     fn cloud_settings_changed(&mut self, cx: &mut Context<Self>) {
@@ -583,32 +581,6 @@ impl Pickers {
         }
         self.catalog_rev += 1;
         cx.notify();
-    }
-    /// Save this person's pick for everyone in the chat.
-    fn share_cloud_settings(&mut self, cx: &mut Context<Self>) {
-        let payer = self.cloud_task_payer();
-        let Some(binding) = &self.cloud.task_binding else {
-            return;
-        };
-        let settings = binding.settings.clone();
-        let Some(pick) = settings.share(payer) else {
-            return;
-        };
-        let target = binding.target.clone();
-        cx.spawn(async move |this, cx| {
-            let chat = target.initial_session.clone();
-            let answer = crate::submit::Route::Cloud(target).pick(&chat, pick).await;
-            let saved = answer.is_ok();
-            settings.shared(answer);
-            let _ = this.update(cx, |this, cx| {
-                if saved {
-                    // Changed again meanwhile.
-                    this.share_cloud_settings(cx);
-                }
-                this.cloud_settings_changed(cx);
-            });
-        })
-        .detach();
     }
     pub(crate) fn clear_cloud_task_binding(&mut self, cx: &mut Context<Self>) {
         self.cloud.task_binding = None;
@@ -725,7 +697,6 @@ impl Pickers {
             return;
         };
         binding.settings.pick(choice);
-        self.share_cloud_settings(cx);
         self.cloud_settings_changed(cx);
     }
 
@@ -739,7 +710,6 @@ impl Pickers {
             return;
         };
         binding.settings.restore(picked);
-        self.share_cloud_settings(cx);
         self.cloud_settings_changed(cx);
     }
 
