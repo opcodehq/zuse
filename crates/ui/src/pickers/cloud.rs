@@ -386,6 +386,12 @@ impl Pickers {
         self.cloud.rows = vec![project.clone()];
         self.select_cloud(project, cx);
     }
+    /// The offers of the workspace a new launch would run in, as read.
+    #[cfg(test)]
+    pub(crate) fn seed_cloud_offers_for_test(&mut self, offers: Value) {
+        self.cloud.loaded = true;
+        self.cloud.context = json!({"taskWorkspaceId":"w","taskOffers":{"offers":offers}});
+    }
     #[cfg(test)]
     pub(crate) fn seed_cloud_source_for_test(
         &mut self,
@@ -1150,9 +1156,8 @@ impl Pickers {
     }
 
     /// The create request of a cloud Intern on `project`. Its coordinator
-    /// follows the Launch choice like a new cloud chat: `default` (the
-    /// remembered default model, if any) is used when this workspace can run
-    /// it, else the offers pick a connected agent.
+    /// runs on `default` (the model the form shows) or the request is
+    /// refused; with none named, on what the offers pick.
     ///
     /// `project` is the one the New Intern form chose, from the account's
     /// project catalog; this picker only adds what it launches on (agent,
@@ -1211,7 +1216,20 @@ impl Pickers {
         )
     }
 
-    /// The Launch choice a new cloud Intern's coordinator runs on.
+    /// Why a new cloud Intern cannot run on `default`, once the offers that
+    /// say so are read.
+    pub(crate) fn cloud_intern_refusal(
+        &self,
+        default: Option<&zuse_protocol::interns::InternModel>,
+    ) -> Option<String> {
+        if self.cloud_offers_loading() || self.cloud.context.is_null() {
+            return None;
+        }
+        self.cloud_intern_choice(default).err()
+    }
+
+    /// The Launch choice a new cloud Intern's coordinator runs on: the one
+    /// the New Intern form shows and Create asks for.
     pub(crate) fn cloud_intern_choice(
         &self,
         default: Option<&zuse_protocol::interns::InternModel>,
@@ -2261,6 +2279,55 @@ mod selection_tests {
             assert!(
                 !picker.cloud.loaded || picker.cloud.model_read_pending(),
                 "Retry must invalidate the completed context read or start a new one"
+            );
+        });
+    }
+
+    /// A new cloud Intern runs on the model named for it or is refused with
+    /// the reason: it never starts on another offer instead. With nothing
+    /// named, the offers pick.
+    #[gpui::test]
+    fn a_new_cloud_intern_runs_on_the_named_model_or_is_refused(cx: &mut gpui::TestAppContext) {
+        let state = cx.new(|_| AppState::new());
+        let picker = cx.new(|cx| Pickers::new(state, cx));
+        let named = |harness: &str, model: &str| zuse_protocol::interns::InternModel {
+            harness: harness.into(),
+            model: Some(model.into()),
+            model_options: None,
+        };
+        picker.update(cx, |picker, _| {
+            // Only Codex is connected in this workspace.
+            picker.seed_cloud_offers_for_test(json!([{
+                "id":"codex:c1","agent":"codex","name":"Codex",
+                "payer":{"kind":"connection","connectionId":"c1","owner":"personal"},
+                "models":[{"id":"gpt-6.1-sol","label":"GPT-6.1 Sol"}],
+                "defaultModel":"gpt-6.1-sol"
+            }]));
+            let offered = named("codex", "gpt-6.1-sol");
+            let choice = picker.cloud_intern_choice(Some(&offered)).unwrap();
+            assert_eq!(choice.agent, HarnessId::Codex);
+            assert_eq!(choice.model, "gpt-6.1-sol");
+            assert_eq!(picker.cloud_intern_refusal(Some(&offered)), None);
+
+            let unconnected = named("claude-code", "claude-opus-5");
+            let refusal = picker.cloud_intern_choice(Some(&unconnected)).unwrap_err();
+            assert_eq!(
+                refusal,
+                "Connect Claude for this workspace to run this Intern on Cloud."
+            );
+            assert_eq!(
+                picker.cloud_intern_refusal(Some(&unconnected)),
+                Some(refusal)
+            );
+            let unlisted = named("codex", "gpt-0");
+            assert_eq!(
+                picker.cloud_intern_choice(Some(&unlisted)).unwrap_err(),
+                "That model isn't available here. Choose another model to run this Intern on Cloud."
+            );
+
+            assert_eq!(
+                picker.cloud_intern_choice(None).unwrap().model,
+                "gpt-6.1-sol"
             );
         });
     }
