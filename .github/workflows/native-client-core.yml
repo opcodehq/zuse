@@ -11,6 +11,7 @@ on:
       - crates/engine/tests/workspace_files.rs
       - crates/engine/tests/device_routing.rs
       - crates/protocol/src/**
+      - crates/protocol/fixtures/messages/**
       - .github/workflows/native-client-core.yml
   pull_request:
     paths:
@@ -21,6 +22,7 @@ on:
       - crates/engine/tests/workspace_files.rs
       - crates/engine/tests/device_routing.rs
       - crates/protocol/src/**
+      - crates/protocol/fixtures/messages/**
       - .github/workflows/native-client-core.yml
   workflow_dispatch:
 

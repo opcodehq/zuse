@@ -5,7 +5,8 @@ import type { Chat, Harness, Space } from "@/core/protocol";
 import { state } from "@/core/store";
 import { setView, view } from "@/core/view";
 import { area } from "@/features/connection/status";
-import { CLOUD_DEVICE, cloudListing, cloudPick, cloudTarget, openCloud, setCloudPick } from "./cloudCatalog";
+import { pickSettings } from "./messages";
+import { CLOUD_DEVICE, cloudFixed, cloudListing, cloudPlans, cloudSettings, cloudTarget, openCloud } from "./cloudCatalog";
 import { resolveModel } from "./cloudLaunch";
 import { chatProvider, CONNECTION, toWire, wireHarness, without } from "@/ui/harness";
 import { createEffect, createRoot, createStore, reconcile, untrack } from "solid-js";
@@ -266,8 +267,8 @@ export function effectiveSandbox(level: Sandbox, harness: string | undefined): S
   return level === "auto" && !automaticReviewSupported(harness) ? "workspace-write" : level;
 }
 export function planAvailable(harness: string | undefined) {
-  // Cloud chats don't take plan mode.
-  if (openCloud || cloudTarget()) return false;
+  // A new cloud chat doesn't take plan mode, nor an open one on a server that would drop it.
+  if (cloudTarget() || (openCloud && !cloudPlans(view.selectedChatId ?? undefined))) return false;
   return !harness || !["pi", "muse"].includes(wireHarness(harness));
 }
 
@@ -321,7 +322,7 @@ export function resolve(): Resolved {
   const ready = list.status === "ready" ? list.value : undefined;
   const offered = ready ? offeredHarnesses(ready) : [];
   const memory = defaults();
-  const config = cloudPick(chat?.id) ?? chat?.config ?? null;
+  const config = cloudSettings(chat?.id) ?? chat?.config ?? null;
   const launching = !chat && cloudTarget();
   let harness: string | undefined;
   let choice: ReturnType<typeof newChatChoices>[number] | undefined;
@@ -363,7 +364,7 @@ export function resolve(): Resolved {
     ladder,
     options,
     sandbox,
-    plan: openCloud || launching ? false : chat ? chat.config?.plan === true : catalog.draft.plan,
+    plan: launching || (openCloud && !cloudPlans(chat?.id)) ? false : chat ? config?.plan === true : catalog.draft.plan,
     noAgents: !chat && !!ready && offered.length === 0,
     leftToComputer: unrecordedClaude,
     loading: !ready || (!!harness && models?.status === "loading"),
@@ -378,6 +379,14 @@ function launchModel(harness: string | undefined, models: Model[], wanted: strin
   const fallback = harness && listing?.status === "ready" ? listing.value.defaults[harness] : undefined;
   return (wanted && harness ? resolveModel(harness, models, wanted) : undefined) ?? models.find(model => model.id === fallback);
 }
+
+/** Who pays stays as it is for as long as the model does. */
+export function cloudPayer(chatId: string, harness: string, model: string) {
+  const now = cloudSettings(chatId);
+  return now?.payer && now.harness === harness && now.model === model ? { payer: now.payer } : {};
+}
+/** The settings of the open chat nobody can change. */
+export const fixedSettings = () => cloudFixed(selectedChat()?.id);
 
 /** The ChatConfig recorded on createChat and setChatConfig. */
 export function chatConfig(r: Resolved) {
@@ -454,8 +463,12 @@ export async function changeConfig(change: { accountId?: string | null; harness?
   }
   if (change.sandbox !== undefined) updateDefaults((d) => (d.sandbox = change.sandbox));
   if (openCloud) {
-    // The server owns this chat's settings: the choice goes with the next message.
-    setCloudPick(chat.id, { harness: next.harness, model: next.model, reasoning: next.reasoning, modelOptions: next.modelOptions, sandbox: next.sandbox });
+    const modelChanged = change.harness !== undefined || change.accountId !== undefined || change.model !== undefined || change.reasoning !== undefined || !!change.option;
+    pickSettings(chat.id, {
+      ...(modelChanged && next.model ? { model: { harness: next.harness, model: next.model, ...(next.reasoning ? { reasoning: next.reasoning } : {}), modelOptions: next.modelOptions, ...cloudPayer(chat.id, next.harness, next.model) } } : {}),
+      ...(change.sandbox !== undefined ? { access: next.sandbox } : {}),
+      ...(change.plan !== undefined ? { plan: next.plan } : {}),
+    });
     return;
   }
   setCatalog(draft => { draft["saving"]![chat.id] = true; });

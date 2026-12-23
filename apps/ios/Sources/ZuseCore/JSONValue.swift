@@ -94,9 +94,12 @@ public enum JSONValue: Codable, Sendable, Equatable {
 public struct ClientError: LocalizedError, Sendable {
   public let message: String
   public let code: String?
-  public init(_ message: String, code: String? = nil) {
+  /// The HTTP status of an answer that was no success; nil when there was no answer.
+  public let status: Int?
+  public init(_ message: String, code: String? = nil, status: Int? = nil) {
     self.message = message
     self.code = code
+    self.status = status
   }
   public var errorDescription: String? { message }
   /// Whether `error` says the computer doesn't serve the method at all (an older Zuse), as

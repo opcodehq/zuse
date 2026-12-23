@@ -167,7 +167,20 @@ data class PendingMessage(
     val followUp: Boolean = false,
     /** The reasoning level and other model settings picked in the chat for this message. */
     val modelOptions: Map<String, String>? = null,
+    /**
+     * What was asked of a cloud that keeps message records, fixed by the first attempt: every attempt
+     * is the same request, whatever the chat's settings or the server are by then.
+     */
+    val request: JsonObject? = null,
 ) {
+    /** Where its files are on the chat's computer. */
+    fun files(): List<String> =
+        attachments.map {
+            requireNotNull((it.text("path") ?: it.text("id"))?.takeIf { path -> path.startsWith("/") }) {
+                "Upload this attachment to the connected host again."
+            }
+        }
+
     val payload
         get() =
             obj(
@@ -262,7 +275,13 @@ open class ClientException(message: String) : Exception(message)
 class CodedClientException(message: String, val code: String) : ClientException(message)
 
 /** A refused HTTP request, with the server's error [code] when it gave one. */
-class HttpRequestFailure(val status: Int, message: String, val code: String? = null) : Exception(message)
+class HttpRequestFailure(
+    val status: Int,
+    message: String,
+    val code: String? = null,
+    /** The code as the server sent it: [code] reads any lost access the same way. */
+    val serverCode: String? = code,
+) : Exception(message)
 
 /** A definite server response, distinct from an unknown transport outcome. */
 class RpcRequestFailure(val tag: String?, message: String) : Exception(message)

@@ -286,7 +286,7 @@ public struct CloudClient: Sendable {
         invalidateScopedCaches(originKey: originKey)
       }
       if response.statusCode == 401 {
-        throw ClientError("Your session expired. Sign in again.", code: "authentication-required")
+        throw ClientError("Your session expired. Sign in again.", code: "authentication-required", status: 401)
       }
       let detail = try? JSONDecoder().decode(JSONValue.self, from: data)
       let code = detail?["error"].string ?? detail?["code"].string
@@ -295,8 +295,9 @@ public struct CloudClient: Sendable {
         ?? detail?["reason"].string ?? code.map(CloudErrorText.message(for:))
       throw ClientError(
         reason.map { String($0.prefix(500)) } ?? "Cloud request failed (\(response.statusCode)).",
-        code: response.statusCode == 403 || response.statusCode == 404 ? "access-unavailable" : code
-      )
+        code: response.statusCode == 403 || response.statusCode == 404
+          ? "access-unavailable" : code,
+        status: response.statusCode)
     }
     if data.isEmpty { return .null }
     let decoded = try JSONDecoder().decode(JSONValue.self, from: data)

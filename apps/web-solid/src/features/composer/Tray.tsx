@@ -10,17 +10,17 @@ import { Spinner, toast } from "@/ui/primitives";
 import { Dialog } from "@kobalte/core/dialog";
 import { type JSX } from "@solidjs/web";
 import { createEffect, createMemo, createSignal, For, Match, Show, Switch } from "solid-js";
-import { chatConfig, deviceOnline, draftSpace, resolve, selectedChat } from "./catalog";
-import { attachmentsFor, clearFailure, composer, draftFor, fail, focusComposer, setDraft, removeDraftAnnotation, removeAttachment, setComposer } from "./drafts";
+import { deviceOnline, draftSpace, resolve, selectedChat } from "./catalog";
+import { attachmentsFor, clearFailure, composer, draftFor, fail, focusComposer, removeDraftAnnotation, removeAttachment, setComposer } from "./drafts";
 import { cancelLogin, login, providerName, reopenLoginPage, signsIn, startLogin, submitLoginCode } from "./login";
-import { beginQueueEdit, cancelQueueEdit, commitQueueEdit, queueEdit, queueTitle, type QueuedMessage } from "./queueEdit";
+import { beginQueueEdit, cancelQueueEdit, commitQueueEdit, queueEdit, queuedRows, queueTitle, type QueuedMessage } from "./queueEdit";
 import { classifyError, providerErrorMessage, type ErrorKind } from "./failureClass";
-import { goalPill, queueHeader, runSelection } from "./cloudSend";
-import { delivery, dropLost, resumeQueue, retryLost } from "./cloudDelivery";
+import { goalPill, queueHeader } from "./cloudSend";
+import { act, conversation, forget, resumeQueue, sendAgain } from "./messages";
+import { heldLabel, notice, responseStarted, type Notice } from "./messages/shown";
 import { openCloud } from "./cloudCatalog";
-import { lostWording, responseStarted, unknownRow } from "./deliveryState";
 import { useUsageResume } from "./usageResume";
-import { draftKey, hasContent, lastPrompt, queueAction, retry, runLive } from "./send";
+import { draftKey, hasContent, lastPrompt, queueAction, restoreMessage, retry, runLive } from "./send";
 
 type Tone = "default" | "warning" | "danger" | "accent";
 
@@ -129,6 +129,8 @@ function proxyErrorCopy(kind: ErrorKind, message: string): [string, string] | nu
 
 /** The chat's host is offline while the engine link is up. A down link has the window's connection strip instead. */
 function deliveryDegraded() {
+  // The cloud takes messages for its computers itself.
+  if (openCloud) return false;
   if (state.connection.kind !== "connected") return false;
   const chat = selectedChat();
   const device = chat?.deviceId ?? draftSpace()?.deviceId;
@@ -151,39 +153,35 @@ function TranscriptNotice() {
   );
 }
 
-/** A cloud message that didn't arrive, or whose turn ended for a reason the transcript doesn't give. */
+/** A cloud message that was not sent, or ended failed or interrupted with nobody having dealt with it. */
 function DeliveryRow() {
   const chatId = () => view.selectedChatId;
+  const [busy, setBusy] = createSignal(false);
   const row = () => {
     const id = chatId();
-    if (!openCloud || !id) return null;
-    const { unknown, superseded, failed, busy } = delivery(id);
-    const messages = state.transcript?.messages ?? [];
-    if (unknown) return busy ? null : { which: "unknown" as const, ...unknownRow(unknown, !!unknown.message && responseStarted(messages, unknown.message)) };
-    if (superseded) return busy ? null : { which: "superseded" as const, ...lostWording(superseded), retry: true, dismiss: "Dismiss" as const };
-    return failed && !busy && !latestError() && !runLive(id) ? { which: "failed" as const, ...lostWording(failed), retry: true, dismiss: "Dismiss" as const } : null;
+    if (!openCloud || !id || busy()) return null;
+    const item = notice(conversation(id), message => responseStarted(state.transcript?.messages ?? [], message));
+    // The transcript's own error says more, and a running turn has moved on.
+    return item && item.from === "server" && (runLive(id) || (item.failed && latestError())) ? null : item;
   };
-  const retryIt = (which: "unknown" | "superseded" | "failed") => {
+  const run = (item: Notice, verb: "retry" | "dismiss") => {
     const id = chatId()!;
-    const r = resolve();
     clearFailure();
-    retryLost(id, which, runSelection(chatConfig(r), r.model)).catch((error: Error) => fail(id, error.message));
-  };
-  const drop = (which: "unknown" | "superseded" | "failed") => {
-    const id = chatId()!;
-    dropLost(id, which).then(text => {
-      if (!text) return;
-      const draft = draftFor(id).text;
-      setDraft(id, { text: draft.trim() ? `${text}\n\n${draft}` : text });
-      focusComposer();
-    }, (error: Error) => fail(id, error.message));
+    if (item.from === "device") {
+      if (verb === "retry") return sendAgain(id, item.messageId);
+      const message = forget(id, item.messageId);
+      if (message) { restoreMessage(id, message.messageId, message.input.text); focusComposer(); }
+      return;
+    }
+    setBusy(true);
+    act(id, item.messageId, { verb }).catch((error: Error) => fail(id, error.message)).finally(() => setBusy(false));
   };
   return (
     <Show when={row()}>
       {item => (
         <TrayPill role="alert" tone="warning" icon="alert-circle" title={item().title} subtitle={item().subtitle}>
-          <Show when={item().retry}><button type="button" class="cmp-text-action" onClick={() => retryIt(item().which)}>Retry</button></Show>
-          <button type="button" class="cmp-text-action" onClick={() => drop(item().which)}>{item().dismiss}</button>
+          <Show when={item().retry}><button type="button" class="cmp-text-action" onClick={() => run(item(), "retry")}>Retry</button></Show>
+          <button type="button" class="cmp-text-action" onClick={() => run(item(), "dismiss")}>{item().dismiss}</button>
         </TrayPill>
       )}
     </Show>
@@ -430,10 +428,6 @@ function primaryFor(row: QueuedMessage): Primary | null {
   return h?.supportsSteering && h.steeringMode === "step-boundary" ? "steer" : "sendNext";
 }
 
-export function queuedRows(chatId: string | null): QueuedMessage[] {
-  return chatId ? ((state.queue[chatId] ?? []) as QueuedMessage[]) : [];
-}
-
 /** Mod+Enter on an empty composer delivers the first waiting message. */
 export function activateFirstQueued() {
   const chatId = view.selectedChatId;
@@ -497,8 +491,8 @@ function QueuePanel() {
     <Show when={rows().length}>
       <div class="cmp-queue" role="region" aria-label="Queued messages">
         <div class="cmp-queue-head">
-          <span>{queueHeader({ degraded: state.connection.kind !== "connected" || deliveryDegraded(), ...queueHold(chatId()!) })}</span>
-          <Show when={openCloud && queueHold(chatId()!).paused}>
+          <span>{heldLabel(rows()[0]?.heldReason) ?? queueHeader({ degraded: (!openCloud && state.connection.kind !== "connected") || deliveryDegraded(), ...queueHold(chatId()!) })}</span>
+          <Show when={openCloud && (queueHold(chatId()!).paused || rows()[0]?.heldReason === "paused-by-person")}>
             <button type="button" class="cmp-text-action" disabled={resuming()} onClick={() => void resume()}>Resume</button>
           </Show>
         </div>
@@ -583,7 +577,7 @@ function QueuePanel() {
                           data-primary="true"
                           aria-label={primary() ? PRIMARY_TIP[primary()!] : "Waiting for provider capabilities"}
                           title={primary() ? PRIMARY_TIP[primary()!] : "Waiting for provider capabilities"}
-                          disabled={!primary() || state.connection.kind !== "connected"}
+                          disabled={!primary() || (!conversation(chatId()).recordsKept && state.connection.kind !== "connected")}
                           onClick={() => {
                             const p = primary();
                             if (p) void queueAction(p === "sendNow" ? "sendNow" : "steer", chatId()!, row.id);

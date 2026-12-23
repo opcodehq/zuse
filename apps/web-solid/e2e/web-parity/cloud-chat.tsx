@@ -31,7 +31,7 @@ Object.assign(world, { signedIn: true, org: "org_acme", subscribed: true, github
 const ACCOUNT = "user_ada";
 const row = (change: Row = {}) => ({ workspaceId: "ws1", chatId: "chat1", initialSessionId: "chat1", branch: "fix-cart", state: "provisioning", desiredState: "ready", statusCode: "", revision: 1, title: "Fix the cart total", projectId: "p-acme-storefront", createdAt: Date.now(), updatedAt: Date.now(), ...change });
 const sharing = { workspaceId: "ws1", revision: 1, audience: "private", permission: "view", canManage: true, yourPermission: "edit", workspaceName: "Acme", creator: { membershipId: "m1", displayName: "Ada Lovelace", email: "ada@acme.dev" }, grants: [{ membershipId: "m2", displayName: "Grace Hopper", email: "grace@acme.dev", permission: "view" }], candidates: [{ membershipId: "m3", displayName: "Alan Turing", email: "alan@acme.dev" }] };
-const server = { holdUploads: true, status: row(), admissions: [] as Row[], fail: {} as Record<string, string | undefined>, create: null as string | null, sharing, queue: { items: [] as Row[], queuePaused: false, queueError: null as string | null } };
+const server = { holdUploads: true, status: row(), admissions: [] as Row[], records: true, messages: [] as Row[], held: null as string | null, settings: { sessionId: "chat1", revision: 1, settings: { harness: "codex", model: "gpt-5.5", reasoning: "high", modelOptions: {}, sandbox: "workspace-write", plan: false } }, fail: {} as Record<string, string | undefined>, create: null as string | null, sharing, queue: { items: [] as Row[], queuePaused: false, queueError: null as string | null } };
 const bound = (extra: Row) => ({ accountId: ACCOUNT, organizationId: "org_acme", ...extra });
 world.extra = {
   [M.CLOUD_CONTEXT]: (params: Row) => bound({
@@ -43,12 +43,28 @@ world.extra = {
   [M.CLOUD_CREATE]: () => { if (server.create) throw new Error(server.create); world.chats = [server.status]; return bound({ workspace: server.status }); },
   [M.CLOUD_WORKSPACES]: () => bound({ workspaces: world.chats }),
   [M.CLOUD_WORKSPACE]: () => bound({ workspace: server.status }),
-  [M.CLOUD_HISTORY]: () => bound({ commandAdmissions: server.admissions }),
+  [M.CLOUD_HISTORY]: () => bound(server.records
+    ? { commandAdmissions: [], messageRecordVersion: 1, messages: server.messages, conversationSettingsVersion: 1, conversationSettings: server.settings }
+    : { commandAdmissions: server.admissions }),
+  PickConversationSettings: (params: Row) => {
+    const { model, access, plan } = params.pick as { model?: Row; access?: string; plan?: boolean };
+    const { settings } = server.settings;
+    server.settings = { ...server.settings, revision: server.settings.revision + 1, settings: { ...settings, ...model, ...(access ? { sandbox: access } : {}), ...(plan === undefined ? {} : { plan }) } as typeof settings };
+    return server.settings;
+  },
   [M.CLOUD_TASK_COMMAND]: (params: Row) => {
-    const { action } = params.request as { action: Row };
+    const { action, commandId, sessionId } = params.request as { action: Row; commandId: string; sessionId: string };
+    const change = (id: unknown, with_: Row) => { server.messages = server.messages.map(item => (item.messageId === id || item.queueId === id ? { ...item, revision: Number(item.revision) + 1, ...with_ } : item)); };
+    if (server.records && action.type === "queue") {
+      const state = server.held ? { state: "held", heldReason: server.held } : action.holdForTurnEnd ? { state: "held", heldReason: "turn-running", position: 1 } : { state: "accepted" };
+      server.messages = [...server.messages, { messageId: action.messageId, sessionId, attempt: 1, revision: 1, acceptedAt: Date.now(), input: action.input, ...state }];
+    }
+    if (action.type === "retry") change(action.messageId, { state: "started", noticeOpen: false, canRetry: false, attempt: 5 });
+    if (action.type === "dismiss") change(action.messageId, { noticeOpen: false });
+    if (action.type === "delete") server.messages = server.messages.filter(item => item.queueId !== action.queueId);
     if (action.type === "review-unknown") server.admissions = server.admissions.map(item => (item.commandId === action.interruptedCommandId ? { ...item, unknownReviewed: true } : item));
     if (action.type === "pause-queue") { server.queue.queuePaused = false; publishQueue(); }
-    return {};
+    return bound({ data: { commandId, durablyAdmitted: true } });
   },
   [M.CLOUD_TASK_ASSET]: async (params: Row) => {
     const inner = params.params as Row;
@@ -104,6 +120,7 @@ Object.assign(window, { chat: {
   server, requests, row, publishQueue, transcript: publishTranscript,
   asked: (method: string) => requests.filter(item => item.method === method).map(item => item.params),
   live: (on: boolean) => { setState(draft => { draft.sessions = { chat1: { chatId: "chat1", status: on ? "working" : "idle" } }; }); flush(); },
+  connected: (on: boolean) => { setState(draft => { draft.connection = on ? { kind: "connected" } : { kind: "reconnecting", attempt: 0, message: "" }; }); flush(); },
   chats: (rows: Row[]) => { world.chats = rows; },
   org: (org: string | null) => { world.org = org; publishAccount(); },
 } });

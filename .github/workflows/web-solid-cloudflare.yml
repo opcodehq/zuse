@@ -7,6 +7,9 @@ on:
       - apps/web-solid/**
       - packages/analytics/**
       - crates/web-link/**
+      # The message contract the web client is tested against.
+      - crates/protocol/fixtures/messages/**
+      - crates/protocol/src/messages.rs
       - crates/remote/**
       - crates/ui/assets/**
       - Cargo.lock
@@ -17,6 +20,9 @@ on:
       - apps/web-solid/**
       - packages/analytics/**
       - crates/web-link/**
+      # The message contract the web client is tested against.
+      - crates/protocol/fixtures/messages/**
+      - crates/protocol/src/messages.rs
       - crates/remote/**
       - crates/ui/assets/**
       - Cargo.lock

@@ -17,6 +17,8 @@ data class MessageQueue(val rows: List<Row> = emptyList(), val paused: Boolean =
         val editing: Boolean,
         /** The version a cloud change must name. */
         val revision: Long,
+        /** What it needs a person for, when it does. */
+        val waitText: String? = null,
     )
 
     companion object {

@@ -1297,9 +1297,23 @@ struct WorkspaceView: View {
           .allowsHitTesting(false)
         }
       }
-      if live, !workspace.waitingMessages.isEmpty {
+      if live, !workspace.waitingMessages.isEmpty || workspace.messageNotice != nil {
         ScrollView(.horizontal) {
           HStack {
+            if let notice = workspace.messageNotice {
+              VStack(alignment: .leading, spacing: 5) {
+                Text(notice.text).lineLimit(2)
+                HStack {
+                  Text(notice.endText).foregroundStyle(.secondary)
+                  if notice.canRetry {
+                    Button("Retry") { Task { await workspace.settle(notice, retry: true) } }
+                  }
+                  Button("Dismiss") { Task { await workspace.settle(notice, retry: false) } }
+                }
+                .disabled(workspace.actingOnQueue.contains(notice.id))
+              }.font(.caption).padding(10).frame(maxWidth: 320).background(
+                .quaternary, in: RoundedRectangle(cornerRadius: 12))
+            }
             ForEach(workspace.waitingMessages) { message in
               VStack(alignment: .leading, spacing: 5) {
                 Text(message.text).lineLimit(2)

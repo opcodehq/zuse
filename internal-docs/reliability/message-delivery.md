@@ -70,6 +70,8 @@ do, waits with nobody to move it, or runs twice. The delivery half of
 | MSG-18 | A sent, accepted or refused message looks the same in a local and a cloud chat: in the chat at once, and back in the draft with the reason when refused. | `crates/ui/src/composer/cloud.rs` `a_message_looks_the_same_in_a_local_and_a_cloud_chat` | ADDED |
 | MSG-19 | A cloud chat has one record of its settings. A pick shows at once, a late read never undoes it, and the running turn keeps the settings it started with. | `crates/ui/src/cloud_settings.rs` `a_pick_shows_at_once_is_saved_for_everyone_and_keeps_others_changes`, `the_running_turn_keeps_the_settings_it_started_with`, `an_older_server_learns_a_pick_from_the_next_message` | ADDED |
 | MSG-20 | A crash while a message is on its way shows it once: its draft stays on disk until the message is saved, and is off the disk from then on. If the message comes back as a draft, it is saved again. | `crates/ui/src/composer/draft_disk/tests.rs` `a_crash_while_a_message_is_on_its_way_shows_it_once` | ADDED |
+| MSG-21 | The web and the phones send, act on and read messages in the contract's shapes, checked against the same fixture files as the server. | `apps/web-solid/src/features/composer/messages/contract.test.ts`; `apps/ios/Tests/ZuseCoreTests/CloudMessageTests.swift`; `apps/android/core/src/test/kotlin/sh/zuse/core/CloudMessageTests.kt` (no CI job runs the Android one) | ADDED |
+| MSG-22 | On the web and the phones, waiting for a computer is never shown as a failure or a queue, and only a clear refusal is final. | same files; `apps/web-solid/src/features/composer/messages/client.test.ts` | ADDED |
 
 ## Before you touch X, read this
 
