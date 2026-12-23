@@ -3809,12 +3809,12 @@ for line in sys.stdin:
             .spawn()
             .unwrap();
         // The runtime stopped somewhere between taking the message and
-        // reporting its end. Either its report arrived, or the server set
-        // that attempt aside as unknown and ran the message again: the
-        // message ends once either way.
+        // reporting its end. Its report arrived (the turn ended, or was
+        // interrupted by the stop), or the server set that attempt aside as
+        // unknown and ran the message again: the message ends once.
         if tokio::time::timeout(Duration::from_secs(20), async {
             loop {
-                let ended: i64 = sqlx::query_scalar("SELECT count(*) FROM zuse_rust_task_command_execution WHERE workspace_id='ws-bob' AND message_id='mailbox-receipt-gap' AND state='completed'")
+                let ended: i64 = sqlx::query_scalar("SELECT count(*) FROM zuse_rust_task_command_execution WHERE workspace_id='ws-bob' AND message_id='mailbox-receipt-gap' AND state IN ('completed','cancelled')")
                     .fetch_one(&api.pool)
                     .await
                     .unwrap();
