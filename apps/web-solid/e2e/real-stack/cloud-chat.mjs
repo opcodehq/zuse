@@ -31,19 +31,21 @@ const page = await openBrowser(`${origin}/#token=${encodeURIComponent(browserTok
 // What the page and its frames ask about messages, and what they are told, for the report of a failed walk.
 const traffic = [];
 const asked = new Map();
+const methods = new Map();
 await page.call("Network.enable");
 page.on("Network.webSocketFrameSent", ({ response }) => {
   try {
     const frame = JSON.parse(response.payloadData);
     const inner = frame.method === "CloudRpc" ? frame.params : frame;
-    if (!["SubmitMessage", "ActOnMessage", "ReadMessages", "WatchQueue", "WatchTranscript", "LoadTranscript"].includes(inner.method)) return;
+    methods.set(inner.method, (methods.get(inner.method) ?? 0) + 1);
+    if (!/Message|Queue|Transcript|Chats|Session/.test(inner.method)) return;
     asked.set(frame.id, inner.method);
     traffic.push(`> ${frame.id} ${inner.method} ${JSON.stringify({ sessionId: inner.params?.sessionId, chatId: inner.params?.chatId, since: inner.params?.since, messageId: inner.params?.submit?.messageId ?? inner.params?.messageId })}`);
   } catch { /* Not a request. */ }
 });
 page.on("Network.webSocketFrameReceived", ({ response }) => {
   for (const line of response.opcode === 1 ? response.payloadData.split("\n") : []) {
-    try { const frame = JSON.parse(line); if (asked.has(frame.id)) traffic.push(`< ${frame.id} ${asked.get(frame.id)} ${line.slice(0, 400)}`); } catch { /* Not a reply. */ }
+    try { const frame = JSON.parse(line); if (asked.has(frame.id)) traffic.push(`< ${frame.id} ${asked.get(frame.id)} ${line.slice(0, 700)}`); } catch { /* Not a reply. */ }
   }
 });
 const word = `w${Date.now().toString(36)}`;
@@ -110,7 +112,7 @@ try {
     const read = await ask("ReadMessages", { ...who, workspaceId, sessionId }).then(body => body.records.map(record => `${record.messageId} ${record.state} ${record.heldReason ?? ""}`), error => `error: ${error.message}`);
     console.error(`ReadMessages ${sessionId}: ${JSON.stringify(read)}`);
   }
-  console.error(`Message calls of the page:\n${traffic.slice(-30).join("\n")}`);
+  console.error(`Message calls of the page:\n${traffic.slice(-40).join("\n")}\nEvery call: ${JSON.stringify([...methods])}`);
   console.error(`Errors the page logged: ${JSON.stringify(page.errors.slice(0, 10))}`);
   throw error;
 } finally { await page.close?.(); }
