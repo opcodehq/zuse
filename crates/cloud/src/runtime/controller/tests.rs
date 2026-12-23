@@ -740,7 +740,10 @@ fn every_place_that_starts_an_operation_knows_about_the_controller() {
         ("lifecycle/backstop.rs", "skips it in awake.sql"),
         ("lifecycle/idle.rs", "skips it in idle_candidates.sql"),
         ("lifecycle/reconciliation_pause.rs", "asks `controlled`"),
-        ("lifecycle/task_wake.rs", "a message, or the controller's wake"),
+        (
+            "lifecycle/task_wake.rs",
+            "a message, or the controller's wake",
+        ),
         ("recovery.rs", "a person's archive"),
         ("recreation.rs", "a person's rebuild"),
         ("repair.rs", "a person's repair"),
