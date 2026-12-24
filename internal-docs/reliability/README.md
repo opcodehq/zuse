@@ -41,10 +41,10 @@ Status counts come from each file's Invariants table:
 | Prod database connections: a restart crash-loops, or held connections stall the pool | [database-connections.md](database-connections.md) | 6 | 1 | 3 | 2 (DB-1, 2) |
 | Brief outages told people to set up or reconnect again, or refused a model pick | [transient-failures-as-setup-errors.md](transient-failures-as-setup-errors.md) | 4 | 0 | 4 | 0 |
 | Teams locked out of their own workspace by a static allow-list | [team-access.md](team-access.md) | 1 | 0 | 1 | 0 |
-| Messages lost, blocked or sent twice on the way to a cloud computer | [message-delivery.md](message-delivery.md) | 24 | 0 | 24 | 0 |
+| Messages lost, blocked or sent twice on the way to a cloud computer | [message-delivery.md](message-delivery.md) | 29 | 0 | 29 | 0 |
 | Failures that take hours to find: no shared id, no code on screen, logs lost on deploy | [untraceable-failures.md](untraceable-failures.md) | 10 | 0 | 8 | 2 (TRACE-8, 9) |
 | Visible reconnects | [reconnect.md](reconnect.md) | see file | | | |
-| **Total (excluding reconnect)** | | **296** | **92** | **161** | **43** |
+| **Total (excluding reconnect)** | | **301** | **92** | **166** | **43** |
 
 Open work that will flip rows from Missing to Tested when it merges:
 

@@ -2037,10 +2037,8 @@ mod tests {
     fn report(revision: i64, state: &str, acted: bool) -> (i64, String, Option<bool>) {
         (revision, state.into(), Some(acted))
     }
-    /// INVARIANT MSG-19: the server retries a lost turn by itself only when
-    /// the turn did nothing, so a turn's reports say it has not acted until
-    /// its agent calls a tool or says something, and a turn that ends without
-    /// either still says so.
+    /// A turn's reports say it has not acted until its agent calls a tool or
+    /// says something, and a turn that ends without either still says so.
     #[tokio::test]
     async fn a_turn_has_not_acted_before_its_agent_does_anything() {
         let dir = tempfile::tempdir().unwrap();
@@ -2058,7 +2056,7 @@ mod tests {
         );
         core.shutdown().await;
     }
-    /// INVARIANT MSG-19: the first tool call, or the first output, reports
+    /// The first tool call, or the first output, reports
     /// acted at once under the next revision, with no change of state. It is
     /// reported once, and every later report keeps it.
     #[tokio::test]
@@ -2086,7 +2084,7 @@ mod tests {
             core.shutdown().await;
         }
     }
-    /// INVARIANT MSG-19: a turn whose agent acts and ends in one breath still
+    /// A turn whose agent acts and ends in one breath still
     /// ends as acted.
     #[tokio::test]
     async fn a_turn_that_ends_at_once_still_reports_that_it_acted() {
@@ -2105,7 +2103,7 @@ mod tests {
         );
         core.shutdown().await;
     }
-    /// INVARIANT MSG-19: what a turn did is on disk, so the report a started
+    /// What a turn did is on disk, so the report a started
     /// again runtime makes for the turn it lost still says it acted. The
     /// message's next attempt is a new command and starts as not acted.
     #[tokio::test]
