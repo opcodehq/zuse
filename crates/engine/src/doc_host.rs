@@ -1193,6 +1193,55 @@ impl ChatDocHandle {
         Ok(asked)
     }
 
+    /// Close every question this computer still shows open. Only for a chat
+    /// whose turn is lost: nobody is left to take an answer.
+    pub(crate) fn close_lost_questions(&self) -> Result<(), DocError> {
+        let open: Vec<String> = self
+            .doc
+            .read_entries()?
+            .iter()
+            .filter(|entry| entry.device_id == self.device_id)
+            .flat_map(|entry| &entry.parts)
+            .filter_map(|part| match part {
+                MessagePart::Input {
+                    request_id,
+                    resolved: false,
+                    ..
+                } => Some(request_id.clone()),
+                _ => None,
+            })
+            .collect();
+        if !open.is_empty() {
+            self.close_inputs(&open)?;
+        }
+        Ok(())
+    }
+
+    /// An answer reached a question whose turn is gone. Its card closes, and
+    /// the chat says why the answer was not used; the refusal itself never
+    /// reaches the person. A question that was answered stays as it is.
+    fn refuse_late_answer(&self, request_id: &str, dismissed: bool) -> Result<(), DocError> {
+        let asked = self.doc.read_entries()?.into_iter().find(|entry| {
+            entry.parts.iter().any(|part| {
+                matches!(part, MessagePart::Input { request_id: id, answers, .. }
+                    if id == request_id && answers.is_empty())
+            })
+        });
+        let Some(entry) = asked else {
+            return Ok(());
+        };
+        self.doc.resolve_input(request_id, &[])?;
+        if !dismissed {
+            self.doc.append_error_part(
+                &entry.id,
+                &format!("{request_id}-late"),
+                "Your answer was not used: this question ended when its computer restarted. Send it as a new message.",
+            )?;
+        }
+        self.publish_messages();
+        Ok(())
+    }
+
     fn publish_messages(&self) {
         let _import = lock(&self.transcript_import);
         self.publish_messages_locked();
@@ -6975,6 +7024,10 @@ impl DocHost {
                     return Ok(outcome);
                 }
                 if self.inner.canonical_cloud_commands.load(Ordering::Acquire) {
+                    // A live run settles its own questions.
+                    if !sessions.has_run(chat_id) {
+                        handle.refuse_late_answer(request_id, answers.is_empty())?;
+                    }
                     return Ok(Outcome::rejected(
                         "This input request is no longer active; send a new task message.",
                     ));
