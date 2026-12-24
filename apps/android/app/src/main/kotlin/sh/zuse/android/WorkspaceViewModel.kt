@@ -106,6 +106,10 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
             return outboxRows.filter { it.refusal == null && it.body.isNotEmpty() && it.messageId !in shown && conversation?.has(it.messageId) != true }
         }
 
+    /** How many messages were sent from the composer: the chat shows its end for each. */
+    var sends by mutableStateOf(0)
+        private set
+
     /** What the server refused: back in the composer, with why. */
     val refusedMessages: List<OutboxRow>
         get() = outboxRows.filter { it.refusal != null }
@@ -243,6 +247,10 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         private set
 
     var inputsReady by mutableStateOf(false)
+        private set
+
+    /** The open chat's text field takes text: also while the chat is read again after a dropped connection. */
+    var canType by mutableStateOf(false)
         private set
 
     var draft by mutableStateOf("")
@@ -442,6 +450,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
                 reachable = true,
             )
         inputsReady = true
+        canType = true
         val samples =
             listOf(
                 Message(
@@ -1721,6 +1730,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         selectedSession = initialSession
         forgetConversation()
         inputsReady = false
+        canType = false
         messages.clear()
         rowIndices.clear()
         transcript = Transcript()
@@ -2022,6 +2032,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         selectedProject = null
         selectedSession = null
         inputsReady = false
+        canType = false
         draft = ""
         activeTurnId = null
     }
@@ -2091,6 +2102,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
             selectedSession = null
             synced = false
             inputsReady = false
+            canType = false
             messages.clear()
             rowIndices.clear()
             pending.clear()
@@ -2267,6 +2279,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         val current = sessionGeneration
         selectedSession = session
         inputsReady = false
+        if (!same) canType = false
         synced = false
         olderSequence = null
         activeTurnId = null
@@ -2317,6 +2330,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
                     respondedUi.clear()
                     respondedUi.addAll(metadata.responses.keys)
                     inputsReady = true
+                    canType = true
                     if (!same) {
                         val history = vault.readHistory(key)
                         ensureActive()
@@ -2512,7 +2526,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun updateDraft(value: String) {
-        if (!inputsReady || draft == value) return
+        if (!canType || draft == value) return
         draft = value
         draftRevision++
         scheduleInputs()
@@ -2624,7 +2638,10 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         } finally {
             if (current == sessionGeneration) sending = false
         }
-        if (current == sessionGeneration) flushOutbox()
+        if (current == sessionGeneration) {
+            sends++
+            flushOutbox()
+        }
     }
 
     /**
