@@ -4334,18 +4334,22 @@ impl AppState {
     }
 
     /// The messages of `released` that the queue of `chat` shows leave it for
-    /// the chat, where each stands until the transcript has it.
-    pub(crate) fn leave_queue_for_chat(&mut self, chat: &str, released: Vec<(String, String)>) {
+    /// the chat, in the queue's order, where each stands until the transcript
+    /// has it.
+    pub(crate) fn leave_queue_for_chat(&mut self, chat: &str, released: HashMap<String, String>) {
         if self.selected_chat.as_deref() != Some(chat) {
             return;
         }
-        for (id, text) in released {
-            let listed = self.queue.iter().any(|row| row.id == id);
-            if listed && !self.transcript.iter().any(|entry| entry.id == id) {
-                let now = chrono::Utc::now().timestamp_millis();
-                let echo = self.user_echo(&id, format!("text:{id}"), text, now);
-                self.push_echo(chat, echo);
-            }
+        let rows = self.queue.iter().map(|row| row.id.clone());
+        let leaving: Vec<_> = rows
+            .filter(|id| !self.transcript.iter().any(|entry| entry.id == *id))
+            .filter_map(|id| Some((released.get(&id)?.clone(), id)))
+            .collect();
+        // Echoes that come back are sorted by their time, so each gets its own.
+        let now = chrono::Utc::now().timestamp_millis();
+        for (at, (text, id)) in (now..).zip(leaving) {
+            let echo = self.user_echo(&id, format!("text:{id}"), text, at);
+            self.push_echo(chat, echo);
         }
     }
 

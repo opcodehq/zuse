@@ -106,7 +106,7 @@ impl Composer {
             .collect();
         let internal = waiting.iter().filter(|record| record.internal());
         let internal = internal.map(|record| record.message_id.clone()).collect();
-        let released: Vec<_> = records
+        let released = records
             .iter()
             .filter(|record| released(record))
             .map(|record| (record.message_id.clone(), with_file_names(record)))
