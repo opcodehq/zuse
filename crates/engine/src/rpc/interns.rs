@@ -1491,6 +1491,40 @@ mod tests {
         chat.write_user_message(id, text, at).unwrap();
     }
 
+    /// The server runs a message again whose computer was lost before its turn
+    /// began, marked as cut off. The agent is told so; the conversation keeps
+    /// the words that were sent, so an Intern's own message is still its own
+    /// and doesn't end a person's Stop.
+    #[tokio::test]
+    async fn an_interns_message_that_runs_again_is_not_a_persons() {
+        use zuse_protocol::{cloud_task_commands::mark_cut_off, presentation::intern_message};
+        let dir = tempfile::tempdir().unwrap();
+        let core = captain(dir.path(), None).await;
+        taken_on(&core).await;
+        let intern = core.interns.get("captain").unwrap();
+        let sent = intern_message::envelope(&intern, "Go on");
+        stop_at(&core, "their-stop", crate::now_ms() - 1_000);
+        let mut again = crate::sessions::tests::request();
+        again.prompt = mark_cut_off(&sent);
+        again.model = None;
+        again.cwd = dir.path().to_str().unwrap().into();
+        core.sessions
+            .dispatch("thread", HarnessId::Mock, again, Some("own".into()))
+            .await
+            .unwrap();
+        let error = act(&core, "a1", false, to_thread(false)).await.unwrap_err();
+        assert!(error.contains("a person stopped this thread"), "{error}");
+        let thread = core.doc_host.open("thread").unwrap();
+        let entries = thread.doc().read_entries().unwrap();
+        let stored = entries.iter().find(|entry| entry.id == "own").unwrap();
+        assert!(
+            matches!(&stored.parts[0], zuse_model::MessagePart::Text { text, .. } if text.starts_with(&sent)),
+            "{:?}",
+            stored.parts
+        );
+        core.shutdown().await;
+    }
+
     /// The owner's rule (2026-12-24): an Intern messages its own threads
     /// without asking, but never one a person stopped, until a person writes
     /// to that thread or to the Intern after that Stop.
