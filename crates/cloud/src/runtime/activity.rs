@@ -83,6 +83,10 @@ impl RuntimeControl {
 
     /// The first meaningful frame after a quiet interval is persisted before
     /// forwarding. Pause admission and this write share ownership/row lock order.
+    /// The person's ticket (`grant.expires_at`) is for opening the connection
+    /// and is over after a minute. While the connection is open the gateway
+    /// checks who holds it, so what they do on it counts however long ago
+    /// they opened it.
     pub(crate) async fn record_gateway_activity(
         &self,
         grant: &crate::gateway::Grant,
@@ -91,7 +95,6 @@ impl RuntimeControl {
         if grant.runtime
             || grant.protocol != zuse_protocol::cloud_gateway::RUST_PROTOCOL
             || grant.permission != "edit"
-            || grant.expires_at <= now
         {
             return Ok(false);
         }
