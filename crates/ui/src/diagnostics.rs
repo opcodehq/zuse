@@ -60,6 +60,70 @@ pub(crate) fn copy(about: Option<(String, String)>, cx: &mut App) {
     .detach();
 }
 
+/// What both "Copy diagnostics" buttons are clicked over in tests.
+#[cfg(test)]
+pub(crate) mod click {
+    use gpui::{Modifiers, VisualTestContext};
+
+    /// A log of the last minutes in which everything private a line could
+    /// hold is there: what a person wrote, files, tokens, links with secrets.
+    pub(crate) fn private_log(data: &std::path::Path) {
+        let at = (chrono::Utc::now() - chrono::Duration::minutes(5)).format("%Y-%m-%dT%H:%M:%S");
+        let lines = [
+            "WARN zuse_ui::send: message refused text=\"launch the penguin\" code=settings-kept",
+            "WARN zuse_ui::send: the penguin draft says code: launch message_id=m-logged",
+            "INFO zuse_ui::files: uploaded /home/ada/payroll.xlsx name=payroll.xlsx path=/home/ada/payroll.xlsx bytes=1234",
+            "WARN zuse_ui::files: gone file=\"payroll final.xlsx\" status=404",
+            "WARN zuse_rpc: denied authorization=\"Bearer sk-live-tokenvalue\" token=tokenvalue status=401",
+            "WARN zuse_rpc: denied Authorization: Bearer tokenvalue api_key=tokenvalue status=403",
+            "INFO zuse_ui::login: opened https://auth.example.com/back?code=linksecret&state=linksecret",
+            "INFO zuse_ui::login: opened url=https://auth.example.com/back?token=linksecret method=GET",
+            "WARN zuse_ui::files: put failed error=https://store.example.com/a?signature=linksecret attempt=2",
+            "WARN zuse_ui::login: odd code=https://auth.example.com/?token=linksecret status=500",
+        ];
+        let text = lines.map(|line| format!("{at}.000000Z  {line}\n")).concat();
+        std::fs::create_dir_all(data.join("logs")).unwrap();
+        for name in ["zuse-headed.log.old", "zuse-headed.log"] {
+            std::fs::write(data.join("logs").join(name), &text).unwrap();
+        }
+    }
+
+    /// Click `button` and read the clipboard: codes, ids and numbers are on
+    /// it, nothing private is.
+    pub(crate) fn copied(button: &'static str, cx: &mut VisualTestContext) -> String {
+        cx.run_until_parked();
+        let bounds = cx.debug_bounds(button).expect("the button is on screen");
+        cx.simulate_click(bounds.center(), Modifiers::default());
+        cx.run_until_parked();
+        let copied = cx.read_from_clipboard().and_then(|item| item.text());
+        let copied = copied.expect("the click copied something");
+        for kept in [
+            "code=settings-kept",
+            "message_id=m-logged",
+            "bytes=1234",
+            "status=404",
+            "status=401",
+            "status=500",
+        ] {
+            assert!(copied.contains(kept), "{kept} is missing: {copied}");
+        }
+        for private in [
+            "penguin",
+            "payroll",
+            "ada",
+            ".xlsx",
+            "tokenvalue",
+            "Bearer",
+            "linksecret",
+            "http",
+            "example.com",
+        ] {
+            assert!(!copied.contains(private), "{private} was copied: {copied}");
+        }
+        copied
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

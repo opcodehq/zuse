@@ -442,6 +442,9 @@ impl Composer {
         ahead: Vec<(String, LocalFile, super::ahead::Ahead)>,
         cx: &mut Context<Self>,
     ) {
+        if let Some(named) = message.selection().filter(|_| route.is_cloud()) {
+            crate::cloud_settings::carries(&message.id, named, cx);
+        }
         let queued = message.intent == Intent::Queue;
         let files = take.files().iter();
         let files = files.map(|file| format!("pending/{}/{}", file.id, file.name));
@@ -722,12 +725,35 @@ impl Composer {
         sending.refusal = watched.refusal;
         let listed = |rows: &[Row], id: &str| rows.iter().any(|row| row.submit.message_id == id);
         sending.handing.retain(|(id, _)| !listed(&sending.rows, id));
+        // Sent before this app was last closed, some of them.
+        for row in &sending.rows {
+            if let (RowState::Sending, Some(named)) = (&row.state, &row.submit.settings) {
+                crate::cloud_settings::carries(&row.submit.message_id, named.clone(), cx);
+            }
+        }
         if let Some(view) = &watched.settings {
             let observed = crate::cloud_settings::read(view, &sending.records);
+            let own = observed.config.clone();
+            let not_taken = crate::cloud_settings::not_taken(&sending.records, cx);
             self.pickers.update(cx, |pickers, cx| {
-                pickers.observe_cloud_settings(Some(observed), None, cx)
+                pickers.observe_cloud_settings(Some(observed), None, cx);
+                for named in &not_taken {
+                    pickers.cloud_settings_kept(named, own.as_ref(), cx);
+                }
             });
         }
+        // Said under each message that ran on the chat's settings instead.
+        let kept = sending
+            .records
+            .iter()
+            .filter(|it| it.settings_kept.is_some());
+        let kept: HashSet<String> = kept.map(|it| it.message_id.clone()).collect();
+        self.state.update(cx, |state, cx| {
+            if state.settings_kept != kept {
+                state.settings_kept = kept;
+                cx.notify();
+            }
+        });
         // What left the outbox since the last read.
         for row in &before {
             let id = &row.submit.message_id;

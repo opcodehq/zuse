@@ -1214,3 +1214,129 @@ fn an_everyday_wait_shows_no_notice(cx: &mut gpui::TestAppContext) {
         assert_eq!(held_notice(&chat, cx), None, "{queue}");
     }
 }
+
+/// The chat's own settings, as the server has them.
+fn own_settings() -> Value {
+    json!({"sessionId":"session","revision":3,"settings":{"harness":"codex",
+        "model":"gpt-6.1-sol","reasoning":"high","sandbox":"workspace-write"}})
+}
+fn pick(chat: &Chat, model: &str, cx: &mut gpui::TestAppContext) {
+    chat.composer.update(cx, |c, cx| {
+        c.pickers
+            .update(cx, |p, cx| p.change_cloud_task_model_for_test(model, cx))
+    });
+}
+fn picked(chat: &Chat, cx: &mut gpui::TestAppContext) -> Option<String> {
+    chat.composer
+        .read_with(cx, |c, cx| c.pickers.read(cx).cloud_task_choice()?.model)
+}
+
+/// A message joined the running turn with a model that is not available: it
+/// ran on the chat's own. The line goes under that message only, nothing
+/// is said over the composer, and the picker shows the model the chat uses.
+#[gpui::test]
+fn a_model_the_chat_did_not_take_is_said_under_the_message_and_left(cx: &mut gpui::TestAppContext) {
+    let mut chat = Chat::new(cx);
+    chat.settings = own_settings();
+    chat.say(cx);
+    pick(&chat, "gone", cx);
+    chat.send("Use this", false, cx);
+    let (request, message) = chat.handed_over(cx);
+    assert_eq!(message.submit.settings.unwrap().model, "gone");
+    chat.saved(&request, cx);
+    assert_eq!(picked(&chat, cx).as_deref(), Some("gone"), "still sending");
+    let ran = |id: &str| {
+        json!({"messageId":id,"sessionId":"session","state":"running","attempt":1,
+            "revision":1,"acceptedAt":1,"startedAt":1,"input":{"text":"Use this"}})
+    };
+    let id = message.submit.message_id;
+    let mut kept = ran(&id);
+    kept["settingsKept"] = json!("a-word-of-a-later-server");
+    chat.rows.clear();
+    chat.records = vec![ran("another"), kept];
+    chat.say(cx);
+    assert_eq!(picked(&chat, cx).as_deref(), Some("gpt-6.1-sol"));
+    let said = chat
+        .state
+        .read_with(cx, |state, _| state.settings_kept.clone());
+    assert_eq!(said, HashSet::from([id]));
+    chat.composer
+        .update(cx, |c, _| assert!(c.cloud_notices().is_empty()));
+    assert_eq!(chat.failure(cx), None);
+    // The record stays in what is read: a later pick is not undone by it.
+    pick(&chat, "newer", cx);
+    chat.say(cx);
+    assert_eq!(picked(&chat, cx).as_deref(), Some("newer"));
+}
+
+/// The pick made while that message was on its way is this person's next
+/// choice, and stays.
+#[gpui::test]
+fn a_pick_made_after_the_message_stays_when_the_chat_kept_its_model(cx: &mut gpui::TestAppContext) {
+    let mut chat = Chat::new(cx);
+    chat.settings = own_settings();
+    chat.say(cx);
+    pick(&chat, "gone", cx);
+    chat.send("Use this", false, cx);
+    let (request, message) = chat.handed_over(cx);
+    chat.saved(&request, cx);
+    pick(&chat, "newer", cx);
+    chat.rows.clear();
+    chat.records = vec![
+        json!({"messageId":message.submit.message_id,"sessionId":"session",
+        "state":"running","attempt":1,"revision":1,"acceptedAt":1,"startedAt":1,
+        "settingsKept":"model-unavailable","input":{"text":"Use this"}}),
+    ];
+    chat.say(cx);
+    assert_eq!(picked(&chat, cx).as_deref(), Some("newer"));
+}
+
+/// An Intern's picker shows its chat's row: that goes back too.
+#[gpui::test]
+fn an_interns_picker_goes_back_to_the_model_its_chat_kept(cx: &mut gpui::TestAppContext) {
+    let chat = Chat::local(cx);
+    let row = |cx: &mut gpui::TestAppContext| {
+        chat.state
+            .read_with(cx, |state, _| state.selected_chat_row()?.config.clone())
+            .expect("the chat has settings")
+    };
+    let kept = row(cx);
+    let mut named = kept.clone();
+    named.model = Some("gone".into());
+    chat.state.update(cx, |state, cx| {
+        let patch = zuse_protocol::ChatConfigPatch::between(Some(&kept), named.clone());
+        state.stage_chat_configuration(patch, kept.clone(), cx);
+    });
+    assert_eq!(row(cx), named);
+    chat.composer.update(cx, |c, cx| {
+        c.pickers
+            .update(cx, |p, cx| p.cloud_settings_kept(&named, Some(&kept), cx))
+    });
+    assert_eq!(row(cx), kept);
+}
+
+struct Window(Entity<Composer>);
+impl Render for Window {
+    fn render(&mut self, _: &mut gpui::Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().child(self.0.clone())
+    }
+}
+
+/// Copy diagnostics on a failed message, clicked: its workspace, its id and
+/// the app's log, and nothing private that was in it.
+#[gpui::test]
+fn copy_diagnostics_on_a_failed_message_copies_nothing_private(cx: &mut gpui::TestAppContext) {
+    let (dir, _) = crate::composer::tests::composer_focus_window(cx);
+    crate::diagnostics::click::private_log(dir.path());
+    let mut chat = Chat::new(cx);
+    cx.update(gpui_tokio::init);
+    let mut record = failed("m1", 1);
+    record["input"]["text"] = json!("launch the penguin");
+    chat.records = vec![record];
+    chat.say(cx);
+    let (_, cx) = cx.add_window_view(|_, _| Window(chat.composer.clone()));
+    cx.simulate_resize(gpui::size(px(1200.), px(800.)));
+    let copied = crate::diagnostics::click::copied("copy-cloud-message-diagnostics", cx);
+    assert!(copied.contains("workspace: task"), "{copied}");
+    assert!(copied.contains("message: m1"), "{copied}");
+}

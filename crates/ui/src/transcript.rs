@@ -4410,6 +4410,8 @@ pub struct Transcript {
     /// The working line the last row last carried; the list caches that
     /// row's height, so a change remeasures it.
     last_line: Line,
+    /// The messages drawn with the line that says the chat kept its settings.
+    settings_kept: HashSet<String>,
     /// The session notice the working row last showed, to repaint on change.
     last_notice: Option<String>,
     /// Memory-only viewport state for primary chats visited in this window.
@@ -5169,6 +5171,7 @@ impl Transcript {
             land_end_pending: doc_override.is_some() && !follow,
             doc_live: doc_override.is_some() && follow,
             turn_source: None,
+            settings_kept: HashSet::new(),
             last_line: Line::None,
             last_notice: None,
             doc_override,
@@ -6714,6 +6717,7 @@ impl Transcript {
             self.last_notice = notice;
             cx.notify();
         }
+        self.sync_settings_kept(cx);
         // The Intern registry can arrive after the transcript on reconnect.
         let coordinator = self.doc_override.is_none()
             && self.state.read(cx).selected_chat_is_intern_coordinator();
@@ -10299,6 +10303,24 @@ impl Transcript {
         }
     }
 
+    /// Take over which messages carry the "kept its settings" line, and
+    /// measure the rows it came to or left. A record moves no transcript
+    /// revision, so this is not for [`Self::sync`]'s row update to notice.
+    fn sync_settings_kept(&mut self, cx: &mut Context<Self>) {
+        let now = &self.state.read(cx).settings_kept;
+        if *now == self.settings_kept {
+            return;
+        }
+        let before = std::mem::replace(&mut self.settings_kept, now.clone());
+        for (ix, row) in self.row_model.rows().iter().enumerate() {
+            let id = row.entry_id.as_ref();
+            if before.contains(id) != self.settings_kept.contains(id) {
+                self.list.remeasure_items(ix..ix + 1);
+            }
+        }
+        cx.notify();
+    }
+
     /// The refused note ([`Line::Refused`]): one faint line at the chat's
     /// right edge; its click focuses the draft.
     fn render_refused_note(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -11097,8 +11119,10 @@ impl Transcript {
                         // item can't shrink, `justify_end` pushes the overflow off the
                         // left edge, and long prompts render as one clipped line
                         // instead of wrapping inside the 80% column cap.
+                        let bubble = format!("user-message-{}", row.entry_id);
                         column = column.child(
                             div()
+                                .debug_selector(move || bubble)
                                 .w_full()
                                 .flex()
                                 .when(sender.is_none(), |d| d.justify_end())
@@ -11169,6 +11193,19 @@ impl Transcript {
                             text.to_string(),
                             row.timestamp.unwrap_or_default(),
                         ));
+                    }
+                    if self.settings_kept.contains(row.entry_id.as_ref()) {
+                        column = column.child(
+                            div()
+                                .debug_selector(|| "settings-kept".into())
+                                .w_full()
+                                .flex()
+                                .justify_end()
+                                .pt(px(4.0))
+                                .text_size(crate::typography::text_xs())
+                                .text_color(theme.text_muted)
+                                .child(zuse_message_trace::code::SETTINGS_KEPT.text),
+                        );
                     }
                     column.into_any_element()
                 }
@@ -16264,6 +16301,54 @@ mod tests {
         cx.simulate_click(marker.center(), gpui::Modifiers::default());
         cx.run_until_parked();
         assert_eq!(*opened.borrow(), ["auto-1".to_owned()]);
+    }
+
+    /// A message whose settings the chat did not take has one quiet line
+    /// under it, and no other message has. It comes with the record, after
+    /// the message is drawn, and makes room for itself.
+    #[gpui::test]
+    fn a_message_that_ran_on_the_chats_settings_says_so_under_it(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        cx.update(|cx| {
+            gpui_base::init(cx);
+            cx.set_global(Theme::dark());
+            crate::settings::init(Default::default(), dir.path(), cx);
+        });
+        let state = cloud_chat_state(cx, "computer");
+        let sent = |id: &str| -> SessionMessageEntry {
+            let mut entry = assistant(id, MessageStatus::Complete, vec![text_part("t", id)]);
+            entry.role = MessageRole::User;
+            entry
+        };
+        state.update(cx, |state, _| {
+            state.apply_transcript(vec![sent("first"), sent("second")])
+        });
+        let (_, cx) = cx.add_window_view(|_, cx| Transcript::new(state.clone(), cx));
+        cx.simulate_resize(gpui::size(px(900.), px(700.)));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("settings-kept").is_none());
+        let gap = |cx: &mut gpui::VisualTestContext| {
+            let first = cx.debug_bounds("user-message-first").expect("the first");
+            let second = cx.debug_bounds("user-message-second").expect("the second");
+            (first.bottom(), second.top())
+        };
+        let (bottom, top) = gap(cx);
+        let plain = top - bottom;
+        let mut say = |kept: &[&str], cx: &mut gpui::VisualTestContext| {
+            state.update(cx, |state, cx| {
+                state.settings_kept = kept.iter().map(|id| (*id).to_owned()).collect();
+                cx.notify();
+            });
+            cx.run_until_parked();
+        };
+        say(&["first"], cx);
+        let line = cx.debug_bounds("settings-kept").expect("the line");
+        let (bottom, top) = gap(cx);
+        assert!(line.top() >= bottom && line.bottom() <= top, "{line:?}");
+        assert_eq!(top - bottom, plain + line.size.height);
+        say(&[], cx);
+        let (bottom, top) = gap(cx);
+        assert_eq!(top - bottom, plain);
     }
 
     #[gpui::test]

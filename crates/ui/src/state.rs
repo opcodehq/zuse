@@ -1508,6 +1508,9 @@ pub struct AppState {
     /// Whether Stop holds the chat's queue, as its host reports it:
     /// `(chat id, paused)`. Hosts that don't report it leave this unset.
     queue_paused: Option<(String, bool)>,
+    /// The messages of the chat in front that ran on its own settings, not
+    /// the ones they named: the server's records say so (`settingsKept`).
+    pub(crate) settings_kept: HashSet<String>,
     pub context_usage: Option<zuse_protocol::ContextUsage>,
     pub(crate) thread_goal: Option<zuse_protocol::ThreadGoal>,
     /// The selected chat has a transcript from a `WatchDocMessages` reset
@@ -1749,6 +1752,7 @@ impl AppState {
             queue: Vec::new(),
             host_queue: Vec::new(),
             optimistic_queue: HashMap::new(),
+            settings_kept: HashSet::new(),
             removed_queued: HashMap::new(),
             queued_message_ids: HashMap::new(),
             queue_paused: None,
