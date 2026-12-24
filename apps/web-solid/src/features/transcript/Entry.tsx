@@ -219,7 +219,7 @@ function MetaStrip(props: { entry: SessionMessageEntry; copy: string; align: "st
     reset = setTimeout(() => setCopied(false), 1500);
   };
   const worked = () => (props.entry.durationMs ? formatElapsed(props.entry.durationMs / 1000) : null);
-  const canFork = () => props.fork && props.chatId && state.chats[props.chatId] && !state.chats[props.chatId]!.archived;
+  const active = () => !!props.chatId && !!state.chats[props.chatId] && !state.chats[props.chatId]!.archived;
   return (
     <div class="t-meta" data-align={props.align}>
       <span class="t-meta-time">
@@ -232,8 +232,11 @@ function MetaStrip(props: { entry: SessionMessageEntry; copy: string; align: "st
         </button>
       </Show>
       <Show when={props.copy && props.react}>{chatId => <ReactButton chatId={chatId()} entryId={props.entry.id} text={props.copy} onReply={props.entry.role === "assistant"} />}</Show>
-      <Show when={canFork()}>
+      <Show when={active() && props.fork}>
         <ForkMenu chatId={props.chatId!} />
+      </Show>
+      {/* Files are saved after a reply without text too. */}
+      <Show when={active() && props.entry.role === "assistant"}>
         <RestoreButton chatId={props.chatId!} messageId={props.entry.id} />
       </Show>
     </div>

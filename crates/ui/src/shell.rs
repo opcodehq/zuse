@@ -6142,7 +6142,10 @@ impl ChatSurface {
                     self.fork_chat(source, *target, cx);
                 }
             }
-            TranscriptEvent::RestoreCode(request) => self.open_code_restore(request.clone(), cx),
+            TranscriptEvent::RestoreCode(request) => {
+                let state = transcript.read(cx).app_state().clone();
+                self.open_code_restore(request.clone(), &state, cx)
+            }
             TranscriptEvent::FindClosed => self.focus_transcript_composer(&transcript, cx),
             TranscriptEvent::SendUiBlockReply { row_id, text } => {
                 let sent = self.send_transcript_reply(&transcript, text.clone(), cx);

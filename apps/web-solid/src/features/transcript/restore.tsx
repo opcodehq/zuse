@@ -52,6 +52,7 @@ const close = () => { if (!busy()) setRequest(null); };
 
 /** Ask what would change and show it. Newer requests win over slower answers. */
 async function open(next: Request) {
+  if (busy()) return;
   show(next, null);
   try {
     const found = await read(next);
@@ -91,7 +92,7 @@ async function undo(r: Request) {
 export function RestoreButton(props: { chatId: string; messageId: string }) {
   return (
     <Show when={targetForChat(props.chatId)?.git}>
-      <button type="button" class="t-meta-btn" aria-label="Restore code" title="Restore code to this message" onClick={() => void open({ chatId: props.chatId, messageId: props.messageId, undo: false })}>
+      <button type="button" class="t-meta-btn" aria-label="Restore code" title="Restore code to this message" disabled={busy()} onClick={() => void open({ chatId: props.chatId, messageId: props.messageId, undo: false })}>
         <Icon name="restore" size={14} />
       </button>
     </Show>
@@ -107,19 +108,20 @@ export function RestoreDialog() {
   const description = () => {
     if (problem()) return problem()!;
     if (!preview()) return "Checking the files…";
-    if (!files().length) return "The files already match.";
+    if (!files().length) return "There is nothing to restore.";
     const back = files().length === 1 ? "goes back" : "go back";
     return `${plural(files().length, "file")} ${back} to how ${files().length === 1 ? "it was" : "they were"} ${request()?.undo ? "before the restore" : "after this message"}. You can undo this.`;
   };
   const notes = () => {
     const found = preview();
-    if (!found?.files.length) return [];
+    if (!found) return [];
+    const some = found.files.length > 0;
     const outside = found.files.filter((file) => file.outside).map((file) => file.path);
     const left = found.leftAlone ?? [];
     return [
       outside.length && `Also edited outside this chat: ${listed(outside)}. Undo brings those edits back.`,
-      found.branchThen && `The files were on ${found.branchThen} then. The current branch stays checked out.`,
-      found.commitsKept && "Commits stay. The files show as uncommitted changes.",
+      some && found.branchThen && `The files were on ${found.branchThen} then. The current branch stays checked out.`,
+      some && found.commitsKept && "Commits stay. The files show as uncommitted changes.",
       left.length && `Not touched: ${listed(left)}.`,
     ].filter((note): note is string => !!note);
   };
@@ -153,8 +155,8 @@ export function RestoreDialog() {
             )}
           </For>
         </ul>
-        <For each={notes()}>{(note) => <p class="t-restore-note">{note}</p>}</For>
       </Show>
+      <For each={notes()}>{(note) => <p class="t-restore-note">{note}</p>}</For>
     </Dialog>
   );
 }

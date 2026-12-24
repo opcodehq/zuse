@@ -975,7 +975,7 @@ native-code_restore_confirm = Restore
 native-code_restore_checking = Checking the files…
 
 # Context: dialog text when no file would change.
-native-code_restore_nothing = The files already match.
+native-code_restore_nothing = There is nothing to restore.
 
 # Context: dialog text above the list of files. $count (number): files listed.
 native-code_restore_files_plural =

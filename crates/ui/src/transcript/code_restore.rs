@@ -26,6 +26,11 @@ pub(crate) fn restore_error(error: impl std::fmt::Display, cx: &gpui::App) -> Sh
 }
 
 impl Transcript {
+    /// The state this transcript reads: the app's, or a cloud chat's own.
+    pub(crate) fn app_state(&self) -> &Entity<AppState> {
+        &self.state
+    }
+
     /// Only a chat in a Git folder has saved files to go back to.
     pub(super) fn can_restore_code(&self, chat_id: &str, cx: &gpui::App) -> bool {
         let state = self.state.read(cx);

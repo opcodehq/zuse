@@ -10677,10 +10677,11 @@ impl Transcript {
         let copy_entry_id = row.entry_id.clone();
         // Only a conversation's own transcript forks; a subagent tab's doc
         // is not a chat the engine can branch.
-        let fork_chat_id = self
+        let own_chat_id = self
             .chat_id
             .clone()
-            .filter(|_| !coordinator && self.doc_override.is_none() && row.copy_text.is_some());
+            .filter(|_| !coordinator && self.doc_override.is_none());
+        let fork_chat_id = own_chat_id.clone().filter(|_| row.copy_text.is_some());
         // An open Fork menu keeps its reply's footer up while the pointer
         // moves into the menu.
         let fork_menu_here = self
@@ -10753,8 +10754,8 @@ impl Transcript {
                 // Assistant replies can branch the conversation from here, with
                 // the same split glyph as every other fork action: a small menu
                 // picks a new tab in this thread or a new thread.
-                let restore = fork_chat_id
-                    .clone()
+                // Files are saved after a reply without text too.
+                let restore = own_chat_id
                     .filter(|chat_id| !is_user_row && self.can_restore_code(chat_id, cx))
                     .map(|chat_id| self.restore_button(copy_entry_id.clone(), chat_id, theme, cx));
                 let fork = fork_chat_id.filter(|_| !is_user_row).map(|chat_id| {

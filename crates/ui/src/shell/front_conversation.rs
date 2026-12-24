@@ -350,6 +350,7 @@ impl ChatSurface {
         self.rebind_cloud_pr_tabs(&session, &state, cx);
         // Spawn chips and workflow rows open their agents in the right pane,
         // fed by this conversation's state: its engine reaches the computer.
+        // Restoring code asks that engine too.
         // Plugin cards' buttons (Connect, Manage…) act on the app's plugins.
         self.chat.front.transcript =
             Some(cx.subscribe(&transcript, |this, transcript, event, cx| {
@@ -360,6 +361,7 @@ impl ChatSurface {
                         | TranscriptEvent::OpenInternAutomation { .. }
                         | TranscriptEvent::OpenInternThread { .. }
                         | TranscriptEvent::OpenWorkflowAgent { .. }
+                        | TranscriptEvent::RestoreCode(_)
                         | TranscriptEvent::UiBlockPlugin(_)
                 ) {
                     this.on_transcript_event(transcript, event, cx);

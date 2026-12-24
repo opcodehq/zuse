@@ -7,11 +7,20 @@ use zuse_protocol::code_restore::{CodeRestorePreview, RestoreChange, RestoredCod
 
 pub(super) struct CodeRestoreFlow {
     request: CodeRestoreRequest,
+    /// Where the chat's files are. Kept, so what the question lists is what
+    /// gets restored even if the app shows another computer by then.
+    route: Option<Route>,
     stage: Stage,
     /// The question is on screen. An Undo stays quiet until it needs one.
     shown: bool,
     /// Keeps the request running; dropping the flow drops its answer.
     _task: Option<Task<()>>,
+}
+
+#[derive(Clone)]
+struct Route {
+    engine: crate::state::EngineHandle,
+    params: serde_json::Value,
 }
 
 enum Stage {
@@ -46,9 +55,6 @@ fn listed(paths: &[&str], cx: &App) -> String {
 
 fn notes(preview: &CodeRestorePreview, cx: &App) -> Vec<String> {
     let mut notes = Vec::new();
-    if preview.files.is_empty() {
-        return notes;
-    }
     let outside: Vec<&str> = preview
         .files
         .iter()
@@ -59,12 +65,15 @@ fn notes(preview: &CodeRestorePreview, cx: &App) -> Vec<String> {
         let files = listed(&outside, cx);
         notes.push(tr(cx, |l| msg::native::code_restore_outside(l, files)));
     }
-    if let Some(branch) = &preview.branch_then {
-        let branch = branch.as_str();
-        notes.push(tr(cx, |l| msg::native::code_restore_branch(l, branch)));
-    }
-    if preview.commits_kept {
-        notes.push(tr(cx, msg::native::code_restore_commits));
+    // Facts about the files that go back; without any, only what stays counts.
+    if !preview.files.is_empty() {
+        if let Some(branch) = &preview.branch_then {
+            let branch = branch.as_str();
+            notes.push(tr(cx, |l| msg::native::code_restore_branch(l, branch)));
+        }
+        if preview.commits_kept {
+            notes.push(tr(cx, msg::native::code_restore_commits));
+        }
     }
     let left: Vec<&str> = preview.left_alone.iter().map(String::as_str).collect();
     if !left.is_empty() {
@@ -74,12 +83,29 @@ fn notes(preview: &CodeRestorePreview, cx: &App) -> Vec<String> {
     notes
 }
 
+fn code_restore_route(request: &CodeRestoreRequest, state: &AppState) -> Option<Route> {
+    let device = state
+        .chats
+        .iter()
+        .find(|chat| chat.id == request.chat_id)
+        .map(|chat| chat.device_id.clone());
+    let params = serde_json::json!({
+        "chatId": request.chat_id,
+        "messageId": request.message_id,
+        "targetDeviceId": device,
+    });
+    let engine = state.engine().cloned()?;
+    Some(Route { engine, params })
+}
+
 impl ChatSurface {
     /// Ask what restoring would change. An Undo that would only take back
-    /// the restore goes straight ahead.
+    /// the restore goes straight ahead. `state` is the transcript's own: a
+    /// cloud chat's reaches its computer.
     pub(super) fn open_code_restore(
         &mut self,
         request: CodeRestoreRequest,
+        state: &Entity<AppState>,
         cx: &mut Context<Self>,
     ) {
         let restoring = |flow: &CodeRestoreFlow| matches!(flow.stage, Stage::Restoring(_));
@@ -87,10 +113,11 @@ impl ChatSurface {
             return;
         }
         let shown = !request.undo;
-        let Some((engine, params)) = self.code_restore_call(&request, cx) else {
+        let Some(route) = code_restore_route(&request, state.read(cx)) else {
             return self.fail_code_restore(request, "Engine is not connected.".into(), cx);
         };
         let asked = request.clone();
+        let Route { engine, params } = route.clone();
         let task = cx.spawn(async move |this, cx| {
             let answer = engine
                 .client()
@@ -117,30 +144,12 @@ impl ChatSurface {
         });
         self.chat.code_restore = Some(CodeRestoreFlow {
             request,
+            route: Some(route),
             stage: Stage::Checking,
             shown,
             _task: Some(task),
         });
         cx.notify();
-    }
-
-    fn code_restore_call(
-        &self,
-        request: &CodeRestoreRequest,
-        cx: &App,
-    ) -> Option<(crate::state::EngineHandle, serde_json::Value)> {
-        let state = self.source().read(cx);
-        let device = state
-            .chats
-            .iter()
-            .find(|chat| chat.id == request.chat_id)
-            .map(|chat| chat.device_id.clone());
-        let params = serde_json::json!({
-            "chatId": request.chat_id,
-            "messageId": request.message_id,
-            "targetDeviceId": device,
-        });
-        Some((state.engine().cloned()?, params))
     }
 
     fn fail_code_restore(
@@ -151,6 +160,7 @@ impl ChatSurface {
     ) {
         self.chat.code_restore = Some(CodeRestoreFlow {
             request,
+            route: None,
             stage: Stage::Failed(reason),
             shown: true,
             _task: None,
@@ -165,15 +175,16 @@ impl ChatSurface {
         let Stage::Ready(preview) = &flow.stage else {
             return;
         };
+        let Some(route) = flow.route.clone() else {
+            return;
+        };
         let (request, preview, shown) = (flow.request.clone(), preview.clone(), flow.shown);
         if preview.files.is_empty() {
             self.chat.code_restore = None;
             cx.notify();
             return;
         }
-        let Some((engine, mut params)) = self.code_restore_call(&request, cx) else {
-            return self.fail_code_restore(request, "Engine is not connected.".into(), cx);
-        };
+        let Route { engine, mut params } = route.clone();
         params["expected"] = preview.expected.clone().into();
         let asked = request.clone();
         let task = cx.spawn(async move |this, cx| {
@@ -194,6 +205,7 @@ impl ChatSurface {
         });
         self.chat.code_restore = Some(CodeRestoreFlow {
             request,
+            route: Some(route),
             stage: Stage::Restoring(preview),
             shown,
             _task: Some(task),
