@@ -179,6 +179,31 @@ try {
       await refresh("chat.settle()");
     }
   });
+  await step("a waiting message an older app is editing takes every act: the act wins", async () => {
+    const edited = () => refresh(`${waiting("being-edited")}; chat.put('m9', { queueId: 'q9', state: 'held', intent: 'queue', heldReason: 'turn-running', position: 2, input: { text: 'And the readme', attachments: [] } })`);
+    const row = `[...document.querySelectorAll('.cmp-queue-row')].find(row => row.textContent.includes('Then update the changelog'))`;
+    const last = async (verb, action) => {
+      const before = (await acts()).length;
+      await page.eval(action);
+      await page.waitFor(`chat.asked('ActOnMessage').length > ${before}`);
+      const made = (await acts()).slice(before);
+      assert.deepEqual(made.map(act => [act.messageId, act.verb]), [["m1", verb]]);
+    };
+    await edited();
+    await page.waitFor(`!!(${row})`);
+    await shot("11-edited-elsewhere");
+    assert.equal(await page.eval(`[...(${row}).querySelectorAll('button')].filter(b => !b.disabled).length`), 3);
+    await last("join-turn", `(${row}).querySelector('[data-primary]').click()`);
+    await last("move", `(${row}).querySelector('.cmp-queue-handle').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', altKey: true, bubbles: true }))`);
+    await page.eval(`(${row}).querySelector('[aria-label=Edit]').click()`);
+    await page.waitFor(has("Editing in composer"));
+    await last("edit", `document.querySelector('[aria-label="Save to queue"]').click()`);
+    await page.waitFor(`!${has("Editing in composer")}`);
+    await edited();
+    await page.waitFor(`!!(${row})`);
+    await last("cancel", `(${row}).querySelector('[aria-label=Remove]').click()`);
+    await refresh("chat.settle()");
+  });
   await step("the queue changes a message at the version on screen and says why it waits", async () => {
     await refresh(waiting("turn-running"));
     await page.waitFor(has("Then update the changelog"));

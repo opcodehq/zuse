@@ -1,7 +1,7 @@
 use super::*;
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender};
 use std::prelude::v1::test;
-use zuse_protocol::presentation::QueueAction;
+use zuse_protocol::presentation::{QueueAction, queue_row_details};
 
 /// Every call a cloud conversation made before the three message calls.
 const OLD: [&str; 13] = [
@@ -1305,6 +1305,67 @@ fn a_waiting_message_sent_now_joins_the_turn(cx: &mut gpui::TestAppContext) {
         );
         assert!(f.calls(methods::ACT_ON_MESSAGE).is_empty());
     }
+    f.nothing_old_was_sent();
+}
+
+/// An older app has a waiting message open for editing: an act wins over
+/// that, so every button of its row works.
+#[gpui::test]
+fn a_message_being_edited_elsewhere_takes_every_act(cx: &mut gpui::TestAppContext) {
+    let mut f = fixture(cx);
+    working(&f, cx, true);
+    let mut edited = queued("q1", 7, 0);
+    edited["heldReason"] = json!("being-edited");
+    let rows = || vec![edited.clone(), queued("q2", 9, 1)];
+    f.window
+        .update(cx, |view, _, cx| view.read_cloud_messages(cx))
+        .unwrap();
+    f.read(cx, 9, rows());
+    let row = f
+        .window
+        .update(cx, |view, _, _| view.queue[0].clone())
+        .unwrap();
+    assert_eq!(queue_row_details(&row).blocked, None);
+    let primary = f
+        .window
+        .update(cx, |view, _, _| view.queued_primary_action(&row))
+        .unwrap()
+        .expect("Send now is offered");
+    for (action, position, act) in [
+        (
+            primary.action(),
+            None,
+            json!({"verb":"join-turn","revision":7}),
+        ),
+        (
+            QueueAction::Move,
+            Some(1),
+            json!({"verb":"move","toIndex":1,"revision":7}),
+        ),
+        (
+            QueueAction::Remove,
+            None,
+            json!({"verb":"cancel","revision":7}),
+        ),
+    ] {
+        f.window
+            .update(cx, |view, _, cx| {
+                view.queue_action(action, &row, position, cx)
+            })
+            .unwrap();
+        assert_eq!(f.act(cx, 9, rows())["act"], act);
+    }
+    f.window
+        .update(cx, |view, _, cx| view.begin_queue_edit(row.clone(), cx))
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(f.composer(cx), "text of q1");
+    f.type_text(cx, "changed");
+    f.press_send(cx);
+    let edit = f.act(cx, 9, rows());
+    assert_eq!(edit["act"]["verb"], "edit");
+    assert_eq!(edit["act"]["revision"], 7);
+    assert_eq!(edit["act"]["content"]["text"], "changed");
     f.nothing_old_was_sent();
 }
 
