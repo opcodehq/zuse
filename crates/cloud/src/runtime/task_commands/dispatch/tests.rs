@@ -43,7 +43,7 @@ async fn a_command_is_leased_only_with_its_attempt_bound_to_the_computer_that_as
         .next()
         .unwrap();
     sqlx::raw_sql(&format!(
-        "CREATE TABLE zuse_rust_task_command_execution{execution}"
+        "CREATE TABLE zuse_rust_task_command_execution{execution}; ALTER TABLE zuse_rust_task_command_execution ADD COLUMN acted boolean"
     ))
     .execute(&pool)
     .await

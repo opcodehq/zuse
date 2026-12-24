@@ -295,19 +295,27 @@ impl Model {
         attempt - 1 - self.known.get(id).map_or(0, |known| known.retries_asked)
     }
 
-    /// The plan's retry rule for an attempt that was lost with `cause`.
+    /// The plan's retry rule for an attempt that was lost with `cause`. A
+    /// worker's `report` to its Intern is the one exception: nobody can be
+    /// asked about it, so it runs again also after it started, on any runtime.
     pub(super) fn may_retry_itself(
         &self,
         id: &str,
         attempt: i64,
         cause: Option<&str>,
         ran: bool,
+        report: bool,
     ) -> bool {
         // Amended: only an attempt that never started on the computer.
         // Whatever it said of `acted` cannot make a started turn run again.
         let lost = cause.is_some_and(|cause| LOST.contains(&cause));
         let never_started = gaps::open(Gap::RetryRule) || !ran;
-        lost && never_started && !self.old && self.automatic_retries(id, attempt) < 3
+        let runs_again = if report {
+            lost || !ran
+        } else {
+            lost && never_started && !self.old
+        };
+        runs_again && self.automatic_retries(id, attempt) < 3
     }
 
     /// The same rule read as a duty: a turn the plan says runs again by
@@ -465,8 +473,13 @@ impl Model {
                     if !matches!(
                         was.state,
                         S::Sealed | S::Delivered | S::Started | S::Interrupted | S::Failed
-                    ) || !self.may_retry_itself(id, was.attempt, cause, was.ran)
-                    {
+                    ) || !self.may_retry_itself(
+                        id,
+                        was.attempt,
+                        cause,
+                        was.ran,
+                        now.origin.as_deref() == Some("report"),
+                    ) {
                         let known = &self.known[id];
                         return Err(format!(
                             "I4: {id} runs again by itself as attempt {} (was {:?}, cause {:?}, ran={}, acted={}, automatic retries before={}); the rule allows it only for an attempt lost before it started on the computer, three times",

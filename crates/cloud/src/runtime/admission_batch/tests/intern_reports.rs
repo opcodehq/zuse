@@ -128,9 +128,12 @@ async fn due(f: &Fixture) -> i64 {
 }
 /// What the Intern's conversation was told, report by report.
 async fn told(f: &Fixture) -> Vec<String> {
+    told_on(f, WS).await
+}
+async fn told_on(f: &Fixture, intern: &str) -> Vec<String> {
     let query = zuse_protocol::messages::ReadQuery::default();
     f.control
-        .message_records(WS, &access(), SESSION, &query)
+        .message_records(intern, &access(), SESSION, &query)
         .await
         .unwrap()
         .records
@@ -696,6 +699,7 @@ async fn a_turn_another_message_joined_on_an_older_computer_is_told_when_it_ends
 #[ignore = "requires explicit isolated localhost PostgreSQL"]
 async fn a_report_that_waits_for_a_joined_turn_always_ends_once() {
     use super::message_record::{in_turn, progress, restarted, stored};
+    const INTERN: &str = "intern-computer";
     let gone = Some("runtime-process-lost");
     let cut = "Status: cancelled (turn-interrupted)";
     for (case, expected) in [
@@ -710,6 +714,29 @@ async fn a_report_that_waits_for_a_joined_turn_always_ends_once() {
     ] {
         let f = a_thread().await;
         restarted(&f, 2, false).await;
+        // The Intern's own computer, which the thread's end does not touch.
+        for (table, own) in [
+            (
+                "api_cloud_workspaces",
+                json!({"workspace_id":INTERN,"chat_id":"chat-intern","idempotency_key":"key:intern","branch":"task/intern","provider_sandbox_id":"intern-machine"}),
+            ),
+            (
+                "zuse_rust_task_command_policies",
+                json!({"workspace_id":INTERN}),
+            ),
+            (
+                "zuse_rust_task_command_sessions",
+                json!({"workspace_id":INTERN}),
+            ),
+        ] {
+            sqlx::query(&format!("INSERT INTO {table} SELECT (jsonb_populate_record(NULL::{table},to_jsonb(t)||$2)).* FROM {table} t WHERE t.workspace_id=$1"))
+                .bind(WS).bind(own).execute(&f.pool).await.unwrap();
+        }
+        sqlx::query("UPDATE zuse_rust_zapper_threads SET parent_workspace=$1")
+            .bind(INTERN)
+            .execute(&f.pool)
+            .await
+            .unwrap();
         let mut now = f.now + 10;
         let work = Some(settings("codex", "fixture"));
         submit(&f, "work", "run", work, now).await;
@@ -746,7 +773,7 @@ async fn a_report_that_waits_for_a_joined_turn_always_ends_once() {
         sqlx::query("INSERT INTO zuse_rust_zapper_thread_reports(child_workspace,command_id,state,error_code,created_at,due_at) VALUES($1,'other:failed','failed','runtime_lost',$2,$2)")
             .bind(WS).bind(now).execute(&f.pool).await.unwrap();
         sweep(&f, now).await;
-        let others = told(&f).await;
+        let others = told_on(&f, INTERN).await;
         assert_eq!(others.len(), 1, "{case}: only the other one: {others:?}");
         assert!(others[0].contains("\nTurn: other\n"), "{case}");
 
@@ -789,7 +816,7 @@ async fn a_report_that_waits_for_a_joined_turn_always_ends_once() {
                 sweep(&f, now + 20_000).await;
                 in_turn(&f, &last, 2, E::Running, "reply-3", now + later).await;
                 sweep(&f, now + 40_000).await;
-                assert_eq!(told(&f).await.len(), 1, "{case}: it goes on");
+                assert_eq!(told_on(&f, INTERN).await.len(), 1, "{case}: it goes on");
                 stores_reply_of(&f, WS, "reply-3", "complete").await;
                 in_turn(&f, &last, 3, E::Completed, "reply-3", now + 40_000).await;
                 now += 40_000;
@@ -799,7 +826,7 @@ async fn a_report_that_waits_for_a_joined_turn_always_ends_once() {
                 sqlx::query("UPDATE api_cloud_workspaces SET desired_state='archived' WHERE workspace_id=$1")
                     .bind(WS).execute(&f.pool).await.unwrap();
                 sweep(&f, now + 20_000).await;
-                assert_eq!(told(&f).await.len(), 1, "{case}: it goes on");
+                assert_eq!(told_on(&f, INTERN).await.len(), 1, "{case}: it goes on");
                 now += 20_000;
                 progress(&f, &joins, 3, E::OutcomeUnknown, gone, now)
                     .await
@@ -809,7 +836,7 @@ async fn a_report_that_waits_for_a_joined_turn_always_ends_once() {
         for later in [20_000, 40_000] {
             sweep(&f, now + later).await;
         }
-        let told = told(&f).await;
+        let told = told_on(&f, INTERN).await;
         assert_eq!(told.len(), 2, "{case}: {told:?}");
         let report = told.iter().find(|told| !told.contains("\nTurn: other\n"));
         let report = report.unwrap();
