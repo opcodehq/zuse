@@ -66,8 +66,16 @@ struct RecoveryMachine {
 }
 impl RecoveryMachine {
     async fn assert_recovery_unlocked(&self) {
-        tokio::time::timeout(Duration::from_secs(2),sqlx::query("UPDATE api_cloud_workspaces SET revision=revision+1 WHERE workspace_id='ws-bob'").execute(&self.pool))
-            .await.expect("recovery provider I/O held the workspace row lock").unwrap();
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            sqlx::query(
+                "UPDATE api_cloud_workspaces SET revision=revision+1 WHERE workspace_id='ws-bob'",
+            )
+            .execute(&self.pool),
+        )
+        .await
+        .expect("recovery provider I/O held the workspace row lock")
+        .unwrap();
     }
 }
 #[async_trait]
@@ -91,32 +99,63 @@ impl RecoveryProvider for RecoveryMachine {
     }
     async fn wake(&self, id: &str, _: &MachineState) -> Result<(), ProviderError> {
         self.assert_recovery_unlocked().await;
-        if id=="replacement-bob" {
-            self.target_wakes.fetch_add(1,Ordering::SeqCst);
-            self.replacement.lock().unwrap().as_mut().unwrap().state=MachineState::Running;
+        if id == "replacement-bob" {
+            self.target_wakes.fetch_add(1, Ordering::SeqCst);
+            self.replacement.lock().unwrap().as_mut().unwrap().state = MachineState::Running;
             return Ok(());
         }
-        assert_eq!(id,"machine-bob");
+        assert_eq!(id, "machine-bob");
         self.wakes.fetch_add(1, Ordering::SeqCst);
         *self.state.lock().unwrap() = MachineState::Running;
         Ok(())
     }
-    async fn wake_receipt(&self,id:&str,state:&MachineState)->Result<zuse_cloud::providers::contract::ProviderOperation,ProviderError>{
-        self.wake(id,state).await?;
-        Ok(zuse_cloud::providers::contract::ProviderOperation{resource_id:id.into(),operation_id:if id=="replacement-bob"{Some("original-replacement-wake".into())}else{None},desired:zuse_cloud::providers::contract::DesiredState::Running})
+    async fn wake_receipt(
+        &self,
+        id: &str,
+        state: &MachineState,
+    ) -> Result<zuse_cloud::providers::contract::ProviderOperation, ProviderError> {
+        self.wake(id, state).await?;
+        Ok(zuse_cloud::providers::contract::ProviderOperation {
+            resource_id: id.into(),
+            operation_id: if id == "replacement-bob" {
+                Some("original-replacement-wake".into())
+            } else {
+                None
+            },
+            desired: zuse_cloud::providers::contract::DesiredState::Running,
+        })
     }
-    async fn recovery_state(&self,r:&zuse_cloud::providers::contract::ProviderOperation)->Result<zuse_cloud::providers::contract::OperationState,ProviderError>{
-        use zuse_cloud::providers::contract::{DesiredState,OperationState};
+    async fn recovery_state(
+        &self,
+        r: &zuse_cloud::providers::contract::ProviderOperation,
+    ) -> Result<zuse_cloud::providers::contract::OperationState, ProviderError> {
+        use zuse_cloud::providers::contract::{DesiredState, OperationState};
         self.assert_recovery_unlocked().await;
-        if r.resource_id=="replacement-bob" {
-            assert_eq!(r.operation_id.as_deref(),Some("original-replacement-wake"));
-            assert_eq!(r.desired,DesiredState::Running);
-            return Ok(if self.pending_target_wake.load(Ordering::SeqCst){OperationState::Retrying}else{OperationState::Completed});
+        if r.resource_id == "replacement-bob" {
+            assert_eq!(r.operation_id.as_deref(), Some("original-replacement-wake"));
+            assert_eq!(r.desired, DesiredState::Running);
+            return Ok(if self.pending_target_wake.load(Ordering::SeqCst) {
+                OperationState::Retrying
+            } else {
+                OperationState::Completed
+            });
         }
         assert!(r.operation_id.is_none());
-        let machine=self.inspect(&r.resource_id).await?;
-        let complete=matches!((r.desired,machine.as_ref().map(|m|&m.state)),(DesiredState::Running,Some(MachineState::Running))|(DesiredState::Sleeping,Some(MachineState::Paused|MachineState::Stopped|MachineState::Standby))|(DesiredState::Deleted,None));
-        Ok(if complete{OperationState::Completed}else{OperationState::Pending})
+        let machine = self.inspect(&r.resource_id).await?;
+        let complete = matches!(
+            (r.desired, machine.as_ref().map(|m| &m.state)),
+            (DesiredState::Running, Some(MachineState::Running))
+                | (
+                    DesiredState::Sleeping,
+                    Some(MachineState::Paused | MachineState::Stopped | MachineState::Standby)
+                )
+                | (DesiredState::Deleted, None)
+        );
+        Ok(if complete {
+            OperationState::Completed
+        } else {
+            OperationState::Pending
+        })
     }
     async fn capture(&self, plan: &CapturePlan) -> Result<(), ProviderError> {
         assert_eq!(plan.source_machine_id, "machine-bob");
@@ -187,7 +226,7 @@ impl zuse_cloud::runtime::allocation::AllocationProvider for RecoveryMachine {
     }
     async fn find(&self, name: &str) -> Result<Option<Machine>, ProviderError> {
         self.assert_recovery_unlocked().await;
-        if name=="replacement-bob" && self.ready_during_inspection.swap(false,Ordering::SeqCst) {
+        if name == "replacement-bob" && self.ready_during_inspection.swap(false, Ordering::SeqCst) {
             sqlx::query("UPDATE zuse_rust_lifecycle_operations SET phase='ready' WHERE operation_id=(SELECT request_config->'rustLifecycleOperation'->>'id' FROM api_cloud_workspaces WHERE workspace_id='ws-bob')").execute(&self.pool).await.unwrap();
             sqlx::query("UPDATE api_cloud_workspaces SET state='ready',status_code='ready',request_config=jsonb_set(request_config,'{rustLifecycleOperation,phase}','\"ready\"') WHERE workspace_id='ws-bob'").execute(&self.pool).await.unwrap();
         }
@@ -255,8 +294,9 @@ impl zuse_cloud::runtime::allocation::AllocationProvider for RecoveryMachine {
                     &launch.incarnation,
                     "--ipc-port",
                     "0",
-                    "--test-harness",
                 ])
+                .env("CLAUDE_CODE_EXECUTABLE", stand_in_agent(&self.data))
+                .env("ANTHROPIC_API_KEY", "fixture-agent-key")
                 .arg("--data-dir")
                 .arg(&self.data)
                 .arg("--workspace-root")
@@ -318,6 +358,9 @@ impl ArchiveFixture {
         use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD as B64};
         use ed25519_dalek::SigningKey;
         let api = GuestApi::start_with_projections().await;
+        // The archive below gets its agent's sign-in from the server, as
+        // every computer that can be backed up does.
+        api.stores_the_agent_sign_in().await;
         api.quiesced_lost_ack.store(true, Ordering::SeqCst);
         sqlx::raw_sql(include_str!("../fixtures/creation.sql"))
             .execute(&api.pool)
@@ -753,7 +796,10 @@ async fn retired_archive_restores_into_fresh_generation_and_continues_original_c
         .await;
         if restored.is_err() {
             let state:Value=sqlx::query_scalar("SELECT json_build_object('restorePhase',r.phase,'archivePhase',a.phase,'jobState',j.state,'lastError',j.last_error_code,'attempts',j.attempts,'runtimeState',w.runtime_state,'lifecycle',w.request_config->'rustLifecycleOperation','hasBootstrap',w.request_config ? 'runtimeBootstrapReceipt','hasEnrollment',w.request_config ? 'rustStorageEnrollment') FROM zuse_rust_restores r JOIN zuse_rust_recovery_operations a ON a.operation_id=r.archive_operation_id JOIN api_cloud_workspaces w ON w.workspace_id=r.workspace_id JOIN zuse_rust_jobs j ON j.kind='workspace-restore' AND j.resource_id=w.workspace_id").fetch_one(&f.api.pool).await.unwrap();
-            panic!("Restore failed to converge: {state}; uncertainty replies={uncertain}; runtime started={}",f.machine.runtime.lock().await.is_some());
+            panic!(
+                "Restore failed to converge: {state}; uncertainty replies={uncertain}; runtime started={}",
+                f.machine.runtime.lock().await.is_some()
+            );
         }
 
         assert_eq!(f.machine.creates.load(Ordering::SeqCst), 1);
@@ -761,19 +807,42 @@ async fn retired_archive_restores_into_fresh_generation_and_continues_original_c
         assert!(expired_before_bootstrap);
         // Replay a lost completion delivery, with the real enrolled guest's ready
         // receipt arriving during provider inspection after the worker snapshot.
-        sqlx::query("UPDATE zuse_rust_recovery_operations SET phase='restoring'").execute(&f.api.pool).await.unwrap();
-        sqlx::query("UPDATE zuse_rust_restores SET phase='launching'").execute(&f.api.pool).await.unwrap();
+        sqlx::query("UPDATE zuse_rust_recovery_operations SET phase='restoring'")
+            .execute(&f.api.pool)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE zuse_rust_restores SET phase='launching'")
+            .execute(&f.api.pool)
+            .await
+            .unwrap();
         sqlx::query("UPDATE api_cloud_workspaces SET state='provisioning',request_config=jsonb_set(jsonb_set(request_config,'{recoveryArchive,phase}','\"restoring\"'),'{rustLifecycleOperation,phase}','\"launching\"') WHERE workspace_id='ws-bob'").execute(&f.api.pool).await.unwrap();
         sqlx::query("UPDATE zuse_rust_lifecycle_operations SET phase='launching' WHERE operation_id=(SELECT request_config->'rustLifecycleOperation'->>'id' FROM api_cloud_workspaces WHERE workspace_id='ws-bob')").execute(&f.api.pool).await.unwrap();
         sqlx::query("UPDATE zuse_rust_jobs SET state='pending',due_at=0,lease_token=NULL,lease_expires_at=NULL,attempts=0 WHERE kind='workspace-restore'").execute(&f.api.pool).await.unwrap();
-        f.machine.ready_during_inspection.store(true,Ordering::SeqCst);
-        f.control.restore_once(&f.machine,chrono::Utc::now().timestamp_millis()).await.unwrap();
-        assert!(!f.machine.ready_during_inspection.load(Ordering::SeqCst),"provider inspection must exercise the late ready receipt");
+        f.machine
+            .ready_during_inspection
+            .store(true, Ordering::SeqCst);
+        f.control
+            .restore_once(&f.machine, chrono::Utc::now().timestamp_millis())
+            .await
+            .unwrap();
+        assert!(
+            !f.machine.ready_during_inspection.load(Ordering::SeqCst),
+            "provider inspection must exercise the late ready receipt"
+        );
         let phase:String=sqlx::query_scalar("SELECT request_config->'rustLifecycleOperation'->>'phase' FROM api_cloud_workspaces WHERE workspace_id='ws-bob'").fetch_one(&f.api.pool).await.unwrap();
-        assert_eq!(phase,"ready","a worker must never rewind a concurrently acknowledged resume");
-        sqlx::query("UPDATE zuse_rust_jobs SET due_at=0 WHERE kind='workspace-restore'").execute(&f.api.pool).await.unwrap();
-        f.control.restore_once(&f.machine,chrono::Utc::now().timestamp_millis()).await.unwrap();
-        assert_eq!(f.phase().await,"restored");
+        assert_eq!(
+            phase, "ready",
+            "a worker must never rewind a concurrently acknowledged resume"
+        );
+        sqlx::query("UPDATE zuse_rust_jobs SET due_at=0 WHERE kind='workspace-restore'")
+            .execute(&f.api.pool)
+            .await
+            .unwrap();
+        f.control
+            .restore_once(&f.machine, chrono::Utc::now().timestamp_millis())
+            .await
+            .unwrap();
+        assert_eq!(f.phase().await, "restored");
         assert_eq!(
             std::fs::read_to_string(f.machine.repository.join(".env")).unwrap(),
             "SAVED_USER_ENV=yes"
@@ -854,7 +923,11 @@ async fn retired_archive_restores_into_fresh_generation_and_continues_original_c
             .unwrap()
             .to_string();
         assert_eq!(history.matches("Original guest prompt").count(), 1);
-        assert_eq!(history.matches("Cloud runtime fixture reply").count(), 2);
+        assert_eq!(
+            history.matches("Cloud runtime fixture reply").count(),
+            2,
+            "{history}"
+        );
         assert_eq!(
             history
                 .matches("Continue the original conversation after restoration")

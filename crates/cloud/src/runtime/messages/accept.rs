@@ -185,6 +185,14 @@ impl RuntimeControl {
         if let Some(existing) = self.accepted_before_tx(tx, row, request).await? {
             return Ok(existing);
         }
+        // The message a person sends after a Stop is what they want now: it
+        // resumes the queue and goes before what waited there.
+        let typed = matches!(origin, Origin::App | Origin::Launch);
+        let first = (typed || matches!(request.action, wire::Action::Submit { .. }))
+            && self
+                .resume_queue_tx(tx, row, &request.session_id, now)
+                .await?
+            && typed;
         let mut held = self.not_now_tx(tx, row, &request.session_id).await?;
         if named == Named::Judged
             && let Err(refused) = self.offered_tx(tx, row, request).await
@@ -193,15 +201,33 @@ impl RuntimeControl {
             // it needs none of the settings it names.
             let joined = match held {
                 None => {
-                    self.join_keeping_settings_tx(tx, row, sender, request, origin, &refused, now)
-                        .await?
+                    self.join_keeping_settings_tx(
+                        tx, row, sender, request, origin, &refused, first, now,
+                    )
+                    .await?
                 }
                 Some(_) => None,
             };
             return joined.ok_or(refused);
         }
         let mut asleep = false;
-        if held.is_none() && matches!(request.action, wire::Action::Submit { .. }) {
+        if held.is_none()
+            && let wire::Action::Submit {
+                message_id,
+                payload,
+                ..
+            } = &request.action
+            && (first
+                || !self
+                    .behind_tx(tx, row, &request.session_id, message_id)
+                    .await?)
+            && !(matches!(payload, Payload::Run { .. })
+                && self.joining_tx(tx, row, &request.session_id).await?)
+            && !(matches!(payload, Payload::Steer { .. })
+                && self
+                    .turn_stops_tx(tx, required(row, "workspace_id")?, &request.session_id)
+                    .await?)
+        {
             // A savepoint: a computer that can't take it, or can't wake,
             // leaves nothing behind but the waiting message below.
             let mut attempt = sqlx::Acquire::begin(&mut **tx).await?;
@@ -240,7 +266,12 @@ impl RuntimeControl {
             self.record_settings_tx(tx, row, sender, &request.session_id, selection, now)
                 .await?;
         }
+        if first && let wire::Action::Queue { queue_id, .. } = &waiting.action {
+            self.first_in_queue_tx(tx, row, sender, &request.session_id, queue_id, now)
+                .await?;
+        }
         if held.is_none()
+            && (first || !self.waits_behind_tx(tx, row, request).await?)
             && let Some(acceptance) = self
                 .join_turn_tx(
                     tx,
@@ -271,7 +302,12 @@ impl RuntimeControl {
             // paused), and it was not sent because its computer sleeps.
             held = Some(wire::QUEUE_COMPUTER_ASLEEP);
         }
-        let accepted = Accepted { acceptance, held };
+        if let wire::Action::Submit { message_id, .. } = &request.action {
+            // Asked for a turn, got a waiting message: say so. A sender that
+            // queued it already expects it to wait.
+            acceptance["queuedItemId"] = json!(message_id);
+        }
+        let mut accepted = Accepted { acceptance, held };
         let Some(code) = held else {
             return Ok(accepted);
         };
@@ -283,12 +319,8 @@ impl RuntimeControl {
             now,
         )
         .await?;
-        let mut accepted = accepted;
-        if let wire::Action::Submit { message_id, .. } = &request.action {
-            // Asked for a turn, got a waiting message: say so. A sender that
-            // queued it already expects it to wait.
+        if matches!(request.action, wire::Action::Submit { .. }) {
             accepted.acceptance["waitingFor"] = json!(held::queue_error(code));
-            accepted.acceptance["queuedItemId"] = json!(message_id);
         }
         Ok(accepted)
     }
@@ -333,6 +365,59 @@ impl RuntimeControl {
             .map(drop)
     }
 
+    /// Whether the message `queue_id`, new or waiting, comes after a typed
+    /// one ([`promote::TYPED`]) that still waits. Then it waits too, whatever
+    /// its app asked for: the order of a conversation is decided here, under
+    /// the workspace lock, and by nobody else.
+    async fn behind_tx(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        row: &Value,
+        session: &str,
+        queue_id: &str,
+    ) -> Result<bool, ApiError> {
+        Ok(sqlx::query_scalar(&format!("SELECT EXISTS(SELECT 1 FROM zuse_rust_task_command_queue q WHERE q.workspace_id=$1 AND q.session_id=$2 AND q.state='queued' AND q.queue_id<>$3 AND {} AND NOT EXISTS(SELECT 1 FROM zuse_rust_task_command_queue mine WHERE mine.workspace_id=$1 AND mine.session_id=$2 AND mine.queue_id=$3 AND mine.state='queued' AND (mine.position,mine.queue_id)<(q.position,q.queue_id)))", promote::TYPED))
+            .bind(required(row, "workspace_id")?)
+            .bind(session)
+            .bind(queue_id)
+            .fetch_one(&mut **tx)
+            .await?)
+    }
+
+    /// [`Self::behind_tx`] for a message that was just added to those that
+    /// wait and is to join the turn; false for any other.
+    async fn waits_behind_tx(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        row: &Value,
+        request: &wire::Request,
+    ) -> Result<bool, ApiError> {
+        match &request.action {
+            wire::Action::Queue {
+                queue_id,
+                join_turn: true,
+                ..
+            } => self.behind_tx(tx, row, &request.session_id, queue_id).await,
+            _ => Ok(false),
+        }
+    }
+
+    /// Whether a message was sent into a turn and its computer has not taken
+    /// it yet. The turn may be over when it arrives: then it is the next one,
+    /// so a run sent now would be beside it, not after it.
+    async fn joining_tx(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        row: &Value,
+        session: &str,
+    ) -> Result<bool, ApiError> {
+        Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM zuse_rust_task_command_execution e JOIN zuse_rust_mailbox_commands c USING(workspace_id,command_id) WHERE e.workspace_id=$1 AND e.session_id=$2 AND e.state='queued' AND e.message_id IS NOT NULL AND c.lane='task-control:'||e.session_id AND c.envelope->>'kind'='zuse.session.steer')")
+            .bind(required(row, "workspace_id")?)
+            .bind(session)
+            .fetch_one(&mut **tx)
+            .await?)
+    }
+
     /// What keeps any message to this conversation waiting now.
     pub(super) async fn not_now_tx(
         &self,
@@ -365,7 +450,26 @@ impl RuntimeControl {
         if held.is_none() && named == Named::AsSent {
             self.steer_with_files_tx(tx, row, request).await?;
         }
-        if held.is_none() {
+        // Only a person's own Send now passes the messages before it. The
+        // released apps also ask this by themselves for a message they just
+        // queued, and then do not call it explicit.
+        let in_its_place = match &request.action {
+            wire::Action::SteerNow {
+                explicit: false,
+                queue_id,
+                ..
+            } => Some(queue_id),
+            _ => None,
+        };
+        let behind = match in_its_place {
+            Some(queue_id) => {
+                self.behind_tx(tx, row, &request.session_id, queue_id)
+                    .await?
+            }
+            None => false,
+        };
+        let mut cannot_join = behind;
+        if held.is_none() && !behind {
             let mut attempt = sqlx::Acquire::begin(&mut **tx).await?;
             match self
                 .send_waiting_now_tx(&mut attempt, row, sender, request, origin, now)
@@ -379,6 +483,11 @@ impl RuntimeControl {
                     });
                 }
                 Ok(None) => attempt.rollback().await?,
+                // The turn can't take it, or can't yet.
+                Err(refused) if refused.code.starts_with("cloud_task_steer_") => {
+                    attempt.rollback().await?;
+                    cannot_join = true;
+                }
                 Err(refused) if held::holds_a_new_message(refused.code) => {
                     attempt.rollback().await?;
                     held = Some(refused.code);
@@ -403,6 +512,18 @@ impl RuntimeControl {
         }
         if current != *revision {
             return Err(error("cloud_task_queue_changed"));
+        }
+        if cannot_join {
+            let id = required(row, "workspace_id")?;
+            match in_its_place {
+                Some(queue_id) => {
+                    transitions::joins_tx(&mut **tx, id, &request.session_id, queue_id).await?;
+                }
+                None => {
+                    self.send_next_tx(tx, row, sender, &request.session_id, queue_id, now)
+                        .await?;
+                }
+            }
         }
         // It goes on waiting: the wake rule is asked for it like for any
         // message that waits.
@@ -439,6 +560,7 @@ impl RuntimeControl {
         request: &wire::Request,
         origin: Origin,
         refused: &ApiError,
+        first: bool,
         now: i64,
     ) -> Result<Option<Accepted>, ApiError> {
         let wire::Action::Queue {
@@ -454,6 +576,14 @@ impl RuntimeControl {
         let Some(reason) = refusal::reason_word(refused) else {
             return Ok(None);
         };
+        // It is new here: whoever waits is before it.
+        if !first
+            && self
+                .behind_tx(tx, row, &request.session_id, queue_id)
+                .await?
+        {
+            return Ok(None);
+        }
         let unnamed = wire::Request {
             command_id: request.command_id.clone(),
             session_id: request.session_id.clone(),
@@ -706,6 +836,7 @@ impl RuntimeControl {
             actor_id: &sender.actor.account_id,
             actor: authorized_actor(sender),
             hold_for_turn_end: false,
+            joins_turn: false,
             ciphertext,
             origin: Some(origin.as_str()),
             now,

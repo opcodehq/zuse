@@ -403,7 +403,7 @@ pub struct Progress {
     pub error_code: Option<String>,
     /// Whether this attempt has done anything yet: true from its first tool
     /// call or first output on, false until then. A runtime from before this
-    /// field sends none, which reads as acted: the server retries a lost
+    /// field sends none, which reads as "may have": the server retries a lost
     /// attempt by itself only when it provably did nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub acted: Option<bool>,

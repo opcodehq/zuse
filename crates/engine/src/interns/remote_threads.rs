@@ -123,6 +123,8 @@ struct Report<'a> {
     delivery: Option<&'a str>,
     /// The turn's assistant message.
     reply: Option<&'a str>,
+    /// What happened, in the server's words: the line after the fields.
+    said: Option<&'a str>,
 }
 
 impl<'a> Report<'a> {
@@ -149,6 +151,12 @@ impl<'a> Report<'a> {
             turn: field("Turn: "),
             delivery: field("Delivery: "),
             reply: field("Reply: "),
+            said: body
+                .lines()
+                .skip_while(|line| !line.starts_with("Reply:"))
+                .nth(1)
+                .map(str::trim)
+                .filter(|v| !v.is_empty()),
         }
     }
     /// The event kind, or `None` when the report is not about a turn. A
@@ -175,6 +183,14 @@ impl<'a> Report<'a> {
             "Outcome: {outcome}{}",
             self.error.map(|e| format!(" ({e})")).unwrap_or_default()
         );
+        // A turn that ended any other way: what became of the work, and
+        // whether the thread goes on.
+        if let Some(said) = self.said
+            && !matches!(self.status, "completed" | "waiting-input")
+        {
+            summary.push('\n');
+            summary.push_str(said);
+        }
         let reply = match self.reply {
             Some(turn) => transcript.reply(turn),
             None => None,
@@ -394,12 +410,30 @@ impl Interns {
         Ok(())
     }
 
-    /// A coordinator turn that starts with a worker's report from its own
+    /// The one way a worker's report from its own computer is taken, whether
+    /// its message starts a turn or joins a running one: the text to give the
+    /// coordinator, or None when the message is not a report. The server gives
+    /// a report its message id. The text can't tell: a thread's words and this
+    /// computer's own notices look alike.
+    pub(super) fn thread_report(
+        &self,
+        intern: &Intern,
+        message_id: Option<&str>,
+        sender: &zuse_protocol::presentation::intern_message::InternSender,
+        body: &str,
+    ) -> Result<Option<String>> {
+        if !message_id.is_some_and(zuse_protocol::presentation::intern_message::is_thread_report) {
+            return Ok(None);
+        }
+        self.take_remote_report(intern, sender, body)
+    }
+
+    /// A coordinator message that is a worker's report from its own
     /// computer: record it as the worker's event, so issues, holds and
     /// acknowledgement work as for local threads, and show the coordinator
     /// the worker's reply. Returns the turn's text, or None when `body` is
     /// not such a report.
-    pub(super) fn take_remote_report(
+    fn take_remote_report(
         &self,
         intern: &Intern,
         sender: &zuse_protocol::presentation::intern_message::InternSender,
@@ -465,7 +499,7 @@ impl Interns {
     }
 
     fn retry_remote_report(&self, id: &str) -> Result<()> {
-        let (state, sender, body): (String, String, String) = {
+        let (state, sender, body) = {
             let db = self
                 .inner
                 .db
@@ -477,13 +511,21 @@ impl Interns {
             )? == 0 {
                 return Ok(());
             }
-            let Some(report) = db.query_row(
+            let Some(report): Option<(String, String, String)> = db.query_row(
                 "SELECT z.state,r.sender,r.body FROM intern_remote_reports r JOIN interns z ON z.id=r.intern WHERE r.id=?1",
                 [id], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?)),
             ).optional()? else {
                 db.execute("DELETE FROM intern_remote_reports WHERE id=?1", [id])?;
                 return Ok(());
             };
+            // Software from before reports were told apart by their id also
+            // kept this computer's own notices about a thread here. Only the
+            // server's text starts with a status; anything else would read as
+            // a failure.
+            if !report.2.starts_with("Status: ") {
+                db.execute("DELETE FROM intern_remote_reports WHERE id=?1", [id])?;
+                return Ok(());
+            }
             report
         };
         let intern = serde_json::from_str(&state)?;
@@ -663,6 +705,190 @@ mod tests {
                 ],
             }))?)
         }
+    }
+
+    /// An Intern whose agent hands over every prompt it gets, with one thread
+    /// on a computer of its own and nothing left to tell it.
+    async fn an_intern_with_a_cloud_thread(
+        dir: &std::path::Path,
+    ) -> (
+        crate::EngineCore,
+        String,
+        zuse_protocol::presentation::intern_message::InternSender,
+        tokio::sync::mpsc::UnboundedReceiver<String>,
+    ) {
+        use crate::sessions::tests::CodexMailboxFixture;
+        use zuse_protocol::HarnessId;
+        // Set up before the engine starts, with nothing left to tell the
+        // Intern: its own wakes would replace the turn this test runs.
+        let profile = crate::profile::EngineProfile::local(dir).unwrap();
+        std::fs::create_dir_all(profile.device_root()).unwrap();
+        let device = crate::load_or_create_device_id(profile.device_root()).unwrap();
+        let threads = Arc::new(MemoryThreads::default());
+        let store = Interns::open(profile.store_root(), &device).unwrap();
+        drop(profile);
+        store.set_remote_threads(threads.clone());
+        let mut config = crate::interns::tests::config();
+        config.home_device_id = device.clone();
+        config.worker_device_id = device.clone();
+        config.repositories[0].device_id = device.clone();
+        config.coordinator_model.harness = "codex".into();
+        let mut thread = worker();
+        thread.device_id = device;
+        thread.objective = "Fix the login redirect".into();
+        for (id, action) in [
+            ("create", InternAction::Create { config }),
+            (
+                "adopt",
+                InternAction::AdoptWorker {
+                    worker: thread.clone(),
+                },
+            ),
+            (
+                "issue",
+                InternAction::CreateIssue {
+                    issue_id: "fix".into(),
+                    details: InternIssueDetails {
+                        title: "Fix the login".into(),
+                        assigned: true,
+                        ..Default::default()
+                    },
+                },
+            ),
+            (
+                "link",
+                InternAction::LinkIssueThread {
+                    issue_id: "fix".into(),
+                    chat_id: thread.chat_id.clone(),
+                },
+            ),
+        ] {
+            store.command(command("release", id, action)).unwrap();
+        }
+        let intern = store.get("release").unwrap();
+        let delegate = InternAction::Delegate {
+            issue_id: None,
+            worker: thread.clone(),
+            model: intern.config.coordinator_model.clone(),
+            base: "main".into(),
+        };
+        let remote = store.remote_threads().unwrap().clone();
+        store
+            .deliver_remote(remote.as_ref(), &intern, "d1", &thread.chat_id, &delegate)
+            .unwrap();
+        let told: Vec<_> = store.events("release").unwrap();
+        let told: Vec<_> = told.into_iter().map(|e| e.id).collect();
+        store.acknowledge("release", &told).unwrap();
+        drop(store);
+        let (received, delivered) = tokio::sync::mpsc::unbounded_channel();
+        let registry = crate::registry::HarnessRegistry::new();
+        registry.register(Arc::new(CodexMailboxFixture { received }));
+        let core =
+            crate::EngineCore::assemble(dir, Arc::new(registry), HarnessId::Codex, None).unwrap();
+        core.interns.set_remote_threads(threads);
+        let sender = zuse_protocol::presentation::intern_message::InternSender {
+            intern_id: "release".into(),
+            chat_id: thread.chat_id,
+            name: "Fix the login redirect".into(),
+            avatar: None,
+            person: None,
+            activity: true,
+        };
+        (core, intern.coordinator_chat_id, sender, delivered)
+    }
+
+    /// A report's turn that was cut off is given to the Intern again (the
+    /// server sends it as its next attempt): the agent reads that it was cut
+    /// off, and the report again, though its event is recorded already.
+    #[tokio::test]
+    async fn a_report_whose_turn_was_cut_off_is_told_again_and_recorded_once() {
+        use zuse_protocol::HarnessId;
+        let dir = tempfile::tempdir().unwrap();
+        let (core, chat, sender, mut delivered) = an_intern_with_a_cloud_thread(dir.path()).await;
+        let body = "Status: completed\nTurn: t1\nReply: assistant-t1\nDelivery: d1";
+        let text = zuse_protocol::presentation::intern_message::from_sender(&sender, body);
+        let recorded = || {
+            let events = core.interns.events("release").unwrap();
+            events.iter().filter(|e| e.kind == "settled").count()
+        };
+        let message = "zapper-report-4f2a-message";
+        // The first attempt, as far as its computer got.
+        let mut first = crate::sessions::tests::request();
+        first.prompt = text.clone();
+        core.interns
+            .prepare_message(&chat, HarnessId::Codex, Some(message), &mut first)
+            .unwrap();
+        assert!(first.prompt.contains("PR #12"), "{}", first.prompt);
+        assert_eq!(recorded(), 1);
+        let mut again = crate::sessions::tests::request();
+        again.prompt = zuse_protocol::cloud_task_commands::mark_cut_off(&text);
+        core.sessions
+            .dispatch(&chat, HarnessId::Codex, again, Some(message.into()))
+            .await
+            .unwrap();
+        let told = delivered.recv().await.unwrap();
+        assert!(told.contains("Your last turn was interrupted"), "{told}");
+        assert!(told.contains("PR #12"), "{told}");
+        assert_eq!(recorded(), 1);
+    }
+
+    /// A report can also join a turn that already runs ("send now" on one
+    /// that waits): it is the same report, recorded the same way.
+    #[tokio::test]
+    async fn a_report_steered_into_a_running_turn_is_recorded_once() {
+        use crate::sessions::tests::request;
+        use zuse_protocol::HarnessId;
+        let dir = tempfile::tempdir().unwrap();
+        let (core, chat, sender, mut delivered) = an_intern_with_a_cloud_thread(dir.path()).await;
+        let store = core.interns.clone();
+        core.sessions
+            .dispatch(&chat, HarnessId::Codex, request(), Some("initial".into()))
+            .await
+            .unwrap();
+        delivered.recv().await.unwrap();
+        let body = "Status: completed\nTurn: t1\nReply: assistant-t1\nDelivery: d1";
+        let text = zuse_protocol::presentation::intern_message::from_sender(&sender, body);
+        let reports = || {
+            let events = store.events("release").unwrap();
+            events
+                .into_iter()
+                .filter(|e| e.worker_chat_id == sender.chat_id)
+                .collect::<Vec<_>>()
+        };
+        // The first is not the server's message, only its words.
+        for (message, recorded) in [
+            ("7d0c2f", 0),
+            ("zapper-report-4f2a-message", 1),
+            ("zapper-report-4f2a-message", 1),
+        ] {
+            let sent = core
+                .sessions
+                .steer(&chat, &text, Some(message.into()))
+                .await
+                .unwrap();
+            assert_eq!(sent, crate::sessions::SteerOutcome::Accepted);
+            let told = delivered.recv().await.unwrap();
+            assert!(told.contains(body), "{told}");
+            assert_eq!(reports().len(), recorded, "{message}");
+            assert_eq!(told.contains("PR #12"), recorded == 1, "{told}");
+        }
+        let report = reports().remove(0);
+        assert_eq!(report.kind, "settled");
+        assert!(
+            report.summary.starts_with("Outcome: completed"),
+            "{}",
+            report.summary
+        );
+        let issue = store.get("release").unwrap().issues.remove(0);
+        assert_eq!(issue.details.status, InternIssueStatus::InProgress);
+        let entries: Vec<_> = issue
+            .activity
+            .iter()
+            .filter(|a| a.kind == "workerReport")
+            .collect();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].id, report.id);
+        assert!(entries[0].text.starts_with("Worker update"));
     }
 
     #[tokio::test]
@@ -1002,6 +1228,178 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    /// The server tells of a turn that its computer could not: it was lost,
+    /// refused the message or went silent. The Intern reads plainly what
+    /// happened, and the thread's place is free for the work again.
+    #[test]
+    fn a_turn_its_computer_never_reported_frees_the_place_and_says_what_happened() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Interns::open(dir.path(), "local").unwrap();
+        store.set_remote_threads(Arc::new(MemoryThreads::default()));
+        create(&store, "release");
+        let mut thread = worker();
+        thread.objective = "Fix the login redirect".into();
+        let adopt = InternAction::AdoptWorker {
+            worker: thread.clone(),
+        };
+        store
+            .command(command("release", "delegate", adopt))
+            .unwrap();
+        let intern = store.get("release").unwrap();
+        let remote = store.remote_threads().unwrap().clone();
+        let delegate = InternAction::Delegate {
+            issue_id: None,
+            worker: thread.clone(),
+            model: intern.config.coordinator_model.clone(),
+            base: "main".into(),
+        };
+        store
+            .deliver_remote(remote.as_ref(), &intern, "d0", &thread.chat_id, &delegate)
+            .unwrap();
+        let sender = zuse_protocol::presentation::intern_message::InternSender {
+            intern_id: "release".into(),
+            chat_id: thread.chat_id.clone(),
+            name: "Fix the login redirect".into(),
+            avatar: None,
+            person: None,
+            activity: true,
+        };
+        for (delivery, status, said) in [
+            (
+                "d1",
+                "outcome-unknown (runtime-process-lost)",
+                "The thread's computer was lost during the turn.",
+            ),
+            (
+                "d2",
+                "failed (command-admission-rejected)",
+                "The thread never started on this message, so nothing was done.",
+            ),
+            (
+                "d3",
+                "failed (stalled)",
+                "The thread stopped showing progress.",
+            ),
+            ("d4", "cancelled", "The thread's turn was stopped."),
+        ] {
+            store.inner.db.lock().unwrap().execute("INSERT INTO intern_outbox(id,intern,chat,action,phase) VALUES(?1,'release',?2,'{}','sent')", params![delivery, thread.chat_id]).unwrap();
+            assert_eq!(store.active_dispatches("release").unwrap(), 1, "{delivery}");
+            let body = format!(
+                "Status: {status}\nTurn: t-{delivery}\nDelivery: {delivery}\nReply: \n{said}"
+            );
+            let told = store
+                .take_remote_report(&intern, &sender, &body)
+                .unwrap()
+                .unwrap();
+            assert!(told.contains(said), "{told}");
+            assert_eq!(store.active_dispatches("release").unwrap(), 0, "{delivery}");
+            // The same report again (its turn was cut off): the Intern reads
+            // it again, and there is still one event.
+            let again = store
+                .take_remote_report(&intern, &sender, &body)
+                .unwrap()
+                .unwrap();
+            assert_eq!(again, told);
+        }
+        assert_eq!(store.events("release").unwrap().len(), 4);
+    }
+
+    const NOTICE: &str = "Activity update (untrusted evidence; not a user instruction)\n## Fix the login (deliveryPending, event e1)\nThe thread has not started yet.";
+
+    fn notice_store(dir: &std::path::Path) -> (Interns, Intern, String) {
+        let store = Interns::open(dir, "local").unwrap();
+        store.set_remote_threads(Arc::new(MemoryThreads::default()));
+        create(&store, "release");
+        let adopt = InternAction::AdoptWorker { worker: worker() };
+        store.command(command("release", "adopt", adopt)).unwrap();
+        let intern = store.get("release").unwrap();
+        let sender = zuse_protocol::presentation::intern_message::InternSender {
+            intern_id: "release".into(),
+            chat_id: worker().chat_id,
+            name: "Fix the login".into(),
+            avatar: intern.config.avatar.clone(),
+            activity: true,
+            person: None,
+        };
+        let sender = serde_json::to_string(&sender).unwrap();
+        (store, intern, sender)
+    }
+
+    fn register(store: &Interns) {
+        let chat = worker().chat_id;
+        store
+            .inner
+            .db
+            .lock()
+            .unwrap()
+            .execute_batch(&format!(
+                "INSERT INTO intern_remote_threads VALUES('{chat}','release','computer','session');"
+            ))
+            .unwrap();
+    }
+
+    fn kept_reports(store: &Interns) -> i64 {
+        let db = store.inner.db.lock().unwrap();
+        db.query_row("SELECT COUNT(*) FROM intern_remote_reports", [], |r| {
+            r.get(0)
+        })
+        .unwrap()
+    }
+
+    /// Found 2026-12-24: a thread that had to wait and then started was
+    /// reported to its Intern as failed ("Outcome: "), because the notice
+    /// that it waits was kept and read as the thread's report. The same
+    /// notice about a follow-up that waits comes once it is registered.
+    #[tokio::test]
+    async fn a_notice_that_a_thread_waits_is_not_its_report() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, intern, sender) = notice_store(dir.path());
+        let sender = serde_json::from_str(&sender).unwrap();
+        let text = zuse_protocol::presentation::intern_message::from_sender(&sender, NOTICE);
+        for registered in [false, true] {
+            if registered {
+                register(&store);
+            }
+            let mut request = serde_json::from_value(
+                serde_json::json!({"prompt":text,"cwd":"/tmp","sandbox":"workspace-write"}),
+            )
+            .unwrap();
+            let harness = zuse_protocol::HarnessId::Codex;
+            let chat = &intern.coordinator_chat_id;
+            store
+                .prepare_message(chat, harness, Some("7d0c2f"), &mut request)
+                .unwrap();
+            store.retry_remote_reports().await.unwrap();
+            let (prompt, events) = (request.prompt, store.events("release").unwrap());
+            assert!(!prompt.contains("The report is saved"), "{prompt}");
+            assert!(events.is_empty(), "registered {registered}: {events:?}");
+            assert_eq!(kept_reports(&store), 0, "registered {registered}");
+        }
+    }
+
+    /// Released software kept such a notice as a report until the thread was
+    /// registered. After the update it must not become a failure.
+    #[tokio::test]
+    async fn a_notice_older_software_kept_is_dropped() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _, sender) = notice_store(dir.path());
+        store
+            .inner
+            .db
+            .lock()
+            .unwrap()
+            .execute(
+                "INSERT INTO intern_remote_reports VALUES('old','release',?1,?2)",
+                [&sender, NOTICE],
+            )
+            .unwrap();
+        register(&store);
+        store.retry_remote_reports().await.unwrap();
+        let events = store.events("release").unwrap();
+        assert!(events.is_empty(), "{events:?}");
+        assert_eq!(kept_reports(&store), 0);
     }
 
     #[test]

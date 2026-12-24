@@ -536,6 +536,7 @@ mod agent_switch;
 
 mod launch;
 mod launch_steer;
+mod message_order;
 mod message_record;
 mod routes;
 mod timeline;

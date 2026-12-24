@@ -16,10 +16,23 @@ const WITH_ATTEMPT: &str = "SELECT to_jsonb(q),to_jsonb(e),
      FROM zuse_rust_task_command_queue q LEFT JOIN zuse_rust_task_command_execution e ON e.workspace_id=q.workspace_id AND e.command_id=q.claimed_command_id
      WHERE q.workspace_id=$1 AND q.session_id=$2";
 
+/// The rows of [`tell_turns`] for the computers `$1`. The states sort as they
+/// count: running before waiting for a person. However long a conversation is,
+/// each part reads one end of an index (0119).
+pub(in crate::runtime) const TURNS: &str = "SELECT w.at,
+          (SELECT min(e.state) FROM zuse_rust_task_command_execution e WHERE e.workspace_id=w.id AND e.message_id IS NOT NULL AND e.state IN ('running','waiting-input')),
+          GREATEST((SELECT max(q.created_at) FROM zuse_rust_task_command_queue q WHERE q.workspace_id=w.id AND q.ciphertext<>''),
+                   last.finished_at),
+          last.state,last.error_code
+         FROM unnest($1::text[]) WITH ORDINALITY w(id,at)
+         LEFT JOIN LATERAL (SELECT e.finished_at,e.state,e.error_code FROM zuse_rust_task_command_execution e WHERE e.workspace_id=w.id AND e.message_id IS NOT NULL AND e.finished_at IS NOT NULL ORDER BY e.finished_at DESC LIMIT 1) last ON true";
+
 /// Write what the messages of each computer say into its row of a chat list:
 /// `turn`, while one of its conversations has a turn that runs (`running`) or
-/// waits for a person (`waiting-input`), and `lastMessageAt`, when a message
-/// was last accepted or ended. One query for the whole list.
+/// waits for a person (`waiting-input`), `lastMessageAt`, when a message was
+/// last accepted or ended, and `lastTurn`, how the last one that ended did:
+/// the `state` and `outcomeCode` its record has. One that runs again by itself
+/// has not ended. One query for the whole list.
 pub(crate) async fn tell_turns(pool: &sqlx::PgPool, list: &mut [Value]) -> Result<(), ApiError> {
     if list.is_empty()
         || !crate::db::schema::present(
@@ -34,21 +47,35 @@ pub(crate) async fn tell_turns(pool: &sqlx::PgPool, list: &mut [Value]) -> Resul
         .iter()
         .map(|row| row["workspaceId"].as_str().unwrap_or_default())
         .collect();
-    // The states sort as they count: running before waiting for a person.
-    type Told = (i64, Option<String>, Option<i64>);
-    let told: Vec<Told> = sqlx::query_as("SELECT w.at,
-          (SELECT min(e.state) FROM zuse_rust_task_command_execution e WHERE e.workspace_id=w.id AND e.message_id IS NOT NULL AND e.state IN ('running','waiting-input')),
-          GREATEST((SELECT max(q.created_at) FROM zuse_rust_task_command_queue q WHERE q.workspace_id=w.id AND q.ciphertext<>''),
-                   (SELECT max(e.finished_at) FROM zuse_rust_task_command_execution e WHERE e.workspace_id=w.id AND e.message_id IS NOT NULL AND e.finished_at IS NOT NULL))
-         FROM unnest($1::text[]) WITH ORDINALITY w(id,at)")
-        .bind(&ids).fetch_all(pool).await?;
-    for (at, turn, last) in told {
+    type Told = (
+        i64,
+        Option<String>,
+        Option<i64>,
+        Option<String>,
+        Option<String>,
+    );
+    let told: Vec<Told> = sqlx::query_as(TURNS).bind(&ids).fetch_all(pool).await?;
+    for (at, turn, last, state, code) in told {
         let row = &mut list[at as usize - 1];
         if let Some(turn) = turn {
             row["turn"] = json!(turn);
         }
         if let Some(last) = last {
             row["lastMessageAt"] = json!(last);
+        }
+        if let Some(state) = state {
+            let shown = state_of(&Facts {
+                attempt: Some(Attempt {
+                    state: &state,
+                    delivered: true,
+                    code: code.as_deref(),
+                }),
+                ..Facts::default()
+            });
+            row["lastTurn"] = json!({"state": shown.state});
+            if let Some(code) = outcome_code(shown.state, code.as_deref()) {
+                row["lastTurn"]["outcomeCode"] = json!(code);
+            }
         }
     }
     Ok(())
@@ -73,6 +100,14 @@ fn shown(
             code: attempt["error_code"].as_str(),
         }),
     })
+}
+
+/// Why a message failed or was interrupted, as its class.
+fn outcome_code(state: MessageState, code: Option<&str>) -> Option<&'static str> {
+    matches!(state, MessageState::Failed | MessageState::Interrupted)
+        .then(|| FailureClass::from_error_code(code))
+        .flatten()
+        .map(|class| class.as_str())
 }
 
 /// An id that was cancelled before its message arrived: it says nothing.
@@ -112,18 +147,15 @@ impl RuntimeControl {
         let waiting = message.filter(|message| message["state"] == "queued");
         let code = attempt.and_then(|attempt| attempt["error_code"].as_str());
         let shown = shown(message, attempt, behind, turn_running);
+        let origin = message.and_then(|message| message["origin"].as_str());
+        // Nobody wrote it, so nobody is asked about it.
+        let internal = origin.is_some_and(zuse_protocol::messages::origin::internal);
         Ok(Some(MessageRecord {
             message_id: required(source, "message_id")?.to_owned(),
             session_id: session.to_owned(),
             state: shown.state,
             held_reason: shown.held.map(str::to_owned),
-            outcome_code: matches!(
-                shown.state,
-                MessageState::Failed | MessageState::Interrupted
-            )
-            .then(|| FailureClass::from_error_code(code))
-            .flatten()
-            .map(|class| class.as_str().to_owned()),
+            outcome_code: outcome_code(shown.state, code).map(str::to_owned),
             waiting_for_person: shown.waiting_for_person,
             attempt: at(message, "attempt")
                 .and_then(|attempt| u32::try_from(attempt).ok())
@@ -131,8 +163,9 @@ impl RuntimeControl {
             retry_cause: message
                 .and_then(|message| message["retry_cause"].as_str())
                 .map(str::to_owned),
-            notice_open: attempt.is_some_and(|attempt| attempt["notice_open"] == true),
-            can_retry: message.is_some_and(|message| !retry::self_started(message))
+            notice_open: attempt.is_some_and(|attempt| attempt["notice_open"] == true) && !internal,
+            can_retry: message.is_some()
+                && !internal
                 && !input.as_goal
                 && matches!(
                     shown.state,
@@ -151,9 +184,7 @@ impl RuntimeControl {
             started_at: at(attempt, "started_at"),
             finished_at: at(attempt, "finished_at").or(at(message, "cancelled_at")),
             input,
-            origin: message
-                .and_then(|message| message["origin"].as_str())
-                .map(str::to_owned),
+            origin: origin.map(str::to_owned),
             // Where it was placed: sent to wait for the turn to end, or
             // waiting behind a turn or an earlier message all the same.
             intent: if message.is_some_and(|message| message["hold_for_turn_end"] == true)
@@ -211,12 +242,12 @@ impl RuntimeControl {
         }
         let id = required(row, "workspace_id")?;
         let stored: Vec<(Option<Value>, Option<Value>)> = sqlx::query_as("WITH newest AS (SELECT queue_id FROM zuse_rust_task_command_queue WHERE workspace_id=$1 AND session_id=$2 AND (state<>'deleted' OR (cancelled_at IS NOT NULL AND ciphertext<>'')) ORDER BY state IN ('queued','carried') DESC,created_at DESC,queue_id DESC LIMIT $3+(SELECT count(*) FROM zuse_rust_task_command_queue WHERE workspace_id=$1 AND session_id=$2 AND state IN ('queued','carried'))),
-             unrun AS (SELECT q.queue_id FROM zuse_rust_task_command_queue q JOIN zuse_rust_task_command_execution e ON e.workspace_id=q.workspace_id AND e.command_id=q.claimed_command_id WHERE q.workspace_id=$1 AND q.session_id=$2 AND q.state<>'deleted' AND e.state IN ('failed','outcome-unknown') AND (e.notice_open OR e.started_at IS NULL) ORDER BY q.created_at DESC,q.queue_id DESC LIMIT $4),
+             unrun AS (SELECT q.queue_id FROM zuse_rust_task_command_queue q JOIN zuse_rust_task_command_execution e ON e.workspace_id=q.workspace_id AND e.command_id=q.claimed_command_id WHERE q.workspace_id=$1 AND q.session_id=$2 AND q.state<>'deleted' AND e.state IN ('failed','outcome-unknown') AND (e.notice_open OR e.started_at IS NULL) AND (q.origin IS NULL OR q.origin<>ALL($5)) ORDER BY q.created_at DESC,q.queue_id DESC LIMIT $4),
              kept AS (SELECT * FROM zuse_rust_task_command_queue WHERE workspace_id=$1 AND session_id=$2 AND queue_id IN (SELECT queue_id FROM newest UNION SELECT queue_id FROM unrun)),
              earlier AS (SELECT * FROM zuse_rust_task_command_execution e WHERE workspace_id=$1 AND session_id=$2 AND message_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM zuse_rust_task_command_queue q WHERE q.workspace_id=e.workspace_id AND q.session_id=e.session_id AND (q.message_id=e.message_id OR q.claimed_command_id=e.command_id)) ORDER BY created_at DESC,command_id DESC LIMIT $3)
              SELECT to_jsonb(k),to_jsonb(e) FROM kept k LEFT JOIN zuse_rust_task_command_execution e ON e.workspace_id=k.workspace_id AND e.command_id=k.claimed_command_id
              UNION ALL SELECT NULL,to_jsonb(earlier) FROM earlier")
-            .bind(id).bind(session).bind(RECENT_FINISHED as i64).bind(MAX_READ as i64).fetch_all(&mut **tx).await?;
+            .bind(id).bind(session).bind(RECENT_FINISHED as i64).bind(MAX_READ as i64).bind(&zuse_protocol::messages::origin::INTERNAL[..]).fetch_all(&mut **tx).await?;
         let first = stored
             .iter()
             .filter_map(|(message, _)| message.as_ref())

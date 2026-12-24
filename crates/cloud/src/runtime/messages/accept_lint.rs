@@ -85,6 +85,8 @@ const ALLOWED: &[(&str, &[(&str, &str)])] = &[
             ("runtime/messages/accept.rs", "send_waiting_now_tx"),
             // The same join, for a message whose settings are not taken over.
             ("runtime/messages/accept.rs", "join_keeping_settings_tx"),
+            // And for one that waited until the turn could be joined.
+            ("runtime/messages/promote.rs", "join_waiting_tx"),
             // Edits, moves and removals of a message that waits.
             ("runtime/task_commands/admission.rs", "control_tx"),
         ],

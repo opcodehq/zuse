@@ -28,10 +28,19 @@ const KEEPS: &str = "messageRedeliveryGeneration";
 /// Whether an attempt that ended with this code may have done part of its work.
 fn cut_off(cause: Option<&str>) -> bool {
     use FailureClass::*;
+    if cause == Some(transitions::UNSENT) {
+        return false;
+    }
     !matches!(
         FailureClass::from_error_code(cause),
-        Some(NotStarted | ModelCapacity | CliModelUnsupported | AuthFailed | UnsupportedInput)
-            | None
+        Some(
+            NotStarted
+                | ModelCapacity
+                | CliModelUnsupported
+                | AuthFailed
+                | UnsupportedInput
+                | Stopped
+        ) | None
     )
 }
 
@@ -40,8 +49,11 @@ fn cut_off(cause: Option<&str>) -> bool {
 /// all hold:
 /// 1. the computer was lost under it ([`LOST`]): not the agent's failure, not
 ///    a person's Stop;
-/// 2. it provably did nothing: it never reported running, and never said it
-///    had acted. A turn that ran is not proof, whatever it last said of
+/// 2. it provably did nothing: it never reported running, and the runtime that
+///    took it vouches that it had not acted (`acted` false). Released runtimes
+///    up to 0.29.4 start their agent before the server hears of it, so of what
+///    they took nobody knows, whatever software the computer comes back on. A
+///    turn that ran is not proof either, whatever it last said of
 ///    `acted`: the report that says it acted can be lost with the computer,
 ///    and nothing makes the computer wait for the server's answer before its
 ///    agent's first tool call. Running again what acted could do it twice;
@@ -50,22 +62,44 @@ fn cut_off(cause: Option<&str>) -> bool {
 ///    ([`Origin::SelfStarted`]) is that computer's to start again, and nobody
 ///    else's: sent from here it would run beside the one the computer starts.
 ///
-/// Otherwise it stays interrupted and shows Retry. [`retry_lost_tx`] applies
+/// One exception, to 1 and 2 only: a worker thread's report to its Intern
+/// ([`Origin::Report`]) runs again when its computer was lost, also mid-turn,
+/// and when it ended without starting, whatever the cause. Every other sender
+/// is there to ask: a person sees Retry, an Intern hears how its own message
+/// to a thread ended. Nobody is asked about a report, so without this the
+/// Intern would never hear that its thread finished. What the cut-off turn
+/// already did may be done twice; the next attempt is told that it was cut
+/// off and has the conversation up to there. Not a rule for other messages.
+///
+/// Otherwise it stays interrupted and shows Retry. [`ended_tx`] applies
 /// this in the transaction that ends the attempt, so an interrupted message
 /// anyone reads is one that is not retried by itself.
 ///
-/// [`retry_lost_tx`]: RuntimeControl::retry_lost_tx
+/// [`ended_tx`]: RuntimeControl::ended_tx
 pub(in crate::runtime) fn due(message: &Value, attempt: &Value) -> bool {
-    let lost = matches!(
+    unheard(message, attempt) && message["attempt"].as_i64().unwrap_or(1) <= AUTOMATIC
+}
+/// [`due`], without its limit.
+fn unheard(message: &Value, attempt: &Value) -> bool {
+    let ended = matches!(
         attempt["state"].as_str(),
         Some("failed" | "outcome-unknown")
-    ) && attempt["error_code"]
+    );
+    let lost = attempt["error_code"]
         .as_str()
         .is_some_and(|code| LOST.contains(&code));
-    let did_nothing = attempt["started_at"].is_null() && attempt["acted"] != true;
-    lost && did_nothing
-        && message["attempt"].as_i64().unwrap_or(1) <= AUTOMATIC
+    let never_ran = attempt["started_at"].is_null();
+    ended
         && !self_started(message)
+        && if report(message) {
+            lost || (never_ran && attempt["acted"] != true)
+        } else {
+            lost && never_ran && attempt["acted"] == false
+        }
+}
+/// The stored message is a worker thread's report to its Intern.
+fn report(message: &Value) -> bool {
+    message["origin"] == Origin::Report.as_str()
 }
 /// The stored message is a turn its computer started itself.
 pub(in crate::runtime) fn self_started(message: &Value) -> bool {
@@ -113,7 +147,10 @@ impl RuntimeControl {
     ) -> Result<SentAs, ApiError> {
         let id = required(message, "message_id")?;
         let attempt = message["attempt"].as_i64().unwrap_or(1);
-        let known = attempt <= 1 || self.retries_messages(workspace);
+        // One a Stop took back no computer has seen: it keeps its id.
+        let known = attempt <= 1
+            || self.retries_messages(workspace)
+            || message["retry_cause"] == transitions::UNSENT;
         Ok(SentAs {
             message_id: if known {
                 id.to_owned()
@@ -127,45 +164,44 @@ impl RuntimeControl {
         })
     }
 
-    /// Send again, as their next attempt, the messages whose computer was lost
-    /// under these commands before they did anything ([`due`]), whoever sent
-    /// them and whatever runtime they were on. Not one a person stopped.
-    /// Returns the commands that were retried.
-    pub(in crate::runtime) async fn retry_lost_tx(
+    /// These attempts ended, and this is what comes of it: the message runs
+    /// again by itself ([`due`]), or the Intern whose thread it was hears how
+    /// it ended. Every end passes here, whoever wrote it, in the transaction
+    /// that did (`messages/writers_lint.rs`). A message in a queue a person
+    /// paused is left alone, but a report waits there until the queue goes on.
+    pub(in crate::runtime) async fn ended_tx(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         workspace: &Value,
         commands: &[String],
         now: i64,
-    ) -> Result<Vec<String>, ApiError> {
+    ) -> Result<(), ApiError> {
         if commands.is_empty() {
-            return Ok(vec![]);
+            return Ok(());
         }
         let id = required(workspace, "workspace_id")?;
         // In the order they were sent: each takes its place behind the ones
         // sent before it that wait to run again (`transitions::retry_tx`).
-        let ended: Vec<(Value, Value)> = sqlx::query_as("SELECT to_jsonb(q),to_jsonb(e) FROM zuse_rust_task_command_queue q JOIN zuse_rust_task_command_execution e ON e.workspace_id=q.workspace_id AND e.command_id=q.claimed_command_id JOIN zuse_rust_task_command_sessions s ON s.workspace_id=q.workspace_id AND s.session_id=q.session_id WHERE q.workspace_id=$1 AND q.claimed_command_id=ANY($2) AND q.state='claimed' AND s.state='active' AND NOT s.queue_paused ORDER BY q.created_at,q.position,q.queue_id FOR UPDATE OF q")
-            .bind(id).bind(commands).fetch_all(&mut **tx).await?;
-        let mut retried = vec![];
-        for (message, _) in ended
-            .iter()
-            .filter(|(message, attempt)| due(message, attempt))
-        {
+        let ended: Vec<(Value, Value)> = sqlx::query_as("SELECT to_jsonb(q),to_jsonb(e) FROM zuse_rust_task_command_queue q JOIN zuse_rust_task_command_execution e ON e.workspace_id=q.workspace_id AND e.command_id=q.claimed_command_id JOIN zuse_rust_task_command_sessions s ON s.workspace_id=q.workspace_id AND s.session_id=q.session_id WHERE q.workspace_id=$1 AND q.claimed_command_id=ANY($2) AND q.state='claimed' AND s.state='active' AND (NOT s.queue_paused OR q.origin=$3) ORDER BY q.created_at,q.position,q.queue_id FOR UPDATE OF q")
+            .bind(id).bind(commands).bind(Origin::Report.as_str()).fetch_all(&mut **tx).await?;
+        for (message, attempt) in &ended {
             let session = required(message, "session_id")?;
-            if self
-                .again_tx(tx, workspace, session, message, now)
-                .await?
-                .is_err()
-            {
-                continue;
+            let again = due(message, attempt)
+                && self
+                    .again_tx(tx, workspace, session, message, now)
+                    .await?
+                    .is_ok();
+            if again {
+                tracing::info!(workspace = %id, attempt = message["attempt"].as_i64().unwrap_or(1) + 1, "Interrupted message runs again");
+                self.enqueue_task_drain_tx(tx, workspace, session, now)
+                    .await?;
+                self.message_changed_tx(tx, workspace, session, now).await?;
+            } else if report(message) && unheard(message, attempt) {
+                let reference = reference(required(message, "message_id")?);
+                tracing::error!(workspace = %id, %reference, "An Intern was not told how its thread ended: the report failed too often");
             }
-            tracing::info!(workspace = %id, attempt = message["attempt"].as_i64().unwrap_or(1) + 1, "Interrupted message runs again");
-            retried.push(required(message, "claimed_command_id")?.to_owned());
-            self.enqueue_task_drain_tx(tx, workspace, session, now)
-                .await?;
-            self.message_changed_tx(tx, workspace, session, now).await?;
         }
-        Ok(retried)
+        self.queue_intern_reports_tx(tx, id, commands, now).await
     }
 
     /// The message waits once more as its next attempt, holding its files. The
@@ -276,6 +312,8 @@ mod tests {
             Some("not_started"),
             Some("auth_failed"),
             Some("model_capacity"),
+            Some(transitions::STOPPED),
+            Some(transitions::UNSENT),
             None,
         ] {
             assert!(!cut_off(cause), "{cause:?}");
@@ -286,7 +324,8 @@ mod tests {
     }
 
     /// I4, every combination: by itself only after a lost attempt that did
-    /// nothing, at most three times.
+    /// nothing, at most three times. A report also after a lost attempt that
+    /// worked, and after any that never started.
     #[test]
     fn a_message_runs_again_by_itself_only_when_its_lost_attempt_did_nothing() {
         let states = ["failed", "outcome-unknown", "cancelled", "completed"];
@@ -307,7 +346,7 @@ mod tests {
                             seen += 1;
                             let lost = matches!(state, "failed" | "outcome-unknown")
                                 && code.is_some_and(|code| LOST.contains(&code));
-                            let did_nothing = started.is_none() && acted != Some(true);
+                            let never_ran = started.is_none();
                             let attempted = json!({"state":state,"error_code":code,"acted":acted,"started_at":started});
                             assert!(
                                 !due(
@@ -319,10 +358,20 @@ mod tests {
                             assert_eq!(
                                 due(
                                     &json!({"attempt":attempt,"origin":"automation"}),
-                                    &json!({"state":state,"error_code":code,"acted":acted,"started_at":started}),
+                                    &attempted
                                 ),
-                                lost && did_nothing && attempt < 4,
+                                lost && never_ran && acted == Some(false) && attempt < 4,
                                 "{state} {code:?} acted={acted:?} started={started:?} attempt {attempt}"
+                            );
+                            // The one exception: nobody can be asked to send
+                            // a worker's report again.
+                            let ended = matches!(state, "failed" | "outcome-unknown");
+                            assert_eq!(
+                                due(&json!({"attempt":attempt,"origin":"report"}), &attempted),
+                                ended
+                                    && (lost || (never_ran && acted != Some(true)))
+                                    && attempt < 4,
+                                "report: {state} {code:?} acted={acted:?} started={started:?} attempt {attempt}"
                             );
                         }
                     }

@@ -1,6 +1,8 @@
 //! Direct Boxd gRPC-web adapter, compatible with SDK 0.2.14.
 //! No mutation retries: allocation/command outcomes belong to the leased reconciler.
-use super::{ExecResult, Machine, MachineState, ProviderError, boxd_wire as wire};
+use super::{
+    ExecResult, Machine, MachineState, ProviderError, boxd_wire as wire, transport::beginning,
+};
 use futures::StreamExt;
 use prost::Message;
 use serde::Deserialize;
@@ -317,7 +319,10 @@ impl Boxd {
         match response.status().as_u16() {
             200 => {}
             401 | 403 => return Err(ProviderError::Rejected),
-            429 => return Err(ProviderError::RateLimited),
+            429 => {
+                refused("token", &beginning(response).await);
+                return Err(ProviderError::RateLimited);
+            }
             _ => return Err(ProviderError::Unavailable),
         }
         #[derive(Deserialize)]
@@ -393,12 +398,21 @@ impl Boxd {
             check_status(
                 status.parse().map_err(|_| ProviderError::InvalidResponse)?,
                 mutation,
-            )?;
+            )
+            .inspect_err(|error| {
+                if *error == ProviderError::RateLimited {
+                    let said = response.headers().get("grpc-message");
+                    refused(method, said.and_then(|v| v.to_str().ok()).unwrap_or(""));
+                }
+            })?;
         }
         match response.status().as_u16() {
             200 => {}
             401 | 403 => return Err(ProviderError::Rejected),
-            429 => return Err(ProviderError::RateLimited),
+            429 => {
+                refused(method, &beginning(response).await);
+                return Err(ProviderError::RateLimited);
+            }
             _ => {
                 return Err(if mutation {
                     ProviderError::OutcomeUnknown
@@ -425,6 +439,9 @@ impl Boxd {
             }
         })?;
         parse_frames(&body, header_status, mutation).map_err(|error| {
+            if error == ProviderError::RateLimited {
+                refused(method, &trailer_message(&body));
+            }
             if mutation && error == ProviderError::InvalidResponse {
                 ProviderError::OutcomeUnknown
             } else {
@@ -938,6 +955,31 @@ async fn read_body(response: reqwest::Response, limit: usize) -> Result<Vec<u8>,
         body.extend_from_slice(&chunk);
     }
     Ok(body)
+}
+fn trailer_message(body: &[u8]) -> String {
+    let body = String::from_utf8_lossy(body);
+    let said = body
+        .split_once("grpc-message:")
+        .map_or("", |(_, said)| said);
+    said.split("\r\n").next().unwrap_or("").to_owned()
+}
+#[cfg(test)]
+#[test]
+fn a_refused_create_keeps_the_providers_words_for_the_log() {
+    let mut body = frame(b"grpc-status: 8\r\ngrpc-message: no%20room\r\n");
+    body[0] = 0x80;
+    assert_eq!(
+        parse_frames(&body, None, true),
+        Err(ProviderError::RateLimited)
+    );
+    assert_eq!(
+        super::transport::refusal(&trailer_message(&body)),
+        "no room"
+    );
+}
+/// Without the provider's words "no room" and "too many requests" look alike.
+fn refused(method: &str, said: &str) {
+    tracing::warn!(method, said = %super::transport::refusal(said), "Provider refuses for now");
 }
 fn frame(message: &[u8]) -> Vec<u8> {
     let mut bytes = Vec::with_capacity(message.len() + 5);

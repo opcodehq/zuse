@@ -251,6 +251,119 @@ async fn workload_vault_is_encrypted_scoped_versioned_and_recipient_fenced() {
     admin.close().await;
 }
 // Use the real sealing path, live runtime fence and durable inference ledger.
+/// A computer keeps one connection for hours and renews its credential every
+/// few minutes. What it may do on that connection follows from the computer
+/// as it is now, not from the credential the connection was opened with.
+async fn credits_follow_the_computer_not_the_opening_of_its_connection(
+    state: &crate::routes::AppState,
+    pool: &PgPool,
+    token: &str,
+    now: i64,
+) {
+    use zuse_protocol::cloud_gateway::{InferenceReply, InferenceRequest};
+    let ask_on =
+        async |computer: &str, operation: &str, opened: i64, generation: i64| -> (u16, String) {
+            let channel = crate::gateway::Grant {
+                workspace: computer.into(),
+                generation,
+                epoch: 1,
+                runtime: true,
+                protocol: zuse_protocol::cloud_gateway::RUST_PROTOCOL.into(),
+                actor: "owner".into(),
+                permission: "edit".into(),
+                expires_at: opened + 15 * 60_000,
+            };
+            let request: InferenceRequest = serde_json::from_value(json!({
+                "id":"r1","token":token,"operation":operation,"headers":{},
+                "body":{"model":"fixture/model","stream":true,"input":"x","max_output_tokens":10}
+            }))
+            .unwrap();
+            let replies = Arc::new(std::sync::Mutex::new(Vec::<InferenceReply>::new()));
+            let seen = replies.clone();
+            let control = state.runtime.clone().unwrap();
+            crate::inference::relay::serve(control, channel, request, move |reply| {
+                seen.lock().unwrap().push(reply);
+                async { true }
+            })
+            .await;
+            let replies = replies.lock().unwrap();
+            let body = replies.iter().flat_map(|r| r.data.clone()).collect();
+            let status = replies.iter().find_map(|reply| reply.status);
+            (status.unwrap(), String::from_utf8(body).unwrap())
+        };
+    let ask = async |operation: &str, opened: i64, generation: i64| {
+        ask_on("computer", operation, opened, generation).await
+    };
+    let set = async |sql: &str| {
+        sqlx::query(&format!(
+            "UPDATE api_cloud_workspaces SET {sql} WHERE workspace_id='computer'"
+        ))
+        .execute(pool)
+        .await
+        .unwrap();
+    };
+    const MINUTE: i64 = 60_000;
+    // Opened just now, and long ago with the credential renewed since.
+    for minutes in [0, 14, 16, 600] {
+        let (status, body) = ask("models", now - minutes * MINUTE, 1).await;
+        assert_eq!(status, 200, "{minutes} minutes: {body}");
+    }
+    // One turn asks its model again and again. Its requests all get as far as
+    // billing, which this fixture has off, on both sides of the 15 minutes.
+    for minutes in [13, 14, 15, 16, 17] {
+        let (_, body) = ask("responses", now - minutes * MINUTE, 1).await;
+        assert!(
+            body.contains("cloud_billing_writes_disabled"),
+            "{minutes} minutes: {body}"
+        );
+    }
+    sqlx::query("DELETE FROM zuse_inference_requests")
+        .execute(pool)
+        .await
+        .unwrap();
+    // A connection that a newer start of the computer has replaced.
+    assert_eq!(ask("models", now, 2).await.0, 401);
+    // Another computer's connection, with the same numbers as this one's.
+    sqlx::query("INSERT INTO api_cloud_workspaces SELECT (jsonb_populate_record(w,'{\"workspace_id\":\"neighbour\"}')).* FROM api_cloud_workspaces w WHERE workspace_id='computer'")
+        .execute(pool)
+        .await
+        .unwrap();
+    for operation in ["models", "responses"] {
+        let (status, body) = ask_on("neighbour", operation, now, 1).await;
+        assert_eq!(status, 403, "{operation}: {body}");
+        assert!(
+            body.contains("inference_gateway_computer_mismatch"),
+            "{body}"
+        );
+    }
+    sqlx::query("DELETE FROM api_cloud_workspaces WHERE workspace_id='neighbour'")
+        .execute(pool)
+        .await
+        .unwrap();
+    // The computer as it is now decides, however new the connection is.
+    for (gone, back) in [
+        (
+            "request_config=jsonb_set(request_config,'{runtimeCredentialExpiresAtMs}','1')",
+            format!("request_config=jsonb_set(request_config,'{{runtimeCredentialExpiresAtMs}}','{}')", now + 60 * MINUTE),
+        ),
+        (
+            "request_config=request_config||jsonb_build_object('test_hash',runtime_credential_hash),runtime_credential_hash=NULL",
+            "runtime_credential_hash=request_config->>'test_hash',request_config=request_config-'test_hash'".into(),
+        ),
+        ("desired_state='deleted'", "desired_state='ready'".into()),
+        (
+            "request_config=jsonb_set(request_config,'{gatewayEpoch}','2')",
+            "request_config=jsonb_set(request_config,'{gatewayEpoch}','1')".into(),
+        ),
+    ] {
+        set(gone).await;
+        let (status, body) = ask("models", now, 1).await;
+        assert_eq!(status, 401, "{gone}: {body}");
+        set(&back).await;
+        assert_eq!(ask("models", now, 1).await.0, 200, "{back}");
+    }
+}
+
 async fn exercise_inference_grant(
     control: RuntimeControl,
     pool: &PgPool,
@@ -419,6 +532,7 @@ async fn exercise_inference_grant(
     .unwrap()
     .0;
     assert_eq!(data["data"][0]["id"], "fixture/model");
+    credits_follow_the_computer_not_the_opening_of_its_connection(&state, pool, token, now).await;
     headers.insert("x-zuse-request-id", "attributed".parse().unwrap());
     let body =
         json!({"model":"fixture/model","stream":true,"input":"fixture","max_output_tokens":10});

@@ -34,6 +34,7 @@ pub(super) struct NewRow {
     message_id: String,
     input: wire::Input,
     hold_for_turn_end: bool,
+    joins_turn: bool,
     origin: Origin,
 }
 
@@ -279,6 +280,7 @@ impl QueueStore for PgQueue<'_, '_> {
                 actor_id: &self.access.actor.account_id,
                 actor: authorized_actor(self.access),
                 hold_for_turn_end: row.hold_for_turn_end,
+                joins_turn: row.joins_turn,
                 ciphertext,
                 origin: Some(row.origin.as_str()),
                 now: self.now,
@@ -325,8 +327,10 @@ impl QueueStore for PgQueue<'_, '_> {
 
 impl RuntimeControl {
     /// A person sent a waiting message now and the running turn can't take
-    /// it: it is the next one. The turn is left alone. Sending is what
-    /// resumes a paused queue, or the message would not run after the turn.
+    /// it, or can't yet: it is the first of those that wait, and joins as
+    /// soon as the turn can be joined. The turn is left alone. Sending is
+    /// what resumes a paused queue, or the message would not run after the
+    /// turn.
     pub(in crate::runtime) async fn send_next_tx(
         &self,
         tx: &mut Transaction<'_, Postgres>,
@@ -336,14 +340,46 @@ impl RuntimeControl {
         queue_id: &str,
         now: i64,
     ) -> Result<(), ApiError> {
-        let mut queue = PgQueue::new(self, tx, workspace, access, session, now);
-        queue.move_to(queue_id, 0).await?;
-        queue.set_paused(false).await?;
+        self.first_in_queue_tx(tx, workspace, access, session, queue_id, now)
+            .await?;
+        self.resume_queue_tx(tx, workspace, session, now).await?;
         let id = required(workspace, "workspace_id")?;
-        transitions::hold_first_tx(&mut **tx, id, session, None, now).await?;
-        self.evaluate_tx(tx, workspace, now).await?;
-        self.enqueue_task_drain_tx(tx, workspace, session, now)
-            .await
+        transitions::joins_tx(&mut **tx, id, session, queue_id).await
+    }
+    /// Put a waiting message before all others that wait.
+    pub(in crate::runtime) async fn first_in_queue_tx(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        workspace: &Value,
+        access: &Access,
+        session: &str,
+        queue_id: &str,
+        now: i64,
+    ) -> Result<(), ApiError> {
+        PgQueue::new(self, tx, workspace, access, session, now)
+            .move_to(queue_id, 0)
+            .await?;
+        Ok(())
+    }
+    /// Stop pauses the queue so it cannot run on by itself. A new message is
+    /// the deliberate action that resumes it, as in a chat on this device; no
+    /// app offers another way to resume. True when this resumed it.
+    pub(in crate::runtime) async fn resume_queue_tx(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        workspace: &Value,
+        session: &str,
+        now: i64,
+    ) -> Result<bool, ApiError> {
+        let id = required(workspace, "workspace_id")?;
+        let resumed = sqlx::query("UPDATE zuse_rust_task_command_sessions SET queue_paused=false WHERE workspace_id=$1 AND session_id=$2 AND queue_paused")
+            .bind(id).bind(session).execute(&mut **tx).await?;
+        if resumed.rows_affected() == 0 {
+            return Ok(false);
+        }
+        sqlx::query("INSERT INTO zuse_rust_account_event_outbox(owner_id,kind,resource_id,workspace_id,payload,created_at) VALUES($1,'task-command-queue',$2,$3,'{\"commandAdmissionVersion\":2,\"paused\":false}'::jsonb,$4)")
+            .bind(required(workspace, "account_id")?).bind(session).bind(id).bind(now).execute(&mut **tx).await?;
+        Ok(true)
     }
     pub(in crate::runtime) async fn task_queue_action_tx(
         &self,
@@ -373,13 +409,14 @@ impl RuntimeControl {
                 message_id,
                 input,
                 hold_for_turn_end,
-                ..
+                join_turn,
             } => {
                 let row = NewRow {
                     queue_id: queue_id.clone(),
                     message_id: message_id.clone(),
                     input: input.clone(),
                     hold_for_turn_end: *hold_for_turn_end,
+                    joins_turn: *join_turn,
                     origin,
                 };
                 chat_queue::queue(queue, row)
@@ -572,6 +609,11 @@ impl RuntimeControl {
                             return Err(error("cloud_task_steer_turn_required"));
                         }
                     }
+                    if current.is_some() && self.turn_stops_tx(tx, id, session).await? {
+                        // Whatever joins a turn that is being stopped is lost
+                        // with it: this one is the next turn.
+                        return Err(error("cloud_task_steer_turn_changed"));
+                    }
                     if let Some(turn) = current {
                         // A steer is only its text.
                         if !input.attachments.is_empty() || !input.computer_files.is_empty() {
@@ -700,6 +742,7 @@ impl chat_queue::scenarios::Fixture for PgQueue<'_, '_> {
             message_id: id.clone(),
             input: Self::edit(text, attachments),
             hold_for_turn_end: false,
+            joins_turn: false,
             origin: Origin::App,
         };
         (id, row)

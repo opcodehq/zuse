@@ -13,14 +13,29 @@ const QUEUE_HELD: [&str; 4] = [
     QUEUE_REVIEW_REQUIRED,
 ];
 
-/// A turn that has not ended. A steer joins a live run on the control lane;
-/// once its own inference starts it occupies the conversation like a run.
-const TURN_RUNNING: &str = "SELECT EXISTS(SELECT 1 FROM zuse_rust_task_command_execution e JOIN zuse_rust_mailbox_commands c USING(workspace_id,command_id) WHERE e.workspace_id=$1 AND e.session_id=$2 AND ((c.lane LIKE 'task-execution:%' AND e.state IN ('queued','starting','running','waiting-input')) OR (c.lane='task-control:'||e.session_id AND c.envelope->>'kind'='zuse.session.steer' AND e.message_id IS NOT NULL AND e.state IN ('starting','running','waiting-input'))))";
+/// A turn that has not ended. A message sent into it counts from the moment
+/// it is sealed: its turn may be over when the computer gets it, and then it
+/// is the next one by itself.
+const TURN_RUNNING: &str = "SELECT EXISTS(SELECT 1 FROM zuse_rust_task_command_execution e JOIN zuse_rust_mailbox_commands c USING(workspace_id,command_id) WHERE e.workspace_id=$1 AND e.session_id=$2 AND e.state IN ('queued','starting','running','waiting-input') AND (c.lane LIKE 'task-execution:%' OR (c.lane='task-control:'||e.session_id AND c.envelope->>'kind'='zuse.session.steer' AND e.message_id IS NOT NULL)))";
+
+/// Whether `q` was typed in one of our apps, by the sender recorded with it.
+/// Only such a message can join a turn, so only another one holds it up;
+/// what a chat app, a pull request or a thread sent waits for the turn's end
+/// in its own order. Rows from before the sender was recorded are apps'.
+pub(super) const TYPED: &str = "COALESCE(q.origin,'app') IN ('app','launch')";
+
+/// The waiting message that is looked at next: the first one, and while a
+/// turn runs the first typed one. Nothing behind it passes it.
+pub(super) static FRONT: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+    format!(
+        "SELECT q.queue_id FROM zuse_rust_task_command_queue q WHERE q.workspace_id=$1 AND q.session_id=$2 AND q.state='queued' ORDER BY (NOT {TYPED} AND ({TURN_RUNNING})),q.position,q.queue_id LIMIT 1"
+    )
+});
 
 /// The command a waiting message's attempt is sealed as. A pass repeated over
 /// the same attempt names the same command, a retry the next one. An id too
 /// long to carry the attempt is shortened to its digest.
-pub(super) fn attempt_id(message: &str, attempt: i64) -> String {
+pub(in crate::runtime) fn attempt_id(message: &str, attempt: i64) -> String {
     let id = format!("{message}:{attempt}");
     if id.len() <= 512 {
         id
@@ -61,7 +76,7 @@ impl RuntimeControl {
             revision: job["revision"].as_i64().unwrap_or(0),
         };
         let (id, session) = (job.workspace, job.session);
-        let preview: Option<Value> = sqlx::query_scalar("SELECT to_jsonb(q) FROM zuse_rust_task_command_queue q WHERE workspace_id=$1 AND session_id=$2 AND state='queued' ORDER BY position,queue_id LIMIT 1")
+        let preview: Option<Value> = sqlx::query_scalar(&format!("SELECT to_jsonb(q) FROM zuse_rust_task_command_queue q WHERE workspace_id=$1 AND session_id=$2 AND state='queued' AND queue_id=({})", *FRONT))
             .bind(id).bind(session).fetch_optional(&self.pool).await?;
         let Some(preview) = preview else {
             return self.look_at_sealed(&job, now).await;
@@ -172,7 +187,7 @@ impl RuntimeControl {
         if sharing_changed {
             return Err(error("workspace_sharing_changed"));
         }
-        let first: Option<Value> = sqlx::query_scalar("SELECT to_jsonb(q) FROM zuse_rust_task_command_queue q WHERE workspace_id=$1 AND session_id=$2 AND state='queued' ORDER BY position,queue_id LIMIT 1 FOR UPDATE")
+        let first: Option<Value> = sqlx::query_scalar(&format!("SELECT to_jsonb(q) FROM zuse_rust_task_command_queue q WHERE workspace_id=$1 AND session_id=$2 AND state='queued' AND queue_id=({}) FOR UPDATE", *FRONT))
             .bind(id).bind(session).fetch_optional(&mut **tx).await?;
         let Some(message) = first else {
             return Ok(false);
@@ -180,9 +195,14 @@ impl RuntimeControl {
         if message["queue_id"] != preview["queue_id"]
             || message["revision"] != preview["revision"]
             || message["actor_id"] != preview["actor_id"]
-            || message["actor"]
-                != serde_json::to_value(authorized_actor(author))
-                    .map_err(|_| error("cloud_task_queue_author_changed"))?
+        {
+            // Another pass sent the one looked up, or what is first changed
+            // since: look up that one's author.
+            return Ok(true);
+        }
+        if message["actor"]
+            != serde_json::to_value(authorized_actor(author))
+                .map_err(|_| error("cloud_task_queue_author_changed"))?
         {
             return Err(error("cloud_task_queue_author_changed"));
         }
@@ -197,13 +217,24 @@ impl RuntimeControl {
             .await?;
         let moving = crate::runtime::handoff::fence_tx(tx, id, session, now).await?;
         let asleep = workspace["desired_state"] != "ready";
-        if paused
-            || busy
+        let held = paused
             || opening
             || moving.is_some()
             || asleep
-            || !message["edit_lease_hash"].is_null()
+            || !message["edit_lease_hash"].is_null();
+        if busy
+            && !held
+            && message["joins_turn"] == true
+            && self
+                .join_waiting_tx(tx, workspace, job, &message, author, now)
+                .await?
         {
+            // The next one is looked at now.
+            sqlx::query("UPDATE zuse_rust_task_command_drains SET next_attempt_at=$4,last_error=NULL WHERE workspace_id=$1 AND session_id=$2 AND revision=$3")
+                .bind(id).bind(session).bind(job.revision).bind(now).execute(&mut **tx).await?;
+            return Ok(true);
+        }
+        if held || busy {
             let code = if moving.is_some() {
                 moving
             } else if paused {
@@ -274,6 +305,7 @@ impl RuntimeControl {
         if gone {
             transitions::unsendable_tx(tx, id, &command, retry::FILES_GONE, now).await?;
             tracing::warn!(workspace = %id, "Message failed: its files expired while it waited");
+            self.ended_tx(tx, workspace, &[command], now).await?;
             self.enqueue_task_drain_tx(tx, workspace, session, now)
                 .await?;
             return Ok(true);
@@ -282,6 +314,55 @@ impl RuntimeControl {
         sqlx::query("UPDATE zuse_rust_task_command_drains SET next_attempt_at=$4,last_error=NULL WHERE workspace_id=$1 AND session_id=$2 AND revision=$3")
             .bind(id).bind(session).bind(job.revision).bind(now + 30_000).execute(&mut **tx).await?;
         Ok(true)
+    }
+
+    /// A waiting message that was sent to join the turn joins it. False,
+    /// with nothing left behind, when the turn has not told its id yet
+    /// (`task_commands/progress.rs` asks again as soon as it has) or can't
+    /// take the message: it brings files, or the turn just ended.
+    #[allow(clippy::too_many_arguments)]
+    async fn join_waiting_tx(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        workspace: &Value,
+        job: &Job<'_>,
+        message: &Value,
+        author: &Access,
+        now: i64,
+    ) -> Result<bool, ApiError> {
+        let input = self.open_queue_input(workspace, job.session, message)?;
+        if !input.attachments.is_empty() || !input.computer_files.is_empty() {
+            return Ok(false);
+        }
+        let join = wire::Request {
+            command_id: attempt_id(
+                required(message, "message_id")?,
+                message["attempt"].as_i64().unwrap_or(1),
+            ),
+            session_id: job.session.to_owned(),
+            wake: Default::default(),
+            action: wire::Action::SteerNow {
+                explicit: false,
+                queue_id: required(message, "queue_id")?.to_owned(),
+                revision: message["revision"].as_i64().unwrap_or(1),
+                based_on: None,
+            },
+        };
+        let mut attempt = sqlx::Acquire::begin(&mut **tx).await?;
+        match self
+            .task_queue_action_tx(&mut attempt, workspace, author, &join, Origin::App, now)
+            .await
+        {
+            Ok(_) => {
+                attempt.commit().await?;
+                Ok(true)
+            }
+            Err(refused) if refused.code.starts_with("cloud_task_steer_") => {
+                attempt.rollback().await?;
+                Ok(false)
+            }
+            Err(refused) => Err(refused),
+        }
     }
 }
 

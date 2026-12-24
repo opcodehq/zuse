@@ -62,10 +62,15 @@ pub(in crate::runtime) fn input_of(action: &wire::Action) -> Result<Input, ApiEr
 
 /// The request as a waiting message. One that asked for a turn takes its
 /// message id as its queue id, so the sent bubble becomes its queued row. A
-/// message meant for the running turn becomes the next turn: the computer
-/// that ran it is not there.
+/// message meant for the running turn joins it once it can, or is the next
+/// turn.
 pub(super) fn waiting_form(request: &wire::Request) -> Result<Cow<'_, wire::Request>, ApiError> {
-    let wire::Action::Submit { message_id, .. } = &request.action else {
+    let wire::Action::Submit {
+        message_id,
+        payload,
+        ..
+    } = &request.action
+    else {
         return Ok(Cow::Borrowed(request));
     };
     let input = input_of(&request.action)?;
@@ -78,7 +83,7 @@ pub(super) fn waiting_form(request: &wire::Request) -> Result<Cow<'_, wire::Requ
             message_id: message_id.clone(),
             input,
             hold_for_turn_end: true,
-            join_turn: false,
+            join_turn: matches!(payload, Payload::Steer { .. }),
         },
         wake: Default::default(),
     }))
@@ -272,14 +277,25 @@ impl RuntimeControl {
 /// interrupted although only another message joined it.
 pub(crate) const JOINED: &str = "Another message joined this request while the agent was working on it. Open the chat in Zuse to see the answer.";
 
-/// Whether `command` ended because another message joined its turn, which went
-/// on. Runtimes up to 0.29.4 report the message that was joined interrupted;
-/// that is no restart and must not read as one.
+/// A message another one joined ([`another_joined`]).
+pub(crate) struct Joined {
+    /// The one that joined, whose turn it is now.
+    pub command: String,
+    /// False: its computer has it and has not said yet that its turn is that
+    /// one's. It says so in the next report after the end, so it still may.
+    pub started: bool,
+}
+
+/// The message that joined the turn of `command`, which went on when
+/// `command` ended. Runtimes up to 0.29.4 report the message that was joined
+/// interrupted; that is no restart and no stop, and must not read as one.
+/// `None` once every message that might still join has ended unstarted.
 pub(crate) async fn another_joined(
     pool: &sqlx::PgPool,
     workspace: &str,
     command: &str,
-) -> Result<bool, ApiError> {
-    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM zuse_rust_task_command_execution e JOIN zuse_rust_task_command_execution j ON j.workspace_id=e.workspace_id AND j.session_id=e.session_id JOIN zuse_rust_mailbox_commands c ON c.workspace_id=j.workspace_id AND c.command_id=j.command_id WHERE e.workspace_id=$1 AND e.command_id=$2 AND e.state='cancelled' AND c.envelope->>'kind'='zuse.session.steer' AND c.accepted_at<=e.finished_at AND j.started_at>=e.finished_at)")
-        .bind(workspace).bind(command).fetch_one(pool).await?)
+) -> Result<Option<Joined>, ApiError> {
+    let joined: Option<(String, bool)> = sqlx::query_as("SELECT j.command_id,j.started_at IS NOT NULL FROM zuse_rust_task_command_execution e JOIN zuse_rust_task_command_execution j ON j.workspace_id=e.workspace_id AND j.session_id=e.session_id JOIN zuse_rust_mailbox_commands c ON c.workspace_id=j.workspace_id AND c.command_id=j.command_id WHERE e.workspace_id=$1 AND e.command_id=$2 AND j.command_id<>e.command_id AND e.state='cancelled' AND c.envelope->>'kind'='zuse.session.steer' AND c.accepted_at<=e.finished_at AND (j.started_at>=e.finished_at OR (j.started_at IS NULL AND j.finished_at IS NULL AND j.runtime_generation IS NOT NULL)) ORDER BY j.started_at NULLS LAST,c.accepted_at LIMIT 1")
+        .bind(workspace).bind(command).fetch_optional(pool).await?;
+    Ok(joined.map(|(command, started)| Joined { command, started }))
 }

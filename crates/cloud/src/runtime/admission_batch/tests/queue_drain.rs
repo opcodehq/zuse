@@ -212,30 +212,29 @@ pub(super) async fn exercise(
         )
         .await
         .unwrap();
-    assert_eq!(
-        control
-            .task_command_submit(
-                "crypto",
-                access,
-                request(
-                    "stale-steer",
-                    w::Action::SteerNow {
-                        explicit: false,
-                        queue_id: "q-stale-steer".into(),
-                        revision: 1,
-                        based_on: Some(zuse_protocol::session_commands::CommandBasedOn {
-                            turn_id: Some("old-turn".into()),
-                            frontier: None
-                        })
-                    }
-                ),
-                later
-            )
-            .await
-            .unwrap_err()
-            .code,
-        "cloud_task_steer_turn_changed"
-    );
+    // The turn it names is over and another runs: it is kept, to join when
+    // it is its turn.
+    let kept = control
+        .task_command_submit(
+            "crypto",
+            access,
+            request(
+                "stale-steer",
+                w::Action::SteerNow {
+                    explicit: false,
+                    queue_id: "q-stale-steer".into(),
+                    revision: 1,
+                    based_on: Some(zuse_protocol::session_commands::CommandBasedOn {
+                        turn_id: Some("old-turn".into()),
+                        frontier: None,
+                    }),
+                },
+            ),
+            later,
+        )
+        .await
+        .unwrap();
+    assert_eq!(kept["state"], "queued");
     control
         .task_command_submit(
             "crypto",
@@ -250,6 +249,11 @@ pub(super) async fn exercise(
             ),
             later,
         )
+        .await
+        .unwrap();
+    // The computer took the one that joined into its running turn.
+    sqlx::query("UPDATE zuse_rust_task_command_execution SET state='running' WHERE command_id='steer-current'")
+        .execute(pool)
         .await
         .unwrap();
     let ordinary=serde_json::from_value(json!({"commandId":"ordinary-later","sessionId":"session:crypto","action":{"type":"submit","messageId":"ordinary-mid","payload":{"kind":"run","messageId":"ordinary-mid","request":{"prompt":"Previously accepted future ordinary message","harness":"codex","model":"fixture","cwd":".","sandbox":"workspace-write"}}}})).unwrap();
@@ -327,7 +331,7 @@ pub(super) async fn exercise(
         "ever-leased current Run must terminalize factually before priority may start"
     );
     sqlx::query(
-        "UPDATE zuse_rust_task_command_execution SET state='cancelled' WHERE command_id=$1",
+        "UPDATE zuse_rust_task_command_execution SET state='cancelled' WHERE command_id IN ($1,'steer-current')",
     )
     .bind(&cid)
     .execute(pool)

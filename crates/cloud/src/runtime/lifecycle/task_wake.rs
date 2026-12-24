@@ -201,7 +201,7 @@ impl RuntimeControl {
             use crate::runtime::messages::transitions::Lost;
             let lost =
                 super::backstop::settle_lost_turns_tx(tx, &row, Lost::ForcedAsleep, now).await?;
-            self.retry_lost_tx(tx, &row, &lost, now).await?;
+            self.ended_tx(tx, &row, &lost, now).await?;
         }
         let wake = self.evaluate_tx(tx, &row, now).await?;
         if wake.started() {

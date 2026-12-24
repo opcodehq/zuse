@@ -166,27 +166,42 @@ fn each_message_transition_has_exactly_one_writer() {
         (
             "queue",
             "queued",
-            &["carried_back_tx", "retry_tx", "waiting_tx"],
+            &["carried_back_tx", "retry_tx", "taken_back_tx", "waiting_tx"],
         ),
         (
             "queue",
             "claimed",
-            &["self_started_tx", "sent_at_once_tx", "sent_tx"],
+            &[
+                "self_started_tx",
+                "sent_at_once_tx",
+                "sent_tx",
+                "started_after_all_tx",
+            ],
         ),
         ("queue", "carried", &["carry_tx"]),
         (
             "queue",
             "deleted",
-            &["carried_away_tx", "remove_tx", "tombstone_tx"],
+            &["carried_away_tx", "deleted_tx", "remove_tx", "tombstone_tx"],
         ),
         ("execution", "queued", &["attempt_tx"]),
-        ("execution", "cancelled", &["cancel_tx"]),
-        // The computer's answer and its reports carry the state they name; a
+        (
+            "execution",
+            "cancelled",
+            &[
+                "cancel_tx",
+                "deleted_tx",
+                "started_after_all_tx",
+                "taken_back_tx",
+            ],
+        ),
+        // The computer's answer and its reports carry the state they name, what a
+        // Stop ended depends on whether it was pressed for it, and a
         // turn it started itself begins where it says it is.
         (
             "execution",
             "?",
-            &["delivered_tx", "report_tx", "self_started_tx"],
+            &["delivered_tx", "dropped_tx", "report_tx", "self_started_tx"],
         ),
         ("execution", "outcome-unknown", &["INTERRUPTED"]),
         ("execution", "failed", &["lost_tx", "unsendable_tx"]),
@@ -221,6 +236,51 @@ fn the_check_sees_writes_and_ignores_reads() {
     ] {
         assert!(writes(&read).is_empty(), "{read}");
     }
+}
+
+/// Whoever ends an attempt also says what comes of it: the message runs again
+/// or its Intern hears of it (`retry.rs`, `ended_tx`), or, where nothing can
+/// run again, only the second (`queue_intern_reports_tx`). One that does not
+/// leaves an Intern waiting for good for a thread that is over.
+#[test]
+fn whoever_ends_an_attempt_tells_its_intern() {
+    const ENDS: [&str; 7] = [
+        "dropped_tx(",
+        "lost_tx(",
+        "unsendable_tx(",
+        "cancel_tx(",
+        "deleted_tx(",
+        "delivered_tx(",
+        "report_tx(",
+    ];
+    const TELLS: [&str; 2] = [".ended_tx(", ".queue_intern_reports_tx("];
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut paths = Vec::new();
+    sources(&root, &mut paths);
+    let (mut enders, mut silent) = (0, BTreeSet::new());
+    for path in paths {
+        let file = path.strip_prefix(&root).unwrap().display().to_string();
+        if file == LINT || file == "runtime/messages/transitions.rs" {
+            continue;
+        }
+        let text = std::fs::read_to_string(&path).unwrap();
+        // Calls of the transitions, not of methods that end the same way.
+        let ends = ENDS.iter().any(|end| {
+            text.contains(&format!("transitions::{end}"))
+                || text.contains(&format!(" {end}")) && text.contains("transitions::{")
+        });
+        if ends {
+            enders += 1;
+            if !TELLS.iter().any(|tell| text.contains(tell)) {
+                silent.insert(file);
+            }
+        }
+    }
+    assert!(enders > 6, "found only {enders} files that end attempts");
+    assert!(
+        silent.is_empty(),
+        "these end attempts and tell nobody: {silent:#?}"
+    );
 }
 
 /// I6: a computer is started for a message by the wake rule

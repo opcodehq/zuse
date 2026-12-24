@@ -95,6 +95,7 @@ impl RuntimeControl {
                 actor_id: &actor,
                 actor: None,
                 hold_for_turn_end: false,
+                joins_turn: false,
                 ciphertext: seal("queue", &turn.message_id, input)?,
                 origin: Some(Origin::SelfStarted.as_str()),
                 now,
