@@ -31,6 +31,7 @@ sys.path.insert(0, str(HERE))
 
 import checks  # noqa: E402
 import computer  # noqa: E402
+import evidence  # noqa: E402
 from launch import (API, BIN, DIRECTORY, GUEST, PORT, PROFILE, ROOT, STATE, database_running,  # noqa: E402
                     prepare_database, stop_database, wait_http)
 from services import CHAT_APP, WORKSPACE  # noqa: E402
@@ -299,6 +300,7 @@ def restart_api():
 
 
 def start_stack(disk_sleep=False):
+    shutil.rmtree(STATE / "red", ignore_errors=True)  # where the run before kept its red flows
     log = (STATE / "launch.out").open("w")
     env = {**os.environ, "ZUSE_TEAM_LIVE_SLEEP": "disk" if disk_sleep else "memory"}
     process = subprocess.Popen([sys.executable, str(HERE / "launch.py"), "--no-build", "--api-only"],
@@ -555,6 +557,11 @@ def run_here(flows, args, timings):
                     rows[-1] = (flow, test_of(flow), "failed", seconds,
                                 f"a computer started here stopped the other computers' agents: {SWEPT!r} in "
                                 f"runtime-logs/{sorted(crossed)[0]}.log")
+                if rows[-1][2] in ("failed", "infra"):
+                    try:
+                        print(f"Flow {flow} is red. Its stack is kept in {evidence.keep_all(flow)}", flush=True)
+                    except Exception as error:  # never hides the result it reports on
+                        print(f"Flow {flow} is red. Its stack was not kept: {error}"[:300], flush=True)
         finally:
             if args.keep and group[-1] == flows[-1]:
                 print(f"The stack is still running (launcher pid {stack.pid}); state in {STATE}")
