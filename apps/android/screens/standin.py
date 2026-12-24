@@ -299,7 +299,7 @@ class Api(BaseHTTPRequestHandler):
             if rest == ["gateway", "ticket"]:
                 return self.reply(200, {"wsUrl": f"wss://localhost:28701/v1/cloud/workspaces/w-{chat}/gateway", "workspaceId": "w-" + chat, "protocol": "zuse-workspace-rust-v1",
                                         "rpcProtocol": "zuse-rpc-v1", "generation": 1, "gatewayEpoch": 1, "expiresAt": int(time.time() * 1000) + 15000, "credential": "standin"})
-            if rest[-1] == "model-catalog":
+            if rest and rest[-1] == "model-catalog":
                 if chat == "nolist" and STATE["nolist"]:
                     return self.reply(503, {})
                 # A model the account's agents don't have, so that this list is told from the account's.
