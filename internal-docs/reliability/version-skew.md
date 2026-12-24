@@ -74,10 +74,11 @@ have (#1017).
    preview.11 on; every runtime and app already in the field still rejects
    unknown fields in run commands, grants and bootstrap. The server never
    checks `zuse-additive-wire-v1` before adding a field (no code reads it).
-7. **The old-runtime CI job does not gate anything.** `.github/workflows/cloud.yml`
-   job `old-runtime` runs only on `workflow_dispatch`, is `continue-on-error`,
-   and `infra/cloud/runtime-compat.json` still lists 0.27.8 and 0.26.0 while
-   bases boot 0.28.0 builds.
+7. **The old-runtime CI job gated nothing until 2026-12-24.** It was
+   `continue-on-error`, skipped itself without credentials and listed only 0.27.8
+   and 0.26.0. It now fails its run. It still runs only on `workflow_dispatch`,
+   and its tests never send a command as today's server writes it: with
+   `runtimeBinding` renamed on the wire, 0.29.3 passed all 19.
 
 ## Fixes that worked / fixes that didn't
 
@@ -124,7 +125,7 @@ Did not work, or only partly:
 | SKEW-11 | Frozen `==` versions are never bumped (admission receipt 2, envelope protocol 3, schema/key 1). | `crates/cloud-runtime/src/capabilities.rs` `legacy_receipt_serialization_stays_exact_and_agent_support_is_explicit`; `crates/protocol/src/cloud_commands.rs` `cloud_command_original_v3_aad_and_wire_round_trip`. Grant `protocolVersion` and projection `schema_version` have no pin. | TESTED (partial) |
 | SKEW-12 | A command for a computer that did not name the capability for a new field carries only what the strict types of 0.26 to 0.27 read. Nothing new goes into `RuntimeBinding`, `RuntimeSession` or `CloudSessionCommand` without one. | `crates/cloud/src/runtime/admission_batch/tests/old_computers.rs` `a_runtime_that_reads_commands_strictly_reads_every_command_it_is_sent` (every kind of command, read with a frozen copy of those types) | ADDED |
 | SKEW-13 | New lifecycle actions, mailbox kinds and `SessionCommandPayload` kinds go only to runtimes advertising a capability for them (audit L2, L3). | MISSING. Unit test in `crates/cloud/src/runtime/mailbox.rs`: for a receipt with only the capabilities of the oldest supported runtime, the control-lane filter and lifecycle directive builder emit only the kinds in a frozen fixture list. | MISSING |
-| SKEW-14 | The old-runtime suite runs against the runtimes computers actually boot, and blocks merges that break them. | MISSING. Make `old-runtime` in `.github/workflows/cloud.yml` run on PRs touching `crates/protocol`, `crates/cloud/src/runtime`, `crates/cloud-runtime`, without `continue-on-error`; add a check in `infra/cloud/tests/` that every stable base's runtime sha is in `infra/cloud/runtime-compat.json`. | MISSING |
+| SKEW-14 | The old-runtime suite runs against the runtimes computers actually boot, and blocks merges that break them. | PARTLY. A dispatched run fails when a listed runtime breaks or cannot be downloaded. Missing: run `old-runtime` in `.github/workflows/cloud.yml` on PRs touching `crates/protocol`, `crates/cloud/src/runtime`, `crates/cloud-runtime`; send the old runtime a command written by the current server; add a check in `infra/cloud/tests/` that every stable base's runtime sha is in `infra/cloud/runtime-compat.json`. | MISSING |
 | SKEW-15 | Unknown capability names from a newer runtime are accepted; malformed ones refused. | `crates/cloud/src/runtime_releases.rs` `capability_names_tolerate_unknown_names_but_not_bad_shapes` | TESTED |
 | SKEW-16 | Every `zuse_rust_*` table named in cloud SQL is created by a migration, and no SQL names an `intern` table or column. | `crates/cloud/src/db/sql_names_lint.rs` `sql_names_only_tables_and_columns_the_migrations_create` | ADDED |
 | SKEW-17 | A rename never changes a stored or wire name: renamed types write the pre-rename names and read both. | `crates/protocol/tests/intern_wire_names.rs`; `crates/remote/src/session.rs` dictionary hash test; `crates/cloud/src/runtime/intern_snapshots.rs` `a_snapshot_sealed_before_the_rename_still_opens`; `crates/engine/src/interns/migrate.rs` tests (exact v0.28.6 schema) | ADDED |
