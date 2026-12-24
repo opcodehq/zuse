@@ -6953,8 +6953,12 @@ impl DocHost {
                 request_id,
                 answers,
             } => {
+                // A live run asks again when an answer says nothing.
                 if sessions.respond_input(chat_id, request_id, answers.clone())? {
                     return Ok(Outcome::Applied);
+                }
+                if crate::sessions::says_nothing(answers) {
+                    return Ok(Outcome::rejected("the answer has no text and no option"));
                 }
                 if let Some(outcome) = self
                     .answer_carried_question(sessions, handle, request_id, answers)
