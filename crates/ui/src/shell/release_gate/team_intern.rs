@@ -175,11 +175,14 @@ impl Gate<'_> {
         })
     }
 
-    /// The finished reply to the user's latest message holding `tag`: what
-    /// the agent said after that message, never what was on screen before
-    /// it, and holding `word` (or any text, when it is empty). `Err` says
-    /// what shows instead.
-    pub(super) fn reply_to(&mut self, tag: &str, word: &str) -> Result<String, String> {
+    /// The finished reply to the user's latest message holding `wanted.to`:
+    /// what the agent said after that message, never what was on screen before
+    /// it. `Err` says what shows instead.
+    pub(super) fn reply_to(&mut self, wanted: Reply) -> Result<String, String> {
+        let Reply {
+            to: tag,
+            says: word,
+        } = wanted;
         let shell = self.shell.clone();
         let reply = self.cx.update(|_, cx| {
             let state = shell.read(cx).conversation_state(cx);
@@ -206,16 +209,11 @@ impl Gate<'_> {
         }
     }
 
-    /// Wait for the reply to the message holding `tag` ([`Gate::reply_to`]).
-    pub(super) fn replied(
-        &mut self,
-        expected: &str,
-        tag: &str,
-        word: &str,
-    ) -> Result<String, String> {
+    /// Wait for that reply ([`Gate::reply_to`]).
+    pub(super) fn replied(&mut self, expected: &str, wanted: Reply) -> Result<String, String> {
         let mut last_note = Instant::now();
         self.wait_clean(expected, Duration::from_secs(420), |gate| {
-            let reply = gate.reply_to(tag, word);
+            let reply = gate.reply_to(wanted);
             if let Err(seen) = &reply
                 && last_note.elapsed() > Duration::from_secs(60)
             {
@@ -505,7 +503,13 @@ pub(super) fn queue_and_send_next(gate: &mut Gate) -> Result<String, String> {
             }
         },
     )?;
-    let reply = gate.replied("the Intern answers the queued message", &word, &word)?;
+    let reply = gate.replied(
+        "the Intern answers the queued message",
+        Reply {
+            to: &word,
+            says: &word,
+        },
+    )?;
     gate.note(format!(
         "reply after the queued message: {:?}",
         reply.chars().take(120).collect::<String>()
@@ -601,8 +605,10 @@ pub(super) fn image_message(gate: &mut Gate) -> Result<(), String> {
     gate.note(format!("sent with an image: {sent}"));
     let reply = gate.replied(
         "the Intern answers the message with the image",
-        &format!("Image {nonce}"),
-        "",
+        Reply {
+            to: &format!("Image {nonce}"),
+            says: "",
+        },
     )?;
     gate.note(format!(
         "reply to the image: {:?}",
@@ -684,8 +690,10 @@ pub(super) fn change_model(gate: &mut Gate) -> Result<String, String> {
     gate.note(format!("sent after the model change: {how}"));
     let reply = gate.replied(
         "the Intern answers on the new model",
-        AFTER_MODEL_CHANGE,
-        "switched",
+        Reply {
+            to: AFTER_MODEL_CHANGE,
+            says: "switched",
+        },
     )?;
     gate.note(format!(
         "reply on the new model: {:?}",

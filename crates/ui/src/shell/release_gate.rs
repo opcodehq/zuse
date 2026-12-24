@@ -221,6 +221,16 @@ impl Target {
     }
 }
 
+/// The reply a flow waits for. Two texts side by side are easy to swap, so
+/// they are named.
+#[derive(Clone, Copy)]
+pub(super) struct Reply<'a> {
+    /// Text of the message it answers.
+    pub(super) to: &'a str,
+    /// What it holds; empty takes any reply.
+    pub(super) says: &'a str,
+}
+
 /// One flow's run of the desktop: the window, its state and the engine.
 pub(super) struct Gate<'a> {
     pub(super) flow: &'static str,

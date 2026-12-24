@@ -596,7 +596,13 @@ fn steer(gate: &mut Gate) -> Result<(), String> {
     gate.note(format!(
         "steer shown in the conversation; turn running then: {working}; turn had already replied: {finished_first}"
     ));
-    let reply = gate.replied("the steered turn finishes with a reply", &code, "")?;
+    let reply = gate.replied(
+        "the steered turn finishes with a reply",
+        super::Reply {
+            to: &code,
+            says: "",
+        },
+    )?;
     let reflects = reply.contains(&code);
     gate.note(format!(
         "reply after the steer (has the code word: {reflects}): {:?}",
@@ -635,7 +641,13 @@ fn six_in_order(gate: &mut Gate) -> Result<(), String> {
         ))?;
     }
     gate.note("sent six messages two seconds apart");
-    gate.replied("the last of six messages is answered", &tag(6), "number6")?;
+    gate.replied(
+        "the last of six messages is answered",
+        super::Reply {
+            to: &tag(6),
+            says: "number6",
+        },
+    )?;
     let shown: Vec<usize> = gate
         .sent()
         .iter()
@@ -867,8 +879,10 @@ fn image_while_asleep(
     )?;
     let reply = gate.replied(
         "the computer wakes and the Intern answers the message with the image",
-        &format!("Asleep {nonce}"),
-        "",
+        super::Reply {
+            to: &format!("Asleep {nonce}"),
+            says: "",
+        },
     )?;
     gate.delivered("the message with an image sent while the computer slept")?;
     gate.wait("the Intern's computer is awake again", WAKE_LIMIT, |gate| {

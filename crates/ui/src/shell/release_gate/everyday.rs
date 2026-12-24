@@ -612,6 +612,7 @@ fn worker_thread(gate: &mut Gate, id: &str) -> Result<(), String> {
         opened,
     )?;
     // The result reaches the Intern: its conversation reports the token.
+    let told_before = failures_told(gate)?;
     let mut last_open = Instant::now() - Duration::from_secs(60);
     let reported = gate.wait(
         "the thread's result reaches the Intern's conversation",
@@ -631,12 +632,38 @@ fn worker_thread(gate: &mut Gate, id: &str) -> Result<(), String> {
                 _ => Err(screen.brief()),
             }
         },
-    )?;
+    );
+    // The thread finished, so the Intern must not have read that it failed on
+    // the way: a notice about the result was once taken for a second report,
+    // of a failure. Checked before the result, which that can hide.
+    if let (Some(before), Some(after)) = (told_before, failures_told(gate)?) {
+        gate.expect(
+            "the Intern is never told that the finished thread failed",
+            after == before,
+            format!("told of a failed thread {} times", after - before),
+        )?;
+    } else {
+        gate.note("what the Intern's model was told can't be read here; not checked");
+    }
+    let reported = reported?;
     gate.note(format!(
         "Intern reported: {:?}",
         reported.chars().take(160).collect::<String>()
     ));
     Ok(())
+}
+
+/// How often a model was told so far that a worker thread failed; `None` where
+/// the target has no scripted model to ask.
+fn failures_told(gate: &mut Gate) -> Result<Option<u64>, String> {
+    if target().fault_command.is_none() {
+        return Ok(None);
+    }
+    let printed = gate.fault("failures-told", &[])?;
+    match serde_json::from_str::<Value>(&printed).unwrap_or_default()["times"].as_u64() {
+        Some(times) => Ok(Some(times)),
+        None => Err(gate.failure("the stack counts the failures told", &printed)),
+    }
 }
 
 /// The models flow 24's Intern names, neither the one it runs on itself: a
@@ -958,7 +985,13 @@ fn quiet_through_restart(
     gate.wait(
         "a message after the deploy gets its reply",
         Duration::from_secs(420),
-        |gate| gate.reply_to(&word, &word).map(drop),
+        |gate| {
+            gate.reply_to(Reply {
+                to: &word,
+                says: &word,
+            })
+            .map(drop)
+        },
     )
 }
 
@@ -1011,7 +1044,13 @@ fn slack_chat_answers(
     gate.wait(
         "the Slack chat opens and shows the agent's reply",
         Duration::from_secs(480),
-        |gate| gate.reply_to(nonce, "").map(drop),
+        |gate| {
+            gate.reply_to(Reply {
+                to: nonce,
+                says: "",
+            })
+            .map(drop)
+        },
     )?;
     let again = format!("{nonce}-again");
     let thread = mention["ts"].as_str().unwrap_or_default().to_owned();
@@ -1021,7 +1060,13 @@ fn slack_chat_answers(
     gate.wait(
         "a reply in the Slack thread reaches the same chat and gets an answer",
         Duration::from_secs(420),
-        |gate| gate.reply_to(&again, "").map(drop),
+        |gate| {
+            gate.reply_to(Reply {
+                to: &again,
+                says: "",
+            })
+            .map(drop)
+        },
     )
 }
 
