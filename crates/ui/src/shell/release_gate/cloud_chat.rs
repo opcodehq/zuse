@@ -200,8 +200,10 @@ pub(super) fn start_cloud_chat_on(
         gate,
         &chat,
         "the agent replies to the first message",
-        PROMPT_TAG,
-        "",
+        Reply {
+            to: PROMPT_TAG,
+            says: "",
+        },
     )?;
     gate.note(format!(
         "agent replied {:?}{}",
@@ -215,17 +217,16 @@ pub(super) fn start_cloud_chat_on(
     Ok(chat)
 }
 
-/// Wait for the reply to the message holding `tag` ([`Gate::reply_to`]).
+/// Wait for that reply ([`Gate::reply_to`]).
 fn wait_for_reply(
     gate: &mut Gate,
     chat: &Entity<CloudConversation>,
     expected: &str,
-    tag: &str,
-    word: &str,
+    wanted: Reply,
 ) -> Result<String, String> {
     let chat = chat.clone();
     gate.wait(expected, Duration::from_secs(420), |gate| {
-        gate.reply_to(tag, word).map_err(|seen| {
+        gate.reply_to(wanted).map_err(|seen| {
             gate.cx.update(|_, cx| {
                 let view = chat.read(cx);
                 format!(
@@ -367,8 +368,10 @@ fn reconnects(gate: &mut Gate, chat: &Entity<CloudConversation>) -> Result<(), S
         gate,
         &chat,
         "a message after the reconnect gets its reply",
-        &word,
-        &word,
+        Reply {
+            to: &word,
+            says: &word,
+        },
     )?;
     gate.note(format!(
         "after reconnect the agent replied {:?}",

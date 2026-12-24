@@ -459,10 +459,15 @@ mod tests {
                 .unwrap_or_else(|e| panic!("{name}: {e}"));
         }
         let names = ProviderId::ALL.map(|id| id.as_str()).join("|");
+        // The definition is read only for this schema's constraints. Left
+        // to choose, the planner reads it before it compares the schema, for
+        // every schema, and one that another test is dropping has constraints
+        // whose table is already gone.
         let checks: Vec<String> = sqlx::query_scalar(
-            "SELECT conrelid::regclass::text||'.'||conname FROM pg_constraint \
-             WHERE connamespace=$1::regnamespace AND contype='c' \
-             AND pg_get_constraintdef(oid) ~ $2 ORDER BY 1",
+            "WITH own AS MATERIALIZED (SELECT oid,conrelid,conname FROM pg_constraint \
+             WHERE connamespace=$1::regnamespace AND contype='c') \
+             SELECT conrelid::regclass::text||'.'||conname FROM own \
+             WHERE pg_get_constraintdef(oid) ~ $2 ORDER BY 1",
         )
         .bind(&schema)
         .bind(format!("'({names})'"))

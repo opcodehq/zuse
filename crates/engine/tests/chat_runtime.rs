@@ -843,6 +843,134 @@ async fn review_gated_local_queue_does_not_exclude_update_swap() {
     rig.core.shutdown().await;
 }
 
+/// Ends its turn at once and stays for the next message, noting whether the
+/// chat already says it works when that message reaches it.
+struct StayingHarness {
+    works: Arc<std::sync::OnceLock<zuse_engine::chat_runtime::ChatRuntime>>,
+    seen: Arc<Mutex<Vec<bool>>>,
+}
+
+#[async_trait]
+impl Harness for StayingHarness {
+    fn id(&self) -> HarnessId {
+        HarnessId::Mock
+    }
+    fn display_name(&self) -> &str {
+        "Staying"
+    }
+    fn supports_steering(&self) -> bool {
+        true
+    }
+    fn steering_mode(&self) -> SteeringMode {
+        SteeringMode::StepBoundary
+    }
+    fn reasoning_levels(&self) -> &[ReasoningLevel] {
+        &[ReasoningLevel::Medium]
+    }
+    async fn models(&self) -> Result<Vec<Model>, HarnessError> {
+        Ok(vec![])
+    }
+    async fn run(
+        &self,
+        request: RunRequest,
+        mut controls: RunControls,
+    ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
+        let (works, seen) = (self.works.clone(), self.seen.clone());
+        let (tx, rx) = tokio::sync::mpsc::channel(16);
+        let done = || {
+            Ok(AgentEvent::Done {
+                status: DoneStatus::Completed,
+                result: None,
+                error: None,
+                session_id: Some("staying-session".into()),
+            })
+        };
+        tokio::spawn(async move {
+            let _ = tx
+                .send(Ok(AgentEvent::SessionStarted {
+                    harness: HarnessId::Mock,
+                    model: "mock-1".into(),
+                    tools: vec![],
+                    cwd: request.cwd.clone(),
+                    session_id: "staying-session".into(),
+                    assistant_message_id: uuid::Uuid::new_v4().to_string(),
+                }))
+                .await;
+            let _ = tx.send(done()).await;
+            while let Some(message) = controls.steering.recv().await {
+                let working = works.get().unwrap().turn_in_flight(CHAT);
+                seen.lock().unwrap().push(working);
+                let _ = tx
+                    .send(Ok(AgentEvent::Steered {
+                        assistant_message_id: None,
+                        next_assistant_message_id: Some(uuid::Uuid::new_v4().to_string()),
+                        message_id: message.message_id,
+                    }))
+                    .await;
+                let _ = tx.send(done()).await;
+            }
+        });
+        Ok(futures::stream::unfold(rx, |mut rx| async move {
+            rx.recv().await.map(|event| (event, rx))
+        })
+        .boxed())
+    }
+}
+
+/// INVARIANT SILENT-10: a chat says it works before the agent gets the message.
+/// Said after, "working" hid the question the agent asked at once, which a
+/// shutdown then cancelled, and could outlast a turn that had already ended.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_chat_says_it_works_before_the_agent_gets_the_message() {
+    let dir = tempfile::tempdir().unwrap();
+    let (works, seen) = <(Arc<std::sync::OnceLock<_>>, Arc<Mutex<Vec<bool>>>)>::default();
+    let registry = HarnessRegistry::new();
+    registry.register(Arc::new(StayingHarness {
+        works: works.clone(),
+        seen: seen.clone(),
+    }));
+    let core = EngineCore::assemble_with_profile(
+        EngineProfile::legacy_personal(dir.path(), "owner"),
+        Arc::new(registry),
+        HarnessId::Mock,
+        None,
+    )
+    .expect("engine core assembles");
+    let runtime = &core.chat_runtime;
+    assert!(works.set(runtime.clone()).is_ok());
+    zuse_rpc::memory_client(core.rpc_service())
+        .call(
+            zuse_rpc::methods::MUTATE,
+            serde_json::json!({
+                "op": "createChat",
+                "chatId": CHAT,
+                "deviceId": core.device_id,
+                "cwd": dir.path(),
+                "config": {"harness": "mock", "model": "fixture", "sandbox": "workspace-write"},
+            }),
+        )
+        .await
+        .expect("createChat");
+    core.workspace.rename_chat(CHAT, "Pre-titled").unwrap();
+    for n in 0..5 {
+        let command = mailbox(
+            &format!("run-{n}"),
+            run(&format!("message-{n}"), "go on"),
+            None,
+        );
+        runtime.admit(CHAT, command, None).await.unwrap();
+        runtime.drain(CHAT).await.unwrap();
+        // The first message starts the agent; each later one reaches it.
+        wait_for(
+            || seen.lock().unwrap().len() == n && !runtime.turn_in_flight(CHAT),
+            "the message's turn",
+        )
+        .await;
+    }
+    assert_eq!(*seen.lock().unwrap(), [true; 4]);
+    core.shutdown().await;
+}
+
 /// Asks one question on its first turn and waits for the answer until the
 /// process ends. Every later turn (the answer resuming the conversation)
 /// replies and completes. Records each turn's request.
@@ -1669,6 +1797,77 @@ async fn a_new_turn_ends_a_question_kept_across_a_shutdown() {
         SessionCommandStatus::Rejected
     );
     assert_eq!(asked.requests.lock().unwrap().len(), 2, "one new turn");
+    asked.rig.core.shutdown().await;
+}
+
+/// An answer that says nothing, as released apps send for a clicked option.
+/// A question kept on purpose stays open for a real one. A question that
+/// ended with its computer says why the answer was not used.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_empty_answer_keeps_a_kept_question_and_is_told_to_a_lost_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let asked = restarted_with(dir.path(), vec![question("q1", "Where?")]).await;
+    let runtime = &asked.rig.core.chat_runtime;
+    let empty = |id: &str, request_id: &str| {
+        let answers = vec![zuse_protocol::UserInputAnswer {
+            question_id: "q1".into(),
+            labels: vec!["".into()],
+        }];
+        let request_id = request_id.to_owned();
+        mailbox(
+            id,
+            SessionCommandPayload::RespondInput {
+                request_id,
+                answers,
+            },
+            None,
+        )
+    };
+    let told = || {
+        let entries = asked.rig.entries();
+        let mut parts = entries.iter().flat_map(|entry| &entry.parts);
+        parts.any(|part| {
+            matches!(part, zuse_model::MessagePart::Error { message, .. }
+                if message.starts_with("Your answer was not used"))
+        })
+    };
+    let kept = asked.cards[0].clone();
+    assert_eq!(
+        asked.send(empty("empty", &kept)).await,
+        SessionCommandStatus::Rejected
+    );
+    assert_eq!(input_cards(&asked.rig.entries(), true), [kept.as_str()]);
+    assert!(!told());
+
+    runtime
+        .reopen(CHAT)
+        .unwrap()
+        .doc()
+        .push_message(&SessionMessageEntry {
+            parts: vec![zuse_model::MessagePart::Input {
+                id: "lost-card".into(),
+                request_id: "lost-card".into(),
+                questions: vec![question("q1", "Which?")],
+                resolved: true,
+                answers: Vec::new(),
+            }],
+            id: "lost-turn".into(),
+            role: MessageRole::Assistant,
+            created_at: 1,
+            device_id: asked.rig.core.device_id.clone(),
+            status: Some(zuse_doc::MessageStatus::Aborted),
+            continuation_of: None,
+            duration_ms: None,
+        })
+        .unwrap();
+    assert_eq!(
+        asked.send(empty("late", "lost-card")).await,
+        SessionCommandStatus::Rejected
+    );
+    assert!(told(), "why the answer was not used");
+    assert_eq!(input_cards(&asked.rig.entries(), true), [kept.as_str()]);
+    assert!(runtime.carried_question_message(CHAT).is_some());
+    assert_eq!(asked.requests.lock().unwrap().len(), 1, "nothing ran");
     asked.rig.core.shutdown().await;
 }
 

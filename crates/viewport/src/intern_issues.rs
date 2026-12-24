@@ -559,6 +559,7 @@ impl IssuePanel {
                         queue_position: None,
                     },
                     model: self.intern.config.coordinator_model.clone(),
+                    reasoning: None,
                     // Same fallback as the other delegation paths.
                     base: match values[1].trim() {
                         "" => "HEAD".into(),

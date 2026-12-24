@@ -1334,6 +1334,9 @@ impl PlanUpstream for FixturePlan {
         owner: &str,
         models: &[&str],
     ) -> Result<std::collections::BTreeSet<String>, ApiError> {
+        if owner == "plan-down" {
+            return Err(ApiError::unavailable("boundless_unavailable"));
+        }
         Ok(models
             .iter()
             .filter(|model| owner == "plan-account" && PLAN_COVERED.contains(*model))
@@ -1955,6 +1958,16 @@ async fn plan_only_models_are_offered_and_run_only_on_a_covering_plan() {
         offered("credit-account").await,
         vec![("fixture/model".into(), false)]
     );
+    // Missing because the plan could not be read is not the same as not
+    // offered, and is said.
+    for (owner, count, unread) in [
+        ("plan-down", 1, true),
+        ("credit-account", 1, false),
+        ("plan-account", 2, false),
+    ] {
+        let (models, missing) = inference.offered_now(owner, &[], Placement::Cloud).await;
+        assert_eq!((models.len(), missing), (count, unread), "{owner}");
+    }
     // The workspace model policy still narrows a covering plan's list.
     assert_eq!(
         inference

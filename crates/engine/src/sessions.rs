@@ -75,6 +75,17 @@ pub enum SteerOutcome {
 
 type PendingInputs = Arc<Mutex<HashMap<String, PendingInput>>>;
 
+/// Added to a question asked again because its answer said nothing.
+const ANSWER_WAS_EMPTY: &str = "Your answer arrived empty. Type your answer, or update Zuse.";
+
+/// Whether `answers` hold neither text nor an option, as released apps send
+/// for a clicked option. An agent given that ends its run on it. No answers
+/// at all is something else: the card was dismissed.
+pub(crate) fn says_nothing(answers: &[UserInputAnswer]) -> bool {
+    let mut labels = answers.iter().flat_map(|answer| &answer.labels);
+    !answers.is_empty() && labels.all(|label| label.trim().is_empty())
+}
+
 /// One request waiting for the user's answer.
 struct PendingInput {
     resolver: oneshot::Sender<Vec<UserInputAnswer>>,
@@ -325,8 +336,9 @@ async fn publish_steer(
             row.epoch = epoch;
             row.after_stop = retiring.load(std::sync::atomic::Ordering::Acquire);
             ledger.push_back(row);
-            // Publish Working before the driver can consume and acknowledge
-            // a receipt, including a replay that immediately remains idle.
+            // Publish Working before the driver can take the message: said
+            // later, it could hide the question the agent asks right after,
+            // or outlast a turn that already ended.
             on_admitted.take().unwrap()();
             permit.send(message.take().unwrap());
             true
@@ -1313,6 +1325,12 @@ impl SessionsEngine {
             .map(|carried| carried.message_id)
     }
 
+    /// Whether `request_id` is a question carried in this chat.
+    pub(crate) fn keeps_question(&self, chat_id: &str, request_id: &str) -> bool {
+        let kept = self.inner.journal.carried_question(chat_id);
+        kept.is_some_and(|kept| kept.request_ids.iter().any(|id| id == request_id))
+    }
+
     /// Take the answer to one of the chat's carried questions. Exactly one
     /// caller gets each; every later answer to it finds nothing. The turn
     /// resumes with the one that leaves no `request_ids` open.
@@ -1998,9 +2016,10 @@ impl SessionsEngine {
             // Preparing takes the Interns locks and may read the Drive, so
             // it never runs on a runtime worker.
             let (store, chat) = (interns.clone(), chat_id.to_owned());
+            let message = message_id.clone();
             request = tokio::task::spawn_blocking(move || {
                 store
-                    .prepare_request(&chat, harness_id, &mut request)
+                    .prepare_message(&chat, harness_id, message.as_deref(), &mut request)
                     .map(|()| request)
             })
             .await
@@ -2126,11 +2145,7 @@ impl SessionsEngine {
                         after_stop: false,
                         request: Some(Box::new(request.clone())),
                     },
-                    || {
-                        if harness_id == HarnessId::Zuse {
-                            self.set_status(chat_id, SessionStatus::Working, false);
-                        }
-                    },
+                    || self.set_status(chat_id, SessionStatus::Working, false),
                 )
                 .await?
                     == SteerOutcome::Accepted
@@ -2177,14 +2192,11 @@ impl SessionsEngine {
                     if bootstrap.is_some() {
                         history_sent.store(true, std::sync::atomic::Ordering::Release);
                     }
-                    // Working BEFORE the lastMessageAt bump: both ride the
+                    // Working was said BEFORE the lastMessageAt bump: both ride the
                     // workspace doc from this one peer, so causal order makes it
                     // impossible for an observer to hold [new message, old status]
                     // — that gap read as unseen-with-no-live-run = a phantom
                     // "completed" flash on every remote send (2026-07-31).
-                    if harness_id != HarnessId::Zuse {
-                        self.set_status(chat_id, SessionStatus::Working, false);
-                    }
                     self.inner.note_message(chat_id, &request.prompt);
                     return Ok(run_id);
                 }
@@ -2329,8 +2341,8 @@ impl SessionsEngine {
                 }
                 let permission_chat = secret_chat.clone();
                 let permission_run = permission_run.clone();
-                let (answer_tx, answer_rx) = oneshot::channel();
-                let request_id = new_id();
+                let (answer_tx, mut answer_rx) = oneshot::channel();
+                let mut request_id = new_id();
                 for question in &questions {
                     if let Some(id) = question.id.strip_prefix("private-secret:") {
                         crate::secret_broker::shared().bind(
@@ -2341,13 +2353,12 @@ impl SessionsEngine {
                         );
                     }
                 }
-                lock(&pending).insert(
-                    request_id.clone(),
-                    PendingInput::new(answer_tx, &permission_questions),
-                );
+                let first = PendingInput::new(answer_tx, &permission_questions);
+                let plain = first.plain;
+                lock(&pending).insert(request_id.clone(), first);
                 let _ = engine_tx.send(AgentEvent::InputRequested {
                     request_id: request_id.clone(),
-                    questions,
+                    questions: questions.clone(),
                 });
                 let pending = pending.clone();
                 let engine_tx = engine_tx.clone();
@@ -2355,20 +2366,49 @@ impl SessionsEngine {
                 // answered here, and must not keep the engine alive.
                 let engine = Arc::downgrade(&permission_engine.inner);
                 tokio::spawn(async move {
-                    tokio::select! {
-                        // A dropped resolver stays an error for the harness, as before.
-                        answer = answer_rx => if let Ok(answer) = answer
-                            && let Some(inner) = engine.upgrade()
-                        {
-                            let permission_engine = SessionsEngine { inner };
-                            let mut answer = permission_engine.finish_permission_input(&permission_chat, &permission_run, &permission_questions, answer);
-                            answer.extend(automatic);
-                            let _ = tx.send(answer);
-                        },
-                        _ = tx.closed() => {
-                            lock(&pending).remove(&request_id);
-                            let _ = engine_tx.send(AgentEvent::InputResolved { request_id, answers: Vec::new() });
+                    let answer = loop {
+                        tokio::select! {
+                            answer = &mut answer_rx => match answer {
+                                // Asked again under a new id: every app shows
+                                // that card, also one that hid the first.
+                                Ok(answer) if plain && says_nothing(&answer) => {
+                                    let (again_tx, again_rx) = oneshot::channel();
+                                    answer_rx = again_rx;
+                                    request_id = new_id();
+                                    if let Some(first) = questions.first_mut()
+                                        && !first.question.ends_with(ANSWER_WAS_EMPTY)
+                                    {
+                                        first.question.push_str("\n\n");
+                                        first.question.push_str(ANSWER_WAS_EMPTY);
+                                    }
+                                    let again = PendingInput::new(again_tx, &permission_questions);
+                                    lock(&pending).insert(request_id.clone(), again);
+                                    let _ = engine_tx.send(AgentEvent::InputRequested {
+                                        request_id: request_id.clone(),
+                                        questions: questions.clone(),
+                                    });
+                                }
+                                Ok(answer) => break answer,
+                                // A dropped resolver stays an error for the harness, as before.
+                                Err(_) => return,
+                            },
+                            _ = tx.closed() => {
+                                lock(&pending).remove(&request_id);
+                                let _ = engine_tx.send(AgentEvent::InputResolved { request_id, answers: Vec::new() });
+                                return;
+                            }
                         }
+                    };
+                    if let Some(inner) = engine.upgrade() {
+                        let permission_engine = SessionsEngine { inner };
+                        let mut answer = permission_engine.finish_permission_input(
+                            &permission_chat,
+                            &permission_run,
+                            &permission_questions,
+                            answer,
+                        );
+                        answer.extend(automatic);
+                        let _ = tx.send(answer);
                     }
                 });
                 rx
@@ -2634,11 +2674,19 @@ impl SessionsEngine {
         // A coordinator reads an owner message steered into its running turn
         // as the owner's request, whatever that turn was doing. A native
         // command (`/compact`, `/review`) stays as typed, so its provider
-        // still routes it as a command.
-        let framed = (!native_command(prompt, harness_id))
-            .then(|| self.inner.interns.get())
-            .flatten()
-            .and_then(|interns| interns.steered_request(chat_id, &user_id, prompt));
+        // still routes it as a command. A thread's report is recorded here,
+        // which reads its reply: never on a runtime worker.
+        let framed = match self.inner.interns.get() {
+            Some(interns) if !native_command(prompt, harness_id) => {
+                let (store, chat) = (interns.clone(), chat_id.to_owned());
+                let (message, text) = (user_id.clone(), prompt.to_owned());
+                tokio::task::spawn_blocking(move || store.steered_request(&chat, &message, &text))
+                    .await
+                    .map_err(|e| EngineError::Other(e.to_string()))?
+                    .map_err(|e| EngineError::Other(e.to_string()))?
+            }
+            _ => None,
+        };
         let agent_prompt = framed.as_deref().unwrap_or(prompt);
         let bootstrap = self.warm_fork_history(chat_id, harness_id, agent_prompt, &history_sent)?;
         let delivered = bootstrap.as_deref().unwrap_or(agent_prompt);
@@ -2688,11 +2736,7 @@ impl SessionsEngine {
                 after_stop: false,
                 request: sent_with,
             },
-            || {
-                if harness_id == HarnessId::Zuse {
-                    self.set_status(chat_id, SessionStatus::Working, false);
-                }
-            },
+            || self.set_status(chat_id, SessionStatus::Working, false),
         )
         .await?;
         if outcome != SteerOutcome::Accepted {
@@ -2713,9 +2757,6 @@ impl SessionsEngine {
         if self.is_live(chat_id, &run_id) {
             if bootstrap.is_some() {
                 history_sent.store(true, std::sync::atomic::Ordering::Release);
-            }
-            if harness_id != HarnessId::Zuse {
-                self.set_status(chat_id, SessionStatus::Working, false);
             }
             self.inner.note_message(chat_id, prompt);
             return Ok(SteerOutcome::Accepted);
@@ -3092,12 +3133,12 @@ impl SessionsEngine {
         let Some(resolver) = lock(&pending).remove(request_id) else {
             return Ok(false);
         };
-        let kept = UserInputAnswer::for_transcript(&answers);
-        let _ = resolver.send(answers);
+        // Said before the resolver acts: it may ask the same again.
         let _ = engine_tx.send(AgentEvent::InputResolved {
             request_id: request_id.to_string(),
-            answers: kept,
+            answers: UserInputAnswer::for_transcript(&answers),
         });
+        let _ = resolver.send(answers);
         Ok(true)
     }
 
@@ -3237,6 +3278,12 @@ impl SessionsEngine {
             };
             self.inner.publish(&chat_id, &done);
             let stamped = handle.mark_abandoned_streams(note)?.len();
+            if managed {
+                // The server ends this turn as lost, so an answer to its
+                // question would be refused. (A question kept on purpose, by
+                // sleep or an update, was carried above.)
+                handle.close_lost_questions()?;
+            }
             self.set_status(&chat_id, SessionStatus::Idle, false);
             tracing::info!(chat = %chat_id, stamped, will_resume, attempts, "recovered stale session journal");
             recovered += 1;
@@ -7541,7 +7588,7 @@ mod update_checkpoint_tests {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// One armed pause: the next publication of `chat` stops after its
@@ -7989,7 +8036,7 @@ mod tests {
 
     use zuse_protocol::{HarnessId, RunRequest, SandboxLevel};
 
-    fn request() -> RunRequest {
+    pub(crate) fn request() -> RunRequest {
         RunRequest {
             plan: false,
             mcp: None,
@@ -8042,8 +8089,8 @@ mod tests {
 
     /// A live Codex mailbox fixture uses the native driver's real preflight,
     /// recording exactly what would reach its RPC loop.
-    struct CodexMailboxFixture {
-        received: mpsc::UnboundedSender<String>,
+    pub(crate) struct CodexMailboxFixture {
+        pub(crate) received: mpsc::UnboundedSender<String>,
     }
     #[async_trait::async_trait]
     impl Harness for CodexMailboxFixture {

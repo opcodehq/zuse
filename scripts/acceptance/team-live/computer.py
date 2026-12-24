@@ -56,6 +56,17 @@ def link_data(root):
             link.symlink_to(target)
 
 
+def remove_data(computers):
+    """Remove the short folders of the computers kept in `computers`, whose
+    stack has stopped. Those of any other run stay: they may be in use."""
+    if SHORT.is_symlink() or not SHORT.is_dir():
+        return
+    for folder in SHORT.iterdir():
+        link = folder / "computer"
+        if link.is_symlink() and Path(os.readlink(link)).parent == computers.resolve():
+            shutil.rmtree(folder, ignore_errors=True)
+
+
 def boot(root):
     link_data(root)
     place = paths(root)

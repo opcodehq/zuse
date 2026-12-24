@@ -112,14 +112,27 @@ impl Inference {
         allowed: &[String],
         placement: Placement,
     ) -> Vec<(&Model, bool)> {
+        self.offered_now(owner, allowed, placement).await.0
+    }
+
+    /// [`Self::offered`], and whether a plan-only model may be missing only
+    /// because the plan could not be read just now.
+    pub(super) async fn offered_now(
+        &self,
+        owner: &str,
+        allowed: &[String],
+        placement: Placement,
+    ) -> (Vec<(&Model, bool)>, bool) {
         let candidates: Vec<&Model> = self
             .models
             .iter()
             .filter(|model| managed_model_allowed(allowed, &model.id))
             .collect();
         let ids: Vec<&str> = candidates.iter().map(|model| model.id.as_str()).collect();
-        let unlimited = self.unlimited(owner, &ids).await;
-        candidates
+        let covered = self.covered(owner, &ids).await;
+        let unread = covered.is_err() && candidates.iter().any(|model| model.plan_only);
+        let unlimited = covered.unwrap_or_default();
+        let offered = candidates
             .into_iter()
             .filter_map(|model| {
                 let covered = unlimited.contains(&model.id);
@@ -131,27 +144,29 @@ impl Inference {
                 )
                 .then_some((model, covered))
             })
-            .collect()
+            .collect();
+        (offered, unread)
     }
 
     /// The credit models `owner`'s plan covers, for the picker's marks. An
     /// error only loses the marks: the models still show as Credits, and
     /// plan-only models are hidden.
+    #[cfg(test)]
     pub(super) async fn unlimited(&self, owner: &str, models: &[&str]) -> BTreeSet<String> {
+        self.covered(owner, models).await.unwrap_or_default()
+    }
+
+    async fn covered(&self, owner: &str, models: &[&str]) -> Result<BTreeSet<String>, ApiError> {
         let Some(plan) = &self.plan else {
-            return BTreeSet::new();
+            return Ok(BTreeSet::new());
         };
         let models: Vec<&str> = models
             .iter()
             .copied()
             .filter(|model| model_offer::plan_eligible(model))
             .collect();
-        match plan.covered(owner, &models).await {
-            Ok(covered) => covered,
-            Err(error) => {
-                tracing::warn!(code = error.code, "Unlimited model marks unavailable");
-                BTreeSet::new()
-            }
-        }
+        plan.covered(owner, &models).await.inspect_err(|error| {
+            tracing::warn!(code = error.code, "Unlimited model marks unavailable")
+        })
     }
 }
