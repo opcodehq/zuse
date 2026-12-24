@@ -2090,7 +2090,9 @@ impl SessionsEngine {
                 }
             }
         }
-        // Last, so an Intern's brief is still built from what was written.
+        // Last, so an Intern's brief is still built from what was written. The
+        // conversation keeps that too: only the agent reads that it was cut off.
+        let written = cut_off.then(|| request.prompt.clone());
         if cut_off {
             request.prompt = continuation_prompt(&request.prompt);
         }
@@ -2240,14 +2242,15 @@ impl SessionsEngine {
                     lock(&self.inner.last_requests).insert(chat_id.to_string(), request.clone());
                 }
                 let handle = self.doc_handle(chat_id)?;
+                let text = written.as_deref().unwrap_or(&request.prompt);
                 let presentation = self
                     .inner
                     .secret_filter
                     .get()
-                    .map(|filter| filter.mask(&request.prompt));
+                    .map(|filter| filter.mask(text));
                 handle.write_user_message(
                     &user_id,
-                    presentation.as_deref().unwrap_or(&request.prompt),
+                    presentation.as_deref().unwrap_or(text),
                     now_ms(),
                 )?;
                 if let Some(source) = &turn_source {
@@ -2323,14 +2326,15 @@ impl SessionsEngine {
         let handle = self.doc_handle(chat_id)?;
         let user_id = message_id.unwrap_or_else(new_id);
         if !idle {
+            let text = written.as_deref().unwrap_or(&request.prompt);
             let presentation = self
                 .inner
                 .secret_filter
                 .get()
-                .map(|filter| filter.mask(&request.prompt));
+                .map(|filter| filter.mask(text));
             handle.write_user_message(
                 &user_id,
-                presentation.as_deref().unwrap_or(&request.prompt),
+                presentation.as_deref().unwrap_or(text),
                 now_ms(),
             )?;
             if let Some(source) = &turn_source {
