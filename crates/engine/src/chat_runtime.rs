@@ -127,6 +127,13 @@ impl ChatRuntime {
             .stop_unsent_command(chat, command, message, prompt, at)
     }
 
+    /// Keep the place the server gave `command` among the computer's commands.
+    /// It decides what a Stop ends, not when either one gets here. Before
+    /// [`Self::bind_interrupt`] and [`Self::admit`].
+    pub fn place(&self, chat: &str, command: &str, place: i64) -> Result<(), EngineError> {
+        self.docs.place_cloud_command(chat, command, place)
+    }
+
     /// Bind a cloud Stop to the one run it targets (`(command, message)`), or
     /// to whatever is running when `None`.
     pub fn bind_interrupt(

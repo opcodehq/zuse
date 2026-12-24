@@ -1195,7 +1195,7 @@ async fn a_message_stopped_while_it_waits_for_the_sign_ins_can_be_sent_again() {
     let sessions = &chat.core.sessions;
     assert!(
         sessions
-            .stop_admitted_message("chat", "early")
+            .stop_admitted_message("chat", "early", None)
             .await
             .unwrap()
     );
@@ -1319,7 +1319,10 @@ async fn a_restart_after_a_stop_never_runs_the_message_it_dropped() {
     let runtime = &chat.core.chat_runtime;
     let target = Some(("one:1", "one"));
     runtime.bind_interrupt("chat", "stop", target).unwrap();
-    let stop = chat.core.sessions.stop_admitted_message("chat", "one");
+    let stop = chat
+        .core
+        .sessions
+        .stop_admitted_message("chat", "one", None);
     assert!(stop.await.unwrap());
     assert_eq!(chat.ended("one", 1).await, State::Cancelled);
     assert_eq!(chat.ended("two", 1).await, State::Cancelled);
@@ -3065,7 +3068,7 @@ fn a_stop_after_the_answer_ends_the_resumed_turn() {
                 .expect("the turn goes on");
             let sessions = &asked.core.sessions;
             if by_message {
-                let stop = sessions.stop_admitted_message(&asked.chat, "ask");
+                let stop = sessions.stop_admitted_message(&asked.chat, "ask", None);
                 stop.await.unwrap();
             } else {
                 assert!(sessions.interrupt(&asked.chat).await.unwrap());

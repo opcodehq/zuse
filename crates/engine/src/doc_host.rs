@@ -5311,6 +5311,15 @@ impl DocHost {
         }
     }
 
+    /// Kept like a Stop's target below: outside the replicated document.
+    pub(crate) fn place_cloud_command(
+        &self,
+        chat: &str,
+        command: &str,
+        place: i64,
+    ) -> Result<(), EngineError> {
+        Ok(self.inner.store.place_cloud_command(chat, command, place)?)
+    }
     /// Private authority metadata is retained outside the replicated document.
     /// A late Stop is bound to one Run and must never retarget a later message.
     pub(crate) fn bind_cloud_interrupt(
@@ -5334,6 +5343,12 @@ impl DocHost {
             .authorize_cloud_interrupt(chat, command, target)?;
         if let Some((target, message)) = target {
             self.inner.store.stop_cloud_run(chat, target, message)?;
+            if let Some(place) = self.inner.store.cloud_command_place(chat, command)? {
+                self.inner.store.place_cloud_stop(chat, command, place)?;
+                if let Some(sessions) = self.sessions() {
+                    sessions.place_stop(chat, Some(place));
+                }
+            }
         }
         Ok(())
     }
@@ -6659,13 +6674,15 @@ impl DocHost {
         matches!((at(&entry.id), at(&stop)), (Some(at), Some(stop)) if at < stop)
     }
 
-    /// `entry` is a prompt whose own cloud Stop was here before it.
+    /// A cloud Stop ended the prompt `entry` before it could start: its own,
+    /// or one the server put behind it that was for something.
     fn cancelled_by_bound_stop(
         &self,
         sessions: &SessionsEngine,
-        chat_id: &str,
+        handle: &ChatDocHandle,
         entry: &SessionCommandEntry,
     ) -> Result<bool, EngineError> {
+        let chat_id = &handle.chat_id;
         let message = match &entry.payload {
             SessionCommandPayload::Run { message_id, .. } => message_id,
             SessionCommandPayload::Steer { message_id, .. } => {
@@ -6680,10 +6697,30 @@ impl DocHost {
         // Before the check: a Stop is stored for its command first, so one for
         // this command is either found here or waits at the dispatch.
         sessions.forget_cancelled_message(chat_id, message);
-        Ok(self
-            .inner
-            .store
-            .cloud_run_stopped(chat_id, &entry.id, message)?)
+        let store = &self.inner.store;
+        if store.cloud_run_stopped(chat_id, &entry.id, message)? {
+            return Ok(true);
+        }
+        if let Some(place) = store.cloud_command_place(chat_id, &entry.id)? {
+            sessions.place_message(chat_id, message, place, store.last_cloud_stop(chat_id)?);
+            return Ok(sessions.ended_by_stop(chat_id, message));
+        }
+        // Admitted by software that kept no places: a Stop that is listed
+        // after it and was sent after it.
+        let commands = handle.doc.read_commands()?;
+        let later = commands.iter().skip_while(|c| c.id != entry.id).skip(1);
+        for stop in later {
+            if matches!(stop.payload, SessionCommandPayload::Interrupt {})
+                && stop.status == SessionCommandStatus::Applied
+                && stop.issued_at >= entry.issued_at
+                && store
+                    .cloud_interrupt_target(chat_id, &stop.id)?
+                    .is_some_and(|target| target != "null")
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// What a prompt's dispatch came to. A message a Stop cancelled on its way
@@ -6766,7 +6803,7 @@ impl DocHost {
             tracing::info!(chat = %chat_id, "prompt sent before a Stop that has acted: cancelled");
             return Ok(Outcome::CancelledByStop);
         }
-        if self.cancelled_by_bound_stop(sessions, chat_id, entry)? {
+        if self.cancelled_by_bound_stop(sessions, handle, entry)? {
             self.keep_unrun_message(handle, entry);
             return Ok(Outcome::CancelledByBoundStop);
         }
@@ -6996,7 +7033,10 @@ impl DocHost {
                     let target: Option<(String, String)> = serde_json::from_str(&bound)
                         .map_err(|_| EngineError::Other("cloud_interrupt_target_invalid".into()))?;
                     if let Some((_command, message)) = target {
-                        sessions.stop_admitted_message(chat_id, &message).await?;
+                        let place = self.inner.store.cloud_command_place(chat_id, &entry.id)?;
+                        sessions
+                            .stop_admitted_message(chat_id, &message, place)
+                            .await?;
                     }
                     return Ok(Outcome::Applied);
                 }

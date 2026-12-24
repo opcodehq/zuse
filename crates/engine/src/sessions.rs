@@ -335,12 +335,22 @@ struct RoutedSteer {
 /// Why a run is told to end.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Ending<'a> {
-    /// A Stop, acting now.
-    Stop,
+    /// A Stop, acting now, and its place among the commands of the server that
+    /// sent it (see [`Places`]).
+    Stop(Option<i64>),
     /// A Stop from before this run had its message.
     EarlierStop,
     /// Only to put another runtime in the place of this run: no Stop at all.
     Replace(&'a str),
+}
+
+/// Where the server put a chat's messages and its last Stop among the commands
+/// it gave this computer. INVARIANT SILENT-13: this decides what a Stop ends, not
+/// when either one gets here.
+#[derive(Default)]
+struct Places {
+    stop: Option<i64>,
+    messages: HashMap<String, i64>,
 }
 
 /// A message handed to a run that ended before the agent read it.
@@ -389,6 +399,7 @@ async fn publish_steer(
     turn: &TurnControl,
     message: SteerMessage,
     row: RoutedSteer,
+    stopped: impl Fn(&str) -> bool,
     on_admitted: impl FnOnce(),
 ) -> Result<SteerOutcome, EngineError> {
     registry
@@ -403,8 +414,13 @@ async fn publish_steer(
         };
         let admitted = registry.while_update_clear(harness, || {
             let mut ledger = lock(ledger);
-            let Some(epoch) = turn.admit_steer(&row.as_ref().unwrap().message_id) else {
-                return false;
+            let id = &row.as_ref().unwrap().message_id;
+            // A Stop that comes later finds it with the run.
+            if stopped(id) {
+                return None;
+            }
+            let Some(epoch) = turn.admit_steer(id) else {
+                return Some(false);
             };
             let mut row = row.take().unwrap();
             row.epoch = epoch;
@@ -415,12 +431,13 @@ async fn publish_steer(
             // or outlast a turn that already ended.
             on_admitted.take().unwrap()();
             permit.send(message.take().unwrap());
-            true
+            Some(true)
         });
         match admitted {
-            Some(true) => return Ok(SteerOutcome::Accepted),
+            Some(Some(true)) => return Ok(SteerOutcome::Accepted),
+            Some(None) => return Ok(SteerOutcome::NotSteerable),
             None => return Ok(SteerOutcome::DeferredByUpdate),
-            Some(false) => {
+            Some(Some(false)) => {
                 let settled = tokio::select! {biased;_=tx.closed()=>false,result=tokio::time::timeout(std::time::Duration::from_secs(15),turn.wait_for_stop())=>result.is_ok()};
                 if !settled {
                     return Ok(SteerOutcome::NotSteerable);
@@ -475,6 +492,8 @@ struct Inner {
     /// Per chat: messages a Stop cancelled while they were still on their
     /// way (see [`SessionsEngine::cancel_sent_messages`]).
     cancelled_sends: Mutex<HashMap<String, std::collections::HashSet<String>>>,
+    /// Per chat (see [`Places`]). The last lock taken of any.
+    places: Mutex<HashMap<String, Places>>,
     /// Loopback IPC port this engine serves, once known (0 = not serving):
     /// what the injected `zuse mcp` server dials back into.
     ipc_port: std::sync::atomic::AtomicU16,
@@ -762,6 +781,7 @@ impl SessionsEngine {
                 device_id,
                 shutting_down: std::sync::atomic::AtomicBool::new(false),
                 cancelled_sends: Mutex::new(HashMap::new()),
+                places: Mutex::new(HashMap::new()),
                 ipc_port: std::sync::atomic::AtomicU16::new(0),
                 usage_resume: Mutex::new(usage_resume::Store::open(journal.usage_resume_path())),
                 usage_resume_connection: OnceLock::new(),
@@ -2331,6 +2351,7 @@ impl SessionsEngine {
                         after_stop: false,
                         request: Some(Box::new(request.clone())),
                     },
+                    |id| self.ended_by_stop(chat_id, id),
                     || self.set_status(chat_id, SessionStatus::Working, false),
                 )
                 .await?
@@ -2419,6 +2440,11 @@ impl SessionsEngine {
             // Mailbox closed (runtime mid-teardown / non-steering harness) or
             // the routed run died with the message reclaimed, or the launch
             // configuration changed: replace the runtime.
+            if let Some(id) = &message_id
+                && self.drop_cancelled_message(chat_id, id)
+            {
+                return Ok(STOPPED_BEFORE_DISPATCH.into());
+            }
             // Only the one this message was for: a waiting message may have
             // the next run already.
             self.end_runtime(chat_id, None, Ending::Replace(&run_id))
@@ -2704,7 +2730,9 @@ impl SessionsEngine {
                 preserve_long_parked,
             },
         );
-        if !idle {
+        if !idle && self.ended_by_stop(chat_id, &user_id) {
+            self.signal_stop(chat_id, Some(&user_id), Ending::EarlierStop);
+        } else if !idle {
             self.stop_if_cancelled(chat_id, &user_id);
         }
         self.set_status(
@@ -2955,6 +2983,7 @@ impl SessionsEngine {
                 after_stop: false,
                 request: sent_with,
             },
+            |id| self.ended_by_stop(chat_id, id),
             || self.set_status(chat_id, SessionStatus::Working, false),
         )
         .await?;
@@ -3017,9 +3046,42 @@ impl SessionsEngine {
             .is_some_and(|ids| ids.remove(message))
     }
 
-    /// Drop `message` if a Stop cancelled it before it had a run.
+    /// `message` was sent at this place, and `stop` is the chat's last Stop.
+    pub(crate) fn place_message(
+        &self,
+        chat_id: &str,
+        message: &str,
+        place: i64,
+        stop: Option<i64>,
+    ) {
+        self.place_stop(chat_id, stop);
+        let mut chats = lock(&self.inner.places);
+        let places = chats.entry(chat_id.to_owned()).or_default();
+        places.messages.insert(message.to_owned(), place);
+    }
+
+    /// A Stop that was for something stands at `stop`.
+    pub(crate) fn place_stop(&self, chat_id: &str, stop: Option<i64>) {
+        let mut chats = lock(&self.inner.places);
+        let places = chats.entry(chat_id.to_owned()).or_default();
+        places.stop = places.stop.max(stop);
+    }
+
+    /// The one answer to whether a Stop ended this message before an agent
+    /// got it. Asked wherever a message can start: as its command does, when
+    /// it joins a run and when it gets one. A message without a place goes by
+    /// `cancelled_sends`.
+    pub(crate) fn ended_by_stop(&self, chat_id: &str, message: &str) -> bool {
+        let chats = lock(&self.inner.places);
+        let places = chats.get(chat_id);
+        let sent = places.and_then(|places| places.messages.get(message));
+        sent.zip(places.and_then(|places| places.stop.as_ref()))
+            .is_some_and(|(sent, stop)| sent < stop)
+    }
+
+    /// Drop `message` if a Stop ended it before it had a run.
     fn drop_cancelled_message(&self, chat_id: &str, message: &str) -> bool {
-        if !self.take_cancelled_message(chat_id, message) {
+        if !self.take_cancelled_message(chat_id, message) && !self.ended_by_stop(chat_id, message) {
             return false;
         }
         tracing::info!(chat = %chat_id, "message cancelled by a later Stop: not dispatched");
@@ -3174,7 +3236,7 @@ impl SessionsEngine {
     /// streaming entry stamped `aborted`; this waits (bounded) for that
     /// settlement. Background work the runtime held dies with it.
     pub async fn terminate(&self, chat_id: &str) -> Result<bool, EngineError> {
-        self.end_runtime(chat_id, None, Ending::Stop).await
+        self.end_runtime(chat_id, None, Ending::Stop(None)).await
     }
 
     /// An authority-bound Stop cannot migrate onto a newer turn while waiting
@@ -3183,10 +3245,11 @@ impl SessionsEngine {
         &self,
         chat_id: &str,
         message: &str,
+        place: Option<i64>,
     ) -> Result<bool, EngineError> {
         self.cancel_sent_messages(chat_id, vec![message.to_owned()]);
         let stopped = self
-            .end_runtime(chat_id, Some(message), Ending::Stop)
+            .end_runtime(chat_id, Some(message), Ending::Stop(place))
             .await?;
         let stopped = self.end_carried_question(chat_id, |kept| kept.is_of(message))? || stopped;
         if stopped && !self.holds_unread(chat_id) {
@@ -3235,7 +3298,8 @@ impl SessionsEngine {
             // An engine that shuts down stops nothing.
             let shutting_down = &self.inner.shutting_down;
             let unread = unread.get(chat_id).filter(|_| {
-                why == Ending::Stop && !shutting_down.load(std::sync::atomic::Ordering::Acquire)
+                matches!(why, Ending::Stop(_))
+                    && !shutting_down.load(std::sync::atomic::Ordering::Acquire)
             });
             let named = unread.is_some_and(|unread| message.is_none_or(|id| unread.has(id)));
             let run = runs.get(chat_id).filter(|h| {
@@ -3257,16 +3321,32 @@ impl SessionsEngine {
                                     .is_some_and(|turn| turn.has(message)))
                     })
             });
+            // What the server put behind this Stop is no part of what it ends,
+            // even if it got here first.
+            let behind = |id: &str| match why {
+                Ending::Stop(Some(stop)) => {
+                    let chats = lock(&self.inner.places);
+                    let sent = chats.get(chat_id)?.messages.get(id)?;
+                    Some(*sent > stop)
+                }
+                _ => None,
+            };
             // `deliver_unread` drops each and says so.
             if let Some(unread) = unread
                 && (named || run.is_some())
             {
                 let waiting = unread.waiting.iter().map(|row| &row.steer.message_id);
-                let sent = unread.delivering.iter().chain(waiting).cloned();
+                let sent = unread.delivering.iter().chain(waiting);
+                let sent = sent.filter(|id| behind(id) != Some(true)).cloned();
                 self.cancel_sent_messages(chat_id, sent.collect());
             }
             run.map(|h| {
-                let _order = lock(&h.routed_steers);
+                let mut steers = lock(&h.routed_steers);
+                for steer in steers.iter_mut() {
+                    if let Some(behind) = behind(&steer.message_id) {
+                        steer.after_stop = behind;
+                    }
+                }
                 use std::sync::atomic::Ordering::{AcqRel, Acquire, Release};
                 let ending = h.retiring.swap(true, AcqRel);
                 let replaced =
@@ -8453,6 +8533,7 @@ pub(crate) mod tests {
                         after_stop: false,
                         request: None,
                     },
+                    |_| false,
                     || {},
                 )
                 .await
