@@ -57,13 +57,13 @@ import ZuseCore
     }
     private var listed: String?
 
-    /// Times the chat's computer was tried.
+    /// Times the computer of the chat that signs out was tried.
     var dials: Int { lock.withLock { dialed } }
     private var dialed = 0
 
     func handle(_ request: URLRequest) -> (Int, String)? {
       let path = request.url?.path ?? ""
-      if path == "/v1/cloud/workspaces/w" { lock.withLock { dialed += 1 } }
+      if path == "/v1/cloud/workspaces/signs-out" { lock.withLock { dialed += 1 } }
       if path == "/v1/cloud/workspaces", request.httpMethod == "GET", let chats {
         return (200, #"{"workspaces":[\#(chats)]}"#)
       }
@@ -143,6 +143,8 @@ import ZuseCore
   }
   override func tearDown() async throws {
     await model.stopOutboxes()
+    // The test case keeps its model, which would go on trying its computer during later tests.
+    model.focused?.close()
     CloudPreview.answers = nil
     CloudPreview.archives = nil
   }
@@ -395,7 +397,9 @@ import ZuseCore
   }
 
   func testSigningOutEndsTheReconnects() async throws {
-    try await open(model)
+    // A workspace no other test's model tries.
+    model.openCloud(workspaceID: "signs-out", sessionID: "s")
+    if model.selectedSession == nil { model.selectSession(chat("s")) }
     try await until("tries its computer again") { cloud.dials >= 2 }
     await model.signOut()
     XCTAssertNil(model.focused)
