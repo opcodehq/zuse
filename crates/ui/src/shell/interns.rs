@@ -3845,6 +3845,11 @@ impl Shell {
         }
         self.set_route(Route::Chat, cx);
         self.with_chat(cx, |surface, cx| surface.open_chat(session, cx));
+        // Its saved copy shows now, not once its computer first answers,
+        // which without a network it never does.
+        if let Some(state) = self.computers.client_of(&key) {
+            AppState::show_saved_history_if_wanted(state, cx);
+        }
         true
     }
 
