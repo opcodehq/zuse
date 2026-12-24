@@ -215,12 +215,12 @@ impl CloudRow {
 
     /// Its status. Starting and resuming read as activity, like a local
     /// run; an idle or sleeping computer shows its age, like any idle chat.
-    /// The chat's live status knows more than the last list read: its agent
-    /// mid-turn spins, a turn waiting on the user asks for input, a turn
-    /// that finished out of sight reads done until the chat is opened, and
-    /// a computer seen online is idle even while the listed row still reads
-    /// starting. A chat no conversation here follows (the app was just
-    /// opened) shows the turn the list says it has.
+    /// An open conversation knows first that its agent is mid-turn or waits
+    /// on the user; the turn the list says it has shows whether or not a
+    /// conversation here follows the chat, and nothing hides it. With no
+    /// turn, one that finished out of sight reads done until the chat is
+    /// opened, and a computer seen online is idle even while the listed row
+    /// still reads starting.
     pub(crate) fn status(&self, activity: &crate::state::CloudChatActivity) -> ChatIndicator {
         let live = activity.live.unwrap_or_default();
         let settled = if activity.unseen {
@@ -231,9 +231,9 @@ impl CloudRow {
         match self.state.as_deref() {
             _ if live.working => ChatIndicator::Working,
             _ if live.awaiting_input => ChatIndicator::AwaitingInput,
-            _ if live.online => settled,
             _ if self.turn.as_deref() == Some("running") => ChatIndicator::Working,
             _ if self.turn.as_deref() == Some("waiting-input") => ChatIndicator::AwaitingInput,
+            _ if live.online => settled,
             Some("ready" | "paused" | "pausing" | "archived") => settled,
             Some("failed" | "error" | "blocked") => ChatIndicator::Errored,
             _ => ChatIndicator::Working,
@@ -901,7 +901,7 @@ mod tests {
         );
         assert_eq!(row(None).status(&closed), ChatIndicator::Idle);
         assert_eq!(row(None).updated(), 9);
-        // An open conversation that sees its computer knows better.
+        // An open conversation that has not seen the turn never hides it.
         let open = crate::state::CloudChatActivity {
             live: Some(crate::state::CloudLiveActivity {
                 online: true,
@@ -909,7 +909,12 @@ mod tests {
             }),
             unseen: false,
         };
-        assert_eq!(row(Some("running")).status(&open), ChatIndicator::Idle);
+        assert_eq!(row(Some("running")).status(&open), ChatIndicator::Working);
+        assert_eq!(
+            row(Some("waiting-input")).status(&open),
+            ChatIndicator::AwaitingInput
+        );
+        assert_eq!(row(None).status(&open), ChatIndicator::Idle);
         // A server from before the fields.
         let old = serde_json::json!({"workspaceId":"w","state":"ready","createdAt":1,
             "updatedAt":2});

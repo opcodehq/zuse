@@ -9,8 +9,10 @@
 //! 6. A new cloud Intern reads as starting at once, then says hello and asks
 //!    its first question without the user sending anything; answering the
 //!    card is accepted and gets a reply.
-//! 7. An Intern worker thread starts, its transcript is visible while it
-//!    runs, and its result reaches the Intern.
+//! 7. An Intern worker thread starts, stays in the bar above the composer and
+//!    is working in the Threads tab until it ends, also in an app opened
+//!    meanwhile; its transcript is visible while it runs, and its result
+//!    reaches the Intern.
 //! 8. A team computer's chat stays connected for two minutes with no socket
 //!    churn and no strip.
 //! 9. A staging API restart under an open chat shows no reconnect strip at
@@ -22,6 +24,7 @@ use super::cloud_chat;
 use super::intern;
 use super::*;
 use crate::turn_activity::Line;
+use zuse_protocol::presentation::intern_threads::ThreadMark;
 
 /// The conversation in front, as the window shows it.
 #[derive(Debug, Default)]
@@ -439,7 +442,6 @@ pub(super) fn intern_worker_thread(gate: &mut Gate) -> Result<(), String> {
 
 fn worker_thread(gate: &mut Gate, id: &str) -> Result<(), String> {
     let state = gate.state.clone();
-    let shell = gate.shell.clone();
     intern::computer_comes_up(gate, id)?;
     gate.wait(
         "the Intern's conversation is in front",
@@ -471,7 +473,7 @@ fn worker_thread(gate: &mut Gate, id: &str) -> Result<(), String> {
     );
     let token = format!("gate-worker-{}", 100_000 + left + right);
     let how = gate.send(&format!(
-        "Start one worker thread now. Its objective: run the shell command `sleep 60; echo gate-worker-$((100000 + {left} + {right}))` \
+        "Start one worker thread now. Its objective: run the shell command `sleep 90; echo gate-worker-$((100000 + {left} + {right}))` \
          and report the output. When it reports, tell me the output in one sentence. Do nothing else."
     ))?;
     gate.note(format!("asked for a worker thread: {how}"));
@@ -482,11 +484,9 @@ fn worker_thread(gate: &mut Gate, id: &str) -> Result<(), String> {
         "a worker thread starts under the Intern",
         Duration::from_secs(480),
         |gate| {
-            let strip = shell.read_with(gate.cx, |shell, cx| {
-                shell.chat_surface.read(cx).gate_thread_strip(cx)
-            });
+            let (strip, _) = gate.threads();
             if let Some((chat, _)) = strip.iter().find(|(_, mark)| {
-                *mark != zuse_protocol::presentation::intern_threads::ThreadMark::Queued
+                *mark != ThreadMark::Queued
             }) {
                 return Ok(chat.clone());
             }
@@ -521,6 +521,24 @@ fn worker_thread(gate: &mut Gate, id: &str) -> Result<(), String> {
         "worker thread {worker}; coordinator tools {:?}",
         screen.tools
     ));
+    // The bar and the Threads tab say it works for as long as it does: past
+    // its computer being ready, with nothing opened, and in an app that was
+    // closed and opened again meanwhile.
+    thread_stays_at_work(gate, &worker, AT_WORK)?;
+    gate.restart_app()?;
+    gate.wait(
+        "the opened app shows the running thread above the Intern's composer",
+        Duration::from_secs(20),
+        |gate| match gate.thread_at_work(&worker) {
+            true => Ok(()),
+            false => {
+                let threads = gate.threads();
+                Err(format!("(bar, tab) {threads:?}; {}", gate.screen().brief()))
+            }
+        },
+    )?;
+    thread_stays_at_work(gate, &worker, Duration::from_secs(3))?;
+    let shell = gate.shell.clone();
     // Click the thread's row once, as a person does. Clicking again until it
     // had content hid a thread that opened on the wrong computer and only
     // filled 20-30 s later (ZUSE-314).
@@ -604,11 +622,90 @@ fn worker_thread(gate: &mut Gate, id: &str) -> Result<(), String> {
             }
         },
     )?;
+    gate.wait(
+        "the finished thread leaves the bar and is done in the Threads tab",
+        Duration::from_secs(10),
+        |gate| {
+            let (bar, tab) = gate.threads();
+            let done = tab
+                .iter()
+                .any(|(chat, mark)| *chat == worker && *mark == ThreadMark::Done);
+            if bar.is_empty() && done {
+                Ok(())
+            } else {
+                let row = gate.thread_row(&worker);
+                Err(format!("bar {bar:?}, tab {tab:?}, listed computer {row}"))
+            }
+        },
+    )?;
     gate.note(format!(
         "Intern reported: {:?}",
         reported.chars().take(160).collect::<String>()
     ));
     Ok(())
+}
+
+/// How long a running thread is watched: well past its computer's start.
+const AT_WORK: Duration = Duration::from_secs(35);
+
+/// Fail the moment the bar or the Threads tab says thread `worker` is not at
+/// work, for `time`.
+fn thread_stays_at_work(gate: &mut Gate, worker: &str, time: Duration) -> Result<(), String> {
+    let since = Instant::now();
+    while since.elapsed() < time {
+        if !gate.thread_at_work(worker) {
+            let (bar, tab) = gate.threads();
+            let row = gate.thread_row(worker);
+            return Err(gate.failure(
+                "a running thread stays in the bar and is working in the Threads tab",
+                &format!(
+                    "after {:.1}s: bar {bar:?}, tab {tab:?}, listed computer {row}",
+                    since.elapsed().as_secs_f32()
+                ),
+            ));
+        }
+        gate.tick();
+    }
+    let row = gate.thread_row(worker);
+    gate.note(format!("ok: at work for {time:?}; listed computer {row}"));
+    Ok(())
+}
+
+impl Gate<'_> {
+    /// The Intern's threads in front: the bar above its composer, then its
+    /// Threads tab.
+    fn threads(&mut self) -> (Vec<(String, ThreadMark)>, Vec<(String, ThreadMark)>) {
+        let shell = self.shell.clone();
+        shell.read_with(self.cx, |shell, cx| {
+            let surface = shell.chat_surface.read(cx);
+            (surface.gate_thread_strip(cx), surface.gate_threads_tab(cx))
+        })
+    }
+
+    fn thread_at_work(&mut self, worker: &str) -> bool {
+        let (bar, tab) = self.threads();
+        let working = |list: &[(String, ThreadMark)]| {
+            list.iter()
+                .any(|(chat, mark)| chat == worker && *mark == ThreadMark::Working)
+        };
+        working(&bar) && working(&tab)
+    }
+
+    /// What the account's list says of the thread's computer.
+    fn thread_row(&mut self, worker: &str) -> String {
+        let state = self.state.clone();
+        self.cx.update(|_, cx| {
+            let state = state.read(cx);
+            state
+                .interns
+                .iter()
+                .flat_map(|z| state.cloud_intern_thread_rows(&z.id, cx))
+                .find(|(owner, _)| owner.thread_id == worker)
+                .map_or("not listed".into(), |(_, row)| {
+                    format!("state {}, turn {}", row["state"], row["turn"])
+                })
+        })
+    }
 }
 
 /// How long a team computer's chat is watched.
