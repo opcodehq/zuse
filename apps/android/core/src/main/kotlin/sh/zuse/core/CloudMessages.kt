@@ -224,13 +224,16 @@ data class MessageRecord(
         get() =
             when {
                 isInternal -> null
-                endedUnrun -> endedMessage().text
-                else -> text.ifBlank { if (files == 1) "1 file" else "$files files" }
+                else -> endedMessage().text.ifBlank { if (files == 1) "1 file" else "$files files" }
             }
 
     /** It carries files and no words of the person's. */
     val wordless: Boolean
         get() = files > 0 && (text.isBlank() || text == "Please review the attached files.")
+
+    /** Its files, when its bubble doesn't say them. */
+    val filesNote: String?
+        get() = fileNames.joinToString(", ").takeIf { files > 0 && !wordless && !isInternal && it.isNotBlank() }
 
     /** One that never ran, as its chat shows it: what was written. */
     fun endedMessage(): Message =
@@ -266,13 +269,17 @@ data class MessageRecord(
     val onItsWay: Boolean
         get() = state == State.Accepted || (state == State.Held && !queued) || state == State.Delivered || state == State.Started
 
+    /** It goes on only once a person does something, so nothing is at work on it. */
+    val waitsForPerson: Boolean
+        get() = state == State.Held && heldReason != null && heldReason !in MessageCodes.waiting
+
     /**
      * What it says while it is held: the reason, its code and reference. Every reason is said, one
      * this app has never heard of too, but those that clear by themselves and the two the queue
      * itself shows (its pause, and a rewrite on another device).
      */
     val personNotice: String?
-        get() = detail.takeIf { state == State.Held && heldReason != null && heldReason !in MessageCodes.waiting && heldReason !in listOf("being-edited", "paused-by-person") }
+        get() = detail.takeIf { waitsForPerson && heldReason !in listOf("being-edited", "paused-by-person") }
 
     /** Why it waits or ended, with its code and the reference every log names it by. */
     val detail: String
@@ -291,7 +298,9 @@ data class MessageRecord(
                 "timeout" -> "Agent timed out"
                 "stalled" -> "Agent stopped responding"
                 "not_started" -> "Agent didn’t start"
-                else -> if (state == State.Failed) "This message failed" else "This message was interrupted"
+                else ->
+                    MessageCodes.texts[outcomeCode]
+                        ?: if (state == State.Failed) "This message failed" else "This message was interrupted"
             }
 
     companion object {
@@ -450,6 +459,9 @@ suspend fun CloudClient.records(
     ids: List<String> = emptyList(),
 ): CloudRecords {
     val reply = answer("GET", CloudMessages.readPath(workspaceId, sessionId, since, ids))
+    // Only the chat itself not being there: a computer that moves is refused under the same reason.
+    if (reply?.status == 404 && CloudMessages.refusal(reply.status, reply.body)?.reason == "conversation-unavailable")
+        throw ConversationGone()
     if (reply?.status != 200) throw ClientException("Couldn’t reach the cloud. Try again.")
     return CloudRecords.parse(WireJson.parseToJsonElement(reply.body))
 }
@@ -481,6 +493,9 @@ suspend fun CloudClient.act(
         pause = minOf(pause * 2, 5_000)
     }
 }
+
+/** The chat was deleted, or is no longer shared with this account. */
+class ConversationGone : ClientException(MessageCodes.chatGone)
 
 /** The server refused an act; final. */
 class MessageRefused(val refusal: CloudMessages.Refusal) : ClientException(refusal.words)

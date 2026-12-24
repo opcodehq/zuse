@@ -1185,6 +1185,7 @@ private fun ConversationPane(
                 action = "Retry",
                 onAction = workspace::reconnect,
             )
+        workspace.chatGone?.let { QuietBanner(it, icon = ZuseIcons.InfoCircle) }
         if (session == null) {
             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -1358,11 +1359,11 @@ private fun LiveConversation(workspace: WorkspaceViewModel, session: Session) {
                             key = { "notice:${it.messageId}" },
                             contentType = { "notice" },
                         ) { notice ->
-                            Column(Modifier.fillMaxWidth()) {
+                            Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
                                 // The transcript has its words, or will once it is read.
                                 if (!workspace.hasRow(notice))
                                     Text(
-                                        notice.text,
+                                        SentMessage.line(notice.text),
                                         style = MaterialTheme.typography.bodySmall,
                                         maxLines = 2,
                                         overflow = TextOverflow.Ellipsis,
@@ -1399,14 +1400,21 @@ private fun LiveConversation(workspace: WorkspaceViewModel, session: Session) {
                         ) {
                             Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
                                 it.shownWords?.let { words -> LaunchMessage(words) }
-                                if (it.endedUnrun) EndedNote(workspace, it)
+                                if (it.endedUnrun) EndedNote(workspace, it) else FilesNote(it)
                                 // Only a person can let it go on: never just the thinking indicator.
                                 it.personNotice?.let { notice -> SupportDetail(notice) }
                                 workspace.noteUnder(it.messageId)?.let { note -> MessageNote(note) }
                             }
                         }
                         // The first message went with the request; it shows until the chat has it.
-                        workspace.launchMessage?.let { prompt -> item("launch-message") { LaunchMessage(prompt) } }
+                        workspace.launchMessage?.let { prompt ->
+                            item("launch-message") {
+                                Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
+                                    LaunchMessage(prompt)
+                                    workspace.launchNotice?.let { SupportDetail(it) }
+                                }
+                            }
+                        }
                     }
                     val lastGroup = groups.lastOrNull()
                     val lastUser = groups.indexOfLast { TranscriptTimeline.startsTurn(it.rows[0].message) }
@@ -1755,6 +1763,19 @@ private fun SupportDetail(detail: String) {
         },
         style = MaterialTheme.typography.labelSmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
+        textAlign = androidx.compose.ui.text.style.TextAlign.End,
+    )
+}
+
+/** The files of a message, under a bubble that doesn't say them. */
+@Composable
+private fun FilesNote(record: MessageRecord) {
+    Text(
+        record.filesNote ?: return,
+        Modifier.padding(top = 4.dp, end = 4.dp),
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        textAlign = androidx.compose.ui.text.style.TextAlign.End,
     )
 }
 
@@ -1762,13 +1783,7 @@ private fun SupportDetail(detail: String) {
 @Composable
 private fun EndedNote(workspace: WorkspaceViewModel, ended: MessageRecord) {
     Column(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalAlignment = Alignment.End) {
-        if (ended.files > 0 && !ended.wordless)
-            Text(
-                ended.fileNames.joinToString(", "),
-                Modifier.padding(end = 4.dp),
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+        FilesNote(ended)
         MessageNotice(workspace, ended, Modifier)
     }
 }
@@ -1777,13 +1792,14 @@ private fun EndedNote(workspace: WorkspaceViewModel, ended: MessageRecord) {
 @Composable
 private fun MessageNotice(workspace: WorkspaceViewModel, notice: MessageRecord, modifier: Modifier = Modifier.fillMaxWidth()) {
     val enabled = notice.messageId !in workspace.actingOnQueue
-    Column(modifier) {
+    Column(modifier, horizontalAlignment = Alignment.End) {
         Text(
             notice.endText,
+            Modifier.padding(end = 4.dp),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        SupportDetail(notice.detail)
+        SupportDetail(MessageCodes.reference(notice.outcomeCode, notice.messageId))
         // Dealt with: it only says what happened.
         if (!notice.noticeOpen && !notice.canRetry) return@Column
         JoinedButtons(Modifier.padding(top = 6.dp)) {
@@ -2040,7 +2056,13 @@ fun accessIcon(level: String): androidx.compose.ui.graphics.vector.ImageVector =
 /** A new cloud chat's first message, sent with the request that started it. */
 @Composable
 private fun LaunchMessage(text: String) {
-    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.TopEnd) {
+    val sent = remember(text) { SentMessage.of(text) }
+    sent?.report?.let {
+        ReportLine(it)
+        return
+    }
+    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
+        sent?.let { SenderName(it.name) }
         Surface(
             shape = RoundedCornerShape(18.dp),
             color = userMessageFill,
@@ -2048,7 +2070,7 @@ private fun LaunchMessage(text: String) {
             modifier = Modifier.widthIn(max = 520.dp),
         ) {
             Text(
-                text,
+                sent?.text ?: text,
                 Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                 style = MaterialTheme.typography.bodyMedium,
             )

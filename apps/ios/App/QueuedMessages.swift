@@ -89,7 +89,7 @@ struct QueuedMessages: View {
     .disabled(workspace.connectionState != "Connected" && !workspace.isCloudChat)
   }
   private func title(_ message: WorkspaceModel.QueuedMessage) -> String {
-    let text = message.text.trimmingCharacters(in: .whitespacesAndNewlines)
+    let text = SentMessage.line(message.text).trimmingCharacters(in: .whitespacesAndNewlines)
       .replacingOccurrences(of: "\n", with: " ")
     if !text.isEmpty { return text }
     return message.files == 1 ? "1 file" : "\(message.files) files"
