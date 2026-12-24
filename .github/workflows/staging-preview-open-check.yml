@@ -15,7 +15,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, macos-14]
+        os: [macos-latest, macos-15]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     env:
@@ -105,8 +105,10 @@ jobs:
           (cd ~ && find .zuse-native .zuse "Library/Application Support/Zuse (Beta)" -exec stat -f "%N %z %m %Sp" {} + | sort) > "$RUNNER_TEMP/normal-before"
           codesign -d --entitlements - "$APP" 2>/dev/null | grep -iE "keychain|application-identifier|group" || echo "no keychain or group entitlement"
           # Names of the servers it connects to, from the connections themselves.
-          sudo tcpdump -i any -s 0 -U -w "$RUNNER_TEMP/net.pcap" 'tcp port 443 or port 53' >/dev/null 2>&1 &
+          sudo tcpdump -i any -s 0 -U -w "$RUNNER_TEMP/net.pcap" 'tcp port 443' >/dev/null 2>&1 &
           sleep 3
+          # Control: a name that must be in the recording, or it proves nothing.
+          curl -sS -o /dev/null https://example.com
       - name: Open it
         run: |
           set +e
@@ -147,8 +149,38 @@ jobs:
           (cd ~ && find .zuse-native .zuse "Library/Application Support/Zuse (Beta)" -exec stat -f "%N %z %m %Sp" {} + | sort) > "$RUNNER_TEMP/normal-after"
           if diff "$RUNNER_TEMP/normal-before" "$RUNNER_TEMP/normal-after"; then echo "a normal Zuse's folders: unchanged ($(wc -l < "$RUNNER_TEMP/normal-after") entries)"; else echo "::error::a normal Zuse's folder changed"; bad=1; fi
           echo "open files outside its own folder:"; for p in $(pids); do lsof -p "$p" 2>/dev/null; done | grep "$HOME" | grep -v "zuse-preview" | awk '{print $4,$NF}' | sort -u | head -20
+          # The sign-in button, as a person presses it; nobody signs in here.
+          osascript -e 'with timeout of 10 seconds
+            tell application id "sh.zuse.app.preview" to activate
+          end timeout' 2>&1 || true
+          read -r x y < <(osascript -e 'tell application "System Events" to get position of window 1 of (first process whose bundle identifier is "sh.zuse.app.preview")' 2>/dev/null | tr -d ,)
+          echo "window at ${x:-?} ${y:-?}"
+          python3 - <<'PY' || swift - <<'SW' || true
+          import sys
+          import Quartz as q
+          for kind in (q.kCGEventMouseMoved, q.kCGEventLeftMouseDown, q.kCGEventLeftMouseUp):
+              q.CGEventPost(q.kCGHIDEventTap, q.CGEventCreateMouseEvent(None, kind, (254, 378), q.kCGMouseButtonLeft))
+          print("pressed")
+          PY
+          import CoreGraphics
+          import Foundation
+          for kind in [CGEventType.mouseMoved, .leftMouseDown, .leftMouseUp] {
+            CGEvent(mouseEventSource: nil, mouseType: kind, mouseCursorPosition: CGPoint(x: 254, y: 378), mouseButton: .left)!.post(tap: .cghidEventTap)
+            usleep(120000)
+          }
+          print("pressed")
+          SW
+          sleep 5; shot 2b-after-sign-in-button; sleep 20; shot 2c-sign-in-page
+          timeout=15; url=$(osascript -e "with timeout of $timeout seconds
+            tell application \"Safari\" to get URL of front document
+          end timeout" 2>&1)
+          echo "sign-in page host: $(sed -E 's#^https?://([^/?]*).*#\1#' <<< "$url" | cut -c1-120)"
+          case "$url" in *client_01KW6ZEZKVMZ0G429A89XZD83Q*) echo "sign-in client: staging";; *client_01KWGQ818571ARFATQ3G9AR2Y2*|*client_01KWD0EAKZKD50YCQJNYSRE4BY*) echo "::error::sign-in client: production"; bad=1;; *) echo "sign-in client: not in the address";; esac
           echo "live connections:"; for p in $(pids); do lsof -nP -a -p "$p" -iTCP 2>/dev/null; done | awk '{print $1,$9,$10}' | sort -u | head
           sudo pkill tcpdump; sleep 2; sudo chmod a+r "$RUNNER_TEMP/net.pcap"
+          names() { strings -a -n 6 "$RUNNER_TEMP/net.pcap"; }
+          echo "control name in the recording: $(names | grep -c 'example\.com')"
+          [ "$(names | grep -c 'example\.com')" -ge 1 ] || { echo "::error::the recording is empty, it proves nothing"; bad=1; }
           echo "zuse server names seen on the wire:"; strings -a -n 6 "$RUNNER_TEMP/net.pcap" | grep -oE "[a-z0-9.-]*zuse\.sh" | sort | uniq -c || echo none
           if strings -a -n 6 "$RUNNER_TEMP/net.pcap" | grep -E "(^|[^-a-z])api(-rust)?\.zuse\.sh" >/dev/null; then echo "::error::it contacted the production address"; bad=1; fi
           exit "${bad:-0}"
