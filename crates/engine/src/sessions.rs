@@ -3275,10 +3275,10 @@ impl SessionsEngine {
             });
             // What the server put behind this Stop is no part of what it ends,
             // even if it got here first.
-            let places = lock(&self.inner.places);
             let behind = |id: &str| match why {
                 Ending::Stop(Some(stop)) => {
-                    let sent = places.get(chat_id)?.messages.get(id)?;
+                    let chats = lock(&self.inner.places);
+                    let sent = chats.get(chat_id)?.messages.get(id)?;
                     Some(*sent > stop)
                 }
                 _ => None,
@@ -8447,6 +8447,7 @@ pub(crate) mod tests {
                         after_stop: false,
                         request: None,
                     },
+                    |_| false,
                     || {},
                 )
                 .await

@@ -255,7 +255,14 @@ impl Rig {
     /// `managed`: on a cloud computer, where the server starts a crashed turn
     /// again, not the engine.
     async fn new(managed: bool, harness: impl FnOnce(&Path) -> Arc<dyn Harness>) -> Self {
-        let dir = tempfile::tempdir().unwrap();
+        Self::on(tempfile::tempdir().unwrap(), managed, harness)
+    }
+    /// The engine, maybe started again, with the files in `dir`.
+    fn on(
+        dir: tempfile::TempDir,
+        managed: bool,
+        harness: impl FnOnce(&Path) -> Arc<dyn Harness>,
+    ) -> Self {
         let agent = harness(dir.path());
         let harness = agent.id();
         let registry = HarnessRegistry::new();
@@ -275,10 +282,12 @@ impl Rig {
         .unwrap();
         core.chat_runtime.require_canonical_commands();
         let cwd = Some(dir.path().to_string_lossy().into_owned());
-        core.workspace
-            .create_chat("chat", None, Some(&core.device_id), None, cwd)
-            .unwrap();
-        core.workspace.rename_chat("chat", "Pre-titled").unwrap();
+        if core.workspace.chat("chat").unwrap().is_none() {
+            core.workspace
+                .create_chat("chat", None, Some(&core.device_id), None, cwd)
+                .unwrap();
+            core.workspace.rename_chat("chat", "Pre-titled").unwrap();
+        }
         let facts: Arc<Mutex<Vec<(String, State)>>> = Arc::default();
         let observed = facts.clone();
         core.chat_runtime
@@ -328,8 +337,10 @@ impl Rig {
     }
     /// A Stop as the server sends it, for the turn of `message`; none when it
     /// knew of no turn.
-    async fn stop(&self, message: Option<&str>, place: i64) {
-        self.place("stop", place);
+    async fn stop(&self, message: Option<&str>, place: impl Into<Option<i64>>) {
+        if let Some(place) = place.into() {
+            self.place("stop", place);
+        }
         let chats = &self.core.chat_runtime;
         let command = message.map(|message| format!("send-{message}"));
         chats
@@ -344,6 +355,12 @@ impl Rig {
             stops.all(|stop| stop.status != SessionCommandStatus::Pending)
         };
         self.until("stopped", stopped).await;
+    }
+    /// What was said first of `message`.
+    fn first(&self, message: &str) -> Option<State> {
+        let facts = self.facts.lock().unwrap();
+        let first = facts.iter().find(|(id, _)| id == message);
+        first.map(|(_, state)| *state)
     }
     /// How the turn of `message` ended, each time somebody said so.
     fn ends(&self, message: &str) -> Vec<State> {
@@ -669,7 +686,8 @@ async fn stop_by_place(joins: bool, first: bool) {
     rig.until("asked", || !asked.lock().unwrap().is_empty())
         .await;
     *hold.at.lock().unwrap() = Some(Place::Join);
-    for (message, place) in [("2", 2), ("3", 3), ("late", 4), ("after", 6)] {
+    let placed = [("2", 2), ("3", 3), ("late", 4), ("after", 6), ("again", 7)];
+    for (message, place) in placed {
         rig.place(message, place);
     }
     // One is being handed over, one waits for that.
@@ -679,7 +697,11 @@ async fn stop_by_place(joins: bool, first: bool) {
         .expect("the message is handed over");
     admitted.push(rig.admit("3", sent("3")));
     admitted.push(rig.admit("after", rig.run("after", "after")));
-    if !first {
+    // A Retry of the first.
+    let again = || rig.admit("again", rig.run("2", "again"));
+    if first {
+        admitted.push(again());
+    } else {
         admitted.push(rig.admit("late", sent("late")));
     }
     tokio::time::sleep(Duration::from_millis(100)).await;
@@ -687,25 +709,34 @@ async fn stop_by_place(joins: bool, first: bool) {
     rig.until("stopped", || !rig.ends("1").is_empty()).await;
     if first {
         admitted.push(rig.admit("late", sent("late")));
+    } else {
+        admitted.push(again());
     }
     hold.release();
     futures::future::join_all(admitted).await;
     let ended = ["2", "3", "late"];
     let over = || {
         let mut all = ended.iter().chain(&["after"]);
-        all.all(|message| !rig.ends(message).is_empty())
+        all.all(|message| !rig.ends(message).is_empty()) && rig.ends("2").len() > 1
     };
     rig.until(&case, over).await;
     rig.core.shutdown().await;
     assert_eq!(rig.ends("1"), [State::Cancelled], "{case}");
     for message in ended {
-        assert_eq!(rig.ends(message), [State::Cancelled], "{message}, {case}");
-        let started = (message.to_owned(), State::Running);
-        let started = rig.facts.lock().unwrap().contains(&started);
-        assert!(!started, "{message}, {case}");
+        let retried: &[_] = if message == "2" {
+            &[State::Completed]
+        } else {
+            &[]
+        };
+        let ends = rig.ends(message);
+        assert_eq!(ends[0], State::Cancelled, "{message}, {case}");
+        assert_eq!(&ends[1..], retried, "{message}, {case}");
+        // The server offers Retry for one that never started.
+        assert_eq!(rig.first(message), Some(State::Cancelled), "{case}");
     }
     assert_eq!(rig.ends("after"), [State::Completed], "{case}");
-    assert_eq!(*asked.lock().unwrap(), ["1 long", "after"], "{case}");
+    let asked = asked.lock().unwrap().clone();
+    assert_eq!(asked, ["1 long", "after", "again"], "{case}");
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_stop_ends_what_was_on_its_way_into_the_stopped_turn() {
@@ -748,5 +779,81 @@ async fn a_stop_of_something_else_ends_nothing_on_its_way() {
         rig.until("over", || !rig.ends("2").is_empty()).await;
         rig.core.shutdown().await;
         assert_eq!(rig.ends("2"), [State::Completed], "{target:?}");
+    }
+}
+
+/// MSG-43: the run has both messages already when the Stop gets here. It ends
+/// only the one the server put before it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_message_sent_after_the_stop_runs_although_the_stopped_run_had_it() {
+    let asked = Arc::<Mutex<Vec<String>>>::default();
+    let agent = Failing {
+        hold: Arc::default(),
+        end: End::AfterReceipts,
+        release: Arc::default(),
+        asked: Arc::clone(&asked),
+    };
+    let rig = Rig::new(true, |_| Arc::new(agent)).await;
+    rig.place("1", 1);
+    rig.send("1", "1 long").await;
+    rig.until("asked", || !asked.lock().unwrap().is_empty())
+        .await;
+    for (message, place) in [("after", 6), ("before", 2)] {
+        rig.place(message, place);
+        rig.send(message, message).await;
+    }
+    rig.stop(Some("1"), 5).await;
+    let over = || {
+        let all = ["1", "before", "after"];
+        all.iter().all(|message| !rig.ends(message).is_empty())
+    };
+    rig.until("over", over).await;
+    rig.core.shutdown().await;
+    assert_eq!(rig.ends("before"), [State::Cancelled]);
+    assert_eq!(rig.first("before"), Some(State::Cancelled));
+    assert_eq!(rig.ends("after"), [State::Completed]);
+    assert_eq!(*asked.lock().unwrap(), ["1 long", "after"]);
+}
+
+/// MSG-43: the engine starts again after the Stop, with messages it had taken
+/// and not started. `placed`: admitted by software that keeps their places;
+/// earlier software kept only the list they stand in.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stop_still_counts_after_a_restart_of_the_engine() {
+    for placed in [true, false] {
+        let asked = Arc::<Mutex<Vec<String>>>::default();
+        let agent = || {
+            Arc::new(Failing {
+                hold: Arc::default(),
+                end: End::ReadAlong,
+                release: Arc::default(),
+                asked: Arc::clone(&asked),
+            })
+        };
+        let rig = Rig::new(true, |_| agent()).await;
+        rig.core.chat_runtime.require_preparation();
+        if placed {
+            rig.place("before", 2);
+            rig.place("after", 6);
+        }
+        rig.admit("before", rig.run("before", "before")).await;
+        rig.stop(Some("1"), placed.then_some(5)).await;
+        rig.admit("after", rig.run("after", "after")).await;
+        rig.core.shutdown().await;
+        let Rig { core, dir, .. } = rig;
+        drop(core);
+
+        let rig = Rig::on(dir, true, |_| agent());
+        rig.core.chat_runtime.drain("chat").await.unwrap();
+        let over = || {
+            let all = ["before", "after"];
+            all.iter().all(|message| !rig.ends(message).is_empty())
+        };
+        rig.until("over", over).await;
+        rig.core.shutdown().await;
+        let case = format!("placed: {placed}");
+        assert_eq!(rig.ends("before"), [State::Cancelled], "{case}");
+        assert_eq!(rig.ends("after"), [State::Completed], "{case}");
+        assert_eq!(*asked.lock().unwrap(), ["after"], "{case}");
     }
 }
