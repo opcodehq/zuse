@@ -1483,6 +1483,42 @@ fn a_message_that_ended_without_running_stays_where_it_was_sent_with_its_reason(
     }
 }
 
+/// A person's Stop caught a message before the agent read it: it reads as
+/// stopped, never as failed or half done, whether or not the transcript has
+/// it, and it can be sent again or dismissed.
+#[gpui::test]
+fn a_message_stopped_before_the_agent_read_it_never_reads_failed(cx: &mut gpui::TestAppContext) {
+    let next = "It was stopped before the agent read it. Retry to send it again.";
+    let mut f = fixture(cx);
+    let stopped = json!({"acceptedAt":20,"noticeOpen":true,"canRetry":true,
+        "outcomeCode":"stopped"});
+    f.window
+        .update(cx, |view, _, cx| view.read_cloud_messages(cx))
+        .unwrap();
+    f.read(cx, 41, vec![record("caught", "interrupted", 40, stopped)]);
+    f.window
+        .update(cx, |view, _, _| {
+            let under = view.cloud_unrun("caught").unwrap();
+            assert_eq!(under.title, "Message stopped");
+            assert!(under.next.starts_with(next), "{}", under.next);
+            assert!(under.can_retry && under.can_dismiss);
+
+            view.clear_cloud_record_overlay();
+            view.messages = vec![
+                serde_json::from_value(json!({"id":"caught","role":"user","createdAt":20,
+                    "deviceId":"runtime","parts":[]}))
+                .unwrap(),
+            ];
+            view.show_cloud_records();
+            assert!(view.cloud_unrun("caught").is_none());
+            assert_eq!(
+                view.cloud_ended_badly(),
+                Some(("caught".to_owned(), ("Message stopped", next), true))
+            );
+        })
+        .unwrap();
+}
+
 /// What Interns, their threads and computers send by themselves is no row, no
 /// failure and nothing Stop takes back; the server still counts it in line.
 #[gpui::test]

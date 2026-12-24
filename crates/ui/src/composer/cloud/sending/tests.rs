@@ -462,6 +462,30 @@ fn a_turn_that_started_and_then_failed_is_not_called_unsent(cx: &mut gpui::TestA
     });
 }
 
+/// A person's Stop caught a message before the agent read it: the row under it
+/// says stopped, never failed, with Retry and Dismiss.
+#[gpui::test]
+fn a_message_stopped_before_the_agent_read_it_says_so(cx: &mut gpui::TestAppContext) {
+    let mut chat = Chat::new(cx);
+    let mut stopped = failed("m1", 1);
+    stopped["state"] = json!("interrupted");
+    stopped["outcomeCode"] = json!("stopped");
+    chat.records = vec![stopped];
+    chat.say(cx);
+    chat.composer.update(cx, |c, cx| {
+        let record = c.cloud_notices()[0];
+        let wording = super::notice_wording(record);
+        assert_eq!(wording.title, "Message stopped");
+        assert_eq!(
+            wording.next,
+            "It was stopped before the agent read it. Retry to send it again."
+        );
+        let note = c.state.read(cx).message_notes["m1"].failed.clone().unwrap();
+        assert!(note.said.starts_with("Message stopped."), "{}", note.said);
+        assert!(note.can_retry && note.open);
+    });
+}
+
 /// Two messages that ended badly each have their own row.
 #[gpui::test]
 fn every_message_that_ended_badly_has_its_own_row(cx: &mut gpui::TestAppContext) {

@@ -171,7 +171,7 @@ impl WorkspaceView {
                     .map(|(id, text)| (id, text, false))
             });
         let mut view = column().w_full();
-        if let Some((message, interrupted, can_retry)) = self.cloud_ended_badly() {
+        if let Some((message, (title, next), can_retry)) = self.cloud_ended_badly() {
             let blocked = self.queue_action_blocked();
             let (retry, dismiss) = (message.clone(), message);
             view = view.child(
@@ -185,19 +185,8 @@ impl WorkspaceView {
                         column()
                             .flex_1()
                             .min_w_0()
-                            .child(label(if interrupted {
-                                "Your message was interrupted"
-                            } else {
-                                "Your message failed"
-                            }))
-                            .child(
-                                label(if interrupted {
-                                    "It may have done some of its work. Retry continues it."
-                                } else {
-                                    "Retry runs it again."
-                                })
-                                .text_size(px(11.)),
-                            ),
+                            .child(label(title))
+                            .child(label(next).text_size(px(11.))),
                     )
                     .when(can_retry && self.queue_acts(), |view| {
                         view.child(

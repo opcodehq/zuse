@@ -23,6 +23,7 @@ use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use zuse_message_trace::code::{self, Class};
 use zuse_protocol::cloud_assets::Asset;
 use zuse_protocol::cloud_task_commands::RunSelection;
+use zuse_protocol::failure_class::FailureClass;
 use zuse_protocol::messages::{
     self as wire, Act, Content, Intent, MessageRecord, MessageState, Receipt, Records, Refusal,
     RefusalReason, Verb, held,
@@ -246,9 +247,10 @@ fn ended_badly(record: &MessageRecord) -> bool {
 /// Why it ended, in the desktop's words. Retry is only named where the
 /// server takes one.
 fn ended_words(record: &MessageRecord) -> (&'static str, &'static str) {
-    let class = record.outcome_code.as_ref().and_then(|code| {
-        serde_json::from_value::<zuse_protocol::failure_class::FailureClass>(json!(code)).ok()
-    });
+    let class = record
+        .outcome_code
+        .as_ref()
+        .and_then(|code| serde_json::from_value::<FailureClass>(json!(code)).ok());
     let (ran, retry) = (record.started_at.is_some(), record.can_retry);
     match class.and_then(|class| class.wording()) {
         Some(known) if retry || !known.next.contains("Retry") => (known.title, known.next),
@@ -517,21 +519,27 @@ impl WorkspaceView {
             })
     }
     /// The message of the transcript that ended badly and still says so: its
-    /// id, whether it was interrupted, and whether the server takes a retry.
+    /// id, what is said, what to do, and whether the server takes a retry.
     /// One the transcript does not hold says so where it stands
     /// ([`Self::cloud_unrun`]).
-    pub(crate) fn cloud_ended_badly(&self) -> Option<(String, bool, bool)> {
+    pub(crate) fn cloud_ended_badly(&self) -> Option<(String, (&'static str, &'static str), bool)> {
         self.cloud_records_of_selection()
             .iter()
             .filter(|record| ended_badly(record) && record.notice_open)
             .filter(|record| !self.cloud.messages.overlay.contains(&record.message_id))
             .max_by_key(|record| record.accepted_at)
             .map(|record| {
-                (
-                    record.message_id.clone(),
-                    record.state == MessageState::Interrupted,
-                    record.can_retry,
-                )
+                let stopped = FailureClass::Stopped.as_str();
+                let said = match record.state {
+                    // The agent never read it: none of its work was done.
+                    _ if record.outcome_code.as_deref() == Some(stopped) => ended_words(record),
+                    MessageState::Interrupted => (
+                        "Your message was interrupted",
+                        "It may have done some of its work. Retry continues it.",
+                    ),
+                    _ => ("Your message failed", "Retry runs it again."),
+                };
+                (record.message_id.clone(), said, record.can_retry)
             })
     }
     /// Why `message` ended, when the transcript has no row of it.

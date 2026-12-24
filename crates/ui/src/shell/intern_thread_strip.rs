@@ -5,6 +5,7 @@
 //! which the account's list carries with their Intern link and which never
 //! show as project chats (see `AppState::intern_thread_owner`).
 use super::*;
+use zuse_protocol::failure_class::FailureClass;
 use zuse_protocol::interns::{Intern, InternWorker};
 use zuse_protocol::presentation::intern_panel::{ThreadRank, ordered_intern_threads};
 use zuse_protocol::presentation::intern_threads::{ThreadMark, thread_mark};
@@ -96,13 +97,13 @@ pub(super) fn intern_thread_entries(
             return (ThreadMark::NotStarted, None);
         };
         let activity = local.cloud_chat_activity(&row.workspace, cx);
+        let last = &row.raw["lastTurn"];
         let mark = match thread_mark(false, Some(row.status(&activity)), true) {
-            // Its last turn is over, but not finished.
+            // Its last turn is over, but not finished. One a person stopped
+            // did not fail.
             ThreadMark::Done
-                if matches!(
-                    row.raw["lastTurn"]["state"].as_str(),
-                    Some("failed" | "interrupted")
-                ) =>
+                if matches!(last["state"].as_str(), Some("failed" | "interrupted"))
+                    && last["outcomeCode"].as_str() != Some(FailureClass::Stopped.as_str()) =>
             {
                 ThreadMark::Failed
             }
@@ -283,6 +284,14 @@ mod tests {
             (None, Some("another-word"), ThreadMark::Done, false),
             (None, Some("failed"), ThreadMark::Failed, false),
             (None, Some("interrupted"), ThreadMark::Failed, false),
+            (
+                None,
+                Some("interrupted runtime_lost"),
+                ThreadMark::Failed,
+                false,
+            ),
+            // A person's Stop caught it before the agent read it.
+            (None, Some("interrupted stopped"), ThreadMark::Done, false),
             // The last one ended so; the next one runs.
             (Some("running"), Some("failed"), ThreadMark::Working, true),
         ] {
@@ -295,7 +304,11 @@ mod tests {
                 row["turn"] = serde_json::json!(turn);
             }
             if let Some(last) = last {
-                row["lastTurn"] = serde_json::json!({"state": last});
+                let (state, code) = last.split_once(' ').unwrap_or((last, ""));
+                row["lastTurn"] = serde_json::json!({"state": state});
+                if !code.is_empty() {
+                    row["lastTurn"]["outcomeCode"] = serde_json::json!(code);
+                }
             }
             state.update(cx, |state, cx| {
                 assert!(state.apply_cloud_sidebar_catalog(
