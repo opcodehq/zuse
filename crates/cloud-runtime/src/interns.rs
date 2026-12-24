@@ -1227,9 +1227,15 @@ mod tests {
         async fn orchestration(
             axum::extract::State(seen): axum::extract::State<Seen>,
             Json(body): Json<serde_json::Value>,
-        ) -> Json<serde_json::Value> {
+        ) -> (axum::http::StatusCode, Json<serde_json::Value>) {
             seen.lock().unwrap().push(body.clone());
-            Json(match body["request"]["action"]["type"].as_str() {
+            if body["request"]["action"]["requestId"] == "refused" {
+                return (
+                    axum::http::StatusCode::CONFLICT,
+                    Json(json!({"error": "launch_agent_not_connected"})),
+                );
+            }
+            let answer = Json(match body["request"]["action"]["type"].as_str() {
                 Some("create-thread") => {
                     json!({"workspace":{"workspaceId":"child"},"initialSessionId":"child-chat"})
                 }
@@ -1237,7 +1243,8 @@ mod tests {
                     json!({"messages":[{"id":"turn-one","role":"assistant","text":"Status: done\nPR #4"},{"id":"turn-two","role":"assistant","text":"Later reply"}]})
                 }
                 _ => json!({"commandId":"ok"}),
-            })
+            });
+            (axum::http::StatusCode::OK, answer)
         }
         let seen: Seen = Default::default();
         let app = Router::new()
@@ -1260,7 +1267,14 @@ mod tests {
                 worker_chat_id: "intern-worker-1".into(),
                 name: "Fix login".into(),
             };
-            let thread = threads.start(&link, "d1", "Fix the login").unwrap();
+            let model = zuse_protocol::interns::InternModel {
+                harness: "zuse".into(),
+                model: Some("managed/claude-opus-5.5".into()),
+                model_options: None,
+            };
+            let low = Some(zuse_protocol::ReasoningLevel::Low);
+            let start = |request: &str| threads.start(&link, request, "Fix the login", &model, low);
+            let thread = start("d1").unwrap();
             assert_eq!(
                 (thread.workspace.as_str(), thread.session.as_str()),
                 ("child", "child-chat")
@@ -1277,6 +1291,13 @@ mod tests {
             let transcript = threads.transcript(&thread).unwrap();
             assert_eq!(transcript.reply("turn-one"), Some("Status: done\nPR #4"));
             assert_eq!(transcript.reply("missing-turn"), None);
+            // The coordinator's own list; a server that has none says so.
+            assert!(threads.usable_models("intern-release-0").unwrap().is_none());
+            // The server's reason reaches the Intern, not a credential fence.
+            assert_eq!(
+                start("refused").unwrap_err().to_string(),
+                "launch_agent_not_connected"
+            );
         })
         .await
         .unwrap();
@@ -1291,6 +1312,12 @@ mod tests {
             seen[0]["request"]["action"]["zapper"]["workerChatId"],
             "intern-worker-1"
         );
+        // The Intern's choice, exactly as it was made.
+        assert_eq!(
+            seen[0]["request"]["action"]["model"],
+            json!({"harness":"zuse","model":"managed/claude-opus-5.5"})
+        );
+        assert_eq!(seen[0]["request"]["action"]["reasoning"], "low");
         // Under pre-rename names, which servers of every version read.
         assert_eq!(
             seen[0]["request"]["action"]["zapper"]["zapperId"],
@@ -1321,11 +1348,12 @@ mod tests {
 
 /// An Intern's worker threads, each on its own cloud computer, through this
 /// computer's cloud orchestration (`runtime/orchestration`). The Intern's
-/// coordinator conversation is the source, so a thread inherits its project,
-/// agent and access. The server authorizes the source as a conversation
-/// registered in this computer's thread; the bootstrap's `chat_id` is that
-/// thread itself, never a conversation, so it can't be the source. Each call
-/// blocks its thread until the server answers.
+/// coordinator conversation is the source, so a thread inherits its project
+/// and access, and runs on the model the Intern chose for it. The server
+/// authorizes the source as a conversation registered in this computer's
+/// thread; the bootstrap's `chat_id` is that thread itself, never a
+/// conversation, so it can't be the source. Each call blocks its thread until
+/// the server answers.
 pub struct OrchestrationThreads {
     requests: ServerRequests,
     credentials: watch::Receiver<CloudRuntimeBootstrap>,
@@ -1388,6 +1416,8 @@ impl zuse_engine::interns::RemoteThreads for OrchestrationThreads {
         link: &zuse_protocol::cloud_orchestration::InternThread,
         request: &str,
         prompt: &str,
+        model: &zuse_protocol::interns::InternModel,
+        reasoning: Option<zuse_protocol::ReasoningLevel>,
     ) -> Result<zuse_engine::interns::RemoteThread> {
         let created = self.call(
             &link.coordinator_chat_id,
@@ -1397,6 +1427,8 @@ impl zuse_engine::interns::RemoteThreads for OrchestrationThreads {
                 prompt: prompt.into(),
                 branch: None,
                 intern: Some(link.clone()),
+                model: Some(model.clone()),
+                reasoning,
             },
         )?;
         let workspace = created["workspace"]["workspaceId"].as_str();
@@ -1410,6 +1442,17 @@ impl zuse_engine::interns::RemoteThreads for OrchestrationThreads {
             }),
             _ => anyhow::bail!("intern_thread_response_invalid"),
         }
+    }
+    fn usable_models(
+        &self,
+        coordinator: &str,
+    ) -> Result<Option<zuse_protocol::cloud_catalog::CloudAgentCatalog>> {
+        let context = self.call(
+            coordinator,
+            None,
+            zuse_protocol::cloud_orchestration::Action::Context,
+        )?;
+        Ok(serde_json::from_value(context["threadModels"].clone())?)
     }
     fn message(
         &self,

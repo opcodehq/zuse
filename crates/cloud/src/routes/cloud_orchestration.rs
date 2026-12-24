@@ -46,6 +46,7 @@ pub(super) async fn handle(
             prompt,
             branch,
             intern,
+            ..
         } => {
             if target != source["workspace_id"].as_str().unwrap_or_default() {
                 return Err(ApiError::bad_request(
