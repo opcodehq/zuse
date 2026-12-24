@@ -1,7 +1,7 @@
 //! Every waiting message has a job that sends it. Real PG under the
 //! restricted role.
 use super::asset_release::{Fixture, SESSION, WS, access};
-use super::message_record::{count, idle, queue, record};
+use super::message_record::{count, idle, queue, record, stored};
 use super::*;
 use crate::runtime::messages::{Named, Origin};
 use crate::runtime::{WorkspaceLock, locked_workspace_with};
@@ -135,5 +135,60 @@ async fn a_message_that_lost_its_job_is_sent_or_offered_again() {
             assert!(sent(&f, "m2").await && !sent(&f, "m1").await);
         }
         f.close().await;
+    }
+}
+
+/// A queue its person paused, or a message they are editing, waits for them:
+/// no ten-minute rule ends it, whether its job is there or was lost.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn what_a_person_holds_back_is_never_ended_for_waiting() {
+    const PAUSED: &str =
+        "UPDATE zuse_rust_task_command_sessions SET queue_paused=$2 WHERE workspace_id=$1";
+    const EDITED: &str = "UPDATE zuse_rust_task_command_queue SET edit_lease_hash=CASE WHEN $2 THEN 'lease' END,edit_expires_at=CASE WHEN $2 THEN 1::bigint END WHERE workspace_id=$1 AND message_id='m1'";
+    for (name, hold) in [("paused", PAUSED), ("edited", EDITED)] {
+        for job in [true, false] {
+            let mut f = idle().await;
+            std::sync::Arc::get_mut(&mut f.control)
+                .unwrap()
+                .creation_accounts = vec!["user-test".to_owned()].into();
+            let now = f.now;
+            send(&f, "m1", now).await;
+            let set = async |on: bool| {
+                sqlx::query(hold)
+                    .bind(WS)
+                    .bind(on)
+                    .execute(&f.pool)
+                    .await
+                    .unwrap();
+            };
+            set(true).await;
+            drained(&f, now + 1).await;
+            sqlx::query("UPDATE zuse_rust_task_command_queue SET origin=NULL,created_at=created_at-$2,updated_at=updated_at-$2 WHERE workspace_id=$1")
+                .bind(WS).bind(3 * 86_400_000_i64).execute(&f.pool).await.unwrap();
+            if !job {
+                sqlx::query("DELETE FROM zuse_rust_task_command_drains WHERE workspace_id=$1")
+                    .bind(WS)
+                    .execute(&f.pool)
+                    .await
+                    .unwrap();
+            }
+            let before = stored(&f, "m1").await;
+            for pass in 1..4 {
+                f.control
+                    .idle_sleep_once(now + pass * 60_000)
+                    .await
+                    .unwrap();
+                drained(&f, now + pass * 60_000).await;
+            }
+            assert_eq!(stored(&f, "m1").await, before, "{name}, job {job}");
+            assert_eq!(count(&f, JOBS).await, 1, "{name}, job {job}");
+
+            // It runs once its person lets it.
+            set(false).await;
+            drained(&f, now + 300_000).await;
+            assert!(sent(&f, "m1").await, "{name}, job {job}");
+            f.close().await;
+        }
     }
 }
