@@ -545,17 +545,18 @@ impl RuntimeControl {
         ))
         .execute(&mut *tx)
         .await?;
-        // The launcher's report is written under the same bounded wait, and
-        // before the row is read, so the offer below sees it.
-        if let Some(verified) = launcher_verified {
-            Self::launcher_verification_on(&mut *tx, id, verified)
-                .await
-                .map_err(busy_on_lock_timeout)?;
-        }
-        let (row, _, _) = locked_workspace_with(&mut tx, id, WorkspaceLock::Command)
+        let (mut row, _, _) = locked_workspace_with(&mut tx, id, WorkspaceLock::Command)
             .await
             .map_err(busy_on_lock_timeout)?;
         mailbox::runtime_auth(&row, credential, now)?;
+        // Written only now: a write locks the computer's row, and taking that
+        // before its owner row deadlocks with a delete, which takes the owner
+        // row first. The offer below reads the row as written.
+        if let Some(verified) = launcher_verified
+            && let Some(written) = Self::launcher_verification_on(&mut *tx, id, verified).await?
+        {
+            row = written;
+        }
         if !super::capabilities::RuntimeCapabilities::recorded(&row).has(wire::CAPABILITY) {
             return Ok(wire::UpdateOffer { directive: None });
         }
