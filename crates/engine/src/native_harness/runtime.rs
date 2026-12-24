@@ -291,6 +291,11 @@ pub(super) async fn start(
     {
         store.save(state).map_err(failure)?;
     }
+    if let (Some(state), Some(identity)) = (&mut saved, &identity)
+        && state.withdraw_unread(&identity.sent_again)
+    {
+        store.save(state).map_err(failure)?;
+    }
     if request.resume.is_some() && saved.is_none() {
         return Err(failure(
             "The saved Zuse conversation journal is missing. Restore it before resuming.",
@@ -555,8 +560,9 @@ pub(super) async fn start(
         let mut ticker = tokio::time::interval(std::time::Duration::from_millis(100));
         let mut steering_open = true;
         let mut ahead: Option<SummaryAhead> = None;
-        // Mail a process that died left unread, which this one read with its
-        // own message. The host does not know that and sends it again.
+        // Mail an earlier process left unread, which this one read with its own
+        // message (see `RunIdentity::sent_again` for what it does not read).
+        // The host does not know that and may hand it over again.
         let mut read_along = std::collections::HashSet::new();
         // A failed turn ends the runtime, which says so as its last word: what
         // it still held is the host's again by then, and its journal free.

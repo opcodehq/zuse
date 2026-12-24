@@ -73,6 +73,10 @@ pub struct RunIdentity {
     /// a restart, or a process that died). Otherwise this is a new attempt at
     /// the message: its first, or a person's Retry.
     pub resumed: bool,
+    /// Other messages of this chat that whoever sent them sends again if no
+    /// agent read them. A driver that finds one unread in its saved
+    /// conversation leaves it out: this run was not given it.
+    pub sent_again: Vec<String>,
 }
 
 /// A steer prompt pushed into a live run; delivered at the harness's steering boundary.
