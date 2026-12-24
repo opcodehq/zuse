@@ -4567,11 +4567,14 @@ impl Changes {
                         ))
                     })
                     .count();
-                element.child(div().text_size(px(11.)).child(review_progress(
-                    reviewed,
-                    parsed.file_count,
-                    &theme,
-                )))
+                // The track gives way first when the pane is narrow.
+                element.child(
+                    div()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .text_size(px(11.))
+                        .child(review_progress(reviewed, parsed.file_count, &theme)),
+                )
             })
             .when(
                 scope == DiffScope::History && history_search_open,
@@ -4912,12 +4915,15 @@ fn review_progress(reviewed: usize, total: usize, theme: &Theme) -> AnyElement {
         theme.text_muted
     };
     div()
+        .min_w_0()
         .flex()
         .items_center()
         .gap(px(6.0))
         .ml(px(4.0))
         .child(
             div()
+                .min_w_0()
+                .overflow_hidden()
                 .w(px(TRACK))
                 .h(px(4.0))
                 .rounded_full()
@@ -4932,6 +4938,8 @@ fn review_progress(reviewed: usize, total: usize, theme: &Theme) -> AnyElement {
         )
         .child(
             div()
+                .flex_none()
+                .whitespace_nowrap()
                 .text_color(if done {
                     theme.success
                 } else {

@@ -10869,7 +10869,7 @@ impl Transcript {
         let top_gap = match above {
             Some(ReplyJoin::Text) => 0.,
             Some(ReplyJoin::Message) => 4.,
-            None => self.row_top_gap(ix, &row),
+            None => self.top_gap_beside_strip(ix, &row, cx),
         };
         // The last row must clear the composer/status stack the transcript
         // scrolls under PLUS the fade band above it, or the timestamp strip

@@ -247,6 +247,14 @@ impl EvidenceStore {
         !current
     }
 
+    /// Ask about a reply in the next batch, once: what follows it can change
+    /// again before the batch goes out.
+    fn queue(&mut self, (chat, entry): Key, followed_by: SharedString) {
+        let questions = self.waiting.entry(chat).or_default();
+        questions.retain(|(id, _)| *id != entry);
+        questions.push((entry, followed_by));
+    }
+
     /// Keep an answer, unless the reply was asked about again since.
     fn answer(&mut self, key: Key, followed_by: &SharedString, shown: Option<Arc<Shown>>) {
         let Some((asked, at)) = self.asked.get_mut(&key) else {
@@ -301,11 +309,7 @@ impl Transcript {
             if self.turn_evidence.waiting.is_empty() {
                 Self::ask_for_evidence(cx);
             }
-            self.turn_evidence
-                .waiting
-                .entry(key.0.clone())
-                .or_default()
-                .push((key.1.clone(), followed_by));
+            self.turn_evidence.queue(key.clone(), followed_by);
         }
         self.turn_evidence.found.get(&key).cloned().flatten()
     }
@@ -398,6 +402,23 @@ impl Transcript {
                         .iter()
                         .any(|image| image.capture && image.path == path)
                 })
+    }
+
+    /// Space above a row. A screenshot moved to the strip leaves none where
+    /// it was.
+    pub(super) fn top_gap_beside_strip(&self, ix: usize, row: &Row, cx: &gpui::App) -> f32 {
+        let moved = |row: &Row| {
+            matches!(&row.kind, RowKind::GeneratedImage { path, .. }
+                if self.is_evidence_image(row, path, cx))
+        };
+        if ix > 0 && moved(row) {
+            return 0.0;
+        }
+        let rows = self.row_model.rows();
+        match rows[..ix].iter().rposition(|above| !moved(above)) {
+            Some(above) if above + 1 < ix => top_gap_for(Some(&rows[above]), row),
+            _ => self.row_top_gap(ix, row),
+        }
     }
 
     /// What the reply's own rows say before the engine answers: the
@@ -509,8 +530,11 @@ impl Transcript {
                 .child(text)
         };
         let plain = (runs.is_none() && !line.is_empty()).then(|| quiet(line.into()));
-        let lookups = (runs.is_some() && open && shown.lookups > 0)
-            .then(|| quiet(tr(cx, |l10n| msg::chat::evidence_lookups(l10n, shown.lookups)).into()));
+        // Under the commands, so it starts where their icons do.
+        let lookups = (runs.is_some() && open && shown.lookups > 0).then(|| {
+            quiet(tr(cx, |l10n| msg::chat::evidence_lookups(l10n, shown.lookups)).into())
+                .pl(px(ACTIVITY_ICON_LEFT))
+        });
         let images = (!shown.images.is_empty())
             .then(|| self.render_evidence_images(&id, &shown.images, theme, cx));
         Some(
@@ -697,5 +721,10 @@ mod tests {
         store.answer(key.clone(), &"rest".into(), None);
         assert!(store.found.contains_key(&key));
         assert!(!store.ask(&key, &"rest".into()));
+        // Both before the batch goes out: one question, the latest.
+        store.queue(key.clone(), "working".into());
+        store.queue(key, "rest".into());
+        let latest = (SharedString::from("half"), SharedString::from("rest"));
+        assert_eq!(store.waiting["chat"], vec![latest]);
     }
 }
