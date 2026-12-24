@@ -78,7 +78,7 @@ async fn a_command_is_leased_only_with_its_attempt_bound_to_the_computer_that_as
         let mut tx = pool.begin().await.unwrap();
         let result = control
             .task_lease_dispatch_tx(
-                &mut tx, "ws", "command", "token", 200, 3, "machine", "disk", 100,
+                &mut tx, "ws", "command", "token", 200, 3, "machine", "disk", true, 100,
             )
             .await;
         // Refused is no error: nothing was written, and the rest of the

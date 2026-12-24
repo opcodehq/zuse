@@ -357,7 +357,9 @@ impl ArchiveFixture {
     async fn start() -> Self {
         use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD as B64};
         use ed25519_dalek::SigningKey;
-        let api = GuestApi::start_with_projections().await;
+        // The archive below gets its agents' sign-ins from the server, as
+        // every computer that can be backed up does.
+        let api = GuestApi::start_with_projections_and_grants().await;
         api.quiesced_lost_ack.store(true, Ordering::SeqCst);
         sqlx::raw_sql(include_str!("../fixtures/creation.sql"))
             .execute(&api.pool)

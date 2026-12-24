@@ -330,7 +330,7 @@ async fn a_thread() -> Fixture {
 #[tokio::test]
 #[ignore = "requires explicit isolated localhost PostgreSQL"]
 async fn an_intern_hears_how_its_threads_turn_ended_whoever_ended_it() {
-    use super::message_record::{asked, drain, lease, progress, restarted};
+    use super::message_record::{asked, drain, lease, progress, restarted, starts};
     const WINDOW: i64 = 600_000;
     let gone = Some("runtime-process-lost");
     let mut wrong = vec![];
@@ -372,9 +372,7 @@ async fn an_intern_hears_how_its_threads_turn_ended_whoever_ended_it() {
         match case {
             "refused" | "delivery unknown" | "stopped" => {}
             // Its computer took it and never started it.
-            "runs again" => {
-                super::asset_release::execute(&f.control, COMMAND, &[E::Starting], now).await
-            }
+            "runs again" => starts(&f, COMMAND, now).await,
             _ => runs(&f, COMMAND, now + 1).await,
         }
         match case {

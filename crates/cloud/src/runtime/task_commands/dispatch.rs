@@ -150,6 +150,7 @@ impl RuntimeControl {
         generation: i64,
         sandbox: &str,
         disk: &str,
+        vouches: bool,
         now: i64,
     ) -> Result<bool, ApiError> {
         // One statement: the attempt is bound, and only then is its command
@@ -158,8 +159,12 @@ impl RuntimeControl {
         // disk) is handed to it once more for its answer, whatever it has
         // reported of it: it started again and kept it, and it runs a command
         // it has once only. Any other attempt is another computer's.
-        let leased:i64=sqlx::query_scalar("WITH bound AS (UPDATE zuse_rust_task_command_execution e SET runtime_generation=$5,storage_incarnation_id=$7,updated_at=$8 WHERE e.workspace_id=$1 AND e.command_id=$2 AND ((e.state='queued' AND e.runtime_generation IS NULL AND e.storage_incarnation_id IS NULL) OR (e.state IN ('queued','starting','running','waiting-input') AND e.runtime_generation=$5 AND e.storage_incarnation_id=$7)) RETURNING e.command_id), revision AS (UPDATE zuse_rust_mailboxes SET revision=revision+1 WHERE workspace_id=$1 AND EXISTS(SELECT 1 FROM bound) RETURNING revision), leased AS (UPDATE zuse_rust_mailbox_commands SET state='leased',ever_leased=true,lease_token=$3,lease_deadline=$4,runtime_generation=$5,provider_sandbox_id=$6,storage_incarnation_id=$7,revision=revision.revision,updated_at=$8 FROM revision WHERE workspace_id=$1 AND command_id=$2 RETURNING command_id) SELECT count(*) FROM leased")
-            .bind(id).bind(command).bind(token).bind(deadline).bind(generation).bind(sandbox).bind(disk).bind(now).fetch_one(&mut **tx).await?;
+        // `vouches`: the runtime that takes it starts no agent before the
+        // server took the start, so until it says otherwise the attempt did
+        // nothing (`acted` false). For any other nobody knows (NULL). Written
+        // when it is first taken: the computer may come back on other software.
+        let leased:i64=sqlx::query_scalar("WITH bound AS (UPDATE zuse_rust_task_command_execution e SET runtime_generation=$5,storage_incarnation_id=$7,acted=CASE WHEN e.runtime_generation IS NULL AND $9 THEN false ELSE e.acted END,updated_at=$8 WHERE e.workspace_id=$1 AND e.command_id=$2 AND ((e.state='queued' AND e.runtime_generation IS NULL AND e.storage_incarnation_id IS NULL) OR (e.state IN ('queued','starting','running','waiting-input') AND e.runtime_generation=$5 AND e.storage_incarnation_id=$7)) RETURNING e.command_id), revision AS (UPDATE zuse_rust_mailboxes SET revision=revision+1 WHERE workspace_id=$1 AND EXISTS(SELECT 1 FROM bound) RETURNING revision), leased AS (UPDATE zuse_rust_mailbox_commands SET state='leased',ever_leased=true,lease_token=$3,lease_deadline=$4,runtime_generation=$5,provider_sandbox_id=$6,storage_incarnation_id=$7,revision=revision.revision,updated_at=$8 FROM revision WHERE workspace_id=$1 AND command_id=$2 RETURNING command_id) SELECT count(*) FROM leased")
+            .bind(id).bind(command).bind(token).bind(deadline).bind(generation).bind(sandbox).bind(disk).bind(now).bind(vouches).fetch_one(&mut **tx).await?;
         Ok(leased == 1)
     }
 }

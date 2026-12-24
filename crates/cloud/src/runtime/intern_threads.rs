@@ -27,6 +27,11 @@ const MAX_ATTEMPTS: i32 = 20;
 /// report a finished turn.
 const TURN_COMMAND: &str = "EXISTS(SELECT 1 FROM zuse_rust_mailbox_commands c WHERE c.workspace_id=e.workspace_id AND c.command_id=e.command_id AND c.lane='task-execution:'||e.session_id)";
 
+/// Whether the turn of execution row `e` started, or may have: of one that
+/// its computer took and lost or went silent on, a runtime up to 0.29.4 can't
+/// say that it did not (`acted` NULL).
+const BEGAN: &str = "(e.started_at IS NOT NULL OR (e.acted IS NULL AND e.runtime_generation IS NOT NULL AND (e.state='outcome-unknown' OR e.error_code='stalled')))";
+
 /// Queues the report of each of thread `$1`'s attempts `$3` (NULL: of all)
 /// whose turn is over or waits for input, as the attempt reads now. One that
 /// waited and then ended reports both; the same end reports once, whoever saw
@@ -52,8 +57,9 @@ pub(crate) struct ThreadLink {
 }
 
 /// What a report says in words. The Intern decides from it whether to send the
-/// thread on, hand the work out again or leave it.
-fn what_happened(state: &str, error: Option<&str>, started: bool, archived: bool) -> &'static str {
+/// thread on, hand the work out again or leave it. `began`: the turn started,
+/// or may have ([`BEGAN`]).
+fn what_happened(state: &str, error: Option<&str>, began: bool, archived: bool) -> &'static str {
     let lost = FailureClass::from_error_code(error) == Some(FailureClass::RuntimeLost);
     match state {
         "waiting-input" => "The thread is waiting for an answer on its own computer.",
@@ -67,7 +73,7 @@ fn what_happened(state: &str, error: Option<&str>, started: bool, archived: bool
         _ if archived => {
             "The thread was archived before its turn ended. Part of the work may be done, and the turn does not go on by itself."
         }
-        _ if !started => {
+        _ if !began => {
             "The thread never started on this message, so nothing was done. Send it again, or give the work to another thread."
         }
         _ if lost => {
@@ -297,13 +303,11 @@ impl RuntimeControl {
             .map_or(command.as_str(), |(turn, _)| turn);
         // The execution turn id is the assistant message id, not the command
         // id. Keep it in the report so delayed delivery cannot read a later turn.
-        let ran: Option<(Option<String>, String, Option<String>, bool, bool)> = sqlx::query_as("SELECT e.turn_id,e.session_id,e.storage_incarnation_id,e.started_at IS NOT NULL,w.desired_state='archived' FROM zuse_rust_task_command_execution e JOIN api_cloud_workspaces w USING(workspace_id) WHERE e.workspace_id=$1 AND e.command_id=$2")
+        let ran: Option<(Option<String>, String, Option<String>, bool, bool)> = sqlx::query_as(&format!("SELECT e.turn_id,e.session_id,e.storage_incarnation_id,{BEGAN},w.desired_state='archived' FROM zuse_rust_task_command_execution e JOIN api_cloud_workspaces w USING(workspace_id) WHERE e.workspace_id=$1 AND e.command_id=$2"))
             .bind(&child).bind(turn).fetch_optional(&self.pool).await?;
-        let (started, archived) = ran
+        let (began, archived) = ran
             .as_ref()
-            .map_or((true, false), |(.., started, archived)| {
-                (*started, *archived)
-            });
+            .map_or((true, false), |(.., began, archived)| (*began, *archived));
         let reply = ran.and_then(|(reply, session, disk, ..)| Some((reply?, session, disk)));
         // The worker says that its turn ended before it stores what the turn
         // wrote. Posted in between, the report starts a coordinator turn that
@@ -369,7 +373,7 @@ impl RuntimeControl {
             if lost {
                 "The thread's computer was lost before it stored the turn's reply. There is no result."
             } else {
-                what_happened(&state, error.as_deref(), started, archived)
+                what_happened(&state, error.as_deref(), began, archived)
             }
         );
         let text = from_sender(

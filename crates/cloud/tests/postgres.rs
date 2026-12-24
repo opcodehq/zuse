@@ -2786,7 +2786,7 @@ mod runtime_engine {
         let api = GuestApi::start_with_grants().await;
         let issuer = api.grant_issuer.as_ref().unwrap();
         let now = chrono::Utc::now().timestamp_millis();
-        sqlx::raw_sql("CREATE TABLE api_cloud_auth_authorities(account_id text PRIMARY KEY,storage_incarnation_id text NOT NULL,auth_epoch bigint NOT NULL,state text NOT NULL); INSERT INTO api_cloud_auth_authorities VALUES('user-bob','original-auth-storage',1,'ready');").execute(&api.pool).await.unwrap();
+        api.signs_in_for_the_account().await;
         sqlx::query("UPDATE api_cloud_workspaces SET request_config=jsonb_set(request_config,'{providerAuthMode}','\"broker-v1\"') WHERE workspace_id='ws-bob'").execute(&api.pool).await.unwrap();
         use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD as B64};
         let master = zuse_cloud::crypto::MasterKey::parse(&B64.encode([15; 32])).unwrap();
@@ -3120,31 +3120,6 @@ for line in sys.stdin:
                 );
             }
         }
-        /// Wait until the attempts the server made of `prefix`'s message are
-        /// exactly `expected`, oldest first.
-        async fn wait_attempts(&self, prefix: &str, expected: Value, log: &std::path::Path) {
-            let mut last = Value::Null;
-            let reached = tokio::time::timeout(Duration::from_secs(20), async {
-                loop {
-                    last = sqlx::query_scalar("SELECT coalesce(jsonb_agg(jsonb_build_object('command',command_id,'state',state,'error',error_code,'started',started_at IS NOT NULL) ORDER BY created_at),'[]') FROM zuse_rust_task_command_execution WHERE workspace_id='ws-bob' AND command_id LIKE $1||':%'")
-                        .bind(prefix)
-                        .fetch_one(&self.pool)
-                        .await
-                        .unwrap();
-                    if last == expected {
-                        break;
-                    }
-                    tokio::time::sleep(Duration::from_millis(20)).await;
-                }
-            })
-            .await;
-            if reached.is_err() {
-                panic!(
-                    "attempts of {prefix} are {last}, not {expected}: {}",
-                    self.message_state(log).await
-                );
-            }
-        }
         /// The message as an app reads it.
         async fn record(&self, message: &str) -> Value {
             let records: Value = reqwest::Client::new()
@@ -3164,6 +3139,38 @@ for line in sys.stdin:
                 .and_then(|all| all.iter().find(|record| record["messageId"] == message))
                 .cloned()
                 .unwrap_or_else(|| panic!("no record of {message}: {records}"))
+        }
+        /// Wait until the message reads `state`, as its `attempt`.
+        async fn becomes(&self, message: &str, state: &str, attempt: i64, log: &std::path::Path) {
+            let reached = tokio::time::timeout(Duration::from_secs(20), async {
+                loop {
+                    let record = self.record(message).await;
+                    if record["state"] == state && record["attempt"] == attempt {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            })
+            .await;
+            assert!(
+                reached.is_ok(),
+                "not {state} as attempt {attempt}: {}: {}",
+                self.record(message).await,
+                self.message_state(log).await
+            );
+        }
+        /// A person presses Retry.
+        async fn retry(&self, message: &str) {
+            let (status, receipt) = runtime_post_for_url(
+                &format!(
+                    "{}/v1/cloud/workspaces/ws-bob/conversations/session-bob/messages/{message}/act",
+                    self.origin
+                ),
+                "bob",
+                &json!({"verb":"retry"}),
+            )
+            .await;
+            assert_eq!(status, 200, "{receipt}");
         }
         /// What the server holds of the computer's messages, and the end of
         /// the runtime's log: what a wait that timed out was waiting on.
@@ -3200,6 +3207,16 @@ for line in sys.stdin:
         }
         async fn start_with_projections() -> Self {
             Self::start_options_with_grants(true, true, false, false, true).await
+        }
+        /// With a sign-in to hand out to its agents.
+        async fn start_with_projections_and_grants() -> Self {
+            let api = Self::start_options_with_grants(true, true, false, true, true).await;
+            api.signs_in_for_the_account().await;
+            api
+        }
+        /// The account keeps its agents' sign-ins with the server.
+        async fn signs_in_for_the_account(&self) {
+            sqlx::raw_sql("CREATE TABLE api_cloud_auth_authorities(account_id text PRIMARY KEY,storage_incarnation_id text NOT NULL,auth_epoch bigint NOT NULL,state text NOT NULL); INSERT INTO api_cloud_auth_authorities VALUES('user-bob','original-auth-storage',1,'ready');").execute(&self.pool).await.unwrap();
         }
         async fn start_with_automations() -> Self {
             // Hosted automations read the same environment as the API process.
@@ -3899,26 +3916,27 @@ for line in sys.stdin:
         let mut recovered = guest_command(&api, &directory, &checkout, None, &log)
             .spawn()
             .unwrap();
-        // Nobody told the server that this turn started. The restarted
-        // runtime still holds the message and runs it, or (one released
-        // before it could) says that it lost it and the server sends it once
-        // more. Either way the agent is asked once, and the message ends.
-        let ended = tokio::time::timeout(Duration::from_secs(20), async {
-            while api.record("mailbox-receipt-gap").await["state"] != "finished" {
-                tokio::time::sleep(Duration::from_millis(50)).await;
-            }
-        })
-        .await;
-        let record = api.record("mailbox-receipt-gap").await;
-        assert!(ended.is_ok(), "{record}: {}", api.message_state(&log).await);
-        assert!(
-            matches!(record["attempt"].as_i64(), Some(1 | 2)),
-            "{record}"
-        );
+        // Nobody told the server that this turn started. A runtime that keeps
+        // such a message runs it now, once. One that can't say whether its
+        // agent was asked leaves it to the person: it is never run again by
+        // itself, and Retry runs it.
+        let keeps: bool = sqlx::query_scalar("SELECT COALESCE(request_config#>'{runtimeBootstrapReceipt,capabilities}' ? $1,false) FROM api_cloud_workspaces WHERE workspace_id='ws-bob'")
+            .bind(zuse_protocol::cloud_task_commands::MESSAGE_LIFECYCLE_CAPABILITY)
+            .fetch_one(&api.pool)
+            .await
+            .unwrap();
+        let gap_message = "mailbox-receipt-gap";
+        if !keeps {
+            api.becomes(gap_message, "interrupted", 1, &log).await;
+            assert!(asked_of_agent(&directory, "Recover admission proof") <= 1);
+            api.retry(gap_message).await;
+        }
+        api.becomes(gap_message, "finished", if keeps { 1 } else { 2 }, &log)
+            .await;
         assert_eq!(asked_of_agent(&directory, "Recover admission proof"), 1);
-        // The other side: the server took this turn's start, and the runtime
-        // dies before it recorded the end. It may have acted, so nothing runs
-        // it again: it is over as its first attempt and offers Retry.
+        // The other side: the turn started, and the runtime dies before it
+        // recorded the end. It may have acted, so nothing runs it again: it is
+        // over as its first attempt and offers Retry.
         let db = rusqlite_for_acceptance(&db_path);
         db.execute_batch("CREATE TRIGGER fail_receipt BEFORE UPDATE OF acknowledgment ON zuse_cloud_command_receipts WHEN NEW.acknowledgment IS NOT NULL BEGIN SELECT RAISE(FAIL,'receipt failure fixture'); END; CREATE TRIGGER fail_end BEFORE UPDATE OF state ON zuse_task_execution_progress WHEN NEW.state NOT IN ('starting','running') BEGIN SELECT RAISE(FAIL,'progress failure fixture'); END;").unwrap();
         drop(db);
@@ -3936,22 +3954,13 @@ for line in sys.stdin:
         let mut recovered = guest_command(&api, &directory, &checkout, None, &log)
             .spawn()
             .unwrap();
-        api.wait_attempts(
-            "mailbox-lost-turn",
-            json!([{"command":"mailbox-lost-turn:1","state":"outcome-unknown","error":"runtime-process-lost","started":true}]),
-            &log,
-        )
-        .await;
+        // Whether or not the server heard of the start before the runtime
+        // died, the agent was asked, and is not asked again by itself.
+        api.becomes("mailbox-lost-turn", "interrupted", 1, &log)
+            .await;
         let record = api.record("mailbox-lost-turn").await;
-        assert_eq!(
-            (
-                record["state"].as_str(),
-                record["attempt"].as_i64(),
-                record["canRetry"].as_bool()
-            ),
-            (Some("interrupted"), Some(1), Some(true)),
-            "{record}"
-        );
+        assert_eq!(record["canRetry"], true, "{record}");
+        assert_eq!(asked_of_agent(&directory, "Lose this turn"), 1);
         let connection = api.client().await;
         let mut messages = connection
             .client

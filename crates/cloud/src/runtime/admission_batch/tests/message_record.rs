@@ -1145,12 +1145,13 @@ async fn a_restarted_computer_keeps_the_messages_it_had() {
         .command_ack(WS, "runtime-fixture", &ack, f.now + 1)
         .await
         .unwrap();
-    progress(&f, "run:leased", 1, E::Starting, None, f.now + 1)
+    let not_yet = Some(false);
+    says(&f, "run:leased", 1, E::Starting, None, not_yet, f.now + 1)
         .await
         .unwrap();
     restarted(&f, 3, true).await;
     // The report it repeats, never having heard the answer, is the same one.
-    progress(&f, "run:leased", 1, E::Starting, None, f.now + 2)
+    says(&f, "run:leased", 1, E::Starting, None, not_yet, f.now + 2)
         .await
         .unwrap();
     assert!(lease(&f, f.now + 2).await.is_empty());
@@ -1170,7 +1171,8 @@ async fn a_restarted_computer_keeps_the_messages_it_had() {
     // `a_runtime_that_restarts_after_its_start_was_taken_does_not_run_the_turn`.)
 
     // An older runtime after a rollback gave up what it had leased: that
-    // attempt ends, and the message waits again (`flow_18_old_runtime`).
+    // attempt ends, and the message waits again: today's runtime took it and
+    // had not started its agent.
     send(&f, run("run:old", &[]), f.now + 6).await.unwrap();
     assert_eq!(lease(&f, f.now + 6).await.len(), 1);
     restarted(&f, 5, false).await;
@@ -1626,14 +1628,15 @@ async fn flow_18_runtime_killed_mid_turn() {
 }
 
 /// Flow 18b (I4, I5): the runtime is killed before the turn did anything: it
-/// says it had not acted, or it never reported running. The server runs the
+/// says it had not acted and never reported running, or told of no start. The server runs the
 /// message again by itself, ahead of everything that waits, at most three
 /// times; then a person decides. It stays one message.
 #[tokio::test]
 #[ignore = "requires explicit isolated localhost PostgreSQL"]
 async fn flow_18b_killed_before_it_acted() {
     let lost = Some("runtime-process-lost");
-    for acted in [Some(false), None] {
+    let acted = Some(false);
+    for told in [true, false] {
         let f = idle().await;
         restarted(&f, 1, true).await;
         // M1 waited its turn once, so it is not first by where it stood.
@@ -1646,9 +1649,11 @@ async fn flow_18b_killed_before_it_acted() {
             let first = sealed(&f, &command).await;
             assert_eq!(first["payload"]["messageId"], "m1");
             execute(&f.control, &command, &[], now).await;
-            says(&f, &command, 1, E::Starting, None, acted, now)
-                .await
-                .unwrap();
+            if told {
+                says(&f, &command, 1, E::Starting, None, acted, now)
+                    .await
+                    .unwrap();
+            }
             if n == 1 {
                 // Two wait behind it, the later one moved to the front.
                 send(&f, queue("m2", "Second"), now).await.unwrap();
@@ -1674,11 +1679,11 @@ async fn flow_18b_killed_before_it_acted() {
                 assert_eq!(
                     (next.state, i64::from(next.attempt)),
                     (w::MessageState::Accepted, n + 1),
-                    "{acted:?} attempt {n}"
+                    "told {told} attempt {n}"
                 );
                 assert_eq!(next.retry_cause.as_deref(), lost);
                 assert!(!next.notice_open && !next.can_retry);
-                assert_eq!(waiting(&f).await, ["m1", "m3", "m2"], "{acted:?} {n}");
+                assert_eq!(waiting(&f).await, ["m1", "m3", "m2"], "told {told} {n}");
                 drain(&f, now + 2).await;
                 command = format!("m1:{}", n + 1);
                 assert_eq!(attempt(&f, &command).await["state"], "queued");
@@ -1687,7 +1692,7 @@ async fn flow_18b_killed_before_it_acted() {
                 assert_eq!(
                     (next.state, next.attempt),
                     (w::MessageState::Interrupted, 4),
-                    "{acted:?}"
+                    "told {told}"
                 );
                 assert!(next.notice_open && next.can_retry);
             }
@@ -1893,10 +1898,9 @@ async fn a_file_outlives_seven_days_while_a_message_that_is_not_over_names_it() 
 
 /// Flow 18 on runtimes from before `acted`. One that does not say whether a
 /// running turn acted is read as "it did": the message ends at Retry, as in
-/// flow 18. One from before the message lifecycle gave up what it had leased
-/// when it restarted: a message it never started runs again by itself, sent
-/// under `{id}:{attempt}` (it refuses a message id it has seen), and one it
-/// had started ends at Retry.
+/// flow 18. So does one on a runtime from before the message lifecycle, also
+/// when no start was heard of
+/// (`what_a_released_computer_took_is_never_run_again_by_itself`).
 #[tokio::test]
 #[ignore = "requires explicit isolated localhost PostgreSQL"]
 async fn flow_18_old_runtime() {
@@ -1940,43 +1944,108 @@ async fn flow_18_old_runtime() {
     );
     assert!(began.notice_open && began.can_retry);
 
-    // Leased, never started, and the computer restarts: three times by itself.
-    send(&f, run("run:old", &[]), now + 2).await.unwrap();
-    let mut command = "run:old".to_owned();
-    for n in 1..=4_i64 {
-        now += 10;
-        let leased = lease(&f, now).await;
-        assert_eq!(leased.len(), 1, "attempt {n}");
-        assert_eq!(leased[0].command.command_id, command);
-        let seen = sealed(&f, &command).await;
-        let sent_as = if n == 1 {
-            "m:run:old".to_owned()
-        } else {
-            format!("m:run:old:{n}")
-        };
-        assert_eq!(seen["payload"]["messageId"], sent_as.as_str());
-        assert!(
-            seen["runtimeBinding"]["cutOff"].is_null(),
-            "it can't read it"
-        );
-        restarted(&f, 3 + n, false).await;
-        assert!(
-            lease(&f, now + 1).await.is_empty(),
-            "nothing is redelivered"
-        );
-        assert_eq!(attempt(&f, &command).await["state"], "outcome-unknown");
-        let old = record(&f, "m:run:old").await;
-        if n <= 3 {
+    f.close().await;
+}
+
+/// I4 on the computers that are out there. A released runtime starts its agent
+/// before the server hears of a start, so a message it took may have been
+/// worked on, answered for or not: it ends at Retry, also when the computer
+/// comes back on software that would keep it. A message that waits while its
+/// computer is away was handed to nobody and runs on whatever comes back. One
+/// taken by today's runtime is judged as that runtime's, also by a computer
+/// that comes back on older software.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn what_a_released_computer_took_is_never_run_again_by_itself() {
+    let f = idle().await;
+    let (mut now, mut generation) = (f.now, 1);
+    for (took, returns) in [(false, false), (false, true), (true, false), (true, true)] {
+        for answered in [true, false] {
+            let case = format!("taken by today's: {took}, back on it: {returns}, {answered}");
+            now += 100;
+            generation += 2;
+            let command = format!("run:{generation}");
+            let id = format!("m:{command}");
+            restarted(&f, generation, took).await;
+            send(&f, run(&command, &[]), now).await.unwrap();
+            if answered && took {
+                starts(&f, &command, now).await;
+            } else if answered {
+                execute(&f.control, &command, &[E::Starting], now).await;
+            } else {
+                assert_eq!(lease(&f, now).await.len(), 1, "{case}");
+            }
+            send(&f, queue(&format!("next:{generation}"), "Next"), now)
+                .await
+                .unwrap();
+
+            restarted(&f, generation + 1, returns).await;
+            let again = lease(&f, now + 1).await;
+            let left = record(&f, &id).await;
+            let mut waits = "next";
+            if took && returns {
+                // Still that computer's: handed out again, or its own to run.
+                assert_eq!(left.attempt, 1, "{case}");
+                assert_eq!(again.len(), usize::from(!answered), "{case}");
+                for (revision, state) in [(2, E::Running), (3, E::Completed)] {
+                    says(&f, &command, revision, state, None, Some(false), now + 2)
+                        .await
+                        .unwrap();
+                }
+            } else if took {
+                assert!(again.is_empty(), "{case}");
+                assert_eq!(
+                    (left.state, left.attempt),
+                    (w::MessageState::Accepted, 2),
+                    "{case}"
+                );
+                waits = "again";
+            } else {
+                assert!(again.is_empty(), "{case}");
+                assert_eq!(
+                    (left.state, left.attempt),
+                    (w::MessageState::Interrupted, 1),
+                    "{case}"
+                );
+                assert!(left.notice_open && left.can_retry, "{case}");
+                assert_eq!(attempt(&f, &command).await["state"], "outcome-unknown");
+            }
+            if waits == "again" {
+                // An older computer refuses a message id it has seen.
+                drain(&f, now + 3).await;
+                let next = format!("{id}:2");
+                assert_eq!(
+                    sealed(&f, &next).await["payload"]["messageId"],
+                    next.as_str()
+                );
+                execute(&f.control, &next, &[E::Starting, E::Completed], now + 3).await;
+            }
+            // Handed to nobody when its computer went away: it runs.
+            drain(&f, now + 4).await;
+            let next = format!("next:{generation}");
+            let command = format!("{next}:1");
+            execute(&f.control, &command, &[E::Starting, E::Completed], now + 4).await;
+            let next = record(&f, &next).await;
             assert_eq!(
-                (old.state, i64::from(old.attempt)),
-                (w::MessageState::Accepted, n + 1),
-                "attempt {n}"
+                (next.state, next.attempt),
+                (w::MessageState::Finished, 1),
+                "{case}"
             );
-            drain(&f, now + 2).await;
-            command = format!("m:run:old:{}", n + 1);
-        } else {
-            assert_eq!(old.state, w::MessageState::Interrupted);
-            assert!(old.notice_open && old.can_retry);
+            if !took {
+                // A person's Retry is the only way on, and works.
+                send(&f, retry(&format!("retry:{generation}"), &id), now + 5)
+                    .await
+                    .unwrap();
+                drain(&f, now + 6).await;
+                let again = format!("{id}:2");
+                execute(&f.control, &again, &[E::Starting, E::Completed], now + 6).await;
+                let done = record(&f, &id).await;
+                assert_eq!(
+                    (done.state, done.attempt),
+                    (w::MessageState::Finished, 2),
+                    "{case}"
+                );
+            }
         }
     }
     f.close().await;

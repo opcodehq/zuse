@@ -376,10 +376,11 @@ pub(in crate::runtime) struct Reported<'a> {
     /// that does not say.
     pub acted: Option<bool>,
 }
-/// Returns the stored word for the state. `acted` only ever goes from "not
-/// yet" to "yes" or "unknown" (NULL, read as yes): what an attempt did is
-/// not undone by a later report, and one report that does not say leaves it
-/// unknown for good.
+/// Returns the stored word for the state. `acted` is "not yet" only from the
+/// moment a runtime that vouches for it took the attempt
+/// (`task_lease_dispatch_tx`), and goes from there to "yes" or "unknown"
+/// (NULL): what an attempt did is not undone by a later report, and one
+/// report that does not say leaves it unknown for good.
 pub(in crate::runtime) async fn report_tx(
     conn: &mut sqlx::PgConnection,
     workspace: &str,
@@ -398,7 +399,7 @@ pub(in crate::runtime) async fn report_tx(
         Failed => "failed",
         OutcomeUnknown => "outcome-unknown",
     };
-    sqlx::query("UPDATE zuse_rust_task_command_execution SET state=$3,runtime_revision=$4,runtime_report_digest=$5,turn_id=$6,error_code=$7,updated_at=CASE WHEN $9 THEN updated_at ELSE $8 END,started_at=CASE WHEN $3 IN ('running','waiting-input') THEN COALESCE(started_at,$8) ELSE started_at END,finished_at=CASE WHEN $10 THEN $8 END,unknown_reviewed=unknown_reviewed OR $3='outcome-unknown',notice_open=(message_id IS NOT NULL AND $3 IN ('failed','outcome-unknown')),acted=CASE WHEN acted THEN true WHEN acted IS NULL AND runtime_revision>0 THEN NULL ELSE $11 END WHERE workspace_id=$1 AND command_id=$2")
+    sqlx::query("UPDATE zuse_rust_task_command_execution SET state=$3,runtime_revision=$4,runtime_report_digest=$5,turn_id=$6,error_code=$7,updated_at=CASE WHEN $9 THEN updated_at ELSE $8 END,started_at=CASE WHEN $3 IN ('running','waiting-input') THEN COALESCE(started_at,$8) ELSE started_at END,finished_at=CASE WHEN $10 THEN $8 END,unknown_reviewed=unknown_reviewed OR $3='outcome-unknown',notice_open=(message_id IS NOT NULL AND $3 IN ('failed','outcome-unknown')),acted=(acted OR $11) WHERE workspace_id=$1 AND command_id=$2")
         .bind(workspace).bind(report.command).bind(state).bind(report.revision).bind(report.digest).bind(report.turn).bind(report.code)
         .bind(now).bind(report.unchanged).bind(report.state.terminal()).bind(report.acted).execute(conn).await?;
     Ok(state)
@@ -412,6 +413,8 @@ pub(in crate::runtime) async fn report_tx(
 /// no process carries a running turn across its own restart, and one that
 /// had not launched yet must not launch now, so it stays the old start's and
 /// ends with it ([`lost_tx`], `Lost::Replaced`), offered to the person again.
+/// So does one that older software on this disk took (`acted` NULL): its agent
+/// may have been at work before the server heard of a start.
 pub(in crate::runtime) async fn restarted_tx(
     tx: &mut Transaction<'_, Postgres>,
     workspace: &str,
@@ -419,7 +422,7 @@ pub(in crate::runtime) async fn restarted_tx(
     disk: &str,
     now: i64,
 ) -> Result<(), ApiError> {
-    let kept: Vec<String> = sqlx::query_scalar("UPDATE zuse_rust_task_command_execution SET runtime_generation=$2,runtime_report_digest=NULL,updated_at=$4 WHERE workspace_id=$1 AND runtime_generation<$2 AND storage_incarnation_id=$3 AND state IN ('queued','starting','waiting-input') RETURNING command_id")
+    let kept: Vec<String> = sqlx::query_scalar("UPDATE zuse_rust_task_command_execution SET runtime_generation=$2,runtime_report_digest=NULL,updated_at=$4 WHERE workspace_id=$1 AND runtime_generation<$2 AND storage_incarnation_id=$3 AND (state='waiting-input' OR (state IN ('queued','starting') AND acted IS NOT NULL)) RETURNING command_id")
         .bind(workspace).bind(generation).bind(disk).bind(now).fetch_all(&mut **tx).await?;
     let unanswered: Vec<String> = sqlx::query_scalar("SELECT command_id FROM zuse_rust_mailbox_commands WHERE workspace_id=$1 AND command_id=ANY($2) AND state IN ('leased','lease-expired-awaiting-fence') AND runtime_generation<$3")
         .bind(workspace).bind(&kept).bind(generation).fetch_all(&mut **tx).await?;

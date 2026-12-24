@@ -1024,10 +1024,11 @@ case!(
 
 // --------------------------------- the open gaps, one failing case for each
 
-// Finding 2. A turn that never ran is lost with its runtime: it runs again by
-// itself, also on a runtime that says nothing of `acted`.
+// Finding 2. A turn that a runtime from before `acted` took is lost with it:
+// the agent may have been asked, so it does not run again by itself. A
+// person's Retry is its next attempt.
 case!(
-    gap_turn_lost_before_it_ran_runs_again_on_an_old_runtime,
+    gap_turn_an_old_runtime_took_is_not_run_again_by_itself,
     old = true,
     |world| {
         launch_done(world).await?;
@@ -1036,13 +1037,14 @@ case!(
         kill_and_restart(world).await?;
         expect(
             world,
-            attempt(world, &m1) == 2,
+            state(world, &m1) == Some(S::Interrupted) && attempt(world, &m1) == 1,
             &format!(
-                "M1 to run again by itself: its turn never ran; it is {:?}, attempt {}",
+                "M1 to end interrupted on attempt 1; it is {:?}, attempt {}",
                 state(world, &m1),
                 attempt(world, &m1)
             ),
         )?;
+        press(world, 0, &m1, 0).await?;
         bring(world, &m1, Phase::Ended).await?;
     }
 );

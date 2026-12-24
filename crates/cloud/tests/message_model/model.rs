@@ -267,11 +267,10 @@ impl Model {
     /// Whether `attempt` of `id` acted. The plan's I4 means what the turn
     /// did; its retry rule reads what the server was told. A runtime that
     /// knows `acted` says that it acts before it does, so there the two are
-    /// one. A runtime from before `acted` cannot: for it the plan's rule
-    /// stands as written (a turn that never reported running runs again), and
-    /// the model follows the rule.
+    /// one. A runtime from before `acted` cannot, so nothing it took runs
+    /// again by itself.
     fn as_told(&self) -> bool {
-        self.old || gaps::open(Gap::ActedUnreported)
+        gaps::open(Gap::ActedUnreported)
     }
     pub(super) fn acted(&self, id: &str, attempt: i64) -> bool {
         self.known.get(id).is_some_and(|known| {
@@ -308,7 +307,7 @@ impl Model {
         // Whatever it said of `acted` cannot make a started turn run again.
         let lost = cause.is_some_and(|cause| LOST.contains(&cause));
         let never_started = gaps::open(Gap::RetryRule) || !ran;
-        lost && never_started && self.automatic_retries(id, attempt) < 3
+        lost && never_started && !self.old && self.automatic_retries(id, attempt) < 3
     }
 
     /// The same rule read as a duty: a turn the plan says runs again by
@@ -327,6 +326,7 @@ impl Model {
             .get(id)
             .is_some_and(|known| known.acted.contains(&attempt) || known.told.contains(&attempt));
         cause.is_some_and(|cause| LOST.contains(&cause))
+            && !self.old
             && !ran
             && !acted
             && self.automatic_retries(id, attempt) < 3
