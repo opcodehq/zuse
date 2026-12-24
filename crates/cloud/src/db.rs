@@ -389,13 +389,19 @@ fn pool_options(budget: &Budget, max: u32, kind: Kind) -> PgPoolOptions {
         .after_release(|connection, _| Box::pin(end_unknown_transaction(connection)))
         .after_connect(move |connection, _| {
             Box::pin(async move {
+                use sqlx::Executor;
                 if read_only {
                     sqlx::query("SET default_transaction_read_only = on")
                         .execute(&mut *connection)
                         .await?;
                 }
-                sqlx::query("SET statement_timeout = '10s'")
-                    .execute(&mut *connection)
+                // The second one is no limit for the code, which never waits
+                // that long in a transaction: see `end_unknown_transaction`.
+                connection
+                    .execute(sqlx::raw_sql(
+                        "SET statement_timeout = '10s'; \
+                         SET idle_in_transaction_session_timeout = '5min'",
+                    ))
                     .await?;
                 if lock_timeout {
                     sqlx::query("SET lock_timeout = '5s'")
@@ -416,9 +422,14 @@ fn pool_options(budget: &Budget, max: u32, kind: Kind) -> PgPoolOptions {
 /// The driver reads one answer from every connection that comes back, before
 /// anybody else gets it. This is sent ahead of that and answered with it, so
 /// it costs no round trip of its own: awaiting it here would hold each
-/// connection for one more. Sent with nothing open it does nothing. In an
-/// open transaction its `ROLLBACK` ends that one, and in a failed one it is
-/// refused, which makes the driver close the connection.
+/// connection for one more. With nothing open it does nothing and logs
+/// nothing. An open transaction is ended by its `ROLLBACK`; the driver logs
+/// "there is already a transaction in progress". In a failed transaction it
+/// is refused, so the driver closes the connection, and logs that. Over TLS
+/// the driver's close waits for the server to say something; it never does in
+/// a failed transaction, so the server ends that one itself after 5 minutes
+/// (`idle_in_transaction_session_timeout`) and the pool gets its place back.
+/// No code here can leave one: it takes a statement after a dropped `BEGIN`.
 async fn end_unknown_transaction(connection: &mut sqlx::PgConnection) -> Result<bool, sqlx::Error> {
     use sqlx::Connection;
     if connection.is_in_transaction() {
@@ -442,6 +453,7 @@ pub fn failure_backoff(consecutive_failures: u32, base: Duration, cap: Duration)
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sqlx::{Executor, Row};
 
     fn budget(role: Role, env: &[(&str, &str)]) -> Budget {
         Budget::from_lookup(role, |name| {
@@ -527,5 +539,124 @@ mod tests {
             .execute(&other)
             .await
             .unwrap();
+    }
+
+    /// What the process logs from here on, on this thread.
+    fn logged() -> (
+        std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
+        tracing::subscriber::DefaultGuard,
+    ) {
+        #[derive(Clone, Default)]
+        struct Log(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+        impl std::io::Write for Log {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let log = Log::default();
+        let lines = log.0.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::WARN)
+            .with_writer(move || log.clone())
+            .finish();
+        (lines, tracing::subscriber::set_default(subscriber))
+    }
+
+    /// DB-7: whatever state a connection comes back in, the next user gets
+    /// one with no transaction open and with its session settings and locks.
+    /// Finding a transaction logs one line, and ordinary use none.
+    #[tokio::test]
+    #[ignore = "requires isolated localhost PostgreSQL"]
+    async fn a_connection_that_comes_back_in_a_transaction_is_clean_or_closed() {
+        let url = std::env::var("ZUSE_CLOUD_TEST_DATABASE_URL").unwrap();
+        for (role, kind, setting, value) in [
+            (Role::Serve, Kind::Shared, "statement_timeout", "10s"),
+            (
+                Role::Serve,
+                Kind::ReadOnly,
+                "default_transaction_read_only",
+                "on",
+            ),
+            (Role::BillingWorker, Kind::Shared, "lock_timeout", "5s"),
+        ] {
+            let (log, _logging) = logged();
+            let pool = pool_options(&budget(role, &[]), 1, kind)
+                .connect(&url)
+                .await
+                .unwrap();
+            // The connection's process, its setting, whether the next
+            // statement is in a transaction, and the session locks it holds.
+            let stands = async || {
+                let mut connection = pool.acquire().await.unwrap();
+                let rows = connection
+                    .fetch_all(sqlx::raw_sql(&format!(
+                        "SELECT pg_backend_pid(), current_setting('{setting}'), \
+                         now() <> statement_timestamp(), (SELECT count(*) FROM pg_locks \
+                         WHERE locktype='advisory' AND pid=pg_backend_pid())"
+                    )))
+                    .await
+                    .unwrap();
+                let row = &rows[0];
+                assert_eq!(row.get::<&str, _>(1), value);
+                assert!(!row.get::<bool, _>(2), "no transaction is open");
+                (row.get::<i32, _>(0), row.get::<i64, _>(3))
+            };
+            let lines = || {
+                let text = String::from_utf8(std::mem::take(&mut *log.lock().unwrap())).unwrap();
+                text.lines().map(str::to_owned).collect::<Vec<_>>()
+            };
+            let leave = async |statements: &[&'static str]| {
+                let mut connection = pool.acquire().await.unwrap();
+                for statement in statements {
+                    // One of them fails on purpose.
+                    let _ = connection.execute(sqlx::raw_sql(statement)).await;
+                }
+            };
+
+            leave(&["SELECT pg_advisory_lock(pg_backend_pid())"]).await;
+            let first = stands().await;
+            assert_eq!(first.1, 1);
+            let limit: String =
+                sqlx::query_scalar("SELECT current_setting('idle_in_transaction_session_timeout')")
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+            assert_eq!(limit, "5min");
+            // Ordinary use, also a transaction dropped after an error, which
+            // the driver knows of and ends itself.
+            for _ in 0..3 {
+                let mut tx = pool.begin().await.unwrap();
+                tx.execute("SELECT 1").await.unwrap();
+                tx.commit().await.unwrap();
+                let mut tx = pool.begin().await.unwrap();
+                tx.execute("SELECT 1/0").await.unwrap_err();
+                drop(tx);
+                assert_eq!(stands().await, first);
+            }
+            assert_eq!(lines(), [""; 0]);
+
+            leave(&["BEGIN", "SELECT 1"]).await;
+            assert_eq!(stands().await, first, "ended, and used again");
+            let found = lines();
+            assert_eq!(found.len(), 1, "{found:?}");
+            assert!(found[0].contains("there is already a transaction in progress"));
+
+            leave(&[
+                "SET idle_in_transaction_session_timeout = '200ms'",
+                "BEGIN",
+                "SELECT 1/0",
+            ])
+            .await;
+            let (process, locks) = stands().await;
+            assert_ne!(process, first.0, "closed, and a new one opened");
+            assert_eq!(locks, 0);
+            let found = lines();
+            assert_eq!(found.len(), 1, "{found:?}");
+            assert!(found[0].contains("current transaction is aborted"));
+        }
     }
 }
