@@ -30,6 +30,9 @@ struct Fake {
     cancelled: Mutex<HashSet<String>>,
     started: Mutex<HashSet<String>>,
     acts: Mutex<Vec<String>>,
+    /// Every Stop asked for, and how many go unanswered first.
+    stops: Mutex<Vec<String>>,
+    lost_stops: std::sync::atomic::AtomicUsize,
     uploads: Mutex<Vec<String>>,
     /// The app is signed in to another account than the messages are for.
     closed: std::sync::atomic::AtomicBool,
@@ -118,6 +121,11 @@ impl Server for Fake {
             self.cancelled.lock().unwrap().insert(message.to_owned());
         }
         self.receipt(message)
+    }
+    async fn stop(&self, _: &Conversation, message: &str) -> bool {
+        let mut stops = self.stops.lock().unwrap();
+        stops.push(message.to_owned());
+        stops.len() > self.lost_stops.load(Ordering::SeqCst)
     }
     async fn read(&self, to: &Conversation, _: &ReadQuery) -> Option<Result<Records, Refusal>> {
         self.reads.fetch_add(1, Ordering::SeqCst);
@@ -366,6 +374,41 @@ async fn the_outbox_starts_with_the_engines_first_connection() {
     assert!(!core.submit.started());
     let _served = core.rpc_service();
     assert!(core.submit.started(), "nothing was asked of it yet");
+}
+
+/// A Stop for a message this device still holds never reaches the server,
+/// which would stop whatever runs for an id it doesn't know (MSG-48).
+#[tokio::test]
+async fn a_stop_for_a_message_still_here_stays_here() {
+    use zuse_protocol::methods;
+    use zuse_rpc::{RpcReply, RpcService as _};
+    let dir = tempfile::tempdir().unwrap();
+    let registry = Arc::new(crate::HarnessRegistry::new());
+    let mock = zuse_protocol::HarnessId::Mock;
+    let core = crate::EngineCore::assemble(dir.path(), registry, mock, None).unwrap();
+    let signed_out = crate::auth::AuthConfig::new("http://127.0.0.1:9", dir.path());
+    core.set_auth(crate::auth::Auth::new(signed_out));
+    let service = core.rpc_service();
+    service
+        .handle(methods::OUTBOX_SEND, json!(message("m1")))
+        .await
+        .unwrap();
+    let stop = async |id: &str| {
+        let action = json!({"type":"submit","messageId":id,"payload":{"kind":"interrupt"}});
+        let request = json!({"commandId":"stop-1","sessionId":"s1","action":action});
+        let params = json!({"workspaceId":"ws-1","expectedAccountId":"user_1","request":request});
+        match service.handle(methods::CLOUD_TASK_COMMAND, params).await {
+            Ok(RpcReply::Value(reply)) => reply["outbox"] == true,
+            _ => false,
+        }
+    };
+    assert!(stop("m1").await);
+    let submit = core.submit.submit.get().unwrap();
+    let row = submit.row(&conversation("s1"), "m1").expect("still here");
+    assert!(row.cancelling);
+    // Another message, and a Stop that names none, are the server's.
+    assert!(!stop("m2").await);
+    assert!(!stop("stop-1").await);
 }
 
 /// I2, I11: quit at any point between Send and the receipt, start again, and
@@ -617,19 +660,25 @@ async fn a_cancel_asks_the_server_once_the_message_may_have_left() {
     assert_eq!(*server.acts.lock().unwrap(), ["m2"]);
     assert!(server.accepted().is_empty());
 
-    // Arrived and started before the cancel did: the record stands.
-    let server = Fake::new(vec![Next::TakenUnanswered, Next::Hang]);
-    server.started.lock().unwrap().insert("m3".into());
-    let submit = Device::new().start(server.clone());
-    submit.send(message("m3")).await.unwrap();
-    while server.sent().len() < 2 {
-        tokio::time::sleep(Duration::from_millis(5)).await;
+    // Arrived and started before the cancel did: the record stands. Its turn
+    // is stopped, asked until that is answered, unless it was removed.
+    for discard in [true, false] {
+        let server = Fake::new(vec![Next::TakenUnanswered, Next::Hang]);
+        server.started.lock().unwrap().insert("m3".into());
+        server.lost_stops.store(1, Ordering::SeqCst);
+        let submit = Device::new().start(server.clone());
+        submit.send(message("m3")).await.unwrap();
+        while server.sent().len() < 2 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert!(submit.cancel(&to, "m3", discard));
+        until(&submit, "s1", |rows| rows.is_empty()).await;
+        assert_eq!(server.accepted(), ["m3"]);
+        let stops = server.stops.lock().unwrap().len();
+        assert_eq!(stops, if discard { 0 } else { 2 });
+        // One this device no longer holds is not the outbox's.
+        assert!(!submit.cancel(&to, "m3", discard));
     }
-    assert!(submit.cancel(&to, "m3", false));
-    until(&submit, "s1", |rows| rows.is_empty()).await;
-    assert_eq!(server.accepted(), ["m3"]);
-    // A message this device no longer holds is not the outbox's to cancel.
-    assert!(!submit.cancel(&to, "m3", false));
 }
 
 /// The person takes back a message nobody answered and sends another: the
@@ -906,4 +955,30 @@ async fn a_message_for_another_organization_says_it_waits_and_goes_when_it_is_op
     server.closed.store(false, Ordering::SeqCst);
     until(&submit, "s1", |rows| rows.is_empty()).await;
     assert_eq!(server.accepted(), ["m1"]);
+}
+
+/// Taken back while another account is open: one that never left this device
+/// returns at once, one that may have left waits quietly to be asked about.
+#[tokio::test(start_paused = true)]
+async fn a_message_taken_back_while_another_account_is_open_holds_nothing_up() {
+    let (to, taken_back) = (conversation("s1"), Some(RowState::Cancelled));
+    let server = Fake::new(vec![]);
+    server.closed.store(true, Ordering::SeqCst);
+    let submit = Device::new().start(server.clone());
+    submit.send(message("m1")).await.unwrap();
+    assert!(submit.cancel(&to, "m1", false));
+    until(&submit, "s1", |rows| state(rows, "m1") == taken_back).await;
+
+    let server = Fake::new(vec![Next::Hang]);
+    let submit = Device::new().start(server.clone());
+    submit.send(message("m2")).await.unwrap();
+    while server.sent().is_empty() {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    server.closed.store(true, Ordering::SeqCst);
+    assert!(submit.cancel(&to, "m2", false));
+    tokio::time::sleep(Duration::from_secs(600)).await;
+    assert!(server.acts.lock().unwrap().is_empty());
+    server.closed.store(false, Ordering::SeqCst);
+    until(&submit, "s1", |rows| state(rows, "m2") == taken_back).await;
 }

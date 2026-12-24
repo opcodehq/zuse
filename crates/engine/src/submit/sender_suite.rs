@@ -65,6 +65,11 @@ impl Server for Wire {
         let (status, reply) = self.exchange("POST", &target, body.as_bytes()).await;
         answer_of(status, &reply)
     }
+    async fn stop(&self, to: &Conversation, _: &str) -> bool {
+        // The suite's server has no turns.
+        let target = format!("/v1/cloud/workspaces/{}/task-commands", to.workspace_id);
+        self.exchange("POST", &target, b"{}").await.0 != 0
+    }
     async fn read(&self, to: &Conversation, query: &ReadQuery) -> Option<Result<Records, Refusal>> {
         let mut target = Self::messages(to);
         let pairs = [

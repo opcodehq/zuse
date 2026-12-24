@@ -2931,7 +2931,8 @@ async fn an_answer_counts_once_and_with_another_model() {
     request.resume = Some(session_id);
     request.model = Some("chatgpt/next".into());
     request.prompt = "Answering your earlier question".into();
-    for status in [DoneStatus::Completed, DoneStatus::Interrupted] {
+    // Handed over again, a finished turn ends with its saved answer.
+    for first in [true, false] {
         let (controls, _steering, _) = run_controls();
         let mut stream = harness
             .run_delivery(request.clone(), controls, identity.clone())
@@ -2939,11 +2940,17 @@ async fn an_answer_counts_once_and_with_another_model() {
             .unwrap();
         let events = turn(&mut stream).await;
         assert!(
-            matches!(events.last(), Some(AgentEvent::Done { status: s, .. }) if *s == status),
+            matches!(
+                events.last(),
+                Some(AgentEvent::Done {
+                    status: DoneStatus::Completed,
+                    ..
+                })
+            ),
             "{events:?}"
         );
         drop(stream);
-        if status == DoneStatus::Completed {
+        if first {
             retired(&fixture).await;
         }
     }

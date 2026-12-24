@@ -10,13 +10,13 @@
 //! send. Nothing here retries a message, wakes a computer or knows a server
 //! version.
 use crate::state::{AppState, CloudTarget, EngineHandle};
-use futures::channel::oneshot;
+use futures::{FutureExt as _, channel::oneshot, future::Shared};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::time::Duration;
 use zuse_protocol::{
     cloud_task_commands as wire,
-    messages::{Act, Content, MessageState, Receipt, Refusal, Submit, Verb},
+    messages::{Act, Content, Receipt, Refusal, Submit, Verb},
     methods::{self, local, outbox},
     session_commands::SessionCommandPayload,
 };
@@ -110,15 +110,14 @@ pub(crate) fn refusal_text(refusal: &Refusal, id: &str) -> String {
 pub(crate) enum StopTarget {
     /// Whatever the conversation runs: a turn no message of this app names.
     Turn,
-    /// The turn of message `id`, which may not have begun. `recorded`: the
-    /// server's records have it.
-    Message { id: String, recorded: bool },
+    /// The turn of this message, which may not have begun.
+    Message(String),
 }
 impl StopTarget {
     /// Whether both are the same turn, however much is known of it.
     pub(crate) fn is(&self, other: &Self) -> bool {
         match (self, other) {
-            (Self::Message { id, .. }, Self::Message { id: other, .. }) => id == other,
+            (Self::Message(id), Self::Message(other)) => id == other,
             _ => true,
         }
     }
@@ -162,7 +161,13 @@ pub(crate) static GATE_ACTS: std::sync::Mutex<Vec<(String, String)>> =
 /// The end of each cloud conversation's line: the newest message sent there.
 /// Kept for the app, not a composer: a chat may be closed, or be open twice.
 #[derive(Default)]
-struct Lines(HashMap<outbox::Conversation, After>);
+struct Lines {
+    ends: HashMap<outbox::Conversation, After>,
+    /// The messages in line, by id.
+    handing: HashMap<String, Handed>,
+}
+/// Ends once the engine has the message; an error when it never got it.
+type Handed = Shared<oneshot::Receiver<()>>;
 impl gpui::Global for Lines {}
 /// The app was started again: nothing stands in line.
 #[cfg(test)]
@@ -179,8 +184,15 @@ struct After(oneshot::Receiver<Option<After>>);
 pub(crate) struct InLine {
     behind: Option<After>,
     leaves: Option<oneshot::Sender<Option<After>>>,
+    handed: Option<oneshot::Sender<()>>,
 }
 impl InLine {
+    /// The engine has the message.
+    pub(crate) fn handed(&mut self) {
+        if let Some(handed) = self.handed.take() {
+            let _ = handed.send(());
+        }
+    }
     /// Wait until every message ahead left the line.
     pub(crate) async fn turn(&mut self) {
         while let Some(ahead) = &mut self.behind {
@@ -239,15 +251,23 @@ impl Route {
         }
     }
 
-    /// Stand in line in cloud conversation `chat`, behind every message sent
-    /// there before. `None` for a conversation on an engine.
-    pub(crate) fn line_up(&self, chat: &str, cx: &mut gpui::App) -> Option<InLine> {
+    /// `message` stands in line in cloud conversation `chat`, behind every
+    /// message sent there before. `None` for a conversation on an engine.
+    pub(crate) fn line_up(&self, chat: &str, message: &str, cx: &mut gpui::App) -> Option<InLine> {
         let conversation = self.conversation(chat)?;
         let (leaves, after) = oneshot::channel();
-        let lines = &mut cx.default_global::<Lines>().0;
+        let (handed, engine_has) = oneshot::channel();
+        let lines = cx.default_global::<Lines>();
+        lines
+            .handing
+            .retain(|_, handed| handed.clone().now_or_never().is_none());
+        lines
+            .handing
+            .insert(message.to_owned(), engine_has.shared());
         Some(InLine {
-            behind: lines.insert(conversation, After(after)),
+            behind: lines.ends.insert(conversation, After(after)),
             leaves: Some(leaves),
+            handed: Some(handed),
         })
     }
 
@@ -422,50 +442,38 @@ impl Route {
     }
 
     /// Stop the turn of `target` in `chat`, however far it has got. A cloud
-    /// chat's Stop names its message. One the server may not have yet, or
-    /// that nothing runs for, is cancelled instead, so it never starts; a
-    /// message that started meanwhile is stopped then.
-    pub(crate) async fn stop(
+    /// chat's Stop names its message and removes nothing: what became of the
+    /// message is in the conversation's records or, while this computer's
+    /// engine still held it, back in the composer.
+    pub(crate) fn stop(
         &self,
-        executor: &gpui::BackgroundExecutor,
         chat: &str,
         target: &StopTarget,
-    ) -> Result<(), RpcError> {
-        let (message, recorded) = match target {
-            StopTarget::Turn => return self.interrupt(chat, None).await.map(drop),
-            StopTarget::Message { id, recorded } => (id.as_str(), *recorded),
+        cx: &gpui::App,
+    ) -> impl Future<Output = Result<(), RpcError>> + use<> {
+        let (route, chat) = (self.clone(), chat.to_owned());
+        let message = match target {
+            StopTarget::Turn => None,
+            StopTarget::Message(id) => Some(id.clone()),
         };
-        if recorded && self.interrupt(chat, Some(message)).await? {
-            return Ok(());
+        let handing = message.as_ref().and_then(|id| {
+            let lines = cx.try_global::<Lines>()?;
+            lines.handing.get(id).cloned()
+        });
+        async move {
+            // Never ahead of its message: to the server, an id it doesn't
+            // know is "whatever runs". One the engine never got is a draft.
+            if let Some(handing) = handing
+                && handing.await.is_err()
+            {
+                return Ok(());
+            }
+            let id = uuid::Uuid::new_v4().to_string();
+            let about = message.as_deref().unwrap_or(&id);
+            let command = SessionCommandPayload::Interrupt {};
+            route.control_about(&chat, &id, about, command).await?;
+            Ok(())
         }
-        let cancel = Act {
-            verb: Verb::Cancel,
-            revision: None,
-        };
-        let on_its_way = match self.act(executor, chat, message, cancel).await? {
-            Acted::Outbox => false,
-            Acted::Receipt(receipt) => matches!(
-                receipt.state,
-                MessageState::Accepted
-                    | MessageState::Held
-                    | MessageState::Delivered
-                    | MessageState::Started
-            ),
-        };
-        if on_its_way {
-            self.interrupt(chat, Some(message)).await?;
-        }
-        Ok(())
-    }
-
-    /// Whether there was a turn to stop.
-    async fn interrupt(&self, chat: &str, message: Option<&str>) -> Result<bool, RpcError> {
-        let id = uuid::Uuid::new_v4().to_string();
-        let command = SessionCommandPayload::Interrupt {};
-        let reply = self
-            .control_about(chat, &id, message.unwrap_or(&id), command)
-            .await?;
-        Ok(reply["data"]["noCurrentRun"] != true)
     }
 
     /// `message`: the message `command` is about, else its own id.

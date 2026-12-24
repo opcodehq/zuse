@@ -120,6 +120,36 @@ impl CloudApi {
         let path = act_path(&to.workspace_id, &to.session_id, message);
         self.message_reply(auth, to, &path, Some(act), &[]).await
     }
+    /// Ask, once, to stop the turn of `message`. Every time it is asked is
+    /// the same command.
+    pub(crate) async fn stop_message(
+        &self,
+        auth: &Auth,
+        to: &Conversation,
+        message: &str,
+    ) -> (u16, Vec<u8>) {
+        use zuse_protocol::cloud_task_commands as wire;
+        let request = wire::Request {
+            command_id: format!("stop:{message}"),
+            session_id: to.session_id.clone(),
+            action: wire::Action::Submit {
+                message_id: message.to_owned(),
+                payload: zuse_protocol::session_commands::SessionCommandPayload::Interrupt {},
+                attachments: vec![],
+                based_on: None,
+            },
+            wake: wire::WakePolicy::PreserveSleep,
+        };
+        let path = [
+            "v1",
+            "cloud",
+            "workspaces",
+            &to.workspace_id,
+            "task-commands",
+        ];
+        self.message_reply(auth, to, &path, Some(serde_json::json!(request)), &[])
+            .await
+    }
     /// Read the conversation's messages, once.
     pub(crate) async fn read_messages(
         &self,
