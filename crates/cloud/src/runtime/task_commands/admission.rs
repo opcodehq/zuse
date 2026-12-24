@@ -838,7 +838,9 @@ impl RuntimeControl {
                 .and_then(zuse_protocol::cloud_launch::Billing::turn_capability)
                 && !runtime.has(capability)
             {
-                let waiting = self.demand_runtime_update(tx, row, capability, now).await;
+                let waiting = self
+                    .demand_runtime_update_if_ready(tx, row, capability, now)
+                    .await;
                 if waiting.code != updates::RUNTIME_UPDATE_UNAVAILABLE {
                     return Err(waiting);
                 }
