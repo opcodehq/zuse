@@ -13,7 +13,7 @@ class CanonicalRpcTests {
     fun `a cloud chat's connection sends no origin`() = runBlocking {
         val server = MockWebServer()
         server.dispatcher =
-            object : Dispatcher() {
+            object : okhttp3.mockwebserver.Dispatcher() {
                 override fun dispatch(request: RecordedRequest): MockResponse =
                     if (request.getHeader("Origin") != null) MockResponse().setResponseCode(403)
                     else
