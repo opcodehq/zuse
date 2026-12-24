@@ -405,9 +405,13 @@ impl Publisher {
             );
             return Ok(());
         }
-        // The next attempt at a message: the ended one lets go of its id.
+        // The next attempt at a message: the one before lets go of its id. The
+        // server sends another only when that one is over, so one that never
+        // started here ends too, although nobody said so.
         if let Some(message) = message {
-            tx.execute("UPDATE zuse_task_execution_progress SET message_id=NULL WHERE workspace_id=?1 AND session_id=?2 AND message_id=?3 AND state IN ('completed','failed','cancelled','outcome-unknown')",params![self.workspace,payload.session_id,message])?;
+            let args = params![self.workspace, payload.session_id, message];
+            tx.execute("DELETE FROM zuse_task_execution_outbox WHERE command_id IN (SELECT command_id FROM zuse_task_execution_progress WHERE workspace_id=?1 AND session_id=?2 AND message_id=?3 AND state IN ('queued','starting'))",args)?;
+            tx.execute("UPDATE zuse_task_execution_progress SET message_id=NULL,state=CASE WHEN state IN ('queued','starting') THEN 'outcome-unknown' ELSE state END WHERE workspace_id=?1 AND session_id=?2 AND message_id=?3 AND state IN ('queued','starting','completed','failed','cancelled','outcome-unknown')",args)?;
         }
         tx.execute("INSERT INTO zuse_task_execution_progress VALUES(?1,?2,?3,?4,?5,?6,?7,?8,'queued',0,NULL)",params![payload.command_id,self.workspace,payload.session_id,message,fingerprint,self.generation,self.disk,PROCESS.as_str()])?;
         tx.execute(
@@ -2213,6 +2217,36 @@ mod tests {
             Some(&report(1, "starting", false))
         );
         reopened.shutdown().await;
+    }
+    /// A Stop dropped a message before its agent read it, the server ended it,
+    /// and a person asked for it again. This computer still had the first
+    /// attempt as one to start (2026-12-24: it refused the second).
+    #[tokio::test]
+    async fn the_next_attempt_takes_a_message_over_from_one_that_never_started() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = setup(dir.path()).await;
+        let database = EngineProfile::legacy_personal(dir.path(), "owner")
+            .store_root()
+            .join("docs.sqlite3");
+        let progress = Publisher::open(&database, &boot(), &core).unwrap();
+        let first = payload(dir.path());
+        progress.register(&first, "hmac-sha256:fixture").unwrap();
+        let mut again = payload(dir.path());
+        again.command_id = "message:2".into();
+        progress.register(&again, "hmac-sha256:again").unwrap();
+        // Only the second one is still to start, and says so.
+        assert_eq!(reports(&progress), [report(1, "starting", false)]);
+        let still: Vec<(String, String)> = progress
+            .connect()
+            .unwrap()
+            .prepare("SELECT command_id,state FROM zuse_task_execution_progress WHERE message_id IS NOT NULL")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(still, [("message:2".to_owned(), "starting".to_owned())]);
+        core.shutdown().await;
     }
     /// A command an earlier runtime registered has no record of what its turn
     /// did. Its reports say nothing, which the server reads as acted.
