@@ -1553,3 +1553,296 @@ async fn a_refused_sign_in_asks_for_a_reconnect_even_when_no_list_loads() {
     );
     assert!(error.contains("Reconnect ChatGPT in Settings"), "{error}");
 }
+
+/// Not a test: the command supervisor the tests below launch, which is this
+/// test binary run again. Its frames own the original stdout, kept as
+/// descriptor 3; the test runner's own lines go nowhere.
+#[cfg(unix)]
+#[test]
+fn command_supervisor() {
+    if std::env::var_os("ZUSE_TEST_COMMAND_SUPERVISOR").is_none() {
+        return;
+    }
+    // SAFETY: the launcher opened 3, and nothing else here uses it.
+    unsafe {
+        libc::dup2(3, 1);
+        libc::close(3);
+    }
+    let result = crate::command_host::run_blocking();
+    std::process::exit(i32::from(result.is_err()));
+}
+/// Notes each run in `runs`, then stays busy.
+#[cfg(unix)]
+const BUSY: &str = "echo ran >> runs; exec sleep 50";
+/// A harness that runs real commands, allowed without asking.
+#[cfg(unix)]
+fn command_harness(
+    root: &std::path::Path,
+    replies: Vec<ModelOutput>,
+) -> (NativeHarness, Arc<ModelFixture>, RunRequest) {
+    use std::os::unix::fs::PermissionsExt;
+    let launcher = root.join("supervisor.sh");
+    std::fs::write(
+        &launcher,
+        format!(
+            "#!/bin/sh\nZUSE_TEST_COMMAND_SUPERVISOR=1 exec '{}' --exact native_harness::tests::command_supervisor --nocapture 3>&1 1>/dev/null\n",
+            std::env::current_exe().unwrap().display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let fixture = ModelFixture::new(replies);
+    let mut harness = harness(root, fixture.clone());
+    harness.command_host = launcher;
+    let mut request = request(root);
+    request.auto_approve = true;
+    (harness, fixture, request)
+}
+#[cfg(unix)]
+async fn written(file: PathBuf) -> String {
+    tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            match std::fs::read_to_string(&file) {
+                Ok(text) if !text.is_empty() => return text,
+                _ => tokio::time::sleep(Duration::from_millis(20)).await,
+            }
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("{} was never written", file.display()))
+}
+/// The turn completed, and the model read exactly one result for the call
+/// named `cut`, right after it: nobody knows how it ended.
+#[cfg(unix)]
+fn assert_goes_on(tool: &str, fixture: &ModelFixture, events: &[AgentEvent]) {
+    assert!(
+        matches!(
+            events.last(),
+            Some(AgentEvent::Done {
+                status: DoneStatus::Completed,
+                ..
+            })
+        ),
+        "{tool}: {events:?}"
+    );
+    let seen = lock(&fixture.seen);
+    let messages = &seen.last().unwrap().messages;
+    let results = messages
+        .iter()
+        .enumerate()
+        .filter(|(_, message)| {
+            message.role == Role::Tool && message.content[0]["toolCallId"] == "cut"
+        })
+        .collect::<Vec<_>>();
+    let [(at, result)] = results.as_slice() else {
+        panic!("{tool}: {results:?}");
+    };
+    assert!(messages[at - 1].has_tool_calls());
+    let text = result.content.to_string();
+    assert!(
+        text.contains("may or may not have taken effect"),
+        "{tool}: {text}"
+    );
+}
+#[cfg(unix)]
+#[derive(Clone, Copy, PartialEq)]
+enum CutBy {
+    Stop,
+    Shutdown,
+}
+/// Cuts a real `tool` call off while it runs, then sends the next message.
+#[cfg(unix)]
+async fn the_next_message_runs(tool: &str, by: CutBy) {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let command = |id: &str, wait: u64| {
+        output(
+            "running it",
+            vec![call(
+                id,
+                "exec_command",
+                json!({"command":BUSY,"yield_time_ms":wait}),
+            )],
+        )
+    };
+    let replies = match tool {
+        "exec_command" => vec![command("cut", 30000)],
+        "wait_process" => vec![command("start", 0), output("started", vec![])],
+        "write_file" => vec![output(
+            "writing",
+            vec![call(
+                "cut",
+                "write_file",
+                json!({"path":"made.txt","content":"new","expected_hash":null}),
+            )],
+        )],
+        _ => unreachable!(),
+    };
+    let (harness, fixture, mut request) = command_harness(root, replies);
+    let (mut controls, steering, _) = run_controls();
+    // The file edit waits for an approval that never comes.
+    let (asked, mut asks) = mpsc::unbounded_channel();
+    if tool == "write_file" {
+        request.auto_approve = false;
+        controls.request_input = Box::new(move |_| {
+            let (reply, answer) = oneshot::channel();
+            asked.send(reply).unwrap();
+            answer
+        });
+    }
+    let turns = controls.turn.clone();
+    let shutdown = controls.interrupt.clone();
+    let mut stream = harness.run(request.clone(), controls).await.unwrap();
+    let Some(Ok(AgentEvent::SessionStarted { session_id, .. })) = stream.next().await else {
+        panic!("no session");
+    };
+    if tool == "wait_process" {
+        turn(&mut stream).await;
+        let started = lock(&fixture.seen).last().unwrap().messages.clone();
+        let started = started.last().unwrap().content[0]["output"]["value"].clone();
+        let started: Value = serde_json::from_str(started.as_str().unwrap()).unwrap();
+        lock(&fixture.replies).push_back(output(
+            "waiting",
+            vec![call(
+                "cut",
+                "wait_process",
+                json!({"process_id":started["process"]["id"],"timeout_ms":30000}),
+            )],
+        ));
+        steering
+            .send(SteerMessage::text("Wait for it"))
+            .await
+            .unwrap();
+    }
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while !matches!(
+            stream.next().await.expect("the turn goes on").unwrap(),
+            AgentEvent::ToolCall { id, .. } if id == "cut"
+        ) {}
+    })
+    .await
+    .expect("the call never started");
+    let _reply = if tool == "write_file" {
+        asks.recv().await
+    } else {
+        written(root.join("runs")).await;
+        None
+    };
+    let events = match by {
+        CutBy::Stop => {
+            turns.stop_turn();
+            let stopped = turn(&mut stream).await;
+            assert!(matches!(
+                stopped.last(),
+                Some(AgentEvent::Done {
+                    status: DoneStatus::Interrupted,
+                    ..
+                })
+            ));
+            steering
+                .send(SteerMessage::text("Do this instead"))
+                .await
+                .unwrap();
+            turn(&mut stream).await
+        }
+        CutBy::Shutdown => {
+            shutdown.cancel();
+            while stream.next().await.is_some() {}
+            retired(&fixture).await;
+            request.resume = Some(session_id);
+            request.prompt = "Do this instead".into();
+            let (controls, _steering, _) = run_controls();
+            stream = harness.run(request, controls).await.unwrap();
+            turn(&mut stream).await
+        }
+    };
+    assert_goes_on(tool, &fixture, &events);
+    if tool == "write_file" {
+        assert!(!root.join("made.txt").exists());
+    } else {
+        assert_eq!(std::fs::read_to_string(root.join("runs")).unwrap(), "ran\n");
+    }
+    drop(stream);
+    retired(&fixture).await;
+}
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_during_a_command_leaves_the_chat_usable() {
+    the_next_message_runs("exec_command", CutBy::Stop).await;
+}
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_during_a_wait_leaves_the_chat_usable() {
+    the_next_message_runs("wait_process", CutBy::Stop).await;
+}
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_during_a_file_edit_leaves_the_chat_usable() {
+    the_next_message_runs("write_file", CutBy::Stop).await;
+}
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_shutdown_during_a_command_leaves_the_chat_usable() {
+    the_next_message_runs("exec_command", CutBy::Shutdown).await;
+}
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_shutdown_during_a_wait_leaves_the_chat_usable() {
+    the_next_message_runs("wait_process", CutBy::Shutdown).await;
+}
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_shutdown_during_a_file_edit_leaves_the_chat_usable() {
+    the_next_message_runs("write_file", CutBy::Shutdown).await;
+}
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_crash_during_a_command_leaves_the_chat_usable() {
+    const PROCESS: &str = "ZUSE_TEST_DIES_DURING_A_COMMAND";
+    let busy = output(
+        "running it",
+        vec![call(
+            "cut",
+            "exec_command",
+            json!({"command":BUSY,"yield_time_ms":30000}),
+        )],
+    );
+    if let Some(root) = std::env::var_os(PROCESS).map(PathBuf::from) {
+        let (harness, _fixture, request) = command_harness(&root, vec![busy]);
+        let (controls, _steering, _) = run_controls();
+        let mut stream = harness.run(request, controls).await.unwrap();
+        while let Some(event) = stream.next().await {
+            if let AgentEvent::SessionStarted { session_id, .. } = event.unwrap() {
+                std::fs::write(root.join("session"), session_id).unwrap();
+            }
+        }
+        return;
+    }
+    let root = tempfile::tempdir().unwrap();
+    let mut process = tokio::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "native_harness::tests::a_crash_during_a_command_leaves_the_chat_usable",
+        ])
+        .env(PROCESS, root.path())
+        .stdout(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let session = written(root.path().join("session")).await;
+    written(root.path().join("runs")).await;
+    process.kill().await.unwrap();
+    let (harness, fixture, mut request) = command_harness(root.path(), vec![]);
+    request.resume = Some(session);
+    request.prompt = "What happened?".into();
+    let (controls, _steering, _) = run_controls();
+    let mut stream = harness.run(request, controls).await.unwrap();
+    let events = turn(&mut stream).await;
+    assert_goes_on("exec_command", &fixture, &events);
+    assert_eq!(
+        std::fs::read_to_string(root.path().join("runs")).unwrap(),
+        "ran\n"
+    );
+    drop(stream);
+    retired(&fixture).await;
+}
