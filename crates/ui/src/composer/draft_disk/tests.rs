@@ -705,3 +705,136 @@ fn old_drafts_leave_the_disk_and_recent_ones_stay() {
     sweep(dir.path(), &Shared::default(), now);
     assert!(!old.exists() && recent.exists());
 }
+
+fn message(id: &str) -> outbox::Send {
+    serde_json::from_value(serde_json::json!({
+        "conversation": {"accountId": "ana", "workspaceId": "task", "sessionId": "session"},
+        "submit": {"messageId": id, "content": {"text": "Ship it"}, "intent": "run"},
+        "files": [],
+    }))
+    .unwrap()
+}
+
+/// The draft in `folder` becomes a message, as `change` number `sequence`.
+fn become_message(folder: &Path, sequence: u64, shared: &Shared) -> std::io::Result<()> {
+    let _ = (sequence, shared);
+    becomes_message(folder, message("m1")).map(|_| ())
+}
+
+/// A send whose folder an earlier change was still to remove was refused, and
+/// a removal a moment later took the message with it.
+#[gpui::test]
+fn a_removal_from_before_a_send_never_takes_the_message(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    launch(dir.path(), cx);
+    let mut chat = open_cloud(cx);
+    let folder = chat.composer.read_with(cx, |composer, cx| {
+        let home = composer.kept.home.clone().unwrap();
+        cx.global::<DraftDisk>().chat_folder(&home, "session")
+    });
+    write(&chat.composer, "Ship it", cx);
+    chat.wait(SAVE_AFTER, cx);
+    assert_eq!(records(dir.path()), 1);
+    // Asked for after that save, by another window showing the chat, say.
+    let (before, after, shared) = cx.update(|cx| {
+        let disk = cx.global_mut::<DraftDisk>();
+        let before = disk.change(folder.clone(), What::Remove);
+        let after = disk.change(folder.clone(), What::Remove);
+        (before, after, disk.shared.clone())
+    });
+    chat.send("Ship it", false, cx);
+    before.run(&shared).unwrap();
+    chat.handed_over(cx);
+    assert_eq!(messages(dir.path()), 1);
+    // The engine has not said it has the message: this is the only copy.
+    after.run(&shared).unwrap();
+    assert_eq!(messages(dir.path()), 1);
+}
+
+/// Nothing else changes the folder while the draft becomes a message.
+#[test]
+fn a_draft_becomes_a_message_in_turn_with_the_other_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("a").join("w").join("chat");
+    let shared = Arc::new(Shared::default());
+    let changing = lock(&shared.done);
+    let writing = std::thread::spawn({
+        let (folder, shared) = (folder.clone(), shared.clone());
+        move || become_message(&folder, 2, &shared)
+    });
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(!folder.exists(), "written while another change was made");
+    drop(changing);
+    writing.join().unwrap().unwrap();
+    assert!(folder.join(SENDING).exists());
+}
+
+/// The draft of a message the engine did not take is on disk, though it was
+/// saved only after it became the message.
+#[test]
+fn a_draft_saved_late_is_there_when_its_message_was_not_taken() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("a").join("w").join("chat");
+    let shared = Shared::default();
+    let late = Change {
+        folder: folder.clone(),
+        sequence: 1,
+        what: What::Write {
+            home: home("work"),
+            chat: "chat".into(),
+            text: "Ship it".into(),
+            files: Vec::new(),
+            captures: Vec::new(),
+            settings: None,
+            joined: Vec::new(),
+        },
+    };
+    become_message(&folder, 2, &shared).unwrap();
+    late.run(&shared).unwrap();
+    assert!(folder.join(SENDING).exists());
+    assert!(folder.join(FILE).exists());
+}
+
+/// A message an earlier run left has yet to be handed over: the chat's next
+/// message is not written over it.
+#[gpui::test]
+fn the_next_message_never_replaces_one_left_by_an_earlier_run(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    launch(dir.path(), cx);
+    let mut chat = open_cloud(cx);
+    chat.send("Ship it", false, cx);
+    chat.handed_over(cx);
+    assert_eq!(messages(dir.path()), 1);
+
+    launch(dir.path(), cx);
+    let mut chat = open_cloud(cx);
+    chat.send("And this", false, cx);
+    chat.handed_over(cx);
+    assert_eq!(messages(dir.path()), 2);
+}
+
+/// Only a full disk asks for disk space. What went wrong stays with the
+/// notice, for its copy button.
+#[gpui::test]
+fn a_send_that_could_not_be_written_says_so_without_blaming_the_disk(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    launch(dir.path(), cx);
+    let chat = open_cloud(cx);
+    // Where the drafts go is a file.
+    let drafts = dir.path().join(DIRECTORY);
+    let _ = std::fs::remove_dir_all(&drafts);
+    std::fs::write(&drafts, b"").unwrap();
+    chat.send("Ship it", false, cx);
+    chat.wait(SAVE_AFTER, cx);
+    assert_eq!(chat.draft(cx), "Ship it");
+    let failure = chat
+        .composer
+        .read_with(cx, |composer, _| composer.failure.clone())
+        .unwrap();
+    let shown = super::super::tray::send_failure_detail(&failure);
+    assert_eq!(
+        shown,
+        "Send failed: This message couldn't be saved on this device. Send it again."
+    );
+    assert!(failure.contains("os error"), "{failure}");
+}
