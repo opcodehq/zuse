@@ -981,6 +981,31 @@ impl EngineHandle {
         }
     }
 
+    /// This test engine as the relayed one of cloud computer `target`.
+    #[cfg(test)]
+    pub(crate) fn on_test_computer(self, target: CloudTarget) -> Self {
+        struct Relayed(EngineHandle, CloudTarget);
+        #[async_trait]
+        impl EngineBackend for Relayed {
+            fn client(&self) -> &RpcClient {
+                self.0.client()
+            }
+            fn cloud_target(&self) -> Option<CloudTarget> {
+                Some(self.1.clone())
+            }
+            fn mode(&self) -> EngineMode {
+                EngineMode::Remote {
+                    url: "memory://test".into(),
+                }
+            }
+            async fn shutdown(&self) {}
+        }
+        Self {
+            inner: Arc::new(Relayed(self.clone(), target)),
+            ..self
+        }
+    }
+
     /// A test engine that reports `capabilities`.
     #[cfg(test)]
     pub(crate) fn with_test_capabilities(mut self, capabilities: &[&str]) -> Self {
@@ -2712,6 +2737,19 @@ impl AppState {
         true
     }
 
+    /// The Interns whose home is `device`, as its engine lists them now.
+    fn apply_device_interns(
+        &mut self,
+        device: &str,
+        listed: Vec<zuse_protocol::interns::Intern>,
+    ) -> bool {
+        let mut next = self.interns.clone();
+        next.retain(|z| z.config.home_device_id != device);
+        next.extend(listed);
+        next.sort_by(|a, b| a.config.name.cmp(&b.config.name));
+        self.apply_interns(next)
+    }
+
     /// The account's Intern computers, read with what each one published
     /// (`snapshots`, by workspace; a computer that could not be read keeps
     /// what was shown). An Intern whose computer is gone is gone; one whose
@@ -3178,16 +3216,8 @@ impl AppState {
                         };
                         if this
                             .update(cx, |state, cx| {
-                                let mut next = state.interns.clone();
-                                next.retain(|z| z.config.home_device_id != target);
-                                next.extend(interns);
-                                next.sort_by(|a, b| a.config.name.cmp(&b.config.name));
                                 let loaded_changed = state.interns_loaded.insert(target.clone());
-                                let list_changed = state.interns != next;
-                                if list_changed {
-                                    zuse_viewport::intern_avatar::remember_interns(&next);
-                                    state.interns = next;
-                                }
+                                let list_changed = state.apply_device_interns(&target, interns);
                                 if list_changed || loaded_changed {
                                     cx.notify();
                                 }
@@ -8297,6 +8327,31 @@ pub(crate) fn intern_thread_owner_in(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An Intern's chat opens while its computer starts, on the Intern its
+    /// launch describes, which has no home yet. What the computer lists once
+    /// it is up replaces that one, so the threads it starts show.
+    #[test]
+    fn what_a_computer_lists_replaces_the_intern_its_launch_described() {
+        let launched = zuse_protocol::interns::launch_placeholder(&serde_json::json!({
+            "commandId": "intern-launch-captain", "internId": "captain",
+            "action": {"type": "create", "config": {"name": "Captain", "purpose": "Ship it",
+                "homeDeviceId": "", "workerDeviceId": "", "repositories": [],
+                "coordinatorModel": {"harness": "codex", "model": "gpt-6.1-sol"},
+                "maxConcurrentWorkers": 4, "maxFollowups": 3}}}))
+        .unwrap();
+        let mut state = AppState::new();
+        state.interns = vec![launched.clone()];
+        let mut listed = launched.clone();
+        listed.config.home_device_id = "cloud".into();
+        listed.workers = serde_json::from_value(serde_json::json!([{"chatId": "thread",
+            "deviceId": "cloud", "spaceId": "", "objective": "Look", "followups": 0}]))
+        .unwrap();
+        assert!(state.apply_device_interns("cloud", vec![listed.clone()]));
+        let shown = state.coordinator_for_chat(&launched.coordinator_chat_id);
+        assert_eq!(shown, Some(&listed));
+        assert_eq!(state.interns.len(), 1);
+    }
 
     /// Cloud Interns come from their own computers: one still starting shows
     /// from its launch, the published Intern replaces it, the computer's

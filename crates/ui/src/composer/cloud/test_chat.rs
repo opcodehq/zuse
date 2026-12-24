@@ -131,7 +131,29 @@ impl Chat {
     }
     /// The same chat on this computer's own engine.
     pub(in crate::composer) fn local(cx: &mut gpui::TestAppContext) -> Self {
+        Self::on_an_engine(cx, |engine| engine)
+    }
+    /// The same chat on a cloud computer this app is connected to, as an
+    /// Intern's is: its files go to the computer, its messages through this
+    /// computer's engine. The test plays both.
+    pub(in crate::composer) fn connected(cx: &mut gpui::TestAppContext) -> Self {
+        Self::on_an_engine(cx, |engine| {
+            let target = crate::state::CloudTarget {
+                controller: engine.clone().into(),
+                subject: "owner".into(),
+                organization: None,
+                workspace: "task".into(),
+                initial_session: "session".into(),
+            };
+            engine.on_test_computer(target)
+        })
+    }
+    fn on_an_engine(
+        cx: &mut gpui::TestAppContext,
+        on: impl FnOnce(crate::state::EngineHandle) -> crate::state::EngineHandle,
+    ) -> Self {
         Self::unbound(cx, |state, engine| {
+            let engine = on(engine);
             state.local_device_id = Some("here".into());
             state.chats = vec![
                 serde_json::from_value(json!({

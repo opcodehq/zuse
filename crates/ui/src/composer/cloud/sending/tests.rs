@@ -649,6 +649,126 @@ fn messages_are_handed_over_in_the_order_they_were_sent(cx: &mut gpui::TestAppCo
     assert_eq!(chat.echoed(cx).len(), 3);
 }
 
+/// What the text of a hand-over is.
+fn text_of(request: &Value) -> &str {
+    let text = &request["params"]["submit"]["content"]["text"];
+    text.as_str().unwrap()
+}
+/// The messages of a chat on a connected computer (an Intern's), sent
+/// quickly, the first with a file. Returns the file's first upload.
+fn three_with_a_file_first(chat: &mut Chat, cx: &mut gpui::TestAppContext) -> Value {
+    chat.composer.update(cx, |c, cx| {
+        let file = StagedAttachment::from_file("notes.txt", b"hello".to_vec());
+        c.adopt_staged_attachments(c.current_key.clone(), vec![file], cx)
+    });
+    for text in ["One", "Two", "Three"] {
+        chat.send(text, false, cx);
+    }
+    let upload = chat.asked(methods::UPLOAD_CHUNK, cx);
+    let passed = std::iter::from_fn(|| chat.next(cx))
+        .find(|request| request["method"] == methods::OUTBOX_SEND);
+    assert_eq!(passed, None, "a later message passed the one uploading");
+    upload
+}
+
+/// A message takes its place when it is sent: one whose file is still going
+/// up is not passed, and each goes once the one before it was taken.
+#[gpui::test]
+fn a_message_uploading_its_file_keeps_its_place(cx: &mut gpui::TestAppContext) {
+    let mut chat = Chat::connected(cx);
+    let upload = three_with_a_file_first(&mut chat, cx);
+    chat.answer(&upload, json!({}), cx);
+    let commit = chat.asked(methods::UPLOAD_COMMIT, cx);
+    chat.answer(&commit, json!({"path":"/uploads/notes.txt"}), cx);
+    for text in ["One", "Two", "Three"] {
+        let (request, _) = chat.handed_over(cx);
+        assert_eq!(text_of(&request), text);
+        // The answer is late: nothing goes meanwhile.
+        chat.wait(Duration::from_secs(5), cx);
+        while let Some(other) = chat.next(cx) {
+            assert_ne!(other["method"], methods::OUTBOX_SEND);
+        }
+        chat.saved(&request, cx);
+    }
+}
+
+/// A message whose file can't be uploaded leaves the line: it is back in the
+/// draft with why, to be sent again, and those behind it go.
+#[gpui::test]
+fn a_message_whose_upload_fails_leaves_the_line(cx: &mut gpui::TestAppContext) {
+    let mut chat = Chat::connected(cx);
+    let upload = three_with_a_file_first(&mut chat, cx);
+    chat.error(&upload, "disk full", cx);
+    let mut sent = Vec::new();
+    let mut quiet = 0;
+    while quiet < 60 {
+        let Some(request) = chat.next(cx) else {
+            quiet += 1;
+            chat.wait(Duration::from_secs(1), cx);
+            continue;
+        };
+        quiet = 0;
+        if request["method"] == methods::OUTBOX_SEND {
+            sent.push(text_of(&request).to_owned());
+            chat.saved(&request, cx);
+        } else if request["method"] != methods::OUTBOX_WATCH {
+            chat.error(&request, "disk full", cx);
+        }
+    }
+    assert_eq!(sent, ["Two", "Three"]);
+    assert_eq!(chat.draft(cx), "One");
+    let staged = chat.composer.read_with(cx, |c, _| c.staged().len());
+    assert_eq!(staged, 1, "with its file");
+    assert!(chat.failure(cx).is_some(), "and why");
+}
+
+/// Another chat's messages don't wait for this one's, and a chat left while
+/// its messages stand in line still sends them, in order, before a new one.
+#[gpui::test]
+fn a_chat_left_or_closed_keeps_its_line(cx: &mut gpui::TestAppContext) {
+    let mut chat = Chat::new(cx);
+    for text in ["One", "Two"] {
+        chat.send(text, false, cx);
+    }
+    let (one, _) = chat.handed_over(cx);
+    chat.composer.update(cx, |c, cx| {
+        let elsewhere = crate::state::CloudTarget {
+            controller: chat.controller.clone(),
+            subject: "owner".into(),
+            organization: None,
+            workspace: "elsewhere".into(),
+            initial_session: "other".into(),
+        };
+        let config = json!({"agent":"codex","model":"gpt-6.1-sol","runtimeMode":"full-access"});
+        c.set_cloud_task(elsewhere, config, cx);
+    });
+    chat.send("Other", false, cx);
+    let (other, _) = chat.handed_over(cx);
+    assert_eq!(text_of(&other), "Other", "chats don't wait for each other");
+    let target = one["params"]["conversation"].clone();
+    chat.composer.update(cx, |c, cx| {
+        let back = crate::state::CloudTarget {
+            controller: chat.controller.clone(),
+            subject: "owner".into(),
+            organization: None,
+            workspace: target["workspaceId"].as_str().unwrap().into(),
+            initial_session: "session".into(),
+        };
+        let config = json!({"agent":"codex","model":"gpt-6.1-sol","runtimeMode":"full-access"});
+        c.set_cloud_task(back, config, cx);
+    });
+    // Closed and opened again: a new composer, the same line.
+    chat.reopen(cx);
+    chat.send("Three", false, cx);
+    assert!(
+        std::iter::from_fn(|| chat.next(cx))
+            .all(|request| request["method"] != methods::OUTBOX_SEND),
+        "the first has no answer yet"
+    );
+    chat.saved(&one, cx);
+    assert_eq!(handed(&mut chat, cx), ["Two", "Three"]);
+}
+
 /// The chat is closed while its message is handed over (a workspace switch):
 /// the message is still saved, and it is in the chat when it opens again,
 /// not in its draft.
