@@ -94,6 +94,22 @@ public enum CloudMessages {
     if let settings = settings.flatMap(selection) { fields["settings"] = settings }
     return String(decoding: try encoded(.object(fields)), as: UTF8.self)
   }
+  /// A message's bytes, naming `settings` as well.
+  static func naming(_ body: String, settings: JSONValue) throws -> String {
+    let sent = try JSONDecoder().decode(JSONValue.self, from: Data(body.utf8))
+    guard let settings = selection(settings) else { return body }
+    return String(decoding: try encoded(sent.setting("settings", to: settings)), as: UTF8.self)
+  }
+  /// What a chat is saved with, from a read of its records: empty for a chat that was opened
+  /// empty and has none yet, nil when that was no answer.
+  static func savedSettings(_ reply: (status: Int, body: Data)?) -> JSONValue? {
+    guard let reply, reply.status == 200,
+      let view = try? JSONDecoder().decode(JSONValue.self, from: reply.body)["settings"],
+      case .object = view
+    else { return nil }
+    if case .object = view["settings"] { return view["settings"] }
+    return .object([:])
+  }
   public static func act(_ verb: Verb) -> Data {
     (try? encoded(.object(["verb": .string(verb.rawValue)]))) ?? Data()
   }
