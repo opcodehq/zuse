@@ -593,7 +593,7 @@ fn steer(gate: &mut Gate) -> Result<(), String> {
     gate.note(format!(
         "steer shown in the conversation; turn running then: {working}; turn had already replied: {finished_first}"
     ));
-    let reply = gate.replied("the steered turn finishes with a reply", &before)?;
+    let reply = gate.replied("the steered turn finishes with a reply", &code, "")?;
     let reflects = reply.contains(&code);
     gate.note(format!(
         "reply after the steer (has the code word: {reflects}): {:?}",
