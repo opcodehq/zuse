@@ -4,14 +4,14 @@ name: Staging preview app
 # No tag, no release, no update feed. Never merge this file.
 on:
   push:
-    branches: [swarajbachu/staging-preview-app-11-mac]
+    branches: [swarajbachu/staging-preview-app-11-macos-15]
 
 permissions:
   contents: read
   actions: read
 
 concurrency:
-  group: staging-preview-app-11-mac
+  group: staging-preview-app-11-macos-15
   cancel-in-progress: true
 
 jobs:
@@ -27,7 +27,7 @@ jobs:
     uses: ./.github/workflows/native-compile.yml
     with:
       ref: ${{ github.sha }}
-      os: macos-latest
+      os: macos-15
       platform: macos
       arch: aarch64
       target: aarch64-apple-darwin
@@ -40,7 +40,7 @@ jobs:
     uses: ./.github/workflows/native-package.yml
     with:
       ref: ${{ github.sha }}
-      os: macos-latest
+      os: macos-15
       platform: macos
       arch: aarch64
       version: 0.29.5-preview.1
