@@ -1847,6 +1847,8 @@ mod tests {
         intern_transcript: bool,
         /// Every Intern automations call asked of this computer.
         automation_calls: std::sync::Mutex<Vec<serde_json::Value>>,
+        /// Every runtime repair asked for; the first one never gets an answer.
+        repairs: std::sync::Mutex<Vec<serde_json::Value>>,
         /// Every Intern command asked for, and what the next one answers.
         intern_commands: std::sync::Mutex<Vec<serde_json::Value>>,
         intern_answer: std::sync::Mutex<Option<Result<serde_json::Value, String>>>,
@@ -1865,6 +1867,17 @@ mod tests {
             if method == zuse_protocol::control::INTERN_AUTOMATIONS {
                 self.automation_calls.lock().unwrap().push(params);
                 return Ok(zuse_rpc::RpcReply::Value(json!([])));
+            }
+            if method == methods::CLOUD_RUNTIME_REPAIR {
+                let mut repairs = self.repairs.lock().unwrap();
+                repairs.push(params.clone());
+                if repairs.len() == 1 {
+                    return Err(zuse_rpc::RpcError::Transport("connection lost".into()));
+                }
+                return Ok(zuse_rpc::RpcReply::Value(json!({
+                    "accountId": "owner", "organizationId": null,
+                    "workspaceId": params["workspaceId"],
+                    "runtimeRepair": {"operationId": "repair-1", "state": "quiescing"}})));
             }
             if method == zuse_protocol::control::INTERN_COMMAND {
                 self.intern_commands.lock().unwrap().push(params);
@@ -2173,6 +2186,10 @@ mod tests {
             gpui_tokio::init_from_handle(cx, runtime.handle().clone());
             settings::update(settings::SavePolicy::Immediate, cx, |settings| {
                 settings.experimental_interns.insert(scope.into());
+                // First-run onboarding covers the window and takes its clicks.
+                settings
+                    .onboarding_completed_workspaces
+                    .insert("personal:owner".into());
             });
         });
         let state = cx.new(|_| AppState::new());
@@ -2553,6 +2570,88 @@ mod tests {
             (true, false, true, true),
             "the first reply replaces the thinking row"
         );
+    }
+
+    /// An Intern whose computer failed a set-up step says why on its page and
+    /// offers Retry, instead of "Computer starting" for good. Retry starts the
+    /// computer's one repair, also when pressed again after a lost answer. A
+    /// teammate reads the reason without Retry. (TRANS-8)
+    #[gpui::test]
+    fn an_interns_page_says_why_its_computer_failed_and_retries(cx: &mut TestAppContext) {
+        let controller = std::sync::Arc::new(CloudController::default());
+        let (_dir, runtime, root, state, cx) = cloud_intern_window(cx, controller.clone());
+        let _entered = runtime.enter();
+        new_intern_window(&root, &state, cx);
+        state.update(cx, |state, _| {
+            state.set_test_engine(crate::state::EngineHandle::from_test_client(
+                zuse_rpc::memory_client(controller.clone()),
+            ));
+        });
+        let coordinator = seo_intern().coordinator_chat_id;
+        list_seo_intern(&state, cx);
+        assert!(root.update(cx, |shell, cx| {
+            shell.open_cloud_intern_chat(&coordinator, cx)
+        }));
+        root.update(cx, |shell, cx| {
+            // Its fade-out waits for a clock this test never moves, over the page.
+            shell.splash = SplashPhase::Gone;
+            shell.intern_ui.panel_chat = Some(coordinator.clone());
+            cx.notify();
+        });
+        let row = |failed: bool, owned: bool| {
+            let mut row = serde_json::json!({"workspaceId": "seo-computer", "owned": owned,
+                "state": "setup", "desiredState": "ready", "statusCode": "repository-syncing",
+                "runtimeRepairAvailable": failed,
+                "preparation": {"repository": {"state": "running"}}});
+            if failed {
+                row["statusCode"] = "repository_preparation_failed".into();
+                row["preparation"]["repository"] = serde_json::json!({"state": "failed",
+                    "errorCode": "repository_preparation_failed"});
+            }
+            row
+        };
+        let mut shows = |row: Option<serde_json::Value>, cx: &mut gpui::VisualTestContext| {
+            state.update(cx, |state, cx| {
+                if let Some(row) = row {
+                    state.cloud_intern_computers.insert("seo".into(), row);
+                }
+                cx.notify();
+            });
+            pump_cloud(&runtime, cx);
+            settings_redraw(cx);
+            (
+                cx.debug_bounds("intern-overview-status").is_some(),
+                cx.debug_bounds("intern-setup-issue").is_some(),
+                cx.debug_bounds("intern-setup-retry"),
+            )
+        };
+        let seen = shows(Some(row(false, true)), cx);
+        assert!(seen.0 && !seen.1 && seen.2.is_none(), "starting: {seen:?}");
+        let seen = shows(Some(row(true, false)), cx);
+        assert!(seen.1 && seen.2.is_none(), "a teammate: {seen:?}");
+        let seen = shows(Some(row(true, true)), cx);
+        assert!(seen.1, "the reason shows");
+        let retry = seen.2.expect("Retry shows");
+        // The first answer is lost: Retry stays, and asks for the same repair.
+        cx.simulate_click(retry.center(), gpui::Modifiers::default());
+        let seen = shows(None, cx);
+        assert_eq!(controller.repairs.lock().unwrap().len(), 1);
+        let retry = seen.2.expect("Retry stays after a lost answer");
+        cx.simulate_click(retry.center(), gpui::Modifiers::default());
+        let seen = shows(None, cx);
+        assert!(seen.0 && !seen.1 && seen.2.is_none(), "retrying: {seen:?}");
+        let repairs = controller.repairs.lock().unwrap().clone();
+        assert_eq!(repairs.len(), 2);
+        assert_eq!(repairs[0], repairs[1], "one repair, however often pressed");
+        assert_eq!(repairs[0]["workspaceId"], "seo-computer");
+        assert_eq!(repairs[0]["expectedAccountId"], "owner");
+        assert_eq!(repairs[0]["action"], "start");
+        state.read_with(cx, |state, _| {
+            assert_eq!(
+                state.cloud_intern_computer_status("seo"),
+                Some(zuse_protocol::interns::ComputerStatus::Starting)
+            );
+        });
     }
 
     /// A cloud Intern the server refuses keeps New Intern open with the
