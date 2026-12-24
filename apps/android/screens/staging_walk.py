@@ -112,13 +112,11 @@ def stored(text, seconds=25):
 def write(text, name, label="Send message"):
     p.tap("<field>", exact=True, last=True)
     p.type(text)
-    end = time.time() + 10
-    while time.time() < end and not p.find(text, True):
-        time.sleep(1)
+    whole = p.holds(text)
     p.shot(name + "-typed")
-    if not p.find(text, True):
-        # Sent all the same, so that the rest can be seen, but never passed.
-        result(name + ": all of the text is in the field", False)
+    result(name + ": the field holds all of the text", whole)
+    if not whole:
+        return False
     new = label != "Send message"
     pattern = "POST /v1/cloud/workspaces" if new else r"POST \S+/messages"
     before = len(asked(pattern))
@@ -130,6 +128,10 @@ def write(text, name, label="Send message"):
     whole, held = stored(text)
     print(f"{name}: typed {len(text)}, stored {held}", flush=True)
     result(name + ": the server stored all of the text", whole)
+    # Visible words only: what lies behind the composer isn't listed.
+    seen = p.wait(text, 6)
+    p.shot(name + "-on-screen")
+    result(name + ": the sent message is on screen", seen)
     return good
 
 
@@ -220,6 +222,11 @@ def firstreply():
     into_chat()
     if not reply("arbez", "the first message's reply", 150):
         give_up("the first message is answered")
+    end = time.time() + 40
+    while time.time() < end and p.find("New chat", True):
+        time.sleep(3)
+    p.shot("title-of-the-new-chat")
+    result("the open chat takes its title", not p.find("New chat", True) and p.find("Back to chats"))
 
 
 def rename():
@@ -357,6 +364,22 @@ def model():
     p.shot("model-after")
 
 
+def question():
+    into_chat()
+    settled()
+    write("Call your request_user_input tool to ask me which colour I like, with the options Red, Green and Blue. Do not ask in plain text. After my answer reply with only that colour spelled backwards.", "ask")
+    if not p.wait("Submit answers", 60):
+        p.shot("no-question")
+        return result("a question card shows", False)
+    result("a question card shows", True)
+    p.shot("question")
+    p.tap("Green", exact=True, last=True)
+    p.shot("question-tapped")
+    p.tap("Submit answers")
+    p.shot("question-submitted")
+    reply("neerg", "the tapped answer", 45)
+
+
 def reopen():
     p.close()
     p.open()
@@ -367,7 +390,7 @@ def reopen():
     p.shot("reopened-chat-1s")
     time.sleep(5)
     p.shot("reopened-chat-6s")
-    result("the chat still has its last reply", p.find("adnap", True))
+    result("the chat still has its last reply", p.find("neerg", True) or p.find("adnap", True))
 
 
 def sleep():
@@ -420,6 +443,7 @@ def intern():
     p.shot("new-intern")
     p.tap("Name", exact=True)
     p.type("zz phone intern")
+    result("the name is whole", p.find("zz phone intern"))
     p.back()
     p.shot("new-intern-filled")
     p.tap("Create", exact=True)

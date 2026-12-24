@@ -86,8 +86,19 @@ class Phone:
         return True
 
     def type(self, text):
-        shell("input text " + "'" + text.replace("'", "'\\''").replace(" ", "%s") + "'")
+        """In short pieces: the tool that types stops after 10 seconds, wherever it is."""
+        for piece in re.findall(r".{1,20}(?: |$)|\S+ ?", text):
+            shell("input text " + "'" + piece.replace("'", "'\\''").replace(" ", "%s") + "'")
         time.sleep(0.6)
+
+    def holds(self, text, seconds=8):
+        """Whether the text field has exactly this."""
+        end = time.time() + seconds
+        while time.time() < end:
+            if any(what == "<field>" and node.get("text", "").strip() == text.strip() for what, _, node in self.seen()):
+                return True
+            time.sleep(1)
+        return False
 
     def back(self):
         shell("input keyevent 4")

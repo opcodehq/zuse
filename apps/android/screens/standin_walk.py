@@ -40,7 +40,10 @@ def chat(title, name):
 def write(text, name, send=True, leaves=True):
     p.tap("<field>", exact=True, last=True)
     p.type(text)
+    whole = p.holds(text) or name == "picker"  # that one adds to what is there
     p.shot(name + "-typed")
+    if not need(name + ": the field holds all of the text", whole):
+        return
     if send:
         before = asked("/messages")
         p.tap("Send message", exact=True, last=True)
@@ -87,14 +90,9 @@ def longtext():
     """On staging the ends of long typed messages were missing: is it the app or the typing tool?"""
     chat("Fix the login redirect", "long-text")
     p.tap("<field>", exact=True, last=True)
-    said = shell("input text '" + LONG.replace(" ", "%s") + "'").strip()
-    p.say(f"typing tool said: {said[:200]!r}")
-    for wait in (1, 5, 10):
-        time.sleep(wait)
-        held = [r[0] for r in p.seen() if r[0].startswith("Run this in")]
-        p.say(f"after {wait}s more the field holds {len(held[-1]) if held else 0} of {len(LONG)} characters")
-    p.shot("long-text")
-    need("long text: all of it is in the field", LONG in held)
+    write(LONG, "long-text")
+    need("long text: the server got all of it", "TEXT normal " + json.dumps(LONG) in open(os.environ["SCREENS"] + "/requests.log").read())
+    need("long text: the sent message is on screen", p.find(LONG, True))
 
 
 def neverran():

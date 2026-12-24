@@ -191,6 +191,7 @@ class Api(BaseHTTPRequestHandler):
                     return self.reply(404, {"reason": "conversation-unavailable", "code": "cloud_workspace_not_found"})
                 id, text = body["messageId"], body["content"]["text"]
                 asked = body.get("settings") or body["content"].get("settings") or {}
+                print("TEXT", chat, json.dumps(text), flush=True)
                 print("ASKED", chat, asked.get("harness"), asked.get("model"), flush=True)
                 more = {}
                 if chat == "kept":  # as if the model asked for were not offered there
