@@ -3282,6 +3282,12 @@ impl SessionsEngine {
             };
             self.inner.publish(&chat_id, &done);
             let stamped = handle.mark_abandoned_streams(note)?.len();
+            if managed {
+                // The server ends this turn as lost, so an answer to its
+                // question would be refused. (A question kept on purpose, by
+                // sleep or an update, was carried above.)
+                handle.close_lost_questions()?;
+            }
             self.set_status(&chat_id, SessionStatus::Idle, false);
             tracing::info!(chat = %chat_id, stamped, will_resume, attempts, "recovered stale session journal");
             recovered += 1;
