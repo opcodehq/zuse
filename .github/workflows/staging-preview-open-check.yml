@@ -11,24 +11,6 @@ permissions:
   actions: read
 
 jobs:
-  # Only the disk image, without the other archives. Needs no Mac.
-  disk-image:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: zuse-macos-aarch64
-          path: download
-          run-id: "51527277516"
-          github-token: ${{ github.token }}
-      - run: ls -l download; sha256sum download/*.dmg
-      - uses: actions/upload-artifact@v4
-        with:
-          name: Zuse-Preview-for-Mac
-          path: download/*.dmg
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 14
   open:
     strategy:
       fail-fast: false
@@ -69,9 +51,15 @@ jobs:
           mkdir -p "$RUNNER_TEMP/dmg"
           hdiutil attach -readonly -nobrowse -mountpoint "$RUNNER_TEMP/dmg" "$dmg" >/dev/null
           ls -la "$RUNNER_TEMP/dmg"
-          ditto "$RUNNER_TEMP/dmg/Zuse Preview.app" "$APP"
+          # Copy with Finder, like dragging it to Applications.
+          if osascript -e "with timeout of 120 seconds
+            tell application \"Finder\" to duplicate (POSIX file \"$RUNNER_TEMP/dmg/Zuse Preview.app\" as alias) to (POSIX file \"/Applications\" as alias)
+          end timeout" && [ -d "$APP" ]; then echo "copied with Finder"; else
+            echo "NOTE: Finder could not be scripted, copied another way"; rm -rf "$APP"
+            ditto "$RUNNER_TEMP/dmg/Zuse Preview.app" "$APP"; xattr -w com.apple.quarantine "$flag" "$APP"
+          fi
+          echo "quarantine flag: $(xattr -p com.apple.quarantine "$APP")"
           hdiutil detach "$RUNNER_TEMP/dmg" >/dev/null
-          xattr -w com.apple.quarantine "$flag" "$APP"
           codesign --verify --deep --strict --verbose=2 "$APP"
           xcrun stapler validate "$APP" || echo "NOTE: no ticket stapled to the app itself"
           spctl --assess --type execute --verbose=2 "$APP"
@@ -79,12 +67,14 @@ jobs:
           version=$(plutil -extract CFBundleShortVersionString raw "$plist")
           id=$(plutil -extract CFBundleIdentifier raw "$plist")
           echo "version $version, id $id"; lipo -archs "$APP/Contents/MacOS/zuse"; du -sh "$APP"
-          [ "$version" = 0.30.0-preview.1 ] && [ "$id" = sh.zuse.app.preview ]
+          [ "$version" = 0.30.0 ]; [ "$id" = sh.zuse.app.preview ]
           ! plutil -extract CFBundleURLTypes json -o - "$plist"
       - name: Open it
         run: |
-          set -uo pipefail
-          running() { pgrep -f "$APP/Contents/MacOS/" >/dev/null; }
+          set +e
+          # macOS may run a downloaded app from a temporary path.
+          pids() { pgrep -f "Zuse Preview.app/Contents/MacOS/zuse" | sort -n; }
+          running() { [ -n "$(pids)" ]; }
           shot() { screencapture -x "evidence/$1.png" && echo "screenshot $1" || echo "NOTE: no screenshot $1"; }
           (open "$APP"; echo "open returned $?") &
           sleep 15; shot 1-first-open
@@ -102,11 +92,12 @@ jobs:
               killall CoreServicesUIAgent 2>/dev/null; open "$APP"; how="opened after marking it approved"
             fi
           fi
-          sleep 10; first=$(pgrep -f "$APP/Contents/MacOS/" | sort | head -1)
+          sleep 10; first=$(pids | head -1); shot 1b-after-opening
           sleep 30; shot 2-after-30s
           echo "how: $how"; ps -axo pid,ppid,etime,rss,command | grep "[Z]use Preview.app"
           echo "first process: ${first:-none}"
           [ -n "$first" ] && kill -0 "$first" || { echo "::error::the app is not running after 30 seconds"; bad=1; }
+          echo "app version: $("$APP/Contents/MacOS/zuse" --version 2>&1 | head -1)"
           echo "ports:"; lsof -nP -iTCP -sTCP:LISTEN | grep -i zuse || echo none
           echo "windows:"; osascript -e 'tell application "System Events" to get {name, size} of windows of (first process whose bundle identifier is "sh.zuse.app.preview")' 2>&1 || true
           echo "data folders:"; ls -d ~/.zuse* 2>/dev/null; ls -la ~/.zuse-preview
@@ -124,7 +115,8 @@ jobs:
         if: always()
         run: |
           osascript -e 'tell application id "sh.zuse.app.preview" to quit' || true
-          sleep 5; pkill -f "$APP/Contents/MacOS/" && echo "NOTE: something was still running after quit" || echo "nothing left running"
+          sleep 8; screencapture -x evidence/3-after-quit.png || true
+          pkill -f "Zuse Preview.app/Contents/MacOS/zuse" && echo "NOTE: something was still running after quit" || echo "nothing left running"
           rm -rf "$APP"; ls ~/Library/LaunchAgents 2>/dev/null | grep -i zuse || echo "no background service left"
       - uses: actions/upload-artifact@v4
         if: always()
