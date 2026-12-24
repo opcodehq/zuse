@@ -1855,7 +1855,16 @@ mod tests {
         let handle = reopened.chat_runtime.reopen("session").unwrap();
         reopened.chat_runtime.drain("session").await.unwrap();
         assert!(reopened.sessions.watch_sessions().borrow().is_empty());
-        assert!(handle.doc().read_entries().unwrap().is_empty());
+        // It never ran, and it is still the person's message: the chat shows
+        // it once, with no reply.
+        let entries = handle.doc().read_entries().unwrap();
+        assert_eq!(
+            entries
+                .iter()
+                .map(|entry| (entry.id.as_str(), entry.role.clone()))
+                .collect::<Vec<_>>(),
+            [("message", zuse_doc::MessageRole::User)]
+        );
         assert!(
             handle
                 .doc()
