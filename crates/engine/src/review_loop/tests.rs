@@ -642,9 +642,10 @@ async fn the_default_covers_new_chats_only_and_never_the_reviewer() {
             ..Default::default()
         })
         .unwrap();
+    let repo = f.dir.path().join("repo").to_string_lossy().into_owned();
     f.core
         .workspace
-        .create_chat("new", None, Some(&f.core.device_id), None, None)
+        .create_chat("new", None, Some(&f.core.device_id), None, Some(repo))
         .unwrap();
     assert!(!loops.observe("old").await.unwrap().settings.enabled);
     let new = loops.observe("new").await.unwrap();
