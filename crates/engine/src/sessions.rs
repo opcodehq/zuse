@@ -1213,6 +1213,17 @@ impl SessionsEngine {
             .is_some_and(is_active)
     }
 
+    /// Where the chat's turn stands, in one reading. A caller that must tell
+    /// a running turn from a failed one asks once: two separate questions
+    /// let the turn fail between them and read as neither.
+    pub(crate) fn turn_reading(&self, chat_id: &str) -> TurnReading {
+        match lock(&self.inner.statuses).get(chat_id) {
+            Some(session) if is_active(session) => TurnReading::InFlight,
+            Some(session) if session.status == SessionStatus::Errored => TurnReading::Failed,
+            _ => TurnReading::Settled,
+        }
+    }
+
     /// Whether the chat's live runtime reports background work (subagents,
     /// background shells) still running — parked or not.
     pub fn holds_background_work(&self, chat_id: &str) -> bool {
@@ -2912,14 +2923,13 @@ impl SessionsEngine {
                     h.website_turn.cancel();
                     h.turn.cancel_steers();
                     (
-                        h.run_id.clone(),
                         h.interrupt_token.clone(),
                         h.cancel.clone(),
                         h.pending_inputs.clone(),
                     )
                 })
         };
-        let Some((run_id, token, cancel, pending)) = target else {
+        let Some((token, cancel, pending)) = target else {
             return Ok(false);
         };
         // Publish cancellation BEFORE waking the harness. Otherwise a fast
@@ -2933,13 +2943,8 @@ impl SessionsEngine {
         }
         // Harness-level interrupt (protocol + child teardown) …
         token.cancel();
-        // Bounded settle wait (the run task appends Done + stamps `aborted`).
-        for _ in 0..500 {
-            if !self.is_live(chat_id, &run_id) {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
+        // The run task appends Done + stamps `aborted`.
+        run_ended(chat_id, &cancel).await;
         Ok(true)
     }
 
@@ -3243,6 +3248,12 @@ impl SessionsEngine {
             };
             self.inner.publish(&chat_id, &done);
             let stamped = handle.mark_abandoned_streams(note)?.len();
+            if managed {
+                // The server ends this turn as lost, so an answer to its
+                // question would be refused. (A question kept on purpose, by
+                // sleep or an update, was carried above.)
+                handle.close_lost_questions()?;
+            }
             self.set_status(&chat_id, SessionStatus::Idle, false);
             tracing::info!(chat = %chat_id, stamped, will_resume, attempts, "recovered stale session journal");
             recovered += 1;
@@ -3432,21 +3443,16 @@ impl SessionsEngine {
                 run.carried
                     .store(true, std::sync::atomic::Ordering::Release);
                 let _ = run.cancel.send(true);
-                Some((run.run_id.clone(), run.interrupt_token.clone()))
+                Some((run.cancel.clone(), run.interrupt_token.clone()))
             })
         };
-        let Some((run_id, token)) = target else {
+        let Some((cancel, token)) = target else {
             self.inner.journal.clear_carried_question(chat_id);
             return false;
         };
         // The run ends first: a harness interrupted while it is still read
         // would report its turn cancelled.
-        for _ in 0..500 {
-            if !self.is_live(chat_id, &run_id) {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
+        run_ended(chat_id, &cancel).await;
         token.cancel();
         tracing::info!(chat = %chat_id, "waiting question kept for the next start");
         true
@@ -4285,6 +4291,18 @@ impl Inner {
     }
 }
 
+/// Wait (bounded) until a stopped run's task is gone: its reply is settled and
+/// its end is reported. The task holds the cancel channel's only receiver, so
+/// this hears its end itself. Counting short sleeps is no wait: on a computer
+/// whose processors disagree about the time, 500 of 10 ms returned within 7 ms,
+/// and the shutdown saved the chat under a turn that was still running.
+async fn run_ended(chat_id: &str, cancel: &watch::Sender<bool>) {
+    const SETTLE: std::time::Duration = std::time::Duration::from_secs(5);
+    if tokio::time::timeout(SETTLE, cancel.closed()).await.is_err() {
+        tracing::warn!(chat = %chat_id, "a stopped run did not end in time");
+    }
+}
+
 // ── run task ────────────────────────────────────────────────────────────────
 
 /// A conversation only grows until its agent summarizes it, so a clear drop
@@ -4712,6 +4730,17 @@ fn native_command(prompt: &str, harness: HarnessId) -> bool {
         zuse_protocol::invocation::harness_prompt(prompt, harness)
     };
     zuse_protocol::invocation::leading_command(&delivered).is_some()
+}
+
+/// One reading of a chat's turn (see [`SessionsEngine::turn_reading`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TurnReading {
+    /// Streaming, or parked on a question (see [`is_active`]).
+    InFlight,
+    /// The last turn failed and nothing has started since.
+    Failed,
+    /// No turn, or the last one ended cleanly.
+    Settled,
 }
 
 /// A turn is in flight: streaming, or parked on a question it is still owed an

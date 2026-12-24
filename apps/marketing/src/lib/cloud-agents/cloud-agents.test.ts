@@ -165,9 +165,9 @@ describe("cloud coding agents data", () => {
 describe("directory metadata", () => {
 	it("keeps the search description within 160 characters", () => {
 		const description = directoryMetaDescription(AGENT_ROWS.length);
-		expect(description.length).toBeLessThanOrEqual(160);
+		expect(description.length).toBeLessThanOrEqual(155);
 		expect(description).toContain(String(AGENT_ROWS.length));
-		expect(description).toContain(CHECKED_ON_LABEL);
+		expect(description).not.toContain("hosted cloud coding agents");
 	});
 });
 

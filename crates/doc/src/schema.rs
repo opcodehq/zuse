@@ -15,6 +15,8 @@
 //! Text bodies are **LoroText** so streaming appends RLE-merge (1.03x oplog overhead vs
 //! 125x for whole-value rewrites).
 
+use std::sync::{Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
+
 use loro::{ExportMode, LoroDoc, LoroError, LoroList, LoroMap, LoroText, LoroValue, ToJson};
 use serde::{Deserialize, Serialize};
 
@@ -442,12 +444,71 @@ fn image_part(
 /// A session doc handle: typed access over a LoroDoc with the schema above.
 pub struct SessionDoc {
     doc: LoroDoc,
+    /// One change at a time, held from its first step until its commit and the
+    /// commit's callbacks are done. The document has one pending change for
+    /// all threads, so any commit, import or export made during a write would
+    /// publish its first half.
+    turn: Mutex<()>,
+    /// Held only while a write is half done, never during a callback. The
+    /// document applies every step at once, also when a map is filled before
+    /// it is attached, so without this a reader on another thread meets a
+    /// message without its status, a part without its text, or a row that
+    /// drops out because a part has no id yet. Readers hold it shared.
+    /// Callbacks stay outside it because they store the change in a database
+    /// that readers may already hold a transaction on.
+    steps: RwLock<()>,
+}
+
+/// A write in progress; ends with [`SessionDoc::commit`].
+struct Writing<'a> {
+    steps: RwLockWriteGuard<'a, ()>,
+    turn: MutexGuard<'a, ()>,
 }
 
 impl SessionDoc {
     /// Wrap an existing doc (e.g. imported from a snapshot).
     pub fn from_doc(doc: LoroDoc) -> Self {
-        Self { doc }
+        Self {
+            doc,
+            turn: Default::default(),
+            steps: Default::default(),
+        }
+    }
+
+    fn turn(&self) -> MutexGuard<'_, ()> {
+        self.turn.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn writing(&self) -> Writing<'_> {
+        let turn = self.turn();
+        let steps = self.steps.write().unwrap_or_else(PoisonError::into_inner);
+        Writing { steps, turn }
+    }
+
+    fn reading(&self) -> RwLockReadGuard<'_, ()> {
+        self.steps.read().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Readers continue as soon as the steps are done; the next writer waits
+    /// for the callbacks too.
+    fn commit(&self, writing: Writing<'_>) {
+        let Writing { steps, turn } = writing;
+        drop(steps);
+        self.doc.commit();
+        drop(turn);
+    }
+
+    /// Commits a change written outside [`Self::writing`] without cutting
+    /// another thread's write in two.
+    pub(crate) fn commit_whole(&self) {
+        let _turn = self.turn();
+        self.doc.commit();
+    }
+
+    /// Changes the document itself (an import) between two writes.
+    pub fn changing<R>(&self, change: impl FnOnce(&LoroDoc) -> R) -> R {
+        let _turn = self.turn();
+        change(&self.doc)
     }
 
     /// Create + initialize a fresh doc for `chat_id` (host-only).
@@ -457,7 +518,7 @@ impl SessionDoc {
         meta.insert("chatId", chat_id)?;
         meta.insert("schemaVersion", SESSION_SCHEMA_VERSION as i64)?;
         doc.commit();
-        Ok(Self { doc })
+        Ok(Self::from_doc(doc))
     }
 
     pub fn doc(&self) -> &LoroDoc {
@@ -486,7 +547,7 @@ impl SessionDoc {
         } else {
             meta.delete("threadGoal")?;
         }
-        self.doc.commit();
+        self.commit_whole();
         Ok(())
     }
 
@@ -514,14 +575,14 @@ impl SessionDoc {
             self.doc
                 .get_map("meta")
                 .insert("contextUsage", serde_json::to_string(&next)?)?;
-            self.doc.commit();
+            self.commit_whole();
         }
         Ok(())
     }
 
     pub fn clear_context_usage(&self) -> Result<(), DocError> {
         self.doc.get_map("meta").delete("contextUsage")?;
-        self.doc.commit();
+        self.commit_whole();
         Ok(())
     }
 
@@ -539,7 +600,7 @@ impl SessionDoc {
             self.doc
                 .get_map("meta")
                 .insert("forkHistorySession", session_id)?;
-            self.doc.commit();
+            self.commit_whole();
         }
         Ok(())
     }
@@ -597,13 +658,14 @@ impl SessionDoc {
                 map.delete(id)?;
             }
         }
-        self.doc.commit();
+        self.commit_whole();
         Ok(())
     }
 
     /// Insert a complete message entry (user/system messages, command-side inserts).
     /// Streaming assistant entries go through [`SegmentWriter`].
     pub fn push_message(&self, entry: &SessionMessageEntry) -> Result<(), DocError> {
+        let writing = self.writing();
         let messages = self.doc.get_list("messages");
         let map = messages.push_container(LoroMap::new())?;
         write_entry_scalar_fields(&map, entry)?;
@@ -611,7 +673,7 @@ impl SessionDoc {
         for part in &entry.parts {
             push_part(&parts, part)?;
         }
-        self.doc.commit();
+        self.commit(writing);
         Ok(())
     }
 
@@ -625,6 +687,7 @@ impl SessionDoc {
     /// Command admission needs only the latest valid row, not the entire
     /// conversation. Keep the same malformed-row fallback as read_entries.
     pub fn last_entry_id(&self) -> Option<String> {
+        let _steps = self.reading();
         let messages = self.doc.get_list("messages");
         (0..messages.len()).rev().find_map(|index| {
             let value = messages.get(index)?;
@@ -635,6 +698,7 @@ impl SessionDoc {
     }
 
     pub fn read_entries(&self) -> Result<Vec<SessionMessageEntry>, DocError> {
+        let _steps = self.reading();
         // Decode one row at a time: expanding the full list first keeps a
         // second JSON transcript alive while the typed entries are collected.
         let messages = self.doc.get_list("messages");
@@ -668,6 +732,7 @@ impl SessionDoc {
         &self,
         max_parts: usize,
     ) -> Result<Vec<SessionMessageEntry>, DocError> {
+        let _steps = self.reading();
         use loro::{Container, ValueOrContainer};
         let messages = self.doc.get_list("messages");
         let mut remaining = max_parts;
@@ -714,6 +779,7 @@ impl SessionDoc {
     /// here, and one malformed entry must not wedge command draining for the
     /// chat forever (an unparseable command can't be executed anyway).
     pub fn read_commands(&self) -> Result<Vec<SessionCommandEntry>, DocError> {
+        let _steps = self.reading();
         // Container-scoped for the same reason as `read_entries`: the drain
         // loop runs this per tick and must not pay for the transcript.
         let commands = self
@@ -736,6 +802,7 @@ impl SessionDoc {
 
     /// Append a command entry (rule 1: own entries only, append-only).
     pub fn queue_command(&self, entry: &SessionCommandEntry) -> Result<(), DocError> {
+        let writing = self.writing();
         let commands = self.doc.get_list("commands");
         // Fill the entry while detached and attach it whole, so a concurrent
         // `read_commands` never sees a half-written map (no `id` yet).
@@ -769,7 +836,7 @@ impl SessionDoc {
                 .ok_or_else(|| DocError::Schema("status not a string".into()))?,
         )?;
         commands.push_container(map)?;
-        self.doc.commit();
+        self.commit(writing);
         Ok(())
     }
 
@@ -780,6 +847,7 @@ impl SessionDoc {
         status: SessionCommandStatus,
         resolution: Option<&str>,
     ) -> Result<(), DocError> {
+        let writing = self.writing();
         let commands = self.doc.get_list("commands");
         for i in 0..commands.len() {
             if let Some(loro::ValueOrContainer::Container(loro::Container::Map(map))) =
@@ -801,7 +869,7 @@ impl SessionDoc {
                         map.insert("resolution", r)?;
                     }
                     map.insert("status", status)?;
-                    self.doc.commit();
+                    self.commit(writing);
                     return Ok(());
                 }
             }
@@ -817,6 +885,7 @@ impl SessionDoc {
         message_id: &str,
         status: MessageStatus,
     ) -> Result<bool, DocError> {
+        let writing = self.writing();
         let messages = self.doc.get_list("messages");
         for i in 0..messages.len() {
             if let Some(loro::ValueOrContainer::Container(loro::Container::Map(map))) =
@@ -828,7 +897,7 @@ impl SessionDoc {
                 );
                 if id_matches {
                     map.insert("status", status_str(status))?;
-                    self.doc.commit();
+                    self.commit(writing);
                     return Ok(true);
                 }
             }
@@ -901,6 +970,7 @@ impl SessionDoc {
         message_id: &str,
         new_part: &MessagePart,
     ) -> Result<bool, DocError> {
+        let writing = self.writing();
         let part_id = new_part.id();
         let messages = self.doc.get_list("messages");
         for i in 0..messages.len() {
@@ -934,7 +1004,7 @@ impl SessionDoc {
                 }
             }
             push_part(&parts, new_part)?;
-            self.doc.commit();
+            self.commit(writing);
             return Ok(true);
         }
         Ok(false)
@@ -950,6 +1020,7 @@ impl SessionDoc {
         request_id: &str,
         answers: &[zuse_protocol::UserInputAnswer],
     ) -> Result<bool, DocError> {
+        let writing = self.writing();
         let messages = self.doc.get_list("messages");
         for i in 0..messages.len() {
             let Some(loro::ValueOrContainer::Container(loro::Container::Map(entry))) =
@@ -984,7 +1055,7 @@ impl SessionDoc {
                             loro_value_from_json(&serde_json::to_value(answers)?),
                         )?;
                     }
-                    self.doc.commit();
+                    self.commit(writing);
                     return Ok(true);
                 }
             }
@@ -1004,6 +1075,7 @@ impl SessionDoc {
         status: Option<&str>,
         tail: Option<&str>,
     ) -> Result<bool, DocError> {
+        let writing = self.writing();
         let messages = self.doc.get_list("messages");
         for i in (0..messages.len()).rev() {
             let Some(loro::ValueOrContainer::Container(loro::Container::Map(entry))) =
@@ -1057,7 +1129,7 @@ impl SessionDoc {
                     if let Some(t) = tail {
                         part.insert("subagentTail", t)?;
                     }
-                    self.doc.commit();
+                    self.commit(writing);
                     return Ok(true);
                 }
             }
@@ -1078,6 +1150,7 @@ impl SessionDoc {
         part_id: &str,
         call: &zuse_protocol::ToolCall,
     ) -> Result<bool, DocError> {
+        let writing = self.writing();
         let call = crate::sanitize_tool_call(call);
         let Ok(next) = serde_json::to_value(&call) else {
             return Ok(false);
@@ -1126,7 +1199,7 @@ impl SessionDoc {
                     return Ok(false);
                 }
                 part.insert("call", loro_value_from_json(&next))?;
-                self.doc.commit();
+                self.commit(writing);
                 return Ok(true);
             }
         }
@@ -1135,6 +1208,8 @@ impl SessionDoc {
 
     /// Export a snapshot (persistence) — `ExportMode::Snapshot`.
     pub fn export_snapshot(&self) -> Result<Vec<u8>, DocError> {
+        // An export commits what is pending, so it takes a turn like a writer.
+        let _turn = self.turn();
         self.doc
             .export(ExportMode::Snapshot)
             .map_err(|e| DocError::Schema(e.to_string()))
@@ -1518,6 +1593,7 @@ impl<'a> SegmentWriter<'a> {
         device_id: &str,
         created_at: i64,
     ) -> Result<Self, DocError> {
+        let writing = doc.writing();
         let messages = doc.doc.get_list("messages");
         let entry_index = messages.len();
         let map = messages.push_container(LoroMap::new())?;
@@ -1535,7 +1611,7 @@ impl<'a> SegmentWriter<'a> {
             },
         )?;
         map.insert_container("parts", LoroList::new())?;
-        doc.doc.commit();
+        doc.commit(writing);
         Ok(Self {
             doc,
             entry_index,
@@ -1590,6 +1666,16 @@ impl<'a> SegmentWriter<'a> {
 
     /// Diff `folded` (the full folded segment so far) into the doc.
     pub fn sync(&mut self, folded: &[MessagePart]) -> Result<(), DocError> {
+        let doc = self.doc;
+        let writing = doc.writing();
+        if self.write_parts(folded)? {
+            doc.commit(writing);
+        }
+        Ok(())
+    }
+
+    /// Whether anything was written; the caller holds the write and commits.
+    fn write_parts(&mut self, folded: &[MessagePart]) -> Result<bool, DocError> {
         let parts = self.parts_list()?;
         let mut dirty = false;
 
@@ -1650,16 +1736,15 @@ impl<'a> SegmentWriter<'a> {
             }
         }
 
-        if dirty {
-            self.doc.doc.commit();
-        }
-        Ok(())
+        Ok(dirty)
     }
 
     /// Finish the stream: sync final parts, stamp a terminal status, and
     /// record how long the turn ran (`now - createdAt`).
     pub fn finish(mut self, folded: &[MessagePart], status: MessageStatus) -> Result<(), DocError> {
-        self.sync(folded)?;
+        let doc = self.doc;
+        let writing = doc.writing();
+        self.write_parts(folded)?;
         let map = self.entry_map()?;
         map.insert("status", status_str(status))?;
         let now = std::time::SystemTime::now()
@@ -1669,7 +1754,7 @@ impl<'a> SegmentWriter<'a> {
         if self.created_at > 0 {
             map.insert("durationMs", (now - self.created_at).max(0))?;
         }
-        self.doc.doc.commit();
+        doc.commit(writing);
         Ok(())
     }
 }
