@@ -43,8 +43,10 @@ export function WorkspaceSettings() {
     return () => clearTimeout(clear);
   });
   // What can be read depends on the role, and a new connection or workspace starts over.
-  createEffect(() => [ownerKey(owner()), owner()?.organizationId ? (team.team?.role ?? null) : null, state.epoch] as const, ([, current]) => {
-    if (!current) return;
+  createEffect(() => [ownerKey(owner()), owner()?.organizationId ? (team.team?.role ?? null) : null, state.epoch] as const, (now, before) => {
+    const current = now[1];
+    // Other news about the account, such as a sign-in under way, is no reason to read again.
+    if (!current || before?.every((part, index) => part === now[index])) return;
     loadModels({ run: canRun(current), bill: canBill(current) });
     if (current === "owner") void loadDeletion();
   });

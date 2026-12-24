@@ -760,6 +760,8 @@ class Handler(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     port, directory = int(sys.argv[1]), Path(sys.argv[2])
+    # A full backlog drops connections, and the caller only tries again a second later.
+    ThreadingHTTPServer.request_queue_size = 128
     server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     server.services = Services(f"http://127.0.0.1:{port}", directory, directory / "directory.pem")
     server.serve_forever()
