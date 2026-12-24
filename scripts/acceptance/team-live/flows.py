@@ -324,6 +324,8 @@ def cargo(*extra):
 def test_binary():
     """Where cargo put the gate's tests: a flow runs it directly, so parallel
     stacks never wait for each other's cargo and its warnings stay out."""
+    if gate := os.environ.get("ZUSE_FAST_FLOWS_GATE"):  # a released app's: scripts/fast-flows-legacy-0.29.4.sh
+        return gate
     built = subprocess.run(cargo("--no-run", "--message-format=json"), cwd=ROOT, check=True,
                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True).stdout
     found = [message["executable"] for message in map(json.loads, built.splitlines())
