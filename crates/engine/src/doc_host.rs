@@ -5401,7 +5401,10 @@ impl DocHost {
         executing.insert(command_id.to_owned());
         let result = (|| {
             self.inner.store.mark_processed(command_id)?;
-            if commands.iter().any(|entry| entry.id == command_id) {
+            if let Some(entry) = commands.iter().find(|entry| entry.id == command_id) {
+                // The process that admitted it died before its queue drained.
+                // The server's record shows it only until it is reviewed.
+                self.keep_unrun_message(&handle, entry);
                 handle.doc.set_command_status(
                     command_id,
                     Outcome::Unknown.status(),
@@ -6530,6 +6533,7 @@ impl DocHost {
         tracing::warn!(chat = %handle.chat_id, command,
             "command consumed but never resolved (crash mid-execute?); rejecting");
         let outcome = if self.inner.managed_recovery.load(Ordering::Acquire) {
+            self.keep_unrun_message(handle, entry);
             Outcome::Unknown
         } else {
             Outcome::rejected("interrupted before completion — retry to send again")
@@ -6587,24 +6591,42 @@ impl DocHost {
     }
 
     /// `entry` is a prompt sent before the Stop that has already acted on
-    /// this chat: the Stop cancelled it. Returns its message id.
-    fn cancelled_by_stop(
-        &self,
-        handle: &Arc<ChatDocHandle>,
-        entry: &SessionCommandEntry,
-    ) -> Option<String> {
-        let message_id = match &entry.payload {
-            SessionCommandPayload::Run { message_id, .. } => message_id.clone(),
-            SessionCommandPayload::Steer { message_id, .. } => {
-                message_id.clone().unwrap_or_else(|| entry.id.clone())
-            }
-            _ => return None,
+    /// this chat: the Stop cancelled it.
+    fn cancelled_by_stop(&self, handle: &Arc<ChatDocHandle>, entry: &SessionCommandEntry) -> bool {
+        if !matches!(
+            entry.payload,
+            SessionCommandPayload::Run { .. } | SessionCommandPayload::Steer { .. }
+        ) {
+            return false;
+        }
+        let Some(stop) = lock(&handle.stopped_by).clone() else {
+            return false;
         };
-        let stop = lock(&handle.stopped_by).clone()?;
-        let commands = handle.doc.read_commands().ok()?;
-        let at = commands.iter().position(|c| c.id == entry.id)?;
-        let stop_at = commands.iter().position(|c| c.id == stop)?;
-        (at < stop_at).then_some(message_id)
+        let Ok(commands) = handle.doc.read_commands() else {
+            return false;
+        };
+        let at = |id: &str| commands.iter().position(|c| c.id == id);
+        matches!((at(&entry.id), at(&stop)), (Some(at), Some(stop)) if at < stop)
+    }
+
+    /// A prompt that will not run is still the user's message: it stays in
+    /// the transcript, unrun. A message already there is left as it is.
+    fn keep_unrun_message(&self, handle: &ChatDocHandle, entry: &SessionCommandEntry) {
+        let (message_id, prompt) = match &entry.payload {
+            SessionCommandPayload::Run {
+                request,
+                message_id,
+            } => (message_id, &request.prompt),
+            SessionCommandPayload::Steer { prompt, message_id } => {
+                (message_id.as_ref().unwrap_or(&entry.id), prompt)
+            }
+            _ => return,
+        };
+        if let Err(err) =
+            handle.write_user_message(message_id, prompt, entry.issued_at.min(now_ms()))
+        {
+            tracing::warn!(chat = %handle.chat_id, error = %err, "unrun message write failed");
+        }
     }
 
     async fn execute(
@@ -6650,18 +6672,8 @@ impl DocHost {
         entry: &SessionCommandEntry,
     ) -> Result<Outcome, EngineError> {
         let chat_id = &handle.chat_id;
-        if let Some(message_id) = self.cancelled_by_stop(handle, entry) {
-            // Still the user's message: it stays in the transcript, unrun.
-            let prompt = match &entry.payload {
-                SessionCommandPayload::Run { request, .. } => request.prompt.clone(),
-                SessionCommandPayload::Steer { prompt, .. } => prompt.clone(),
-                _ => String::new(),
-            };
-            if let Err(err) =
-                handle.write_user_message(&message_id, &prompt, entry.issued_at.min(now_ms()))
-            {
-                tracing::warn!(chat = %chat_id, error = %err, "cancelled message write failed");
-            }
+        if self.cancelled_by_stop(handle, entry) {
+            self.keep_unrun_message(handle, entry);
             tracing::info!(chat = %chat_id, "prompt sent before a Stop that has acted: cancelled");
             return Ok(Outcome::CancelledByStop);
         }
