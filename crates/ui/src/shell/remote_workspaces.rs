@@ -2619,6 +2619,18 @@ mod tests {
             });
             pump_cloud(&runtime, cx);
             settings_redraw(cx);
+            // The panel slides open on the real clock: a click lands on Retry
+            // only once it stands still.
+            let mut stood = None;
+            loop {
+                let at = cx.debug_bounds("intern-overview-status");
+                if at == stood {
+                    break;
+                }
+                stood = at;
+                std::thread::sleep(std::time::Duration::from_millis(30));
+                settings_redraw(cx);
+            }
             (
                 cx.debug_bounds("intern-overview-status").is_some(),
                 cx.debug_bounds("intern-setup-issue").is_some(),

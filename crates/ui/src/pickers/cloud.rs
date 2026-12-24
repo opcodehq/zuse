@@ -402,6 +402,10 @@ impl Pickers {
                     "memoryMib": 2048, "diskGib": 8}],
                 "unavailableReason": null,
             }]},
+            "providerAgentCatalogs": {"boxd": {"providers": [{
+                "id": "codex", "name": "Codex", "defaultModel": "gpt-6.1-sol",
+                "models": [{"id": "gpt-6.1-sol", "label": "GPT-6.1 Sol"}],
+            }]}},
         });
     }
     #[cfg(test)]
