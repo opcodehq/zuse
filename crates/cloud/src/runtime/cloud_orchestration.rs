@@ -428,7 +428,7 @@ impl RuntimeControl {
         access: &Access,
         source: &Value,
         config: &ChatConfig,
-        thread_models: Option<&zuse_protocol::cloud_catalog::CloudAgentCatalog>,
+        thread_models: Option<&zuse_protocol::thread_launch::ThreadModels>,
     ) -> Result<Value, ApiError> {
         let mut tx = self.pool.begin().await?;
         let target = self.task_read_workspace_tx(&mut tx, id, access).await?;

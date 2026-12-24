@@ -25,10 +25,13 @@ fn asked(value: serde_json::Value) -> InternModel {
     serde_json::from_value(value).unwrap()
 }
 fn chosen(value: serde_json::Value, reasoning: Option<ReasoningLevel>) -> ChatConfig {
-    choose(Some(&asked(value)), reasoning, &own(), &usable()).unwrap()
+    choose(Some(&asked(value)), reasoning, &own(), &usable().into()).unwrap()
 }
 fn refusal(value: serde_json::Value, reasoning: Option<ReasoningLevel>) -> Refusal {
-    choose(Some(&asked(value)), reasoning, &own(), &usable()).unwrap_err()
+    match choose(Some(&asked(value)), reasoning, &own(), &usable().into()) {
+        Err(Undecided::Refused(refusal)) => refusal,
+        other => panic!("not refused: {other:?}"),
+    }
 }
 
 #[test]
@@ -72,7 +75,7 @@ fn what_the_intern_left_out_is_its_own_chats_where_the_model_has_it() {
 
 #[test]
 fn without_a_choice_the_thread_runs_as_the_intern_does() {
-    let thread = choose(None, None, &own(), &usable()).unwrap();
+    let thread = choose(None, None, &own(), &usable().into()).unwrap();
     assert_eq!(thread.model, own().model);
     assert_eq!(thread.reasoning, own().reasoning);
     // The agent alone means that agent's model of the chat; another agent
@@ -168,4 +171,49 @@ fn only_answers_a_retry_cannot_change_are_refusals() {
     ] {
         assert_eq!(refused(code), None, "{code}");
     }
+}
+
+/// A list that could not be read refuses nothing of the agent it is about;
+/// what is known to run still runs, and every other agent is still decided.
+#[test]
+fn a_list_that_could_not_be_read_refuses_nothing() {
+    let mut lists: ThreadModels = serde_json::from_value(json!({"providers": [
+        {"id": "codex", "name": "Codex", "defaultModel": "gpt-5", "models": [
+            {"id": "gpt-5", "label": "5", "reasoningLevels": ["low"]}]},
+        {"id": "antigravity", "name": "Antigravity", "defaultModel": "gemini-4", "models": [
+            {"id": "gemini-4", "label": "4"}]},
+        {"id": "claude-code", "name": "Claude", "defaultModel": "claude-opus-5-5", "models": [
+            {"id": "claude-opus-5-5", "label": "Opus"}]}],
+        "unread": ["codex", "antigravity", "zuse", "from-the-future"]}))
+    .unwrap();
+    let decide = |lists: &ThreadModels, harness: &str, model: &str, level| {
+        let asked = asked(json!({"harness": harness, "model": model}));
+        choose(Some(&asked), level, &own(), lists).map(|thread| thread.model.unwrap())
+    };
+    for (harness, model) in [
+        ("codex", "gpt-6"),
+        // The same sign-in's model on Zuse's own harness.
+        ("zuse", "chatgpt/gpt-6"),
+        ("antigravity", "gemini-5"),
+        ("zuse", "managed/plan-only"),
+    ] {
+        assert_eq!(
+            decide(&lists, harness, model, None),
+            Err(Undecided::Unread),
+            "{harness} {model}"
+        );
+    }
+    // Its levels are the list's to say as well.
+    let high = Some(ReasoningLevel::High);
+    assert_eq!(
+        decide(&lists, "codex", "gpt-5", high),
+        Err(Undecided::Unread)
+    );
+    assert_eq!(decide(&lists, "codex", "gpt-5", None), Ok("gpt-5".into()));
+    let gone = Err(Undecided::Refused(Refusal::ModelUnavailable));
+    assert_eq!(decide(&lists, "claude-code", "claude-opus-9", None), gone);
+    // The list is back, and says no.
+    lists.unread.clear();
+    assert_eq!(decide(&lists, "codex", "gpt-6", None), gone);
+    assert!(!REFUSALS.contains(&UNREAD) && refused(UNREAD).is_none());
 }

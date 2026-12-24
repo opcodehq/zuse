@@ -72,7 +72,11 @@ pub(super) async fn handle(
             let (value, created) = match prior {
                 Some(value) => (value, false),
                 None => {
-                    let usable = thread_models(&state, control, &access, &source).await?;
+                    let usable = if request.chooses() {
+                        Some(thread_models(&state, control, &access, &source).await?)
+                    } else {
+                        None
+                    };
                     control
                         .orchestration_create_thread(
                             &access,
@@ -81,7 +85,7 @@ pub(super) async fn handle(
                             &envelope.chat_id,
                             runtime_bearer(&headers)?,
                             &request,
-                            &usable,
+                            usable.as_ref(),
                             now,
                         )
                         .await
@@ -92,7 +96,7 @@ pub(super) async fn handle(
                                 harness = model.as_ref().map(|m| m.harness.as_str()),
                                 model = model.as_ref().and_then(|m| m.model.as_deref()),
                                 code = error.code,
-                                "Intern thread refused"
+                                "Intern thread not started"
                             )
                         })?
                 }
@@ -254,7 +258,7 @@ async fn thread_models(
     control: &crate::runtime::RuntimeControl,
     access: &Access,
     source: &Value,
-) -> Result<zuse_protocol::cloud_catalog::CloudAgentCatalog, ApiError> {
+) -> Result<zuse_protocol::thread_launch::ThreadModels, ApiError> {
     let connections = available_agent_connections(state, access).await?;
     let launch = state
         .store
