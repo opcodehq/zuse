@@ -19,9 +19,9 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     env:
-      BUILD_RUN: "51570346297"
-      OLD_RUN: "51527277516"
-      BUILD_COMMIT: "7ca0ebf8c803b90d5fdcbc5839249e807c0abba1"
+      BUILD_RUN: "51609326935"
+      OLD_RUN: "51570346297"
+      BUILD_COMMIT: "d3b616e4492a79078def58d5258abfc7cafe29f8"
       APP: /Applications/Zuse Preview.app
     steps:
       - name: The package comes from the expected build
@@ -90,7 +90,7 @@ jobs:
           version=$(plutil -extract CFBundleShortVersionString raw "$plist")
           id=$(plutil -extract CFBundleIdentifier raw "$plist")
           echo "version $version, id $id"; lipo -archs "$APP/Contents/MacOS/zuse"; du -sh "$APP"
-          [ "$version" = 0.30.0-preview.2 ]; [ "$id" = sh.zuse.app.preview ]
+          [ "$version" = 0.29.5-preview.1 ]; [ "$id" = sh.zuse.app.preview ]
           ! plutil -extract CFBundleURLTypes json -o - "$plist"
       - name: A normal Zuse's folders stand next to it
         run: |
