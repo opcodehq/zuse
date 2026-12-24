@@ -136,7 +136,9 @@ After a release reaches `stable`, add it to the top of
 The `old-runtime` job in `.github/workflows/cloud.yml` then downloads each
 listed runtime (checking signature and digest) and runs the current server
 suite against it through `ZUSE_CLOUD_TEST_GUEST_BIN`. It fails
-the run when a listed runtime breaks, or when it cannot be downloaded.
+the run when a listed runtime breaks, or when it cannot be downloaded. A release
+from before a feature names it in `"lacks": ["automations"]`; its test then checks
+that the runtime refuses the feature clearly.
 
 ## Roll back
 

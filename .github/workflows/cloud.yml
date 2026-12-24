@@ -354,6 +354,7 @@ jobs:
         env:
           # The guest tests time out at 16 threads on 4-core GitHub runners.
           CI_TEST_THREADS: '4'
+          ZUSE_CLOUD_TEST_GUEST_LACKS: ${{ join(matrix.release.lacks, ' ') }}
       - name: Record source fingerprints for the build cache
         if: ${{ always() && steps.fetch.outputs.fetched == 'true' }}
         run: python3 scripts/ci_source_cache.py save
