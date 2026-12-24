@@ -952,13 +952,20 @@ impl RuntimeControl {
                 "cloud_task_control_attachments_invalid",
             ));
         }
-        let interrupt = if matches!(payload, SessionCommandPayload::Interrupt {}) {
-            self.bind_task_interrupt_tx(tx, row, session, based_on.as_ref(), now)
+        let stops = if matches!(payload, SessionCommandPayload::Interrupt {}) {
+            // One the server sends itself is for what runs now.
+            let named = pause_queue_on_interrupt.then_some(message);
+            self.bind_task_interrupt_tx(tx, row, access, session, named, based_on.as_ref(), now)
                 .await?
         } else {
-            None
+            interrupt::Stops::Over
         };
-        if matches!(payload, SessionCommandPayload::Interrupt {}) && pause_queue_on_interrupt {
+        let pause_queue = pause_queue_on_interrupt && !matches!(stops, interrupt::Stops::Over);
+        let interrupt = match stops {
+            interrupt::Stops::This(bound) => Some(bound),
+            _ => None,
+        };
+        if pause_queue {
             let changed=sqlx::query("UPDATE zuse_rust_task_command_sessions SET queue_paused=true WHERE workspace_id=$1 AND session_id=$2 AND NOT queue_paused").bind(id).bind(session).execute(&mut **tx).await?;
             if changed.rows_affected() > 0 {
                 sqlx::query("INSERT INTO zuse_rust_account_event_outbox(owner_id,kind,resource_id,workspace_id,payload,created_at) VALUES($1,'task-command-queue',$2,$3,'{\"commandAdmissionVersion\":2,\"paused\":true}'::jsonb,$4)").bind(owner).bind(session).bind(id).bind(now).execute(&mut **tx).await?;
@@ -1082,7 +1089,7 @@ impl RuntimeControl {
                     .is_some_and(|v| v.cancelled_before_dispatch)
             );
             acceptance["noCurrentRun"] = json!(interrupt.is_none());
-            if pause_queue_on_interrupt {
+            if pause_queue {
                 acceptance["queuePaused"] = json!(true);
             }
         }

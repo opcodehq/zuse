@@ -694,3 +694,134 @@ async fn a_join_that_a_stop_overtakes_ends_and_holds_up_nobody() {
         f.close().await;
     }
 }
+
+/// A Stop pressed for `message`, as the desktop sends it.
+async fn stop(f: &Fixture, command: &str, message: &str, now: i64) -> Value {
+    let stop = json!({
+        "commandId": command, "sessionId": SESSION,
+        "action": {"type": "submit", "messageId": message, "payload": {"kind": "interrupt"}},
+    });
+    send(f, serde_json::from_value(stop).unwrap(), now)
+        .await
+        .unwrap()
+}
+
+/// MSG-35: a Stop that names its message never takes another. `a` is over,
+/// `b` is sealed, taken or runs, and `c` waits.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_stop_for_a_message_that_is_over_changes_nothing() {
+    for step in 0..3 {
+        let f = idle().await;
+        let now = f.now;
+        submit(&f, "a", "run", fixed(), now).await;
+        runs(&f, "send:a", now).await;
+        progress(&f, "send:a", 4, E::Completed, None, now)
+            .await
+            .unwrap();
+        submit(&f, "b", "run", fixed(), now + 1).await;
+        match step {
+            0 => {}
+            1 => execute(&f.control, "send:b", &[], now + 1).await,
+            _ => runs(&f, "send:b", now + 1).await,
+        }
+        submit(&f, "c", AFTER, fixed(), now + 1).await;
+        let before = attempt(&f, "send:b").await;
+        // Late, once more, and again.
+        for command in ["stop-1", "stop-1", "stop-2"] {
+            let said = stop(&f, command, "a", now + 2).await;
+            assert_eq!(said["noCurrentRun"], true, "step {step}");
+            assert!(said["interruptCommandId"].is_null() && said["queuePaused"].is_null());
+        }
+        // The computer is told of no message, in the fields it always had.
+        let binding = sealed(&f, "stop-1").await["runtimeBinding"].clone();
+        assert!(binding["interruptCommandId"].is_null());
+        assert_eq!(attempt(&f, "send:b").await, before, "step {step}");
+        assert_eq!(shown(&f, "a").await.0, S::Finished);
+        assert_eq!(waiting(&f).await, ["c"]);
+        assert_eq!(
+            shown(&f, "c").await,
+            (S::Held, Some("turn-running".into())),
+            "its queue was not paused"
+        );
+        f.close().await;
+    }
+}
+
+/// MSG-35: the message a Stop names is stopped wherever it is: waiting,
+/// sealed, taken, running, or in the turn it joined.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_stop_ends_the_message_it_names_and_no_other() {
+    // It waits behind the turn that runs, which goes on.
+    let f = idle().await;
+    let now = f.now;
+    submit(&f, "a", "run", fixed(), now).await;
+    runs(&f, "send:a", now).await;
+    submit(&f, "b", AFTER, fixed(), now + 1).await;
+    let said = stop(&f, "stop", "b", now + 2).await;
+    assert!(said["interruptCommandId"].is_null());
+    assert_eq!(said["queuePaused"], true);
+    assert_eq!(shown(&f, "b").await.0, S::Cancelled);
+    assert_eq!(attempt(&f, "send:a").await["state"], "running");
+    f.close().await;
+
+    // Sealed, with no computer to take it yet: it never starts.
+    let f = idle().await;
+    let now = f.now;
+    submit(&f, "a", "run", fixed(), now).await;
+    let said = stop(&f, "stop", "a", now + 1).await;
+    assert_eq!(said["cancelledBeforeDispatch"], true);
+    assert_eq!(shown(&f, "a").await.0, S::Cancelled);
+    f.close().await;
+
+    // Taken, and running: the computer is told which.
+    for running in [false, true] {
+        let f = idle().await;
+        let now = f.now;
+        submit(&f, "a", "run", fixed(), now).await;
+        if running {
+            runs(&f, "send:a", now).await;
+        } else {
+            execute(&f.control, "send:a", &[], now).await;
+        }
+        let said = stop(&f, "stop", "a", now + 1).await;
+        assert_eq!(said["interruptCommandId"], "send:a", "running: {running}");
+        let binding = sealed(&f, "stop").await["runtimeBinding"].clone();
+        assert_eq!(binding["interruptCommandId"], "send:a");
+        assert_eq!(binding["interruptMessageId"], "a");
+        f.close().await;
+    }
+
+    // It joined a turn: its own command is named.
+    let f = idle().await;
+    let now = f.now;
+    submit(&f, "a", "run", fixed(), now).await;
+    runs(&f, "send:a", now).await;
+    submit(&f, "b", JOIN, fixed(), now + 1).await;
+    execute(&f.control, "send:b", &[E::Starting, E::Running], now + 1).await;
+    let said = stop(&f, "stop", "b", now + 2).await;
+    assert_eq!(said["interruptMessageId"], "b");
+    f.close().await;
+}
+
+/// A Stop of a released app, the web or a phone names no message of the
+/// conversation: it is for what runs, as before.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_stop_that_names_no_message_is_for_what_runs() {
+    let f = idle().await;
+    let now = f.now;
+    submit(&f, "a", "run", fixed(), now).await;
+    runs(&f, "send:a", now).await;
+    let said = stop(&f, "stop-1", "made-up-1", now + 1).await;
+    assert_eq!(said["interruptCommandId"], "send:a");
+    assert_eq!(said["queuePaused"], true);
+    progress(&f, "send:a", 4, E::Cancelled, None, now + 1)
+        .await
+        .unwrap();
+    let said = stop(&f, "stop-2", "made-up-2", now + 2).await;
+    assert_eq!(said["noCurrentRun"], true);
+    assert_eq!(said["queuePaused"], true);
+    f.close().await;
+}

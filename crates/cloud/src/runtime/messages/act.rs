@@ -280,6 +280,30 @@ impl RuntimeControl {
         self.receipt_tx(tx, id, session, message).await
     }
 
+    /// A Stop pressed for a message that still waits: it is cancelled, as its
+    /// own act would. False for any other message.
+    pub(in crate::runtime) async fn cancel_waiting_tx(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        row: &Value,
+        sender: &Access,
+        session: &str,
+        message: &str,
+        now: i64,
+    ) -> Result<bool, ApiError> {
+        let waits: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM zuse_rust_task_command_queue WHERE workspace_id=$1 AND session_id=$2 AND message_id=$3 AND state='queued')")
+            .bind(required(row, "workspace_id")?).bind(session).bind(message).fetch_one(&mut **tx).await?;
+        if waits {
+            let cancel = Act {
+                verb: Verb::Cancel,
+                revision: None,
+            };
+            // Boxed: an act submits a request of its own.
+            Box::pin(self.act_tx(tx, row, sender, session, message, &cancel, now)).await?;
+        }
+        Ok(waits)
+    }
+
     async fn receipt_tx(
         &self,
         tx: &mut Transaction<'_, Postgres>,
