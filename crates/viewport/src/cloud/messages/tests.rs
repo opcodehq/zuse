@@ -1381,6 +1381,109 @@ fn a_message_that_ran_on_the_chats_model_says_so_and_the_picker_shows_that_model
 /// An older app has a waiting message open for editing: an act wins over
 /// that, so every button of its row works.
 #[gpui::test]
+fn a_message_that_ended_without_running_stays_where_it_was_sent_with_its_reason(
+    cx: &mut gpui::TestAppContext,
+) {
+    fn history(rows: &[(&str, &str, i64)]) -> Vec<SessionMessageEntry> {
+        let entries = rows.iter().map(|(id, role, at)| {
+            serde_json::from_value(
+                json!({"id":id,"role":role,"createdAt":at,"deviceId":"runtime",
+                "parts":[{"id":format!("part of {id}"),"kind":"text","text":id}]}),
+            )
+            .unwrap()
+        });
+        entries.collect()
+    }
+    let lost = |revision: i64, notice: bool| {
+        vec![
+            record(
+                "lost1",
+                "interrupted",
+                revision,
+                json!({"acceptedAt":20,"noticeOpen":notice,"canRetry":notice,"outcomeCode":"runtime_lost",
+                    "input":{"text":"text of lost1","attachments":[],"computerFiles":["/home/user/cart.png"]}}),
+            ),
+            record(
+                "lost2",
+                "failed",
+                revision + 1,
+                json!({"acceptedAt":21,"noticeOpen":notice}),
+            ),
+        ]
+    };
+    let ids = |view: &WorkspaceView| {
+        let ids = view.messages.iter().map(|entry| entry.id.clone());
+        ids.collect::<Vec<_>>()
+    };
+    let turns = [
+        ("a", "user", 10),
+        ("reply a", "assistant", 11),
+        ("b", "user", 30),
+        ("reply b", "assistant", 31),
+    ];
+    // The second view is the first one after a reload, with the notices
+    // dismissed: what the person wrote is still there.
+    for notice in [true, false] {
+        let mut f = fixture(cx);
+        f.window
+            .update(cx, |view, _, cx| {
+                view.messages = history(&turns);
+                view.read_cloud_messages(cx);
+            })
+            .unwrap();
+        f.read(cx, 41, lost(40, notice));
+        f.window
+            .update(cx, |view, _, _| {
+                assert_eq!(
+                    ids(view),
+                    ["a", "reply a", "lost1", "lost2", "b", "reply b"]
+                );
+                let first = view.cloud_unrun("lost1").unwrap();
+                assert_eq!(first.title, "Computer lost this turn");
+                let reference = zuse_message_trace::ref_of("lost1");
+                assert!(
+                    first
+                        .next
+                        .ends_with(&format!("(runtime_lost) Reference: {reference}")),
+                    "{}",
+                    first.next
+                );
+                assert_eq!((first.can_retry, first.can_dismiss), (notice, notice));
+                let second = view.cloud_unrun("lost2").unwrap();
+                assert!(!second.next.contains("Retry"), "{}", second.next);
+                assert!(second.next.contains(&zuse_message_trace::ref_of("lost2")));
+                assert_eq!((second.can_retry, second.can_dismiss), (false, notice));
+                assert!(view.cloud_unrun("b").is_none());
+                assert!(view.cloud_ended_badly().is_none(), "said once, in the chat");
+                let zuse_model::MessagePart::Text { text, .. } = &view.messages[2].parts[0] else {
+                    panic!("{:?}", view.messages[2]);
+                };
+                assert!(text.contains("text of lost1") && text.contains("cart.png"));
+
+                // Earlier history is not loaded: it stands there, not on top.
+                view.transcript_state.has_more = true;
+                view.clear_cloud_record_overlay();
+                view.messages = history(&turns[2..]);
+                view.show_cloud_records();
+                assert_eq!(ids(view), ["b", "reply b"]);
+                view.transcript_state.has_more = false;
+                view.show_cloud_records();
+                assert_eq!(ids(view), ["lost1", "lost2", "b", "reply b"]);
+
+                // The transcript has one of them after all: once.
+                view.clear_cloud_record_overlay();
+                view.messages = history(&[("a", "user", 10), ("lost2", "user", 21)]);
+                view.show_cloud_records();
+                assert_eq!(ids(view), ["a", "lost1", "lost2"]);
+                assert!(view.cloud_unrun("lost2").is_none());
+                assert_eq!(view.cloud_ended_badly().is_some(), notice);
+            })
+            .unwrap();
+        f.nothing_old_was_sent();
+    }
+}
+
+#[gpui::test]
 fn a_message_being_edited_elsewhere_takes_every_act(cx: &mut gpui::TestAppContext) {
     let mut f = fixture(cx);
     working(&f, cx, true);
@@ -1478,7 +1581,7 @@ fn a_viewer_who_may_not_act_reads_the_records_and_sends_nothing(cx: &mut gpui::T
             assert_eq!(view.queue[0]["id"], "q1");
             assert!(!view.queue_acts(), "a row to read, with no buttons");
             assert!(view.cloud_held_notice().is_some());
-            assert!(view.cloud_ended_badly().is_some());
+            assert!(view.cloud_unrun("bad").is_some());
             assert!(user_messages(view).contains(&"next".to_owned()));
             view.queue[0].clone()
         })

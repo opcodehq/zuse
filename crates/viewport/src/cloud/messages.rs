@@ -240,6 +240,14 @@ fn ended_badly(record: &MessageRecord) -> bool {
         MessageState::Failed | MessageState::Interrupted
     ) && record.notice_open
 }
+/// What is said under a message that ended and that only its record holds.
+pub(crate) struct Unrun {
+    pub(crate) title: &'static str,
+    /// What to do, the server's word and the message's reference.
+    pub(crate) next: String,
+    pub(crate) can_retry: bool,
+    pub(crate) can_dismiss: bool,
+}
 /// Whether the agent's turn for `message` has ended in the transcript: the
 /// newest assistant entry after it is complete or aborted.
 fn turn_ended(messages: &[SessionMessageEntry], message: &str) -> bool {
@@ -487,6 +495,11 @@ impl WorkspaceView {
                     record.can_retry,
                 )
             })
+    }
+    /// Why `message` ended, when the transcript has no row of it.
+    pub(crate) fn cloud_unrun(&self, message: &str) -> Option<Unrun> {
+        let _ = message;
+        None
     }
     /// Why a message about to run is held, when that needs a person.
     pub(crate) fn cloud_held_notice(&self) -> Option<String> {
