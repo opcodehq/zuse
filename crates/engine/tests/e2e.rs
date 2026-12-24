@@ -987,6 +987,97 @@ async fn recover_stale_journal_stamps_aborted_on_boot() {
     );
 }
 
+/// The question card reaches the engine beside the agent's stream. Where the
+/// engine was busy while the agent finished its sentence and asked, the card
+/// comes after the whole sentence (seen on 2026-12-24 as "Hi", the card,
+/// ", I'm …").
+#[tokio::test]
+async fn a_question_card_comes_after_all_the_agent_said_before_it() {
+    struct SaysThenAsks;
+    #[async_trait]
+    impl Harness for SaysThenAsks {
+        fn id(&self) -> HarnessId {
+            HarnessId::Mock
+        }
+        fn display_name(&self) -> &str {
+            "Says then asks"
+        }
+        fn supports_steering(&self) -> bool {
+            false
+        }
+        fn steering_mode(&self) -> SteeringMode {
+            SteeringMode::TurnBoundary
+        }
+        fn reasoning_levels(&self) -> &[ReasoningLevel] {
+            &[]
+        }
+        async fn models(&self) -> Result<Vec<Model>, HarnessError> {
+            Ok(vec![])
+        }
+        async fn run(
+            &self,
+            _request: RunRequest,
+            controls: RunControls,
+        ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
+            // All of it is there before the engine reads the first word.
+            let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+            for word in 0..300 {
+                let text = format!("{word} ");
+                tx.send(Ok(AgentEvent::TextDelta { text })).unwrap();
+            }
+            let answer = (controls.request_input)(vec![zuse_protocol::UserInputQuestion {
+                approval_prompt: None,
+                approval: None,
+                id: "q1".into(),
+                header: "Pick".into(),
+                question: "Which one?".into(),
+                options: vec!["a".into(), "b".into()],
+                prefill: None,
+                multiline: false,
+                multi_select: false,
+            }]);
+            tokio::spawn(async move {
+                let _ = answer.await;
+                let text = "after".to_owned();
+                let _ = tx.send(Ok(AgentEvent::TextDelta { text }));
+                let _ = tx.send(Ok(done(DoneStatus::Completed)));
+            });
+            Ok(futures::stream::unfold(rx, |mut rx| async move {
+                rx.recv().await.map(|event| (event, rx))
+            })
+            .boxed())
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let core = assemble(dir.path(), Arc::new(SaysThenAsks));
+    let handle = core.doc_host.open(CHAT).unwrap();
+    queue_as_viewer(
+        handle.doc(),
+        "cmd-run-ask",
+        SessionCommandPayload::Run {
+            request: run_request("ask me"),
+            message_id: "m-1".into(),
+        },
+    );
+    // What the chat shows of the answer: its text, and a card as "|".
+    let shown = || {
+        let parts = entries(&core).into_iter().flat_map(|entry| entry.parts);
+        let shown = parts.filter_map(|part| match part {
+            MessagePart::Text { text, .. } => Some(text),
+            MessagePart::Input { .. } => Some("|".to_owned()),
+            _ => None,
+        });
+        shown.collect::<String>()
+    };
+    let said: String = (0..300).map(|word| format!("{word} ")).collect();
+    wait_for(|| shown().contains('|') && shown().contains("299"), "both").await;
+    let shown = shown();
+    let (before, after) = shown.split_once('|').unwrap();
+    assert!(before.ends_with(&said), "before the card: {before}");
+    assert_eq!(after, "");
+}
+
 #[tokio::test]
 async fn respond_input_resolves_pending_question() {
     // Harness that asks a question through RunControls and echoes the answer.
