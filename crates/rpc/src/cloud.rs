@@ -1,7 +1,7 @@
 //! Explicit Rust RPC over the cloud workspace's opaque multiplexed gateway.
 //! Socket lifetimes own RPC subscriptions, never the engine or accepted agent work.
 use crate::{RpcClient, RpcError, RpcService, reconnect::Channel};
-use futures::{SinkExt, StreamExt};
+use futures::{SinkExt, StreamExt, future::BoxFuture, stream::FuturesUnordered};
 use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, sync::Arc, time::Duration};
 use tokio::sync::mpsc;
@@ -888,6 +888,8 @@ pub async fn serve_guest_connected(
         mpsc::Sender<zuse_protocol::cloud_gateway::InferenceReply>,
     >::new()));
     let inference_replies = inference_pending.clone();
+    // One per request sent, until its reader is through with it.
+    let mut inference_readers = FuturesUnordered::<BoxFuture<'static, (String, bool)>>::new();
     let handle_control = |text: &str,
                           peers: &mut HashMap<String, Peer>,
                           refused: &mut std::collections::HashSet<String>|
@@ -986,6 +988,13 @@ pub async fn serve_guest_connected(
                 // holds a socket the gateway has already dropped. Reconnect now.
                 Heartbeat::Reconnect=>return Err(RpcError::Closed),
             },
+            Some((id,whole))=inference_readers.next(), if !inference_readers.is_empty()=> {
+                if !whole {
+                    inference_pending.lock().unwrap().remove(&id);
+                    let text = serde_json::json!({"type":zuse_protocol::cloud_gateway::INFERENCE_CANCEL,"id":id}).to_string();
+                    tokio::time::timeout(SOCKET_WRITE_TIMEOUT,socket.send(Message::Text(text.into()))).await.map_err(|_|RpcError::Closed)?.map_err(|_|RpcError::Closed)?;
+                }
+            }
             incoming=socket.next()=>{liveness.received(std::time::Instant::now());match incoming {
                 Some(Ok(Message::Text(text)))=> {
                     handle_control(&text, &mut peers, &mut refused)?;
@@ -1048,7 +1057,9 @@ pub async fn serve_guest_connected(
                 let id = pending.request.id.clone();
                 let text = serde_json::json!({"type":zuse_protocol::cloud_gateway::INFERENCE_REQUEST,"request":pending.request}).to_string();
                 if text.len() > 2 * 1024 * 1024 {continue;}
-                inference_pending.lock().unwrap().insert(id, pending.replies);
+                inference_pending.lock().unwrap().insert(id.clone(), pending.replies);
+                let reader = pending.reader;
+                inference_readers.push(Box::pin(async move {(id, reader.await.is_ok())}));
                 tokio::time::timeout(SOCKET_WRITE_TIMEOUT,socket.send(Message::Text(text.into()))).await.map_err(|_|RpcError::Closed)?.map_err(|_|RpcError::Closed)?;
             }
             reply=outgoing.recv()=> {

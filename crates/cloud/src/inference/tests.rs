@@ -1024,6 +1024,62 @@ async fn a_consumer_gone_while_the_model_is_silent_stops_upstream_at_once() {
     server.abort();
 }
 
+/// INF-15: the computer says that nobody reads a reply any more, or its
+/// connection ends: that request is cut and not charged. A cancel of another
+/// request changes nothing.
+#[tokio::test]
+async fn a_cancel_from_the_computer_or_its_connections_end_stops_upstream() {
+    for by_id in [true, false] {
+        let (inference, produced, server) = paced_upstream(400, Duration::from_millis(5)).await;
+        let inference = Arc::new(inference);
+        let ledger = Arc::new(FakeLedger::default());
+        let requests = relay::OpenRequests::default();
+        let answer = async |id: &str| {
+            inference
+                .clone()
+                .execute(
+                    ledger.clone(),
+                    "account".into(),
+                    id.into(),
+                    "chat".into(),
+                    body(),
+                    None,
+                )
+                .await
+                .unwrap()
+        };
+        let (seen, mut first_text) = mpsc::unbounded_channel();
+        let delivered = tokio::spawn(relay::deliver(
+            "stopped".into(),
+            answer("stopped").await,
+            requests.open("stopped"),
+            move |reply| {
+                let _ = seen.send(reply.data.len());
+                async { true }
+            },
+        ));
+        while first_text.recv().await.unwrap() == 0 {}
+        requests.cancel("another");
+        assert!(first_text.recv().await.is_some(), "cut by another's cancel");
+        if by_id {
+            requests.cancel("stopped");
+        } else {
+            drop(requests);
+        }
+        tokio::time::timeout(Duration::from_secs(1), delivered)
+            .await
+            .expect("the delivery ends at once")
+            .unwrap();
+        settled(&ledger).await;
+        let stopped_at = produced.load(Ordering::SeqCst);
+        assert!(stopped_at < 400, "upstream ran to the end");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(produced.load(Ordering::SeqCst), stopped_at);
+        assert!(ledger.outcomes.lock().unwrap().is_empty(), "charged");
+        server.abort();
+    }
+}
+
 /// INF-3: a consumer that holds the reply open but never reads is gone after
 /// the idle limit: upstream is cancelled, the reply ends in an error rather
 /// than a clean end, and nothing is charged.

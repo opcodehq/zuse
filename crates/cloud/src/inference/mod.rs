@@ -373,6 +373,7 @@ impl Inference {
             model,
             plan,
         } = request;
+        let gone = || ApiError::unavailable("inference_consumer_gone");
         let response = self
             .http
             .post(upstream.endpoint)
@@ -381,9 +382,14 @@ impl Inference {
             .header("accept", "text/event-stream")
             .header("x-client-request-id", id.as_str())
             .body(body)
-            .send()
-            .await
-            .map_err(|_| ApiError::unavailable("inference_upstream_unreachable"))?;
+            .send();
+        // Whatever upstream is waited for, a consumer that goes away ends the
+        // wait, and dropping the request cuts it.
+        let response = tokio::select! { biased;
+            () = sender.closed() => return Err(gone()),
+            response = response => response
+                .map_err(|_| ApiError::unavailable("inference_upstream_unreachable"))?,
+        };
         if let Some(upstream) = response
             .headers()
             .get("x-request-id")
@@ -417,7 +423,14 @@ impl Inference {
         ledger.streaming(owner, id).await?;
         let mut stream = response.bytes_stream();
         let mut accounting = stream::Accounting::new(*plan);
-        while let Some(chunk) = stream.next().await {
+        loop {
+            let chunk = tokio::select! { biased;
+                () = sender.closed() => return Err(gone()),
+                chunk = stream.next() => chunk,
+            };
+            let Some(chunk) = chunk else {
+                break;
+            };
             let chunk = chunk.map_err(|_| ApiError::unavailable("inference_stream_interrupted"))?;
             let chunk = accounting.push_chunk(chunk)?;
             if !chunk.is_empty() {
@@ -429,7 +442,7 @@ impl Inference {
                 // request reconciles and its hold is released.
                 match tokio::time::timeout(self.consumer_idle, sender.send(Ok(chunk))).await {
                     Ok(Ok(())) => {}
-                    Ok(Err(_)) => return Err(ApiError::unavailable("inference_consumer_gone")),
+                    Ok(Err(_)) => return Err(gone()),
                     Err(_) => {
                         forwarding_failed.store(true, Ordering::Release);
                         return Err(ApiError::unavailable("inference_consumer_idle"));

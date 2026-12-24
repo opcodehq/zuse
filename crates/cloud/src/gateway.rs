@@ -1,5 +1,5 @@
 //! One leased transport supervisor per workspace. Payloads never become API history.
-use crate::{error::ApiError, runtime::RuntimeControl};
+use crate::{error::ApiError, inference::relay::OpenRequests, runtime::RuntimeControl};
 use axum::extract::ws::{CloseFrame, Message, WebSocket};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use futures::{SinkExt, StreamExt};
@@ -11,7 +11,7 @@ use std::{
 };
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, watch};
 use zuse_protocol::cloud_gateway::{
-    Direction, Frame, LEGACY_PROTOCOL, Payload, supports_availability,
+    Direction, Frame, InferenceRequest, LEGACY_PROTOCOL, Payload, supports_availability,
 };
 
 pub const MIGRATION: &str = include_str!("../migrations/0002_gateway_leases.sql");
@@ -691,9 +691,16 @@ impl SessionRoom {
         }
         Some(Self(room))
     }
-    async fn forward_received(&self, id: &str, payload: Payload) {
+    /// `requests` are the inference requests of this connection.
+    async fn forward_received(&self, id: &str, payload: Payload, requests: &OpenRequests) {
         if let Payload::Text(text) = &payload {
             if let Ok(value) = serde_json::from_str::<serde_json::Value>(text) {
+                if value["type"] == zuse_protocol::cloud_gateway::INFERENCE_CANCEL {
+                    if let Some(request) = value["id"].as_str() {
+                        requests.cancel(request);
+                    }
+                    return;
+                }
                 if value["type"] == zuse_protocol::cloud_gateway::INFERENCE_REQUEST {
                     let runtime = {
                         let state = lock(&self.0.state);
@@ -713,10 +720,15 @@ impl SessionRoom {
                         (runtime, self.0.control.clone())
                     {
                         if text.len() <= crate::inference::BODY_LIMIT {
-                            if let Ok(request) = serde_json::from_value(value["request"].clone()) {
+                            if let Ok(request) =
+                                serde_json::from_value::<InferenceRequest>(value["request"].clone())
+                            {
                                 let bytes = self.0.bytes.clone();
+                                // On the list before anything else is read
+                                // from this connection, so a cancel finds it.
+                                let open = requests.open(&request.id);
                                 tokio::spawn(async move {
-                                    crate::inference::relay::serve(control, grant, request, move |reply| {
+                                    crate::inference::relay::serve(control, grant, request, open, move |reply| {
                                         let sender = sender.clone();
                                         let bytes = bytes.clone();
                                         async move {
@@ -887,6 +899,7 @@ impl SessionRoom {
         heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         heartbeat.tick().await;
         let mut last_received = Instant::now();
+        let requests = OpenRequests::default();
         let mut decoder = compressed
             .then(|| DeflateStreamDecoder::new(zuse_protocol::cloud_gateway::MAX_FRAME + 1));
         loop {
@@ -903,7 +916,7 @@ impl SessionRoom {
                 incoming = source.next() => {
                     last_received = Instant::now();
                     match incoming {
-                        Some(Ok(Message::Text(text))) => self.forward_received(&id, Payload::Text(text.to_string())).await,
+                        Some(Ok(Message::Text(text))) => self.forward_received(&id, Payload::Text(text.to_string()), &requests).await,
                         Some(Ok(Message::Binary(bytes))) => {
                             let payload = if let Some(dec) = &mut decoder {
                                 match decode_compressed_ws_bytes(dec, &bytes) {
@@ -917,7 +930,7 @@ impl SessionRoom {
                             } else {
                                 Payload::Binary(bytes.to_vec())
                             };
-                            self.forward_received(&id, payload).await;
+                            self.forward_received(&id, payload, &requests).await;
                         }
                         // Axum/tungstenite automatically queues the matching Pong.
                         // Sending another from the independent writer duplicates it.
