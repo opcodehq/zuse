@@ -14,6 +14,7 @@ pub(super) fn title(action: Action) -> &'static str {
         Action::Delete => "Delete this computer?",
         Action::RetryRestart => "Retry the runtime restart?",
         Action::RetryRecreate => "Retry recreating this computer?",
+        Action::RetryStart => "Ask for this computer again?",
         Action::Continue => "Continue with new commands?",
         Action::Discard => "Discard unstarted messages?",
     }

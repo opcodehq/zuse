@@ -1,6 +1,8 @@
 //! Native Computer actions use the account API; execution availability is not authority.
 use super::environment_card::{self, StatusAction};
 use super::*;
+use crate::state::Lifecycle;
+use zuse_protocol::cloud_computers::RefusedStart;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Action {
@@ -9,6 +11,8 @@ pub(super) enum Action {
     Delete,
     RetryRestart,
     RetryRecreate,
+    /// Ask again for the computer a start ended without.
+    RetryStart,
     Continue,
     Discard,
 }
@@ -20,6 +24,7 @@ impl Action {
             Self::Delete => "Delete computer",
             Self::RetryRestart => "Retry runtime restart",
             Self::RetryRecreate => "Retry computer recreation",
+            Self::RetryStart => "Retry computer start",
             Self::Continue => "Continue with new commands",
             Self::Discard => "Discard unstarted messages",
         }
@@ -31,6 +36,9 @@ impl Action {
             }
             Self::Recreate | Self::RetryRecreate => {
                 "Verify a recovery backup before replacing this computer. Files and supported environment state are restored; running processes and terminals restart. The task and its messages keep their identities."
+            }
+            Self::RetryStart => {
+                "Ask for this chat's computer again. Nothing ran on it yet, and your messages are kept."
             }
             Self::Delete => {
                 "Permanently delete this task's computer, retained disk, stored cloud history and recovery data. Save any work you need first. This cannot be undone."
@@ -49,14 +57,15 @@ impl Action {
                 methods::CLOUD_RUNTIME_REPAIR
             }
             Self::Recreate | Self::RetryRecreate => methods::CLOUD_COMPUTER_RECREATION,
+            Self::RetryStart => methods::CLOUD_ALLOCATION_RETRY,
             Self::Delete => methods::CLOUD_DELETE,
         }
     }
     pub(super) fn summary(self) -> &'static str {
-        if matches!(self, Self::Recreate | Self::RetryRecreate) {
-            "computerRecreation"
-        } else {
-            "runtimeRepair"
+        match self {
+            Self::Recreate | Self::RetryRecreate => "computerRecreation",
+            Self::RetryStart => RefusedStart::FIELD,
+            _ => "runtimeRepair",
         }
     }
 }
@@ -297,6 +306,7 @@ impl State {
             "startupPhase",
             "computerRecreation",
             "runtimeRepair",
+            RefusedStart::FIELD,
         ]
         .iter()
         .any(|key| self.metadata[*key] != row[*key]);
@@ -405,7 +415,11 @@ pub(in crate::shell) struct SetupRetry {
 /// the server takes nothing. The caller knows who may ask: the row of an
 /// Intern's computer doesn't say.
 pub(in crate::shell) fn setup_retry(scope: Value, key: &str, row: &Value) -> Option<SetupRetry> {
-    let action = restartable(row).then_some(Action::Restart)?;
+    let action = if RefusedStart::of(row).is_some() {
+        Action::RetryStart
+    } else {
+        restartable(row).then_some(Action::Restart)?
+    };
     Some(SetupRetry {
         method: action.method(),
         params: request(scope, action, key, row, false)?,
@@ -429,6 +443,7 @@ pub(super) fn allowed(row: &Value, action: Action) -> bool {
                 && row["computerRecreationAvailable"] == true
         }
         Action::Delete => true,
+        Action::RetryStart => RefusedStart::of(row).is_some_and(|start| start.retry.is_some()),
         Action::RetryRestart => {
             let operation = &row[action.summary()];
             row["runtimeRepairCanEdit"] == true
@@ -456,6 +471,7 @@ pub(super) fn allowed(row: &Value, action: Action) -> bool {
 /// The repair the status line's Retry asks to confirm, when the server offers one.
 fn retry_action(row: &Value) -> Option<Action> {
     [
+        Action::RetryStart,
         Action::RetryRestart,
         Action::RetryRecreate,
         Action::Restart,
@@ -466,6 +482,9 @@ fn retry_action(row: &Value) -> Option<Action> {
 }
 /// Why this computer needs attention, for every place that says so.
 pub(in crate::shell) fn issue(row: &Value) -> Option<(&'static str, &'static str)> {
+    if let Some(start) = RefusedStart::of(row) {
+        return Some((start.title(), start.detail()));
+    }
     issue_code(row["statusCode"].as_str().unwrap_or_default()).or_else(|| {
         zuse_viewport::cloud_preparation_progress(row,false).steps.into_iter()
             .filter(|step|step.key!="computer" && step.state==zuse_viewport::CloudPreparationStepState::Failed)
@@ -476,7 +495,7 @@ pub(in crate::shell) fn issue(row: &Value) -> Option<(&'static str, &'static str
                 "agent"=>Some(("Coding agent startup needs attention","Review the startup output and selected connection in Cloud settings. Your saved message will not be resent.")),
                 _=>Some(("Computer start needs attention","Review the computer status and compute access in Cloud settings. Your saved message will not be resent.")),
             }))
-    }).or_else(|| (row["state"]=="failed").then_some(("Computer start needs attention","Review the computer status and compute access in Cloud settings. Your saved message will not be resent.")))
+    }).or_else(|| (Lifecycle::of_row(row) == Lifecycle::Failed).then_some(("Computer start needs attention","Review the computer status and compute access in Cloud settings. Your saved message will not be resent.")))
 }
 /// The computer stopped because this person's own GitHub isn't linked.
 pub(super) fn needs_github_link(row: &Value) -> bool {
@@ -535,6 +554,10 @@ fn request(mut scope: Value, action: Action, key: &str, row: &Value, check: bool
     }
     match action {
         Action::Delete => scope["commandId"] = json!(key),
+        Action::RetryStart => {
+            scope["operationId"] = json!(RefusedStart::of(row)?.retry?);
+            scope["commandId"] = json!(key);
+        }
         Action::RetryRestart | Action::RetryRecreate => {
             scope["action"] = json!("retry");
             scope["operationId"] = row[action.summary()]["operationId"].clone();
@@ -864,7 +887,6 @@ impl CloudConversation {
     }
     /// What the summary and the menu say about this computer.
     pub(in crate::shell) fn computer_summary(&self, cx: &App) -> ComputerSummary {
-        use crate::state::Lifecycle;
         let availability = self.availability(cx);
         let row = &self.computer.metadata;
         // An update stops and replaces the machine: never "Sleeping" then.
@@ -1823,6 +1845,7 @@ impl CloudConversation {
         // Repair and removal.
         let mut repair = Vec::new();
         for action in [
+            Action::RetryStart,
             Action::RetryRestart,
             Action::RetryRecreate,
             Action::Continue,
