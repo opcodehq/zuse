@@ -97,7 +97,6 @@ impl Host for Fixture {
     async fn save(&self, state: &Checkpoint) -> Result<(), Error> {
         if self.mode.load(Ordering::Relaxed) == 9 && !state.consumed_notifications.is_empty()
             || self.mode.load(Ordering::Relaxed) == 10 && state.model == "unsaved-model"
-            || self.mode.load(Ordering::Relaxed) == 11 && !state.cancelled_notifications.is_empty()
             || self.mode.load(Ordering::Relaxed) == 12 && state.notifications.contains("first")
             || self.mode.load(Ordering::Relaxed) == 13
         {
@@ -773,17 +772,21 @@ async fn failed_mail_commit_never_acknowledges_steering_and_recovery_delivers_it
 }
 
 #[tokio::test]
-async fn cancelled_mail_is_durable_and_failed_cancellation_restores_its_original_order() {
-    let f = Fixture::new(vec![output("continued", vec![])]);
+async fn withdrawn_mail_can_be_sent_again_and_a_failed_withdrawal_keeps_its_order() {
+    let f = Fixture::new(vec![
+        output("continued", vec![]),
+        output("answered", vec![]),
+        output("answered again", vec![]),
+    ]);
     let e = engine(f.clone()).await;
     for (id, text) in [("a", "first"), ("b", "second"), ("c", "third")] {
         e.enqueue(id.into(), "root", text.into(), vec![], false)
             .await
             .unwrap();
     }
-    f.mode.store(11, Ordering::Relaxed);
+    f.mode.store(13, Ordering::Relaxed);
     assert!(matches!(
-        e.cancel_deliveries(&["a".into(), "c".into()]).await,
+        e.withdraw_deliveries(&["a".into(), "c".into()]).await,
         Err(Error::Storage)
     ));
     assert_eq!(
@@ -798,43 +801,37 @@ async fn cancelled_mail_is_durable_and_failed_cancellation_restores_its_original
         ["a", "b", "c"]
     );
     f.mode.store(0, Ordering::Relaxed);
-    e.cancel_deliveries(&["a".into(), "c".into()])
+    e.withdraw_deliveries(&["a".into(), "c".into()])
         .await
         .unwrap();
     e.close().await.unwrap();
     let recovered = engine(f.clone()).await;
-    assert!(matches!(
-        recovered
-            .enqueue("a".into(), "root", "must not return".into(), vec![], false)
-            .await,
-        Err(Error::Interrupted)
-    ));
+    let said = |state: &Checkpoint, text: &str| {
+        let history = &state.agent("root").unwrap().history;
+        history.iter().filter(|m| m.content == text).count()
+    };
     recovered.send(String::new(), vec![]).await.unwrap();
     let state = recovered.snapshot().await;
-    assert!(state.cancelled_notifications.contains("a"));
-    assert!(
-        state
-            .agent("root")
-            .unwrap()
-            .history
-            .iter()
-            .any(|message| message.content == "second")
-    );
-    assert!(
-        !state
-            .agent("root")
-            .unwrap()
-            .history
-            .iter()
-            .any(|message| message.content == "first" || message.content == "third")
-    );
-    assert!(
-        recovered
-            .cancel_deliveries(&["b".into()])
-            .await
-            .unwrap()
-            .is_empty()
-    );
+    assert_eq!(said(&state, "second"), 1);
+    assert_eq!(said(&state, "first") + said(&state, "third"), 0);
+
+    // Taken back is not refused: a later attempt under the same id runs.
+    let go_on = tokio_util::sync::CancellationToken::new();
+    recovered
+        .send_delivery_with_cancel("a".into(), "first".into(), vec![], &go_on)
+        .await
+        .unwrap();
+    assert_eq!(said(&recovered.snapshot().await, "first"), 1);
+
+    // What was read stays read, unless its attempt is over.
+    let read = || recovered.withdraw_deliveries(&["b".into()]);
+    assert!(read().await.unwrap().is_empty());
+    recovered.forget_deliveries(&["b".into()]).await.unwrap();
+    recovered
+        .send_delivery_with_cancel("b".into(), "second again".into(), vec![], &go_on)
+        .await
+        .unwrap();
+    assert_eq!(said(&recovered.snapshot().await, "second again"), 1);
     recovered.close().await.unwrap();
 }
 
@@ -979,18 +976,6 @@ async fn initial_delivery_waits_for_durable_admission_and_cancellation_prevents_
             .count(),
         1
     );
-    assert_eq!(lock(&f.models).len(), 1);
-    e.cancel_deliveries(&["withdrawn".into()]).await.unwrap();
-    assert!(matches!(
-        e.send_delivery_with_cancel(
-            "withdrawn".into(),
-            "Stopped text".into(),
-            vec![],
-            &tokio_util::sync::CancellationToken::new()
-        )
-        .await,
-        Err(Error::Interrupted)
-    ));
     assert_eq!(lock(&f.models).len(), 1);
 }
 

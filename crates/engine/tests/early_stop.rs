@@ -426,6 +426,32 @@ async fn a_stop_never_hits_a_later_attempt_at_its_message() {
     rig.over().await;
 }
 
+/// The Stop ends the turn and drops the follow-up its agent hasn't read. That
+/// ends this attempt: the follow-up sent again runs like a new message.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_follow_up_a_stop_dropped_runs_when_it_is_sent_again() {
+    let rig = rig(None).await;
+    let runtime = &rig.core.chat_runtime;
+    runtime.require_canonical_commands();
+    rig.send("message-1", SILENT).await;
+    rig.unread("message-2").await;
+    runtime
+        .bind_interrupt(CHAT, "stop", Some(("run-message-1", "message-1")))
+        .unwrap();
+    let stop = rig.core.sessions.stop_admitted_message(CHAT, "message-1");
+    stop.await.unwrap();
+    assert_eq!(rig.ended("message-1").await, State::Cancelled);
+    assert_eq!(rig.ended("message-2").await, State::Cancelled);
+    rig.facts.lock().unwrap().clear();
+
+    rig.admit("message-2:2", "message-2", "again").await;
+    runtime.drain(CHAT).await.unwrap();
+    assert_eq!(rig.ended("message-2").await, State::Completed);
+    let prompts = rig.prompts();
+    assert!(prompts.last().unwrap().contains("again"), "{prompts:?}");
+    rig.over().await;
+}
+
 /// An agent that is still starting is not waited for.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_stop_ends_a_turn_whose_agent_never_gets_started() {

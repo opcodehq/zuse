@@ -779,8 +779,6 @@ async fn doc_queue_stop_case(hard_stop: bool) {
     let state = zuse_harness::journal::JournalStore::inspect(&journal)
         .unwrap()
         .unwrap();
-    // A sleep only takes it back: it is sent again under the same id.
-    assert_eq!(state.cancelled_notifications.contains(&id), hard_stop);
     assert!(
         state
             .agents
@@ -822,28 +820,26 @@ async fn doc_queue_stop_case(hard_stop: bool) {
         assert!(messages.contains("deliberate continuation"));
         assert!(!messages.contains("cancelled constraint"));
     }
-    if !hard_stop {
-        again.prompt = "cancelled constraint".into();
-        core.doc_host
-            .queue_command(
-                "chat",
-                SessionCommandPayload::Run {
-                    request: again,
-                    message_id: id.clone(),
-                },
-            )
-            .unwrap();
-        tokio::time::timeout(Duration::from_secs(5), async {
-            while !lock(&fixture.seen).last().is_some_and(|seen| {
-                let messages = serde_json::to_string(&seen.messages).unwrap();
-                messages.contains("cancelled constraint")
-            }) {
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
-        })
-        .await
-        .expect("the message sent again reaches the model");
-    }
+    again.prompt = "cancelled constraint".into();
+    core.doc_host
+        .queue_command(
+            "chat",
+            SessionCommandPayload::Run {
+                request: again,
+                message_id: id.clone(),
+            },
+        )
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !lock(&fixture.seen).last().is_some_and(|seen| {
+            let messages = serde_json::to_string(&seen.messages).unwrap();
+            messages.contains("cancelled constraint")
+        }) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the message sent again reaches the model");
     core.shutdown().await;
 }
 
@@ -853,8 +849,79 @@ async fn doc_queue_steering_and_stop_share_the_native_durable_delivery_boundary(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn hard_stop_persists_steering_cancellation_before_native_runtime_retirement() {
+async fn a_message_a_stop_dropped_unread_runs_when_it_is_sent_again() {
     doc_queue_stop_case(true).await;
+}
+
+/// Earlier versions marked a message a Stop dropped as refused for good. A
+/// chat that still has such a mark runs the message like any other.
+#[tokio::test]
+async fn a_mark_an_earlier_version_left_on_a_stopped_message_refuses_nothing() {
+    use zuse_harness::native::RootStore;
+    let root = tempfile::tempdir().unwrap();
+    let fixture = ModelFixture::new(vec![]);
+    let harness = harness(root.path(), fixture.clone());
+    let run = |message: &str, prompt: &str| {
+        let (controls, steering, _) = run_controls();
+        let identity = RunIdentity {
+            chat_id: "chat-a".into(),
+            message_id: message.into(),
+        };
+        let request = RunRequest {
+            prompt: prompt.into(),
+            ..request(root.path())
+        };
+        (request, controls, identity, steering)
+    };
+    let (request, controls, identity, _steering) = run("first", "hello");
+    let stream = harness.run_delivery(request, controls, identity).await;
+    let mut stream = stream.unwrap();
+    let first = turn(&mut stream).await;
+    let session = first.iter().find_map(|event| match event {
+        AgentEvent::SessionStarted { session_id, .. } => Some(session_id.clone()),
+        _ => None,
+    });
+    drop(stream);
+    retired(&fixture).await;
+    {
+        let store = RootStore::acquire(&harness.profile, &session.unwrap()).unwrap();
+        let mut state = store.load().unwrap().unwrap();
+        for id in ["stopped", "steered"] {
+            state.notifications.insert(id.into());
+            state.cancelled_notifications.insert(id.into());
+        }
+        store.save(&state).unwrap();
+    }
+    let asked = |text: &str| {
+        lock(&fixture.seen).last().is_some_and(|seen| {
+            serde_json::to_string(&seen.messages)
+                .unwrap()
+                .contains(text)
+        })
+    };
+    let answered = |events: &[AgentEvent]| {
+        matches!(
+            events.last(),
+            Some(AgentEvent::Done {
+                status: DoneStatus::Completed,
+                ..
+            })
+        )
+    };
+    let (request, controls, identity, steering) = run("stopped", "sent once more");
+    let stream = harness.run_delivery(request, controls, identity).await;
+    let mut stream = stream.unwrap();
+    assert!(answered(&turn(&mut stream).await));
+    assert!(asked("sent once more"));
+    // The same for one that reaches an agent that is running already.
+    let mut message = SteerMessage::text("this one too");
+    message.message_id = Some("steered".into());
+    steering.send(message).await.unwrap();
+    let next = tokio::time::timeout(Duration::from_secs(5), turn(&mut stream)).await;
+    assert!(answered(&next.expect("the message runs")));
+    assert!(asked("this one too"));
+    drop(stream);
+    retired(&fixture).await;
 }
 
 #[tokio::test]

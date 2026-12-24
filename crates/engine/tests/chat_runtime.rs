@@ -497,7 +497,7 @@ async fn a_stop_that_names_either_message_of_a_joined_turn_stops_it() {
     }
 }
 
-/// MSG-34: a Stop also cancels a message that was sent into the turn and that
+/// MSG-40: a Stop also cancels a message that was sent into the turn and that
 /// the agent had not read yet, and says so. Unsaid, the server took it for a
 /// message still on its way, and everything behind it waited.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
