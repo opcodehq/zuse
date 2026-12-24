@@ -1947,6 +1947,21 @@ mod tests {
         assert_eq!(status("ready", "ready"), Some(ComputerStatus::Running));
         assert_eq!(status("paused", "paused"), Some(ComputerStatus::Asleep));
         assert_eq!(status("failed", "ready"), Some(ComputerStatus::Failed));
+        // A step that failed leaves the computer in setup until Retry.
+        let mut row = json!({"state": "setup", "desiredState": "ready",
+            "preparation": {"credentials": {"state": "completed"},
+                "repository": {"state": "failed", "errorCode": "repository_preparation_failed"}}});
+        assert_eq!(ComputerStatus::of(&row), Some(ComputerStatus::Failed));
+        // Retry stops its runtime and sets it up again: that is starting,
+        // whatever the old step and the pause on the way say.
+        row["runtimeRepair"] = json!({"operationId": "repair", "state": "quiescing"});
+        assert_eq!(ComputerStatus::of(&row), Some(ComputerStatus::Starting));
+        row["state"] = json!("pausing");
+        assert_eq!(ComputerStatus::of(&row), Some(ComputerStatus::Starting));
+        // A Retry that gave up left it asleep.
+        row["state"] = json!("paused");
+        row["runtimeRepair"]["state"] = json!("failed");
+        assert_eq!(ComputerStatus::of(&row), Some(ComputerStatus::Asleep));
         assert_eq!(status("ready", "deleted"), None);
         let launch = json!({"commandId": "intern-launch-captain", "internId": "captain",
             "action": {"type": "create", "config": {"name": "Captain", "purpose": "Ship it",
