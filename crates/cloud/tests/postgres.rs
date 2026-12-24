@@ -3649,7 +3649,8 @@ for line in sys.stdin:
         assert!(!zuse_cloud_runtime::supervisor::retryable(&error));
         api.finish().await;
     }
-    /// Answers every message with the reply the runtime's own test agent gives.
+    /// Answers every message with the reply the runtime's own test agent gives,
+    /// and writes down what it was asked ([`asked_of_agent`]).
     const STAND_IN_AGENT: &str = r#"#!/usr/bin/env python3
 import json,sys
 if '--version' in sys.argv:
@@ -3659,6 +3660,7 @@ for line in sys.stdin:
  if m.get('type')=='control_request':
   print(json.dumps({'type':'control_response','response':{'subtype':'success','request_id':m['request_id'],'response':{'models':[{'value':'fixture','displayName':'Fixture'}],'commands':[]}}}),flush=True)
  elif m.get('type')=='user':
+  with open(sys.argv[0]+'.asked','a') as f: f.write(json.dumps(m)+'\n')
   reply='Cloud runtime fixture reply'
   print(json.dumps({'type':'stream_event','event':{'type':'content_block_delta','delta':{'type':'text_delta','text':reply}}}),flush=True)
   print(json.dumps({'type':'result','subtype':'success','result':reply,'usage':{'input_tokens':1,'output_tokens':1},'session_id':'fixture-agent-session'}),flush=True)
@@ -3673,6 +3675,15 @@ for line in sys.stdin:
             std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o700)).unwrap();
         }
         agent
+    }
+    /// How often the agent was given `text`, over every start of the runtime.
+    fn asked_of_agent(directory: &std::path::Path, text: &str) -> usize {
+        let asked = directory.with_extension("agent.asked");
+        std::fs::read_to_string(asked)
+            .unwrap_or_default()
+            .lines()
+            .filter(|line| line.contains(text))
+            .count()
     }
     fn guest_command(
         api: &GuestApi,
@@ -3888,20 +3899,23 @@ for line in sys.stdin:
         let mut recovered = guest_command(&api, &directory, &checkout, None, &log)
             .spawn()
             .unwrap();
-        // The restarted runtime still holds the message it had taken and
-        // not started: it runs it, as the same attempt, and it ends once.
-        api.wait_attempts(
-            "mailbox-receipt-gap",
-            json!([{"command":"mailbox-receipt-gap:1","state":"completed","error":null,"started":true}]),
-            &log,
-        )
+        // Nobody told the server that this turn started. The restarted
+        // runtime still holds the message and runs it, or (one released
+        // before it could) says that it lost it and the server sends it once
+        // more. Either way the agent is asked once, and the message ends.
+        let ended = tokio::time::timeout(Duration::from_secs(20), async {
+            while api.record("mailbox-receipt-gap").await["state"] != "finished" {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
         .await;
         let record = api.record("mailbox-receipt-gap").await;
-        assert_eq!(
-            (record["state"].as_str(), record["attempt"].as_i64()),
-            (Some("finished"), Some(1)),
+        assert!(ended.is_ok(), "{record}: {}", api.message_state(&log).await);
+        assert!(
+            matches!(record["attempt"].as_i64(), Some(1 | 2)),
             "{record}"
         );
+        assert_eq!(asked_of_agent(&directory, "Recover admission proof"), 1);
         // The other side: the server took this turn's start, and the runtime
         // dies before it recorded the end. It may have acted, so nothing runs
         // it again: it is over as its first attempt and offers Retry.

@@ -920,7 +920,11 @@ async fn retired_archive_restores_into_fresh_generation_and_continues_original_c
             .unwrap()
             .to_string();
         assert_eq!(history.matches("Original guest prompt").count(), 1);
-        assert_eq!(history.matches("Cloud runtime fixture reply").count(), 2);
+        assert_eq!(
+            history.matches("Cloud runtime fixture reply").count(),
+            2,
+            "{history}"
+        );
         assert_eq!(
             history
                 .matches("Continue the original conversation after restoration")
