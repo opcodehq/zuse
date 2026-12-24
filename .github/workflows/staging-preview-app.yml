@@ -1,0 +1,79 @@
+name: Staging preview app
+
+# Throwaway: builds one signed preview for the owner and publishes nothing.
+# No tag, no release, no update feed. Never merge this file.
+on:
+  push:
+    branches: [swarajbachu/staging-preview-app-3]
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: staging-preview-app-3
+  cancel-in-progress: true
+
+jobs:
+  web:
+    uses: ./.github/workflows/release-web.yml
+    with:
+      ref: ${{ github.sha }}
+      retention_days: 14
+    secrets:
+      HUGEICONS_LICENSE_KEY: ${{ secrets.HUGEICONS_LICENSE_KEY }}
+  mac-runner:
+    uses: ./.github/workflows/mac-runner.yml
+    secrets:
+      MAC_RUNNER_TOKEN: ${{ secrets.MAC_RUNNER_TOKEN }}
+  compile-mac:
+    needs: mac-runner
+    uses: ./.github/workflows/native-compile.yml
+    with:
+      ref: ${{ github.sha }}
+      os: ${{ needs.mac-runner.outputs.os }}
+      platform: macos
+      arch: aarch64
+      target: aarch64-apple-darwin
+      retention_days: 14
+    secrets:
+      HUGEICONS_LICENSE_KEY: ${{ secrets.HUGEICONS_LICENSE_KEY }}
+      ZUSE_REVIEW_TOKEN: ${{ secrets.ZUSE_REVIEW_TOKEN }}
+  compile-linux:
+    uses: ./.github/workflows/native-compile.yml
+    with:
+      ref: ${{ github.sha }}
+      os: ubuntu-24.04
+      platform: linux
+      arch: x86_64
+      target: x86_64-unknown-linux-gnu
+      retention_days: 14
+    secrets:
+      HUGEICONS_LICENSE_KEY: ${{ secrets.HUGEICONS_LICENSE_KEY }}
+      ZUSE_REVIEW_TOKEN: ${{ secrets.ZUSE_REVIEW_TOKEN }}
+  package-mac:
+    needs: [web, mac-runner, compile-mac]
+    uses: ./.github/workflows/native-package.yml
+    with:
+      ref: ${{ github.sha }}
+      os: ${{ needs.mac-runner.outputs.os }}
+      platform: macos
+      arch: aarch64
+      version: 0.30.0-preview.1
+      artifact_run_id: ${{ github.run_id }}
+    secrets:
+      CSC_LINK: ${{ secrets.CSC_LINK }}
+      CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+      APPLE_ID: ${{ secrets.APPLE_ID }}
+      APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+  package-linux:
+    needs: [web, compile-linux]
+    uses: ./.github/workflows/native-package.yml
+    with:
+      ref: ${{ github.sha }}
+      os: ubuntu-24.04
+      platform: linux
+      arch: x86_64
+      version: 0.30.0-preview.1
+      artifact_run_id: ${{ github.run_id }}
