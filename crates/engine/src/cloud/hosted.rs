@@ -248,7 +248,7 @@ impl Controller {
             &["v1", "cloud", "context"]
         };
         if let Some(org) = organization.as_deref() {
-            let (list, _) = tokio::try_join!(
+            let (list, team) = tokio::join!(
                 self.api.request_scoped(
                     &credential.access_token,
                     &["v1", "workspaces"],
@@ -263,13 +263,21 @@ impl Controller {
                     organization.as_deref(),
                     &[],
                 ),
-            )
-            .map_err(cloud::rpc_error)?;
-            if !list["workspaces"]
+            );
+            let list = list.map_err(cloud::rpc_error)?;
+            let row = list["workspaces"]
                 .as_array()
-                .is_some_and(|rows| rows.iter().any(|row| row["id"] == org))
-            {
-                return Err(RpcError::Capability("workspace_access_denied".into()));
+                .and_then(|rows| rows.iter().find(|row| row["id"] == org));
+            match (row, team) {
+                (Some(_), Ok(_)) => {}
+                // The API refuses its contents until this person signs in
+                // through its identity provider, and the page with that
+                // button belongs to the open workspace.
+                (Some(row), Err(_)) if row["ssoRequired"] == true => {}
+                (_, Err(error)) => return Err(cloud::rpc_error(error)),
+                (None, Ok(_)) => {
+                    return Err(RpcError::Capability("workspace_access_denied".into()));
+                }
             }
         } else {
             self.api

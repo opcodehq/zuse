@@ -919,6 +919,7 @@ impl CloudApi {
     ) -> Result<Value> {
         let creating_workspace =
             verb == reqwest::Method::POST && path.len() == 3 && path[2] == "workspaces";
+        let reading = verb == reqwest::Method::GET;
         let (status, bytes) = self
             .exchange(token, path, body, organization, query, verb)
             .await?;
@@ -1012,6 +1013,12 @@ impl CloudApi {
                     }
                     Some("workspace_security_changed") => {
                         "Someone else changed these settings. Check them and try again."
+                    }
+                    // Only for reads: a change may have gone through.
+                    Some("organizations_unavailable" | "organizations_invalid_response")
+                        if reading =>
+                    {
+                        "Couldn't load this from the sign-in service."
                     }
                     Some("workspace_security_unavailable") => {
                         "Single sign-on is not available on this service yet."

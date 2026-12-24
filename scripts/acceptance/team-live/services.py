@@ -77,6 +77,7 @@ class Services:
         self.sessions = {}
         self.events = []
         self.codes = {}
+        self.outage = False
         self.limited = set()
         self.model_fault = {"mode": "ok", "left": 0}
         self.posts = 0
@@ -114,8 +115,10 @@ class Services:
     def start_session(self, person, method, organization=None):
         profile = self.users[f"user_{person}"]
         session = {"id": f"session_{uuid4().hex}", "user_id": profile["id"], "status": "active",
-                   "auth_method": method, "organization_id": organization}
+                   "auth_method": method, "organization_id": organization,
+                   "created_at": datetime.now(timezone.utc).isoformat(timespec="milliseconds")}
         self.sessions[session["id"]] = session
+        self.emit("session.created", {key: session[key] for key in ("id", "user_id", "organization_id")})
         return session
 
     def sign_in(self, person, session=None):
@@ -301,7 +304,12 @@ class Handler(BaseHTTPRequestHandler):
                 token, _, sid = (body.get("refresh_token") or "").partition("~")
                 person = next((p for p, known in server.tokens.items() if known == token), None)
                 session = sid or None
-            tokens = server.sign_in(person, server.sessions.get(session))
+            row = server.sessions.get(session)
+            if row and body.get("organization_id"):
+                # Moving to another workspace rewrites the session here, so
+                # nothing may take a session's current one for how it began.
+                row["organization_id"] = body["organization_id"]
+            tokens = server.sign_in(person, row)
             return send(200 if tokens else 401, tokens)
         if path == "/fixture/accept" and method == "POST":
             inv = server.invites.get(body.get("invitationId"))
@@ -316,6 +324,8 @@ class Handler(BaseHTTPRequestHandler):
                         "portal", "events"):
             if self.headers.get("Authorization") != "Bearer sk_team_live_directory":
                 return send(401, {"error": "directory_auth_required"})
+            if server.outage and parts[0] == "connections":
+                return send(503, {"error": "directory_unavailable"})
             if parts[0] == "organizations":
                 return self.organizations(server, method, parts, body)
             if parts[0] != "user_management":
@@ -441,25 +451,29 @@ class Handler(BaseHTTPRequestHandler):
         it is that workspace's identity provider, once its connection works."""
         send = self.answer
         organization = query.get("organization_id")
-        if organization and not any(row["organization_id"] == organization and row["state"] == "active"
-                                    for row in server.connections.values()):
+        connection = next((row for row in server.connections.values()
+                           if row["organization_id"] == organization and row["state"] == "active"), None)
+        if organization and not connection:
             return send(400, {"error": "connection_invalid"})
         person = query.get("account")
         if person not in PEOPLE:
             links = [f'<a href="?{urlencode({**query, "account": p})}">{p.title()}</a>' for p in PEOPLE]
             return send(200, " ".join(links), "text/html")
         callback = query["redirect_uri"]
-        if urlsplit(callback).hostname != "127.0.0.1":
+        # The hosted app's own address in a walk-through resolves to this computer.
+        if urlsplit(callback).hostname not in ("127.0.0.1", "app.example.test"):
             return send(400, {})
-        session = server.start_session(person, "sso" if organization else "password", organization)
-        code = uuid4().hex
-        server.codes[code] = (person, session["id"])
         kind = "sso" if organization else "password"
         server.emit(f"authentication.{kind}_succeeded", {
             "type": kind, "status": "succeeded", "user_id": f"user_{person}",
             "email": server.users[f"user_{person}"]["email"], "ip_address": self.client_address[0],
             "user_agent": self.headers.get("User-Agent"),
-            **({"sso": {"organization_id": organization}} if organization else {})})
+            **({"sso": {"organization_id": organization, "connection_id": connection["id"],
+                        "session_id": "saml_session_" + uuid4().hex}} if organization else {})})
+        # The provider's answer comes first, then the session it opens.
+        session = server.start_session(person, kind, organization)
+        code = uuid4().hex
+        server.codes[code] = (person, session["id"])
         return send(302, {}, Location=callback + "?" + urlencode({"code": code, "state": query["state"]}))
 
     def sso_fixture(self, server, action, body):
@@ -467,6 +481,15 @@ class Handler(BaseHTTPRequestHandler):
         finishes the identity provider's setup pages."""
         if action == "publish":
             server.published.append(body["domain"])
+            return self.answer(200, {})
+        if action == "not-found":
+            # The directory gave up looking for the record.
+            for row in server.domains.values():
+                if row["domain"] == body["domain"]:
+                    row["state"] = "failed"
+            return self.answer(200, {})
+        if action == "outage":
+            server.outage = body["on"]
             return self.answer(200, {})
         if action == "connect":
             row = {"id": "conn_" + uuid4().hex, "organization_id": body["organization"],
@@ -497,9 +520,10 @@ class Handler(BaseHTTPRequestHandler):
             return send(201, {"link": "https://setup.example.test/portal/" + uuid4().hex})
         if parts == ["events"] and method == "GET":
             after = query.get("after")
+            kinds = parse_qs(urlsplit(self.path).query).get("events", [])
             start = datetime.fromisoformat(query["range_start"].replace("Z", "+00:00")) if "range_start" in query else None
             return listed([row for row in server.events
-                           if (not after or row["id"] > after)
+                           if row["event"] in kinds and (not after or row["id"] > after)
                            and (not start or datetime.fromisoformat(row["created_at"]) >= start)][:100])
         if parts == ["organization_domains"] and method == "POST":
             if any(row["domain"] == body["domain"] for row in server.domains.values()):

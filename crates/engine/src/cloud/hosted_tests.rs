@@ -44,12 +44,20 @@ mod hosted_controller_tests {
             .lock()
             .unwrap()
             .push((method, path.clone(), org.clone(), user.clone()));
+        // Its admins require single sign-on, and this session has none.
+        if org.as_deref() == Some("org-sso") {
+            return (
+                axum::http::StatusCode::FORBIDDEN,
+                axum::Json(json!({"error":"workspace_sso_required"})),
+            )
+                .into_response();
+        }
         if org.as_deref() == Some("org-a") && user != "actor-a" {
             return axum::http::StatusCode::FORBIDDEN.into_response();
         }
         if path == "/v1/workspaces" {
             let workspaces = if user == "actor-a" {
-                json!([{"id":"org-a"}])
+                json!([{"id":"org-a"},{"id":"org-sso","ssoRequired":true}])
             } else {
                 json!([])
             };
@@ -125,6 +133,23 @@ mod hosted_controller_tests {
         );
         assert_eq!(a.current(), (Some("actor-a".into()), Some("org-a".into())));
         assert_eq!(b.current(), (Some("actor-b".into()), None));
+        // A workspace that asks for single sign-on first can still be opened,
+        // to reach the button; nobody else's can.
+        a.handle(methods::SELECT_ORG, json!({"organizationId":"org-sso"}))
+            .await
+            .unwrap();
+        assert_eq!(
+            a.current(),
+            (Some("actor-a".into()), Some("org-sso".into()))
+        );
+        assert!(
+            b.handle(methods::SELECT_ORG, json!({"organizationId":"org-sso"}))
+                .await
+                .is_err()
+        );
+        a.handle(methods::SELECT_ORG, json!({"organizationId":"org-a"}))
+            .await
+            .unwrap();
         let RpcReply::Value(history) = a.handle(methods::CLOUD_HISTORY,json!({"workspaceId":"workspace","sessionId":"session","incremental":true,"expectedAccountId":"actor-a","expectedOrganizationId":"org-a"})).await.unwrap() else {panic!("expected saved history")};
         assert_eq!(history["head"]["sessionId"], "session");
         assert_eq!(history["workspace"]["state"], "paused");
