@@ -46,6 +46,16 @@ data class CloudChatChoices(private val picks: Map<String, Map<String, Pick>> = 
     /** Takes back everything picked in a chat. */
     fun forget(chat: String): CloudChatChoices = CloudChatChoices(picks - chat)
 
+    /**
+     * The chat kept its own settings when a message named [sent]: what was picked for that message
+     * goes, so the chat shows what it runs with. Unchanged when another agent or model was picked
+     * since.
+     */
+    fun drop(chat: String, sent: JsonElement): CloudChatChoices {
+        val agent = listOf(Field.Harness.key, Field.Model.key).mapNotNull { key -> picks[chat]?.get(key)?.let { key to it.value } }
+        return if (agent.isNotEmpty() && agent.all { (key, value) -> sent.text(key) == value }) forget(chat) else this
+    }
+
     /** A session added to a chat starts with what is picked there. */
     fun inherit(from: String, to: String): CloudChatChoices =
         picks[from]?.let { CloudChatChoices(picks + (to to it)) } ?: this

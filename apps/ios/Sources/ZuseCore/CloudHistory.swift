@@ -43,12 +43,6 @@ extension CloudClient {
 
   /// A cloud chat's latest messages. Reading them never wakes its computer.
   public func history(workspaceID: String, sessionID: String) async throws -> [ChatMessage] {
-    try await conversation(workspaceID: workspaceID, sessionID: sessionID).messages
-  }
-  /// A cloud chat as the server keeps it: its latest messages, and what became of those sent.
-  public func conversation(workspaceID: String, sessionID: String) async throws -> (
-    messages: [ChatMessage], state: CloudConversation
-  ) {
     let id = workspaceID.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
     let sessionPathID = sessionID.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
     let basePath = "/v1/cloud/workspaces/\(id)/sessions/\(sessionPathID)/task-history"
@@ -73,8 +67,7 @@ extension CloudClient {
       }
     var reply = try await request(path, precomputedBearer: bearer)
     if reply["source"].string == "not-modified" {
-      // An unchanged transcript says nothing of the messages still on their way.
-      if let cached { return (cached.messages, CloudConversation(reply)) }
+      if let cached { return cached.messages }
       reply = try await request(basePath, precomputedBearer: bearer)
     }
     let messages = CloudHistory.messages(reply, sessionID: sessionID)
@@ -84,6 +77,6 @@ extension CloudClient {
     } else if reply["source"].string == "object-fallback" || CloudHistory.cursor(reply) == nil {
       CloudHistoryCache.shared.remove(for: cacheKey)
     }
-    return (messages, CloudConversation(reply))
+    return messages
   }
 }

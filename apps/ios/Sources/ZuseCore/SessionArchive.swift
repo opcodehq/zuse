@@ -18,9 +18,6 @@ public struct PendingMessage: Codable, Identifiable, Sendable, Equatable {
   public var delivery: Delivery
   /// Sent while the agent was working: it waits for the turn to end.
   public var followUp: Bool?
-  /// What was asked of a cloud that keeps message records, fixed by the first attempt: every
-  /// attempt is the same request, whatever the chat's settings or the server are by then.
-  public var request: JSONValue?
   /// Why the message was refused. A refused message was certainly not sent.
   public var rejected: String?
 
@@ -47,24 +44,7 @@ public struct PendingMessage: Codable, Identifiable, Sendable, Equatable {
   }
   /// Where its files are on the chat's computer.
   public func files() throws -> [String] {
-    try (input?["attachments"].array ?? []).map { ref in
-      guard let path = ref["path"].string ?? ref["id"].string, path.hasPrefix("/") else {
-        throw ClientError("Upload this attachment to the connected host again.")
-      }
-      return path
-    }
-  }
-  /// This message for a cloud that keeps message records. `settings` is what the chat shows; nil
-  /// runs it on the chat's own.
-  public func cloudRequest(settings: JSONValue?) throws -> JSONValue {
-    let files = try files()
-    let written = input?["text"].string ?? text
-    return CloudMessages.request(
-      sessionID: sessionID, messageID: messageID,
-      input: CloudMessages.input(
-        text: written.isEmpty && !files.isEmpty ? "Please review the attached files." : written,
-        files: files, settings: settings),
-      intent: followUp == true ? .queue : .run)
+    try CloudMessages.files(input?["attachments"].array ?? [])
   }
   /// This message as its chat will show it, under the identity the host gives it, so the real one
   /// takes its place unnoticed. Nothing for one that is only attachments.
@@ -98,13 +78,15 @@ public struct SessionArchive: Codable, Sendable {
   public var draft = ""
   public var messages: [ChatMessage] = []
   public var pending: [PendingMessage] = []
+  /// A cloud chat's messages the server has not answered for yet.
+  public var outbox: [OutboxRow]?
   public var savedAt = Date()
   public init() {}
 }
 
 /// Encrypted, atomic per-session files; callers provide an account-scoped key.
 public actor ArchiveStore {
-  private let directory: URL
+  let directory: URL
   private let key: SymmetricKey
   private var retired = false
   private var records: [String: SessionArchive] = [:]
@@ -139,7 +121,7 @@ public actor ArchiveStore {
     cache(record, sessionID: sessionID)
     return record
   }
-  private func save(_ record: SessionArchive, sessionID: String) throws {
+  func save(_ record: SessionArchive, sessionID: String) throws {
     guard !retired else { throw ClientError("This account archive is closed.") }
     var record = record
     record.savedAt = Date()
@@ -196,13 +178,13 @@ public actor ArchiveStore {
     record.pending = pending
     try save(record, sessionID: sessionID)
   }
-  private func readSealed(_ url: URL, authenticating identity: String) throws -> Data {
+  func readSealed(_ url: URL, authenticating identity: String) throws -> Data {
     guard !retired else { throw ClientError("This account archive is closed.") }
     return try AES.GCM.open(
       AES.GCM.SealedBox(combined: Data(contentsOf: url)), using: key,
       authenticating: Data(identity.utf8))
   }
-  private func writeSealed(_ plaintext: Data, to url: URL, authenticating identity: String) throws {
+  func writeSealed(_ plaintext: Data, to url: URL, authenticating identity: String) throws {
     guard !retired else { throw ClientError("This account archive is closed.") }
     guard
       let ciphertext = try AES.GCM.seal(plaintext, using: key, authenticating: Data(identity.utf8))
@@ -252,33 +234,12 @@ public actor ArchiveStore {
     try save(record, sessionID: sessionID)
     return record.pending[index]
   }
-  /// Marks an attempt to send `request`, or whatever the message's first attempt sent.
-  public func attempt(_ commandID: String, sessionID: String, request: JSONValue) throws
-    -> PendingMessage?
-  {
-    guard var message = try markAttempted(commandID, sessionID: sessionID) else { return nil }
-    guard message.request == nil else { return message }
-    message.request = request
-    var record = try load(sessionID)
-    guard let index = record.pending.firstIndex(where: { $0.id == commandID }) else { return nil }
-    record.pending[index] = message
-    try save(record, sessionID: sessionID)
-    return message
-  }
-  /// Nobody took the message, so another try may ask for something else.
+  /// Nobody took the message.
   public func reject(_ commandID: String, sessionID: String, reason: String) throws {
     var record = try load(sessionID)
     guard let index = record.pending.firstIndex(where: { $0.id == commandID }) else { return }
-    record.pending[index].request = nil
     record.pending[index].delivery = .queued
     record.pending[index].rejected = reason
-    try save(record, sessionID: sessionID)
-  }
-  /// This device was offline: the message goes by itself once it isn't.
-  public func requeue(_ commandID: String, sessionID: String) throws {
-    var record = try load(sessionID)
-    guard let index = record.pending.firstIndex(where: { $0.id == commandID }) else { return }
-    record.pending[index].delivery = .queued
     try save(record, sessionID: sessionID)
   }
   public func remove(_ commandID: String, sessionID: String) throws {

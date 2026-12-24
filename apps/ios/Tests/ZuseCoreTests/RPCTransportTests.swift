@@ -291,6 +291,35 @@ struct RPCTransportTests {
     await client.close()
   }
 
+  @Test func sendNowOnAComputersQueueJoinsTheTurnAlsoWithAFile() async throws {
+    let fixture = MemoryRPC()
+    let client = RPCClient(transport: fixture.transport, canonical: true)
+    try await client.connect()
+    let queue = MessageQueue(
+      .object([
+        "items": .array([
+          .object(["id": .string("a"), "text": .string("First")]),
+          .object([
+            "id": .string("b"), "text": .string("Second"),
+            "attachments": .array([.string("/uploads/a.png")]),
+          ]),
+        ])
+      ]))
+    #expect(queue.rows.map(\.files) == [0, 1])
+    for row in queue.rows {
+      let act = Task { try await CanonicalWorkspace(client).act(.send, on: row, chatID: "c") }
+      for await frame in fixture.outgoing.stream
+      where frame["method"].string?.hasSuffix("QueuedMessageNow") == true {
+        #expect(frame["method"].string == "SteerQueuedMessageNow")
+        #expect(frame["params"]["id"].string == row.id)
+        try fixture.push(.object(["id": frame["id"], "ok": .object(["sent": .bool(true)])]))
+        break
+      }
+      #expect(try await act.value)
+    }
+    await client.close()
+  }
+
   @Test func finalStreamValueCannotSilentlyOverflowTheTranscriptBuffer() async throws {
     let fixture = MemoryRPC()
     let client = RPCClient(transport: fixture.transport)

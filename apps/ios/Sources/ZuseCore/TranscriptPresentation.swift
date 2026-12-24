@@ -14,6 +14,14 @@ public struct TimelineAttachment: Identifiable, Equatable, Sendable {
     ])
   }
 
+  /// What an uploaded file was called: uploads are stored as `<8 hex>-name`.
+  static func name(of path: String) -> String {
+    let name = (path as NSString).lastPathComponent
+    guard let dash = name.firstIndex(of: "-"), name.distance(from: name.startIndex, to: dash) == 8,
+      name[..<dash].allSatisfy(\.isHexDigit)
+    else { return name }
+    return String(name[name.index(after: dash)...])
+  }
   static func mimeType(for path: String) -> String {
     switch (path as NSString).pathExtension.lowercased() {
     case "png": "image/png"
@@ -45,14 +53,8 @@ public struct TimelineAttachment: Identifiable, Equatable, Sendable {
       guard trimmed.hasPrefix("- ") else { return (text, []) }
       let path = String(trimmed.dropFirst(2)).trimmingCharacters(in: .whitespaces)
       guard !path.isEmpty else { return (text, []) }
-      var name = (path as NSString).lastPathComponent
-      // Uploads are stored as `<8 hex>-name`.
-      if let dash = name.firstIndex(of: "-"), name.distance(from: name.startIndex, to: dash) == 8,
-        name[..<dash].allSatisfy(\.isHexDigit)
-      {
-        name = String(name[name.index(after: dash)...])
-      }
-      found.append(TimelineAttachment(id: path, name: name, mimeType: mimeType(for: path)))
+      found.append(
+        TimelineAttachment(id: path, name: name(of: path), mimeType: mimeType(for: path)))
     }
     guard !found.isEmpty else { return (text, []) }
     let body = text[..<start].trimmingCharacters(in: .whitespacesAndNewlines)
@@ -73,6 +75,30 @@ public struct TimelineUser: Equatable, Sendable {
   public var sessionID: String { messages.first?.sessionId ?? "" }
   /// On its way; the host doesn't have it in the chat yet.
   public var sending: Bool { messages.first?.content["_sending"].bool ?? false }
+  /// Why it never ran, and what can be done about it.
+  public struct Ended: Equatable, Sendable {
+    public let messageID: String
+    /// The names of its files, when its bubble doesn't say them.
+    public let files: String
+    public let reason: String
+    public let reference: String
+    public let canRetry: Bool
+    public let canDismiss: Bool
+  }
+  public var ended: Ended? {
+    guard let content = messages.first?.content, case .object = content["_ended"] else {
+      return nil
+    }
+    let ended = content["_ended"]
+    return Ended(
+      messageID: content["_entryId"].string ?? "", files: ended["files"].string ?? "",
+      reason: ended["reason"].string ?? "", reference: ended["reference"].string ?? "",
+      canRetry: ended["retry"].bool, canDismiss: ended["dismiss"].bool)
+  }
+  /// Said under it: it ran on the chat's own settings instead of those it named.
+  public var note: String? {
+    messages.contains { $0.content["_settingsKept"].bool } ? MessageCodes.settingsKept : nil
+  }
 }
 
 /// One step of a turn's work, shown when its activity line is expanded.
@@ -487,6 +513,39 @@ public enum ChatTimeline {
     }
   }
 
+  /// `extra`, oldest first, each before the first turn that began after it was sent; `after` are
+  /// those no turn follows.
+  static func placing(_ extra: [ChatMessage], in messages: [ChatMessage]) -> (
+    messages: [ChatMessage], after: [ChatMessage]
+  ) {
+    var placed: [ChatMessage] = []
+    var left = extra[...]
+    for message in messages {
+      if startsTurn(message), let began = date(message) {
+        while let next = left.first, let sent = date(next), sent < began {
+          placed.append(next)
+          left.removeFirst()
+        }
+      }
+      placed.append(message)
+    }
+    return (placed, Array(left))
+  }
+  /// `messages`, with those in `kept` marked as having run on the chat's own settings.
+  public static func marking(_ messages: [ChatMessage], settingsKept kept: Set<String>)
+    -> [ChatMessage]
+  {
+    guard !kept.isEmpty else { return messages }
+    return messages.map { message in
+      guard message.role == "user", kept.contains(message.content["_entryId"].string ?? message.id),
+        case .object(var content) = message.content
+      else { return message }
+      content["_settingsKept"] = .bool(true)
+      var marked = message
+      marked.content = .object(content)
+      return marked
+    }
+  }
   /// Turns a transcript into display items, interleaving Markdown prose and contiguous groups
   /// of reasoning and tools in their original order.
   /// `running` says the host reports a turn in progress. `sending` has your messages the host
@@ -501,7 +560,7 @@ public enum ChatTimeline {
       // Getting the code can still fail once the agent has started to answer.
       if case .steps(let progress, _) = starting, progress.failure != nil, !items.isEmpty {
         items.append(.starting(starting))
-      } else if case .user = items.last {
+      } else if case .user(let last) = items.last, last.ended == nil {
         items.append(.starting(starting))
       }
     }

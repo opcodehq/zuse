@@ -30,3 +30,10 @@ fun registerFormatter(name: String, check: Boolean) =
 registerFormatter("formatKotlin", false)
 
 registerFormatter("checkKotlinFormat", true)
+
+// A failed test says why where it failed, in CI's log too.
+subprojects {
+    tasks.withType<Test>().configureEach {
+        testLogging { exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL }
+    }
+}

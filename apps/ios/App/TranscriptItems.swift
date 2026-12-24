@@ -45,8 +45,12 @@ struct TimelineItemView: View {
   /// Opens the computer's working changes, when a chat can show them.
   var openChanges: (() -> Void)?
   var openFile: OpenChatFile?
+  @Environment(\.settleMessage) private var inheritedSettle
+  /// Given by a list whose rows are outside the window's SwiftUI tree.
+  var settle: ((String, Bool) -> Void)?
   var body: some View {
     content
+      .environment(\.settleMessage, settle ?? inheritedSettle)
       .padding(.horizontal, gutter)
       .frame(maxWidth: columnWidth, alignment: .leading).frame(maxWidth: .infinity)
       // Cells are hosted outside the window's SwiftUI tree, so they route PR links themselves.
@@ -145,11 +149,42 @@ private struct UserMessageView: View {
         .opacity(user.sending ? 0.6 : 1)
         .accessibilityValue(user.sending ? "Sending" : "")
       }
+      if let ended = user.ended { EndedMessageNote(ended: ended) }
+      if let note = user.note {
+        Text(note).font(.system(size: TextSize.meta)).foregroundStyle(.secondary)
+          .multilineTextAlignment(.trailing)
+      }
     }
     .frame(maxWidth: .infinity, alignment: .trailing)
     .padding(.leading, 56)
     .padding(.top, avatar == nil ? 24 : 12).padding(.bottom, 8)
     .accessibilityElement(children: .contain)
+  }
+}
+
+/// Under a message that never ran: its files, why, what to quote about it, and what to do.
+private struct EndedMessageNote: View {
+  @Environment(\.settleMessage) private var settle
+  let ended: TimelineUser.Ended
+  var body: some View {
+    VStack(alignment: .trailing, spacing: 4) {
+      if !ended.files.isEmpty { Label(ended.files, systemImage: "doc") }
+      Text(ended.reason)
+      Text(ended.reference).foregroundStyle(.tertiary).textSelection(.enabled)
+      if let settle, ended.canRetry || ended.canDismiss {
+        HStack(spacing: 16) {
+          if ended.canDismiss {
+            Button("Dismiss") { settle(ended.messageID, false) }
+          }
+          if ended.canRetry {
+            Button("Retry") { settle(ended.messageID, true) }.fontWeight(.semibold)
+          }
+        }
+        .buttonStyle(.borderless).padding(.top, 2)
+      }
+    }
+    .font(.system(size: TextSize.meta)).foregroundStyle(.secondary)
+    .multilineTextAlignment(.trailing)
   }
 }
 
@@ -517,6 +552,8 @@ private struct CloudStartupSteps: View {
 extension EnvironmentValues {
   /// Starts the open cloud chat's machine again after it failed.
   @Entry var retryCloudStart: (() -> Void)?
+  /// Retries a message that never ran, or with `false` stops offering to.
+  @Entry var settleMessage: ((String, Bool) -> Void)?
   /// The chat is between agents: what was asked in it didn't come from you.
   @Entry var askedByAgent = false
   /// The agent working in this chat ("claude-code", "codex").

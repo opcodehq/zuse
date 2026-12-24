@@ -146,6 +146,15 @@ val buildPairingNative by
 
 android.sourceSets["main"].jniLibs.srcDir(pairingLibraries)
 
+// The unit tests answer for the cloud on this machine, where the staging profile's API is. Built
+// for any other profile their requests would go to a real one.
+val testedProfile = providers.gradleProperty("deploymentProfile").orElse("production").get()
+tasks.withType<Test>().configureEach {
+    doFirst {
+        require(testedProfile == "staging") { "Run the app's unit tests with -PdeploymentProfile=staging" }
+    }
+}
+
 tasks.named("preBuild").configure { dependsOn(buildPairingNative) }
 
 // Control icons come straight from the desktop's glyphs, so the two never drift apart.

@@ -24,8 +24,9 @@ import org.robolectric.annotation.Config
 import sh.zuse.core.*
 
 /**
- * What the open cloud chat does with messages this phone still holds, against a cloud API on this
- * device; needs `-PdeploymentProfile=staging`. Its computer is asleep throughout.
+ * What the app does with a cloud chat's messages, through its view model, against the three message
+ * routes answered on this device; needs `-PdeploymentProfile=staging`. The chat's computer is asleep
+ * throughout. SenderSuiteTests runs the shared sender suite the same way against `fake-messages`.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
@@ -34,31 +35,89 @@ class CloudOutboxTests {
         get() = ApplicationProvider.getApplicationContext<ZuseApplication>()
 
     private val server = MockWebServer()
-    private val sent = CopyOnWriteArrayList<JsonObject>()
-    @Volatile private var records = "[]"
-    /** Whether the cloud takes messages; otherwise it is out of order. */
+    /** Every submit as it arrived, byte for byte. */
+    private val bodies = CopyOnWriteArrayList<String>()
+    /** Every id the server accepted, once each, in order. */
+    private val accepted = CopyOnWriteArrayList<String>()
+    private val acts = CopyOnWriteArrayList<String>()
+    private val states = java.util.concurrent.ConcurrentHashMap<String, String>()
+    private val texts = java.util.concurrent.ConcurrentHashMap<String, String>()
+    /** Why a held message needs a person, for those that do. */
+    private val needs = java.util.concurrent.ConcurrentHashMap<String, String>()
+    /** Whether the cloud answers messages; otherwise it is out of order. */
     @Volatile private var takes = true
-    @Volatile private var reads = true
+    /** It takes a message and loses the reply. */
+    @Volatile private var drops = false
+    @Volatile private var refusal: String? = null
+    @Volatile private var settings = "null"
+    /** The chat keeps its own settings, for this reason, whatever a message names. */
+    @Volatile private var kept: String? = null
+    /** Every read says a message still waits, as one that left the server before the cancel does. */
+    @Volatile private var late = false
+    /** What a history read still carries from before; nothing may come of it. */
+    private val stale = """{"messageId":"m9","sessionId":"s","state":"held","heldReason":"turn-running","queueId":"m9","revision":4,"acceptedAt":1,"input":{"text":"stale"}}"""
 
-    private fun record(id: String, state: String, more: String = "") =
-        """{"messageId":"$id","sessionId":"s","state":"$state","queueId":"$id","revision":4,"acceptedAt":1,"input":{"text":"$id"}$more}"""
+    private fun record(id: String): String {
+        val state = if (late) "held" else states[id]
+        val held =
+            when {
+                state == "interrupted" -> ""","outcomeCode":"runtime_lost","noticeOpen":true,"canRetry":true,"intent":"run""""
+                // Held for a person, though about to run: placed `run`.
+                state == "held" && needs.containsKey(id) -> ""","heldReason":"${needs[id]}","intent":"run""""
+                state == "held" -> ""","heldReason":"turn-running","intent":"queue""""
+                else -> ""","intent":"run""""
+            }
+        return """{"messageId":"$id","sessionId":"s","state":"$state"$held,"queueId":"$id","revision":4,"acceptedAt":1,"input":{"text":${texts[id].orEmpty().json()}}${keptField()}}"""
+    }
+
+    private fun keptField() = kept?.let { ""","settingsKept":"$it"""" }.orEmpty()
 
     private val api =
         object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 val path = request.requestUrl!!.encodedPath
-                if (path.endsWith("/task-history") && reads)
+                val out = MockResponse().setResponseCode(503).setBody("{}")
+                if (path.endsWith("/task-history"))
                     return MockResponse()
-                        .setBody("""{"source":"admission","queuePaused":false,"messageRecordVersion":1,"messages":$records}""")
-                if (path.endsWith("/task-commands") || path.endsWith("/commands")) {
-                    val body = WireJson.parseToJsonElement(request.body.readUtf8()) as JsonObject
-                    sent += body
-                    if (!takes) return MockResponse().setResponseCode(503).setBody("{}")
-                    return MockResponse().setBody("""{"durablyAdmitted":true,"commandId":${body["commandId"]}}""")
+                        .setBody("""{"source":"admission","queuePaused":false,"messageRecordVersion":1,"messages":[$stale]}""")
+                if (path.endsWith("/conversations/s/messages") && request.method == "GET")
+                    return MockResponse()
+                        .setBody("""{"records":[${states.keys.sorted().joinToString(",", transform = ::record)}],"revision":7,"more":false,"settings":$settings}""")
+                if (path.endsWith("/conversations/s/messages")) {
+                    val sent = request.body.readUtf8()
+                    bodies += sent
+                    if (!takes) return out
+                    refusal?.let { return MockResponse().setResponseCode(402).setBody("""{"reason":"$it","code":"refused_for_test"}""") }
+                    val body = WireJson.parseToJsonElement(sent)
+                    val id = body.text("messageId")!!
+                    texts[id] = body.field("content").text("text").orEmpty()
+                    if (states.putIfAbsent(id, "accepted") == null) accepted += id
+                    if (drops) return out
+                    return MockResponse().setBody("""{"messageId":"$id","state":"${states[id]}","attempt":1,"revision":7${keptField()}}""")
                 }
+                if (path.endsWith("/act")) {
+                    val id = path.removeSuffix("/act").substringAfterLast("/")
+                    val verb = WireJson.parseToJsonElement(request.body.readUtf8()).text("verb")
+                    acts += "$verb $id"
+                    if (!takes) return out
+                    if (verb == "cancel" && states[id] != "started") states[id] = "cancelled"
+                    return MockResponse().setBody("""{"messageId":"$id","state":"${states[id]}","attempt":1,"revision":8}""")
+                }
+                // The account's lists, which aren't what is tested, are empty.
+                lists[path]?.let { return MockResponse().setBody(it) }
+                unknown += "${request.method} $path"
                 return MockResponse().setResponseCode(404).setBody("{}")
             }
         }
+
+    private val lists =
+        mapOf(
+            "/v1/cloud/workspaces" to """{"workspaces":[]}""",
+            "/v1/cloud/projects" to """{"projects":[]}""",
+            "/v1/workspaces" to """{"available":true,"workspaces":[]}""",
+            "/v1/environments" to """{"environments":[]}""",
+        )
+    private val unknown = CopyOnWriteArrayList<String>()
 
     private val chat = CloudChat("w", "p", "c", "s", title = "Chat", repositoryDisplayName = "acme/web", state = "paused", runtimeState = "paused")
     private val key = "${BuildConfig.API_URL}|user_test|personal|workspace:w|s"
@@ -74,7 +133,11 @@ class CloudOutboxTests {
         AIConsent.allowed = true
     }
 
-    @After fun stop() = server.shutdown()
+    @After
+    fun stop() {
+        app.outbox.stop()
+        server.shutdown()
+    }
 
     private fun until(what: String, condition: () -> Boolean) {
         repeat(1_500) {
@@ -82,7 +145,7 @@ class CloudOutboxTests {
             if (condition()) return
             Thread.sleep(4)
         }
-        fail("$what; error=${model.error}, pending=${model.pending.toList()}, sent=$sent")
+        fail("$what; error=${model.error}, draft=${model.draft}, sending=${model.sendingMessages}, refused=${model.refusedMessages}, bodies=${bodies.size}, accepted=$accepted, acts=$acts, unknown=$unknown")
     }
 
     /** The vault's lock may wait for something on the main thread, so that keeps going meanwhile. */
@@ -95,90 +158,391 @@ class CloudOutboxTests {
         return runBlocking { answer.await() }
     }
 
-    private fun saved() = vault { readMetadata(key).pending }
+    private fun saved() = vault { readMetadata(key) }
 
-    private fun open(vararg pending: PendingMessage) {
-        vault { updateMetadata(key) { it.copy(pending = pending.toList()) } }
+    private fun open() {
         model = WorkspaceViewModel(app)
         until("signs in") { model.signedIn }
         model.openCloud(chat)
-        until("opens") { model.inputsReady && model.cloudTakesMessages }
-        // The lists of this cloud answer nothing, which isn't what is tested.
-        model.error = null
+        until("opens") { model.inputsReady }
+        assertNull("unknown=$unknown", model.error)
     }
 
-    private fun message(id: String) = PendingMessage("p-$id", id, "s", id)
-
-    private fun attempted(id: String) = message(id).let { it.copy(attempted = true, request = it.cloudRequest(null)) }
-
-    @Test
-    fun aMessageTheServerHasLeavesTheOutbox() {
-        records = "[${record("m1", "held", ""","heldReason":"turn-running"""")}]"
-        open(attempted("m1"))
-        until("shows the queue") { model.queue.rows.map { it.id } == listOf("m1") }
-        until("forgets its copy") { model.pending.isEmpty() && saved().isEmpty() }
-        assertTrue(sent.isEmpty())
+    private fun send(text: String) {
+        model.updateDraft(text)
+        model.send()
+        until("saves it") { saved().outbox.isNotEmpty() || bodies.isNotEmpty() }
     }
 
-    @Test
-    fun aMessageThatNeverLandedGoesAgainByItselfAsTheSameRequest() {
-        val lost = attempted("m1")
-        open(lost)
-        until("sends it") { sent.isNotEmpty() }
-        assertEquals(listOf(lost.request), sent.toList())
-        until("keeps nothing") { saved().isEmpty() }
+    /** The app dies where it is; what it saved is all the next one has. */
+    private fun kill() {
+        app.outbox.stop()
+        model.setForeground(false)
     }
 
     @Test
-    fun anUnansweredMessageKeepsTryingWithoutAnAlert() {
+    fun chatSwitchDuringSendDoesNotCancelIt() {
         takes = false
-        open(message("m1"))
-        until("gives up a round of attempts and starts another") { sent.size > 13 }
-        assertEquals(1, sent.toSet().size)
-        // Its row says so. (The lists of this cloud answer nothing, which is another matter.)
-        assertNotEquals("Couldn’t reach the cloud. Try again.", model.error)
-        records = "[${record("m1", "accepted")}]"
-        until("learns that one landed") { model.pending.isEmpty() && model.recordedMessages.size == 1 }
-        assertTrue(saved().isEmpty())
-    }
-
-    @Test
-    fun removingAMessageThatLandedStopsItOnTheServer() {
-        // It went out through the computer, so there is no request to repeat.
-        open(message("m1").copy(attempted = true))
-        records = "[${record("m1", "held", ""","heldReason":"turn-running"""")}]"
-        model.removePending("p-m1")
-        until("removes it there") { sent.any { it.field("action").text("type") == "delete" } }
-        assertEquals("m1", sent.last().field("action").text("queueId"))
-        until("and here") { saved().isEmpty() }
-    }
-
-    @Test
-    fun aMessageIsKeptWhenNobodyCanSayWhetherItLanded() {
-        open(message("m1").copy(attempted = true))
-        reads = false
-        model.removePending("p-m1")
-        until("says so") { model.error?.contains("Couldn’t check") == true }
-        assertEquals(1, saved().size)
-    }
-
-    @Test
-    fun aMessageWithAFileTheComputerDoesNotHaveSaysSoWhileItSleeps() {
-        open(message("m1").copy(attachments = listOf(obj("path" to "photo.png".json()))))
-        until("says why") { model.pending.singleOrNull()?.rejected != null }
-        assertFalse(model.pending.single().attempted)
-        assertTrue(sent.isEmpty())
-    }
-
-    @Test
-    fun switchingChatsDoesNotStopASend() {
-        takes = false
-        open(message("m1"))
-        until("is trying") { sent.isNotEmpty() }
+        open()
+        send("Hi")
+        until("is trying") { bodies.size > 1 }
         model.selectSession(Session("other", "p", "Other", providerId = "", model = ""))
+        until("the other chat is open") { model.selectedSession?.id == "other" && model.inputsReady }
         takes = true
-        until("sends it") { saved().isEmpty() }
-        assertEquals(1, sent.toSet().size)
+        until("sends it") { accepted.size == 1 && saved().outbox.isEmpty() }
+        assertEquals(1, bodies.toSet().size)
+        assertEquals("", saved().draft)
+    }
+
+    @Test
+    fun reconnectDuringSendDoesNotCancelIt() {
+        takes = false
+        open()
+        send("Hi")
+        until("is trying") { bodies.size > 1 }
+        // Everything the screen holds open goes, and comes back.
+        model.setForeground(false)
+        model.setForeground(true)
+        model.reconnect()
+        takes = true
+        until("sends it") { accepted.size == 1 && saved().outbox.isEmpty() }
+        assertEquals(1, bodies.toSet().size)
+    }
+
+    @Test
+    fun killedMidSendThenReopenedSendsOnceAndShowsOnce() {
+        drops = true
+        open()
+        send("Hi")
+        until("lands unanswered") { accepted.size == 1 }
+        assertEquals(1, saved().outbox.size)
+        kill()
+        drops = false
+        open()
+        until("settles it") { saved().outbox.isEmpty() && model.sendingMessages.isEmpty() && model.recordedMessages.size == 1 }
+        assertEquals(1, accepted.size)
+        assertEquals(1, bodies.toSet().size)
+        // Once: as the server's own, with nothing beside it that asks to be checked or sent again.
+        assertEquals(listOf("Hi"), model.recordedMessages.map { it.text })
+        assertTrue(model.pending.isEmpty() && model.refusedMessages.isEmpty())
+        assertEquals("", model.draft)
+    }
+
+    @Test
+    fun killedBeforeItLandedThenReopenedSendsItByItself() {
+        takes = false
+        open()
+        send("Hi")
+        until("is trying") { bodies.isNotEmpty() }
+        kill()
+        takes = true
+        model = WorkspaceViewModel(app)
+        // Nobody opens the chat: the message goes all the same.
+        until("sends it") { accepted.size == 1 && saved().outbox.isEmpty() }
+        assertEquals(1, bodies.toSet().size)
+    }
+
+    @Test
+    fun whatTheReleasedAppLeftWaitingIsSentAtLaunchUnderItsOwnId() {
+        val released = WireJson.parseToJsonElement(javaClass.getResource("/released-0.29.4-cloud-pending.json")!!.readText())
+        val ids = released.field("value").array("pending").map { it.text("messageId")!! }
+        settings = """{"sessionId":"s","settings":{"harness":"codex","model":"gpt-6.3-astra","reasoning":"high","modelOptions":{"speed":"fast"},"sandbox":"workspace-write","plan":false},"revision":3,"fixed":[]}"""
+        vault { write("archive:$key", released.field("value").toString()) }
+        model = WorkspaceViewModel(app)
+        // Nobody opens the chat: they go all the same, in the order they were written, once each.
+        until("sends them") { accepted.toList() == ids && saved().outbox.isEmpty() }
+        assertEquals(ids, bodies.map { WireJson.parseToJsonElement(it).text("messageId") })
+        assertEquals(listOf("run", "queue"), bodies.map { WireJson.parseToJsonElement(it).text("intent") })
+        // The first was written with model options: it is sent with exactly those (the released app kept
+        // the reasoning level among them), on the chat's settings for what it never saved with a
+        // message. The second had none: the chat's own.
+        assertEquals(
+            WireJson.parseToJsonElement("""{"harness":"codex","model":"gpt-6.3-astra","modelOptions":{"thinking":"on"},"sandbox":"workspace-write","plan":false,"reasoning":"low"}"""),
+            WireJson.parseToJsonElement(bodies[0]).field("settings"),
+        )
+        assertFalse("settings" in WireJson.parseToJsonElement(bodies[1]).jsonObject)
+        assertTrue(saved().pending.isEmpty())
+        // And once only, however often it is launched.
+        kill()
+        model = WorkspaceViewModel(app)
+        shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(300))
+        assertEquals(2, bodies.size)
+    }
+
+    @Test
+    fun editTappedJustAfterTheAnswerStillBringsItBack() {
+        takes = false
+        open()
+        send("Hi")
+        until("is trying") { bodies.isNotEmpty() }
+        val shown = saved().outbox.single()
+        takes = true
+        until("is answered") { accepted.size == 1 && saved().outbox.isEmpty() }
+        // The person's finger was already on Edit.
+        model.rewriteSending(shown)
+        until("is a draft again") { model.draft == "Hi" && saved().outbox.isEmpty() && states[shown.messageId] == "cancelled" }
+        assertEquals(1, accepted.size)
+    }
+
+    @Test
+    fun removeOnAnUnconfirmedMessageGoesThroughTheServerCancel() {
+        drops = true
+        open()
+        send("Hi")
+        until("lands unanswered") { accepted.size == 1 }
+        val id = accepted.single()
+        model.updateDraft("typed since")
+        model.removeSending(saved().outbox.single { it.messageId == id })
+        until("asks the server") { "cancel $id" in acts }
+        until("is gone") { saved().outbox.isEmpty() && model.sendingMessages.isEmpty() }
+        assertEquals("cancelled", states[id])
+        // Removed is removed: the composer is as the person left it.
+        assertEquals("typed since", model.draft)
+        until("saves what was typed") { saved().draft == "typed since" }
+    }
+
+    @Test
+    fun editOfAnUnconfirmedMessageBringsItBackOnceTheServerCancelsIt() {
+        drops = true
+        open()
+        send("Hi")
+        until("lands unanswered") { accepted.size == 1 }
+        val id = accepted.single()
+        model.rewriteSending(saved().outbox.single { it.messageId == id })
+        assertEquals("not before the server says so", "", model.draft)
+        until("asks the server") { "cancel $id" in acts }
+        until("is a draft again") { model.draft == "Hi" && saved().outbox.isEmpty() }
+        assertEquals("cancelled", states[id])
+        assertEquals("Hi", saved().draft)
+        assertTrue(model.sendingMessages.isEmpty())
+    }
+
+    @Test
+    fun leavingEveryChatDoesNotStopASend() {
+        takes = false
+        open()
+        send("Hi")
+        until("is trying") { bodies.size > 1 }
+        // No chat, no computer: the account's messages still go.
+        model.disconnect()
+        assertNull(model.selectedSession)
+        takes = true
+        until("sends it") { accepted.size == 1 && saved().outbox.isEmpty() }
+        assertEquals(1, bodies.toSet().size)
+    }
+
+    @Test
+    fun aRefusalLooksDifferentFromUncertainty() {
+        refusal = "plan-or-credits-needed"
+        open()
+        send("Hi")
+        until("says why") { model.refusedMessages.singleOrNull()?.notSent == "Not sent · Needs a paid plan or credits" }
+        until("is a draft again") { model.draft == "Hi" }
+        assertTrue(model.sendingMessages.isEmpty() && accepted.isEmpty())
+        val asked = bodies.size
+        // Uncertainty is nothing of the kind: it is on its way, and stays out of the composer.
+        refusal = null
+        takes = false
+        model.send()
+        until("is trying") { bodies.size > asked + 1 }
+        assertTrue(model.refusedMessages.isEmpty())
+        assertEquals(listOf("Hi"), model.sendingMessages.map { it.text })
+        assertEquals("", model.draft)
+        assertNull("unknown=$unknown", model.error)
+        takes = true
+        until("sends it") { accepted.size == 1 && saved().outbox.isEmpty() }
+    }
+
+    @Test
+    fun settingsAreFixedAtSend() {
+        settings = """{"settings":{"harness":"claude-code","model":"opus","sandbox":"workspace-write","modelOptions":{}},"revision":3,"fixed":[]}"""
+        open()
+        until("knows the chat's settings") { model.selectedSession?.model == "opus" }
+        takes = false
+        send("Hi")
+        until("is trying") { bodies.isNotEmpty() }
+        model.changeModel("claude-code", "haiku")
+        until("shows the pick") { model.selectedSession?.model == "haiku" }
+        val before = bodies.size
+        until("tries again") { bodies.size > before + 1 }
+        takes = true
+        until("sends it") { accepted.size == 1 && saved().outbox.isEmpty() }
+        assertEquals(1, bodies.toSet().size)
+        assertEquals("opus", WireJson.parseToJsonElement(bodies.first()).field("settings").text("model"))
+        // The pick is this phone's until a message carries it: the next one does.
+        send("Again")
+        until("sends the next") { accepted.size == 2 }
+        assertEquals("haiku", WireJson.parseToJsonElement(bodies.last()).field("settings").text("model"))
+    }
+
+    @Test
+    fun inAnInternChatAMessageWrittenWhileItWorksJoinsTheTurnWhateverWasPicked() {
+        settings = """{"settings":{"harness":"claude-code","model":"opus","sandbox":"workspace-write","modelOptions":{}},"revision":3,"fixed":[]}"""
+        open()
+        until("knows the chat's settings") { model.selectedSession?.model == "opus" }
+        val config = InternConfig("Lead", "", "d", emptyList(), InternModel("claude-code"), "d", 1, 1)
+        model.interns.interns = listOf(Intern("i", 1, config = config, status = InternStatus.Active, coordinatorChatId = "s"))
+        // Picked differently from what the chat runs with.
+        model.changeModel("claude-code", "haiku")
+        until("shows the pick") { model.selectedSession?.model == "haiku" }
+        model.activeTurnId = "turn-1"
+        send("Look at this too")
+        until("sends it") { accepted.size == 1 && saved().outbox.isEmpty() }
+        val steer = WireJson.parseToJsonElement(bodies.single())
+        assertEquals("join-turn", steer.text("intent"))
+        assertEquals("haiku", steer.field("settings").text("model"))
+        // And nothing says it waits, or why.
+        until("shows it as sent") { model.sendingMessages.isEmpty() }
+        assertNull(model.error)
+        assertTrue(model.refusedMessages.isEmpty())
+        // In any other chat it waits for the turn to end, as before.
+        model.interns.interns = emptyList()
+        model.activeTurnId = "turn-1"
+        send("And this")
+        until("sends it") { accepted.size == 2 && saved().outbox.isEmpty() }
+        assertEquals("queue", WireJson.parseToJsonElement(bodies.last()).text("intent"))
+    }
+
+    @Test
+    fun sendNowOnAWaitingMessageIsOneJoinTurnActAlsoWithAFileWhileATurnRuns() {
+        states["m1"] = "held"
+        texts["m1"] = "Look at this"
+        open()
+        until("shows the queue") { model.queue.rows.map { it.id } == listOf("m1") }
+        model.activeTurnId = "turn-1"
+        model.actOnQueue(QueueAction.Send, model.queue.rows.single().copy(files = 1))
+        until("asks the server") { acts.isNotEmpty() }
+        assertEquals(listOf("join-turn m1"), acts.toList())
+        assertNull(model.error)
+    }
+
+    @Test
+    fun aWaitingMessageTakenBackIsOffTheScreenWhateverALateReadSays() {
+        states["m1"] = "held"
+        texts["m1"] = "Look at this"
+        late = true
+        open()
+        until("shows the queue") { model.queue.rows.map { it.id } == listOf("m1") }
+        model.rewrite(model.queue.rows.single())
+        until("is a draft again") {
+            val back = model.draft == "Look at this"
+            if (back) assertTrue("still on the screen", model.queue.rows.isEmpty() && model.recordedMessages.isEmpty() && model.sendingMessages.isEmpty())
+            back
+        }
+        repeat(100) {
+            shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(100))
+            Thread.sleep(2)
+            assertTrue("a late read brought it back", model.queue.rows.isEmpty())
+        }
+    }
+
+    @Test
+    fun aMessageThatRanOnTheChatsOwnModelSaysSoAndThePickerShowsThatModel() {
+        settings = """{"settings":{"harness":"claude-code","model":"opus","sandbox":"workspace-write","modelOptions":{}},"revision":3,"fixed":[]}"""
+        open()
+        until("knows the chat's settings") { model.selectedSession?.model == "opus" }
+        // A word this app does not know says the same.
+        for ((index, word) in listOf("model-not-offered", "phase-of-the-moon").withIndex()) {
+            kept = null
+            model.changeModel("claude-code", "gone")
+            until("shows the pick") { model.selectedSession?.model == "gone" }
+            kept = word
+            send("Look at this too")
+            until("sends it") { accepted.size == index + 1 && saved().outbox.isEmpty() }
+            assertEquals("gone", WireJson.parseToJsonElement(bodies.last()).field("settings").text("model"))
+            until("the picker shows the chat's own") { model.selectedSession?.model == "opus" }
+            val id = accepted.last()
+            until("says so") { model.noteUnder(id) == "That model isn't available. This message ran on the chat's current one." }
+            // Still once it finished.
+            states[id] = "finished"
+            until("is finished") { model.recordedMessages.isEmpty() }
+            assertNotNull(model.noteUnder(id))
+            assertNull(model.noteUnder("another"))
+            assertNull(model.error)
+        }
+    }
+
+    @Test
+    fun messagesThatNeverRanShowWithTheirWordsAndRetryAlsoAfterARelaunch() {
+        fun shown() = model.shownMessages.map { it.text } + model.recordRows.map { it.endedMessage().text }
+        states["m1"] = "interrupted"
+        texts["m1"] = "First words"
+        open()
+        until("one shows") { shown() == listOf("First words") }
+        assertTrue("said once", model.messageNotices.isEmpty())
+        // Two in a row, each with its own reason and Retry, after a relaunch too.
+        states["m2"] = "interrupted"
+        texts["m2"] = "Second words"
+        kill()
+        open()
+        until("both show") { shown() == listOf("First words", "Second words") }
+        for (id in listOf("m1", "m2")) {
+            val ended = model.endedUnrun(id)!!
+            assertEquals("The computer was lost while working on this. (runtime_lost) Reference: ${CloudMessages.reference(id)}", ended.detail)
+            assertTrue(ended.canRetry)
+        }
+        model.settle(model.endedUnrun("m1")!!, retry = true)
+        until("asks the server") { acts.toList() == listOf("retry m1") }
+        // With a transcript row it is not shown a second time, and its notice says why.
+        model.messages.add(Message("m1:t0", "s", "user", obj("_tag" to "text".json(), "text" to "First words".json(), "_entryId" to "m1".json())))
+        assertEquals(listOf("First words", "Second words"), shown())
+        assertEquals(listOf("m1"), model.messageNotices.map { it.messageId })
+    }
+
+    @Test
+    fun recordsComeFromTheRecordsReadNotHistory() {
+        states["m1"] = "held"
+        texts["m1"] = "Later"
+        open()
+        until("shows the queue") { model.queue.rows.map { it.id } == listOf("m1") }
+        assertEquals(listOf("Later"), model.queue.rows.map { it.text })
+        states["m2"] = "interrupted"
+        until("reads on") { model.queue.rows.size == 1 && model.recordedMessages.isEmpty() }
+        assertFalse(model.queue.rows.any { it.messageId == "m9" })
+    }
+
+    @Test
+    fun aMessageThatNeedsAPersonSaysSoUnderItsBubbleWhereverTheServerPlacedIt() {
+        states["m1"] = "held"
+        texts["m1"] = "Run this"
+        needs["m1"] = "plan-or-credits-needed"
+        open()
+        until("shows it") { model.recordedMessages.map { it.messageId } == listOf("m1") }
+        // About to run, so no queue row; but never only a thinking indicator.
+        assertTrue(model.queue.rows.isEmpty())
+        assertEquals(
+            "A plan or more credits are needed to run this. (plan-or-credits-needed) Reference: ${CloudMessages.reference("m1")}",
+            model.recordedMessages.single().personNotice,
+        )
+        // A reason this app has never heard of is still said, in the server's word.
+        needs["m1"] = "solar-flare"
+        until("says the new reason") {
+            model.recordedMessages.singleOrNull()?.personNotice == "Something went wrong (solar-flare) Reference: ${CloudMessages.reference("m1")}"
+        }
+        // Waiting for nothing but its computer, it says nothing.
+        needs["m1"] = "computer-asleep"
+        states["m2"] = "accepted"
+        until("reads on") { model.recordedMessages.size == 2 }
+        until("says nothing") { model.recordedMessages.all { it.personNotice == null } }
+    }
+
+    @Test
+    fun aFileTheComputerDoesNotHaveSaysSoAtSendWhileItSleeps() {
+        val file = obj("path" to "photo.png".json())
+        vault { updateMetadata(key) { it.copy(attachments = listOf(file)) } }
+        open()
+        // Whatever the app says, however briefly: a computer that can't be reached clears it again.
+        val said = CopyOnWriteArrayList<String>()
+        val watch = androidx.compose.runtime.snapshots.Snapshot.registerGlobalWriteObserver { model.error?.let(said::add) }
+        model.updateDraft("Look")
+        model.send()
+        until("says why") { said.any { it.contains("Upload this attachment") } }
+        watch.dispose()
+        // Nothing was sent or lost: it is all still in the composer.
+        assertEquals("Look", model.draft)
+        assertEquals(listOf<JsonElement>(file), model.attachments.toList())
+        assertTrue(bodies.isEmpty() && saved().outbox.isEmpty())
+        until("can send again") { !model.sending }
     }
 }
 

@@ -8,8 +8,15 @@
     static var enabled: Bool {
       answers != nil || ProcessInfo.processInfo.arguments.contains("--cloud-preview")
     }
+    /// The model tests run in this process. Their requests never leave it, also those of a
+    /// model that outlives its test.
+    static var inTests: Bool { NSClassFromString("XCTestCase") != nil }
     /// A test's own answers, before the fixtures.
     nonisolated(unsafe) static var answers: (@Sendable (URLRequest) -> (Int, String)?)?
+    /// A test's own waits between a message's attempts.
+    nonisolated(unsafe) static var backoff: [Duration]?
+    /// Where a test keeps its archives, so a second `WorkspaceModel` finds what the first saved.
+    nonisolated(unsafe) static var archives: URL?
     static let baseURL = URL(string: "https://cloud-preview.zuse.invalid")!
     /// An unsigned token that only carries the claims the app reads.
     static var credentials: Data {
@@ -42,6 +49,8 @@
       #"[{"projectId":"proj_web","repositoryIdentity":"github.com/acme/web","repositoryUrl":"https://github.com/acme/web","displayName":"web","defaultBranch":"main","visibility":"private","state":"ready","activeBuilds":{},"latestBuilds":{},"createdAt":0,"updatedAt":0},{"projectId":"proj_api","repositoryIdentity":"github.com/acme/api","repositoryUrl":"https://github.com/acme/api","displayName":"api","defaultBranch":"develop","visibility":"private","state":"ready","activeBuilds":{},"latestBuilds":{},"createdAt":0,"updatedAt":0},{"projectId":"proj_fork","repositoryIdentity":"github.com/acme-labs/web","repositoryUrl":"https://github.com/acme-labs/web","displayName":"web","defaultBranch":"main","visibility":"private","state":"ready","activeBuilds":{},"latestBuilds":{},"createdAt":0,"updatedAt":0}]"#
     static func response(_ request: URLRequest) -> (Int, String) {
       if let answer = answers?(request) { return answer }
+      // No test is running, or none that answers: nothing comes back.
+      if !enabled { return (0, "") }
       let path = request.url?.path ?? ""
       switch (request.httpMethod ?? "GET", path) {
       case ("GET", "/v1/cloud/context"):
@@ -76,6 +85,11 @@
     override func startLoading() {
       guard let url = request.url else { return }
       let (status, body) = CloudPreview.response(request)
+      // A test's way of saying that nothing came back.
+      if status == 0 {
+        client?.urlProtocol(self, didFailWithError: URLError(.timedOut))
+        return
+      }
       let response = HTTPURLResponse(
         url: url, statusCode: status, httpVersion: "HTTP/1.1",
         headerFields: ["Content-Type": "application/json"])!

@@ -19,6 +19,8 @@ data class MessageQueue(val rows: List<Row> = emptyList(), val paused: Boolean =
         val revision: Long,
         /** What it needs a person for, when it does. */
         val waitText: String? = null,
+        /** Its files as the composer holds them, when they can come back with its text. */
+        val attachments: List<kotlinx.serialization.json.JsonElement> = emptyList(),
     )
 
     companion object {
@@ -48,124 +50,39 @@ data class MessageQueue(val rows: List<Row> = emptyList(), val paused: Boolean =
 
 /** What can be done with a waiting message. */
 enum class QueueAction {
-    /** Into the turn that is running. */
-    Steer,
-    /** As the next turn, now. */
+    /** "Send now": into the turn that is running, or as the next one. It never stops a turn. */
     Send,
     Remove;
 
     val method
         get() =
             when (this) {
-                Steer -> "SteerQueuedMessageNow"
-                Send -> "SendQueuedMessageNow"
+                // Computers not yet updated stop the turn for `SendQueuedMessageNow`.
+                Send -> "SteerQueuedMessageNow"
                 Remove -> "RemoveQueuedMessage"
             }
-
-    companion object {
-        /**
-         * How a message can skip the wait: into a running turn, or as the next one when none runs.
-         * Files can't go into a turn that is already running.
-         */
-        fun promotion(row: MessageQueue.Row, running: Boolean): QueueAction? =
-            when {
-                row.editing -> null
-                !running -> Send
-                row.files == 0 -> Steer
-                else -> null
-            }
-    }
 }
 
 /**
- * Delivery for cloud chats whose runtime only takes server-admitted commands. Such a runtime refuses
- * a direct `QueueCommand` with `cloud_server_command_admission_required`; the same command is posted
- * to the cloud API instead, which admits it durably and hands it to the runtime.
+ * What a cloud chat asks of its computer that isn't a message: stopping, answering, a new session.
+ * The cloud API admits each durably and hands it to the computer.
  */
 object CloudTaskCommands {
-    const val ADMISSION_REQUIRED = "cloud_server_command_admission_required"
-
-    /** True for a runtime's refusal of a direct session command. */
-    fun requiresAdmission(error: Throwable): Boolean =
-        (error is RpcRequestFailure && error.tag == ADMISSION_REQUIRED) ||
-            error.message?.contains(ADMISSION_REQUIRED) == true
-
     /**
-     * The admission request for one session command (what `QueueCommand` carries in `command`). A
-     * run is made task-relative: a cloud run starts in its task's folder and never resumes a harness
-     * session from another computer. A new message may wake a sleeping cloud computer; answering or
-     * stopping never does.
+     * The admission request for one session command (what `QueueCommand` carries in `command`).
+     * Answering or stopping never wakes a sleeping cloud computer.
      */
-    fun request(commandId: String, sessionId: String, command: JsonElement): JsonObject {
-        var payload = command
-        val run = command.field("request")
-        if (command.text("kind") == "run" && run is JsonObject) {
-            var request: JsonElement = run.setting("cwd", ".".json()).setting("resume", JsonNull)
-            if (!run.flag("plan")) request = JsonObject(request.jsonObject - "plan")
-            payload = payload.setting("request", request)
-        }
-        val messageId = payload.text("messageId") ?: "message:$commandId"
-        val wakes = payload.text("kind") == "run"
-        return obj(
-            "commandId" to commandId.json(),
-            "sessionId" to sessionId.json(),
-            "action" to
-                obj(
-                    "type" to "submit".json(),
-                    "messageId" to messageId.json(),
-                    "payload" to payload,
-                ),
-            "wake" to (if (wakes) "explicit-resume" else "preserve-sleep").json(),
-        )
-    }
-
-    /** A follow-up for the cloud's queue, from the run it would have started. */
-    fun queue(commandId: String, sessionId: String, run: JsonElement): JsonObject {
-        val request = run.field("request")
-        val message = run.field("messageId")
-        return obj(
-            "commandId" to commandId.json(),
-            "sessionId" to sessionId.json(),
-            "action" to
-                obj(
-                    "type" to "queue".json(),
-                    "queueId" to message,
-                    "messageId" to message,
-                    "holdForTurnEnd" to true.json(),
-                    "input" to
-                        obj(
-                            "text" to request.field("prompt"),
-                            "computerFiles" to request.field("attachments"),
-                            "runSelection" to
-                                obj(
-                                    "harness" to request.field("harness"),
-                                    "model" to request.field("model"),
-                                    "reasoning" to request.field("reasoning"),
-                                    "modelOptions" to request.field("modelOptions"),
-                                    "sandbox" to request.field("sandbox"),
-                                ),
-                        ),
-                ),
-            "wake" to "explicit-resume".json(),
-        )
-    }
-
-    fun act(action: QueueAction, row: MessageQueue.Row, commandId: String, sessionId: String): JsonObject =
+    fun request(commandId: String, sessionId: String, command: JsonElement): JsonObject =
         obj(
             "commandId" to commandId.json(),
             "sessionId" to sessionId.json(),
             "action" to
                 obj(
-                    "type" to
-                        when (action) {
-                            QueueAction.Steer -> "steer-now"
-                            QueueAction.Send -> "send-now"
-                            QueueAction.Remove -> "delete"
-                        }.json(),
-                    "queueId" to row.id.json(),
-                    "revision" to row.revision.json(),
+                    "type" to "submit".json(),
+                    "messageId" to "message:$commandId".json(),
+                    "payload" to command,
                 ),
-            "wake" to (if (action == QueueAction.Send) "explicit-resume" else "preserve-sleep").json(),
+            "wake" to "preserve-sleep".json(),
         )
 
     /** Adds a session to a cloud chat. Its computer needn't be awake. */
@@ -198,10 +115,3 @@ suspend fun CloudClient.submitTaskCommand(workspaceId: String, body: JsonObject)
             "The cloud didn’t confirm this message. Check the chat before sending it again."
         )
 }
-
-suspend fun CloudClient.messageQueue(workspaceId: String, sessionId: String): MessageQueue =
-    MessageQueue.parse(
-        request(
-            "/v1/cloud/workspaces/${encodedSegment(workspaceId)}/task-commands/queue?sessionId=${encodedSegment(sessionId)}"
-        )
-    )
