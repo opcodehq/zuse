@@ -294,22 +294,28 @@ pub(super) fn stop_with_a_message_waiting(gate: &mut Gate) -> Result<(), String>
             Duration::from_secs(30),
             |gate| match gate.record(&waits) {
                 Some(record)
-                    if record.can_retry
-                        && matches!(
-                            record.state,
-                            MessageState::Cancelled | MessageState::Interrupted
-                        ) =>
+                    if record.state == MessageState::Interrupted
+                        && record.outcome_code.as_deref() == Some("stopped")
+                        && record.can_retry =>
                 {
                     Ok(())
                 }
                 seen => Err(told(&seen)),
             },
         )?;
-        gate.watch(10);
-        let ran = [&first, &waits, &next, &last].map(|tag| gate.prompts(tag).map(|seen| seen.0));
+        let stopped = gate.record(&first);
         gate.expect(
-            "the stopped answer, and each message sent after Stop, went to the model once, and the waiting one never",
-            ran == [Ok(1), Ok(0), Ok(1), Ok(1)],
+            "the message Stop was pressed for is cancelled, without Retry",
+            stopped
+                .as_ref()
+                .is_some_and(|record| record.state == MessageState::Cancelled && !record.can_retry),
+            told(&stopped),
+        )?;
+        gate.watch(10);
+        let ran = [&first, &next, &last].map(|tag| gate.prompts(tag).map(|seen| seen.0));
+        gate.expect(
+            "the stopped message, and each one sent after Stop, went to the model once",
+            ran == [Ok(1), Ok(1), Ok(1)],
             format!("{ran:?}"),
         )?;
         let shown: Vec<usize> = gate
@@ -325,6 +331,21 @@ pub(super) fn stop_with_a_message_waiting(gate: &mut Gate) -> Result<(), String>
             "the first message after Stop ran first, and each shows once",
             shown == [0, 1],
             format!("{shown:?}"),
+        )?;
+        let (given, _) = gate.prompts(&waits)?;
+        // MSG-44: on releases up to 0.29.4, the same ones, the agent still
+        // starts the stopped message. Exactly that is excused there, and a
+        // computer without it is red, so that this can't outlive the fault.
+        let expected = u64::from(target().stops_joined_messages);
+        if expected == 1 {
+            gate.note(format!(
+                "MSG-44: known limit of this released computer: the stopped message went to the model {given} times"
+            ));
+        }
+        gate.expect(
+            &format!("the stopped waiting message went to the model {expected} times"),
+            given == expected,
+            format!("{given} times"),
         )?;
         gate.clean("the messages after Stop")
     })
