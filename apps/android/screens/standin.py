@@ -9,6 +9,7 @@ CHATS = {
     "kept": "Model not offered",
     "picker": "Choose a model",
     "nolist": "No model list",
+    "early": "Settings on their way",
     "deleted": "Computer deleted",
     "credits": "Needs credits",
     "queue": "Waiting messages",
@@ -64,7 +65,7 @@ def workspace(chat):
             "desiredState": "deleted" if gone else "paused", "runtimeState": "paused", "lastActivityAt": NOW, "branch": "fix-login", "sharing": None}
 
 
-STATE = {"gone": False, "nolist": True}
+STATE = {"gone": False, "nolist": True, "early": True}
 CATALOG = {"providers": [
     {"id": "claude-code", "name": "Claude", "defaultModel": "claude-opus-5", "models": [
         {"id": "claude-opus-5", "label": "Opus 5"}, {"id": "claude-haiku-5", "label": "Haiku 5"}]}]}
@@ -119,6 +120,8 @@ class Api(BaseHTTPRequestHandler):
                 return self.reply(200, {"workspaceId": "w-" + chat, "policyRevision": 1, "catalog": CATALOG, "offers": {"offers": [offer]}})
             if rest[-1] == "task-history":
                 return self.reply(200, {"source": "admission", "queuePaused": False, "messageRecordVersion": 1, "messages": []})
+            if rest[-1] == "messages" and self.command == "GET" and chat == "early" and STATE["early"]:
+                return self.reply(503, {})
             if rest[-1] == "messages" and self.command == "GET":
                 if gone:
                     return self.reply(404, {"reason": "conversation-unavailable", "code": "cloud_workspace_not_found"})

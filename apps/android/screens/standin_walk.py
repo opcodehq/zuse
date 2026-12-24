@@ -69,7 +69,7 @@ def home():
     p.open()
     p.wait("Needs credits", 40)
     p.shot("chats")
-    need("the chat list", p.find("Needs credits"))
+    need("the chat list", p.find("Fix the login redirect"))
 
 
 def normal():
@@ -149,6 +149,34 @@ def picker():
     need("picker: the message asked for the chosen model", "ASKED picker claude-code claude-sonnet-5" in log)
 
 
+def early():
+    """A model picked and a message sent while the chat's settings can't be read yet, across a restart."""
+    chat("Settings on their way", "early")
+    p.tap("<field>", exact=True, last=True)
+    p.type("Run this on Sonnet.")
+    p.tap("Choose model", exact=True, last=True)
+    time.sleep(2)
+    p.shot("early-picker")
+    p.tap("Sonnet 5", exact=True)
+    time.sleep(2)
+    if p.find("Close models"):
+        p.tap("Close models")
+        time.sleep(1)
+    need("early: the button names the pick", p.find("Sonnet 5", True))
+    p.tap("Send message", exact=True, last=True)
+    time.sleep(12)
+    p.shot("early-waiting")
+    log = lambda: open(os.environ["SCREENS"] + "/requests.log").read()
+    need("early: the message waits on screen", p.find("Run this on Sonnet."))
+    need("early: nothing went out without the pick", "ASKED early" not in log())
+    p.close()
+    urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:28700/standin", json.dumps({"early": False}).encode(), method="POST"))
+    chat("Settings on their way", "early-reopened")
+    time.sleep(8)
+    p.shot("early-sent")
+    need("early: it ran on the pick, once", re.findall(r"ASKED early .*", log()) == ["ASKED early claude-code claude-sonnet-5"])
+
+
 def nolist():
     chat("No model list", "nolist")
     p.tap("<field>", exact=True, last=True)
@@ -218,7 +246,7 @@ def deleted():
 
 
 shell("settings put system font_scale 1.0")
-for part in (home, normal, neverran, picker, nolist, kept, credits, intern, queue, outage, deleted):
+for part in (home, normal, neverran, picker, early, nolist, kept, credits, intern, queue, outage, deleted):
     step(part)
 print("could not find:", p.problems)
 print("covered:", len(covered), "- not covered:", missed or "none")

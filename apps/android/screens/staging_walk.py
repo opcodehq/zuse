@@ -77,10 +77,11 @@ def newchat():
     p.tap("New chat")
     time.sleep(6)
     p.shot("new-chat")
-    if p.find("Repository: ") and not p.find("Repository: zuse"):
+    # Listed with its owner: "opcodehq/zuse".
+    if not any(r[0].startswith("Repository: ") and r[0].endswith("/zuse") for r in p.seen()):
         p.tap("Repository: ")
         p.shot("new-chat-repositories")
-        p.tap("zuse", exact=True)
+        p.tap("/zuse")
     models = [r for r in p.seen() if re.search(r"Opus|Sonnet|Haiku|Fable|GPT|Choose model", r[0])]
     if models:
         p.tap(models[-1][0], exact=True, last=True)
