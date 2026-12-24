@@ -58,3 +58,14 @@ for (const [name, { text, shown }] of Object.entries(headers).filter(([key]) => 
     const report = read?.sender.activity ? { report: messageLine(text) } : {};
     assert.deepEqual(read && { name: read.sender.name, text: read.text, ...report }, shown);
   });
+
+test("a cloud agent's message shows an Intern's name and the words, never the computer's and chat's ids", () => {
+  const cloud = "[Message from cloud workspace ws-1, session s-1.]\n\n";
+  const read = (text: string) => { const message = internMessage(text); return message && [message.sender.name, message.text]; };
+  assert.deepEqual(read(`${cloud}Is it out?\n\nTell me.`), ["Intern", "Is it out?\n\nTell me."]);
+  // An Intern's own message to its thread has its header too, which has its name.
+  assert.deepEqual(read(`${cloud}[Message from Zapper {"zapperId":"i-1","chatId":"c-1","name":"Ada"}]\n\nHi\n\n[Zapper execution context]\nprivate`), ["Ada", "Hi"]);
+  for (const text of ["[Message from cloud workspace ws-1, session .]\n\nHi", "[Message from cloud workspace , session s-1.]\n\nHi", "[Message from cloud workspace ws-1, session s-1]\n\nHi", "[Message from cloud workspace ws-1.]\n\nHi", "[Message from cloud workspace ws-1, session s-1.] Hi", `See: ${cloud}Hi`])
+    assert.equal(read(text), null, text);
+  assert.equal(isEnvelopeTitle("[Message from cloud workspace ws-1, ses"), true);
+});

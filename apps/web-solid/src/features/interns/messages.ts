@@ -35,12 +35,27 @@ function chatMessage(text: string): { sender: InternSender; text: string } | nul
   const name = label.endsWith(id) ? label.slice(0, -id.length) : label;
   return chatId && name.trim() ? { sender: { internId: `chat:${chatId}`, chatId, name }, text: text.slice(end + 3) } : null;
 }
+const CLOUD = "[Message from cloud workspace ";
+/**
+ * What a cloud agent sent to another cloud chat. The header has only ids, so it reads as an Intern's, unless the
+ * Intern's own header follows and names it.
+ */
+function cloudMessage(text: string): { sender: InternSender; text: string } | null {
+  const end = text.indexOf("]\n\n", CLOUD.length);
+  const ids = end < 0 ? null : /^(.+?), session (.+)\.$/.exec(text.slice(CLOUD.length, end));
+  if (!ids) return null;
+  const words = text.slice(end + 3);
+  return internEnvelope(words) ?? { sender: { internId: `chat:${ids[2]}`, chatId: ids[2]!, name: "Intern" }, text: words };
+}
 /** Whether a sender is a plain chat, which has no face. */
 export const isChat = (sender: InternSender) => sender.internId.startsWith("chat:");
 
 /** Display-only projection of the durable engine envelope. Original prompts stay intact. */
 export function internMessage(text: string): { sender: InternSender; text: string } | null {
   if (text.startsWith(CHAT)) return chatMessage(text);
+  return text.startsWith(CLOUD) ? cloudMessage(text) : internEnvelope(text);
+}
+function internEnvelope(text: string): { sender: InternSender; text: string } | null {
   const prefix = PREFIXES.find(prefix => text.startsWith(prefix));
   if (!prefix) return null;
   const end = text.indexOf("]\n\n", prefix.length);
@@ -87,7 +102,7 @@ export const messageLine = (text: string) => {
 };
 
 /** A chat title that is only the envelope of its first message. */
-export const isEnvelopeTitle = (title: string) => [...PREFIXES, CHAT].some(prefix => title.startsWith(prefix));
+export const isEnvelopeTitle = (title: string) => [...PREFIXES, CHAT, CLOUD].some(prefix => title.startsWith(prefix));
 
 type Source = { _tag: string; text?: string; typed?: boolean; sender?: unknown; author?: string | null; channel?: string | null; repository?: string; number?: number };
 const sourceOf = (entry: SessionMessageEntry) =>
