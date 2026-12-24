@@ -508,7 +508,8 @@ async fn a_stop_once_the_first_waiting_message_has_its_run_ends_the_rest() {
 /// has the next one: it joins that run, and neither ends it nor runs beside it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_message_for_a_run_that_just_failed_goes_behind_the_one_that_waited() {
-    let (release, asked) = (Arc::new(tokio::sync::Notify::new()), Arc::default());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let asked = Arc::<Mutex<Vec<String>>>::default();
     let hold = Arc::<Hold>::default();
     let agent = Failing {
         hold: hold.clone(),
@@ -517,18 +518,30 @@ async fn a_message_for_a_run_that_just_failed_goes_behind_the_one_that_waited() 
         asked: Arc::clone(&asked),
     };
     let rig = Rig::new(true, |_| Arc::new(agent)).await;
-    let asked = || asked.lock().unwrap().clone();
     rig.send("1", "1").await;
-    rig.until("asked", || !asked().is_empty()).await;
+    rig.until("asked", || !asked.lock().unwrap().is_empty())
+        .await;
     rig.send("2", "2 long").await;
     *hold.at.lock().unwrap() = Some(Place::Join);
-    let next_run = async {
-        hold.held.notified().await;
-        release.notify_one();
-        rig.until("run next", || asked().len() == 2).await;
-        hold.release();
-    };
-    tokio::join!(rig.send("3", "3"), next_run);
+    // On its own: the hold may block the task that sends.
+    let next_run = tokio::spawn({
+        let asked = asked.clone();
+        async move {
+            hold.held.notified().await;
+            release.notify_one();
+            let has_run = async {
+                while asked.lock().unwrap().len() < 2 {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            };
+            let has_run = tokio::time::timeout(Duration::from_secs(15), has_run).await;
+            hold.release();
+            has_run
+        }
+    });
+    rig.send("3", "3").await;
+    let has_run = next_run.await.unwrap();
+    has_run.expect("the message that waited runs next");
     assert_eq!(rig.ends("2"), []);
     rig.core.sessions.interrupt("chat").await.unwrap();
     let over = || ["2", "3"].iter().all(|id| !rig.ends(id).is_empty());
@@ -536,5 +549,5 @@ async fn a_message_for_a_run_that_just_failed_goes_behind_the_one_that_waited() 
     rig.core.shutdown().await;
     assert_eq!(rig.ends("2"), [State::Cancelled]);
     assert_eq!(rig.ends("3"), [State::Cancelled]);
-    assert_eq!(asked(), ["1", "2 long"]);
+    assert_eq!(*asked.lock().unwrap(), ["1", "2 long"]);
 }

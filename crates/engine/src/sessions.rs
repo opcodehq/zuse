@@ -333,13 +333,13 @@ struct RoutedSteer {
 
 /// Why a run is told to end.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Ending {
+enum Ending<'a> {
     /// A Stop, acting now.
     Stop,
     /// A Stop from before this run had its message.
     EarlierStop,
-    /// Only to put another runtime in its place: no Stop at all.
-    Replace,
+    /// Only to put another runtime in the place of this run: no Stop at all.
+    Replace(&'a str),
 }
 
 /// A message handed to a run that ended before the agent read it.
@@ -2372,7 +2372,10 @@ impl SessionsEngine {
             // Mailbox closed (runtime mid-teardown / non-steering harness) or
             // the routed run died with the message reclaimed, or the launch
             // configuration changed: replace the runtime.
-            self.end_runtime(chat_id, None, Ending::Replace).await?;
+            // Only the one this message was for: a waiting message may have
+            // the next run already.
+            self.end_runtime(chat_id, None, Ending::Replace(&run_id))
+                .await?;
         }
 
         // A Stop sent after this message cancelled it while it was on its
@@ -2408,7 +2411,12 @@ impl SessionsEngine {
                     },
                 );
             }
-            if behind || self.inner.waits_behind_unread(chat_id, &user_id) {
+            // An older one may also have got its run since this one looked: it
+            // goes there, not beside it.
+            if behind
+                || self.inner.waits_behind_unread(chat_id, &user_id)
+                || self.has_lasting_run(chat_id)
+            {
                 self.inner.note_message(chat_id, &request.prompt);
                 let steer = RoutedSteer {
                     turn_protection,
@@ -3144,7 +3152,7 @@ impl SessionsEngine {
         &self,
         chat_id: &str,
         message: Option<&str>,
-        why: Ending,
+        why: Ending<'_>,
     ) -> Result<bool, EngineError> {
         // Only the update's own shutdown keeps a turn resumable; anything
         // else ending it, like the user pressing Stop, is final.
@@ -3171,7 +3179,7 @@ impl SessionsEngine {
         &self,
         chat_id: &str,
         message: Option<&str>,
-        why: Ending,
+        why: Ending<'_>,
     ) -> Option<watch::Sender<bool>> {
         let (token, cancel, pending) = {
             let runs = lock(&self.inner.runs);
@@ -3183,6 +3191,9 @@ impl SessionsEngine {
             });
             let named = unread.is_some_and(|unread| message.is_none_or(|id| unread.has(id)));
             let run = runs.get(chat_id).filter(|h| {
+                if let Ending::Replace(run_id) = why {
+                    return h.run_id == run_id;
+                }
                 // A message another one joined is in the same turn, and so
                 // is one the runtime was given and hasn't taken up. One it
                 // was given after an earlier Stop goes to the next runtime.
@@ -3210,7 +3221,8 @@ impl SessionsEngine {
                 let _order = lock(&h.routed_steers);
                 use std::sync::atomic::Ordering::{AcqRel, Acquire, Release};
                 let ending = h.retiring.swap(true, AcqRel);
-                let replaced = why == Ending::Replace && (!ending || h.replaced.load(Acquire));
+                let replaced =
+                    matches!(why, Ending::Replace(_)) && (!ending || h.replaced.load(Acquire));
                 h.replaced.store(replaced, Release);
                 h.website_turn.cancel();
                 if !replaced {
