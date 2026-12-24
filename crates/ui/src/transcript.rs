@@ -11510,6 +11510,7 @@ impl Transcript {
                 });
                 let line = div()
                     .id(SharedString::from(format!("{}-outcome", row.id)))
+                    .debug_selector(|| "intern-outcome".into())
                     .flex()
                     .items_center()
                     .gap(px(6.0))
@@ -16329,6 +16330,77 @@ mod tests {
         // Someone pasting such a line keeps every word of it.
         let (typed, slack) = rows(Slack, "typed", None);
         assert!(typed.contains("thread 1.2") && slack.is_none());
+    }
+
+    /// "Delegated to a thread" in a cloud Intern's chat, from what its
+    /// computer kept of the call. A click asks to open the thread beside the
+    /// chat, as the bar does. A line from before the thread's id was kept is
+    /// plain text.
+    #[gpui::test]
+    fn a_delegated_line_in_a_cloud_interns_chat_opens_its_thread(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        cx.update(|cx| {
+            gpui_base::init(cx);
+            cx.set_global(Theme::dark());
+            crate::settings::init(Default::default(), dir.path(), cx);
+        });
+        let kept = zuse_model::sanitize_tool_call(&ToolCall::Mcp {
+            server: "zuse".into(),
+            tool: "intern_command".into(),
+            input: Some(
+                serde_json::json!({"commandId": "1", "action": {"type": "delegate",
+                "worker": {"chatId": "intern-worker-1", "objective": "Keyword research"}}}),
+            ),
+        });
+        let before = ToolCall::Mcp {
+            server: "zuse".into(),
+            tool: "zapper_command".into(),
+            input: Some(serde_json::json!({"action": {"type": "delegate"}})),
+        };
+        let state = cloud_chat_state(cx, "intern-host");
+        state.update(cx, |state, _| {
+            state.interns = vec![
+                serde_json::from_value(serde_json::json!({
+                    "id":"seo","revision":1,"status":"active",
+                    "config":{"name":"seo agent","purpose":"","homeDeviceId":"intern-host",
+                    "repositories":[],"coordinatorModel":{"harness":"mock"},
+                    "workerDeviceId":"intern-host","maxConcurrentWorkers":1,"maxFollowups":1},
+                    "coordinatorChatId":"cloud-chat","previousCoordinatorChats":[],
+                    "workers":[{"chatId":"intern-worker-1","deviceId":"","spaceId":"",
+                        "objective":"Keyword research","followups":0}],"decisions":[]
+                }))
+                .unwrap(),
+            ];
+        });
+        let (view, cx) = cx.add_window_view(|_, cx| Transcript::new(state.clone(), cx));
+        let opened = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let seen = opened.clone();
+        let _events = cx.update(|_, cx| {
+            cx.subscribe(&view, move |_, event: &TranscriptEvent, _| {
+                if let TranscriptEvent::OpenInternThread { thread, title } = event {
+                    seen.borrow_mut().push((thread.clone(), title.clone()));
+                }
+            })
+        });
+        cx.simulate_resize(gpui::size(px(900.), px(800.)));
+        let research = ("intern-worker-1".to_owned(), "Keyword research".to_owned());
+        for (id, delegated, opens) in [("old", before, vec![]), ("new", kept, vec![research])] {
+            let mut part = tool_part(id, "pwd");
+            if let MessagePart::Tool { call, .. } = &mut part {
+                *call = delegated;
+            }
+            state.update(cx, |state, cx| {
+                state.apply_transcript(vec![assistant(id, MessageStatus::Complete, vec![part])]);
+                cx.notify();
+            });
+            cx.run_until_parked();
+            let line = cx
+                .debug_bounds("intern-outcome")
+                .expect("the line is on screen");
+            cx.simulate_click(line.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+            assert_eq!(*opened.borrow(), opens, "{id}");
+        }
     }
 
     /// An Intern's `intern_automation` save shows as one "Created automation"

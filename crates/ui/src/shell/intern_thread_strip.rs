@@ -250,7 +250,8 @@ mod tests {
     /// A cloud Intern's thread, as the account lists its computer: ready
     /// from the first seconds, with its turn. The bar above the composer has
     /// it until the turn is over, waiting for an answer included, and the
-    /// Threads tab says the same.
+    /// Threads tab says the same. A turn that ended without finishing never
+    /// reads done.
     #[gpui::test]
     fn a_cloud_thread_is_at_work_until_its_listed_turn_ends(cx: &mut gpui::TestAppContext) {
         let z = intern(serde_json::json!([{"chatId": "worker-1", "deviceId": "",
@@ -264,10 +265,17 @@ mod tests {
             state.interns = vec![z.clone()];
             state
         });
-        for (turn, mark, at_work) in [
-            (Some("running"), ThreadMark::Working, true),
-            (Some("waiting-input"), ThreadMark::NeedsYou, true),
-            (None, ThreadMark::Done, false),
+        for (turn, last, mark, at_work) in [
+            (Some("running"), None, ThreadMark::Working, true),
+            (Some("waiting-input"), None, ThreadMark::NeedsYou, true),
+            (None, None, ThreadMark::Done, false),
+            (None, Some("finished"), ThreadMark::Done, false),
+            (None, Some("cancelled"), ThreadMark::Done, false),
+            (None, Some("another-word"), ThreadMark::Done, false),
+            (None, Some("failed"), ThreadMark::Failed, false),
+            (None, Some("interrupted"), ThreadMark::Failed, false),
+            // The last one ended so; the next one runs.
+            (Some("running"), Some("failed"), ThreadMark::Working, true),
         ] {
             let mut row = serde_json::json!({"workspaceId":"w1","projectId":"p","state":"ready",
                 "desiredState":"ready","createdAt":1,"updatedAt":2,
@@ -276,6 +284,9 @@ mod tests {
                     "workerChatId":"worker-1","name":"Audit titles"}});
             if let Some(turn) = turn {
                 row["turn"] = serde_json::json!(turn);
+            }
+            if let Some(last) = last {
+                row["lastTurn"] = serde_json::json!({"state": last});
             }
             state.update(cx, |state, cx| {
                 assert!(state.apply_cloud_sidebar_catalog(
@@ -289,8 +300,8 @@ mod tests {
             state.read_with(cx, |state, cx| {
                 let entries = intern_thread_entries(&z, state, state, |_| false, cx);
                 assert_eq!(entries.len(), 1);
-                assert_eq!(entries[0].mark, mark, "{turn:?}");
-                assert_eq!(!working(entries).is_empty(), at_work, "{turn:?}");
+                assert_eq!(entries[0].mark, mark, "{turn:?} {last:?}");
+                assert_eq!(!working(entries).is_empty(), at_work, "{turn:?} {last:?}");
             });
         }
     }

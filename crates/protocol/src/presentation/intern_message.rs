@@ -332,6 +332,33 @@ mod report_tests {
 }
 
 #[cfg(test)]
+mod cloud_agent_tests {
+    use super::*;
+
+    /// What a cloud agent sends to another cloud chat carries ids, no name.
+    #[test]
+    fn a_cloud_agents_message_reads_as_an_interns() {
+        let text = "[Message from cloud workspace workspace_1, session zapper-seo-0.]\n\n\
+            Check [it].\n\nThanks";
+        let (sender, body) = parse_display(text).expect("who sent it, and the words");
+        assert_eq!(sender.name, "Intern");
+        assert_eq!(sender.chat_id, "zapper-seo-0");
+        assert!(sender.person.is_none() && !sender.activity);
+        assert_eq!(body, "Check [it].\n\nThanks");
+        for other in [
+            "[Message from cloud workspace workspace_1, session s1.] no blank line",
+            "[Message from cloud workspace workspace_1.]\n\nHi",
+            "[Message from cloud workspace , session s1.]\n\nHi",
+            "[Message from cloud workspace workspace_1, session .]\n\nHi",
+            "[Message from cloud workspace workspace_1, session s1]\n\nHi",
+            "He wrote [Message from cloud workspace w, session s.]\n\nHi",
+        ] {
+            assert_eq!(parse_display(other), None, "{other}");
+        }
+    }
+}
+
+#[cfg(test)]
 mod workspace_tests {
     use super::*;
 
