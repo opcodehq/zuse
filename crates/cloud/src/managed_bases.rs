@@ -222,8 +222,9 @@ impl crate::store::Store {
         let mut seen = std::collections::HashSet::new();
         let credits = match &self.inference {
             Some(inference) if inference.authorize(owner).is_ok() => {
+                let plan = inference.covered(owner).await;
                 inference
-                    .launch_catalog(&mut *self.pool.acquire().await?, owner)
+                    .launch_catalog(&mut *self.pool.acquire().await?, owner, &plan)
                     .await?
             }
             _ => None,
@@ -927,6 +928,10 @@ mod admission;
 #[cfg(test)]
 #[path = "managed_bases/organization.rs"]
 mod organization_tests;
+
+#[cfg(test)]
+#[path = "managed_bases/intern_thread.rs"]
+mod intern_thread_tests;
 
 #[cfg(test)]
 #[path = "managed_bases/slack_launch.rs"]
