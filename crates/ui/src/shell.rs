@@ -18030,6 +18030,11 @@ impl Render for Shell {
                 },
             ))
             .on_action(cx.listener(
+                |this, action: &crate::pull_request_detail::OpenPullRequestChat, _, cx| {
+                    this.open_chat(action.0.clone(), cx);
+                },
+            ))
+            .on_action(cx.listener(
                 |this, _: &crate::pull_request_detail::ClosePullRequest, _, cx| {
                     if let Some(ix) = this.pull_request_pane.active_index() {
                         this.close_pull_request_tab(ix, cx);

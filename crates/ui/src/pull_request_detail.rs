@@ -41,6 +41,11 @@ pub struct OpenPullRequest(pub String, pub Option<String>);
 #[action(namespace = shell, no_json)]
 pub struct ClosePullRequest;
 
+/// Go to the chat working on a pull request, from the board too.
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = shell, no_json)]
+pub struct OpenPullRequestChat(pub String);
+
 #[derive(Clone, PartialEq, Action)]
 #[action(namespace = shell, no_json)]
 pub struct OpenPrImage(pub String);

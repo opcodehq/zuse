@@ -1,5 +1,6 @@
 //! Stacks and the merge queue on the pull request surfaces. The engine
 //! hosting the repository does the work; these follow it and send requests.
+use crate::pull_request_detail::OpenPullRequestChat;
 use crate::tooltip::TooltipExt as _;
 use crate::{state::AppState, theme::Theme};
 use gpui::{
@@ -393,6 +394,8 @@ pub(crate) struct PullRequestFlowControl {
     title: Entity<crate::composer::ComposerInput>,
     /// The dialog for a new pull request on top: this one's number and branch.
     starting: Option<(u64, String)>,
+    /// Where the dialog is, so the new chat opens there.
+    window: Option<gpui::AnyWindowHandle>,
     merge_open: bool,
     menu_focus: gpui::FocusHandle,
     busy: bool,
@@ -450,6 +453,7 @@ impl PullRequestFlowControl {
             settled: None,
             title,
             starting: None,
+            window: None,
             merge_open: false,
             menu_focus: cx.focus_handle(),
             busy: false,
@@ -663,6 +667,7 @@ impl PullRequestFlowControl {
         cx: &mut Context<Self>,
     ) {
         self.starting = Some((number, branch));
+        self.window = Some(window.window_handle());
         self.error = None;
         window.focus(&gpui::Focusable::focus_handle(self.title.read(cx), cx), cx);
         cx.notify();
@@ -681,10 +686,11 @@ impl PullRequestFlowControl {
                 control.starting = None;
                 control.title.update(cx, |input, cx| input.set_text("", cx));
                 control.refresh(cx);
-                if let Ok(started) = serde_json::from_value::<StartedPullRequest>(value) {
-                    control
-                        .state
-                        .update(cx, |state, cx| state.select_chat(Some(started.chat_id), cx));
+                if let Ok(started) = serde_json::from_value::<StartedPullRequest>(value)
+                    && let Some(window) = control.window
+                {
+                    let open = Box::new(OpenPullRequestChat(started.chat_id));
+                    let _ = window.update(cx, |_, window, cx| window.dispatch_action(open, cx));
                 }
             },
         );
@@ -887,7 +893,6 @@ impl PullRequestFlowControl {
                     .iter()
                     .any(|chat| chat.id == *id)
         });
-        let entity = entity.clone();
         Some(
             div()
                 .mt(px(4.0))
@@ -908,13 +913,8 @@ impl PullRequestFlowControl {
                 )
                 .children(chat.map(|id| {
                     quiet_action("pr-stack-open-chat", None, "Open chat", theme).on_click(
-                        move |_, _, cx| {
-                            let id = id.clone();
-                            entity.update(cx, |control, cx| {
-                                control
-                                    .state
-                                    .update(cx, |state, cx| state.select_chat(Some(id), cx))
-                            })
+                        move |_, window, cx| {
+                            window.dispatch_action(Box::new(OpenPullRequestChat(id.clone())), cx)
                         },
                     )
                 }))
