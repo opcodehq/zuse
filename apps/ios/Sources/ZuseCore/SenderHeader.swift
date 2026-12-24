@@ -20,6 +20,7 @@ public struct SentMessage: Equatable, Sendable {
   }
   private static let chat = "[Message from Zuse chat "
   private static let reply = ". Reply to it with the Zuse `send_message` tool, chat "
+  private static let cloud = "[Message from cloud workspace "
   private static let delegated = "[Delegated by cloud workspace "
 
   /// Nil when the text opens with no header: it shows as it is.
@@ -40,6 +41,17 @@ public struct SentMessage: Equatable, Sendable {
       text = String(body)
       report = nil
       guard !chat.isEmpty, !Self.blank(name) else { return nil }
+      return
+    }
+    if header.hasPrefix(Self.cloud) {
+      // It names the sending computer and chat by id only, so it reads as an Intern's.
+      let ids = header.dropFirst(Self.cloud.count)
+      guard ids.hasSuffix("."), let session = ids.dropLast().range(of: ", session "),
+        session.lowerBound > ids.startIndex, session.upperBound < ids.dropLast().endIndex
+      else { return nil }
+      name = "Intern"
+      text = String(body)
+      report = nil
       return
     }
     guard let prefix = Self.prefixes.first(where: { header.hasPrefix($0) }),
