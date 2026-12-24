@@ -93,20 +93,21 @@ impl RuntimeControl {
         Ok(ended.len())
     }
 
-    /// Give a message that only ever waited the attempt it ends with. It has
-    /// no command: nothing was ever made for a computer.
-    async fn never_sent_tx(
+    /// Give a message that only waited the attempt it ends with, and name it.
+    /// It has no command: nothing was made for a computer.
+    pub(super) async fn never_sent_tx(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         row: &Value,
         session: &str,
         message: &Value,
         now: i64,
-    ) -> Result<(), ApiError> {
+    ) -> Result<String, ApiError> {
         let id = required(row, "workspace_id")?;
         let owner = required(row, "account_id")?;
         let message_id = required(message, "message_id")?;
-        let command = super::super::messages::attempt_id(message_id, 1);
+        let attempt = message["attempt"].as_i64().unwrap_or(1);
+        let command = super::super::messages::attempt_id(message_id, attempt);
         let input = self
             .open_queue_input(row, session, message)
             .unwrap_or_else(|_| wire::Input::text(String::new()));
@@ -143,6 +144,7 @@ impl RuntimeControl {
             command: &command,
         };
         self.hold_assets_tx(tx, id, holder, &input.attachments, now)
-            .await
+            .await?;
+        Ok(command)
     }
 }

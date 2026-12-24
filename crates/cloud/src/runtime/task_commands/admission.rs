@@ -955,13 +955,14 @@ impl RuntimeControl {
         let stops = if matches!(payload, SessionCommandPayload::Interrupt {}) {
             // One the server sends itself is for what runs now.
             let named = pause_queue_on_interrupt.then_some(message);
-            self.bind_task_interrupt_tx(tx, row, access, session, named, based_on.as_ref(), now)
+            self.bind_task_interrupt_tx(tx, row, session, named, based_on.as_ref(), now)
                 .await?
         } else {
             interrupt::Stops::Over
         };
         let pause_queue = pause_queue_on_interrupt && !matches!(stops, interrupt::Stops::Over);
-        let taken_back = pause_queue && !matches!(stops, interrupt::Stops::Waiting);
+        let stopped_waiting = matches!(stops, interrupt::Stops::Waiting);
+        let taken_back = pause_queue && !stopped_waiting;
         let interrupt = match stops {
             interrupt::Stops::This(bound) => Some(bound),
             _ => None,
@@ -1098,7 +1099,7 @@ impl RuntimeControl {
                     .as_ref()
                     .is_some_and(|v| v.cancelled_before_dispatch)
             );
-            acceptance["noCurrentRun"] = json!(interrupt.is_none());
+            acceptance["noCurrentRun"] = json!(interrupt.is_none() && !stopped_waiting);
             if pause_queue {
                 acceptance["queuePaused"] = json!(true);
             }

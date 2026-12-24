@@ -2844,6 +2844,9 @@ fn a_chat_app_never_sends_a_request_again_and_failures_read_by_cause() {
     assert_eq!(task_end(&interrupted, false), TaskEnd::Failed(INTERRUPTED));
     // A person pressed Stop: theirs.
     assert_eq!(task_end(&interrupted, true), TaskEnd::Failed(STOPPED));
+    // Stopped before its turn started.
+    let unread = status(Some("outcome-unknown"), "cancelled", Some("stopped"));
+    assert_eq!(task_end(&unread, false), TaskEnd::Failed(STOPPED));
     for lost in [
         "runtime-process-lost",
         "runtime-execution-replaced",

@@ -321,6 +321,7 @@ pub(crate) fn task_end(status: &Value, stopped_by_person: bool) -> TaskEnd {
     }
     TaskEnd::Failed(match (status["executionState"].as_str(), code) {
         (Some("cancelled"), _) => STOPPED,
+        _ if FailureClass::from_error_code(code) == Some(FailureClass::Stopped) => STOPPED,
         _ if FailureClass::from_error_code(code) == Some(FailureClass::AuthFailed) => AGENT_SIGN_IN,
         _ if FailureClass::from_error_code(code) == Some(FailureClass::ModelCapacity) => {
             "The model's provider was busy, so this request didn't finish. Send it again in a minute."

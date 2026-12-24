@@ -21,9 +21,10 @@ const JOINS: &str = "e.message_id IS NOT NULL AND c.lane='task-control:'||e.sess
 /// nothing of the computer. The one a released app's Send now brings along
 /// has no action of its own, but a message that waits for it.
 pub(in crate::runtime) const AIMED: &str = "s.envelope->>'kind'='zuse.session.interrupt' AND (EXISTS(SELECT 1 FROM zuse_rust_task_command_actions a WHERE a.workspace_id=s.workspace_id AND a.command_id=s.command_id AND a.acceptance->>'interruptCommandId' IS NOT NULL) OR EXISTS(SELECT 1 FROM zuse_rust_task_command_execution d WHERE d.workspace_id=s.workspace_id AND d.wait_for_control_id=s.command_id))";
-/// `e` is the attempt a Stop was pressed for. That one is stopped as the person
-/// asked; every other one a Stop ends can be sent again.
-pub(in crate::runtime) const PRESSED_FOR: &str = "EXISTS(SELECT 1 FROM zuse_rust_task_command_actions p WHERE p.workspace_id=e.workspace_id AND p.acceptance->>'interruptCommandId'=e.command_id)";
+/// How a Stop ends an attempt `e` that never started, whether or not it was
+/// pressed for that one: no transcript has the message, so it stays in its
+/// place, stopped, for a person to send again. `$3` is [`STOPPED`].
+const STOPS: &str = "UPDATE zuse_rust_task_command_execution e SET state='outcome-unknown',error_code=$3,unknown_reviewed=true,notice_open=true,finished_at=$4,updated_at=$4";
 /// The attempt `e` (its command is `c`) was given to the computer before a
 /// Stop, never started, and never will: the computer says that the Stop is
 /// done, and what ran before the message is over. Given before the Stop is
@@ -295,8 +296,8 @@ pub(in crate::runtime) async fn tombstone_tx(
 
 /// Which sealed attempts to cancel before a computer leased them.
 pub(in crate::runtime) enum Unsent<'a> {
-    /// The person stopped this one.
-    Stopped { command: &'a str },
+    /// A person removed this one: it is gone.
+    Removed { command: &'a str },
     /// They waited for this control, which was not carried out.
     Behind { control: &'a str },
 }
@@ -309,7 +310,7 @@ pub(in crate::runtime) async fn cancel_tx(
     now: i64,
 ) -> Result<Vec<String>, ApiError> {
     let (column, value, code, mailbox) = match which {
-        Unsent::Stopped { command } => (
+        Unsent::Removed { command } => (
             "command_id",
             command,
             "cancelled-before-dispatch",
@@ -571,27 +572,49 @@ pub(in crate::runtime) async fn deleted_tx(
     Ok(commands)
 }
 
-/// End what a Stop dropped ([`DROPPED`]) in one conversation: interrupted,
-/// with Retry, or cancelled when the Stop was pressed for it. Should the computer start one of them after all, its report
-/// counts (`task_commands/progress.rs`).
+/// A Stop ends the attempt `command`, which no computer ever had: it never
+/// reaches one. False when a computer may have it.
+pub(in crate::runtime) async fn stopped_unsent_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    workspace: &str,
+    command: &str,
+    now: i64,
+) -> Result<bool, ApiError> {
+    let ended = sqlx::query(&format!("{STOPS} WHERE e.workspace_id=$1 AND e.command_id=$2 AND e.state='queued' AND NOT EXISTS(SELECT 1 FROM zuse_rust_mailbox_commands c WHERE c.workspace_id=e.workspace_id AND c.command_id=e.command_id AND (c.ever_leased OR c.state NOT IN ('accepted','waiting-for-runtime','blocked')))"))
+        .bind(workspace).bind(command).bind(STOPPED).bind(now).execute(&mut **tx).await?;
+    if ended.rows_affected() != 1 {
+        return Ok(false);
+    }
+    super::super::mailbox::change(tx, workspace, command, "state='cancelled',category='cancelled-before-dispatch',lease_token=NULL,lease_deadline=NULL", now).await?;
+    let of = trace::Of::Command(command);
+    trace::note_tx(
+        &mut **tx,
+        workspace,
+        of,
+        Event::Interrupted,
+        Some(STOPPED),
+        now,
+    )
+    .await;
+    Ok(true)
+}
+
+/// End what a Stop dropped ([`DROPPED`]) in one conversation. Should the
+/// computer start one of them after all, its report counts
+/// (`task_commands/progress.rs`).
 pub(in crate::runtime) async fn dropped_tx(
     conn: &mut sqlx::PgConnection,
     workspace: &str,
     session: &str,
     now: i64,
 ) -> Result<Vec<String>, ApiError> {
-    let dropped: Vec<(String, bool)> = sqlx::query_as(&format!("UPDATE zuse_rust_task_command_execution e SET state=CASE WHEN {PRESSED_FOR} THEN 'cancelled' ELSE 'outcome-unknown' END,error_code=$3,unknown_reviewed=true,notice_open=NOT {PRESSED_FOR},finished_at=$4,updated_at=$4 FROM zuse_rust_mailbox_commands c WHERE e.workspace_id=$1 AND e.session_id=$2 AND c.workspace_id=e.workspace_id AND c.command_id=e.command_id AND {} RETURNING e.command_id,e.notice_open", *DROPPED))
+    let dropped: Vec<String> = sqlx::query_scalar(&format!("{STOPS} FROM zuse_rust_mailbox_commands c WHERE e.workspace_id=$1 AND e.session_id=$2 AND c.workspace_id=e.workspace_id AND c.command_id=e.command_id AND {} RETURNING e.command_id", *DROPPED))
         .bind(workspace).bind(session).bind(STOPPED).bind(now).fetch_all(&mut *conn).await?;
-    for (command, again) in &dropped {
+    for command in &dropped {
         let of = trace::Of::Command(command);
-        let event = if *again {
-            Event::Interrupted
-        } else {
-            Event::Cancelled
-        };
-        trace::note_tx(conn, workspace, of, event, Some(STOPPED), now).await;
+        trace::note_tx(conn, workspace, of, Event::Interrupted, Some(STOPPED), now).await;
     }
-    Ok(dropped.into_iter().map(|(command, _)| command).collect())
+    Ok(dropped)
 }
 
 /// A Stop takes back what was sent into the turn and no computer has yet: it
