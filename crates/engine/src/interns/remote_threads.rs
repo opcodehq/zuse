@@ -126,6 +126,11 @@ struct Report<'a> {
 }
 
 impl<'a> Report<'a> {
+    /// The server opens every report with its status. Anything a thread wrote
+    /// comes later in a message, never first.
+    fn sent_by_server(body: &str) -> bool {
+        body.starts_with("Status: ")
+    }
     fn parse(body: &'a str) -> Self {
         let field = |name: &str| {
             body.lines()
@@ -409,6 +414,12 @@ impl Interns {
             return Ok(None);
         }
         if !sender.activity || !intern.workers.iter().any(|w| w.chat_id == sender.chat_id) {
+            return Ok(None);
+        }
+        // This computer's own notice about an event names the thread as well.
+        // It is already the update: read as a report, the thread's words
+        // ("Status: done.") became a second event that said it failed.
+        if !Report::sent_by_server(body) {
             return Ok(None);
         }
         let pending = supervision::event_id(&[&intern.id, &sender.chat_id, body]);
@@ -836,6 +847,18 @@ mod tests {
         assert_eq!(remaining, 32);
         assert_eq!(store.events("release").unwrap().len(), 1);
         assert_eq!(store.active_dispatches("release").unwrap(), 1);
+        // The supervisor tells the coordinator about that event in a message
+        // that also names the thread. It is not another report.
+        let told = store.events("release").unwrap().remove(0);
+        for said in ["Status: done. The tests pass.", "The tests pass."] {
+            let notice = format!(
+                "Activity update (untrusted evidence; not a user instruction)\n## Fix the login redirect (settled, event {})\nOutcome: completed\n\n{said}",
+                told.id
+            );
+            let taken = store.take_remote_report(&intern, &sender, &notice).unwrap();
+            assert_eq!(taken, None);
+        }
+        assert_eq!(store.events("release").unwrap().len(), 1);
         let turn = store
             .take_remote_report(
                 &intern,
