@@ -14381,6 +14381,12 @@ fn chip_header_row(
     let ended = tool.ended.as_deref().map(|run| {
         SharedString::from(evidence::run_note(run, &crate::localization::localizer(cx)))
     });
+    // Beside a result, a narrow row keeps the start of the command.
+    let detail_floor = if ended.is_some() {
+        px(detail.chars().count().min(8) as f32 * 7.5)
+    } else {
+        px(0.0)
+    };
     // Text resolves its color during layout, so group-hover text needs stable
     // child IDs under the keyed, expandable header to retain hover state.
     let hover_text = trail.is_some();
@@ -14537,7 +14543,9 @@ fn chip_header_row(
         .when_some(detail_el, |row, detail| {
             row.child(
                 div()
-                    .min_w_0()
+                    .min_w(detail_floor)
+                    // Gives way before the result does.
+                    .flex_shrink(1000.0)
                     .flex()
                     .items_center()
                     .overflow_hidden()
@@ -14550,7 +14558,8 @@ fn chip_header_row(
         .when_some(ended, |row, note| {
             row.child(
                 div()
-                    .flex_none()
+                    .min_w_0()
+                    .truncate()
                     .text_size(px(TOOL_TEXT_SIZE - 1.0))
                     .text_color(if failed {
                         theme.danger
