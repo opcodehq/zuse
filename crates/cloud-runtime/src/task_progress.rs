@@ -894,6 +894,97 @@ mod tests {
         }
         assert!(wrong.is_empty(), "{wrong:?}");
     }
+    /// INVARIANT ZAP-58: a question whose computer died under it closes at the
+    /// next start, since the server ends its turn as lost. It used to stay on
+    /// screen, refuse every answer and stay open. An answer already on its way
+    /// is refused with the reason in the chat, and starts nothing. A computer
+    /// that slept on purpose keeps the question, and its answer resumes it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_question_closes_when_its_computer_died_and_stays_when_it_slept() {
+        for died in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let agent = Arc::new(Asking(Default::default()));
+            let (core, progress) = asked(dir.path(), agent.clone()).await;
+            let card = open_card(&core).unwrap();
+            // The disk as a killed process leaves it: no shutdown ran.
+            let copy = tempfile::tempdir().unwrap();
+            let root = if died {
+                let handle = core.chat_runtime.reopen("session").unwrap();
+                core.chat_runtime.flush(&handle).unwrap();
+                core.workspace.flush_checked().unwrap();
+                let copied = std::process::Command::new("cp")
+                    .arg("-a")
+                    .arg(dir.path().join("."))
+                    .arg(copy.path())
+                    .status()
+                    .unwrap();
+                assert!(copied.success());
+                copy.path()
+            } else {
+                dir.path()
+            };
+            let held = (!died).then(|| {
+                let mut boot = boot();
+                boot.runtime_generation = 1;
+                crate::lifecycle::hold(&core, &boot, directive("pause", false)).unwrap()
+            });
+            core.shutdown().await;
+            drop((held, core, progress));
+            rusqlite::Connection::open(progress_database(root))
+                .unwrap()
+                .execute(
+                    "UPDATE zuse_task_execution_progress SET process_nonce='gone-process'",
+                    [],
+                )
+                .unwrap();
+
+            let core = setup_with(root, agent.clone()).await;
+            core.chat_runtime.require_canonical_commands();
+            let progress = Publisher::open(&progress_database(root), &boot(), &core).unwrap();
+            core.chat_runtime
+                .complete_preparation(core.chat_runtime.preparation_epoch())
+                .unwrap();
+            assert_eq!(open_card(&core).is_none(), died, "died={died}: the card");
+            assert_eq!(
+                progress_state(&progress),
+                if died {
+                    "outcome-unknown"
+                } else {
+                    "waiting-input"
+                }
+            );
+            admit(
+                &core,
+                "answer",
+                serde_json::from_value(json!({"kind":"respondInput","requestId":card,"answers":[{"questionId":"q1","labels":["here"]}]})).unwrap(),
+            )
+            .await;
+            if died {
+                tokio::time::sleep(Duration::from_millis(300)).await;
+            } else {
+                reached(&progress, "completed").await;
+            }
+            assert_eq!(
+                agent.0.load(Ordering::Acquire),
+                if died { 1 } else { 2 },
+                "died={died}: the answer resumes only a question that was kept"
+            );
+            assert_eq!(open_card(&core), None);
+            let handle = core.chat_runtime.reopen("session").unwrap();
+            let told = handle
+                .doc()
+                .read_entries()
+                .unwrap()
+                .iter()
+                .flat_map(|entry| &entry.parts)
+                .any(|part| {
+                    matches!(part, zuse_doc::MessagePart::Error { message, .. }
+                        if message.starts_with("Your answer was not used"))
+                });
+            assert_eq!(told, died, "died={died}: why the answer was refused");
+            core.shutdown().await;
+        }
+    }
     /// The same question on a copied disk that never got that shutdown: the
     /// new generation drops it with its card. Its answer is refused and the
     /// next message runs; the runtime never stops over it.
@@ -1093,7 +1184,16 @@ mod tests {
         let handle = reopened.chat_runtime.reopen("session").unwrap();
         reopened.chat_runtime.drain("session").await.unwrap();
         assert!(reopened.sessions.watch_sessions().borrow().is_empty());
-        assert!(handle.doc().read_entries().unwrap().is_empty());
+        // It never ran, and it is still the person's message: the chat shows
+        // it once, with no reply.
+        let entries = handle.doc().read_entries().unwrap();
+        assert_eq!(
+            entries
+                .iter()
+                .map(|entry| (entry.id.as_str(), entry.role.clone()))
+                .collect::<Vec<_>>(),
+            [("message", zuse_doc::MessageRole::User)]
+        );
         assert!(
             handle
                 .doc()
