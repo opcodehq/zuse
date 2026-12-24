@@ -130,6 +130,11 @@ export const CODES: Record<string, { class: string; retryable: boolean; text: st
     "retryable": true,
     "text": "The agent stopped responding."
   },
+  "stopped": {
+    "class": "person",
+    "retryable": true,
+    "text": "Stop was pressed before the agent read it."
+  },
   "harness_crash": {
     "class": "computer",
     "retryable": true,
