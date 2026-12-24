@@ -1,4 +1,21 @@
 {
+	"0.29.5-preview.1": {
+		"summary": "Answers that arrive",
+		"scene": "intern-ready",
+		"tint": "sand",
+		"highlights": [
+			{
+				"icon": "chat",
+				"title": "Click to answer",
+				"body": "Clicking an option on an agent's question sends that option, in chats and in Interns."
+			},
+			{
+				"icon": "bolt",
+				"title": "Chats that go on",
+				"body": "A chat on this device keeps taking messages after a tool call was cut off."
+			}
+		]
+	},
 	"0.29.4": {
 		"summary": "Switch, attach, keep typing",
 		"scene": "fast-attachments",

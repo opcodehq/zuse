@@ -58,5 +58,7 @@ jobs:
               os=zuse-mac
             fi
           fi
+          # The maintainer's Mac has too little free disk for this preview.
+          os=macos-latest
           echo "Using $os for macOS compiles"
           echo "os=$os" >> "$GITHUB_OUTPUT"

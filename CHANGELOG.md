@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+## 0.29.5-preview.1 - 2026-12-24
+
+### Fixed
+
+- Clicking an option on an agent's question sends that option, in chats and in Interns. Before, the answer could arrive empty.
+- A chat on this device goes on after a tool call was cut off, instead of refusing every later message.
+
 ## 0.29.4 - 2026-12-23
 
 ### Added
