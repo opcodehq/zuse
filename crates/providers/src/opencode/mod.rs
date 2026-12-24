@@ -599,6 +599,20 @@ impl Protocol {
     }
 }
 
+/// A server let go of without its shutdown, like a start a Stop ended, takes
+/// every command it started with it.
+impl Drop for Server {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.child.take().filter(|child| child.id().is_some())
+            && let Ok(runtime) = tokio::runtime::Handle::try_current()
+        {
+            runtime.spawn(async move {
+                crate::shutdown_agent(&mut child, Vec::new(), Duration::from_secs(1)).await;
+            });
+        }
+    }
+}
+
 impl Server {
     fn attached(base: String) -> Self {
         Self {
