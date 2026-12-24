@@ -723,6 +723,10 @@ impl Worker {
             self.current = id.clone();
             self.retries = 0;
         }
+        // Taken back before anything left this device: that is all.
+        if saved.row.cancelling && !saved.attempted {
+            return self.settle(&id, RowState::Cancelled);
+        }
         // Another account or organization is open: nobody can be asked.
         // The row says so, and goes on the moment its own is back.
         let waiting = (!self.server.open(&self.to))
@@ -739,7 +743,7 @@ impl Worker {
             tokio::select! {
                 () = tokio::time::sleep(self.timing.offline) => {}
                 Ok(()) = woke.recv() => {}
-                () = self.interrupted(&id) => {}
+                () = self.interrupted(&id), if !saved.row.cancelling => {}
             }
             return;
         }
@@ -775,13 +779,10 @@ impl Worker {
         }
     }
 
-    /// The person cancelled it. Before anything left this device that is
-    /// all; after, the server says whether it runs.
+    /// The person cancelled one that may have left this device: the server
+    /// says whether it runs.
     async fn cancel(&mut self, saved: &Saved) {
         let id = saved.id().to_owned();
-        if !saved.attempted {
-            return self.settle(&id, RowState::Cancelled);
-        }
         let body = serde_json::json!(Act {
             verb: Verb::Cancel,
             revision: None
