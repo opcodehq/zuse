@@ -7,7 +7,7 @@
 //! |---------------------------------------|----------------------------------------|
 //! | `Queue{queueId,messageId,input,…}`    | a submit, `queue` or `run`; `queueId` stays the row's alias |
 //! | `Submit{Run}` / `Submit{Steer}`       | a submit, `run` / `join-turn` ([`input_of`]) |
-//! | `Delete` `Edit` `Move` `SendNow` `SteerNow` | the acts `cancel` `edit` `move` `send-now` `join-turn`, by queue id and the row's own edit revision |
+//! | `Delete` `Edit` `Move` `SendNow` `SteerNow` | the acts `cancel` `edit` `move` `send-now` `join-turn`, by queue id and the row's own edit revision. Here `SendNow` still stops the running turn, and `SteerNow` is refused for a message with files |
 //! | `ReviewUnknown`                       | accepted; closes the notice ([`RuntimeControl::review_unknown_tx`]) |
 //! | its own Retry (a new message id)      | a new message                          |
 //!

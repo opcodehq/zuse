@@ -68,6 +68,11 @@ sent when no turn runs or the turn changed. A record's `intent` says where the s
 `join-turn`: `queue` while it waits behind a running turn or an earlier message (show an ordinary queue row, no
 notice), `run` when it is simply next or has joined.
 
+The act `join-turn` on a waiting message ("Send now") follows the same rule and is never refused because it can't join.
+With no turn running the message runs, with its files and also while the queue is paused. When a turn runs that can't
+take it, the receipt reads `held` / `turn-running`: it is the first of the waiting and runs next, and a paused queue
+goes on. It never stops the running turn. `send-now` means the same; send `join-turn`.
+
 ## A message for the running turn that names settings the computer does not offer
 
 The turn it joins keeps what it runs with, so a `join-turn` message that joins is taken whatever model or agent it
