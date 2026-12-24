@@ -357,7 +357,15 @@ impl Transcript {
         if let Some(find) = self.find.as_mut() {
             find.settle = 3;
         }
-        cx.notify();
+        Self::draw_again(cx);
+    }
+
+    /// Ask for another frame; a plain notify while drawing would be dropped.
+    fn draw_again(cx: &mut Context<Self>) {
+        let transcript = cx.weak_entity();
+        cx.defer(move |cx| {
+            transcript.update(cx, |_, cx| cx.notify()).ok();
+        });
     }
 
     /// Once the revealed match has been painted, move it clear of what covers the
@@ -377,14 +385,12 @@ impl Transcript {
                 // A third of the way down leaves room to read what led to it.
                 self.list
                     .scroll_by(found.top() - top.max(view.top() + view.size.height / 3.));
+                Self::draw_again(cx);
             }
             return;
         }
         find.settle -= 1;
-        let transcript = cx.weak_entity();
-        cx.defer(move |cx| {
-            transcript.update(cx, |_, cx| cx.notify()).ok();
-        });
+        Self::draw_again(cx);
     }
 
     /// The bar's overlay, and this frame's highlight for the painter.
