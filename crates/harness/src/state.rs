@@ -282,6 +282,11 @@ impl Checkpoint {
         }
         !refused.is_empty()
     }
+    /// Every earlier attempt at this message is over: it is a new one.
+    pub fn forget_delivery(&mut self, id: &str) {
+        self.consumed_notifications.remove(id);
+        self.notifications.remove(id);
+    }
     /// Trusted recovery control only. This mutates no runtime and starts no work.
     pub fn resolve_unknown(
         &mut self,

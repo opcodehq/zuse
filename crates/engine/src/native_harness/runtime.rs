@@ -314,60 +314,80 @@ pub(super) async fn start(
     if answered && let Some(saved) = &saved {
         store.save(saved).map_err(failure)?;
     }
-    // An interrupted model request can continue from its durable history.
-    // A completed response, or one a Stop cut off, must never become a new turn.
-    // So does a turn whose question is answered now. Answers that no call
-    // takes are said by the prompt, as a message of their own.
-    let resuming_request = identity.as_ref().is_some_and(|identity| {
-        saved.as_ref().is_some_and(|state| {
-            state.agent(&root).is_ok_and(|agent| {
-                if !answers.is_empty() {
-                    return answered && agent.status != zuse_harness::Status::Completed;
-                }
-                state
-                    .consumed_notifications
-                    .contains_key(&identity.message_id)
-                    && agent.status == zuse_harness::Status::Running
-                    && agent.history.last().is_some_and(|message| {
-                        message.role != zuse_harness::Role::Assistant || message.has_tool_calls()
-                    })
-            })
-        })
-    });
-    if let Some(identity) = identity.as_ref().filter(|_| answers.is_empty() || answered)
-        && let Some(saved) = &saved
-        && saved
-            .consumed_notifications
-            .contains_key(&identity.message_id)
-        && !resuming_request
-    {
-        let lease = controls.execution_lease.take();
-        let events = vec![AgentEvent::SessionStarted {
-            harness: HarnessId::Zuse,
-            model: saved.model.clone(),
-            tools: vec![],
-            cwd: request.cwd.clone(),
-            session_id: session.clone(),
-            assistant_message_id: uuid::Uuid::new_v4().to_string(),
-        }, AgentEvent::DeliveryAcknowledged {
-            message_id: identity.message_id.clone(),
-        }, AgentEvent::Done {
-            status: DoneStatus::Interrupted, result: None,
-            error: Some("This message was already accepted before restart. Review the conversation and send a new message to continue.".into()),
-            session_id: Some(session),
-        }];
-        return Ok(Box::pin(futures::stream::iter(events).map(move |event| {
-            let _held = (&store, &lease);
-            Ok(event)
-        })));
+    // A message the agent has read before. While the conversation still waits
+    // for its answer (the process died, the model request failed), any attempt
+    // goes on from there: nothing is said or done twice. So does a turn whose
+    // question is answered now. Answers that no call takes are said by the
+    // prompt, as a message of their own.
+    let read = match (&identity, &mut saved) {
+        (Some(identity), Some(state)) if answers.is_empty() || answered => (answered
+            || state
+                .consumed_notifications
+                .contains_key(&identity.message_id))
+        .then_some((identity, state)),
+        _ => None,
+    };
+    let mut resuming_request = false;
+    if let Some((identity, state)) = read {
+        let agent = state.agent(&root).map_err(failure)?;
+        let finished = agent.status == zuse_harness::Status::Completed;
+        resuming_request = !finished
+            && (answered
+                || agent.history.last().is_some_and(|message| {
+                    message.role != zuse_harness::Role::Assistant || message.has_tool_calls()
+                }));
+        if !resuming_request && (identity.resumed || answered) {
+            // The same attempt never runs a second time. Its answer is saved.
+            let answer = finished.then(|| agent.summary.clone());
+            let lease = controls.execution_lease.take();
+            let mut events = vec![
+                AgentEvent::SessionStarted {
+                    harness: HarnessId::Zuse,
+                    model: state.model.clone(),
+                    tools: vec![],
+                    cwd: request.cwd.clone(),
+                    session_id: session.clone(),
+                    assistant_message_id: uuid::Uuid::new_v4().to_string(),
+                },
+                AgentEvent::DeliveryAcknowledged {
+                    message_id: identity.message_id.clone(),
+                },
+            ];
+            if let Some(text) = answer.clone().filter(|text| !text.is_empty()) {
+                events.push(AgentEvent::TextDelta { text });
+            }
+            events.push(AgentEvent::Done {
+                status: if finished {
+                    DoneStatus::Completed
+                } else {
+                    DoneStatus::Interrupted
+                },
+                error: (!finished).then(|| "This message was already accepted before restart. Review the conversation and send a new message to continue.".into()),
+                result: answer,
+                session_id: Some(session),
+            });
+            return Ok(Box::pin(futures::stream::iter(events).map(move |event| {
+                let _held = (&store, &lease);
+                Ok(event)
+            })));
+        }
+        if !resuming_request {
+            // The conversation went on, so a Retry says it again.
+            state.forget_delivery(&identity.message_id);
+            store.save(state).map_err(failure)?;
+        }
     }
+    let retried = resuming_request && identity.as_ref().is_some_and(|identity| !identity.resumed);
     let pending = answers.is_empty()
         && identity.as_ref().is_some_and(|identity| {
             saved
                 .as_ref()
                 .is_some_and(|state| state.notifications.contains(&identity.message_id))
         });
-    if pending && let Some(saved) = &saved {
+    if pending
+        && !retried
+        && let Some(saved) = &saved
+    {
         request.model = Some(saved.model.clone());
         request.reasoning = saved.reasoning.as_ref().and_then(|value| {
             serde_json::from_value(serde_json::Value::String(value.clone())).ok()
@@ -379,7 +399,7 @@ pub(super) async fn start(
     // message an earlier process already took may have run; it stays as is.
     let options = match harness.options(&request, &stop).await {
         Ok(options) => options,
-        Err(error) if !pending && !resuming_request => return Err(error.not_started()),
+        Err(error) if retried || !pending => return Err(error.not_started()),
         Err(error) => return Err(error),
     };
     let selected_model = options.model.clone();
@@ -535,6 +555,9 @@ pub(super) async fn start(
         let mut ticker = tokio::time::interval(std::time::Duration::from_millis(100));
         let mut steering_open = true;
         let mut ahead: Option<SummaryAhead> = None;
+        // Mail a process that died left unread, which this one read with its
+        // own message. The host does not know that and sends it again.
+        let mut read_along = std::collections::HashSet::new();
         loop {
             controls.turn.set_background(
                 engine
@@ -580,7 +603,12 @@ pub(super) async fn start(
                         Ok(route) => route,
                         Err(error) => { let _ = emit(&tx, Err(failure(error)), &stop).await; break; }
                     };
-                    if let Event::MailConsumed { delivery_id, .. } = &event { controls.turn.forget_steer(delivery_id); }
+                    if let Event::MailConsumed { delivery_id, .. } = &event {
+                        controls.turn.forget_steer(delivery_id);
+                        if !mapper.steers.contains(delivery_id) && initial_delivery.as_ref() != Some(delivery_id) {
+                            read_along.insert(delivery_id.clone());
+                        }
+                    }
                     let translated = mapper.translate(event, &route, stopped);
                     if ended { controls.turn.set_background(engine.background_count() + native.processes.list(&root).iter().filter(|p| p.status == ProcessStatus::Running).count()); }
                     for event in translated { if !emit(&tx, Ok(event), &stop).await { stop.cancel(); break; } }
@@ -601,7 +629,12 @@ pub(super) async fn start(
                             controls.turn.forget_steer(&id);
                             return Ok(());
                         }
-                        if engine.acknowledge_consumed_delivery(&id).await.map_err(failure)? {
+                        // Read, and sent again. The turn at work has it, and so
+                        // had the one that read it along with its own message.
+                        // Otherwise it is a new attempt.
+                        if !working && !read_along.contains(&id) {
+                            engine.forget_deliveries(std::slice::from_ref(&id)).await.map_err(failure)?;
+                        } else if engine.acknowledge_consumed_delivery(&id).await.map_err(failure)? {
                             mapper.replays.insert(id);
                             return Ok(());
                         }

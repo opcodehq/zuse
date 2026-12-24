@@ -69,6 +69,10 @@ pub struct RunIdentity {
     /// questions as its process ended. The prompt says them too, for a driver
     /// that cannot hand them to the calls that asked.
     pub answers: Vec<UserInputAnswer>,
+    /// The host brings back an attempt whose end it never saw (after an update,
+    /// a restart, or a process that died). Otherwise this is a new attempt at
+    /// the message: its first, or a person's Retry.
+    pub resumed: bool,
 }
 
 /// A steer prompt pushed into a live run; delivered at the harness's steering boundary.

@@ -5719,6 +5719,7 @@ async fn drive_run(
                         chat_id: chat_id.clone(),
                         message_id: resume_state.user_message_id.clone(),
                         answers: inner.answers_for(&chat_id, &resume_state.user_message_id),
+                        resumed: continuing || resume_state.startup_retry,
                     };
                     zuse_providers::start(
                         stop,

@@ -853,6 +853,458 @@ async fn a_message_a_stop_dropped_unread_runs_when_it_is_sent_again() {
     doc_queue_stop_case(true).await;
 }
 
+/// A chat on a computer: its messages arrive as commands of the server, and
+/// what became of each is reported to it.
+struct Chat {
+    root: tempfile::TempDir,
+    fixture: Arc<ModelFixture>,
+    /// The model requests that fail, by their number.
+    failing: Arc<Failing>,
+    core: Arc<crate::EngineCore>,
+    facts: Arc<Mutex<Vec<(String, crate::execution_progress::State)>>>,
+}
+struct Failing {
+    model: Arc<ModelFixture>,
+    asked: std::sync::atomic::AtomicUsize,
+    failures: Mutex<BTreeMap<usize, Error>>,
+}
+#[async_trait]
+impl Models for Failing {
+    async fn inventory(
+        &self,
+        refresh: bool,
+        stop: &CancellationToken,
+    ) -> Result<Vec<HarnessModel>, Error> {
+        self.model.inventory(refresh, stop).await
+    }
+    async fn request(&self, input: ModelInput) -> Result<ModelOutput, Error> {
+        let number = self.asked.fetch_add(1, Ordering::SeqCst) + 1;
+        let failure = lock(&self.failures).remove(&number);
+        match failure {
+            Some(error) => Err(error),
+            None => self.model.request(input).await,
+        }
+    }
+    fn remove_root(&self, root: &str) {
+        self.model.remove_root(root);
+    }
+}
+fn copy(from: &std::path::Path, to: &std::path::Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let to = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy(&entry.path(), &to);
+        } else {
+            std::fs::copy(entry.path(), to).unwrap();
+        }
+    }
+}
+impl Chat {
+    /// A person's own computer, which picks its turns up again by itself.
+    const LOCAL: &str = "local";
+    fn new(replies: Vec<ModelOutput>) -> Self {
+        Self::on(tempfile::tempdir().unwrap(), replies)
+    }
+    fn local(replies: Vec<ModelOutput>) -> Self {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join(Self::LOCAL), "").unwrap();
+        Self::on(root, replies)
+    }
+    fn on(root: tempfile::TempDir, replies: Vec<ModelOutput>) -> Self {
+        let fixture = ModelFixture::new(replies);
+        let failing = Arc::new(Failing {
+            model: fixture.clone(),
+            asked: Default::default(),
+            failures: Default::default(),
+        });
+        let facts = Arc::default();
+        let core = Self::start(&root, &failing, &facts);
+        let cwd = Some(root.path().to_string_lossy().into_owned());
+        core.workspace
+            .create_chat("chat", None, Some(&core.device_id), None, cwd)
+            .unwrap();
+        core.workspace.rename_chat("chat", "Pre-titled").unwrap();
+        Self {
+            root,
+            fixture,
+            failing,
+            core,
+            facts,
+        }
+    }
+    fn start(
+        root: &tempfile::TempDir,
+        models: &Arc<Failing>,
+        facts: &Arc<Mutex<Vec<(String, crate::execution_progress::State)>>>,
+    ) -> Arc<crate::EngineCore> {
+        let registry = Arc::new(crate::HarnessRegistry::new());
+        let engine = root.path().join("engine");
+        let local = root.path().join(Self::LOCAL).exists();
+        let profile = crate::EngineProfile::legacy_personal(&engine, "owner");
+        let core = crate::EngineCore::assemble_with_profile(
+            if local {
+                profile
+            } else {
+                profile
+                    .with_durable_command_commits()
+                    .with_managed_recovery()
+            },
+            registry.clone(),
+            HarnessId::Zuse,
+            None,
+        )
+        .unwrap();
+        registry.register(Arc::new(NativeHarness {
+            models: models.clone(),
+            device_id: core.device_id.clone(),
+            ..harness(root.path(), models.model.clone())
+        }));
+        let runtime = &core.chat_runtime;
+        if !local {
+            runtime.require_canonical_commands();
+        }
+        let observed = facts.clone();
+        runtime
+            .set_execution_observer(Arc::new(move |fact| {
+                lock(&observed).push((fact.message_id.clone(), fact.state));
+                Ok(())
+            }))
+            .unwrap();
+        Arc::new(core)
+    }
+    /// The computer starts again: a new process with what was saved.
+    async fn restart(self) -> Self {
+        self.restart_with(&[]).await
+    }
+    /// What `part` of the computer's disk has right now.
+    fn save(&self, part: &'static str) -> (&'static str, tempfile::TempDir) {
+        let saved = tempfile::tempdir().unwrap();
+        copy(&self.root.path().join(part), saved.path());
+        (part, saved)
+    }
+    /// The process died when these were saved, and what came after is lost.
+    async fn restart_with(self, saved: &[(&'static str, tempfile::TempDir)]) -> Self {
+        let Self {
+            root,
+            fixture,
+            failing,
+            core,
+            facts,
+        } = self;
+        core.shutdown().await;
+        drop(core);
+        for (part, saved) in saved {
+            let part = root.path().join(part);
+            std::fs::remove_dir_all(&part).unwrap();
+            copy(saved.path(), &part);
+        }
+        let core = Self::start(&root, &failing, &facts);
+        core.chat_runtime.kick();
+        Self {
+            root,
+            fixture,
+            failing,
+            core,
+            facts,
+        }
+    }
+    /// The server's `attempt` at `message`; a Retry is the next one.
+    async fn send(&self, message: &str, attempt: usize) {
+        let request = RunRequest {
+            prompt: Self::says(message),
+            auto_approve: true,
+            sandbox: SandboxLevel::DangerFullAccess,
+            ..request(self.root.path())
+        };
+        let entry = serde_json::from_value(json!({
+            "id": format!("{message}:{attempt}"),
+            "issuedBy": "cloud-mailbox:hmac-sha256:fixture",
+            "issuedAt": crate::now_ms(),
+            "expiresAt": 9_007_199_254_740_991i64,
+            "status": "pending",
+            "payload": {"kind":"run","messageId":message,"request":request},
+        }));
+        let runtime = &self.core.chat_runtime;
+        runtime.admit("chat", entry.unwrap(), None).await.unwrap();
+        runtime.drain("chat").await.unwrap();
+    }
+    fn says(message: &str) -> String {
+        format!("the words of {message}")
+    }
+    /// How the `attempt` at `message` ended, once it has.
+    async fn ended(&self, message: &str, attempt: usize) -> crate::execution_progress::State {
+        use crate::execution_progress::State;
+        let end = || {
+            let facts = lock(&self.facts);
+            let of = facts.iter().filter(|(id, _)| id == message);
+            of.map(|(_, state)| *state)
+                .filter(|state| !matches!(state, State::Running | State::WaitingInput))
+                .nth(attempt - 1)
+        };
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                if let Some(state) = end() {
+                    return state;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("{message} never ends: {:?}", lock(&self.facts)))
+    }
+    /// The model works on a request and answers when the test lets it.
+    async fn working(&self) {
+        tokio::time::timeout(Duration::from_secs(10), self.fixture.blocked.notified())
+            .await
+            .expect("the turn works");
+    }
+    fn go_on(&self) {
+        self.fixture.block_root.store(false, Ordering::Release);
+        self.fixture.release.notify_one();
+    }
+    fn shown(&self) -> String {
+        let doc = self.core.doc_host.open("chat").unwrap();
+        format!("{:?}", doc.writer().read_entries().unwrap())
+    }
+    fn fail(&self, request: usize, code: &str, status: Option<u16>) {
+        let code = code.into();
+        lock(&self.failing.failures).insert(request, Error::Model { code, status });
+    }
+    /// Whether `message` waits unread in the agent's saved mailbox.
+    fn has_mail(&self, message: &str) -> bool {
+        use sha2::{Digest, Sha256};
+        let root = lock(&self.fixture.seen)[0].root.clone();
+        let journal = self.root.path().join("profile").join("harness");
+        let journal = journal.join(format!("{:x}", Sha256::digest(root.as_bytes())));
+        let state = zuse_harness::journal::JournalStore::inspect(&journal);
+        let state = state.unwrap().unwrap();
+        let mut mail = state.agents.iter().flat_map(|agent| &agent.mailbox);
+        mail.any(|mail| mail.id == message)
+    }
+    fn asked(&self) -> usize {
+        self.failing.asked.load(Ordering::SeqCst)
+    }
+    /// How often the model's last request has the words of `message`.
+    fn heard(&self, message: &str) -> usize {
+        let seen = lock(&self.fixture.seen);
+        let messages = &seen.last().expect("the model was asked").messages;
+        let messages = serde_json::to_string(messages).unwrap();
+        messages.matches(&Self::says(message)).count()
+    }
+}
+
+/// The turn fails, a person presses Retry: the model is asked once more, with
+/// the message in the conversation once, and its answer arrives.
+async fn a_retry_answers_after(code: &str, status: Option<u16>) {
+    use crate::execution_progress::State;
+    let chat = Chat::new(vec![output("here is the answer", vec![])]);
+    chat.fail(1, code, status);
+    chat.send("one", 1).await;
+    let first = chat.ended("one", 1).await;
+    assert!(matches!(first, State::Failed(_)), "{first:?}");
+
+    chat.send("one", 2).await;
+    assert_eq!(chat.ended("one", 2).await, State::Completed);
+    assert_eq!(chat.asked(), 2);
+    assert_eq!(chat.heard("one"), 1);
+    let shown = chat.shown();
+    assert!(shown.contains("here is the answer"), "{shown}");
+    chat.core.shutdown().await;
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_retry_after_a_refused_sign_in_is_answered() {
+    a_retry_answers_after("model_reauthorization_required", Some(401)).await;
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_retry_after_a_stalled_model_is_answered() {
+    a_retry_answers_after("managed_inference_model_stalled", None).await;
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_retry_after_a_provider_error_is_answered() {
+    a_retry_answers_after("model_request_failed", Some(500)).await;
+}
+/// What the turn did before it failed is not done again.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_retry_after_a_tool_ran_does_not_run_it_again() {
+    use crate::execution_progress::State;
+    let write = json!({"path":"made.txt","content":"once","expected_hash":null});
+    let chat = Chat::new(vec![
+        output("writing", vec![call("write", "write_file", write)]),
+        output("written", vec![]),
+    ]);
+    chat.fail(2, "model_request_failed", Some(500));
+    chat.send("one", 1).await;
+    let first = chat.ended("one", 1).await;
+    assert!(matches!(first, State::Failed(_)), "{first:?}");
+    let made = chat.root.path().join("made.txt");
+    assert_eq!(std::fs::read_to_string(&made).unwrap(), "once");
+    std::fs::remove_file(&made).unwrap();
+
+    chat.send("one", 2).await;
+    assert_eq!(chat.ended("one", 2).await, State::Completed);
+    assert!(!made.exists(), "the tool ran a second time");
+    assert_eq!(chat.asked(), 3);
+    assert_eq!(chat.heard("one"), 1);
+    {
+        let seen = lock(&chat.fixture.seen);
+        let messages = seen.last().unwrap().messages.iter();
+        let results = messages.filter(|message| message.role == Role::Tool);
+        assert_eq!(results.count(), 1);
+    }
+    chat.core.shutdown().await;
+}
+/// Another message ran in between, so the conversation is not waiting for an
+/// answer to the failed one any more. Its Retry is a new turn all the same,
+/// with an agent that still runs and with one that starts for it.
+async fn a_retry_runs_after_another_message(restart: bool) {
+    use crate::execution_progress::State;
+    let mut chat = Chat::new(vec![]);
+    chat.fail(1, "model_reauthorization_required", Some(401));
+    chat.send("one", 1).await;
+    let first = chat.ended("one", 1).await;
+    assert!(matches!(first, State::Failed(_)), "{first:?}");
+    chat.send("two", 1).await;
+    assert_eq!(chat.ended("two", 1).await, State::Completed);
+    if restart {
+        chat = chat.restart().await;
+    }
+    chat.send("one", 2).await;
+    assert_eq!(chat.ended("one", 2).await, State::Completed);
+    assert_eq!(chat.asked(), 3);
+    {
+        let seen = lock(&chat.fixture.seen);
+        let messages = seen.last().unwrap().messages.iter();
+        let last = messages.last().unwrap();
+        assert_eq!(last.role, Role::User);
+        assert!(last.content.to_string().contains(&Chat::says("one")));
+    }
+    chat.core.shutdown().await;
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_retry_runs_after_another_message_with_the_same_agent() {
+    a_retry_runs_after_another_message(false).await;
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_retry_runs_after_another_message_with_a_new_agent() {
+    a_retry_runs_after_another_message(true).await;
+}
+
+/// A Stop drops the follow-up its agent hasn't read, and the computer starts
+/// again right after it. Nothing brings the follow-up back but its Retry.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_restart_after_a_stop_never_runs_the_message_it_dropped() {
+    use crate::execution_progress::State;
+    let chat = Chat::new(vec![]);
+    chat.fixture.block_root.store(true, Ordering::Release);
+    chat.send("one", 1).await;
+    chat.working().await;
+    chat.send("two", 1).await;
+    let runtime = &chat.core.chat_runtime;
+    let target = Some(("one:1", "one"));
+    runtime.bind_interrupt("chat", "stop", target).unwrap();
+    let stop = chat.core.sessions.stop_admitted_message("chat", "one");
+    assert!(stop.await.unwrap());
+    assert_eq!(chat.ended("one", 1).await, State::Cancelled);
+    assert_eq!(chat.ended("two", 1).await, State::Cancelled);
+    chat.fixture.block_root.store(false, Ordering::Release);
+
+    let chat = chat.restart().await;
+    // Whatever the new process does by itself comes before this turn.
+    chat.send("three", 1).await;
+    assert_eq!(chat.ended("three", 1).await, State::Completed);
+    assert_eq!(chat.asked(), 2);
+    assert_eq!(chat.heard("two"), 0);
+
+    chat.send("two", 2).await;
+    assert_eq!(chat.ended("two", 2).await, State::Completed);
+    assert_eq!(chat.asked(), 3);
+    assert_eq!(chat.heard("two"), 1);
+    chat.core.shutdown().await;
+}
+
+/// An update replaces the process right after the agent saved its answer, and
+/// before anyone was told of the end. The new process brings the turn back: it
+/// ends with that answer, and neither the model nor a tool works again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_update_after_the_answer_was_saved_never_runs_the_turn_again() {
+    use crate::execution_progress::State;
+    let write = json!({"path":"made.txt","content":"once","expected_hash":null});
+    let chat = Chat::local(vec![
+        output("writing", vec![call("write", "write_file", write)]),
+        output("here is the answer", vec![]),
+    ]);
+    chat.fixture.block_root.store(true, Ordering::Release);
+    chat.send("one", 1).await;
+    chat.working().await;
+    chat.core.sessions.checkpoint_for_update().unwrap();
+    let before_the_end = chat.save("engine");
+    chat.go_on();
+    assert_eq!(chat.ended("one", 1).await, State::Completed);
+    assert_eq!(chat.asked(), 2);
+    let made = chat.root.path().join("made.txt");
+    assert_eq!(std::fs::read_to_string(&made).unwrap(), "once");
+    std::fs::remove_file(&made).unwrap();
+
+    let chat = chat.restart_with(&[before_the_end]).await;
+    // The command that carried the message ends too: this one was cut off.
+    let completed = || {
+        let facts = lock(&chat.facts);
+        let end = ("one".to_owned(), State::Completed);
+        facts.iter().filter(|fact| **fact == end).count()
+    };
+    let back = tokio::time::timeout(Duration::from_secs(10), async {
+        while completed() < 2 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    });
+    assert!(back.await.is_ok(), "{:?}", lock(&chat.facts));
+    assert_eq!(chat.asked(), 2, "the model was asked again");
+    assert!(!made.exists(), "the tool ran a second time");
+    let shown = chat.shown();
+    assert!(shown.contains("here is the answer"), "{shown}");
+    chat.core.shutdown().await;
+}
+
+/// The process dies with two follow-ups unread. The next one reads them with
+/// the first message, before the server sends each of them again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn follow_ups_read_along_after_a_crash_are_not_answered_twice() {
+    use crate::execution_progress::State;
+    let chat = Chat::new(vec![]);
+    chat.fixture.block_root.store(true, Ordering::Release);
+    chat.send("one", 1).await;
+    chat.working().await;
+    chat.send("two", 1).await;
+    chat.send("three", 1).await;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !["two", "three"].iter().all(|id| chat.has_mail(id)) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the agent has them");
+    let died = [chat.save("engine"), chat.save("profile")];
+    let chat = chat.restart_with(&died).await;
+    chat.fixture.block_root.store(false, Ordering::Release);
+    lock(&chat.facts).clear();
+    let asked = chat.asked();
+
+    chat.send("one", 2).await;
+    assert_eq!(chat.ended("one", 1).await, State::Completed);
+    chat.send("two", 2).await;
+    chat.send("three", 2).await;
+    chat.send("four", 1).await;
+    assert_eq!(chat.ended("four", 1).await, State::Completed);
+    assert_eq!(chat.asked(), asked + 2, "one turn for three, one for four");
+    for message in ["one", "two", "three", "four"] {
+        assert_eq!(chat.heard(message), 1, "{message}");
+    }
+    chat.core.shutdown().await;
+}
+
 /// Earlier versions marked a message a Stop dropped as refused for good. A
 /// chat that still has such a mark runs the message like any other.
 #[tokio::test]
@@ -867,6 +1319,7 @@ async fn a_mark_an_earlier_version_left_on_a_stopped_message_refuses_nothing() {
             chat_id: "chat-a".into(),
             message_id: message.into(),
             answers: vec![],
+            resumed: false,
         };
         let request = RunRequest {
             prompt: prompt.into(),
@@ -926,6 +1379,7 @@ async fn a_mark_an_earlier_version_left_on_a_stopped_message_refuses_nothing() {
     retired(&fixture).await;
 }
 
+/// An attempt the host brings back after its answer was saved never runs again.
 #[tokio::test]
 async fn initial_delivery_replay_finds_its_journal_without_a_saved_cursor_or_attachment() {
     use zuse_harness::native::RootStore;
@@ -936,6 +1390,7 @@ async fn initial_delivery_replay_finds_its_journal_without_a_saved_cursor_or_att
         chat_id: "chat-a".into(),
         message_id: "first".into(),
         answers: vec![],
+        resumed: true,
     };
     let original = request(root.path());
     let (controls, _, _) = run_controls();
@@ -984,10 +1439,15 @@ async fn initial_delivery_replay_finds_its_journal_without_a_saved_cursor_or_att
         |e| matches!(e, AgentEvent::DeliveryAcknowledged { message_id } if message_id == "first")
     ));
     assert!(replay.iter().any(|e| matches!(e, AgentEvent::SessionStarted { session_id, model, .. } if session_id == &session && model == "chatgpt/fixture")));
+    assert!(
+        replay
+            .iter()
+            .any(|e| matches!(e, AgentEvent::TextDelta { text } if text == "continued"))
+    );
     assert!(matches!(
         replay.last(),
         Some(AgentEvent::Done {
-            status: DoneStatus::Interrupted,
+            status: DoneStatus::Completed,
             ..
         })
     ));
@@ -1029,6 +1489,7 @@ async fn initial_delivery_replay_finds_its_journal_without_a_saved_cursor_or_att
                 chat_id: "chat-a".into(),
                 message_id: "next".into(),
                 answers: vec![],
+                resumed: false,
             },
         )
         .await
@@ -1051,6 +1512,7 @@ async fn crashed_initial_model_request_continues_its_saved_history_without_dupli
         chat_id: "chat".into(),
         message_id: "first".into(),
         answers: vec![],
+        resumed: true,
     };
     let original = request(root.path());
     let (controls, _, _) = run_controls();
@@ -2442,6 +2904,7 @@ async fn an_answer_counts_once_and_with_another_model() {
         chat_id: "chat".into(),
         message_id: "ask".into(),
         answers: vec![],
+        resumed: false,
     };
     let (mut controls, _steering, _) = run_controls();
     let (asked, mut questions) = mpsc::unbounded_channel();
