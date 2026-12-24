@@ -2,9 +2,9 @@
 //! on something else (DB-6, ZUSE-78).
 //!
 //! For every function in `crates/cloud/src` it finds the bindings that hold
-//! a connection (`let tx = pool.begin().await`, `owned_transaction(..)`,
-//! `pool.acquire()`, `locked(..)`) and follows them to their `commit`,
-//! `rollback` or `drop`. Every `.await` in between must use the held
+//! a connection (`let tx = pool.begin().await`, `pool.begin_with(..)`,
+//! `owned_transaction(..)`, `pool.acquire()`, `locked(..)`) and follows them
+//! to their `commit`, `rollback` or `drop`. Every `.await` in between must use the held
 //! connection (or a transaction begun on it): an await on anything else is
 //! a network call, another pool acquire or a sleep made while the
 //! connection sits idle, which is what stalled the 3-connection shared pool
@@ -274,6 +274,7 @@ fn opens_connection(expr: &syn::Expr) -> bool {
                 let method = call.method.to_string();
                 let receiver = call.receiver.to_token_stream().to_string();
                 (method == "begin" && call.args.is_empty())
+                    || method == "begin_with"
                     || method == "owned_transaction"
                     || (method == "acquire"
                         && call.args.is_empty()
