@@ -247,6 +247,27 @@ where
     }
 }
 
+/// A boundary the runtime is owed, asked for as the runtime asks: again each
+/// time it is declined. `ExecutionAdmission::try_close_idle` declines while
+/// any admitted operation is in flight, and the chat worker's routine queue
+/// drain is one for a moment after a turn starts or ends. The runtime asks
+/// again when the admission goes idle (`updates::retry`).
+async fn granted(
+    what: &str,
+    mut ask: impl FnMut() -> Option<zuse_engine::chat_runtime::ParkedExecution>,
+) -> zuse_engine::chat_runtime::ParkedExecution {
+    let mut parked = None;
+    wait_for(
+        || {
+            parked = ask();
+            parked.is_some()
+        },
+        what,
+    )
+    .await;
+    parked.unwrap()
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_admitted_run_drains_once_and_records_its_outcome_across_a_retried_admission() {
     let dir = tempfile::tempdir().unwrap();
@@ -666,9 +687,13 @@ async fn update_boundary_excludes_live_turn_and_replays_message_arriving_during_
         runtime.try_park_for_cli(&[HarnessId::Mock]).is_none(),
         "a working turn holds its own agent's CLI adoption"
     );
-    let other = runtime
-        .try_park_for_cli(&[HarnessId::Codex])
-        .expect("another agent's working turn holds no CLI adoption");
+    // What is asserted is that the working turn itself never holds another
+    // agent's adoption: it is still working when the boundary is granted.
+    let other = granted("another agent's working turn holds no CLI adoption", || {
+        runtime.try_park_for_cli(&[HarnessId::Codex])
+    })
+    .await;
+    assert!(runtime.any_working(), "the turn is still working");
     runtime.resume(other).unwrap();
     rig.finish.send(()).unwrap();
     wait_for(|| !runtime.turn_in_flight(CHAT), "idle boundary").await;
@@ -681,7 +706,7 @@ async fn update_boundary_excludes_live_turn_and_replays_message_arriving_during_
         "first durable outcome",
     )
     .await;
-    let parked = runtime.try_park_idle().expect("idle swap");
+    let parked = granted("idle swap", || runtime.try_park_idle()).await;
     let arriving = mailbox("during-swap", run("during-message", "during"), None);
     assert!(runtime.admit(CHAT, arriving.clone(), None).await.is_err());
     assert!(
@@ -1009,15 +1034,17 @@ fn update_carries_a_question_and_its_answer_resumes_the_turn_once() {
             !runtime.update_would_interrupt(),
             "a question waiting for its answer does not hold the update"
         );
-        let swap = runtime
-            .try_park_for_update()
-            .expect("the update carries the waiting question");
+        let swap = granted("the update to carry the waiting question", || {
+            runtime.try_park_for_update()
+        })
+        .await;
         // An update that does not happen leaves the live turn as it was.
         runtime.resume(swap).unwrap();
         assert_eq!(runtime.carried_question_message(CHAT), None);
-        let swap = runtime
-            .try_park_for_update()
-            .expect("the update carries the waiting question");
+        let swap = granted("the update to carry the waiting question", || {
+            runtime.try_park_for_update()
+        })
+        .await;
         assert_eq!(
             runtime.carried_question_message(CHAT).as_deref(),
             Some("ask-message")
