@@ -629,7 +629,10 @@ fn six_in_order(gate: &mut Gate) -> Result<(), String> {
             team_intern::allow_permission(gate);
             gate.tick();
         }
-        gate.send(&format!("{}: reply with the single word: number{at}", tag(at)))?;
+        gate.send(&format!(
+            "{}: reply with the single word: number{at}",
+            tag(at)
+        ))?;
     }
     gate.note("sent six messages two seconds apart");
     gate.replied("the last of six messages is answered", &tag(6), "number6")?;

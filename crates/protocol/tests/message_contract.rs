@@ -217,7 +217,11 @@ fn a_header_shows_as_its_sender_and_words_never_as_text() {
                     .chars()
                     .take(60)
                     .collect();
-                let source = if source.is_empty() { "A thread" } else { &source };
+                let source = if source.is_empty() {
+                    "A thread"
+                } else {
+                    &source
+                };
                 shown["report"] = match report_outcome(body) {
                     (outcome, 1) => format!("{source} {}", outcome.label()),
                     (_, updates) => format!("{source} {updates} updates"),
