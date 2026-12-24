@@ -503,3 +503,38 @@ async fn a_stop_once_the_first_waiting_message_has_its_run_ends_the_rest() {
         stop_while_handed_over(target, Place::Join).await;
     }
 }
+
+/// A message meant for a run that ended meanwhile, and whose waiting message
+/// has the next one: it joins that run, and neither ends it nor runs beside it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_message_for_a_run_that_just_failed_goes_behind_the_one_that_waited() {
+    let (release, asked) = (Arc::new(tokio::sync::Notify::new()), Arc::default());
+    let hold = Arc::<Hold>::default();
+    let agent = Failing {
+        hold: hold.clone(),
+        end: End::NotStarted,
+        release: release.clone(),
+        asked: Arc::clone(&asked),
+    };
+    let rig = Rig::new(true, |_| Arc::new(agent)).await;
+    let asked = || asked.lock().unwrap().clone();
+    rig.send("1", "1").await;
+    rig.until("asked", || !asked().is_empty()).await;
+    rig.send("2", "2 long").await;
+    *hold.at.lock().unwrap() = Some(Place::Join);
+    let next_run = async {
+        hold.held.notified().await;
+        release.notify_one();
+        rig.until("run next", || asked().len() == 2).await;
+        hold.release();
+    };
+    tokio::join!(rig.send("3", "3"), next_run);
+    assert_eq!(rig.ends("2"), []);
+    rig.core.sessions.interrupt("chat").await.unwrap();
+    let over = || ["2", "3"].iter().all(|id| !rig.ends(id).is_empty());
+    rig.until("stopped", over).await;
+    rig.core.shutdown().await;
+    assert_eq!(rig.ends("2"), [State::Cancelled]);
+    assert_eq!(rig.ends("3"), [State::Cancelled]);
+    assert_eq!(asked(), ["1", "2 long"]);
+}
