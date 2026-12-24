@@ -3014,11 +3014,12 @@ impl SessionsEngine {
     ) -> Result<bool, EngineError> {
         self.cancel_sent_messages(chat_id, vec![message.to_owned()]);
         let stopped = self.terminate_matching(chat_id, Some(message)).await?;
+        let stopped = self.end_carried_question(chat_id, |kept| kept.is_of(message))? || stopped;
         if stopped {
-            // Its run is over: nothing is on its way any more.
+            // Its turn is over: nothing is on its way any more.
             self.forget_cancelled_message(chat_id, message);
         }
-        Ok(self.end_carried_question(chat_id, |kept| kept.is_of(message))? || stopped)
+        Ok(stopped)
     }
 
     async fn terminate_matching(
