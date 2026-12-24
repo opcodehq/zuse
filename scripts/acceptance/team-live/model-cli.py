@@ -422,25 +422,38 @@ class Cli:
 
     def delegate(self, objective, harness, model):
         """Start a worker thread as an Intern does: its delegate command."""
-        brief = argument("--append-system-prompt") or ""
-        intern = re.search(r'internId "([^"]+)"', brief)
-        place = re.search(r'deviceId "([^"]+)", spaceId "([^"]+)"', brief)
-        if not intern or not place:
+        place = self.place()
+        if not place:
             return "I have no brief that names a place for a thread."
         command = f"gate-{uuid4().hex}"
         return self.command({
             "type": "delegate", "base": "origin/main",
             "model": {"harness": harness, "model": model},
-            "worker": {"chatId": f"zapper-worker-{command}", "deviceId": place.group(1),
-                       "spaceId": place.group(2), "objective": objective, "followups": 0}},
+            "worker": {"chatId": f"zapper-worker-{command}", "deviceId": place[0],
+                       "spaceId": place[1], "objective": objective, "followups": 0}},
             "I started the thread.", command)
+
+    @staticmethod
+    def place():
+        """The device and project the Intern's brief names for a thread. Before
+        0.29 the brief names none and says to look for it with this tool."""
+        brief = argument("--append-system-prompt") or ""
+        if named := re.search(r'deviceId "([^"]+)", spaceId "([^"]+)"', brief):
+            return named.groups()
+        if "zapperId" not in brief:
+            return None
+        listed = call_tool("mcp__zuse__list_projects", {})
+        text = "".join(block.get("text", "") for block in listed.get("content", []))
+        projects = [] if listed.get("isError") else json.loads(text)["projects"]
+        return next(((each["deviceId"], each["id"]) for each in projects), None)
 
     def command(self, action, done, command=None):
         """One Intern command, called for real; says `done`, or why it failed."""
-        intern = re.search(r'internId "([^"]+)"', argument("--append-system-prompt") or "")
+        # Runtimes before 0.29 name the Intern, and its tool, by an older word.
+        intern = re.search(r'(internId|zapperId) "([^"]+)"', argument("--append-system-prompt") or "")
         arguments = {"commandId": command or f"gate-{uuid4().hex}",
-                     "internId": intern.group(1), "action": action}
-        tool = "mcp__zuse__intern_command"
+                     intern.group(1): intern.group(2), "action": action}
+        tool = f"mcp__zuse__{intern.group(1).removesuffix('Id')}_command"
         tool_id = self.use(tool, arguments)
         result = call_tool(tool, arguments)
         failed = result.get("isError", False)
