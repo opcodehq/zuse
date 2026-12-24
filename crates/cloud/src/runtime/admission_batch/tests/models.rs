@@ -106,8 +106,8 @@ async fn process(f: &Fixture, models: &Models) -> Arc<RuntimeControl> {
 }
 
 /// `m1` on the credit model and then `m2` on the computer's own waited for a
-/// turn, and it is over: whichever process looks first sends `m1`.
-async fn waits_on_credits(f: &Fixture) {
+/// turn, and since `over` it is over: whichever process looks first sends `m1`.
+async fn waits_on_credits(f: &Fixture, over: i64) {
     let now = f.now;
     let own = || Some(settings("codex", "fixture"));
     submit(f, "busy", "run", own(), now).await;
@@ -116,7 +116,7 @@ async fn waits_on_credits(f: &Fixture) {
     for (id, settings) in [("m1", Some(credits)), ("m2", own())] {
         assert_eq!(submit(f, id, "queue", settings, now).await.state, S::Held);
     }
-    progress(f, "send:busy", 4, E::Completed, None, now)
+    progress(f, "send:busy", 4, E::Completed, None, over)
         .await
         .unwrap();
 }
@@ -127,7 +127,7 @@ async fn waits_on_credits(f: &Fixture) {
 async fn the_worker_takes_a_waiting_message_on_a_credit_model() {
     let f = on_credits().await;
     let worker = process(&f, &models()).await;
-    waits_on_credits(&f).await;
+    waits_on_credits(&f, f.now).await;
     worker.work_task_drain_for(WS, f.now + 1).await.unwrap();
     let message = stored(&f, "m1").await;
     assert_eq!(message["held_reason"], Value::Null);
@@ -143,7 +143,7 @@ async fn the_worker_takes_a_waiting_message_on_a_credit_model() {
 async fn a_message_the_server_keeps_refusing_ends_as_not_started_after_ten_minutes() {
     let f = on_credits().await;
     let worker = process(&f, &Models::default()).await;
-    waits_on_credits(&f).await;
+    waits_on_credits(&f, f.now).await;
     for minute in 0..10 {
         worker
             .work_task_drain_for(WS, f.now + 1 + minute * MINUTE)
@@ -168,5 +168,24 @@ async fn a_message_the_server_keeps_refusing_ends_as_not_started_after_ten_minut
     assert_eq!(shown.outcome_code.as_deref(), Some("not_started"));
     assert!(shown.can_retry && shown.notice_open);
     assert_eq!(stored(&f, "m2").await["state"], "claimed", "it goes on");
+    f.close().await;
+}
+
+/// The ten minutes count from the first refusal, not from when the message was
+/// written: one refusal after a long wait behind a turn ends nothing.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn one_refusal_after_a_long_wait_behind_a_turn_does_not_end_a_message() {
+    let f = on_credits().await;
+    let without = process(&f, &Models::default()).await;
+    let with = process(&f, &models()).await;
+    let over = f.now + 20 * MINUTE;
+    waits_on_credits(&f, over).await;
+    without.work_task_drain_for(WS, over + 1).await.unwrap();
+    let refused = stored(&f, "m1").await;
+    assert_eq!(refused["state"], "queued");
+    assert_eq!(refused["held_reason"], "managed_inference_disabled");
+    with.work_task_drain_for(WS, over + MINUTE).await.unwrap();
+    assert_eq!(stored(&f, "m1").await["state"], "claimed", "it is sent");
     f.close().await;
 }

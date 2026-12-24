@@ -3,8 +3,8 @@
 //! restricted role.
 use super::asset_release::{Fixture, SESSION, WS, access, execute};
 use super::message_record::{
-    attempt, awake, idle, lease, progress, queue, restarted, says, sealed, send, shown, sleep,
-    stored,
+    attempt, awake, idle, lease, progress, queue, record, restarted, says, sealed, send, shown,
+    sleep, stored,
 };
 use super::steer_settings::{names_its_turn, runs, settings, submit};
 use super::*;
@@ -1200,4 +1200,38 @@ async fn a_stop_that_names_no_message_is_for_what_runs() {
     assert_eq!(said["noCurrentRun"], true);
     assert_eq!(said["queuePaused"], true);
     f.close().await;
+}
+
+/// A worker thread's report to its Intern is on the Intern's computer when a
+/// person presses Stop, and the computer says that it dropped it unread. The
+/// Intern hears it all the same: it runs again, once, after what the person
+/// types next. Nobody is asked about it.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_report_a_stop_dropped_unread_is_heard_after_what_is_typed_next() {
+    // Not leased yet, taken by the computer, and on its way to the agent.
+    for given in ["sealed", "taken", "starting"] {
+        let f = idle().await;
+        restarted(&f, 1, true).await;
+        awake(&f).await;
+        let now = f.now;
+        from(&f, Origin::Report, "report", now).await;
+        drained(&f, now).await;
+        let sent = command(&f, "report").await;
+        match given {
+            "sealed" => {}
+            "taken" => execute(&f.control, &sent, &[], now).await,
+            _ => execute(&f.control, &sent, &[E::Starting], now).await,
+        }
+        let said = stop(&f, "stop", "report", now + 1).await;
+        assert_eq!(said["noCurrentRun"], false, "{given}");
+        stopped(&f, (given != "sealed").then_some(sent.as_str()), now + 2).await;
+        let left = record(&f, "report").await;
+        assert_eq!(left.attempt, 2, "{given}: it runs again");
+        assert!(!left.settled() && !left.notice_open && !left.can_retry);
+        submit(&f, "typed", "run", fixed(), now + 3).await;
+        assert_eq!(runs_dry(&f, now + 3).await, ["typed", "report"], "{given}");
+        assert_eq!(record(&f, "report").await.state, S::Finished, "{given}");
+        f.close().await;
+    }
 }
