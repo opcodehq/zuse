@@ -296,7 +296,7 @@ impl RuntimeControl {
                 sqlx::query("UPDATE zuse_rust_zapper_thread_reports SET due_at=$3 WHERE child_workspace=$1 AND command_id=$2")
                     .bind(&child)
                     .bind(&command)
-                    .bind(now + ((now - created) / 10).max(1000))
+                    .bind(now + ((now - created) / 10).clamp(1_000, 10_000))
                     .execute(&self.pool)
                     .await?;
                 return Ok(true);
