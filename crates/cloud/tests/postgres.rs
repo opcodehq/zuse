@@ -3242,6 +3242,9 @@ for line in sys.stdin:
             let (admin, pool, schema) = fixture().await;
             // The computers that store their conversation are the ones the
             // server takes messages for, as every computer created now is.
+            // Their agent is one that computers really have, with a stand-in
+            // for its program (`guest_command`): a runtime runs an accepted
+            // message only for an agent it knows, released ones included.
             let admitted = projections;
             if admitted {
                 for sql in [
@@ -3284,7 +3287,7 @@ for line in sys.stdin:
                 config["commandDeliveryMode"] = json!(zuse_protocol::cloud_task_commands::MODE);
                 config["rustCommandAdmissionVersion"] =
                     json!(zuse_protocol::cloud_task_commands::VERSION);
-                config["agent"] = json!("mock");
+                config["agent"] = json!("claude");
                 config["agentConnectionId"] = json!("connection-bob");
                 config["agentConnectionOwnerId"] = json!("user-bob");
                 // Creation gives every computer the key its conversation is sealed with.
@@ -3296,7 +3299,7 @@ for line in sys.stdin:
                     .unwrap();
             }
             sqlx::query("UPDATE api_cloud_workspaces SET runtime_boot_token_hash=$1,runtime_boot_token_expires_at=$2,request_config=$3 WHERE workspace_id='ws-bob'").bind(hash).bind(now+120000).bind(config).execute(&pool).await.unwrap();
-            let mut intent = json!({"commandId":"original-launch","turnId":"original-turn","title":"Guest launch","agent":"mock","model":"fixture","permissions":[],"runtimeMode":"approval-required"});
+            let mut intent = json!({"commandId":"original-launch","turnId":"original-turn","title":"Guest launch","agent":if admitted { "claude" } else { "mock" },"model":"fixture","permissions":[],"runtimeMode":"approval-required"});
             // The server accepts an admitted computer's first message itself;
             // the launch the runtime adopts carries none.
             let mut admission = intent.clone();
@@ -3364,7 +3367,7 @@ for line in sys.stdin:
             }
             let control = Arc::new(control);
             if admitted {
-                let release = json!({"harnesses":[{"agent":"mock","catalog":{"id":"mock","name":"Mock","defaultModel":"fixture","models":[{"id":"fixture","label":"Fixture"}]}}]});
+                let release = json!({"harnesses":[{"agent":"claude","catalog":{"id":"claude-code","name":"Claude Code","defaultModel":"fixture","models":[{"id":"fixture","label":"Fixture"}]}}]});
                 control
                     .admit_acceptance_computer("ws-bob", &admission, &release, now)
                     .await
@@ -3646,6 +3649,21 @@ for line in sys.stdin:
         assert!(!zuse_cloud_runtime::supervisor::retryable(&error));
         api.finish().await;
     }
+    /// Answers every message with the reply the runtime's own test agent gives.
+    const STAND_IN_AGENT: &str = r#"#!/usr/bin/env python3
+import json,sys
+if '--version' in sys.argv:
+ print('2.1.228');sys.exit(0)
+for line in sys.stdin:
+ m=json.loads(line)
+ if m.get('type')=='control_request':
+  print(json.dumps({'type':'control_response','response':{'subtype':'success','request_id':m['request_id'],'response':{'models':[{'value':'fixture','displayName':'Fixture'}],'commands':[]}}}),flush=True)
+ elif m.get('type')=='user':
+  reply='Cloud runtime fixture reply'
+  print(json.dumps({'type':'stream_event','event':{'type':'content_block_delta','delta':{'type':'text_delta','text':reply}}}),flush=True)
+  print(json.dumps({'type':'result','subtype':'success','result':reply,'usage':{'input_tokens':1,'output_tokens':1},'session_id':'fixture-agent-session'}),flush=True)
+  break
+"#;
     fn guest_command(
         api: &GuestApi,
         directory: &std::path::Path,
@@ -3656,7 +3674,15 @@ for line in sys.stdin:
         let binary = std::env::var_os("ZUSE_CLOUD_TEST_GUEST_BIN")
             .expect("Set ZUSE_CLOUD_TEST_GUEST_BIN to the built zuse-cloud-runtime executable");
         let mut command = tokio::process::Command::new(binary);
+        let agent = directory.with_extension("agent");
+        if !agent.exists() {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::write(&agent, STAND_IN_AGENT).unwrap();
+            std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
         command
+            .env("CLAUDE_CODE_EXECUTABLE", &agent)
+            .env("ANTHROPIC_API_KEY", "fixture-agent-key")
             .args([
                 "--workspace-id",
                 "ws-bob",

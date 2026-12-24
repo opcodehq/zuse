@@ -214,21 +214,12 @@ impl EngineExecutor {
                 && request.mcp.is_none(),
             "cloud_canonical_command_binding_required",
         )?;
-        // The stand-in agent is in no catalog: a runtime started for tests
-        // runs it for the computer that was created with it.
-        let stand_in = self.allow_test
-            && request.harness == Some(zuse_protocol::HarnessId::Mock)
-            && boot.extra.get("agent").and_then(serde_json::Value::as_str) == Some("mock");
-        let selected = if stand_in {
-            zuse_protocol::HarnessId::Mock
-        } else {
-            agent::resolve(&boot, request, |harness| {
-                self.core
-                    .registry
-                    .resolve(harness)
-                    .is_ok_and(|driver| driver.installed())
-            })?
-        };
+        let selected = agent::resolve(&boot, request, |harness| {
+            self.core
+                .registry
+                .resolve(harness)
+                .is_ok_and(|driver| driver.installed())
+        })?;
         let root = self
             .core
             .workspace
