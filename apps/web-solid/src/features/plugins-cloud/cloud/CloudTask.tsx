@@ -10,6 +10,7 @@ import { FRAME_PARAM } from "@/features/connection/multi/model";
 import { GlyphSpinner } from "@/ui/loaders";
 import { createMemo, For, onSettled, Show } from "solid-js";
 import { owner } from "../account";
+import { frameChat } from "./task-frame";
 import { History } from "./History";
 import { followFrameRequests } from "./pages";
 import { viewOnlyNote } from "./chat-sharing";
@@ -88,7 +89,7 @@ export function CloudTask() {
   const workspaceId = () => (view.route.kind === "cloudTask" ? view.route.workspaceId : "");
   const row = createMemo(() => cloud.workspaces.rows.find(item => item.workspaceId === workspaceId()) ?? null);
   const ended = () => !!row() && ["failed", "blocked", "deleting", "deleted"].includes(row()!.state);
-  const src = createMemo(() => frameUrl(workspaceId(), row()?.chatId ?? null));
+  const src = createMemo(() => frameUrl(workspaceId(), frameChat(row())));
   return (
     <div class="ct">
       <Show when={cloud.history.workspaceId !== workspaceId() && !ended()}>
