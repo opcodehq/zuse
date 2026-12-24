@@ -4,13 +4,16 @@ import android.os.Looper
 import androidx.test.core.app.ApplicationProvider
 import java.io.File
 import java.security.*
+import java.time.Duration
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.TimeUnit
 import javax.net.ssl.KeyManagerFactory
 import javax.net.ssl.SSLContext
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.*
-import okhttp3.*
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
 import okhttp3.mockwebserver.*
 import org.junit.*
 import org.junit.Assert.*
@@ -124,7 +127,7 @@ class LiveCloudChatTests {
 
     private fun until(what: String, each: () -> Unit = {}, condition: () -> Boolean) {
         repeat(3_000) {
-            shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(50))
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(50))
             each()
             if (condition()) return
             Thread.sleep(4)
