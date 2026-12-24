@@ -501,9 +501,9 @@ pub const ENTRIES: &[SettingEntry] = &[
     },
     SettingEntry {
         section: SettingsSection::Defaults,
-        group: "All chats on this computer",
+        group: "Sandbox",
         title: "Sandbox commands",
-        description: "Keep the commands Zuse's agent runs inside the chat's folder and off the network.",
+        description: "Keep the commands the Zuse agent runs inside the chat's folder and off the network.",
         keywords: &[
             "sandbox",
             "network",

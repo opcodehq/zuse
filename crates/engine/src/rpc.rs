@@ -6716,11 +6716,22 @@ impl EngineRpc {
                     .command_sandboxes
                     .clone()
                     .ok_or_else(|| RpcError::Failed("Command sandbox is unavailable".into()))?;
-                if method == methods::SET_COMMAND_SANDBOX {
-                    sandboxes.change(&parse_params(params)?).map_err(failed)?;
-                }
-                let chats = self.workspace.read_chats().map_err(failed)?;
-                let status = tokio::task::spawn_blocking(move || sandboxes.status(&chats))
+                let chat = if method == methods::SET_COMMAND_SANDBOX {
+                    let change: zuse_protocol::command_sandbox::CommandSandboxChange =
+                        parse_params(params)?;
+                    sandboxes.change(change.enabled).map_err(failed)?;
+                    None
+                } else {
+                    let query: zuse_protocol::command_sandbox::CommandSandboxQuery =
+                        parse_params(params)?;
+                    query.chat_id
+                };
+                let intern = chat.is_some_and(|chat| {
+                    self.interns
+                        .as_ref()
+                        .is_some_and(|interns| interns.runs_chat(&chat))
+                });
+                let status = tokio::task::spawn_blocking(move || sandboxes.status(intern))
                     .await
                     .map_err(|error| RpcError::Failed(error.to_string()))?;
                 RpcReply::value(&status)
@@ -6730,8 +6741,8 @@ impl EngineRpc {
             methods::GET_COMMAND_SANDBOX => {
                 RpcReply::value(&zuse_protocol::command_sandbox::CommandSandboxStatus {
                     enabled: true,
-                    unavailable: zuse_harness::processes::sandbox::support().err(),
-                    introduce: false,
+                    unavailable: Some(zuse_protocol::command_sandbox::SandboxUnavailable::System),
+                    intern: false,
                 })
             }
             methods::GET_WORKTREE_SETTINGS => RpcReply::value(&self.repos.worktree_settings()),

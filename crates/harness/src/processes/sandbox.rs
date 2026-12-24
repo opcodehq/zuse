@@ -4,15 +4,19 @@
 //!
 //! The rules are the same on both. Everything on the computer stays readable.
 //! Writes are limited to the policy's roots. With the network off, a command
-//! can still listen and reach this computer over TCP, and nothing else.
+//! can still listen and reach this computer over TCP, and nothing else. Zuse's
+//! own ports stay closed either way.
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(any(target_os = "macos", test))]
 mod macos;
+mod own_ports;
+pub mod reachable;
 mod report;
 mod roots;
 pub use report::{Blocked, RUN_AGAIN, SandboxGrant, SandboxReport};
-pub use roots::workspace_roots;
+pub(crate) use roots::real;
+pub use roots::{checkout_roots, workspace_roots};
 use serde::{Deserialize, Serialize};
 use std::{
     io,
@@ -41,10 +45,37 @@ pub struct SandboxPolicy {
     pub writable_roots: Vec<PathBuf>,
     #[serde(default)]
     pub allow_network: bool,
-    /// Zuse's own ports on this computer. Its local API can start terminals
-    /// and change this very setting, so they stay closed with the network on.
+    /// Ports that stay closed with the network on: Zuse's own, whose API can
+    /// start terminals and change this very setting.
     #[serde(default)]
     pub closed_ports: Vec<u16>,
+    /// The process whose listening ports are closed even when they open after
+    /// the command started. Only Linux can ask while a command runs.
+    #[serde(default)]
+    pub zuse: Option<u32>,
+    /// No connections at all, not even to this computer.
+    #[serde(default)]
+    pub isolated: bool,
+}
+
+/// Why this computer cannot sandbox commands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unavailable {
+    /// This Linux was built or started without Landlock.
+    Landlock,
+    /// The system has a sandbox, and did not let Zuse start it.
+    Refused,
+    /// Zuse knows no sandbox for this operating system.
+    System,
+}
+impl std::fmt::Display for Unavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Landlock => "This Linux was built without Landlock, which the sandbox needs.",
+            Self::Refused => "This computer did not let Zuse start its command sandbox.",
+            Self::System => "This operating system has no command sandbox Zuse can use.",
+        })
+    }
 }
 
 /// Shared temporary folders every toolchain expects to write.
@@ -61,20 +92,25 @@ impl SandboxPolicy {
         Self {
             mode: SandboxMode::WorkspaceWrite,
             writable_roots,
-            allow_network: false,
-            closed_ports: vec![],
+            ..Self::default()
         }
     }
     pub fn read_only() -> Self {
         Self {
             mode: SandboxMode::ReadOnly,
-            writable_roots: vec![],
-            allow_network: false,
-            closed_ports: vec![],
+            ..Self::default()
         }
     }
     pub fn is_enabled(&self) -> bool {
         self.mode != SandboxMode::Off
+    }
+    /// Close every port this process listens on. Call it in Zuse's own process
+    /// just before the command starts: browser access can open one at any time.
+    pub(crate) fn close_own_ports(&mut self) {
+        if self.is_enabled() {
+            self.closed_ports.extend(own_ports::listening());
+            self.zuse = Some(std::process::id());
+        }
     }
     /// Widen this policy by what the user allowed.
     pub fn allow(&mut self, grant: &SandboxGrant) {
@@ -177,21 +213,50 @@ pub(crate) fn build_command(
     }
 }
 
+/// A program Zuse itself runs over files a sandboxed command may have changed.
+/// It may write `roots` and connect to nothing. Add arguments and environment
+/// to the result as usual.
+pub fn confined(program: &str, roots: Vec<PathBuf>) -> io::Result<std::process::Command> {
+    let mut policy = SandboxPolicy::with_roots(roots);
+    policy.isolated = true;
+    #[cfg(target_os = "macos")]
+    {
+        let mut command = std::process::Command::new(macos::SANDBOX_EXEC);
+        command
+            .arg("-p")
+            .arg(macos::seatbelt_profile(&policy, &policy.writable()))
+            .arg("--")
+            .arg(program);
+        Ok(command)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let mut command = std::process::Command::new(program);
+        linux::confine(&mut command, &policy)?;
+        Ok(command)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        let _ = (program, policy);
+        Err(io::ErrorKind::Unsupported.into())
+    }
+}
+
 /// Whether this computer can sandbox commands, or why not. The first call
 /// starts one short command under the real rules; the answer is then kept.
-pub fn support() -> Result<(), String> {
-    static SUPPORT: OnceLock<Result<(), String>> = OnceLock::new();
-    SUPPORT.get_or_init(probe).clone()
+pub fn support() -> Result<(), Unavailable> {
+    static SUPPORT: OnceLock<Result<(), Unavailable>> = OnceLock::new();
+    *SUPPORT.get_or_init(probe)
 }
 #[cfg(target_os = "linux")]
-fn probe() -> Result<(), String> {
+fn probe() -> Result<(), Unavailable> {
     linux::probe()
 }
 #[cfg(target_os = "macos")]
-fn probe() -> Result<(), String> {
+fn probe() -> Result<(), Unavailable> {
     macos::probe()
 }
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-fn probe() -> Result<(), String> {
-    Err("This operating system has no command sandbox Zuse can use.".into())
+fn probe() -> Result<(), Unavailable> {
+    Err(Unavailable::System)
 }

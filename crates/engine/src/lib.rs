@@ -68,6 +68,7 @@ pub mod chat2_host;
 pub mod chat_runtime;
 pub use chat_runtime::{ChatRuntime, ParkedExecution};
 pub mod chat_commands;
+mod checkout_git;
 mod chat_persistence;
 mod code_reviews;
 #[cfg(unix)]
@@ -942,6 +943,10 @@ impl EngineCore {
     pub fn set_hosted_thread(&self, thread: &str) {
         self.automations.set_hosted(thread);
         self.interns.set_hosted(thread);
+        // The whole computer is the sandbox: it holds this one thread and
+        // nothing of the user's besides.
+        #[cfg(unix)]
+        self.command_sandboxes.set_hosted();
     }
 
     pub fn workspace_scope(&self) -> WorkspaceScope {

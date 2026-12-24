@@ -4,7 +4,7 @@ use crate::localization::message as tr;
 use crate::{pickers::Pickers, state::AppState, theme::Theme};
 use gpui::{prelude::*, *};
 use zuse_i18n::messages as msg;
-use zuse_protocol::presentation::PermissionMode;
+use zuse_protocol::{command_sandbox::SandboxUnavailable, presentation::PermissionMode};
 
 pub struct DefaultsPage {
     state: Entity<AppState>,
@@ -14,7 +14,7 @@ pub struct DefaultsPage {
 }
 impl DefaultsPage {
     pub fn new(state: Entity<AppState>, cx: &mut Context<Self>) -> Self {
-        crate::command_sandbox::refresh(&state, None, cx);
+        crate::command_sandbox::refresh(&state, None, None, cx);
         let picker = cx.new(|cx| Pickers::new_for_defaults(state.clone(), cx));
         cx.observe(&picker, |_, _, cx| cx.notify()).detach();
         cx.observe_global::<super::SettingsStore>(|_: &mut Self, cx| cx.notify())
@@ -41,20 +41,23 @@ impl DefaultsPage {
     }
 }
 impl DefaultsPage {
-    /// One switch for every chat on this computer, once its engine says there
-    /// is a sandbox to talk about.
-    fn command_sandbox(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<Div> {
-        let status = crate::command_sandbox::status(&self.state, None, cx)?;
+    /// One switch for every chat on this computer.
+    fn command_sandbox(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        let status = crate::command_sandbox::status(&self.state, None, None, cx);
+        let unavailable = status.as_ref().and_then(|status| status.unavailable);
+        let on = status.as_ref().is_some_and(|status| status.enabled) && unavailable.is_none();
+        let enabled =
+            status.is_some() && unavailable.is_none() && !crate::command_sandbox::saving(cx);
         let title = tr(cx, msg::settings::command_sandbox);
-        let on = status.enabled && status.unavailable.is_none();
-        let enabled = status.unavailable.is_none() && !crate::command_sandbox::saving(cx);
-        let description = match &status.unavailable {
-            Some(why) => format!(
-                "{} {why}",
-                tr(cx, msg::settings::command_sandbox_unavailable)
-            ),
-            None => tr(cx, msg::settings::command_sandbox_description).to_string(),
-        };
+        let description = tr(
+            cx,
+            match unavailable {
+                None => msg::settings::command_sandbox_description,
+                Some(SandboxUnavailable::Landlock) => msg::settings::command_sandbox_landlock,
+                Some(SandboxUnavailable::Refused) => msg::settings::command_sandbox_refused,
+                Some(SandboxUnavailable::System) => msg::settings::command_sandbox_system,
+            },
+        );
         let accent = theme.accent;
         let switch = div()
             .id("command-sandbox")
@@ -69,21 +72,31 @@ impl DefaultsPage {
                     .tab_index(0)
                     .focus_visible(move |style| style.border_2().border_color(accent))
                     .cursor_pointer()
+                    .on_key_down(super::general::contain_activation)
                     .on_click(cx.listener(move |page, _, _, cx| {
                         crate::command_sandbox::save(&page.state, !on, cx);
                         cx.notify();
                     }))
             });
-        Some(
-            widgets::group(theme, tr(cx, msg::settings::command_sandbox_group), "").child(
+        widgets::group(theme, tr(cx, msg::settings::command_sandbox_group), "")
+            .child(
                 widgets::section_card(theme).mt_0().child(
                     widgets::card_row(theme, true)
                         .items_start()
                         .child(details(theme, &title, &description))
-                        .child(switch),
+                        .child(
+                            div()
+                                .h(px(28.))
+                                .flex_none()
+                                .flex()
+                                .items_center()
+                                .child(switch),
+                        ),
                 ),
-            ),
-        )
+            )
+            .when_some(crate::command_sandbox::failure(cx), |group, error| {
+                group.child(widgets::error_strip(theme, error))
+            })
     }
 }
 impl Render for DefaultsPage {
@@ -166,7 +179,7 @@ impl Render for DefaultsPage {
                 )
                 .child(rows),
             )
-            .children(self.command_sandbox(&theme, cx)));
+            .child(self.command_sandbox(&theme, cx)));
         let area = div()
             .id("default-models-page")
             .size_full()

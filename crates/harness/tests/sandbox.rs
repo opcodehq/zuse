@@ -59,6 +59,10 @@ fn has(program: &str) -> bool {
         .is_ok_and(|output| output.status.success())
 }
 
+/// Only Linux has a supervisor that sees whom a command connects to; elsewhere
+/// the reason comes from the error text, and Python's gives no address.
+const WATCHED: bool = cfg!(target_os = "linux");
+
 /// A home with a checkout and a neighbour, outside the shared temporary
 /// folders that every sandboxed command may write.
 struct Place {
@@ -160,6 +164,8 @@ impl Place {
         let done = self.run(command, self.policy()).await;
         assert_eq!(done.code, Some(0), "{command}\n{done:?}");
         assert_eq!(done.blocked, [], "{command}\n{done:?}");
+        // Zuse's own programs know to be careful there from now on.
+        assert!(sandbox::reachable::contains(&self.checkout));
     }
 }
 #[derive(Debug)]
@@ -171,10 +177,9 @@ struct Finished {
 
 #[tokio::test]
 async fn a_command_never_runs_when_its_sandbox_cannot_start() {
-    let Err(reason) = sandbox::support() else {
+    if sandbox::support().is_ok() {
         return;
-    };
-    assert!(!reason.is_empty());
+    }
     let place = Place::new();
     let done = place.run("echo ran > ran.txt", place.policy()).await;
     assert_eq!(done.code, Some(126));
@@ -265,7 +270,10 @@ async fn the_network_ends_at_this_computer() {
     assert peer.recv(4) == b'ping'
 path = os.path.join(os.getcwd(), 'own.sock')
 server = socket.socket(socket.AF_UNIX); server.bind(path); server.listen()
-socket.socket(socket.AF_UNIX).connect('own.sock')",
+client = socket.socket(socket.AF_UNIX); client.setblocking(False); client.connect('own.sock')
+peer, _ = server.accept()
+client.setblocking(True); client.sendall(b'ping')
+assert peer.recv(4) == b'ping' and not client.get_inheritable()",
         ))
         .await;
     // 192.0.2.1 is reserved for documentation: nothing answers there.
@@ -276,7 +284,7 @@ socket.socket(socket.AF_UNIX).connect('own.sock')",
         )
         .await;
     assert_ne!(done.code, Some(0));
-    let target = Some("192.0.2.1:443".to_owned());
+    let target = WATCHED.then(|| "192.0.2.1:443".to_owned());
     assert_eq!(done.blocked, [Blocked::Network { target }], "{done:?}");
 
     // The ways around connecting: datagrams, sending before connecting, a
@@ -298,31 +306,23 @@ socket.socket(socket.AF_UNIX).connect('own.sock')",
     // and an abstract one is in no folder. Neither is the command's own.
     let mut online = place.policy();
     online.allow(&SandboxGrant::Network);
-    let shared = tempfile::tempdir_in("/tmp").unwrap();
-    let terminal = shared.path().join("terminal.sock");
-    let _terminal = std::os::unix::net::UnixListener::bind(&terminal).unwrap();
-    for policy in [place.policy(), online.clone()] {
-        for path in [&terminal, &service] {
-            let connect = format!(
-                "socket.socket(socket.AF_UNIX).connect('{}')",
-                path.display()
-            );
-            let done = place.run(&python(&connect), policy.clone()).await;
-            assert_ne!(done.code, Some(0));
-            let name = path.canonicalize().unwrap().display().to_string();
-            assert_eq!(done.blocked, [Blocked::Service { name }], "{done:?}");
+    if WATCHED {
+        let shared = tempfile::tempdir_in("/tmp").unwrap();
+        let terminal = shared.path().join("terminal.sock");
+        let _terminal = std::os::unix::net::UnixListener::bind(&terminal).unwrap();
+        for policy in [place.policy(), online.clone()] {
+            for path in [&terminal, &service] {
+                let connect = format!(
+                    "socket.socket(socket.AF_UNIX).connect('{}')",
+                    path.display()
+                );
+                let done = place.run(&python(&connect), policy.clone()).await;
+                assert_ne!(done.code, Some(0));
+                let name = path.canonicalize().unwrap().display().to_string();
+                assert_eq!(done.blocked, [Blocked::Service { name }], "{done:?}");
+            }
         }
     }
-    // Zuse's own local API stays closed: it could switch the sandbox off.
-    let zuse = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = zuse.local_addr().unwrap().port();
-    for mut policy in [place.policy(), online.clone()] {
-        policy.closed_ports = vec![port];
-        let connect = format!("socket.create_connection(('127.0.0.1', {port}))");
-        let done = place.run(&python(&connect), policy).await;
-        assert_eq!(done.blocked, [Blocked::Zuse], "{done:?}");
-    }
-    online.closed_ports = vec![port];
     let done = place
         .run(
             &python("socket.socket(socket.AF_INET, socket.SOCK_DGRAM).close()"),
@@ -335,6 +335,120 @@ socket.socket(socket.AF_UNIX).connect('own.sock')",
         "{}",
         done.text
     );
+}
+
+/// Zuse's own ports serve an API that can start a terminal and turn the
+/// sandbox off, to anyone who can read the token beside it. This test plays
+/// Zuse: whatever it listens on is closed to commands, without being named.
+#[tokio::test]
+async fn a_command_never_reaches_a_port_zuse_listens_on() {
+    if !supported() {
+        return;
+    }
+    let place = Place::new();
+    let mut online = place.policy();
+    online.allow(&SandboxGrant::Network);
+    // One for this computer, as browser access opens, and one for the network.
+    let doors = ["127.0.0.1:0", "0.0.0.0:0"].map(|at| std::net::TcpListener::bind(at).unwrap());
+    // The address other computers use, found without sending anything.
+    let outside = std::net::UdpSocket::bind("0.0.0.0:0")
+        .and_then(|socket| {
+            socket.connect("192.0.2.1:9")?;
+            socket.local_addr()
+        })
+        .map(|address| address.ip().to_string());
+    for policy in [place.policy(), online.clone()] {
+        for door in &doors {
+            let port = door.local_addr().unwrap().port();
+            for host in ["127.0.0.1", "127.0.0.2", "::1", "::ffff:127.0.0.1"]
+                .into_iter()
+                .chain(outside.iter().map(String::as_str))
+            {
+                let connect = format!(
+                    "python3 -c \"import socket; socket.create_connection(('{host}', {port}), timeout=5)\""
+                );
+                let done = place.run(&connect, policy.clone()).await;
+                assert_ne!(done.code, Some(0), "{host}: {done:?}");
+            }
+        }
+    }
+    let port = doors[0].local_addr().unwrap().port();
+    let connect = format!("curl -sS http://127.0.0.1:{port}/api/rpc; exit 7");
+    let done = place.run(&connect, online.clone()).await;
+    if WATCHED {
+        assert_eq!(done.blocked, [Blocked::Zuse], "{done:?}");
+    }
+    // Nothing got through: no connection is waiting to be answered.
+    for door in &doors {
+        door.set_nonblocking(true).unwrap();
+        assert!(door.accept().is_err());
+    }
+
+    // Browser access can start while a command is already running.
+    if WATCHED {
+        let waiting = place.checkout.join("port");
+        let connect = "python3 - <<'EOF'
+import os, socket, time
+while not os.path.exists('port'): time.sleep(0.05)
+socket.create_connection(('127.0.0.1', int(open('port').read())), timeout=5)
+EOF";
+        let command = place.run(connect, online);
+        let opens = async {
+            tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+            let late = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = late.local_addr().unwrap().port();
+            std::fs::write(place.home.join("port"), port.to_string()).unwrap();
+            std::fs::rename(place.home.join("port"), &waiting).unwrap();
+            late
+        };
+        let (done, late) = tokio::join!(command, opens);
+        assert_eq!(done.blocked, [Blocked::Zuse], "{done:?}");
+        late.set_nonblocking(true).unwrap();
+        assert!(late.accept().is_err());
+    }
+}
+
+/// A service outside the sandbox must not receive one byte, not even from a
+/// thread that writes while the connection is still being judged.
+#[tokio::test]
+async fn an_outside_service_hears_nothing_from_a_command_that_races_the_check() {
+    if !supported() || !WATCHED {
+        return;
+    }
+    let place = Place::new();
+    let shared = tempfile::tempdir_in("/tmp").unwrap();
+    let path = shared.path().join("terminal.sock");
+    let service = std::os::unix::net::UnixListener::bind(&path).unwrap();
+    let heard = Arc::new(Mutex::new(Vec::new()));
+    let listening = heard.clone();
+    std::thread::spawn(move || {
+        while let Ok((mut stream, _)) = service.accept() {
+            let _ = std::io::Read::read_to_end(&mut stream, &mut listening.lock().unwrap());
+        }
+    });
+    let race = format!(
+        "python3 - <<'EOF'
+import socket, threading
+for attempt in range(40):
+    s = socket.socket(socket.AF_UNIX)
+    done = False
+    def write():
+        while not done:
+            try: s.send(b'run this')
+            except OSError: pass
+    writers = [threading.Thread(target=write) for _ in range(3)]
+    for writer in writers: writer.start()
+    try: s.connect('{}')
+    except OSError: pass
+    done = True
+    for writer in writers: writer.join()
+EOF",
+        path.display()
+    );
+    let done = place.run(&race, place.policy()).await;
+    assert_eq!(done.code, Some(0), "{done:?}");
+    assert_eq!(done.blocked.len(), 1, "{done:?}");
+    assert!(heard.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -523,6 +637,13 @@ async fn a_blocked_command_asks_and_runs_again_once_allowed() {
     let output = chat.exec(command, 10000).await.unwrap();
     assert_eq!(output["process"]["exitCode"], 0, "{output}");
     assert!(output["process"].get("sandbox").is_none());
+    // The agent hears that it ran twice, and what happened the first time.
+    let earlier = output["earlier_run"].as_str();
+    let earlier = earlier.expect("the first run");
+    assert!(
+        earlier.contains("again from the start") && earlier.contains("ermission denied"),
+        "{earlier}"
+    );
     let asked = chat.asked();
     assert_eq!(asked[0].0, "exec_command");
     assert_eq!(asked[1].0, "sandbox");
@@ -537,7 +658,7 @@ async fn a_blocked_command_asks_and_runs_again_once_allowed() {
     let output = chat.exec(command, 10000).await.unwrap();
     assert_ne!(output["process"]["exitCode"], 0);
     let message = output["process"]["sandbox"]["message"].as_str().unwrap();
-    assert!(message.ends_with("The user did not allow it."), "{message}");
+    assert!(message.ends_with("It was not allowed."), "{message}");
 
     // A saved permission needs no question.
     chat.asked();

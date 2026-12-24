@@ -200,20 +200,32 @@ impl Mapper {
             .collect()
     }
 }
-/// A finished command reads as what it printed, after the reason when the
-/// sandbox stopped it. Anything else keeps its full record, which the agent
-/// always gets. Also whether the sandbox made it fail: a command may shrug off
+/// A finished command reads as what it printed, and why it ended when that was
+/// not success. The agent always gets the full record; one still running keeps
+/// it here too. Also whether the sandbox made it fail: a command may shrug off
 /// what it was refused.
 fn command_output(text: &str) -> Option<(String, bool)> {
     let output: Value = serde_json::from_str(text).ok()?;
     let printed = output["text"].as_str()?.trim_end();
-    let code = output["process"]["exitCode"].as_i64();
-    let Some(why) = output["process"]["sandbox"]["message"].as_str() else {
-        return (code == Some(0) && !printed.is_empty()).then(|| (printed.into(), false));
+    let process = &output["process"];
+    let code = process["exitCode"].as_i64();
+    let sandbox = process["sandbox"]["message"].as_str();
+    let why = match (sandbox, process["status"].as_str(), code) {
+        (Some(why), ..) => why.to_owned(),
+        (None, Some("running"), _) => return None,
+        (None, _, Some(0)) if printed.is_empty() => "No output.".into(),
+        (None, _, Some(0)) => String::new(),
+        (None, _, Some(code)) => format!("Exit code {code}."),
+        (None, Some("timed_out"), _) => "Stopped: it ran out of time.".into(),
+        (None, Some("output_limit"), _) => "Stopped: it printed too much.".into(),
+        (None, Some(_), _) => "Stopped before it finished.".into(),
+        (None, None, _) => return None,
     };
-    // The reason must survive the length limit on what the transcript keeps.
-    let shown = format!("{why}\n\n{printed}");
-    Some((shown.trim_end().into(), code.is_some_and(|code| code != 0)))
+    // The reason comes first to survive the length limit on what the
+    // transcript keeps.
+    let shown = format!("{why}\n\n{printed}").trim().to_owned();
+    let blocked = sandbox.is_some() && code.is_some_and(|code| code != 0);
+    Some((shown, blocked))
 }
 fn tool(name: &str, input: Value) -> ToolCall {
     let text = |key: &str| input[key].as_str().unwrap_or_default().to_owned();
@@ -292,16 +304,28 @@ mod tests {
                 true
             )
         );
-        assert_eq!(
-            command_output(r#"{"process":{"exitCode":0},"text":"ok\n"}"#),
-            Some(("ok".into(), false))
-        );
-        for kept in [
-            r#"{"process":{"exitCode":2},"text":"no"}"#,
-            r#"{"process":{"status":"running","exitCode":null},"text":"..."}"#,
+        for (record, shown) in [
+            (
+                r#"{"process":{"status":"exited","exitCode":0},"text":"ok\n"}"#,
+                "ok",
+            ),
+            (
+                r#"{"process":{"status":"exited","exitCode":0},"text":""}"#,
+                "No output.",
+            ),
+            (
+                r#"{"process":{"status":"exited","exitCode":2},"text":"no\n"}"#,
+                "Exit code 2.\n\nno",
+            ),
+            (
+                r#"{"process":{"status":"timed_out","exitCode":null},"text":"half"}"#,
+                "Stopped: it ran out of time.\n\nhalf",
+            ),
         ] {
-            assert_eq!(command_output(kept), None);
+            assert_eq!(command_output(record), Some((shown.into(), false)));
         }
+        let running = r#"{"process":{"status":"running","exitCode":null},"text":"..."}"#;
+        assert_eq!(command_output(running), None);
         assert_eq!(command_output("plain text"), None);
     }
 }

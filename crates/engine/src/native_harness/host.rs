@@ -160,9 +160,10 @@ impl NativeCallbacks for Callbacks {
             id: format!("{}:{}", context.agent_id, context.call_id),
             header: "Permission".into(),
             question: if request.tool == sandboxed::TOOL {
-                [&request.input["reason"], &request.input["command"]]
-                    .map(|text| text.as_str().unwrap_or_default())
-                    .join("\n")
+                let (title, reason) =
+                    crate::command_sandbox::prompt(&request.input).unwrap_or_default();
+                let command = request.input["command"].as_str().unwrap_or_default();
+                format!("{title}\n{reason}\n{command}")
             } else {
                 format!(
                     "Allow {}?\n{}",

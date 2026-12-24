@@ -9,14 +9,13 @@ use std::{
 /// folder. Configuration, credentials and installed programs beside those
 /// caches stay read-only.
 pub fn workspace_roots(cwd: &Path, env: &BTreeMap<String, String>) -> Vec<PathBuf> {
-    let mut roots = vec![cwd.to_owned()];
-    roots.extend(worktree_git(cwd));
+    let mut roots = checkout_roots(cwd);
     let set = |name: &str| {
         env.get(name)
             .filter(|value| !value.is_empty())
             .map(PathBuf::from)
     };
-    let home = set("HOME");
+    let home = set("HOME").map(real);
     let below = |path: &str| home.as_ref().map(|home| home.join(path));
     if let Some(cargo) = set("CARGO_HOME").or_else(|| below(".cargo")) {
         roots.extend(cargo_caches(&cargo));
@@ -35,9 +34,23 @@ pub fn workspace_roots(cwd: &Path, env: &BTreeMap<String, String>) -> Vec<PathBu
     ];
     roots.extend(folders.into_iter().flatten().filter(|folder| {
         // A variable pointing at the whole home folder is not a cache.
+        let folder = real(folder.to_path_buf());
         folder.is_absolute() && !home.as_ref().is_some_and(|home| home.starts_with(folder))
     }));
     roots
+}
+
+/// The checkout, and what Git keeps for it elsewhere.
+pub fn checkout_roots(cwd: &Path) -> Vec<PathBuf> {
+    let mut roots = vec![cwd.to_owned()];
+    roots.extend(worktree_git(cwd));
+    roots
+}
+
+/// Where a folder really is: a home folder can be reached through a link, and
+/// blocked writes are reported by their real path.
+pub(crate) fn real(folder: PathBuf) -> PathBuf {
+    std::fs::canonicalize(&folder).unwrap_or(folder)
 }
 
 /// Cargo's downloads and their locks. The locks sit directly in Cargo's home,

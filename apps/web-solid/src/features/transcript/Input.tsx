@@ -183,7 +183,7 @@ function Permission(props: { question: Question; remaining: number; onAnswer: (l
         <Show when={props.remaining > 1}><span class="t-badge">+{props.remaining - 1} more</span></Show>
       </div>
       <Show when={prompt().reason}>{(reason) => <div class="t-permission-reason">{reason()}</div>}</Show>
-      <Show when={plan()} fallback={<div class="t-permission-detail" tabindex={0}>{text()[1]}</div>}>
+      <Show when={plan()} fallback={<Show when={text()[1]}><div class="t-permission-detail" tabindex={0}>{text()[1]}</div></Show>}>
         {(markdown) => (
           <div class="t-permission-plan" tabindex={0} aria-label="Plan">
             <Markdown text={markdown()} live={false} />

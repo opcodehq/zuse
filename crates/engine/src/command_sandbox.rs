@@ -1,30 +1,31 @@
 //! This computer's command sandbox: its setting, what it can do, and what
 //! each chat already allowed. The harness enforces it; the access level of
 //! the chat decides how strictly.
-use crate::{EngineError, now_ms, sessions::SessionsEngine};
+use crate::{EngineError, sessions::SessionsEngine};
 use serde::{Deserialize, Serialize};
 use std::{
     io::Write,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError},
+    sync::{
+        Arc, Mutex, OnceLock, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 use zuse_harness::{
     native_tools::sandboxed::SavedGrant,
-    processes::{SandboxGrant, sandbox},
+    processes::{
+        SandboxGrant,
+        sandbox::{self, Unavailable},
+    },
 };
 use zuse_protocol::{
-    Chat, HarnessId, SandboxLevel,
-    command_sandbox::{CommandSandboxChange, CommandSandboxStatus, TOOL},
+    command_sandbox::{CommandSandboxStatus, SandboxUnavailable, TOOL},
     permission::{PermissionRule, RuleEffect},
 };
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Serialize, Deserialize)]
 struct Saved {
     enabled: bool,
-    /// When this computer first ran with the sandbox. Older chats changed.
-    since: i64,
-    introduced: bool,
 }
 
 type Grants = Box<dyn Fn(&str, &str) -> Vec<SavedGrant> + Send + Sync>;
@@ -33,44 +34,29 @@ type Grants = Box<dyn Fn(&str, &str) -> Vec<SavedGrant> + Send + Sync>;
 pub struct CommandSandboxes(Arc<Inner>);
 struct Inner {
     path: PathBuf,
-    saved: Mutex<Saved>,
+    enabled: Mutex<bool>,
+    hosted: AtomicBool,
     grants: OnceLock<Grants>,
 }
 
 impl CommandSandboxes {
     pub fn open(data_dir: &Path) -> Self {
         let path = data_dir.join("command-sandbox.json");
-        let read = std::fs::read(&path)
+        let saved = std::fs::read(&path)
             .ok()
             .and_then(|bytes| serde_json::from_slice(&bytes).ok());
-        let known = read.is_some();
-        let sandboxes = Self(Arc::new(Inner {
+        sandbox::reachable::remember_in(data_dir.join("command-sandbox-folders.json"));
+        Self(Arc::new(Inner {
             path,
-            saved: Mutex::new(read.unwrap_or(Saved {
-                enabled: true,
-                since: now_ms(),
-                introduced: false,
-            })),
+            enabled: Mutex::new(saved.is_none_or(|saved: Saved| saved.enabled)),
+            hosted: AtomicBool::new(false),
             grants: OnceLock::new(),
-        }));
-        if !known && let Err(error) = sandboxes.save(&sandboxes.saved()) {
-            tracing::warn!(%error, "command sandbox setting could not be saved");
-        }
-        sandboxes
+        }))
     }
-    fn saved(&self) -> MutexGuard<'_, Saved> {
-        self.0.saved.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-    fn save(&self, saved: &Saved) -> Result<(), EngineError> {
-        let parent = self.0.path.parent().expect("settings have a data folder");
-        std::fs::create_dir_all(parent)?;
-        let mut file = tempfile::NamedTempFile::new_in(parent)?;
-        serde_json::to_writer(&mut file, saved)
-            .map_err(|error| EngineError::Other(error.to_string()))?;
-        file.flush()?;
-        file.persist(&self.0.path)
-            .map_err(|error| EngineError::Io(error.error))?;
-        Ok(())
+    /// This is a cloud computer, isolated as a whole. It has no setting, and
+    /// its commands need the network to do anything there.
+    pub(crate) fn set_hosted(&self) {
+        self.0.hosted.store(true, Ordering::Release);
     }
 
     /// Saved permissions live with the chat's other approval rules.
@@ -90,44 +76,50 @@ impl CommandSandboxes {
             .unwrap_or_default()
     }
 
+    fn enabled(&self) -> bool {
+        !self.0.hosted.load(Ordering::Acquire)
+            && *self
+                .0
+                .enabled
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+    }
     /// Whether commands are sandboxed at the levels that call for it. Checking
     /// the computer starts a process the first time, so not on an async thread.
     pub(crate) fn active(&self) -> bool {
-        self.saved().enabled && sandbox::support().is_ok()
+        self.enabled() && sandbox::support().is_ok()
     }
 
-    pub fn status(&self, chats: &[Chat]) -> CommandSandboxStatus {
-        let unavailable = sandbox::support().err();
-        let saved = self.saved().clone();
+    /// `intern` when the question is about a chat an Intern runs.
+    pub fn status(&self, intern: bool) -> CommandSandboxStatus {
         CommandSandboxStatus {
-            introduce: saved.enabled
-                && !saved.introduced
-                && unavailable.is_none()
-                && chats.iter().any(|chat| changed(chat, saved.since)),
-            enabled: saved.enabled,
-            unavailable,
+            enabled: self.enabled(),
+            unavailable: sandbox::support().err().map(|why| match why {
+                Unavailable::Landlock => SandboxUnavailable::Landlock,
+                Unavailable::Refused => SandboxUnavailable::Refused,
+                Unavailable::System => SandboxUnavailable::System,
+            }),
+            intern,
         }
     }
 
-    pub fn change(&self, change: &CommandSandboxChange) -> Result<(), EngineError> {
-        let mut current = self.saved();
-        let mut next = current.clone();
-        next.enabled = change.enabled.unwrap_or(next.enabled);
-        // Someone who found the setting knows about it.
-        next.introduced |= change.introduced || change.enabled.is_some();
-        self.save(&next)?;
-        *current = next;
+    pub fn change(&self, enabled: bool) -> Result<(), EngineError> {
+        let mut current = self
+            .0
+            .enabled
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let parent = self.0.path.parent().expect("settings have a data folder");
+        std::fs::create_dir_all(parent)?;
+        let mut file = tempfile::NamedTempFile::new_in(parent)?;
+        serde_json::to_writer(&mut file, &Saved { enabled })
+            .map_err(|error| EngineError::Other(error.to_string()))?;
+        file.flush()?;
+        file.persist(&self.0.path)
+            .map_err(|error| EngineError::Io(error.error))?;
+        *current = enabled;
         Ok(())
     }
-}
-
-/// Whether the sandbox changed what this chat's commands may do.
-fn changed(chat: &Chat, since: i64) -> bool {
-    !chat.archived
-        && chat.created_at.timestamp_millis() < since
-        && chat.config.as_ref().is_some_and(|config| {
-            config.harness == HarnessId::Zuse && config.sandbox != SandboxLevel::DangerFullAccess
-        })
 }
 
 /// What this chat or its project allows for good. The chat's own rule for the
@@ -159,17 +151,28 @@ fn allowed(mut rules: Vec<PermissionRule>, cwd: &str) -> Vec<SavedGrant> {
         .collect()
 }
 
-/// How an approval for `input` reads: a title, and why it is being asked.
+/// How an approval for `input` reads: a title, and why it is being asked. The
+/// command already ran up to where it was blocked, so say it starts over, and
+/// what a saved answer covers beside it.
 pub(crate) fn prompt(input: &serde_json::Value) -> Option<(String, String)> {
     let grant: SandboxGrant = serde_json::from_value(input.clone()).ok()?;
-    let title = match grant {
-        SandboxGrant::Network => "Allow network access?",
-        SandboxGrant::Write { .. } => "Allow writing here?",
-        SandboxGrant::Unsandboxed => "Run without the sandbox?",
+    let (title, covers) = match grant {
+        SandboxGrant::Network => (
+            "Allow network access?",
+            " Allowing it for the chat lets every command here use the network.",
+        ),
+        SandboxGrant::Write { .. } => (
+            "Allow writing to this folder?",
+            " Allowing it for the chat lets every command here write there.",
+        ),
+        SandboxGrant::Unsandboxed => ("Run without the sandbox?", ""),
     };
+    let blocked = input["reason"].as_str().unwrap_or_default();
     Some((
         title.into(),
-        input["reason"].as_str().unwrap_or_default().into(),
+        format!("{blocked} If you allow it, the command runs again from the start.{covers}")
+            .trim_start()
+            .into(),
     ))
 }
 
@@ -177,26 +180,39 @@ pub(crate) fn prompt(input: &serde_json::Value) -> Option<(String, String)> {
 mod tests {
     use super::*;
 
-    fn chat(harness: &str, access: &str, created: &str) -> Chat {
-        serde_json::from_value(serde_json::json!({
-            "id": "c", "deviceId": "d", "archived": false, "createdAt": created,
-            "config": {"harness": harness, "sandbox": access}
-        }))
-        .unwrap()
-    }
-
     #[test]
     fn the_setting_starts_on_and_survives_a_restart() {
         let dir = tempfile::tempdir().unwrap();
         let sandboxes = CommandSandboxes::open(dir.path());
-        assert!(sandboxes.status(&[]).enabled);
-        let off = CommandSandboxChange {
-            enabled: Some(false),
-            introduced: false,
-        };
-        sandboxes.change(&off).unwrap();
+        assert!(sandboxes.status(false).enabled);
+        sandboxes.change(false).unwrap();
         assert!(!sandboxes.active());
-        assert!(!CommandSandboxes::open(dir.path()).status(&[]).enabled);
+        assert!(!CommandSandboxes::open(dir.path()).status(false).enabled);
+    }
+
+    #[test]
+    fn a_cloud_computer_runs_commands_as_before() {
+        let dir = tempfile::tempdir().unwrap();
+        let sandboxes = CommandSandboxes::open(dir.path());
+        sandboxes.set_hosted();
+        assert!(!sandboxes.active() && !sandboxes.status(false).enabled);
+    }
+
+    #[test]
+    fn a_prompt_says_what_it_grants_and_that_the_command_starts_over() {
+        let ask = |input| prompt(&input).unwrap();
+        let (title, reason) = ask(serde_json::json!({
+            "allow": "network", "command": "npm ci", "reason": "The sandbox blocked it."
+        }));
+        assert_eq!(title, "Allow network access?");
+        assert!(reason.contains("again from the start") && reason.contains("every command"));
+        let (title, reason) = ask(serde_json::json!({
+            "allow": "write", "path": "/shared", "reason": "The sandbox blocked it."
+        }));
+        assert!(title.contains("folder") && reason.contains("again from the start"));
+        // Leaving the sandbox is for this command alone, saved or not.
+        let (_, reason) = ask(serde_json::json!({"allow": "unsandboxed", "command": "docker ps"}));
+        assert!(!reason.contains("every command"));
     }
 
     #[test]
@@ -237,32 +253,5 @@ mod tests {
             rules.remove("p", "c", &rule.id).unwrap();
         }
         assert!(saved("c", "/work").is_empty());
-    }
-
-    #[test]
-    fn only_older_chats_it_changed_are_introduced_and_only_once() {
-        let since = now_ms();
-        let old = "2020-01-01T00:00:00Z";
-        assert!(changed(&chat("zuse", "workspace-write", old), since));
-        assert!(!changed(&chat("zuse", "danger-full-access", old), since));
-        assert!(!changed(&chat("codex", "workspace-write", old), since));
-        let new = "2999-01-01T00:00:00Z";
-        assert!(!changed(&chat("zuse", "workspace-write", new), since));
-
-        let dir = tempfile::tempdir().unwrap();
-        let sandboxes = CommandSandboxes::open(dir.path());
-        let chats = [chat("zuse", "workspace-write", old)];
-        // Nothing changed on a computer that cannot sandbox commands.
-        assert_eq!(
-            sandboxes.status(&chats).introduce,
-            sandbox::support().is_ok()
-        );
-        let seen = CommandSandboxChange {
-            enabled: None,
-            introduced: true,
-        };
-        sandboxes.change(&seen).unwrap();
-        let status = CommandSandboxes::open(dir.path()).status(&chats);
-        assert!(status.enabled && !status.introduce);
     }
 }

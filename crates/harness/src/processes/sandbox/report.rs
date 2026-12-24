@@ -1,13 +1,17 @@
 //! Turns a refusal into something a person can act on: what the sandbox
 //! blocked, and the smallest permission that would let it through.
 //!
-//! Refused connections are known exactly on Linux. Refused writes are read
-//! from the command's own error text, and only reported when the path really
+//! Refused connections are known exactly on Linux, and read from the command's
+//! error text elsewhere. Refused writes are read from that text too, and only
+//! reported when the path really
 //! is outside the sandbox and this user could otherwise write it, so ordinary
 //! permission errors are never blamed on the sandbox.
 use super::{SandboxMode, SandboxPolicy};
 use serde::{Deserialize, Serialize};
-use std::path::{Component, Path, PathBuf};
+use std::{
+    net::SocketAddr,
+    path::{Component, Path, PathBuf},
+};
 
 /// Follows a report about a command nobody is waiting for any more.
 pub const RUN_AGAIN: &str = "Run the same command again to ask the user to allow it.";
@@ -80,6 +84,18 @@ impl Blocked {
             }
         }
     }
+    /// The same for a prompt, which shows the folder by itself.
+    pub fn summary(&self) -> String {
+        match self {
+            Self::Write { path } => match path.file_name() {
+                Some(name) => {
+                    format!("The sandbox blocked a write to {}.", name.to_string_lossy())
+                }
+                None => self.describe(),
+            },
+            _ => self.describe(),
+        }
+    }
     /// The narrowest permission that covers this. Opening the whole home
     /// folder for one file in it would undo the sandbox for every later
     /// command, so that asks about the one command instead.
@@ -115,15 +131,18 @@ impl SandboxReport {
         (!blocked.is_empty()).then_some(Self { blocked, message })
     }
     /// `output` is the end of what the command printed, `refused` the
-    /// connections the supervisor turned down.
+    /// connections the supervisor turned down, or `None` where it cannot see
+    /// them.
     pub(crate) fn explain(
         policy: &SandboxPolicy,
         cwd: &Path,
         exit_code: Option<i32>,
         output: &str,
-        refused: Vec<String>,
+        refused: Option<Vec<String>>,
     ) -> Option<Self> {
         let failed = exit_code != Some(0);
+        let watched = refused.is_some();
+        let refused = refused.unwrap_or_default();
         let mut blocked = Vec::new();
         let (zuse, refused): (Vec<_>, Vec<_>) =
             refused.into_iter().partition(|target| target == ZUSE);
@@ -141,7 +160,25 @@ impl SandboxReport {
         let lines: Vec<&str> = output.lines().collect();
         let mut denied = false;
         let mut named = false;
+        let mut unreachable = None;
         for (index, line) in lines.iter().enumerate() {
+            let before = &lines[index.saturating_sub(4)..index];
+            if !watched
+                && failed
+                && let Some(target) = failed_connection(line, before)
+            {
+                let port = |target: &String| target.rsplit_once(':')?.1.parse().ok();
+                let zuse = target
+                    .as_ref()
+                    .and_then(port)
+                    .is_some_and(|port| policy.closed_ports.contains(&port));
+                if zuse && blocked.is_empty() {
+                    blocked.push(Blocked::Zuse);
+                } else if unreachable.is_none() {
+                    unreachable = Some(target);
+                }
+                continue;
+            }
             if !denies(line) {
                 continue;
             }
@@ -176,7 +213,7 @@ impl SandboxReport {
                 blocked.push(Blocked::Network {
                     target: Some(target),
                 });
-            } else if failed && let Some(target) = lookup {
+            } else if failed && let Some(target) = lookup.or(unreachable) {
                 blocked.push(Blocked::Network { target });
             }
         }
@@ -233,6 +270,61 @@ fn failed_lookup(line: &str) -> Option<Option<String>> {
             .split([' ', '/', ':', '\'', '"', '(', ')'])
             .find_map(host),
     )
+}
+
+/// `Some` when this line says the system refused a connection to somewhere
+/// else, with the address when it gives one. `before` holds the lines above
+/// it: some languages only name the call there.
+fn failed_connection(line: &str, before: &[&str]) -> Option<Option<String>> {
+    let lower = line.to_ascii_lowercase();
+    // Curl leaves the reason out, so its wording has to be enough.
+    let curl = lower.contains("failed to connect to");
+    let connects = |line: &str| {
+        let line = line.to_ascii_lowercase();
+        [
+            "connect to ",
+            "connect eperm",
+            "connect eacces",
+            "connect: ",
+            "connect(",
+            "create_connection",
+            "dial tcp",
+            "tcp connect error",
+        ]
+        .iter()
+        .any(|call| line.contains(call))
+    };
+    if !curl && !(denies(line) && (connects(line) || before.iter().any(|line| connects(line)))) {
+        return None;
+    }
+    let words: Vec<&str> = line
+        .split_whitespace()
+        .map(|word| word.trim_matches(|c| matches!(c, ',' | ';' | '(' | ')' | '\'' | '"')))
+        .collect();
+    let mut address = None;
+    for (index, word) in words.iter().enumerate() {
+        let word = word.trim_end_matches(':');
+        if let Ok(found) = word.parse::<SocketAddr>() {
+            address = Some((found.ip().is_loopback(), found.to_string()));
+        } else if let [host, "port", port, ..] = &words[index..]
+            && let Ok(port) = port.trim_end_matches(':').parse::<u16>()
+        {
+            let here = *host == "localhost"
+                || host
+                    .parse::<std::net::IpAddr>()
+                    .is_ok_and(|ip| ip.is_loopback());
+            address = Some((here, format!("{host}:{port}")));
+        }
+        if address.is_some() {
+            break;
+        }
+    }
+    match address {
+        // Nobody listening there explains that better, unless it was denied.
+        Some((true, _)) if curl && !denies(line) => None,
+        Some((_, address)) => Some(Some(address)),
+        None => (!curl).then_some(None),
+    }
 }
 
 /// The files a line of error text names: quoted, or as a word with a folder.
@@ -299,7 +391,7 @@ mod tests {
     }
     fn explain(policy: &SandboxPolicy, cwd: &Path, output: &str, refused: &[&str]) -> Vec<Blocked> {
         let refused = refused.iter().map(|target| (*target).to_owned()).collect();
-        SandboxReport::explain(policy, cwd, Some(1), output, refused)
+        SandboxReport::explain(policy, cwd, Some(1), output, Some(refused))
             .map(|report| report.blocked)
             .unwrap_or_default()
     }
@@ -391,6 +483,82 @@ mod tests {
         }
         policy.allow_network = true;
         assert!(explain(&policy, &cwd, "Could not resolve host: example.com", &[]).is_empty());
+    }
+
+    #[test]
+    fn a_refused_connection_is_read_from_its_error_where_nobody_watched() {
+        let home = home();
+        let cwd = home.path().to_owned();
+        let mut policy = SandboxPolicy::workspace_write(cwd.clone());
+        policy.closed_ports = vec![4100];
+        let explain = |output: &str, watched: bool| {
+            let refused = watched.then(Vec::new);
+            SandboxReport::explain(&policy, &cwd, Some(1), output, refused)
+                .map(|report| report.blocked)
+                .unwrap_or_default()
+        };
+        for (output, target) in [
+            (
+                "Error: connect EPERM 93.184.215.14:443 - Local (undefined:undefined)",
+                Some("93.184.215.14:443"),
+            ),
+            (
+                "curl: (7) Failed to connect to 93.184.215.14 port 443 after 0 ms: Couldn't connect to server",
+                Some("93.184.215.14:443"),
+            ),
+            (
+                "ssh: connect to host 93.184.215.14 port 22: Operation not permitted",
+                Some("93.184.215.14:22"),
+            ),
+            (
+                "Get \"https://93.184.215.14\": dial tcp 93.184.215.14:443: connect: operation not permitted",
+                Some("93.184.215.14:443"),
+            ),
+            (
+                "    sock.connect(sa)\nPermissionError: [Errno 1] Operation not permitted",
+                None,
+            ),
+        ] {
+            let network = Blocked::Network {
+                target: target.map(str::to_owned),
+            };
+            assert_eq!(network.grant(None), SandboxGrant::Network);
+            assert_eq!(explain(output, false), [network], "{output}");
+        }
+        assert_eq!(
+            explain("Error: connect EPERM 127.0.0.1:4100", false),
+            [Blocked::Zuse]
+        );
+        // Nothing listens there. The sandbox had no part in it.
+        for watched in [true, false] {
+            let local = "curl: (7) Failed to connect to localhost port 3000: Connection refused";
+            assert!(explain(local, watched).is_empty());
+        }
+        let watched = "curl: (7) Failed to connect to 93.184.215.14 port 443: Timed out";
+        assert!(explain(watched, true).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_home_reached_through_a_link_is_never_offered_either() {
+        let place = home();
+        let real = std::fs::canonicalize(place.path()).unwrap().join("var");
+        std::fs::create_dir(&real).unwrap();
+        let link = place.path().join("home");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let home = crate::processes::sandbox::real(link.clone());
+        let blocked = Blocked::Write {
+            path: link.join(".profile"),
+        };
+        assert_eq!(blocked.grant(Some(&home)), SandboxGrant::Unsandboxed);
+        // Nor does a variable naming it by its real path make it a cache.
+        let env = [("HOME", &link), ("XDG_CACHE_HOME", &real)]
+            .map(|(name, path)| (name.to_owned(), path.display().to_string()));
+        let roots = crate::processes::sandbox::workspace_roots(
+            &place.path().join("work"),
+            &env.into_iter().collect(),
+        );
+        assert!(!roots.iter().any(|root| real.starts_with(root)), "{roots:?}");
     }
 
     #[test]

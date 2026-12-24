@@ -2,7 +2,6 @@ import { setView, view } from "@/core/view";
 // Default models: how new chats start (crates/ui/src/settings/defaults.rs). The composer reads the same
 // remembered defaults, so a choice here is what the next new chat offers.
 import { state } from "@/core/store";
-import { toast } from "@/ui/primitives";
 import { createEffect, createSignal, Show } from "solid-js";
 import { automaticReviewSupported, defaults, pinnedDefault, rememberHarness, type Sandbox, updateDefaults } from "@/features/composer/catalog";
 import { commandSandbox, loadCommandSandbox, saveCommandSandbox } from "@/features/composer/commandSandbox";
@@ -11,7 +10,7 @@ import { providerName } from "../harness";
 import { t } from "../i18n";
 import { ModelPicker, offeredAgents, offeredModels } from "../ModelPicker";
 import { PERMISSION_MODES } from "../prefs";
-import { Card, Group, Row, SectionTitle, Select, Switch, WarningStrip } from "../widgets";
+import { Card, ErrorStrip, Group, Row, SectionTitle, Select, Switch, WarningStrip } from "../widgets";
 
 export function Defaults() {
   const harness = () => view.preferences.defaultModel?.provider ?? null;
@@ -87,45 +86,53 @@ export function Defaults() {
   );
 }
 
-/** One switch for every chat on this computer. Hidden until the engine says it has a sandbox to talk about. */
+const UNAVAILABLE = {
+  landlock: ["settings-command_sandbox_landlock", "Not available on this computer. This Linux was built without Landlock, which the sandbox needs."],
+  refused: ["settings-command_sandbox_refused", "Not available on this computer. The system didn't let Zuse start it."],
+  system: ["settings-command_sandbox_system", "Not available on this computer. It needs macOS or Linux."],
+} as const;
+
+/** One switch for every chat on this computer. */
 function CommandSandbox() {
   const [saving, setSaving] = createSignal(false);
+  const [failure, setFailure] = createSignal<string | null>(null);
+  const status = () => commandSandbox(null);
   const title = () => t("settings-command_sandbox", "Sandbox commands");
+  const description = () => {
+    const why = status()?.unavailable;
+    if (why) {
+      const [key, text] = UNAVAILABLE[why] ?? UNAVAILABLE.system;
+      return t(key, text);
+    }
+    return t("settings-command_sandbox_description", "Keeps the Zuse agent inside the chat's folder and off the network on this computer, until you allow more. Full access is never sandboxed.");
+  };
   createEffect(() => (state.connection.kind === "connected" ? state.epoch : null), (epoch) => {
     if (epoch !== null) void loadCommandSandbox(null);
   });
   const save = async (enabled: boolean) => {
     setSaving(true);
+    setFailure(null);
     try {
       await saveCommandSandbox(enabled);
     } catch (error) {
-      toast(`Couldn't change the sandbox: ${message(error)}`, "danger");
+      setFailure(message(error));
     } finally {
       setSaving(false);
     }
   };
   return (
-    <Show when={commandSandbox(null)}>
-      {(status) => (
-        <Group title={t("settings-command_sandbox_group", "All chats on this computer")}>
-          <Card>
-            <Row
-              top
-              title={title()}
-              description={status().unavailable
-                ? `${t("settings-command_sandbox_unavailable", "Not available on this computer.")} ${status().unavailable}`
-                : t("settings-command_sandbox_description", "Keeps Zuse's agent inside the chat's folder and off the network until you allow more. Full access is never sandboxed.")}
-            >
-              <Switch
-                label={title()}
-                checked={status().enabled && !status().unavailable}
-                disabled={saving() || !!status().unavailable}
-                onChange={(enabled) => void save(enabled)}
-              />
-            </Row>
-          </Card>
-        </Group>
-      )}
-    </Show>
+    <Group title={t("settings-command_sandbox_group", "Sandbox")}>
+      <Card>
+        <Row top title={title()} description={description()}>
+          <Switch
+            label={title()}
+            checked={!!status()?.enabled && !status()?.unavailable}
+            disabled={saving() || !status() || !!status()?.unavailable}
+            onChange={(enabled) => void save(enabled)}
+          />
+        </Row>
+      </Card>
+      <Show when={failure()}>{(text) => <ErrorStrip>{text()}</ErrorStrip>}</Show>
+    </Group>
   );
 }

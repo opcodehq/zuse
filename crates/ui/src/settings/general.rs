@@ -400,7 +400,7 @@ impl ShortcutsPage {
         )
     }
 }
-fn contain_activation(event: &gpui::KeyDownEvent, _: &mut gpui::Window, cx: &mut gpui::App) {
+pub(super) fn contain_activation(event: &gpui::KeyDownEvent, _: &mut gpui::Window, cx: &mut gpui::App) {
     if matches!(event.keystroke.key.as_str(), "enter" | "space") {
         cx.stop_propagation();
     }

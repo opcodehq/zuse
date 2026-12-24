@@ -3,22 +3,22 @@ import type { Sandbox } from "./catalog";
 export interface CommandSandboxStatus {
   enabled: boolean;
   /** Why this computer cannot sandbox commands. */
-  unavailable?: string;
-  /** Older chats changed and nobody was told yet. */
-  introduce?: boolean;
+  unavailable?: "landlock" | "refused" | "system";
+  /** An Intern runs the chat asked about, so its commands have no sandbox. */
+  intern?: boolean;
 }
 
 /** crates/protocol/src/command_sandbox.rs access_description. Undefined keeps the level's ordinary line. */
 export function describeAccess(level: Sandbox, harness: string | undefined, status: CommandSandboxStatus | undefined): string | undefined {
-  if (level === "danger-full-access") return "No approvals, no sandbox.";
   // Codex brings its own sandbox, set by the same access level.
-  let sandboxed = harness === "codex";
-  if (harness === "zuse") {
-    if (!status) return undefined;
-    if (status.unavailable) return "Asks first. Sandbox unavailable.";
-    if (!status.enabled) return "Asks first. Sandbox is off.";
-    sandboxed = true;
+  const codex = harness === "codex";
+  if (!codex && (harness !== "zuse" || !status)) return undefined;
+  if (level === "danger-full-access") return "No approvals and no sandbox.";
+  if (level === "auto") return codex ? "Reviews actions in a sandbox." : undefined;
+  if (!codex && status) {
+    if (status.intern) return "Interns run without a sandbox.";
+    if (status.unavailable) return "No sandbox on this computer.";
+    if (!status.enabled) return "The sandbox is off.";
   }
-  if (level === "auto") return sandboxed ? "Reviews actions. Sandboxed." : "Reviews actions. No sandbox.";
-  return sandboxed ? "Asks first. Sandboxed." : "Asks first. No sandbox.";
+  return "Commands run in a sandbox.";
 }

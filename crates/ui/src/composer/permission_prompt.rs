@@ -175,7 +175,7 @@ impl Composer {
                             }),
                     );
             }
-        } else {
+        } else if !detail.is_empty() {
             card = card.child(
                 div()
                     .id("permission-request-detail")

@@ -141,6 +141,10 @@ pub struct ProcessOutput {
     pub next_cursor: u64,
     pub artifact: PathBuf,
     pub storage_error: bool,
+    /// What an earlier run of the same call did before the sandbox stopped it,
+    /// and that the command then ran again from the start.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub earlier_run: Option<String>,
 }
 struct Entry {
     record: Mutex<ProcessRecord>,
@@ -512,6 +516,9 @@ impl Processes {
         if self.0.closed.load(Ordering::Acquire) || context.cancel.is_cancelled() {
             return Err(Error::Interrupted);
         }
+        let mut sandbox = input.sandbox;
+        sandbox.close_own_ports();
+        sandbox::reachable::note(&sandbox).map_err(|_| Error::Storage)?;
         let spec = supervisor::Specification {
             file: input.file,
             args: input.args,
@@ -519,7 +526,7 @@ impl Processes {
             env: self.0.options.env.clone(),
             timeout_ms: input.timeout_ms,
             lease: self.0.options.directory.join(format!("{id}.lease")),
-            sandbox: input.sandbox,
+            sandbox,
         };
         let mut entries = lock(&self.0.entries);
         if self.0.closed.load(Ordering::Acquire) || context.cancel.is_cancelled() {
@@ -636,6 +643,7 @@ impl Processes {
             next_cursor: cursor + bytes.len() as u64,
             artifact: path,
             storage_error: entry.storage_error.load(Ordering::Acquire),
+            earlier_run: None,
         })
     }
     pub async fn wait(
@@ -897,6 +905,8 @@ async fn run_process(
     if policy.is_enabled() {
         let id = lock(&entry.record).id.clone();
         let end = tail_of(&artifact(&options.directory, &id)).await;
+        // Only Linux has a supervisor that sees each refused connection.
+        let refused = cfg!(target_os = "linux").then_some(refused);
         report = sandbox::SandboxReport::explain(&policy, &cwd, exit_code, &end, refused);
     }
     // All at once: whoever sees that it ended also sees why.

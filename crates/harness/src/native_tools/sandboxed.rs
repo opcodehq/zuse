@@ -13,6 +13,8 @@ pub const TOOL: &str = "sandbox";
 /// How often one call may ask and start over. Each run can reveal one more
 /// thing, and a command that keeps finding new ones should return to the agent.
 const ROUNDS: usize = 3;
+/// How much of a stopped run's output its rerun repeats to the agent.
+const EARLIER_OUTPUT: usize = 4000;
 
 /// What a host decided for commands in this chat. Hosts return `None` to run
 /// without the sandbox: it is off, or this computer has none.
@@ -21,8 +23,6 @@ pub struct CommandSandbox {
     pub roots: Vec<PathBuf>,
     /// Permissions the user saved earlier for this chat or project.
     pub allowed: Vec<SavedGrant>,
-    /// See [`SandboxPolicy::closed_ports`].
-    pub closed_ports: Vec<u16>,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SavedGrant {
@@ -66,7 +66,6 @@ impl NativeTools {
             return SandboxPolicy::read_only();
         }
         let mut policy = SandboxPolicy::with_roots(sandbox.roots);
-        policy.closed_ports = sandbox.closed_ports;
         for saved in &sandbox.allowed {
             if saved.grant != SandboxGrant::Unsandboxed || saved.command.as_deref() == Some(command)
             {
@@ -82,12 +81,13 @@ impl NativeTools {
         context: &ToolContext,
     ) -> Result<ToolOutput, Error> {
         let mut once = Vec::new();
+        let mut earlier = None;
         if let Some(report) = self.blocked_before(&command, context) {
             match self.ask(&command, &report, context).await? {
                 Some(grants) => once = grants,
                 None => {
                     return Err(Error::Tool(format!(
-                        "{} The user did not allow it, so the command was not run again.",
+                        "{} It was not allowed, so the command was not run again.",
                         report.message
                     )));
                 }
@@ -125,6 +125,16 @@ impl NativeTools {
                     // Nothing new to allow means asking again cannot help.
                     Some(grants) if grants.iter().any(|grant| !once.contains(grant)) => {
                         once.extend(grants);
+                        let printed = self
+                            .processes
+                            .output(&id, &context.agent_id, 0, EARLIER_OUTPUT)
+                            .await?;
+                        earlier = Some(format!(
+                            "This command already ran, and the sandbox stopped it: {} The user allowed that, and the command ran again from the start, so anything it did before that point happened twice. The earlier run ended with exit code {} and printed:\n{}",
+                            report.message,
+                            record.exit_code.map_or("none".into(), |code| code.to_string()),
+                            printed.text.trim_end()
+                        ));
                         continue;
                     }
                     Some(_) => {}
@@ -138,7 +148,7 @@ impl NativeTools {
                     .insert(id.clone(), (command.text.clone(), command.cwd.clone()));
             }
             let output = self
-                .process_output_with(&id, &context.agent_id, 0, 16000, declined)
+                .process_output_with(&id, &context.agent_id, 0, 16000, declined, earlier)
                 .await?;
             self.processes
                 .handoff(&id, &context.agent_id, &context.cancel)?;
@@ -191,7 +201,7 @@ impl NativeTools {
             }
             let mut input = serde_json::to_value(&grant).map_err(|_| Error::Storage)?;
             input["command"] = json!(command.text);
-            input["reason"] = json!(blocked.describe());
+            input["reason"] = json!(blocked.summary());
             let path = match &grant {
                 SandboxGrant::Write { path } => Some(path.clone()),
                 _ => None,
@@ -218,12 +228,14 @@ impl NativeTools {
         cursor: u64,
         max: usize,
         declined: bool,
+        earlier_run: Option<String>,
     ) -> Result<ToolOutput, Error> {
         let mut output = self.processes.output(id, agent, cursor, max).await?;
+        output.earlier_run = earlier_run;
         let failed = output.process.stopped_by_sandbox().is_some();
         if let Some(report) = output.process.sandbox.as_mut().filter(|_| failed) {
             let next = if declined {
-                "The user did not allow it."
+                "It was not allowed."
             } else {
                 RUN_AGAIN
             };

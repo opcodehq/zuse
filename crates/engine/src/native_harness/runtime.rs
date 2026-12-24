@@ -408,12 +408,6 @@ pub(super) async fn start(
             .as_ref()
             .is_some_and(|interns| interns.runs_chat(chat))
     });
-    let closed_ports = request
-        .mcp
-        .as_ref()
-        .and_then(|mcp| mcp.env.get("ZUSE_IPC_PORT")?.parse().ok())
-        .into_iter()
-        .collect::<Vec<u16>>();
     let engine = Engine::open_native_owned(store, options, move |directory| async move {
         let mut processes = ProcessOptions::new(root_id, directory.join("artifacts"), notice_host)?;
         processes.command_host = command_host;
@@ -451,7 +445,6 @@ pub(super) async fn start(
                             .as_deref()
                             .map(|chat| sandboxes.grants(chat, &sandbox_cwd))
                             .unwrap_or_default(),
-                        closed_ports: closed_ports.clone(),
                     })
                 }),
                 extensions,

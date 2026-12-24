@@ -358,7 +358,10 @@ impl Repos {
 
     /// Run `git <args>` (optionally under `cwd`), returning trimmed stdout.
     async fn git(&self, args: &[&str], cwd: Option<&Path>) -> Result<String, EngineError> {
-        let mut cmd = tokio::process::Command::new("git");
+        let mut cmd = match cwd {
+            Some(cwd) => crate::checkout_git::command(cwd, args, &[])?.into(),
+            None => tokio::process::Command::new("git"),
+        };
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;

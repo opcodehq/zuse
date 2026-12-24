@@ -511,6 +511,11 @@ impl crate::sessions::SessionsEngine {
             {
                 prompt.title = Some(title);
                 prompt.reason = Some(reason);
+                // The title and the reason say all there is to a network
+                // permission; a box beside them would look like its limit.
+                if let PermissionAction::Other { summary, .. } = &mut prompt.action {
+                    summary.clear();
+                }
             }
             let Some(approval) = question.approval.as_mut() else {
                 return true;

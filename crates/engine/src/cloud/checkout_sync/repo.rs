@@ -45,8 +45,18 @@ pub(crate) struct Saved {
     pub changes: Option<String>,
 }
 
+/// Only for commands that start no program a repository can name.
 fn git(dir: &Path) -> Command {
-    let mut command = Command::new("git");
+    prepared(Command::new("git"), dir)
+}
+/// `git <args>`, held to the checkout when a sandboxed command could have
+/// changed it. `writes` as in [`crate::checkout_git::command`].
+fn git_with(dir: &Path, args: &[&str], writes: &[&Path]) -> std::io::Result<Command> {
+    let mut command = prepared(crate::checkout_git::command(dir, args, writes)?, dir);
+    command.args(args);
+    Ok(command)
+}
+fn prepared(mut command: Command, dir: &Path) -> Command {
     command
         .arg("-C")
         .arg(dir)
@@ -88,9 +98,7 @@ fn run(mut command: Command) -> Result<String> {
 }
 
 pub(crate) fn git_ok(dir: &Path, args: &[&str]) -> Result<String> {
-    let mut command = git(dir);
-    command.args(args);
-    run(command)
+    run(git_with(dir, args, &[])?)
 }
 
 /// The commit `rev` names, if it does.
@@ -133,8 +141,7 @@ pub(crate) fn remote(dir: &Path) -> Option<String> {
 /// Whether tracked files differ from HEAD (staged or not). Untracked and
 /// ignored files don't count.
 pub(crate) fn has_tracked_changes(dir: &Path) -> Result<bool> {
-    let _ = git(dir)
-        .args(["update-index", "-q", "--refresh"])
+    let _ = git_with(dir, &["update-index", "-q", "--refresh"], &[])?
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status();
@@ -175,8 +182,7 @@ pub(crate) fn save(dir: &Path) -> Result<Saved> {
 }
 
 fn stash_create(dir: &Path, message: &str) -> Result<Option<String>> {
-    let _ = git(dir)
-        .args(["update-index", "-q", "--refresh"])
+    let _ = git_with(dir, &["update-index", "-q", "--refresh"], &[])?
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status();
@@ -396,9 +402,9 @@ pub(crate) fn checkpoint(
         entries.extend_from_slice(format!("160000 {oid}\t{path}\0").as_bytes());
     }
     let index = staging.path().join("index");
-    let mut child = git(dir)
+    let add = ["update-index", "--add", "-z", "--index-info"];
+    let mut child = git_with(dir, &add, &[staging.path()])?
         .env("GIT_INDEX_FILE", &index)
-        .args(["update-index", "--add", "-z", "--index-info"])
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
@@ -412,8 +418,8 @@ pub(crate) fn checkpoint(
         "Couldn't record the cloud chat's files: {}",
         String::from_utf8_lossy(&output.stderr).trim()
     );
-    let mut write_tree = git(dir);
-    write_tree.env("GIT_INDEX_FILE", &index).arg("write-tree");
+    let mut write_tree = git_with(dir, &["write-tree"], &[staging.path()])?;
+    write_tree.env("GIT_INDEX_FILE", &index);
     let tree = run(write_tree)?;
     let mut commit_tree = git(dir);
     commit_tree

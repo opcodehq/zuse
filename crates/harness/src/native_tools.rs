@@ -185,7 +185,8 @@ impl NativeTools {
         let home = match &options.processes.env {
             Some(env) => env.get("HOME").map(PathBuf::from),
             None => std::env::var_os("HOME").map(PathBuf::from),
-        };
+        }
+        .map(crate::processes::sandbox::real);
         let processes = Processes::open(options.processes).await?;
         let coordination = coordination::Coordination::new(files.root().to_owned());
         Ok(Self {
@@ -753,7 +754,7 @@ impl NativeTools {
         cursor: u64,
         max: usize,
     ) -> Result<ToolOutput, Error> {
-        self.process_output_with(id, agent, cursor, max, false)
+        self.process_output_with(id, agent, cursor, max, false, None)
             .await
     }
     async fn bounded(

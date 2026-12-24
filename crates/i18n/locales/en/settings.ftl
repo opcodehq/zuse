@@ -4085,7 +4085,9 @@ settings-keybindings_editor_custom_rule_plural0_active_sentence-plural =
        *[other] { $userRulesCount }{ " " }custom rules active.
     }
 
-settings-command_sandbox_group = All chats on this computer
+settings-command_sandbox_group = Sandbox
 settings-command_sandbox = Sandbox commands
-settings-command_sandbox_description = Keeps Zuse's agent inside the chat's folder and off the network until you allow more. Full access is never sandboxed.
-settings-command_sandbox_unavailable = Not available on this computer.
+settings-command_sandbox_description = Keeps the Zuse agent inside the chat's folder and off the network on this computer, until you allow more. Full access is never sandboxed.
+settings-command_sandbox_landlock = Not available on this computer. This Linux was built without Landlock, which the sandbox needs.
+settings-command_sandbox_refused = Not available on this computer. The system didn't let Zuse start it.
+settings-command_sandbox_system = Not available on this computer. It needs macOS or Linux.

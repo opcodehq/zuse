@@ -6,11 +6,11 @@
 //! The filter hands each one to the supervisor, which copies the address, and
 //! then makes an allowed connection itself on a duplicate of the command's own
 //! socket. The command never gets to swap the address after it was checked.
-use super::{Refused, SandboxPolicy, report::SERVICE};
+use super::{Refused, SandboxPolicy, Unavailable, report::SERVICE};
 use std::{
     ffi::CString,
     io,
-    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket},
     os::{
         fd::{AsRawFd, FromRawFd, OwnedFd, RawFd},
         unix::{ffi::OsStrExt, process::CommandExt},
@@ -79,12 +79,26 @@ pub(super) fn restrict(
     Ok(monitor)
 }
 
+/// The same for a program of Zuse's own, whose policy allows no connection:
+/// there is nothing to supervise.
+pub(super) fn confine(
+    command: &mut std::process::Command,
+    policy: &SandboxPolicy,
+) -> io::Result<()> {
+    let (rules, _) = rules(policy)?;
+    // SAFETY: as in `restrict`.
+    unsafe {
+        command.pre_exec(move || rules.apply());
+    }
+    Ok(())
+}
+
 fn rules(policy: &SandboxPolicy) -> io::Result<(Rules, Option<Monitor>)> {
     let version = landlock_version();
     if version < 1 {
         return Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "This Linux kernel has no Landlock",
+            Unavailable::Landlock.to_string(),
         ));
     }
     let mut handled = FS_READ | FS_WRITE_FILE | FS_ENTRIES;
@@ -119,14 +133,21 @@ fn rules(policy: &SandboxPolicy) -> io::Result<(Rules, Option<Monitor>)> {
         open(root);
     }
     // Even with the network allowed, some services on this computer are not.
-    let monitor = Monitor::new(policy, roots)?;
+    let monitor = (!policy.isolated)
+        .then(|| Monitor::new(policy, roots))
+        .transpose()?;
+    let connect = if policy.isolated {
+        Connect::Never
+    } else {
+        Connect::Ask
+    };
     let rules = Rules {
         handled,
         paths,
-        filter: filter(version < 3, true, policy.allow_network),
-        listener: Some(monitor.child.as_raw_fd()),
+        filter: filter(version < 3, connect, policy.allow_network),
+        listener: monitor.as_ref().map(|monitor| monitor.child.as_raw_fd()),
     };
-    Ok((rules, Some(monitor)))
+    Ok((rules, monitor))
 }
 
 fn check(result: i64) -> io::Result<i64> {
@@ -176,9 +197,6 @@ impl Rules {
                 0u32,
             ))?;
             libc::close(ruleset);
-            if self.filter.is_empty() {
-                return Ok(());
-            }
             let program = libc::sock_fprog {
                 len: self.filter.len() as u16,
                 filter: self.filter.as_ptr().cast_mut(),
@@ -219,9 +237,16 @@ const fn argument(index: u32) -> u32 {
     16 + index * 8
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Connect {
+    /// The supervisor decides each one.
+    Ask,
+    Never,
+}
+
 /// The seccomp program: a list of calls, each with its own short check.
 /// Anything not named stays allowed.
-fn filter(guard_truncate: bool, guard_network: bool, online: bool) -> Vec<libc::sock_filter> {
+fn filter(guard_truncate: bool, connect: Connect, online: bool) -> Vec<libc::sock_filter> {
     const LOAD: u16 = (libc::BPF_LD | libc::BPF_W | libc::BPF_ABS) as u16;
     const AND: u16 = (libc::BPF_ALU | libc::BPF_AND | libc::BPF_K) as u16;
     const EQUAL: u16 = (libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K) as u16;
@@ -231,9 +256,6 @@ fn filter(guard_truncate: bool, guard_network: bool, online: bool) -> Vec<libc::
     const ASK: u32 = libc::SECCOMP_RET_USER_NOTIF;
     let refuse = |errno: i32| libc::SECCOMP_RET_ERRNO | errno as u32;
     let op = |code: u16, k: u32, jt: u8, jf: u8| libc::sock_filter { code, jt, jf, k };
-    if !guard_truncate && !guard_network {
-        return vec![];
-    }
     // Calls made through another architecture's table have other numbers.
     let mut program = vec![
         op(LOAD, ARCH, 0, 0),
@@ -254,15 +276,17 @@ fn filter(guard_truncate: bool, guard_network: bool, online: bool) -> Vec<libc::
             vec![op(RETURN, refuse(libc::EACCES), 0, 0)],
         );
     }
-    if guard_network {
-        call(libc::SYS_connect, vec![op(RETURN, ASK, 0, 0)]);
-        // io_uring connects without making the calls checked here.
-        call(
-            libc::SYS_io_uring_setup,
-            vec![op(RETURN, refuse(libc::ENOSYS), 0, 0)],
-        );
-    }
-    if guard_network && !online {
+    let decision = match connect {
+        Connect::Ask => ASK,
+        Connect::Never => refuse(libc::EACCES),
+    };
+    call(libc::SYS_connect, vec![op(RETURN, decision, 0, 0)]);
+    // io_uring connects without making the calls checked here.
+    call(
+        libc::SYS_io_uring_setup,
+        vec![op(RETURN, refuse(libc::ENOSYS), 0, 0)],
+    );
+    if !online {
         // Sockets that send without connecting first (UDP, raw, packet) stay
         // closed. That includes DNS, which could carry data out by itself.
         call(
@@ -285,23 +309,21 @@ fn filter(guard_truncate: bool, guard_network: bool, online: bool) -> Vec<libc::
             ],
         );
     }
-    if guard_network {
-        // "Fast open" connects while sending.
-        for (number, flags) in [
-            (libc::SYS_sendto, 3),
-            (libc::SYS_sendmsg, 2),
-            (libc::SYS_sendmmsg, 3),
-        ] {
-            call(
-                number,
-                vec![
-                    op(LOAD, argument(flags), 0, 0),
-                    op(BITS, libc::MSG_FASTOPEN as u32, 0, 1),
-                    op(RETURN, refuse(libc::EOPNOTSUPP), 0, 0),
-                    op(RETURN, ALLOW, 0, 0),
-                ],
-            );
-        }
+    // "Fast open" connects while sending.
+    for (number, flags) in [
+        (libc::SYS_sendto, 3),
+        (libc::SYS_sendmsg, 2),
+        (libc::SYS_sendmmsg, 3),
+    ] {
+        call(
+            number,
+            vec![
+                op(LOAD, argument(flags), 0, 0),
+                op(BITS, libc::MSG_FASTOPEN as u32, 0, 1),
+                op(RETURN, refuse(libc::EOPNOTSUPP), 0, 0),
+                op(RETURN, ALLOW, 0, 0),
+            ],
+        );
     }
     program.push(op(RETURN, ALLOW, 0, 0));
     program
@@ -371,8 +393,49 @@ pub(super) struct Monitor {
 struct Limits {
     online: bool,
     closed_ports: Vec<u16>,
+    zuse: Option<u32>,
     roots: Vec<PathBuf>,
     ssh_agent: Option<PathBuf>,
+}
+impl Limits {
+    /// Whether Zuse answers at `port` on this computer. Its ports can open
+    /// after the command started, so its process is looked at again.
+    fn is_zuse(&self, port: u16) -> bool {
+        self.closed_ports.contains(&port)
+            || self.zuse.is_some_and(|process| listens(process, port))
+    }
+}
+/// Whether `process` listens on TCP `port`.
+fn listens(process: u32, port: u16) -> bool {
+    let open = format!(":{port:04X}");
+    let sockets: Vec<String> = ["tcp", "tcp6"]
+        .iter()
+        .filter_map(|table| std::fs::read_to_string(format!("/proc/net/{table}")).ok())
+        .flat_map(|table| {
+            table
+                .lines()
+                .filter_map(|line| {
+                    // Slot, own address, other address, state (0A listens),
+                    // ... and the socket's inode tenth.
+                    let fields: Vec<_> = line.split_whitespace().collect();
+                    (fields.get(1)?.ends_with(&open) && *fields.get(3)? == "0A")
+                        .then(|| format!("socket:[{}]", fields[9]))
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    !sockets.is_empty()
+        && std::fs::read_dir(format!("/proc/{process}/fd")).is_ok_and(|open| {
+            open.flatten().any(|entry| {
+                std::fs::read_link(entry.path())
+                    .is_ok_and(|to| sockets.iter().any(|socket| to.as_os_str() == socket.as_str()))
+            })
+        })
+}
+/// Whether `ip` is one of this computer's own addresses, such as the one other
+/// computers on the same network use.
+fn assigned(ip: IpAddr) -> bool {
+    UdpSocket::bind((ip, 0)).is_ok()
 }
 impl Monitor {
     fn new(policy: &SandboxPolicy, roots: Vec<PathBuf>) -> io::Result<Self> {
@@ -393,6 +456,7 @@ impl Monitor {
                 limits: Arc::new(Limits {
                     online: policy.allow_network,
                     closed_ports: policy.closed_ports.clone(),
+                    zuse: policy.zuse,
                     roots,
                     ssh_agent: std::env::var_os("SSH_AUTH_SOCK")
                         .and_then(|path| std::fs::canonicalize(path).ok()),
@@ -550,6 +614,13 @@ fn connect(
         .into(),
     )?;
     let family = u16::from_ne_bytes([bytes[0], bytes[1]]) as i32;
+    let caller = Caller {
+        listener,
+        request: request.id,
+        process,
+        descriptor: descriptor as RawFd,
+        socket: &socket,
+    };
     match domain {
         // Without a family this ends a connection instead of making one.
         libc::AF_INET | libc::AF_INET6 if family != libc::AF_UNSPEC => {
@@ -557,7 +628,7 @@ fn connect(
                 internet(family, &bytes[..length]).ok_or_else(|| refuse(libc::EAFNOSUPPORT))?;
             let ip = target.ip().to_canonical();
             let here = ip.is_loopback() || ip.is_unspecified();
-            if here && limits.closed_ports.contains(&target.port()) {
+            if (here || limits.online && assigned(ip)) && limits.is_zuse(target.port()) {
                 let _ = refused.send(super::report::ZUSE.into());
                 return Err(refuse(libc::EACCES));
             }
@@ -573,15 +644,13 @@ fn connect(
             if name.first().is_some_and(|first| *first != 0) {
                 let end = name.iter().position(|b| *b == 0).unwrap_or(name.len());
                 return local_service(
-                    &socket,
-                    process,
+                    &caller,
                     Path::new(std::ffi::OsStr::from_bytes(&name[..end])),
                     limits,
                     refused,
                 );
             }
-            perform(&socket, &bytes[..length])?;
-            return own_service(&socket, "a local service", refused);
+            return own_service(&caller, &bytes[..length], "a local service", refused);
         }
         _ => {}
     }
@@ -602,18 +671,27 @@ fn perform(socket: &OwnedFd, address: &[u8]) -> io::Result<()> {
     .map(drop)
 }
 
+/// One process waiting for its `connect` to be answered.
+struct Caller<'a> {
+    listener: &'a OwnedFd,
+    request: u64,
+    process: u32,
+    /// The socket's number in that process, and a duplicate of it here.
+    descriptor: RawFd,
+    socket: &'a OwnedFd,
+}
+
 /// Services on this computer listen on socket files. The command may use its
 /// own; others (a container engine, the session bus, a terminal server) would
 /// act for it outside the sandbox. The network permission adds the two that
 /// connecting needs: name lookup and the SSH agent.
 fn local_service(
-    socket: &OwnedFd,
-    process: u32,
+    caller: &Caller,
     path: &Path,
     limits: &Limits,
     refused: &mpsc::Sender<String>,
 ) -> io::Result<()> {
-    let from = std::fs::read_link(format!("/proc/{process}/cwd"))?;
+    let from = std::fs::read_link(format!("/proc/{}/cwd", caller.process))?;
     let real = std::fs::canonicalize(from.join(path))?;
     let lookup = ["/run/nscd", "/run/systemd/resolve"]
         .iter()
@@ -647,16 +725,62 @@ fn local_service(
     let mut address = (libc::AF_UNIX as u16).to_ne_bytes().to_vec();
     address.extend_from_slice(handle.as_bytes());
     address.push(0);
-    perform(socket, &address)?;
     if trusted(&held) {
-        return Ok(());
+        return perform(caller.socket, &address);
     }
-    own_service(socket, &real.to_string_lossy(), refused)
+    own_service(caller, &address, &real.to_string_lossy(), refused)
 }
 
 /// The shared temporary folder also holds sockets of programs that are not
-/// sandboxed. Keep the connection only if whoever answers it is.
-fn own_service(socket: &OwnedFd, name: &str, refused: &mpsc::Sender<String>) -> io::Result<()> {
+/// sandboxed. Connect a socket the command cannot touch, look at who answers
+/// it, and only then put it in place of the command's own.
+fn own_service(
+    caller: &Caller,
+    address: &[u8],
+    name: &str,
+    refused: &mpsc::Sender<String>,
+) -> io::Result<()> {
+    let option = |socket: &OwnedFd, option: i32| -> io::Result<i32> {
+        let mut value = 0i32;
+        let mut size = size_of::<i32>() as libc::socklen_t;
+        check(
+            unsafe {
+                libc::getsockopt(
+                    socket.as_raw_fd(),
+                    libc::SOL_SOCKET,
+                    option,
+                    (&raw mut value).cast(),
+                    &raw mut size,
+                )
+            }
+            .into(),
+        )?;
+        Ok(value)
+    };
+    let kind = option(caller.socket, libc::SO_TYPE)?;
+    let flags = check(unsafe { libc::fcntl(caller.socket.as_raw_fd(), libc::F_GETFL) }.into())?;
+    let nonblocking = flags as i32 & libc::O_NONBLOCK;
+    let socket = unsafe {
+        let socket = libc::socket(libc::AF_UNIX, kind | libc::SOCK_CLOEXEC | nonblocking, 0);
+        OwnedFd::from_raw_fd(check(socket.into())? as RawFd)
+    };
+    for number in [libc::SO_PASSCRED, libc::SO_SNDBUF, libc::SO_RCVBUF] {
+        // Linux reports twice the buffer size that was asked for.
+        let buffer = number != libc::SO_PASSCRED;
+        let value = option(caller.socket, number)? / if buffer { 2 } else { 1 };
+        if value != option(&socket, number)? / if buffer { 2 } else { 1 } {
+            unsafe {
+                libc::setsockopt(
+                    socket.as_raw_fd(),
+                    libc::SOL_SOCKET,
+                    number,
+                    (&raw const value).cast(),
+                    size_of::<i32>() as libc::socklen_t,
+                );
+            }
+        }
+    }
+    perform(&socket, address)?;
     let mut peer: libc::ucred = unsafe { std::mem::zeroed() };
     let mut size = size_of::<libc::ucred>() as libc::socklen_t;
     let known = unsafe {
@@ -668,12 +792,37 @@ fn own_service(socket: &OwnedFd, name: &str, refused: &mpsc::Sender<String>) -> 
             &raw mut size,
         )
     } == 0;
-    if known && sandboxed(peer.pid) {
-        return Ok(());
+    if !known || !sandboxed(peer.pid) {
+        let _ = refused.send(format!("{SERVICE}{name}"));
+        return Err(refuse(libc::EACCES));
     }
-    unsafe { libc::shutdown(socket.as_raw_fd(), libc::SHUT_RDWR) };
-    let _ = refused.send(format!("{SERVICE}{name}"));
-    Err(refuse(libc::EACCES))
+    let info = std::fs::read_to_string(format!(
+        "/proc/{}/fdinfo/{}",
+        caller.process, caller.descriptor
+    ))?;
+    let closes = info
+        .lines()
+        .find_map(|line| line.strip_prefix("flags:"))
+        .and_then(|flags| i32::from_str_radix(flags.trim(), 8).ok())
+        .is_some_and(|flags| flags & libc::O_CLOEXEC != 0);
+    let replace = libc::seccomp_notif_addfd {
+        id: caller.request,
+        flags: libc::SECCOMP_ADDFD_FLAG_SETFD as u32,
+        srcfd: socket.as_raw_fd() as u32,
+        newfd: caller.descriptor as u32,
+        newfd_flags: if closes { libc::O_CLOEXEC as u32 } else { 0 },
+    };
+    check(
+        unsafe {
+            libc::ioctl(
+                caller.listener.as_raw_fd(),
+                libc::SECCOMP_IOCTL_NOTIF_ADDFD,
+                &raw const replace,
+            )
+        }
+        .into(),
+    )
+    .map(drop)
 }
 fn sandboxed(process: i32) -> bool {
     std::fs::read_to_string(format!("/proc/{process}/status")).is_ok_and(|status| {
@@ -701,9 +850,9 @@ fn internet(family: i32, bytes: &[u8]) -> Option<SocketAddr> {
 
 /// Start a short command under the real rules, and check the supervisor can
 /// make a connection for it. Containers and older kernels can lack either.
-pub(super) fn probe() -> Result<(), String> {
+pub(super) fn probe() -> Result<(), Unavailable> {
     if landlock_version() < 1 {
-        return Err("This Linux kernel does not include Landlock (Linux 5.13 or later).".into());
+        return Err(Unavailable::Landlock);
     }
     let attempt = || {
         let (rules, monitor) = rules(&SandboxPolicy::with_roots(vec![]))?;
@@ -729,9 +878,7 @@ pub(super) fn probe() -> Result<(), String> {
             .then_some(())
             .ok_or_else(|| io::Error::other("the test command failed"))
     };
-    attempt().map_err(|error: io::Error| {
-        format!("This computer does not let Zuse start its command sandbox ({error}).")
-    })
+    attempt().map_err(|_: io::Error| Unavailable::Refused)
 }
 
 #[cfg(test)]
@@ -751,8 +898,15 @@ mod tests {
     }
 
     #[test]
-    fn a_command_without_guards_gets_no_filter() {
-        assert!(filter(false, false, true).is_empty());
-        assert!(!filter(true, false, true).is_empty());
+    fn a_listening_port_is_found_by_the_process_that_holds_it() {
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = server.local_addr().unwrap().port();
+        assert!(listens(std::process::id(), port));
+        // The parent of a test did not open it.
+        assert!(!listens(std::os::unix::process::parent_id(), port));
+        drop(server);
+        assert!(!listens(std::process::id(), port));
+        assert!(assigned("127.0.0.1".parse().unwrap()));
+        assert!(!assigned("192.0.2.1".parse().unwrap()));
     }
 }

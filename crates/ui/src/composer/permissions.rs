@@ -188,13 +188,14 @@ impl Composer {
                 .and_then(|id| state.chats.iter().find(|chat| &chat.id == id))
                 .map(|chat| chat.device_id.clone())
                 .or_else(|| state.effective_device_id());
-            crate::command_sandbox::ensure(&self.state, device.clone(), cx);
+            let chat = state.selected_chat.clone();
+            crate::command_sandbox::ensure(&self.state, device.clone(), chat.clone(), cx);
             Some((
-                crate::command_sandbox::status(&self.state, device.clone(), cx),
-                device,
+                crate::command_sandbox::status(&self.state, device.clone(), chat.clone(), cx),
+                (device, chat),
             ))
         };
-        let device = sandbox.as_ref().map(|(_, device)| device.clone());
+        let asked = sandbox.as_ref().map(|(_, asked)| asked.clone());
         let described = {
             let harness = harness.clone();
             move |level: SandboxLevel| {
@@ -270,8 +271,10 @@ impl Composer {
                                 .position(|level| *level == selected)
                                 .unwrap_or(0);
                             this.permission_open = !this.permission_open;
-                            if let Some(device) = device.clone().filter(|_| this.permission_open) {
-                                crate::command_sandbox::refresh(&this.state, device, cx);
+                            if let Some((device, chat)) =
+                                asked.clone().filter(|_| this.permission_open)
+                            {
+                                crate::command_sandbox::refresh(&this.state, device, chat, cx);
                             }
                             window.focus(&this.permission_focus, cx);
                             cx.notify();

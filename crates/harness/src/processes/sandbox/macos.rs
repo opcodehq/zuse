@@ -1,4 +1,6 @@
 //! Seatbelt profile, applied by the system's own `sandbox-exec`.
+#[cfg(target_os = "macos")]
+use super::Unavailable;
 use super::{SandboxMode, SandboxPolicy};
 use std::path::{Path, PathBuf};
 
@@ -25,6 +27,10 @@ pub(super) fn seatbelt_profile(policy: &SandboxPolicy, roots: &[PathBuf]) -> Str
         for root in roots {
             profile.push_str(&format!("(allow file-write* (subpath {}))\n", quoted(root)));
         }
+    }
+    if policy.isolated {
+        profile.push_str("(deny network-outbound)\n");
+        return profile;
     }
     // `(local ip)` would match every outgoing connection: it describes this end
     // of it. Only the remote end says where a command connects.
@@ -57,17 +63,18 @@ pub(super) fn seatbelt_profile(policy: &SandboxPolicy, roots: &[PathBuf]) -> Str
         "(deny network-outbound (remote unix-socket (subpath \"/private/tmp/tmux-{}\")))\n",
         unsafe { libc::getuid() }
     ));
-    // The last matching rule wins.
+    // The last matching rule wins. A profile can only name this computer as
+    // `localhost`, and it has other addresses, so the port closes everywhere.
     for port in &policy.closed_ports {
         profile.push_str(&format!(
-            "(deny network-outbound (remote ip \"localhost:{port}\"))\n"
+            "(deny network-outbound (remote ip \"*:{port}\"))\n"
         ));
     }
     profile
 }
 
 #[cfg(target_os = "macos")]
-pub(super) fn probe() -> Result<(), String> {
+pub(super) fn probe() -> Result<(), Unavailable> {
     let policy = SandboxPolicy::with_roots(vec![]);
     let applied = std::process::Command::new(SANDBOX_EXEC)
         .arg("-p")
@@ -78,9 +85,7 @@ pub(super) fn probe() -> Result<(), String> {
         .stderr(std::process::Stdio::null())
         .status()
         .is_ok_and(|status| status.success());
-    applied
-        .then_some(())
-        .ok_or_else(|| "macOS refused to start its command sandbox.".into())
+    applied.then_some(()).ok_or(Unavailable::Refused)
 }
 
 #[cfg(test)]
@@ -107,6 +112,8 @@ mod tests {
         let profile = seatbelt_profile(&online, &roots);
         assert!(profile.contains(r#"(remote ip "*:*")"#) && profile.contains("mDNSResponder"));
         online.closed_ports = vec![4100];
-        assert!(seatbelt_profile(&online, &roots).ends_with("(remote ip \"localhost:4100\"))\n"));
+        assert!(seatbelt_profile(&online, &roots).ends_with("(remote ip \"*:4100\"))\n"));
+        online.isolated = true;
+        assert!(!seatbelt_profile(&online, &roots).contains("(allow network"));
     }
 }

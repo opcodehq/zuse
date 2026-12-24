@@ -68,7 +68,7 @@ fn stamp(m: &fs::Metadata) -> (u64, u64, u64, i64, i64, i64, i64, u32) {
     )
 }
 fn select(root: &Path, prefix: &str, paths: &mut Vec<String>) -> Result<()> {
-    let mut command = std::process::Command::new("git");
+    let mut command = crate::checkout_git::command(root, &["ls-files"], &[])?;
     for name in [
         "GIT_DIR",
         "GIT_WORK_TREE",

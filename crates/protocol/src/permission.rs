@@ -49,8 +49,9 @@ impl PermissionAction {
         } else {
             input
         };
-        // A sandbox permission names the command it came up in, but only
-        // covers it alone when it leaves the sandbox.
+        // A sandbox permission names the command it came up in, and is for
+        // that command alone only when it leaves the sandbox. Show what it
+        // covers.
         if tool == crate::command_sandbox::TOOL {
             match input["allow"].as_str() {
                 Some("write") => {
@@ -61,7 +62,7 @@ impl PermissionAction {
                 Some("network") => {
                     return Self::Other {
                         tool: "network".into(),
-                        summary: input["command"].as_str().unwrap_or("Network access").into(),
+                        summary: "Network access".into(),
                     };
                 }
                 _ => {}

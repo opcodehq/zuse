@@ -1,21 +1,18 @@
-// Whether a computer sandboxes the commands Zuse's own agent runs, and how the access menu says so.
+// Whether a computer sandboxes the commands the Zuse agent runs, and how the access menu says so.
 // The engine decides and enforces; crates/protocol/src/command_sandbox.rs holds the same wording for desktop.
 import { onConnected, rpc } from "@/core/connection";
 import { M } from "@/core/methods";
 import { state } from "@/core/store";
-import { navigate } from "@/core/view";
-import { toast } from "@/ui/primitives";
 import { createStore } from "solid-js";
 import { describeAccess, type CommandSandboxStatus } from "./commandSandboxText";
 
 const [sandboxes, setSandboxes] = createStore<Record<string, CommandSandboxStatus>>({});
 const loading = new Set<string>();
 
-const isLocal = (device: string | null | undefined) => !device || device === state.localDeviceId;
-const key = (device: string | null | undefined) => (isLocal(device) ? "local" : device!);
-const target = (device: string | null | undefined) => (isLocal(device) ? {} : { targetDeviceId: device });
-const store = (device: string | null | undefined, status: CommandSandboxStatus) =>
-  setSandboxes(draft => { draft[key(device)] = status; });
+type Id = string | null | undefined;
+const isLocal = (device: Id) => !device || device === state.localDeviceId;
+const LOCAL = "local ";
+const key = (device: Id, chat?: Id) => `${isLocal(device) ? LOCAL : `${device} `}${chat ?? ""}`;
 
 onConnected(() => {
   loading.clear();
@@ -23,17 +20,20 @@ onConnected(() => {
 });
 
 /** Undefined until the computer answered, and for one that cannot say. */
-export const commandSandbox = (device: string | null | undefined): CommandSandboxStatus | undefined => sandboxes[key(device)];
+export const commandSandbox = (device: Id, chat?: Id): CommandSandboxStatus | undefined => sandboxes[key(device, chat)];
 export const accessDescription = describeAccess;
 
-export async function loadCommandSandbox(device: string | null | undefined) {
-  const id = key(device);
+/** The answer can depend on the chat: an Intern's has no sandbox. */
+export async function loadCommandSandbox(device: Id, chat?: Id) {
+  const id = key(device, chat);
   if (loading.has(id)) return;
   loading.add(id);
   try {
-    const status = await rpc.call<CommandSandboxStatus>(M.GET_COMMAND_SANDBOX, target(device));
-    store(device, status);
-    if (status.introduce) await introduce(device);
+    const status = await rpc.call<CommandSandboxStatus>(M.GET_COMMAND_SANDBOX, {
+      ...(chat ? { chatId: chat } : {}),
+      ...(isLocal(device) ? {} : { targetDeviceId: device }),
+    });
+    setSandboxes(draft => { draft[id] = status; });
   } catch {
     // An older engine has no sandbox to report; the menu keeps its ordinary wording.
   } finally {
@@ -41,15 +41,10 @@ export async function loadCommandSandbox(device: string | null | undefined) {
   }
 }
 
-/** Chats from before the sandbox now use it. Said once per computer, whichever client gets there first. */
-async function introduce(device: string | null | undefined) {
-  store(device, await rpc.call<CommandSandboxStatus>(M.SET_COMMAND_SANDBOX, { introduced: true, ...target(device) }));
-  toast("Commands in your existing chats now run in a sandbox, unless the chat has full access.", "default", {
-    label: "Settings",
-    run: () => navigate({ kind: "settings", section: "defaults" }),
-  });
-}
-
 export async function saveCommandSandbox(enabled: boolean) {
-  store(null, await rpc.call<CommandSandboxStatus>(M.SET_COMMAND_SANDBOX, { enabled }));
+  const status = await rpc.call<CommandSandboxStatus>(M.SET_COMMAND_SANDBOX, { enabled });
+  setSandboxes(draft => {
+    for (const id of Object.keys(draft)) if (id.startsWith(LOCAL)) draft[id] = { ...draft[id], enabled: status.enabled };
+    draft[key(null)] = status;
+  });
 }

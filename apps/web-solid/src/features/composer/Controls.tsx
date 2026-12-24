@@ -104,12 +104,13 @@ export function AccessPicker() {
   const unavailable = (level: Sandbox) => (level === "auto" && !automaticReviewSupported(r().harness) ? "Not available for this agent" : null);
   const cloud = () => !!openCloud || cloudTarget();
   const device = () => selectedChat()?.deviceId ?? targetDeviceId();
-  createEffect(() => (cloud() || state.connection.kind !== "connected" ? null : { device: device(), epoch: state.epoch }), (target) => {
-    if (target) void loadCommandSandbox(target.device);
+  const chat = () => selectedChat()?.id;
+  createEffect(() => (cloud() || state.connection.kind !== "connected" ? null : { device: device(), chat: chat(), epoch: state.epoch }), (target) => {
+    if (target) void loadCommandSandbox(target.device, target.chat);
   });
-  const described = (level: Sandbox) => (cloud() ? undefined : accessDescription(level, r().harness, commandSandbox(device()))) ?? ACCESS[level].description;
+  const described = (level: Sandbox) => (cloud() ? undefined : accessDescription(level, r().harness, commandSandbox(device(), chat()))) ?? ACCESS[level].description;
   return (
-    <DropdownMenu placement="top-start" gutter={8} modal={false} onOpenChange={(open) => { if (open && !cloud()) void loadCommandSandbox(device()); }}>
+    <DropdownMenu placement="top-start" gutter={8} modal={false} onOpenChange={(open) => { if (open && !cloud()) void loadCommandSandbox(device(), chat()); }}>
       <DropdownMenu.Trigger
         class="cmp-key"
         data-tone={r().sandbox === "danger-full-access" ? "warning" : r().sandbox === "auto" ? "accent" : undefined}
