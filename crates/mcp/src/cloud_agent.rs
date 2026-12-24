@@ -130,7 +130,7 @@ async fn run(zuse: &Zuse, args: Args) -> anyhow::Result<Value> {
         },
         "create_thread" => {
             let request_id = required(&args.command_id, "command_id (stable creation key)")?;
-            let result=request(zuse,workspace,Action::CreateThread{request_id:request_id.clone(),prompt:required(&args.text,"text")?,branch:args.branch,intern:None}).await
+            let result=request(zuse,workspace,Action::CreateThread{request_id:request_id.clone(),prompt:required(&args.text,"text")?,branch:args.branch,intern:None,model:None,reasoning:None}).await
                 .with_context(||format!("Reconcile creation before retrying command_id={request_id}; reuse identical input"))?;
             return Ok(json!({"commandId":request_id,"thread":result}));
         }
