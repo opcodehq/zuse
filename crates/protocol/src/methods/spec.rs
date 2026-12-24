@@ -1066,9 +1066,7 @@ pub const METHODS: &[Method] = &[
     m(MERGE_PULL_REQUEST_STACK)
         .device()
         .feature("pull request stack merged"),
-    m(ADD_TO_MERGE_QUEUE)
-        .device()
-        .feature("merge queue joined"),
+    m(ADD_TO_MERGE_QUEUE).device().feature("merge queue joined"),
     m(REMOVE_FROM_MERGE_QUEUE).device(),
     m(WATCH_PULL_REQUEST_FLOWS).device().versioned_stream(),
     m(CLOUD_TASK_COMMAND)
