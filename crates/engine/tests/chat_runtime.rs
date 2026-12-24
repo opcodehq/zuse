@@ -1093,7 +1093,7 @@ impl Harness for StayingHarness {
     }
 }
 
-/// INVARIANT SILENT-9: a chat says it works before the agent gets the message.
+/// INVARIANT SILENT-10: a chat says it works before the agent gets the message.
 /// Said after, "working" hid the question the agent asked at once, which a
 /// shutdown then cancelled, and could outlast a turn that had already ended.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
