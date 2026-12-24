@@ -920,6 +920,7 @@ impl SessionDoc {
                 Some(ValueOrContainer::Value(LoroValue::String(id))) if id.as_str() == row_id
             )
         };
+        let writing = self.writing();
         let messages = self.doc.get_list("messages");
         for i in (0..messages.len()).rev() {
             let Some(ValueOrContainer::Container(Container::Map(entry))) = messages.get(i) else {
@@ -938,7 +939,7 @@ impl SessionDoc {
                 {
                     part.insert("undone", undone)?;
                     part.insert("canUndo", can_undo)?;
-                    self.doc.commit();
+                    self.commit(writing);
                     return Ok(true);
                 }
             }
