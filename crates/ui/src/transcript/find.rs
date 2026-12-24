@@ -8,6 +8,8 @@ use zuse_viewport::input::{Changed, ShiftSubmitted, Submitted, TextInput};
 
 /// How far the bar reaches below the titlebar.
 const FIND_BAR_CLEARANCE_PX: f32 = 36.0;
+/// Frames a match gets to be painted after moving to it.
+const SETTLE_FRAMES: u8 = 4;
 
 pub(super) struct FindBar {
     input: Entity<TextInput>,
@@ -225,8 +227,8 @@ impl Transcript {
             // The text reads differently once rendered: the message itself
             // is still the place to open.
             self.begin_scroll_navigation();
-            self.list.scroll_to_reveal_item(row_ix);
-            cx.notify();
+            self.scroll_to_row(row_ix);
+            Self::draw_again(cx);
         }
     }
 
@@ -350,14 +352,24 @@ impl Transcript {
         };
         self.unfold_row(row_ix);
         self.begin_scroll_navigation();
-        self.list.scroll_to_reveal_item(row_ix);
-        // That only brings the row on screen: it can still be under the titlebar or
-        // the composer, or be taller than the window.
+        if self.list.bounds_for_item(row_ix).is_none() {
+            self.scroll_to_row(row_ix);
+        }
+        // Where the match itself is shows once its row is painted.
         chat_find::take_active_bounds();
         if let Some(find) = self.find.as_mut() {
-            find.settle = 3;
+            find.settle = SETTLE_FRAMES;
         }
         Self::draw_again(cx);
+    }
+
+    /// Put a row at the top. The list's own reveal adds up row heights, and rows
+    /// that were never on screen have none yet.
+    fn scroll_to_row(&self, row_ix: usize) {
+        self.list.scroll_to(ListOffset {
+            item_ix: row_ix,
+            offset_in_item: px(-self.own_send_inset(row_ix)),
+        });
     }
 
     /// Ask for another frame; a plain notify while drawing would be dropped.
@@ -382,14 +394,23 @@ impl Transcript {
             let bottom =
                 view.bottom() - px(self.bottom_clearance + Theme::TRANSCRIPT_FADE_BAND + 8.0);
             if found.top() < top || found.bottom() > bottom {
-                // A third of the way down leaves room to read what led to it.
+                // A third of the way down leaves room to read what led to it. Rows
+                // further above than the overdraw have no height to scroll by.
+                let lead = (view.size.height / 3.).min(px(OVERDRAW_PX - 20.));
                 self.list
-                    .scroll_by(found.top() - top.max(view.top() + view.size.height / 3.));
+                    .scroll_by(found.top() - top.max(view.top() + lead));
                 Self::draw_again(cx);
             }
             return;
         }
         find.settle -= 1;
+        let row_ix = find.active.and_then(|ix| find.matches.get(ix));
+        // Not on screen after a full frame, whatever the list thought.
+        if find.settle + 2 == SETTLE_FRAMES
+            && let Some(row_ix) = row_ix.map(|found| found.row_ix)
+        {
+            self.scroll_to_row(row_ix);
+        }
         Self::draw_again(cx);
     }
 
