@@ -213,3 +213,156 @@ async fn slack_waits_for_the_servers_retry_and_never_sends_again() {
     drop(slack);
     finish(admin, pool, schema).await;
 }
+
+/// Two requests of one thread, both sent to the chat and waiting for their
+/// results; the chat's transcript key.
+async fn two_requests(slack: &Slack) -> ([String; 2], String) {
+    link(slack).await;
+    launched_chat(slack).await;
+    ingress(slack, MENTION).await;
+    let follow_up = task_reply("U_ADA", "Also the docs", "1793296901.000001", "Ev_SECOND");
+    for _ in 0..3 {
+        step(slack, "Ev_MENTION").await;
+    }
+    ingress(slack, &follow_up).await;
+    for _ in 0..3 {
+        step(slack, "Ev_SECOND").await;
+    }
+    let messages = accepted(&slack.pool).await;
+    let runtime = slack.app.runtime.clone().unwrap();
+    let data = runtime.command_data_key(CHAT.0, &bob()).await.unwrap();
+    let key = data["encodedKey"].as_str().unwrap().to_owned();
+    ([messages[0].1.clone(), messages[1].1.clone()], key)
+}
+/// The attempt at `message` as its computer last reported it.
+async fn reported(
+    pool: &PgPool,
+    message: &str,
+    kind: &str,
+    state: &str,
+    code: Option<&str>,
+    at: (i64, Option<i64>),
+) {
+    let command = format!("run-{message}");
+    sqlx::query(
+        "INSERT INTO zuse_rust_mailboxes(workspace_id) VALUES('ws-bob') ON CONFLICT DO NOTHING",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO zuse_rust_task_command_execution(workspace_id,command_id,session_id,message_id,fingerprint,state,error_code,presentation_ciphertext,created_at,updated_at,started_at,finished_at) VALUES('ws-bob',$1,'session-bob',$2,'fixture',$3,$4,'',1,1,$5,$6) ON CONFLICT(workspace_id,command_id) DO UPDATE SET state=$3,error_code=$4,finished_at=$6")
+        .bind(&command).bind(message).bind(state).bind(code).bind(at.0).bind(at.1).execute(pool).await.unwrap();
+    sqlx::query("INSERT INTO zuse_rust_mailbox_commands(workspace_id,command_id,workspace_sequence,revision,lane,fingerprint,envelope,envelope_bytes,state,accepted_at,updated_at) VALUES('ws-bob',$1,(SELECT coalesce(max(workspace_sequence),0)+1 FROM zuse_rust_mailbox_commands),1,'fixture','fixture',$2,1,'applied',2,2) ON CONFLICT(workspace_id,command_id) DO NOTHING")
+        .bind(&command)
+        .bind(json!({"kind":format!("zuse.session.{kind}"),"sessionId":CHAT.1}))
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE zuse_rust_task_command_queue SET state='claimed',claimed_command_id=$2 WHERE message_id=$1")
+        .bind(message).bind(&command).execute(pool).await.unwrap();
+}
+
+/// SLACK-27: a person sends a waiting request now, and it joins the turn of
+/// the one before it. Nothing restarted and nothing is sent again: when the
+/// turn ends, each request gets one post, and the thread the answer once.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn two_requests_in_one_turn_are_answered_once() {
+    let (admin, pool, schema, mut slack, calls) = fixture().await;
+    let ([first, second], key) = two_requests(&slack).await;
+    let sent = accepted(&pool).await;
+    assert_eq!(sent.len(), 2);
+    let transcript =
+        json!([{"id":first,"role":"user","parts":[],"createdAt":1,"deviceId":"runtime"}]);
+    let head = |results: Value| results.as_object().unwrap().clone();
+
+    // Joined: both are in the turn that runs, and nobody hears anything yet.
+    reported(&pool, &first, "run", "running", None, (10, None)).await;
+    reported(&pool, &second, "steer", "running", None, (20, None)).await;
+    publish_head(
+        &mut slack,
+        CHAT.0,
+        CHAT.1,
+        &key,
+        1,
+        transcript.clone(),
+        head(json!({})),
+    )
+    .await;
+    for event in ["Ev_MENTION", "Ev_SECOND"] {
+        step(&slack, event).await;
+        assert_eq!(phase(&pool, event).await, "poll");
+    }
+    assert!(posts(&calls).is_empty());
+
+    // The turn ends, for both of them.
+    reported(&pool, &first, "run", "completed", None, (10, Some(30))).await;
+    reported(&pool, &second, "steer", "completed", None, (20, Some(30))).await;
+    let answer = "Looking at the test.\nFixed the test and the docs.";
+    let results = json!({
+        &first: {"completedAt":30,"text":answer,"status":"completed"},
+        &second: {"completedAt":30,"text":"Fixed the test and the docs.","status":"completed"},
+    });
+    publish_head(
+        &mut slack,
+        CHAT.0,
+        CHAT.1,
+        &key,
+        2,
+        transcript,
+        head(results),
+    )
+    .await;
+    // Whichever looks first.
+    for event in ["Ev_SECOND", "Ev_MENTION", "Ev_SECOND", "Ev_MENTION"] {
+        step(&slack, event).await;
+    }
+    for event in ["Ev_MENTION", "Ev_SECOND"] {
+        assert_eq!(phase(&pool, event).await, "done");
+    }
+    let mut posted = posts(&calls);
+    posted.sort();
+    assert_eq!(
+        posted,
+        [
+            "Answered together with another message in this thread.",
+            answer
+        ]
+    );
+    assert_eq!(accepted(&pool).await, sent, "neither was sent again");
+    drop(slack);
+    finish(admin, pool, schema).await;
+}
+
+/// SLACK-27: an older computer reports a request interrupted when another
+/// message joins its turn. Nothing restarted, so nobody is told so. A request
+/// its computer really cut off is still told that.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_request_another_message_joined_on_an_older_computer_never_reads_as_a_restart() {
+    for joined in [true, false] {
+        let (admin, pool, schema, slack, calls) = fixture().await;
+        let ([first, second], _) = two_requests(&slack).await;
+        let sent = accepted(&pool).await;
+        let cut_off = Some("turn-interrupted");
+        reported(&pool, &first, "run", "cancelled", cut_off, (10, Some(20))).await;
+        // Joined: the other one's report follows. Cut off together: it had
+        // joined before.
+        let started = if joined { 20 } else { 15 };
+        reported(&pool, &second, "steer", "running", None, (started, None)).await;
+        for _ in 0..2 {
+            step(&slack, "Ev_MENTION").await;
+        }
+        assert_eq!(phase(&pool, "Ev_MENTION").await, "done");
+        let told = if joined {
+            crate::runtime::messages::legacy::JOINED
+        } else {
+            crate::intern_chat::INTERRUPTED
+        };
+        assert_eq!(posts(&calls), [told]);
+        assert!(!crate::runtime::messages::legacy::JOINED.contains("restart"));
+        assert_eq!(accepted(&pool).await, sent, "never sent again");
+        drop(slack);
+        finish(admin, pool, schema).await;
+    }
+}

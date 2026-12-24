@@ -144,11 +144,6 @@ impl Publisher {
         db.execute_batch(
             "CREATE TABLE IF NOT EXISTS zuse_task_execution_acted(command_id TEXT PRIMARY KEY,acted INTEGER NOT NULL);",
         )?;
-        // Which attempt at its message a command is, as the server said, for
-        // this computer's log lines. Its own table, like `acted`.
-        db.execute_batch(
-            "CREATE TABLE IF NOT EXISTS zuse_task_execution_attempt(command_id TEXT PRIMARY KEY,attempt INTEGER NOT NULL);",
-        )?;
         // Turns this computer started itself that the server has not been
         // told of yet ([`Self::announce`]).
         db.execute_batch(
@@ -180,9 +175,9 @@ impl Publisher {
             lost.into_iter()
                 .partition(|(_, session, _, message, state)| {
                     state == "waiting-input"
-                        && message.is_some()
-                        && core.chat_runtime.carried_question_message(session).as_ref()
-                            == message.as_ref()
+                        && message.as_ref().is_some_and(|message| {
+                            core.chat_runtime.carries_question_of(session, message)
+                        })
                 });
         for (command, ..) in &carried {
             db.execute(
@@ -419,12 +414,6 @@ impl Publisher {
             "INSERT INTO zuse_task_execution_acted VALUES(?1,0)",
             [&payload.command_id],
         )?;
-        if let Some(attempt) = binding.attempt {
-            tx.execute(
-                "INSERT OR REPLACE INTO zuse_task_execution_attempt VALUES(?1,?2)",
-                params![payload.command_id, attempt],
-            )?;
-        }
         self.append_tx(
             &tx,
             &payload.command_id,
@@ -1208,23 +1197,17 @@ fn event_of(state: ExecutionState) -> Option<Event> {
     }
 }
 /// Log one event of the message `command` is an attempt at, with the field
-/// names every hop uses (`zuse_message_trace::line`). A command that is no
-/// message's logs nothing, and nothing here can fail a report.
+/// names every hop uses (`zuse_message_trace::line`). The server's lines say
+/// which attempt a command is; the command id joins the two. A command that is
+/// no message's logs nothing, and nothing here can fail a report.
 fn trace_tx(tx: &rusqlite::Transaction<'_>, command: &str, event: Event, code: Option<&str>) {
-    if let Some((workspace, session, message, attempt)) = traced_tx(tx, command) {
-        let mut ids = Ids::new(&workspace, &session, &message).command(command);
-        if let Some(attempt) = attempt {
-            ids = ids.attempt(attempt);
-        }
+    if let Some((workspace, session, message)) = traced_tx(tx, command) {
+        let ids = Ids::new(&workspace, &session, &message).command(command);
         zuse_message_trace::line::emit(event, ids, code, None);
     }
 }
-/// The message a command's log lines are about, and which attempt at it the
-/// server said this is. `None`: the command carries no message.
-fn traced_tx(
-    tx: &rusqlite::Transaction<'_>,
-    command: &str,
-) -> Option<(String, String, String, Option<i32>)> {
+/// The message a command's log lines are about. `None`: it carries none.
+fn traced_tx(tx: &rusqlite::Transaction<'_>, command: &str) -> Option<(String, String, String)> {
     let (workspace, session, message) = tx
         .query_row(
             "SELECT workspace_id,session_id,message_id FROM zuse_task_execution_progress WHERE command_id=?1",
@@ -1232,14 +1215,7 @@ fn traced_tx(
             |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?)),
         )
         .ok()?;
-    let attempt = tx
-        .query_row(
-            "SELECT attempt FROM zuse_task_execution_attempt WHERE command_id=?1",
-            [command],
-            |r| r.get(0),
-        )
-        .ok();
-    Some((workspace, session, message?, attempt))
+    Some((workspace, session, message?))
 }
 fn execution_report(fact: &Fact) -> (ExecutionState, Option<&'static str>) {
     match fact.state {
@@ -2734,12 +2710,8 @@ mod trace_tests {
         tx.execute_batch("CREATE TABLE zuse_task_execution_progress(command_id TEXT PRIMARY KEY,workspace_id TEXT,session_id TEXT,message_id TEXT);INSERT INTO zuse_task_execution_progress VALUES('control','w','s',NULL),('run','w','s','m');").unwrap();
         trace_tx(&tx, "control", Event::Started, None);
         trace_tx(&tx, "run", Event::Failed, Some("stalled"));
-        // A line names the attempt the server said the command is; one from
-        // a server that says none, or a store without the table, names none.
         assert_eq!(traced_tx(&tx, "control"), None);
-        let run = |attempt| Some(("w".into(), "s".into(), "m".into(), attempt));
-        assert_eq!(traced_tx(&tx, "run"), run(None));
-        tx.execute_batch("CREATE TABLE zuse_task_execution_attempt(command_id TEXT PRIMARY KEY,attempt INTEGER NOT NULL);INSERT INTO zuse_task_execution_attempt VALUES('run',3);").unwrap();
-        assert_eq!(traced_tx(&tx, "run"), run(Some(3)));
+        let run = Some(("w".into(), "s".into(), "m".into()));
+        assert_eq!(traced_tx(&tx, "run"), run);
     }
 }

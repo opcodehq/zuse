@@ -23,7 +23,7 @@ mod accept;
 mod accept_lint;
 mod act;
 pub(in crate::runtime) mod held;
-mod legacy;
+pub(crate) mod legacy;
 mod promote;
 mod read;
 mod reference;

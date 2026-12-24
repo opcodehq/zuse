@@ -1,8 +1,8 @@
 //! What computers from older releases are sent: one from before the server
 //! accepted messages is never brought back, and one that reads commands
 //! strictly gets nothing it does not know.
-use super::asset_release::{DISK, SESSION, WS, access, execute, run, upload};
-use super::message_record::{attempt, drain, idle, progress, queue, restarted, sealed, send};
+use super::asset_release::{SESSION, WS, access, execute, run, upload};
+use super::message_record::{drain, idle, in_turn, progress, queue, restarted, sealed, send};
 use super::*;
 use crate::runtime::messages::refusal;
 use zuse_protocol::cloud_lifecycle::Action;
@@ -121,7 +121,7 @@ struct StrictSession {
     created_at: i64,
 }
 
-/// MSG-30: every kind of command this server seals for a computer that named
+/// SKEW-12: every kind of command this server seals for a computer that named
 /// none of the newer capabilities is one its runtime reads. The released
 /// runtimes themselves are run against this server in CI (cloud.yml).
 #[tokio::test]
@@ -161,23 +161,7 @@ async fn a_runtime_that_reads_commands_strictly_reads_every_command_it_is_sent()
         .unwrap();
 
     // Into its running turn: a message that joins it, an answer and a Stop.
-    let running = w::Progress {
-        command_id: "run:file".into(),
-        fingerprint: attempt(&f, "run:file").await["fingerprint"]
-            .as_str()
-            .unwrap()
-            .into(),
-        storage_incarnation_id: DISK.into(),
-        revision: 3,
-        state: E::Running,
-        turn_id: Some("turn-1".into()),
-        error_code: None,
-        acted: None,
-    };
-    f.control
-        .task_command_progress(WS, "runtime-fixture", &running, now)
-        .await
-        .unwrap();
+    in_turn(&f, "run:file", 3, E::Running, "turn-1", now).await;
     for (command, action) in [
         (
             "join",
@@ -204,8 +188,8 @@ async fn a_runtime_that_reads_commands_strictly_reads_every_command_it_is_sent()
         &f,
         "run:file",
         4,
-        E::Cancelled,
-        Some("turn-interrupted"),
+        E::OutcomeUnknown,
+        Some("runtime-process-lost"),
         now,
     )
     .await

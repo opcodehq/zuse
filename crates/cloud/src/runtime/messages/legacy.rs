@@ -15,6 +15,8 @@
 //! then `accept_tx` or the queue. Replies keep the acceptance JSON those apps
 //! read ([`repeat`] for a message sent again); pinned by
 //! `crates/protocol/fixtures/messages/legacy-0.29.4.json`.
+//!
+//! One rule here is about computers instead: [`another_joined`].
 use super::*;
 use std::borrow::Cow;
 use zuse_protocol::cloud_task_commands::Input;
@@ -264,4 +266,20 @@ impl RuntimeControl {
         }
         Ok(result)
     }
+}
+
+/// Told in a chat app when a computer on a runtime up to 0.29.4 reported the request
+/// interrupted although only another message joined it.
+pub(crate) const JOINED: &str = "Another message joined this request while the agent was working on it. Open the chat in Zuse to see the answer.";
+
+/// Whether `command` ended because another message joined its turn, which went
+/// on. Runtimes up to 0.29.4 report the message that was joined interrupted;
+/// that is no restart and must not read as one.
+pub(crate) async fn another_joined(
+    pool: &sqlx::PgPool,
+    workspace: &str,
+    command: &str,
+) -> Result<bool, ApiError> {
+    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM zuse_rust_task_command_execution e JOIN zuse_rust_task_command_execution j ON j.workspace_id=e.workspace_id AND j.session_id=e.session_id JOIN zuse_rust_mailbox_commands c ON c.workspace_id=j.workspace_id AND c.command_id=j.command_id WHERE e.workspace_id=$1 AND e.command_id=$2 AND e.state='cancelled' AND c.envelope->>'kind'='zuse.session.steer' AND c.accepted_at<=e.finished_at AND j.started_at>=e.finished_at)")
+        .bind(workspace).bind(command).fetch_one(pool).await?)
 }

@@ -396,6 +396,29 @@ def worker_runs():
                for line in log.read_text(errors="replace").splitlines()) if log.exists() else 0
 
 
+# The flows in which a message joins a running turn, and nobody presses Stop.
+JOINS = ("11", "14", "17")
+EVENT = re.compile(r'message event event="?(\w+)"? .*?\bref=(\w+) .*?\bcode="?([\w-]*)"?')
+
+
+def server_log():
+    log = STATE / "api.log"
+    return log.stat().st_size if log.exists() else 0
+
+
+def unfinished(since):
+    """The messages started since `since` that did not finish, by Reference,
+    each with what the server recorded of it. A message another one joined
+    ends as their turn does; the screen looks right either way."""
+    with (STATE / "api.log").open("rb") as log:
+        log.seek(since)
+        text = re.sub(r"\x1b\[[0-9;]*m", "", log.read().decode(errors="replace"))
+    events = {}
+    for event, ref, code in EVENT.findall(text):
+        events.setdefault(ref, []).append(f"{event} {code}".strip())
+    return {ref: seen for ref, seen in events.items() if "started" in seen and "finished" not in seen}
+
+
 def test_of(flow):
     return FLOWS[int(flow.removesuffix(DISK_SLEEP))]
 
@@ -471,7 +494,7 @@ def run_here(flows, args, timings):
             env = gate_environment(target)
             known = swept()
             for flow in group:
-                before = worker_runs()
+                before, since = worker_runs(), server_log()
                 result, seconds, log = run_flow(binary, flow, env, args.attempts)
                 rows.append((flow, test_of(flow), result, seconds, detail(result, log)))
                 # An Intern that does not read its thread's result asks for
@@ -479,6 +502,9 @@ def run_here(flows, args, timings):
                 if flow == "7" and result == "passed" and (runs := worker_runs() - before) != 1:
                     rows[-1] = (flow, test_of(flow), "failed", seconds,
                                 f"one task ran {runs} worker threads; expected exactly 1")
+                if flow in JOINS and result == "passed" and (left := unfinished(since)):
+                    rows[-1] = (flow, test_of(flow), "failed", seconds,
+                                f"messages that started and did not finish: {left}")
                 # Whatever the flow saw, some other flow's agent was stopped.
                 if crossed := swept() - known:
                     known |= crossed
