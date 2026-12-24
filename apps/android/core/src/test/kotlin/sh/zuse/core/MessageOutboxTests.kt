@@ -24,14 +24,17 @@ class MessageOutboxTests {
         /** "lose": nothing arrives. "drop": it arrives and the reply is lost. A status, "garbage", or "refuse:reason", with "/asset id" for a file it no longer has. */
         val script = java.util.concurrent.ConcurrentLinkedQueue<String>()
         @Volatile var down = false
+        /** The chat's settings as a read of its records has them; null while that read fails. */
+        @Volatile var settings: String? = "null"
 
         fun answer(method: String, path: String, body: String?): CloudAnswer? {
             if (method == "GET") {
                 asked += "GET"
                 if (down) return null
+                val settings = settings ?: return CloudAnswer(503, "{}")
                 val ids = path.substringAfter("ids=", "").substringBefore("&").split(",")
                 val records = states.filterKeys { it in ids }.map { """{"messageId":"${it.key}","sessionId":"s","state":"${it.value}"}""" }
-                return CloudAnswer(200, """{"records":[${records.joinToString(",")}],"revision":1,"more":false}""")
+                return CloudAnswer(200, """{"records":[${records.joinToString(",")}],"revision":1,"more":false,"settings":{"sessionId":"s","settings":$settings,"revision":1}}""")
             }
             val cancel = path.endsWith("/act")
             val id = if (cancel) path.removeSuffix("/act").substringAfterLast("/") else WireJson.parseToJsonElement(body!!).text("messageId")!!
@@ -172,6 +175,42 @@ class MessageOutboxTests {
         outbox.send(key, row("m2")) { it.copy(draft = "") }
         until("the next one goes") { server.accepted.toList() == listOf("m2") && rows().isEmpty() }
         assertEquals(asked + 1, server.asked.count { it != "GET" })
+    }
+
+    @Test
+    fun `a message picked for before the settings were known waits for them and names the pick`() = runBlocking {
+        server.settings = null
+        server.script += listOf("lose", "drop")
+        val pick = obj("harness" to "codex".json(), "model" to "sol".json(), "reasoning" to "high".json())
+        var outbox = outbox()
+        outbox.send(key, row("m1").copy(pick = pick))
+        outbox.send(key, row("m2"))
+        until("asks more than once") { server.asked.size > 3 }
+        assertEquals(setOf("GET"), server.asked.toSet(), "nothing is sent without the pick, nor before it")
+        // The app dies: the pick is saved with its message.
+        outbox.stop()
+        assertEquals(listOf(pick, null), rows().map { it.pick })
+        server.settings = """{"harness":"claude-code","model":"opus","reasoning":"low","sandbox":"workspace-write","plan":true,"modelOptions":{"fast":"on"}}"""
+        outbox = outbox()
+        outbox.start("account")
+        until("are sent") { rows().isEmpty() }
+        assertEquals(listOf("m1", "m2"), server.accepted)
+        val (first, second) = server.bodies.toSet().map { WireJson.parseToJsonElement(it) }
+        assertEquals(4, server.bodies.size, "the same bytes until the answer")
+        assertEquals(
+            WireJson.parseToJsonElement("""{"harness":"codex","model":"sol","reasoning":"high","sandbox":"workspace-write","plan":true,"modelOptions":{}}"""),
+            JsonObject((first.field("settings") as JsonObject).filterValues { it != JsonNull }),
+        )
+        assertNull(second.field("settings") as? JsonObject, "nothing was picked for the second")
+    }
+
+    @Test
+    fun `a chat opened empty has no settings to add to a pick`() = runBlocking {
+        outbox().send(key, row("m1").copy(pick = obj("harness" to "codex".json(), "model" to "sol".json())))
+        until("is sent") { rows().isEmpty() }
+        val settings = WireJson.parseToJsonElement(server.bodies.single()).field("settings")
+        assertEquals("sol", settings.text("model"))
+        assertEquals(AccessLevel.ASK, settings.text("sandbox"))
     }
 
     @Test

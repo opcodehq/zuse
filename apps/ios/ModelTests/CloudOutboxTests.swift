@@ -161,6 +161,8 @@ import ZuseCore
     CloudPreview.archives = FileManager.default.temporaryDirectory.appendingPathComponent(
       "ZuseOutboxTests-" + UUID().uuidString)
     AIConsent.shared.allowed = true
+    // Picks are kept across launches; not across tests.
+    UserDefaults.standard.removeObject(forKey: "cloudChat.choices")
     model = WorkspaceModel()
   }
   override func tearDown() async throws {
@@ -701,6 +703,8 @@ import ZuseCore
       model.chatModels.flatMap(\.models).map(\.id) == ["opus", "haiku"]
     }
     XCTAssertNotEqual(model.connectionState, "Connected")
+    // Until then a message leaves the settings to the chat and names no model.
+    try await until("knows the chat's settings") { model.openChatSettings?.reasoning == "low" }
     // One message is on its way with the old settings when others are chosen.
     cloud.mode = .submitsDown
     try await send("First")
@@ -731,6 +735,110 @@ import ZuseCore
       #"{"catalog":{"providers":[{"id":"claude-code","name":"Claude Code","defaultModel":"opus","models":[{"id":"opus","label":"Opus"}]}]}}"#
     model.refreshChatModels()
     try await until("lists them") { !model.chatModels.isEmpty && model.chatModelsProblem == nil }
+  }
+
+  private static let two =
+    #"{"catalog":{"providers":[{"id":"claude-code","name":"Claude Code","defaultModel":"opus","models":[{"id":"opus","label":"Opus","reasoningLevels":["low","high"]},{"id":"haiku","label":"Haiku"}]}]}}"#
+  private func decoded(_ body: String) throws -> JSONValue {
+    try JSONDecoder().decode(JSONValue.self, from: Data(body.utf8))
+  }
+  /// The settings the last request for the message accepted as number `at` named.
+  private func ranWith(_ at: Int) throws -> JSONValue {
+    let id = cloud.accepted[at]
+    return try XCTUnwrap(cloud.submits.map(decoded).last { $0["messageId"].string == id })["settings"]
+  }
+  /// Passes once the settings were asked for a few more times, in vain.
+  private func askedInVain() async throws {
+    let reads = cloud.reads.count
+    try await until("asks for the settings again") { cloud.reads.count > reads + 3 }
+  }
+
+  func testAModelPickedBeforeTheChatsSettingsArriveRunsTheMessage() async throws {
+    cloud.offered = Self.two
+    cloud.unread = (503, "{}")
+    try await open(model)
+    try await until("lists the chat's models") { !model.chatModels.isEmpty }
+    model.setModel("haiku", agent: "claude-code", levels: [])
+    // At once: whatever the change still waits for.
+    try await send("With haiku")
+    try await askedInVain()
+    XCTAssertEqual(cloud.submits, [], "not sent on another model meanwhile")
+    XCTAssertEqual(texts(model.sendingMessages), ["With haiku"], "it waits like any other")
+    // A later pick is the next message's.
+    model.setModel("opus", agent: "claude-code", levels: ["low", "high"])
+    try await send("With opus")
+    cloud.unread = nil
+    try await until("sends both") { cloud.accepted.count == 2 }
+    XCTAssertEqual(try ranWith(0)["model"].string, "haiku")
+    XCTAssertEqual(try ranWith(0)["sandbox"].string, "workspace-write", "the chat's own")
+    XCTAssertEqual(try ranWith(1)["model"].string, "opus")
+    XCTAssertEqual(Set(cloud.submits).count, 2, "each as one request")
+    XCTAssertNil(model.error)
+  }
+
+  func testAModelPickedEarlierRunsAMessageSentBeforeTheSettingsArriveAndAcrossARestart()
+    async throws
+  {
+    cloud.offered = Self.two
+    try await open(model)
+    try await until("shows the chat's settings") { model.openChatSettings?.reasoning == "low" }
+    model.setModel("haiku", agent: "claude-code", levels: [])
+    try await until("shows the pick") { model.selectedSession?.model == "haiku" }
+    cloud.unread = (503, "{}")
+    // Opened again, its settings are still to be read.
+    model.selectSession(chat("other"))
+    try await until("the other chat is open") { model.selectedSession?.id == "other" }
+    model.selectSession(chat("s"))
+    try await until("the chat opens") { model.selectedSession?.id == "s" && model.canSend }
+    try await send("Still with haiku")
+    try await askedInVain()
+    XCTAssertEqual(cloud.submits, [], "not sent on another model meanwhile")
+    // The app dies; what it saved is all the next one has.
+    await model.stopOutboxes()
+    model.focused?.close()
+    model = WorkspaceModel()
+    cloud.unread = nil
+    try await open(model)
+    try await until("sends it") { cloud.accepted.count == 1 }
+    XCTAssertEqual(try ranWith(0)["model"].string, "haiku")
+  }
+
+  func testALevelPickedBeforeTheChatsSettingsArriveGoesWithTheMessage() async throws {
+    cloud.offered = Self.two
+    cloud.unread = (503, "{}")
+    try await open(model)
+    model.selectedModelOptions = ["reasoning": "high"]
+    try await send("Think harder")
+    try await askedInVain()
+    XCTAssertEqual(cloud.submits, [])
+    cloud.unread = nil
+    try await until("sends it") { cloud.accepted.count == 1 }
+    XCTAssertEqual(try ranWith(0)["model"].string, "opus")
+    XCTAssertEqual(try ranWith(0)["reasoning"].string, "high")
+  }
+
+  func testWithNothingPickedAMessageDoesNotWaitForTheSettings() async throws {
+    cloud.unread = (503, "{}")
+    try await open(model)
+    try await send("Hi")
+    try await until("sends it") { cloud.accepted.count == 1 }
+    XCTAssertEqual(try ranWith(0), .null, "on the chat's own")
+  }
+
+  func testARefusedPickKeepsTheTextAndIsNeverSwapped() async throws {
+    cloud.offered = Self.two
+    cloud.unread = (503, "{}")
+    cloud.mode = .refuses(422, #"{"reason":"model-not-offered","code":"cloud_task_model_not_installed"}"#)
+    try await open(model)
+    try await until("lists the chat's models") { !model.chatModels.isEmpty }
+    model.setModel("haiku", agent: "claude-code", levels: [])
+    try await send("With haiku")
+    cloud.unread = nil
+    try await until("keeps the text") { model.draft == "With haiku" }
+    try await until("says so") {
+      try await self.saved(model).outbox?.first?.refusal?.reason == "model-not-offered"
+    }
+    XCTAssertEqual(try cloud.submits.map { try decoded($0)["settings"]["model"].string }, ["haiku"])
   }
 
   func testSettingsAreFixedAtSend() async throws {

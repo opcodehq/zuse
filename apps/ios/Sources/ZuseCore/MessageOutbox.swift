@@ -7,7 +7,11 @@ public struct OutboxRow: Codable, Identifiable, Sendable, Equatable {
   public let workspaceID: String
   public let sessionID: String
   /// The request, fixed when Send was tapped: its settings are that moment's.
-  public let body: String
+  public private(set) var body: String
+  /// What the person had picked, sent before the chat's settings were known: the agent, model,
+  /// reasoning level or access. `body` names no settings until the chat's are read; then it names
+  /// them with this, and this goes. It is never sent without.
+  public private(set) var pick: JSONValue?
   public let text: String
   /// The composer's own references to its files, for giving the draft back.
   public let attachments: [JSONValue]
@@ -28,9 +32,10 @@ public struct OutboxRow: Codable, Identifiable, Sendable, Equatable {
 
   public init(
     workspaceID: String, sessionID: String, text: String, attachments: [JSONValue] = [],
-    settings: JSONValue? = nil, followUp: Bool = false, steer: Bool = false,
-    messageID: String = UUID().uuidString
+    settings: JSONValue? = nil, pick: JSONValue? = nil, followUp: Bool = false,
+    steer: Bool = false, messageID: String = UUID().uuidString
   ) throws {
+    self.pick = settings == nil ? pick : nil
     self.messageID = messageID
     self.workspaceID = workspaceID
     self.sessionID = sessionID
@@ -56,6 +61,14 @@ public struct OutboxRow: Codable, Identifiable, Sendable, Equatable {
     createdAt = Date()
     body = ""
     cancelling = cancel
+  }
+  /// With the chat's saved settings known, the request as it goes out.
+  func naming(_ saved: JSONValue) throws -> OutboxRow {
+    guard let pick else { return self }
+    var row = self
+    row.body = try CloudMessages.naming(body, settings: CloudChatChoices.with(pick, over: saved))
+    row.pick = nil
+    return row
   }
   /// As its chat shows it until the server's record takes its place.
   public var preview: ChatMessage? {
@@ -309,8 +322,9 @@ public actor MessageOutbox {
     }
     if !stopped { lanes[sessionID] = nil }
   }
-  /// True once the server answered for the row.
+  /// True once the server answered for the row, or for the settings it waits for.
   private func attempt(_ row: OutboxRow) async -> Bool {
+    if row.pick != nil, row.cancelling == nil { return await readSettings(for: row) }
     ZuseTrace.log(
       "outbox",
       "\(row.cancelling != nil ? "cancel_sent" : "submit_sent") message_id=\(row.messageID)"
@@ -351,21 +365,46 @@ public actor MessageOutbox {
         row.cancelling = nil
         return row
       }
-    case .refusal(let refusal):
-      ZuseTrace.log("outbox", "message=\(row.messageID) refused code=\(refusal.code)")
-      return await change(row, giveBack: true) {
-        var row = $0
-        row.refusal = refusal
-        return row
-      }
-    case .none:
-      ZuseTrace.log(
-        "outbox", "message=\(row.messageID) no answer code=http-\(reply?.status ?? 0)")
-      if unanswered.insert(row.messageID).inserted {
-        await notify(.changed(sessionID: row.sessionID))
-      }
-      return false
+    case .refusal(let refusal): return await refused(row, refusal)
+    case .none: return await noAnswer(row, status: reply?.status)
     }
+  }
+  /// Finishes the request of a row that waits for its chat's settings, and saves it before it goes
+  /// out. Without them the row waits like any that has no answer.
+  private func readSettings(for row: OutboxRow) async -> Bool {
+    ZuseTrace.log("outbox", "settings_read message_id=\(row.messageID)")
+    let reply = await transport(
+      "GET",
+      CloudMessages.path(workspaceID: workspaceID, sessionID: row.sessionID)
+        + "?ids=" + CloudMessages.segment(row.messageID), nil)
+    guard !stopped, !Task.isCancelled else { return true }
+    if let saved = CloudMessages.savedSettings(reply), let named = try? row.naming(saved) {
+      return await change(row) {
+        // Taken back meanwhile, it stays so.
+        var next = named
+        next.cancelling = $0.cancelling
+        return next
+      }
+    }
+    if case .refusal(let refusal) = CloudMessages.answer(reply, messageID: row.messageID) {
+      return await refused(row, refusal)
+    }
+    return await noAnswer(row, status: reply?.status)
+  }
+  private func refused(_ row: OutboxRow, _ refusal: CloudMessages.Refusal) async -> Bool {
+    ZuseTrace.log("outbox", "message=\(row.messageID) refused code=\(refusal.code)")
+    return await change(row, giveBack: true) {
+      var row = $0
+      row.refusal = refusal
+      return row
+    }
+  }
+  private func noAnswer(_ row: OutboxRow, status: Int?) async -> Bool {
+    ZuseTrace.log("outbox", "message=\(row.messageID) no answer code=http-\(status ?? 0)")
+    if unanswered.insert(row.messageID).inserted {
+      await notify(.changed(sessionID: row.sessionID))
+    }
+    return false
   }
   /// The server has answered for the row: it leaves, as a draft when the answer was `cancelled`
   /// and the person did not remove it for good.

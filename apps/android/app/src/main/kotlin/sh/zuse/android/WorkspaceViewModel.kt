@@ -2641,11 +2641,14 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         // A file another device sent with the message this draft was is the server's already.
         val assets = refs.mapNotNull { (it as? JsonObject)?.get("asset") }
         val files = PendingMessage("", messageId, session.id, text, attachments = refs.filter { (it as? JsonObject)?.get("asset") == null }).files()
+        // What was picked by now is this message's, whatever is picked while the settings are looked for.
+        val picked = cloudPick(session)
+        val settings = cloudSettings(session)
         val body =
             CloudMessages.submit(
                 messageId,
                 CloudMessages.content(text, files, assets),
-                cloudSettings(session),
+                settings,
                 cloudIntent(session),
             )
         return OutboxRow(
@@ -2657,7 +2660,18 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
             refs,
             System.currentTimeMillis(),
             account.workspace.organizationId,
+            pick = picked.takeIf { settings == null },
         )
+    }
+
+    /** What is picked in the open cloud chat for its next message; null when nothing is. */
+    private fun cloudPick(session: Session): JsonObject? {
+        val chosen = cloudChoices.picked(session.id).orEmpty()
+        val level = sessionModelOptions[archiveKey(session)]?.get("reasoning")
+        val model = catalog.firstOrNull { it.id == session.providerId }?.models?.firstOrNull { it.id == session.model }
+        // A level only goes with a model that has it, as far as that is known here.
+        val fits = model == null || model.reasoning?.options.orEmpty().any { it.id == level }
+        return JsonObject(if (level != null && fits) chosen + ("reasoning" to level.json()) else chosen).takeIf { it.isNotEmpty() }
     }
 
     private fun showOutbox(fresh: List<OutboxRow>) {
@@ -2908,6 +2922,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
      * under way keeps its own. The picks of a sheet are made one after another.
      */
     fun changeModel(agent: String, model: String) {
+        if (source is Source.Cloud) return pickCloudModel(agent, model)
         val last = modelChange
         modelChange = action {
             last?.join()
@@ -2915,23 +2930,20 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    /** Done when it returns, so that a message sent next has it: the chat's settings may still be on their way. */
+    private fun pickCloudModel(agent: String, model: String) {
+        val session = selectedSession ?: return
+        val saved = conversation?.settings?.settings
+        updateCloudChoices {
+            it.pick(CloudChatChoices.Field.Harness, agent, session.id, saved?.text("harness"))
+                .pick(CloudChatChoices.Field.Model, model, session.id, saved?.text("model"))
+        }
+        selectedSession = session.copy(providerId = agent, model = model)
+    }
+
     private suspend fun changeModelNow(agent: String, model: String) {
         val session = selectedSession ?: return
         val current = sessionGeneration
-        if (source is Source.Cloud) {
-            // Just opened, the chat's settings may still be on their way; its computer isn't needed for them.
-            if (cloudConfig(session) == null) refreshCloudQueue(session.id, current)
-            if (current != sessionGeneration) return
-            val config =
-                cloudConfig(session) ?: throw ClientException("Couldn't change the model. Check your connection and try again.")
-            if (current != sessionGeneration) return
-            updateCloudChoices {
-                it.pick(CloudChatChoices.Field.Harness, agent, session.id, config.text("harness").orEmpty())
-                    .pick(CloudChatChoices.Field.Model, model, session.id, config.text("model").orEmpty())
-            }
-            selectedSession = selectedSession?.copy(providerId = agent, model = model)
-            return
-        }
         val client = rpc ?: return
         if (!connected) return
         if (client.canonical) {

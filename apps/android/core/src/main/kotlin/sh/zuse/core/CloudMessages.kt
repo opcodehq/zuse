@@ -86,6 +86,17 @@ object CloudMessages {
             "intent" to intent.raw.json(),
         ).toString()
 
+    /** A message's bytes, naming [settings] as well. */
+    fun naming(body: String, settings: JsonElement): String =
+        JsonObject((WireJson.parseToJsonElement(body) as JsonObject) + listOfNotNull(selection(settings)?.let { "settings" to it })).toString()
+
+    /**
+     * What a chat is saved with, from a read of its records: empty for a chat that was opened empty
+     * and has none yet, null when that was no answer.
+     */
+    fun savedSettings(status: Int, body: String): JsonObject? =
+        parsed(body)?.takeIf { status == 200 }?.let { CloudSettings.parse(it.field("settings")) }?.let { it.settings ?: JsonObject(emptyMap()) }
+
     /** The bytes an act is sent as. Only an edit and a move name the [revision] they saw. */
     fun act(verb: Verb, revision: Long? = null): String {
         val name =
