@@ -485,3 +485,28 @@ private func traceFixture(_ name: String) throws -> [JSONValue] {
   #expect(texts(there.messages) == ["one", "answer", "shot.png", "two", "reply", "b"])
   #expect(texts(there.after) == ["C"])
 }
+
+@Test func whatAnInternDeliversByItselfIsNeverThePersons() {
+  // The table every app is held to; no text is read, so each says the header a report carries.
+  let hidden = ["report", "own-thread", "self-started"]
+  let others = [
+    "app", "chat", "launch", "thread", "automation", "pull-request", "a-new-word", "none",
+  ]
+  func read(_ state: String, _ more: String) -> CloudConversation {
+    let records = (hidden + others).enumerated().map { index, origin in
+      let word = origin == "none" ? "" : #","origin":"\#(origin)""#
+      return
+        #"{"messageId":"\#(origin)","state":"\#(state)","intent":"queue","position":\#(index),"revision":1,"acceptedAt":\#(index + 1)\#(word)\#(more),"input":{"text":"[Message from Zapper {}]\n\nDone"}}"#
+    }
+    var chat = CloudConversation()
+    chat.merge(json(#"{"records":[\#(records.joined(separator: ","))],"revision":1}"#))
+    return chat
+  }
+  #expect(read("held", #","heldReason":"turn-running""#).queue.rows.map(\.messageID) == others)
+  for state in ["failed", "interrupted"] {
+    let ended = read(state, #","noticeOpen":true,"canRetry":true"#)
+    let shown = ended.placed(in: [], sessionID: "s").after.map { $0.content["_entryId"].string }
+    #expect(shown == others)
+    #expect(ended.notices.map(\.messageID) == others)
+  }
+}
