@@ -191,6 +191,9 @@ mod tests {
             (receipt("", "delivered"), true),
             (receipt("", "started"), true),
         ] {
+            // Each is an app of its own: the last one's message still stands
+            // in line there.
+            cx.update(crate::submit::started_again);
             let mut chat = Chat::new(cx);
             chat.send("hello", false, cx);
             let (_, message) = chat.handed_over(cx);
