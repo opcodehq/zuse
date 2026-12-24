@@ -55,8 +55,11 @@ enum End {
     /// It answered, was handed the second message, and stopped listening: the
     /// engine puts another run in its place for the third.
     Deaf,
+    /// It does not fail: it answered, and read the others along with the first
+    /// message. It says so when each is handed over.
+    ReadAlong,
 }
-/// An agent whose first run fails. The next answer each message.
+/// An agent whose first run ends like that. The next answer each message.
 struct Failing {
     end: End,
     release: Arc<tokio::sync::Notify>,
@@ -123,7 +126,7 @@ impl Harness for Failing {
                 session_id: "session".into(),
                 assistant_message_id: "reply".into(),
             });
-            if !first || end == End::Deaf {
+            if !first || matches!(end, End::Deaf | End::ReadAlong) {
                 say(done(DoneStatus::Completed, None));
             }
             if first && end == End::Deaf {
@@ -373,4 +376,11 @@ async fn a_message_a_replaced_program_did_not_read_runs_next() {
     let (ends, asked) = fail_first(End::Deaf).await;
     assert_eq!(ends, [[State::Completed]; 3]);
     assert_eq!(asked, ["1", "2", "3"]);
+}
+/// A receipt with no turn running is for the last one, and ends as it did.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_an_agent_read_along_ends_with_the_turn_that_read_it() {
+    let (ends, asked) = fail_first(End::ReadAlong).await;
+    assert_eq!(ends, [[State::Completed]; 3]);
+    assert_eq!(asked, ["1"]);
 }

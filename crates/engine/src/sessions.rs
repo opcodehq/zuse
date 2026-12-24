@@ -3854,11 +3854,16 @@ impl Inner {
     }
     /// The agent says it has `message`, and shows no place in its reply where
     /// that began: it is part of the running turn, and ends with it. With no
-    /// turn running nobody knows what became of it.
-    fn turn_took(&self, chat: &str, message: &str, assistant: &str, running: bool) {
-        use crate::execution_progress::{FailureClass, State};
-        if !running {
-            let state = State::OutcomeUnknown(FailureClass::Unknown);
+    /// turn running it was part of the last one, which `ended` like this.
+    fn turn_took(
+        &self,
+        chat: &str,
+        message: &str,
+        assistant: &str,
+        ended: Option<crate::execution_progress::State>,
+    ) {
+        use crate::execution_progress::State;
+        if let Some(state) = ended {
             self.observe_execution(chat, message, None, state);
             return;
         }
@@ -6140,6 +6145,10 @@ async fn drive_run(
     let mut frozen_subagents = HashMap::new();
     let mut boundary_messages = std::collections::HashSet::new();
     let mut receipts_before_boundary = HashMap::new();
+    // How the last turn of this run ended.
+    let mut last_end = crate::execution_progress::State::OutcomeUnknown(
+        crate::execution_progress::FailureClass::Unknown,
+    );
     // Live subagent sinks, parent tool-use id → transcript doc state.
     let mut subagents: std::collections::HashMap<String, SubagentSink> =
         std::collections::HashMap::new();
@@ -6550,8 +6559,8 @@ async fn drive_run(
             if let Some(confirmed) = confirmed {
                 if !boundary_messages.remove(message_id) {
                     receipts_before_boundary.insert(message_id.clone(), confirmed.clone());
-                    let running = execution_message.is_some();
-                    inner.turn_took(&chat_id, message_id, &entry_id, running);
+                    let ended = execution_message.is_none().then_some(last_end);
+                    inner.turn_took(&chat_id, message_id, &entry_id, ended);
                 }
                 turn.forget_steer(message_id);
                 if confirmed.fork_history
@@ -7560,15 +7569,19 @@ async fn drive_run(
                     }
                 };
                 // Every message of the turn ends with it, the same way.
+                last_end = match status {
+                    DoneStatus::Interrupted => State::Cancelled,
+                    DoneStatus::Completed => State::Completed,
+                    DoneStatus::Errored => State::Failed(class()),
+                };
                 let reported =
                     inner.observe_turn(&chat_id, &message, Some(entry_id.clone()), |message| {
-                        match status {
-                            DoneStatus::Interrupted => State::Cancelled,
-                            _ if undelivered.iter().any(|id| id == message) => {
-                                State::OutcomeUnknown(class())
-                            }
-                            DoneStatus::Completed => State::Completed,
-                            DoneStatus::Errored => State::Failed(class()),
+                        if *status != DoneStatus::Interrupted
+                            && undelivered.iter().any(|id| id == message)
+                        {
+                            State::OutcomeUnknown(class())
+                        } else {
+                            last_end
                         }
                     });
                 stalled = false;
