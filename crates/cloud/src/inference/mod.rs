@@ -19,7 +19,7 @@ use axum::{
 };
 pub use catalog::Model;
 use futures::StreamExt;
-use ledger::{Admission, Ledger, VerifiedUsage};
+use ledger::{Admission, Ledger, Usage};
 pub(crate) use lifecycle::CONSUMER_IDLE;
 pub use route::{CLOUD_ONLY, PLAN_ONLY, PLAN_UNAVAILABLE, PlanCredential, PlanUpstream};
 use route::{Covered, Route};
@@ -51,6 +51,33 @@ struct AdmittedRequest {
     model: Model,
     /// Runs on the account's plan: verified usage is recorded, never charged.
     plan: bool,
+    /// The credits held, and so the most it is charged.
+    estimate: i64,
+    /// Its input tokens as counted here ([`catalog::likely_input`]).
+    likely_input: u64,
+}
+impl AdmittedRequest {
+    /// What a reply that ends before its last event is charged. Its reader
+    /// stopped it: what the provider bills us for it, the input and what was
+    /// written until then. Nothing (`None`) when nothing was written yet, or
+    /// when the reader was lost.
+    fn cut(&self, written: &stream::Accounting, stopped: &Stopped) -> Option<Usage> {
+        if !stopped.get() || written.written == 0 {
+            return None;
+        }
+        let output_tokens = catalog::likely_tokens(written.written);
+        let charge_micros = if self.plan {
+            0
+        } else {
+            let cost = self.model.cost(self.likely_input, output_tokens).ok()?;
+            cost.min(self.estimate)
+        };
+        Some(Usage {
+            input_tokens: self.likely_input,
+            output_tokens,
+            charge_micros,
+        })
+    }
 }
 
 pub struct Inference {
@@ -292,6 +319,7 @@ impl Inference {
     ) -> Result<Response, ApiError> {
         self.authorize(&owner)?;
         let (mut body, model, estimate) = catalog::prepare(body, &self.models)?;
+        let pictures = catalog::pictures(&body["input"]);
         let (plan, endpoint, bearer) = match self.route(&owner, &model, placement).await? {
             Route::Credits => {
                 body["model"] = json!(model.upstream());
@@ -318,6 +346,7 @@ impl Inference {
         })?;
         let bytes = serde_json::to_vec(&body)
             .map_err(|_| ApiError::bad_request("invalid_inference_request"))?;
+        let likely_input = catalog::likely_input(bytes.len() as u64, pictures);
         ledger
             .admit(Admission {
                 owner: &owner,
@@ -336,7 +365,11 @@ impl Inference {
             id,
             model,
             plan,
+            estimate,
+            likely_input,
         };
+        let stopped = Stopped::default();
+        let reader_stopped = stopped.clone();
         // Own dispatch after durable admission even if the caller disconnects. A bounded
         // deadline ends the stream; a consumer that is gone cancels it (see `run`).
         let forwarding_failed = Arc::new(AtomicBool::new(false));
@@ -355,6 +388,7 @@ impl Inference {
                     bytes,
                     &sender,
                     &failed,
+                    &reader_stopped,
                 ),
             )
             .await
@@ -386,6 +420,14 @@ impl Inference {
                             return;
                         }
                     }
+                    // Nobody took the reply, and nothing of it is charged:
+                    // the credits held for it are free again now, not when
+                    // their hold runs out.
+                    Err(error) if consumer_gone(&error) => {
+                        let _ = ledger.reconcile(&request.owner, &request.id).await;
+                        let _ = ledger.release(&request.owner, &request.id).await;
+                        return;
+                    }
                     _ => {}
                 }
                 let _ = ledger.reconcile(&request.owner, &request.id).await;
@@ -405,7 +447,7 @@ impl Inference {
                 }
             }
         });
-        Ok((
+        let mut response = (
             [
                 ("content-type", "text/event-stream"),
                 ("cache-control", "no-store"),
@@ -414,8 +456,11 @@ impl Inference {
             ],
             Body::from_stream(stream),
         )
-            .into_response())
+            .into_response();
+        response.extensions_mut().insert(stopped);
+        Ok(response)
     }
+    #[allow(clippy::too_many_arguments)]
     async fn run(
         &self,
         ledger: Arc<dyn Ledger>,
@@ -424,14 +469,17 @@ impl Inference {
         body: Vec<u8>,
         sender: &mpsc::Sender<Result<axum::body::Bytes, std::io::Error>>,
         forwarding_failed: &AtomicBool,
-    ) -> Result<Option<VerifiedUsage>, ApiError> {
+        stopped: &Stopped,
+    ) -> Result<Option<Usage>, ApiError> {
         let AdmittedRequest {
             owner,
             id,
             model,
             plan,
+            ..
         } = request;
         let over_chat = upstream.over_chat;
+        let gone = || ApiError::unavailable(CONSUMER_GONE);
         let response = self
             .http
             .post(upstream.endpoint)
@@ -440,9 +488,14 @@ impl Inference {
             .header("accept", "text/event-stream")
             .header("x-client-request-id", id.as_str())
             .body(body)
-            .send()
-            .await
-            .map_err(|_| ApiError::unavailable("inference_upstream_unreachable"))?;
+            .send();
+        // Whatever upstream is waited for, a consumer that goes away ends the
+        // wait, and dropping the request cuts it.
+        let response = tokio::select! { biased;
+            () = sender.closed() => return Err(gone()),
+            response = response => response
+                .map_err(|_| ApiError::unavailable("inference_upstream_unreachable"))?,
+        };
         if let Some(upstream) = response
             .headers()
             .get("x-request-id")
@@ -483,7 +536,14 @@ impl Inference {
         let mut stream = response.bytes_stream();
         let mut accounting = stream::Accounting::default();
         let mut reply = over_chat.then(chat::Reply::default);
-        while let Some(chunk) = stream.next().await {
+        loop {
+            let chunk = tokio::select! { biased;
+                () = sender.closed() => return request.cut(&accounting, stopped).ok_or_else(gone).map(Some),
+                chunk = stream.next() => chunk,
+            };
+            let Some(chunk) = chunk else {
+                break;
+            };
             let chunk = chunk.map_err(|_| ApiError::unavailable("inference_stream_interrupted"))?;
             let chunk = match &mut reply {
                 Some(reply) => accounting.push(&reply.push(&chunk)?)?,
@@ -495,14 +555,15 @@ impl Inference {
                 // consumer takes chunks, so a slow consumer still gets the whole
                 // reply. A consumer that is gone (disconnected, or idle past
                 // `consumer_idle`) cancels upstream by dropping its stream here.
-                // Nothing it was not sent is charged: without terminal usage the
-                // request reconciles and its hold is released.
+                // Nothing it was not sent is charged (`AdmittedRequest::cut`).
                 match tokio::time::timeout(self.consumer_idle, sender.send(Ok(chunk))).await {
                     Ok(Ok(())) => {}
-                    Ok(Err(_)) => return Err(ApiError::unavailable("inference_consumer_gone")),
+                    Ok(Err(_)) => {
+                        return request.cut(&accounting, stopped).ok_or_else(gone).map(Some);
+                    }
                     Err(_) => {
                         forwarding_failed.store(true, Ordering::Release);
-                        return Err(ApiError::unavailable("inference_consumer_idle"));
+                        return Err(ApiError::unavailable(CONSUMER_IDLE_CODE));
                     }
                 }
             }
@@ -521,12 +582,32 @@ impl Inference {
             } else {
                 model.cost(input_tokens, output_tokens)
             };
-            cost.ok().map(|charge_micros| VerifiedUsage {
+            cost.ok().map(|charge_micros| Usage {
                 input_tokens,
                 output_tokens,
                 charge_micros,
             })
         }))
+    }
+}
+
+const CONSUMER_GONE: &str = "inference_consumer_gone";
+const CONSUMER_IDLE_CODE: &str = "inference_consumer_idle";
+fn consumer_gone(error: &ApiError) -> bool {
+    matches!(error.code, CONSUMER_GONE | CONSUMER_IDLE_CODE)
+}
+
+/// Set by whoever hands a reply on when its reader ended it (a Stop), before
+/// letting go of the response that carries this. A reply let go of without it
+/// lost its reader to a broken connection.
+#[derive(Clone, Default)]
+struct Stopped(Arc<AtomicBool>);
+impl Stopped {
+    fn set(&self) {
+        self.0.store(true, Ordering::Release);
+    }
+    fn get(&self) -> bool {
+        self.0.load(Ordering::Acquire)
     }
 }
 

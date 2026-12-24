@@ -55,7 +55,7 @@ impl Ledger for FakeLedger {
         self.states.lock().unwrap().push("reconciliation".into());
         Ok(())
     }
-    async fn complete(&self, _: &str, id: &str, usage: VerifiedUsage) -> Result<(), ApiError> {
+    async fn complete(&self, _: &str, id: &str, usage: Usage) -> Result<(), ApiError> {
         if !self.complete_delay.is_zero() {
             tokio::time::sleep(self.complete_delay).await;
         }
@@ -638,7 +638,7 @@ async fn postgres_execution_fence_limits_and_unadmitted_recovery() {
             .complete(
                 "account",
                 "one",
-                VerifiedUsage {
+                Usage {
                     input_tokens: 1,
                     output_tokens: 1,
                     charge_micros: 3
@@ -670,7 +670,7 @@ async fn postgres_execution_fence_limits_and_unadmitted_recovery() {
             .complete(
                 "account",
                 "one",
-                VerifiedUsage {
+                Usage {
                     input_tokens: 1,
                     output_tokens: 1,
                     charge_micros: 3
@@ -805,7 +805,7 @@ async fn postgres_execution_fence_limits_and_unadmitted_recovery() {
             .complete(
                 "account",
                 "receipt",
-                VerifiedUsage {
+                Usage {
                     input_tokens: 50,
                     output_tokens: 1,
                     charge_micros: 101
@@ -821,7 +821,7 @@ async fn postgres_execution_fence_limits_and_unadmitted_recovery() {
             .complete(
                 "account",
                 "receipt",
-                VerifiedUsage {
+                Usage {
                     input_tokens: 25,
                     output_tokens: 1,
                     charge_micros: 51
@@ -981,6 +981,22 @@ async fn settled(ledger: &FakeLedger) {
     .unwrap();
 }
 
+/// What a request whose reader is gone was charged, once it is closed.
+async fn closed(ledger: &FakeLedger) -> Option<i64> {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let outcomes = ledger.outcomes.lock().unwrap().clone();
+            if let [outcome] = outcomes[..] {
+                return outcome;
+            }
+            assert!(outcomes.is_empty(), "closed more than once: {outcomes:?}");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap()
+}
+
 /// INF-1: a consumer that reads slowly (here it takes nothing for two
 /// seconds, twice the old drop timeout) still receives the whole reply, and
 /// only then is the verified usage charged.
@@ -1035,7 +1051,12 @@ async fn a_dropped_consumer_stops_upstream_and_is_not_charged() {
     let mut body = response.into_body().into_data_stream();
     assert!(body.next().await.unwrap().is_ok());
     drop(body);
-    settled(&ledger).await;
+    // Its hold is released at once, not when it runs out.
+    assert_eq!(
+        closed(&ledger).await,
+        None,
+        "charged for undelivered output"
+    );
     let stopped_at = produced.load(Ordering::SeqCst);
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(
@@ -1047,21 +1068,10 @@ async fn a_dropped_consumer_stops_upstream_and_is_not_charged() {
         stopped_at < 400,
         "upstream ran to the end ({stopped_at} frames)"
     );
-    assert!(
-        ledger.outcomes.lock().unwrap().is_empty(),
-        "charged for undelivered output"
-    );
-    assert!(
-        ledger
-            .states
-            .lock()
-            .unwrap()
-            .contains(&"reconciliation".into())
-    );
     server.abort();
 }
 
-/// INF-15: a consumer that goes away while the model is silent cancels
+/// INF-24: a consumer that goes away while the model is silent cancels
 /// upstream at once, not at the model's next word.
 #[tokio::test]
 async fn a_consumer_gone_while_the_model_is_silent_stops_upstream_at_once() {
@@ -1080,9 +1090,111 @@ async fn a_consumer_gone_while_the_model_is_silent_stops_upstream_at_once() {
         .unwrap();
     tokio::time::sleep(Duration::from_millis(200)).await;
     drop(response);
-    settled(&ledger).await;
-    assert!(ledger.outcomes.lock().unwrap().is_empty());
+    assert_eq!(closed(&ledger).await, None);
     server.abort();
+}
+
+/// INF-24: the computer says that nobody reads a reply any more, or its
+/// connection ends: that request is cut. A stopped reply is charged for what
+/// was written, one whose reader was lost for nothing. A cancel of another
+/// request changes nothing.
+#[tokio::test]
+async fn a_cancel_from_the_computer_or_its_connections_end_stops_upstream() {
+    for by_id in [true, false] {
+        let (inference, produced, server) = paced_upstream(400, Duration::from_millis(5)).await;
+        let inference = Arc::new(inference);
+        let ledger = Arc::new(FakeLedger::default());
+        let requests = relay::OpenRequests::default();
+        let answer = async |id: &str| {
+            inference
+                .clone()
+                .execute(
+                    ledger.clone(),
+                    "account".into(),
+                    id.into(),
+                    "chat".into(),
+                    body(),
+                    None,
+                )
+                .await
+                .unwrap()
+        };
+        let (seen, mut first_text) = mpsc::unbounded_channel();
+        let delivered = tokio::spawn(relay::deliver(
+            "stopped".into(),
+            answer("stopped").await,
+            requests.open("stopped"),
+            move |reply| {
+                let _ = seen.send(reply.data.len());
+                async { true }
+            },
+        ));
+        while first_text.recv().await.unwrap() == 0 {}
+        requests.cancel("another");
+        assert!(first_text.recv().await.is_some(), "cut by another's cancel");
+        if by_id {
+            requests.cancel("stopped");
+        } else {
+            drop(requests);
+        }
+        tokio::time::timeout(Duration::from_secs(1), delivered)
+            .await
+            .expect("the delivery ends at once")
+            .unwrap();
+        let charged = closed(&ledger).await;
+        let stopped_at = produced.load(Ordering::SeqCst);
+        assert!(stopped_at < 400, "upstream ran to the end");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(produced.load(Ordering::SeqCst), stopped_at);
+        if by_id {
+            let whole = model().cost(body().to_string().len() as u64, 100).unwrap();
+            assert!(
+                charged.is_some_and(|it| 0 < it && it < whole),
+                "{charged:?}"
+            );
+        } else {
+            assert_eq!(charged, None);
+        }
+        server.abort();
+    }
+}
+
+/// INF-24: a stopped reply is charged its input and what was written, never
+/// more than was held; nothing when nothing was written, and never on the plan.
+#[test]
+fn a_stopped_reply_costs_its_input_and_what_was_written() {
+    let request = |plan, estimate| AdmittedRequest {
+        owner: "account".into(),
+        id: "stopped".into(),
+        model: model(),
+        plan,
+        estimate,
+        likely_input: catalog::likely_input(4_400, (1, 400)),
+    };
+    let mut written = stream::Accounting::default();
+    let stopped = Stopped::default();
+    stopped.set();
+    assert!(request(false, 10_000).cut(&written, &stopped).is_none());
+    for event in [
+        json!({"type": "response.created", "response": {"id": "r"}}),
+        json!({"type": "response.reasoning_summary_text.delta", "delta": "x".repeat(20)}),
+        json!({"type": "response.output_text.delta", "delta": "x".repeat(12)}),
+        json!({"type": "response.function_call_arguments.delta", "delta": "x".repeat(8)}),
+    ] {
+        written
+            .push(format!("data: {event}\n\n").as_bytes())
+            .unwrap();
+    }
+    let usage = request(false, 10_000).cut(&written, &stopped).unwrap();
+    // 4000 bytes of text and a picture; 40 bytes written.
+    assert_eq!((usage.input_tokens, usage.output_tokens), (2_000, 10));
+    assert_eq!(usage.charge_micros, 2_020);
+    let held = request(false, 1_500).cut(&written, &stopped).unwrap();
+    assert_eq!(held.charge_micros, 1_500);
+    let plan = request(true, 10_000).cut(&written, &stopped).unwrap();
+    assert_eq!(plan.charge_micros, 0);
+    let lost = Stopped::default();
+    assert!(request(false, 10_000).cut(&written, &lost).is_none());
 }
 
 /// INF-3: a consumer that holds the reply open but never reads is gone after
@@ -1104,13 +1216,12 @@ async fn a_consumer_idle_past_the_limit_cancels_upstream() {
         )
         .await
         .unwrap();
-    settled(&ledger).await;
+    assert_eq!(closed(&ledger).await, None);
     let stopped_at = produced.load(Ordering::SeqCst);
     assert!(
         stopped_at < 400,
         "upstream ran to the end ({stopped_at} frames)"
     );
-    assert!(ledger.outcomes.lock().unwrap().is_empty());
     assert!(
         axum::body::to_bytes(response.into_body(), usize::MAX)
             .await
