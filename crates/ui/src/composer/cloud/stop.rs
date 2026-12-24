@@ -161,57 +161,163 @@ mod tests {
         }
     }
 
-    /// A message the server has but nothing runs yet is cancelled: it never
-    /// starts, with no error.
-    #[gpui::test]
-    fn a_stop_cancels_a_message_nothing_runs_for_yet(cx: &mut gpui::TestAppContext) {
-        let mut chat = Chat::new(cx);
-        chat.records = vec![record("message", "accepted")];
-        chat.say(cx);
-        press(&chat, cx);
-        let sent = asked(&mut chat, cx);
-        let reply = json!({"data":{"durablyAdmitted":true,"noCurrentRun":true}});
-        chat.answer(stops(&sent)[0], reply, cx);
-        let sent = asked(&mut chat, cx);
-        let cancel = acts(&sent)[0].clone();
-        assert_eq!(cancel["params"]["messageId"], "message");
-        assert_eq!(cancel["params"]["act"]["verb"], "cancel");
-        chat.answer(&cancel, receipt("message", "cancelled"), cx);
-        assert!(stops(&asked(&mut chat, cx)).is_empty());
-        assert_eq!(chat.failure(cx), None);
+    /// Every place a cloud chat shows a message `text`: its transcript, on its
+    /// way, ended without running, the queue, the composer.
+    fn places(chat: &Chat, text: &str, cx: &mut gpui::TestAppContext) -> Vec<&'static str> {
+        let mut at = Vec::new();
+        let on_its_way = chat.echoed(cx).into_iter();
+        at.extend(
+            on_its_way
+                .filter(|(_, it)| it == text)
+                .map(|_| "on its way"),
+        );
+        chat.state.read_with(cx, |state, _| {
+            let shown = |entry: &&zuse_model::SessionMessageEntry| {
+                entry.parts.iter().any(
+                    |part| matches!(part, zuse_model::MessagePart::Text { text: it, .. } if it == text),
+                )
+            };
+            at.extend(state.transcript.iter().filter(shown).map(|_| "transcript"));
+            let unrun = state.unrun(false).into_iter();
+            at.extend(unrun.filter(shown).map(|_| "stopped"));
+        });
+        let queued = chat.queued(cx).into_iter();
+        at.extend(queued.filter(|it| it == text).map(|_| "queue"));
+        let draft = chat.draft(cx);
+        at.extend(draft.matches(text).map(|_| "composer"));
+        at
+    }
+    /// The server's record of a message a Stop ended before its turn began.
+    fn stopped(id: &str) -> Value {
+        json!({"messageId":id,"sessionId":"session","state":"interrupted","attempt":1,
+            "revision":2,"acceptedAt":1,"outcomeCode":"stopped","noticeOpen":true,
+            "canRetry":true,"input":{"text":"hello"}})
     }
 
-    /// Stop on a message this app has just sent: it is taken back wherever it
-    /// is, and stopped if its computer was faster.
+    /// A Stop on a message whose turn hasn't begun never removes what was
+    /// written (a88c, 2026-12-24: record E9B2X0MF was gone after leaving the
+    /// chat). The server has the message, with its record here or not yet: the
+    /// Stop names it, and it stays in its place with Retry.
     #[gpui::test]
-    fn a_stop_takes_back_a_message_still_on_its_way(cx: &mut gpui::TestAppContext) {
-        for (answer, stopped) in [
-            (json!({"outbox":true}), false),
-            (receipt("", "cancelled"), false),
-            (receipt("", "delivered"), true),
-            (receipt("", "started"), true),
-        ] {
-            // Each is an app of its own: the last one's message still stands
-            // in line there.
+    fn a_stop_before_the_turn_keeps_the_message_with_retry(cx: &mut gpui::TestAppContext) {
+        for recorded in [false, true] {
+            // Each is an app of its own.
             cx.update(crate::submit::started_again);
             let mut chat = Chat::new(cx);
             chat.send("hello", false, cx);
-            let (_, message) = chat.handed_over(cx);
+            let (request, message) = chat.handed_over(cx);
             let id = message.submit.message_id;
+            chat.take(&request, cx);
+            if recorded {
+                let mut accepted = record(&id, "accepted");
+                accepted["input"]["text"] = json!("hello");
+                chat.records = vec![accepted];
+                chat.say(cx);
+            }
             press(&chat, cx);
             let sent = asked(&mut chat, cx);
-            assert!(stops(&sent).is_empty(), "the server may not have it");
-            let cancel = acts(&sent)[0].clone();
-            assert_eq!(cancel["params"]["messageId"], json!(id));
-            let mut reply = answer.clone();
-            if reply["receipt"].is_object() {
-                reply["receipt"]["messageId"] = json!(id);
+            assert!(acts(&sent).is_empty(), "cancel is Remove: {sent:?}");
+            let stop = stops(&sent)[0].clone();
+            assert_eq!(*target(&stop), json!(id));
+            // Even an answer that nothing ran asks for nothing more.
+            let reply = json!({"data":{"durablyAdmitted":true,"noCurrentRun":recorded}});
+            chat.answer(&stop, reply, cx);
+            let more = asked(&mut chat, cx);
+            assert!(stops(&more).is_empty() && acts(&more).is_empty());
+            assert_eq!(chat.failure(cx), None);
+            // The record takes the place of the grey line, and nothing works.
+            chat.records = vec![stopped(&id)];
+            chat.say(cx);
+            for reopened in [false, true] {
+                if reopened {
+                    chat.reopen(cx);
+                    chat.say(cx);
+                }
+                assert_eq!(places(&chat, "hello", cx), ["stopped"], "{reopened}");
+                let state = chat.state.clone();
+                let note = state.read_with(cx, |state, _| state.message_notes[&id].clone());
+                let note = note.failed.expect("why it stands there");
+                assert!(note.said.starts_with("Message stopped"), "{}", note.said);
+                assert!(note.can_retry);
+                chat.composer
+                    .read_with(cx, |c, cx| assert!(!c.run_live(cx)));
             }
-            chat.answer(&cancel, reply, cx);
+            // Retry runs that message once more, and it is there once.
+            for _ in 0..2 {
+                chat.composer.update(cx, |c, cx| {
+                    c.act_on_outcome(&id, zuse_protocol::messages::Verb::Retry, cx)
+                });
+            }
             let sent = asked(&mut chat, cx);
+            assert_eq!(acts(&sent).len(), 1);
+            assert_eq!(acts(&sent)[0]["params"]["act"]["verb"], "retry");
+            chat.answer(acts(&sent)[0], receipt(&id, "accepted"), cx);
+            let mut again = stopped(&id);
+            again["state"] = json!("accepted");
+            again["attempt"] = json!(2);
+            again["noticeOpen"] = json!(false);
+            chat.records = vec![again];
+            chat.say(cx);
+            assert_eq!(places(&chat, "hello", cx), ["on its way"]);
+        }
+    }
+
+    /// Still in this device's outbox: it doesn't leave, and what was written
+    /// is back in the composer, also after the chat was left.
+    #[gpui::test]
+    fn a_stop_on_a_message_still_here_returns_it_to_the_composer(cx: &mut gpui::TestAppContext) {
+        let mut chat = Chat::new(cx);
+        chat.send("hello", false, cx);
+        let (request, message) = chat.handed_over(cx);
+        chat.saved(&request, cx);
+        press(&chat, cx);
+        let sent = asked(&mut chat, cx);
+        assert!(acts(&sent).is_empty(), "cancel is Remove: {sent:?}");
+        let stop = stops(&sent)[0].clone();
+        assert_eq!(*target(&stop), json!(message.submit.message_id));
+        chat.answer(&stop, json!({"outbox":true}), cx);
+        assert_eq!(places(&chat, "hello", cx), ["on its way"]);
+        let row = super::super::test_chat::row;
+        chat.rows = vec![row(&request["params"], json!({"state":"cancelled"}))];
+        chat.say(cx);
+        assert_eq!(places(&chat, "hello", cx), ["composer"]);
+        let ack = chat.asked(methods::OUTBOX_ACK, cx);
+        chat.answer(&ack, json!({}), cx);
+        chat.rows.clear();
+        chat.say(cx);
+        assert_eq!(places(&chat, "hello", cx), ["composer"]);
+        assert_eq!(chat.failure(cx), None);
+    }
+
+    /// A Stop pressed before the engine has the message waits for that: an id
+    /// the server doesn't know means "stop whatever runs" there. One that
+    /// couldn't be saved is in the composer, and there is nothing to stop.
+    #[gpui::test]
+    fn a_stop_is_never_ahead_of_its_message(cx: &mut gpui::TestAppContext) {
+        for saved in [true, false] {
+            cx.update(crate::submit::started_again);
+            let mut chat = Chat::new(cx);
+            chat.send("hello", false, cx);
+            let (request, message) = chat.handed_over(cx);
+            press(&chat, cx);
+            assert!(
+                asked(&mut chat, cx).is_empty(),
+                "the engine may not have it"
+            );
+            if saved {
+                chat.saved(&request, cx);
+            } else {
+                chat.error(&request, "disk full", cx);
+            }
+            let sent = asked(&mut chat, cx);
+            assert!(acts(&sent).is_empty());
             let stops = stops(&sent);
-            assert_eq!(stops.len(), usize::from(stopped), "{answer}");
-            assert!(stops.iter().all(|stop| *target(stop) == json!(id)));
+            assert_eq!(stops.len(), usize::from(saved));
+            let id = json!(message.submit.message_id);
+            assert!(stops.iter().all(|stop| *target(stop) == id));
+            if !saved {
+                assert_eq!(places(&chat, "hello", cx), ["composer"]);
+            }
         }
     }
 
