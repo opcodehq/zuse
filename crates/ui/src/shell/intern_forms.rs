@@ -3448,6 +3448,35 @@ impl Shell {
     }
 }
 
+#[cfg(test)]
+impl Shell {
+    /// New Intern filled in to run on Cloud, on an agent this workspace has.
+    pub(super) fn fill_cloud_intern_for_test(&mut self, name: &str, cx: &mut Context<Self>) {
+        self.open_new_intern(cx);
+        let page = self.intern_ui.page.as_mut().expect("the New Intern page");
+        page.cloud = true;
+        page.cloud_project = Some(serde_json::json!({"projectId": "p", "canCreate": true}));
+        page.inputs[0].update(cx, |input, cx| input.set_text(name, cx));
+        crate::settings::update(crate::settings::SavePolicy::Debounced, cx, |settings| {
+            settings.default_model = Some(zuse_protocol::presentation::DefaultModelSelection {
+                provider: zuse_protocol::HarnessId::Codex,
+                model: "gpt-6.1-sol".into(),
+                label: "gpt-6.1-sol".into(),
+                model_options: Default::default(),
+            });
+        });
+        let pickers = self.chat(cx).composer().read(cx).pickers().clone();
+        pickers.update(cx, |pickers, _| {
+            pickers.seed_cloud_offers_for_test(serde_json::json!([{
+                "id": "codex:c1", "agent": "codex", "name": "Codex",
+                "payer": {"kind": "connection", "connectionId": "c1", "owner": "personal"},
+                "models": [{"id": "gpt-6.1-sol", "label": "GPT-6.1 Sol"}],
+                "defaultModel": "gpt-6.1-sol"
+            }]));
+        });
+    }
+}
+
 /// The New Intern page driven the way a person fills it in, for the
 /// desktop release gate (`super::release_gate`).
 #[cfg(all(test, feature = "release-gate"))]

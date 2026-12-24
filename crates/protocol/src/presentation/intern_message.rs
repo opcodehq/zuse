@@ -355,6 +355,28 @@ mod report_tests {
 mod cloud_agent_tests {
     use super::*;
 
+    /// An Intern's message to its own thread on another computer carries both
+    /// headers: the Intern's own names it, and neither shows.
+    #[test]
+    fn an_interns_message_through_the_cloud_keeps_its_name() {
+        let own = InternSender {
+            intern_id: "seo".into(),
+            chat_id: "zapper-seo-0".into(),
+            name: "SEO agent".into(),
+            avatar: None,
+            activity: false,
+            person: None,
+        };
+        let text = format!(
+            "[Message from cloud workspace workspace_1, session zapper-seo-0.]\n\n{}",
+            from_sender(&own, "Check it.")
+        );
+        let (sender, body) = parse_display(&text).expect("who sent it, and the words");
+        assert_eq!(sender.name, "SEO agent");
+        assert_eq!(sender.intern_id, "seo");
+        assert_eq!(body, "Check it.");
+    }
+
     /// What a cloud agent sends to another cloud chat carries ids, no name.
     #[test]
     fn a_cloud_agents_message_reads_as_an_interns() {

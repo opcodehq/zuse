@@ -967,6 +967,93 @@ mod tests {
         assert!(cloud_create_request(&mut delete, launch).is_err());
     }
 
+    /// Create answers once the server has accepted the Intern, with the
+    /// Intern its computer will make, and never waits for that computer: one
+    /// that can't start held New Intern on "Creating…" for three minutes.
+    /// The same draft sent again asks for the same computer.
+    #[tokio::test]
+    async fn a_new_cloud_intern_is_answered_before_its_computer_starts() {
+        use axum::{Json, Router, routing::post};
+        type Seen = std::sync::Arc<std::sync::Mutex<Vec<serde_json::Value>>>;
+        let creates = Seen::default();
+        let seen = creates.clone();
+        // The computer never answers a call: only the create is served.
+        let app = Router::new().route(
+            "/v1/cloud/workspaces",
+            post(move |Json(body): Json<serde_json::Value>| {
+                seen.lock().unwrap().push(body);
+                async {
+                    Json(
+                        serde_json::json!({"workspace": {"workspaceId": "computer-1",
+                        "state": "provisioning", "desiredState": "ready"}}),
+                    )
+                }
+            }),
+        );
+        let app = app.fallback(|| std::future::pending::<()>());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        // SAFETY: each test runs in its own process, and nothing reads the
+        // environment at the same time.
+        unsafe { std::env::set_var("ZUSE_CLOUD_API_URL", &origin) };
+        let dir = tempfile::tempdir().unwrap();
+        let core = EngineCore::assemble_with_profile(
+            EngineProfile::local(dir.path()).unwrap(),
+            std::sync::Arc::new(HarnessRegistry::new()),
+            HarnessId::Mock,
+            None,
+        )
+        .unwrap();
+        let account =
+            crate::account::Account::ephemeral_fixture(&origin, &origin, "public").unwrap();
+        account.fixture_install("owner");
+        let mut rpc = (*core.rpc_service()).clone();
+        rpc.auth = Some(crate::auth::Auth::new(crate::auth::AuthConfig::new(
+            origin.as_str(),
+            dir.path(),
+        )));
+        rpc.account = Some(account);
+        let command = crate::interns::tests::command(
+            "captain",
+            "attempt",
+            InternAction::Create {
+                config: crate::interns::tests::config(),
+            },
+        );
+        let target = CloudInternTarget::create(serde_json::json!({"projectId": "repo",
+            "providerId": "boxd", "baseRef": "main", "agent": "codex", "model": "gpt-6.1-sol",
+            "idempotencyKey": "draft", "expectedAccountId": "owner",
+            "expectedOrganizationId": null}))
+        .unwrap();
+        for attempt in ["attempt-one", "attempt-two"] {
+            let mut params = serde_json::to_value(&command).unwrap();
+            params["commandId"] = attempt.into();
+            params["introduce"] = true.into();
+            target.clone().attach(&mut params, Some("owner"), None);
+            let reply = tokio::time::timeout(
+                std::time::Duration::from_secs(10),
+                rpc.cloud_intern(zuse_protocol::control::INTERN_COMMAND, params),
+            )
+            .await
+            .expect("Create waits for the computer")
+            .unwrap();
+            let RpcReply::Value(value) = reply else {
+                panic!("expected the Intern")
+            };
+            assert_eq!(value["cloudWorkspaceId"], "computer-1");
+            let intern: Intern = serde_json::from_value(value).unwrap();
+            assert_eq!(intern.id, "captain");
+            assert_eq!(
+                intern.coordinator_chat_id,
+                first_coordinator_chat("captain")
+            );
+        }
+        let creates = creates.lock().unwrap();
+        assert_eq!(creates.len(), 2);
+        assert_eq!(creates[0], creates[1], "one computer, however often sent");
+    }
+
     #[tokio::test]
     async fn cloud_initialization_uses_the_guest_authority_and_retries_once() {
         let dir = tempfile::tempdir().unwrap();

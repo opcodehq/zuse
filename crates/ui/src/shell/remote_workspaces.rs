@@ -1845,6 +1845,9 @@ mod tests {
         intern_transcript: bool,
         /// Every Intern automations call asked of this computer.
         automation_calls: std::sync::Mutex<Vec<serde_json::Value>>,
+        /// Every Intern command asked for, and what the next one answers.
+        intern_commands: std::sync::Mutex<Vec<serde_json::Value>>,
+        intern_answer: std::sync::Mutex<Option<Result<serde_json::Value, String>>>,
     }
 
     #[async_trait::async_trait]
@@ -1860,6 +1863,14 @@ mod tests {
             if method == zuse_protocol::control::INTERN_AUTOMATIONS {
                 self.automation_calls.lock().unwrap().push(params);
                 return Ok(zuse_rpc::RpcReply::Value(json!([])));
+            }
+            if method == zuse_protocol::control::INTERN_COMMAND {
+                self.intern_commands.lock().unwrap().push(params);
+                return match self.intern_answer.lock().unwrap().take() {
+                    Some(Ok(value)) => Ok(zuse_rpc::RpcReply::Value(value)),
+                    Some(Err(why)) => Err(zuse_rpc::RpcError::Failed(why)),
+                    None => Err(zuse_rpc::RpcError::UnknownMethod(method.to_owned())),
+                };
             }
             if self.intern_transcript && method == methods::WATCH_DOC_MESSAGES {
                 return Ok(automation_turn_stream());
@@ -2521,6 +2532,59 @@ mod tests {
             new_intern_pane(cx),
             (true, false, true, true),
             "the first reply replaces the thinking row"
+        );
+    }
+
+    /// A cloud Intern the server refuses keeps New Intern open with the
+    /// reason in it. Create again asks for the same Intern; once the server
+    /// has it, the dialog closes and that Intern's chat opens, its computer
+    /// still starting.
+    #[gpui::test]
+    fn new_intern_says_why_it_was_refused_and_opens_once_accepted(cx: &mut TestAppContext) {
+        let controller = std::sync::Arc::new(CloudController::default());
+        let (_dir, runtime, root, state, cx) = cloud_intern_window(cx, controller.clone());
+        let _entered = runtime.enter();
+        new_intern_window(&root, &state, cx);
+        state.update(cx, |state, _| {
+            state.set_test_engine(crate::state::EngineHandle::from_test_client(
+                zuse_rpc::memory_client(controller.clone()),
+            ));
+        });
+        root.update(cx, |shell, cx| {
+            shell.fill_cloud_intern_for_test("Release", cx)
+        });
+        let mut create = |answer: Result<serde_json::Value, String>,
+                          cx: &mut gpui::VisualTestContext| {
+            *controller.intern_answer.lock().unwrap() = Some(answer);
+            root.update(cx, |shell, cx| shell.submit_intern_form(false, cx));
+            pump_cloud(&runtime, cx);
+            settings_redraw(cx);
+            (
+                cx.debug_bounds("intern-page").is_some(),
+                cx.debug_bounds("intern-create-refused").is_some(),
+            )
+        };
+        let seen = create(Err("This account has no computers left.".into()), cx);
+        assert_eq!(seen, (true, true), "refused: the dialog stays, with why");
+        let id = controller.intern_commands.lock().unwrap()[0]["internId"].clone();
+        let mut accepted = serde_json::to_value(seo_intern()).unwrap();
+        accepted["id"] = id.clone();
+        accepted["coordinatorChatId"] = "new-intern-chat".into();
+        accepted["cloudWorkspaceId"] = "new-computer".into();
+        let seen = create(Ok(accepted), cx);
+        assert_eq!(seen, (false, false), "accepted: the dialog closes");
+        assert_eq!(
+            front(&root, cx),
+            Some(ChatRef::new(
+                crate::computers::cloud_key("new-computer"),
+                "new-intern-chat"
+            ))
+        );
+        let commands = controller.intern_commands.lock().unwrap();
+        assert_eq!(commands.len(), 2);
+        assert_eq!(
+            commands[1]["internId"], id,
+            "one Intern, however often sent"
         );
     }
 
