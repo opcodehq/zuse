@@ -851,6 +851,7 @@ fn reconcile_with_pending(
                     chats.deliver(&chat, delivery(id.clone(), text, Some(worktree)))?;
                 }
                 InternAction::MessageWorker { text, .. } => {
+                    interns.check_person_stop(docs, workspace, intern, &chat)?;
                     let text = zuse_protocol::presentation::intern_message::envelope(intern, text);
                     chats.deliver(&chat, delivery(id.clone(), text, None))?;
                 }
@@ -893,7 +894,14 @@ fn reconcile_with_pending(
         if creates && !waits()?.due(&chat, &newest[&chat]) {
             continue;
         }
-        let sent = interns.deliver_remote(remote.as_ref(), &intern, &id, &chat, &action);
+        let allowed = match &action {
+            InternAction::MessageWorker { .. } => {
+                interns.check_person_stop(docs, workspace, &intern, &chat)
+            }
+            _ => Ok(()),
+        };
+        let sent = allowed
+            .and_then(|()| interns.deliver_remote(remote.as_ref(), &intern, &id, &chat, &action));
         if creates {
             waits()?.tried(&chat, &newest[&chat], &sent);
         }

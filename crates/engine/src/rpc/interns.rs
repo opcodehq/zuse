@@ -610,6 +610,14 @@ impl EngineRpc {
                 "stop the active coordinator turn first".into(),
             ));
         }
+        if let (InternAction::MessageWorker { chat_id, .. }, Some(intern), true) =
+            (&command.action, &old, from_coordinator)
+            && let Err(error) =
+                interns.read_person(&self.doc_host, &self.workspace, intern, chat_id)
+        {
+            // Looked at again before the message leaves.
+            tracing::warn!(chat = %chat_id, %error, "thread's Stops not read yet");
+        }
         let result = interns
             .command_received(
                 &input,
@@ -1428,6 +1436,337 @@ mod tests {
         ) -> anyhow::Result<crate::interns::ThreadTranscript> {
             Ok(Default::default())
         }
+    }
+
+    /// `captain` sends one command, as its own conversation or (`by_person`)
+    /// as its owner from the app.
+    async fn act(
+        core: &EngineCore,
+        id: &str,
+        by_person: bool,
+        action: serde_json::Value,
+    ) -> Result<(), String> {
+        let mut params =
+            serde_json::json!({"commandId": id, "internId": "captain", "action": action});
+        if !by_person {
+            let chat = core.interns.get("captain").unwrap().coordinator_chat_id;
+            params["_internActor"] = chat.into();
+        }
+        core.rpc_service()
+            .handle(zuse_protocol::control::INTERN_COMMAND, params)
+            .await
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+    }
+    fn to_thread(automatic: bool) -> serde_json::Value {
+        serde_json::json!({"type": "messageWorker", "chatId": "thread", "text": "Go on", "automatic": automatic})
+    }
+    /// The owner's conversation `thread`, taken on by `captain`.
+    async fn taken_on(core: &EngineCore) {
+        core.workspace
+            .create_chat_with_parent("thread", Some("repo"), None, None, None, None)
+            .unwrap();
+        act(core, "adopt", true, adopt(core)).await.unwrap();
+    }
+    fn adopt(core: &EngineCore) -> serde_json::Value {
+        serde_json::json!({"type": "adoptWorker", "worker": {
+            "chatId": "thread", "deviceId": core.device_id, "spaceId": "repo",
+            "objective": "Fix it", "followups": 0}})
+    }
+    fn stop_at(core: &EngineCore, id: &str, at: i64) {
+        let stop = zuse_doc::SessionCommandEntry {
+            id: id.into(),
+            payload: zuse_doc::SessionCommandPayload::Interrupt {},
+            issued_by: "laptop".into(),
+            issued_at: at,
+            based_on: None,
+            expires_at: None,
+            status: zuse_doc::SessionCommandStatus::Pending,
+            resolution: None,
+        };
+        let thread = core.doc_host.open("thread").unwrap();
+        thread.doc().queue_command(&stop).unwrap();
+    }
+    fn wrote_at(core: &EngineCore, chat: &str, id: &str, text: &str, at: i64) {
+        let chat = core.doc_host.open(chat).unwrap();
+        chat.write_user_message(id, text, at).unwrap();
+    }
+
+    /// The owner's rule (2026-12-24): an Intern messages its own threads
+    /// without asking, but never one a person stopped, until a person writes
+    /// to that thread or to the Intern after that Stop.
+    #[tokio::test]
+    async fn a_persons_stop_holds_until_a_person_writes() {
+        use zuse_protocol::presentation::intern_message;
+        let dir = tempfile::tempdir().unwrap();
+        let core = captain(dir.path(), None).await;
+        taken_on(&core).await;
+        let intern = core.interns.get("captain").unwrap();
+        let chat = intern.coordinator_chat_id.clone();
+        let start = crate::now_ms() - 600_000;
+        let held = |answer: Result<(), String>, when: &str| {
+            let error = answer.expect_err(when);
+            assert!(
+                error.contains("a person stopped this thread"),
+                "{when}: {error}"
+            );
+        };
+
+        // Written before the Stop, and read only after it.
+        wrote_at(&core, &chat, "before", "Keep going", start);
+        stop_at(&core, "their-stop", start + 1_000);
+        held(
+            act(&core, "a1", false, to_thread(false)).await,
+            "not a follow-up",
+        );
+        held(
+            act(&core, "a2", false, to_thread(true)).await,
+            "a follow-up",
+        );
+
+        // Nothing here was written by a person.
+        for (id, text) in [
+            ("wake", intern_message::activity(&intern, "Two updates")),
+            ("zapper-report-1", "Status: completed".into()),
+            ("automation-message:1", "Check the build".into()),
+            (
+                "agent",
+                "[Message from Zuse chat B (b). Reply to it with the Zuse `send_message` tool, chat b.]\n\nGo".into(),
+            ),
+            ("cloud", "[Message from cloud workspace w, session s.]\n\nGo".into()),
+        ] {
+            wrote_at(&core, &chat, id, &text, start + 2_000);
+            wrote_at(&core, "thread", id, &text, start + 2_000);
+        }
+        held(
+            act(&core, "a3", false, to_thread(false)).await,
+            "internal messages",
+        );
+
+        // The Intern's own Stop doesn't take the person's over, and giving
+        // the thread up and taking it back doesn't lift it.
+        let stop = serde_json::json!({"type": "stopWorker", "chatId": "thread"});
+        act(&core, "a4", false, stop.clone()).await.unwrap();
+        held(
+            act(&core, "a5", false, to_thread(true)).await,
+            "its own Stop",
+        );
+        let release = serde_json::json!({"type": "releaseWorker", "chatId": "thread"});
+        act(&core, "a6", false, release).await.unwrap();
+        act(&core, "a7", false, adopt(&core)).await.unwrap();
+        held(
+            act(&core, "a8", false, to_thread(false)).await,
+            "taken back",
+        );
+
+        // To the Intern, after the Stop.
+        wrote_at(&core, &chat, "resume", "Yes, resume it", start + 3_000);
+        act(&core, "b1", false, to_thread(false)).await.unwrap();
+        // The next Stop holds again, until a person writes to the thread.
+        stop_at(&core, "their-second-stop", start + 4_000);
+        held(
+            act(&core, "b2", false, to_thread(false)).await,
+            "a new Stop",
+        );
+        wrote_at(
+            &core,
+            "thread",
+            "theirs",
+            "Use the other branch",
+            start + 5_000,
+        );
+        act(&core, "b3", false, to_thread(true)).await.unwrap();
+
+        // Stopped from the Intern's page, and answered on an issue.
+        act(&core, "c1", true, stop.clone()).await.unwrap();
+        held(
+            act(&core, "c2", false, to_thread(true)).await,
+            "the Intern's page",
+        );
+        act(&core, "c3", true, serde_json::json!({"type": "createIssue", "issueId": "issue", "details": {"title": "Login", "description": "", "status": "backlog", "priority": "medium", "labels": []}})).await.unwrap();
+        held(
+            act(&core, "c4", false, to_thread(true)).await,
+            "an edit is no message",
+        );
+        act(&core, "c5", true, serde_json::json!({"type": "commentIssue", "issueId": "issue", "text": "Go on with it"})).await.unwrap();
+        act(&core, "c6", false, to_thread(true)).await.unwrap();
+
+        // The owner's own message to a stopped thread always goes, and frees it.
+        act(&core, "d1", true, stop.clone()).await.unwrap();
+        act(&core, "d2", true, to_thread(false)).await.unwrap();
+        act(&core, "d3", false, to_thread(true)).await.unwrap();
+
+        // A thread the Intern stopped itself is its own to resume.
+        act(&core, "e1", false, stop).await.unwrap();
+        act(&core, "e2", false, to_thread(true)).await.unwrap();
+        core.shutdown().await;
+    }
+
+    /// An Intern saying a message isn't a follow-up starts its count over
+    /// only when a person wrote to it since the last time.
+    #[tokio::test]
+    async fn follow_ups_start_over_only_after_a_person_wrote() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = captain(dir.path(), None).await;
+        let chat = core.interns.get("captain").unwrap().coordinator_chat_id;
+        let limit = core.interns.get("captain").unwrap().config.max_followups;
+        wrote_at(
+            &core,
+            &chat,
+            "ask",
+            "Fix the login",
+            crate::now_ms() - 1_000,
+        );
+        taken_on(&core).await;
+        for n in 0..limit {
+            act(&core, &format!("a{n}"), false, to_thread(false))
+                .await
+                .unwrap();
+        }
+        let refused = |answer: Result<(), String>| {
+            let error = answer.unwrap_err();
+            assert!(error.contains("follow-up limit reached"), "{error}");
+        };
+        refused(act(&core, "b1", false, to_thread(false)).await);
+        let release = serde_json::json!({"type": "releaseWorker", "chatId": "thread"});
+        act(&core, "b2", false, release).await.unwrap();
+        act(&core, "b3", false, adopt(&core)).await.unwrap();
+        refused(act(&core, "b4", false, to_thread(false)).await);
+
+        wrote_at(&core, &chat, "more", "And the logout", crate::now_ms());
+        act(&core, "c1", false, to_thread(false)).await.unwrap();
+        // That message counts once: these are follow-ups again.
+        for n in 0..limit {
+            act(&core, &format!("d{n}"), false, to_thread(false))
+                .await
+                .unwrap();
+        }
+        refused(act(&core, "d-last", false, to_thread(false)).await);
+        core.shutdown().await;
+    }
+
+    /// A server whose one thread has the transcript in `.0`, when it can be
+    /// read; `.1` is what was sent to the thread.
+    #[derive(Default)]
+    struct OneThread(
+        std::sync::Mutex<Option<serde_json::Value>>,
+        std::sync::Mutex<Vec<String>>,
+    );
+    impl crate::interns::RemoteThreads for OneThread {
+        fn start(
+            &self,
+            _: &zuse_protocol::cloud_orchestration::InternThread,
+            _: &str,
+            _: &str,
+            _: &InternModel,
+            _: Option<zuse_protocol::ReasoningLevel>,
+        ) -> anyhow::Result<crate::interns::RemoteThread> {
+            Ok(crate::interns::RemoteThread {
+                workspace: "computer".into(),
+                session: "session".into(),
+            })
+        }
+        fn usable_models(
+            &self,
+            _: &str,
+        ) -> anyhow::Result<Option<zuse_protocol::thread_launch::ThreadModels>> {
+            Ok(Some(serde_json::from_value(
+                serde_json::json!({"providers": [
+                {"id": "codex", "name": "Codex", "defaultModel": "gpt-5",
+                 "models": [{"id": "gpt-5", "label": "5"}]}]}),
+            )?))
+        }
+        fn message(
+            &self,
+            _: &crate::interns::CloudThread,
+            id: &str,
+            _: &str,
+        ) -> anyhow::Result<()> {
+            self.1.lock().unwrap().push(id.into());
+            Ok(())
+        }
+        fn stop(&self, _: &crate::interns::CloudThread, _: &str) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn archive(&self, _: &crate::interns::CloudThread, _: &str) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn transcript(
+            &self,
+            _: &crate::interns::CloudThread,
+        ) -> anyhow::Result<crate::interns::ThreadTranscript> {
+            let transcript = self.0.lock().unwrap().clone();
+            Ok(serde_json::from_value(
+                transcript.ok_or_else(|| anyhow::anyhow!("server unreachable"))?,
+            )?)
+        }
+    }
+
+    /// The same rule for a thread on its own cloud computer, whose Stops only
+    /// the server has. When it can't be asked, the message waits here, and is
+    /// looked at again before it leaves.
+    #[tokio::test]
+    async fn a_persons_stop_holds_for_a_thread_on_its_own_computer() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = std::sync::Arc::new(OneThread::default());
+        let core = captain(dir.path(), Some(server.clone())).await;
+        let model = serde_json::json!({"harness": "codex", "model": "gpt-5"});
+        delegate(&core, "codex", model, None).await.unwrap();
+        until("the thread starting", || {
+            core.interns.delegations()[0].0 == "sent"
+        })
+        .await;
+        let message = |text: &str| serde_json::json!({"type": "messageWorker", "chatId": "zapper-worker-codex", "text": text, "automatic": true});
+        let now = crate::now_ms();
+        let transcript = |stops: serde_json::Value, theirs: Option<i64>| {
+            let mut messages = vec![
+                serde_json::json!({"id": "a1", "role": "assistant", "text": "Working", "createdAt": now}),
+            ];
+            if let Some(at) = theirs {
+                messages.push(
+                    serde_json::json!({"id": "u2", "role": "user", "text": "Go on", "createdAt": at}),
+                );
+            }
+            Some(serde_json::json!({"available": true, "messages": messages, "stops": stops}))
+        };
+        let person = serde_json::json!([{"id": "their-stop", "at": now}]);
+
+        *server.0.lock().unwrap() = transcript(person.clone(), None);
+        let error = act(&core, "a1", false, message("Go on")).await.unwrap_err();
+        assert!(error.contains("a person stopped this thread"), "{error}");
+
+        // The server is out of reach: taken here, told once it is known.
+        *server.0.lock().unwrap() = None;
+        act(&core, "a2", false, message("Go on")).await.unwrap();
+        *server.0.lock().unwrap() = transcript(person.clone(), None);
+        until("the Intern being told", || {
+            let events = core.interns.events("captain").unwrap();
+            events
+                .iter()
+                .any(|event| event.summary.contains("a person stopped this thread"))
+        })
+        .await;
+        assert!(core.interns.outbox().unwrap().is_empty());
+        assert!(server.1.lock().unwrap().is_empty());
+
+        *server.0.lock().unwrap() = transcript(person, Some(now + 1));
+        act(&core, "a3", false, message("Go on")).await.unwrap();
+        until("the message leaving", || {
+            *server.1.lock().unwrap() == ["a3"]
+        })
+        .await;
+
+        // Its own Stop comes back from the server under its own id.
+        let stop = serde_json::json!({"type": "stopWorker", "chatId": "zapper-worker-codex"});
+        act(&core, "own-stop", false, stop).await.unwrap();
+        *server.0.lock().unwrap() =
+            transcript(serde_json::json!([{"id": "own-stop", "at": now + 5}]), None);
+        act(&core, "a4", false, message("Go on")).await.unwrap();
+        until("the last message leaving", || {
+            server.1.lock().unwrap().len() == 2
+        })
+        .await;
+        core.shutdown().await;
     }
 
     /// The Intern hears at once that a model can't run, with what can. The

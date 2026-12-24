@@ -106,6 +106,20 @@ pub fn is_internal_delivery(message_id: &str, text: &str) -> bool {
     })
 }
 
+/// Whether a person typed this message, wherever they typed it: not an
+/// Intern's own delivery, another conversation's agent, or an automation.
+pub fn written_by_person(message_id: &str, text: &str) -> bool {
+    !is_internal_delivery(message_id, text)
+        && !message_id.starts_with(AUTOMATION_ID)
+        && !AGENT_MESSAGES.iter().any(|p| text.starts_with(p))
+}
+
+/// Message ids of the turns automations start.
+const AUTOMATION_ID: &str = "automation-message:";
+/// How a message another conversation's agent sent opens, on this computer
+/// and between cloud computers.
+const AGENT_MESSAGES: [&str; 2] = ["[Message from Zuse chat ", "[Message from cloud workspace "];
+
 pub fn envelope(intern: &Intern, body: &str) -> String {
     attributed(intern, &intern.config.name, body, false)
 }

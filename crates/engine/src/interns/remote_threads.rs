@@ -41,6 +41,17 @@ pub struct ThreadTranscript {
     pub truncated: bool,
     #[serde(default)]
     pub messages: Vec<ThreadMessage>,
+    /// The latest Stops sent to the thread, whoever sent them.
+    #[serde(default)]
+    pub stops: Vec<ThreadStop>,
+}
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ThreadStop {
+    /// The Stop's command id.
+    pub id: String,
+    /// Epoch millis.
+    pub at: i64,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -48,6 +59,9 @@ pub struct ThreadTranscript {
 pub struct ThreadMessage {
     pub id: String,
     pub role: String,
+    /// Epoch millis.
+    #[serde(default)]
+    pub created_at: Option<i64>,
     #[serde(default)]
     pub status: serde_json::Value,
     #[serde(default)]
@@ -115,10 +129,16 @@ pub trait RemoteThreads: Send + Sync {
     fn transcript(&self, thread: &CloudThread) -> Result<ThreadTranscript>;
 }
 
-/// The server refused what a thread would run on. Sending it again can't
-/// change that, so the delivery ends and the Intern is told what to pick.
+/// The thread can't take this: the server refused what it would run on, or a
+/// person stopped it. Sending it again can't change that, so the delivery ends and the Intern is told what to pick.
 #[derive(Debug)]
 pub(super) struct ThreadRefused(String);
+
+impl ThreadRefused {
+    pub(super) fn new(reason: &str) -> Self {
+        Self(reason.into())
+    }
+}
 
 impl std::fmt::Display for ThreadRefused {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
