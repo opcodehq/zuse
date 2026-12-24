@@ -220,6 +220,12 @@ public struct MessageRecord: Equatable, Sendable, Identifiable {
   public var endedUnrun: Bool {
     [.failed, .interrupted].contains(state) && startedAt == nil && !(text.isEmpty && files == 0)
   }
+  /// An Intern, its worker thread or a computer sent it by itself. Nobody wrote it, so it is no
+  /// queue row, and nobody is asked about it when it ends. Any other origin is shown, also one
+  /// this app doesn't know and none at all.
+  public var isInternal: Bool {
+    ["report", "own-thread", "self-started"].contains(origin)
+  }
   /// One that never ran, as its chat shows it: what was written, and why it ended.
   func endedMessage(in sessionID: String) -> ChatMessage {
     let names = fileNames.joined(separator: ", ")
@@ -327,10 +333,10 @@ public struct CloudConversation: Equatable, Sendable {
   public func record(_ messageID: String) -> MessageRecord? {
     records.first { $0.messageID == messageID }
   }
-  /// The messages the server placed in the queue.
+  /// The messages the server placed in the queue, but for internal ones.
   public var queue: MessageQueue {
     var queue = MessageQueue()
-    queue.rows = records.filter(\.inQueue)
+    queue.rows = records.filter { $0.inQueue && !$0.isInternal }
       .sorted { ($0.position ?? .max, $0.acceptedAt) < ($1.position ?? .max, $1.acceptedAt) }
       .map(MessageQueue.Row.init)
     queue.paused = paused
@@ -339,7 +345,9 @@ public struct CloudConversation: Equatable, Sendable {
   /// Messages placed to run that only a person can get going again.
   public var held: [MessageRecord] { records.filter { $0.needsPerson && !$0.queued } }
   /// Every message that ended without anybody having dealt with it, oldest first.
-  public var notices: [MessageRecord] { Self.inOrder(records.filter(\.noticeOpen)) }
+  public var notices: [MessageRecord] {
+    Self.inOrder(records.filter { $0.noticeOpen && !$0.isInternal })
+  }
   private static func inOrder(_ records: [MessageRecord]) -> [MessageRecord] {
     records.enumerated().sorted {
       ($0.element.acceptedAt, $0.offset) < ($1.element.acceptedAt, $1.offset)
@@ -352,7 +360,7 @@ public struct CloudConversation: Equatable, Sendable {
     in messages: [ChatMessage], sending: [ChatMessage] = [], sessionID: String,
     except shown: (MessageRecord) -> Bool = { _ in false }
   ) -> (messages: [ChatMessage], after: [ChatMessage]) {
-    let ended = Self.inOrder(records.filter(\.endedUnrun))
+    let ended = Self.inOrder(records.filter { $0.endedUnrun && !$0.isInternal })
     guard !ended.isEmpty else { return (messages, sending) }
     let rows = Set(messages.flatMap { [$0.id, $0.content["_entryId"].string ?? ""] })
     let placed = ChatTimeline.placing(

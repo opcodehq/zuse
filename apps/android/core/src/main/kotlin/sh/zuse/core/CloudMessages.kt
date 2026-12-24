@@ -211,6 +211,14 @@ data class MessageRecord(
     val endedUnrun: Boolean
         get() = (state == State.Failed || state == State.Interrupted) && startedAt == null && (text.isNotEmpty() || files > 0)
 
+    /**
+     * An Intern, its worker thread or a computer sent it by itself. Nobody wrote it, so it is no
+     * queue row, and nobody is asked about it when it ends. Any other origin is shown, also one
+     * this app doesn't know and none at all.
+     */
+    val isInternal: Boolean
+        get() = origin in listOf("report", "own-thread", "self-started")
+
     /** It carries files and no words of the person's. */
     val wordless: Boolean
         get() = files > 0 && (text.isBlank() || text == "Please review the attached files.")
@@ -387,12 +395,12 @@ data class CloudConversation(
 
     fun has(messageId: String): Boolean = records.any { it.messageId == messageId }
 
-    /** The messages the server placed in the queue. One about to run has no row, whatever it waits for. */
+    /** The messages the server placed in the queue, but for [MessageRecord.isInternal] ones. One about to run has no row, whatever it waits for. */
     val queue: MessageQueue
         get() {
             val waiting =
                 records
-                    .filter { it.state == MessageRecord.State.Held && it.queued }
+                    .filter { it.state == MessageRecord.State.Held && it.queued && !it.isInternal }
                     .sortedWith(compareBy({ it.position ?: Long.MAX_VALUE }, { it.acceptedAt }))
             return MessageQueue(
                 waiting.map {
@@ -414,11 +422,11 @@ data class CloudConversation(
 
     /** Every message that ended without anybody having dealt with it, oldest first. */
     val notices: List<MessageRecord>
-        get() = records.filter { it.noticeOpen }.sortedBy { it.acceptedAt }
+        get() = records.filter { it.noticeOpen && !it.isInternal }.sortedBy { it.acceptedAt }
 
     /** The messages that never ran and that [messages], the chat's transcript, doesn't have, oldest first. */
     fun endedUnrun(messages: List<Message>): List<MessageRecord> {
-        val ended = records.filter { it.endedUnrun }.sortedBy { it.acceptedAt }
+        val ended = records.filter { it.endedUnrun && !it.isInternal }.sortedBy { it.acceptedAt }
         if (ended.isEmpty()) return ended
         val rows = messages.flatMapTo(HashSet()) { listOf(it.id, it.content.text("_entryId")) }
         return ended.filter { it.messageId !in rows }
