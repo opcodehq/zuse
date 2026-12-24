@@ -7,6 +7,8 @@ CHATS = {
     "normal": "Fix the login redirect",
     "neverran": "Never ran",
     "kept": "Model not offered",
+    "picker": "Choose a model",
+    "nolist": "No model list",
     "deleted": "Computer deleted",
     "credits": "Needs credits",
     "queue": "Waiting messages",
@@ -62,7 +64,7 @@ def workspace(chat):
             "desiredState": "deleted" if gone else "paused", "runtimeState": "paused", "lastActivityAt": NOW, "branch": "fix-login", "sharing": None}
 
 
-STATE = {"gone": False}
+STATE = {"gone": False, "nolist": True}
 CATALOG = {"providers": [
     {"id": "claude-code", "name": "Claude", "defaultModel": "claude-opus-5", "models": [
         {"id": "claude-opus-5", "label": "Opus 5"}, {"id": "claude-haiku-5", "label": "Haiku 5"}]}]}
@@ -107,6 +109,14 @@ class Api(BaseHTTPRequestHandler):
             rest = part[4:]
             if not rest or rest == ["resume"]:
                 return self.reply(404, {"error": "cloud_workspace_not_found"}) if gone else self.reply(200, workspace(chat))
+            if rest[-1] == "model-catalog":
+                if chat == "nolist" and STATE["nolist"]:
+                    return self.reply(503, {})
+                # A model the account's agents don't have, so that this list is told from the account's.
+                models = CATALOG["providers"][0]["models"] + [{"id": "claude-sonnet-5", "label": "Sonnet 5"}]
+                offer = {"id": "claude-code:c1", "agent": "claude-code", "name": "Claude", "defaultModel": "claude-opus-5", "models": models,
+                         "payer": {"kind": "connection", "connectionId": "c1", "owner": "personal"}}
+                return self.reply(200, {"workspaceId": "w-" + chat, "policyRevision": 1, "catalog": CATALOG, "offers": {"offers": [offer]}})
             if rest[-1] == "task-history":
                 return self.reply(200, {"source": "admission", "queuePaused": False, "messageRecordVersion": 1, "messages": []})
             if rest[-1] == "messages" and self.command == "GET":
@@ -120,6 +130,8 @@ class Api(BaseHTTPRequestHandler):
                 if gone:
                     return self.reply(404, {"reason": "conversation-unavailable", "code": "cloud_workspace_not_found"})
                 id, text = body["messageId"], body["content"]["text"]
+                asked = body.get("settings") or body["content"].get("settings") or {}
+                print("ASKED", chat, asked.get("harness"), asked.get("model"), flush=True)
                 more = {}
                 if chat == "kept":  # as if the model asked for were not offered there
                     more = {"settingsKept": "model-not-offered"}

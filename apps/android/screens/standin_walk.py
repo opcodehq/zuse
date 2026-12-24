@@ -95,19 +95,20 @@ def neverran():
     need("never ran: the other was tried again", asked("/act") == 2)
 
 
-def button(label):
-    """Is the button that carries this label enabled? None when it is not there."""
+def button(label, name):
+    """What holds this label can do. The node with the class Button is an extra one that never says it is disabled."""
     hits = p.find(label, True)
+    text = shell("cat /sdcard/v.xml")
+    open(os.environ["SCREENS"] + f"/{name}.xml", "w").write(text)
     if not hits:
         return None
     x, y = (hits[-1][1][0] + hits[-1][1][2]) // 2, (hits[-1][1][1] + hits[-1][1][3]) // 2
-    text = shell("cat /sdcard/v.xml")
     around = []
     for node in ET.fromstring(text[text.index("<?xml"):]).iter("node"):
         l, top, right, low = [int(n) for n in re.findall(r"\d+", node.get("bounds"))]
-        if l <= x <= right and top <= y <= low and "Button" in node.get("class", "") + node.get("className", ""):
-            around.append(((right - l) * (low - top), node.get("enabled")))
-    return min(around)[1] if around else "no button around it"
+        if l <= x <= right and top <= y <= low:
+            around.append(((right - l) * (low - top), node.get("class"), "enabled=" + node.get("enabled"), "clickable=" + node.get("clickable")))
+    return [a[1:] for a in sorted(around)[:4]]
 
 
 def keyboard():
@@ -115,7 +116,7 @@ def keyboard():
 
 
 def picker():
-    chat("Model not offered", "picker")
+    chat("Choose a model", "picker")
     p.tap("<field>", exact=True, last=True)
     p.type("Which model?")
     time.sleep(4)
@@ -126,21 +127,45 @@ def picker():
         name = "keyboard-" + ("open" if open_ else "closed")
         if not need(name + ": as wanted", keyboard() == open_):
             continue
-        p.say(f"{name}: button enabled = {button('Opus 5')}")
+        p.say(f"{name}: around the label = {button('Opus 5', name)}")
         p.shot("picker-before-" + name)
         p.tap("Opus 5", exact=True, last=True)
         time.sleep(2)
         p.shot("picker-tapped-" + name)
-        if need(name + ": one tap opens the model picker", p.find("Haiku 5")):
+        if not need(name + ": one tap opens the chat's own models", p.find("Haiku 5") and p.find("Sonnet 5")):
+            continue
+        if open_:
             p.tap("Close models")
-            time.sleep(2)
+        else:
+            p.tap("Sonnet 5", exact=True)
+        time.sleep(2)
+        p.shot("picker-after-" + name)
+    if p.find("Close models"):
+        p.tap("Close models")
+        time.sleep(2)
+    need("picker: the button names the chosen model", p.find("Sonnet 5", True))
+    write(" This one.", "picker")
+    log = open(os.environ["SCREENS"] + "/requests.log").read()
+    need("picker: the message asked for the chosen model", "ASKED picker claude-code claude-sonnet-5" in log)
+
+
+def nolist():
+    chat("No model list", "nolist")
+    p.tap("<field>", exact=True, last=True)
+    p.type("x")
+    p.tap("Opus 5", exact=True, last=True)
+    time.sleep(3)
+    p.shot("nolist-opened")
+    if need("no list: the picker says so and offers Retry", p.find("Retry", True)):
+        urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:28700/standin", json.dumps({"nolist": False}).encode(), method="POST"))
+        p.tap("Retry", exact=True)
+        time.sleep(3)
+        p.shot("nolist-retried")
+        need("no list: Retry brings the models", p.find("Sonnet 5"))
 
 
 def kept():
     chat("Model not offered", "kept")
-    if p.find("Which model?"):
-        p.tap("<field>", exact=True, last=True)
-        shell("input keyevent KEYCODE_MOVE_END; for i in $(seq 1 14); do input keyevent KEYCODE_DEL; done")
     write("Use the smaller model for this one.", "kept")
     time.sleep(5)
     p.shot("kept-note")
@@ -159,8 +184,6 @@ def intern():
 def queue():
     acts = asked("/act")
     chat("Waiting messages", "queue")
-    p.tap("Queued messages")
-    p.shot("queue-tapped")
     need("queue: both messages wait", len(p.find("Queued: ")) >= 2)
     p.tap("Queued: ")
     p.shot("queue-row-tapped")
@@ -195,7 +218,7 @@ def deleted():
 
 
 shell("settings put system font_scale 1.0")
-for part in (home, normal, neverran, picker, kept, credits, intern, queue, outage, deleted):
+for part in (home, normal, neverran, picker, nolist, kept, credits, intern, queue, outage, deleted):
     step(part)
 print("could not find:", p.problems)
 print("covered:", len(covered), "- not covered:", missed or "none")
