@@ -619,7 +619,7 @@ fn worker_thread(gate: &mut Gate, id: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// The models flow 23's Intern names, neither the one it runs on itself: a
+/// The models flow 24's Intern names, neither the one it runs on itself: a
 /// Claude model on the owner's sign-in and a credit model on the built-in
 /// agent.
 const THREAD_MODELS: [(&str, &str); 2] = [
@@ -627,7 +627,7 @@ const THREAD_MODELS: [(&str, &str); 2] = [
     ("zuse", "managed/scripted-text"),
 ];
 
-/// Flow 23: an Intern starts two threads at once, each on the model it named.
+/// Flow 24: an Intern starts two threads at once, each on the model it named.
 /// Each thread runs on exactly that one, shows it, and a model nobody offers
 /// is refused with the ones that can run.
 pub(super) fn intern_threads_on_two_models(gate: &mut Gate) -> Result<(), String> {

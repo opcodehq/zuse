@@ -780,4 +780,196 @@ async fn strict_base(
             .directive
             .is_none()
     );
+
+    a_lost_launcher_is_repaired_then_updated(
+        control, owner, pool, access, master, plan, base, old, new, now,
+    )
+    .await;
+}
+
+/// A machine whose launcher installs, or fails to, as told.
+struct Launcher {
+    machine: String,
+    exit_code: std::sync::atomic::AtomicI32,
+}
+#[async_trait::async_trait]
+impl crate::providers::contract::Provider for Launcher {
+    fn id(&self) -> zuse_protocol::cloud_computers::ProviderId {
+        zuse_protocol::cloud_computers::ProviderId::Boxd
+    }
+    async fn inspect(
+        &self,
+        id: &str,
+    ) -> Result<Option<crate::providers::Machine>, crate::providers::ProviderError> {
+        Ok((id == self.machine).then(|| crate::providers::Machine {
+            id: id.into(),
+            name: id.into(),
+            state: crate::providers::MachineState::Running,
+            vcpu: None,
+            memory_bytes: None,
+        }))
+    }
+    async fn execute(
+        &self,
+        _: &str,
+        _: &str,
+    ) -> Result<crate::providers::ExecResult, crate::providers::ProviderError> {
+        Ok(crate::providers::ExecResult {
+            stdout: b"verified-runtime-gate-v2\n".to_vec(),
+            stderr: vec![],
+            exit_code: self.exit_code.load(std::sync::atomic::Ordering::SeqCst),
+        })
+    }
+    async fn find_allocation(
+        &self,
+        _: &str,
+    ) -> Result<Option<crate::providers::Machine>, crate::providers::ProviderError> {
+        unreachable!()
+    }
+    async fn allocate(
+        &self,
+        _: &crate::providers::contract::Allocation<'_>,
+    ) -> Result<crate::providers::Machine, crate::providers::ProviderError> {
+        unreachable!("a repair never allocates")
+    }
+    async fn sleep(
+        &self,
+        _: &str,
+    ) -> Result<crate::providers::contract::ProviderOperation, crate::providers::ProviderError>
+    {
+        unreachable!("a repair never sleeps a machine")
+    }
+    async fn resume(
+        &self,
+        _: &str,
+        _: u32,
+    ) -> Result<crate::providers::contract::ProviderOperation, crate::providers::ProviderError>
+    {
+        unreachable!("a repair never wakes a machine")
+    }
+    async fn delete(
+        &self,
+        _: &str,
+    ) -> Result<crate::providers::contract::ProviderOperation, crate::providers::ProviderError>
+    {
+        unreachable!("a repair never deletes a machine")
+    }
+    async fn operation(
+        &self,
+        _: &crate::providers::contract::ProviderOperation,
+    ) -> Result<crate::providers::contract::OperationState, crate::providers::ProviderError> {
+        unreachable!()
+    }
+    async fn upload(
+        &self,
+        _: &str,
+        _: &str,
+        _: &[u8],
+    ) -> Result<(), crate::providers::ProviderError> {
+        unreachable!()
+    }
+}
+
+/// REGRESSION GUARD (2026-12-24, UPD-28): a computer whose launcher lost its
+/// repair said so at every check, and the server forgot it every time there
+/// was nothing to offer. The repair believed the launcher was fine, so the
+/// computer stayed on its base's version. The report is saved, the launcher
+/// repaired and the newer runtime offered, with nothing for the person to do.
+#[allow(clippy::too_many_arguments)]
+async fn a_lost_launcher_is_repaired_then_updated(
+    control: &std::sync::Arc<RuntimeControl>,
+    owner: &PgPool,
+    pool: &PgPool,
+    access: &crate::access::Access,
+    master: &crate::crypto::MasterKey,
+    plan: &impl Fn(&str) -> Value,
+    base: &str,
+    old: &str,
+    new: &str,
+    now: i64,
+) {
+    use super::update_contracts::{caps, ready};
+    let id = "runtime-update-lost-launcher";
+    computer(control, pool, access, master, plan(id), caps(), now).await;
+    ready(owner, id, now).await;
+    attach_runtime(owner, id, old, now).await;
+    let machine = format!("contract-{id}");
+    sqlx::query("UPDATE api_cloud_workspaces SET provider='boxd',managed_release_id=$2,request_config=request_config||jsonb_build_object('rustRuntimeGateBootVerified',true,'rustRuntimeGateStatus','verified','rustRuntimeGateInstallerVersion',2,'rustVerifiedRuntimeGate',jsonb_build_object('version',2,'provider','boxd','machine',$3::text,'base',$2::text,'generation',(request_config->>'runtimeGeneration')::bigint,'storage',request_config#>>'{rustRuntimeStorage,storageIncarnationId}')) WHERE workspace_id=$1")
+        .bind(id)
+        .bind(base)
+        .bind(&machine)
+        .execute(owner)
+        .await
+        .unwrap();
+    let check = |verified: bool, at: i64| async move {
+        let poll = u::UpdatePoll {
+            launcher_verified: Some(verified),
+            harness: None,
+        };
+        let answer = control.computer_updates(id, CREDENTIAL, poll, at).await;
+        answer.unwrap().runtime.directive
+    };
+    assert!(check(false, now).await.is_none(), "nothing to offer yet");
+    let saved = config(pool, id).await;
+    assert_eq!(
+        saved["rustRuntimeGateBootVerified"], false,
+        "the launcher's report is saved even when there is nothing to offer"
+    );
+    assert!(saved.get("rustVerifiedRuntimeGate").is_none());
+    // The same report again writes nothing.
+    let version = || async move {
+        sqlx::query_scalar::<_, String>(
+            "SELECT xmin::text FROM api_cloud_workspaces WHERE workspace_id=$1",
+        )
+        .bind(id)
+        .fetch_one(owner)
+        .await
+        .unwrap()
+    };
+    let before = version().await;
+    assert!(check(false, now + 1).await.is_none());
+    assert_eq!(
+        version().await,
+        before,
+        "an unchanged report is not a write"
+    );
+
+    // A repair that failed once is still on its way: the app has nothing to
+    // ask the person, a message that needs the update waits for it, and any
+    // other message runs on the current version.
+    let launcher = std::sync::Arc::new(Launcher {
+        machine,
+        exit_code: 1.into(),
+    });
+    let mut registry = crate::providers::registry::Registry::default();
+    registry.insert(launcher.clone()).unwrap();
+    control.upgrade_runtime_launchers(&registry).await.unwrap();
+    let failed = config(pool, id).await;
+    assert_eq!(failed["rustRuntimeGateStatus"], "deferred");
+    assert_eq!(failed["rustRuntimeGateAttempts"], 1);
+    let waiting = status(control, pool, id).await;
+    assert_eq!(waiting.state, u::UpdateState::Pending);
+    assert_eq!(waiting.error_code, None);
+    let submit = |key: &'static str, files: &'static [&'static str]| {
+        control.task_command_submit(id, access, run(id, key, files, false), now + 2)
+    };
+    let refused = submit("lost-launcher-files", &[FILE]).await.unwrap_err();
+    assert_eq!(refused.code, u::RUNTIME_UPDATING);
+    submit("lost-launcher-plain", &[]).await.unwrap();
+    assert!(admitted(pool, id, "lost-launcher-plain").await);
+
+    // The next attempt succeeds, and the next check brings the update.
+    launcher
+        .exit_code
+        .store(0, std::sync::atomic::Ordering::SeqCst);
+    sqlx::query("UPDATE api_cloud_workspaces SET request_config=request_config||jsonb_build_object('rustRuntimeGateRetryAfter',$2::bigint) WHERE workspace_id=$1")
+        .bind(id)
+        .bind(now)
+        .execute(owner)
+        .await
+        .unwrap();
+    control.upgrade_runtime_launchers(&registry).await.unwrap();
+    assert_eq!(config(pool, id).await["rustRuntimeGateStatus"], "verified");
+    let offered = check(true, now + 3).await.expect("the newer runtime");
+    assert_eq!(offered.artifact.release.sha256, new);
 }

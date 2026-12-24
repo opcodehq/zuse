@@ -452,6 +452,48 @@ pub(super) async fn exercise(
         )
     };
     let first = check(at).await.unwrap();
+
+    // Delete takes the owner row, then the computer's. A check with a changed
+    // launcher report, waiting for the owner row, must not hold the other:
+    // Postgres ends one of the two, and it was the person's Delete.
+    let mut delete = pool.begin().await.unwrap();
+    let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *delete)
+        .await
+        .unwrap();
+    sqlx::query("SELECT 1 FROM zuse_rust_control_owners WHERE resource_kind='workspace' AND resource_id=$1 FOR UPDATE")
+        .bind(lost).execute(&mut *delete).await.unwrap();
+    let unverified = async {
+        loop {
+            let poll = u::UpdatePoll {
+                launcher_verified: Some(false),
+                harness: None,
+            };
+            match control.computer_updates(lost, CREDENTIAL, poll, at).await {
+                Err(busy) if busy.code == crate::runtime::runtime_updates::CHECK_BUSY => {}
+                answer => break answer.unwrap(),
+            }
+        }
+    };
+    let deleting = async {
+        while !sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid)))",
+        )
+        .bind(pid)
+        .fetch_one(owner)
+        .await
+        .unwrap()
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        sqlx::query("SELECT 1 FROM api_cloud_workspaces WHERE workspace_id=$1 FOR UPDATE NOWAIT")
+            .bind(lost)
+            .execute(&mut *delete)
+            .await
+            .expect("the waiting check holds the computer's row");
+        delete.rollback().await.unwrap();
+    };
+    tokio::join!(unverified, deleting);
     let first = for_agent(&first.harness, "codex")
         .unwrap()
         .update_id
