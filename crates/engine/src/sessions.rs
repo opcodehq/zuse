@@ -1058,6 +1058,10 @@ impl SessionsEngine {
         self.inner.filesystem_gate.clone().read_owned().await
     }
 
+    pub(crate) fn filesystem_gate(&self) -> Arc<tokio::sync::RwLock<()>> {
+        self.inner.filesystem_gate.clone()
+    }
+
     pub(crate) async fn archive_exclusive(&self) -> tokio::sync::OwnedRwLockWriteGuard<()> {
         self.inner.filesystem_gate.clone().write_owned().await
     }

@@ -303,6 +303,9 @@ async fn every_model_gets_the_same_prompt_in_its_own_worktree_of_one_commit() {
             (changes.files, changes.additions, changes.deletions),
             (1, 2, 0)
         );
+        // Naming the chat renames its branch, and HEAD is gone while it does.
+        rig.wait("the chat's name", |rig| rig.chat(model).title.is_some())
+            .await;
         let cwd = PathBuf::from(rig.chat(model).cwd.unwrap());
         assert!(cwd.starts_with(rig.root.join("worktrees")), "{cwd:?}");
         assert_eq!(git(&cwd, &["rev-parse", "HEAD"]), base);

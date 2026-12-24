@@ -619,6 +619,37 @@ async fn rename_worktree_branch_guards_and_collisions() {
     );
 }
 
+/// One prompt sent to several models gives their chats one title at about the
+/// same time.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn worktrees_named_alike_at_once_each_keep_a_branch_of_their_own() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let repo_dir = tmp.path().join("repo");
+    init_repo(&repo_dir).await;
+    let repos = Repos::with_worktrees_root(
+        &tmp.path().join("data"),
+        "device-test",
+        tmp.path().join("worktrees"),
+    );
+    for round in 0..8 {
+        let mut worktrees = Vec::new();
+        for _ in 0..4 {
+            worktrees.push(repos.create_worktree(&repo_dir, "main").await.unwrap());
+        }
+        let title = format!("Add a greeting {round}");
+        let renames = worktrees
+            .iter()
+            .map(|wt| repos.rename_worktree_branch(Path::new(&wt.path), &wt.branch, &title));
+        let renamed: std::collections::HashSet<String> = futures::future::join_all(renames)
+            .await
+            .into_iter()
+            .map(|branch| branch.expect("renamed"))
+            .collect();
+        assert_eq!(renamed.len(), 4, "round {round}: {renamed:?}");
+        assert!(renamed.iter().all(|b| b.starts_with("zuse/add-a-greeting")));
+    }
+}
+
 // ---------------------------------------------------------------------------
 // RPC dispatch
 // ---------------------------------------------------------------------------

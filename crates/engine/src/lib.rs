@@ -697,6 +697,7 @@ impl EngineCore {
             workspace.clone(),
             registry.clone(),
             repos.clone(),
+            sessions.filesystem_gate(),
         ));
         let diff_sync = CheckoutDiffSync::start(repos.clone(), workspace.clone(), &device_id, edge);
         // Turn starts snapshot the checkout tree — the "Latest turn" diff base.

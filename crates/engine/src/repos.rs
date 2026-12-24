@@ -233,6 +233,9 @@ struct ReposInner {
     /// Worktree folders being created: chats that start together must not
     /// pick the same free name.
     creating_worktrees: std::sync::Mutex<HashSet<PathBuf>>,
+    /// Held from finding a branch name free until a worktree has it. Git lets
+    /// two renames that both found it free leave two worktrees on one branch.
+    naming_branch: tokio::sync::Mutex<()>,
 }
 
 /// Holds a worktree folder's name until its creation ends.
@@ -247,7 +250,9 @@ impl<'a> ReservedWorktree<'a> {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(path.clone())
-            .then_some(Self { names, path })
+            // Made only once the name is taken: dropping one frees its name,
+            // and would wait for this lock.
+            .then(|| Self { names, path })
     }
 }
 
@@ -321,6 +326,7 @@ impl Repos {
             inner: std::sync::Arc::new(ReposInner {
                 git_workspace_gates: Default::default(),
                 creating_worktrees: Default::default(),
+                naming_branch: Default::default(),
                 fetches: Default::default(),
                 data_dir: data_dir.to_path_buf(),
                 device_id: device_id.to_string(),
@@ -2362,6 +2368,7 @@ impl Repos {
         if preferred == current {
             return Ok(current);
         }
+        let _naming = self.inner.naming_branch.lock().await;
         let mut hasher = Sha256::new();
         hasher.update(worktree_path.to_string_lossy().as_bytes());
         let suffix = &hex(&hasher.finalize())[..6];
@@ -3312,6 +3319,18 @@ fn windows_git_worktree_path(path: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_worktree_name_in_use_is_refused_until_it_is_free() {
+        use super::ReservedWorktree;
+        let names = std::sync::Mutex::default();
+        let first = ReservedWorktree::new(&names, "calm-otter".into());
+        assert!(first.is_some());
+        assert!(ReservedWorktree::new(&names, "calm-otter".into()).is_none());
+        assert!(ReservedWorktree::new(&names, "calm-otter".into()).is_none());
+        drop(first);
+        assert!(ReservedWorktree::new(&names, "calm-otter".into()).is_some());
+    }
+
     #[test]
     fn avatar_logins_are_account_names_and_nothing_that_changes_the_request_path() {
         use super::valid_github_login as valid;

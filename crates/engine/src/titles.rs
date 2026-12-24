@@ -29,6 +29,7 @@ struct Inner {
     workspace: WorkspaceHost,
     registry: Arc<HarnessRegistry>,
     repos: Repos,
+    checkouts: Arc<tokio::sync::RwLock<()>>,
     /// Chats being named, each with whether a completed-turn retry arrived
     /// meanwhile (it runs, with the fallback, once the current run ends).
     in_flight: Mutex<HashMap<String, Option<(HarnessId, RunRequest)>>>,
@@ -63,12 +64,19 @@ pub struct TitleGenerator {
 }
 
 impl TitleGenerator {
-    pub fn new(workspace: WorkspaceHost, registry: Arc<HarnessRegistry>, repos: Repos) -> Self {
+    /// `checkouts` is what archiving locks while it takes a worktree down.
+    pub(crate) fn new(
+        workspace: WorkspaceHost,
+        registry: Arc<HarnessRegistry>,
+        repos: Repos,
+        checkouts: Arc<tokio::sync::RwLock<()>>,
+    ) -> Self {
         Self {
             inner: Arc::new(Inner {
                 workspace,
                 registry,
                 repos,
+                checkouts,
                 in_flight: Mutex::new(HashMap::new()),
             }),
         }
@@ -172,6 +180,9 @@ impl TitleGenerator {
             &reply.branch
         };
 
+        // While a branch is renamed its worktree has no commit for a moment,
+        // and archiving it would fail.
+        let _checkout = self.inner.checkouts.read().await;
         // Re-read after the model call: a user may have named the chat or checked
         // out another branch while the throwaway generation was live.
         let original_title = chat.title.clone();
