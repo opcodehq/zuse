@@ -66,7 +66,7 @@ pub struct Inference {
 /// The models this service pays for: on credits, and the plan that covers some
 /// of them. A process that takes, prepares or starts a message decides with
 /// them whether it may run, so [`crate::runtime::RuntimeControl::open`] asks
-/// for them, and every such process reads the same settings (`models.env`,
+/// for them, and every such process reads the same settings (`runtime.env`,
 /// `infra/cloud/single-host/compose.yaml`). A process without them refuses
 /// each message of a chat on credits that it is the first to look at.
 #[derive(Clone, Default)]
