@@ -34,6 +34,7 @@ waits behind a turn that will never end.
 | 2026-12-24 | `swarajbachu/read-the-reply-before-the-exit`; found by `access_mode_rejection_stops_before_sending_the_prompt` failing once and passing on retry | An agent refused a setup step (its access mode, a sign-in, opening the session) and exited at once. The app sometimes showed "agent exited during setup" in place of the agent's reason: the reply and the exit were both waiting, and the engine picked one at random. | When an agent's output ends, the engine takes the outcome already decided for the request: the reply, if one was read, or that the agent exited without one. |
 | 2026-12-24 | `swarajbachu/working-before-joining-message`; found by a test of the engine failing under load | A message was given to an agent that was already running, and the chat was set to "working" only after that. If the agent asked a question at once, "working" replaced "waiting for you": the row showed no question, and a shutdown cancelled the turn instead of keeping the question. | "Working" is said first, for every agent (SILENT-10). |
 | 2026-12-24 | `swarajbachu/chat-goes-on-after-a-cut-off-tool`; seen in the real app on staging, present since at least 0.28.0 | A command, file edit or wait of our built-in agent was cut off by a person's Stop, a computer going to sleep, or a crash. Every later message to that chat then failed within 2 seconds with "Tool wait_process has an unknown outcome. Inspect it before retrying.", for good. The call stayed saved as started, and each new turn refused to go past it; an existing test asserted that. | The next turn records one result for the call: it was cut off, may or may not have taken effect, check before repeating it. Calls waiting behind it are answered as not run. The agent decides; nothing runs twice, and chats already stuck recover on their next message. Accepted: a stuck chat that is messaged while its computer sleeps fails once more on the old software, before the computer updates itself (3 of 3 times on staging). |
+| 2026-12-24 | `swarajbachu/waiting-messages-run-after-a-failed-turn`; seen in the real app on staging | Several messages were sent while the first was worked on. The model stopped responding twice, so the first turn and the next ended failed. The other messages stayed "taken, never started" for good, and any later message waited behind them. Our built-in agent keeps a message it was given in its saved mailbox. After the failure the engine rightly sent the waiting messages again, but the next turn had already read all of them from that mailbox and told nobody. To each one sent again the agent answered "I have it"; the engine then dropped it without saying what became of it. | A runtime that ends with a failed turn gives back what it never read. A message an agent says it has, without a place of its own in the reply, belongs to the running turn and ends with it. Waiting messages are kept in one list per chat and handed over in order; anything sent meanwhile goes behind them, and one that can't be handed over is reported as not run (SILENT-12). |
 
 ## Root causes
 
@@ -61,6 +62,15 @@ waits behind a turn that will never end.
 7. **A message's chat row was written only by the turn that ran it.** An
    accepted message that never got a turn had no row, so ending it as unknown
    left the person's own words out of their chat.
+8. **"I have it" was taken for an end.** The engine forgot a message on the
+   agent's receipt, though only a boundary or a turn's end says what became
+   of it. Three other ways out of a run (no start, and the two retries after a
+   crash) dropped the messages waiting in it, two hand-overs at once could
+   swap their order, and a run the engine replaced counted as stopped by a
+   person, so what it had not read was cancelled. A Stop looked only at the
+   run, not at what waited for the next one; and on a cloud computer a message
+   sent while the stopped run was still ending went into a queue that nothing
+   empties there.
 
 ## Fixes that worked / fixes that didn't
 
@@ -88,12 +98,15 @@ None yet. Fix shape (owned by a separate PR, not #1046):
 | SILENT-9 | When an agent answers a setup step and exits, its answer is what the user sees, not that it exited. | `crates/providers/src/acp/mod.rs` `a_setup_reply_is_read_though_the_agent_already_exited` | ADDED |
 | SILENT-10 | A chat says it works before the agent gets the message, so the question the agent asks next, or the end of its turn, is never hidden behind "working". | `crates/engine/tests/chat_runtime.rs` `a_chat_says_it_works_before_the_agent_gets_the_message` | ADDED |
 | SILENT-11 | A tool call cut off by a Stop, a shutdown or a crash never holds a chat: the next message runs, the agent reads exactly one result saying the outcome is unknown, and the call is not run again by itself. | `crates/engine/src/native_harness/tests.rs` `a_stop_during_a_wait_leaves_the_chat_usable` (and the same for a command, a file edit, a shutdown and a crash), `a_stop_on_an_open_question_leaves_a_chat_usable`, `a_stop_on_an_open_question_leaves_an_intern_usable`; `crates/harness/tests/runtime.rs` `a_message_after_a_stop_runs_and_the_cut_off_call_never_does_again`, `every_call_behind_a_cut_off_one_is_answered_in_order_and_none_runs`, `a_child_with_a_cut_off_call_goes_on_and_its_parent_answers`, `a_conversation_a_released_version_left_stuck_goes_on_with_the_next_message` | ADDED |
+| SILENT-12 | A message that waits when a turn fails runs next, in the order it was sent, and is given to the model once, or it is reported as not run. It never stays taken with nobody working on it. Only a Stop, a sleep and the engine's own shutdown start nothing; the first two say so. A Stop also reaches a message that waits between two runs. | `crates/engine/src/native_harness/tests.rs` `messages_waiting_when_a_turn_fails_run_next`, `messages_waiting_when_two_turns_fail_run_next`; `crates/engine/tests/failed_turn_waiting.rs` `messages_waiting_when_a_program_fails_run_next`, `messages_waiting_when_a_program_does_not_start_run_next`, `messages_waiting_when_a_program_crashes_run_after_its_second_attempt`, `a_message_an_agent_took_before_its_turn_failed_is_reported`, `a_message_a_replaced_program_did_not_read_runs_next`, `a_message_an_agent_read_along_ends_with_the_turn_that_read_it`, `a_stop_while_the_first_waiting_message_is_handed_over_ends_them_all`, `a_stop_once_the_first_waiting_message_has_its_run_ends_the_rest` | ADDED |
 
 ## Before you touch turn start, harness model lookup or cloud admission, read this
 
 - Every way a turn can fail before the agent speaks must end in a state the
   desktop renders as finished with an error. A log line is not a state.
 - Never let one failed turn block the next message in the same chat.
+- A run leaves its chat only through `end_run` (`crates/engine/src/sessions.rs`):
+  it decides what happens to the messages the run was handed.
 - Never refuse a request for something in the history. What a model can't
   take is replaced in the outgoing request, in the request builder, so one
   message can't fail every later turn.

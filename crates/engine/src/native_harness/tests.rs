@@ -28,6 +28,8 @@ struct ModelFixture {
     seen: Mutex<Vec<Seen>>,
     block_root: AtomicBool,
     block_child: AtomicBool,
+    /// So many of the next root requests stall.
+    stalls: std::sync::atomic::AtomicUsize,
     blocked: Notify,
     release: Notify,
     removed: Notify,
@@ -64,6 +66,7 @@ impl ModelFixture {
             seen: Mutex::new(vec![]),
             block_root: AtomicBool::new(false),
             block_child: AtomicBool::new(false),
+            stalls: Default::default(),
             blocked: Notify::new(),
             release: Notify::new(),
             removed: Notify::new(),
@@ -103,6 +106,18 @@ impl Models for ModelFixture {
             (input.text)("working".into());
             self.blocked.notify_one();
             self.release.notified().await;
+        }
+        let stalls = |n: usize| n.checked_sub(1);
+        if !child
+            && self
+                .stalls
+                .try_update(Ordering::AcqRel, Ordering::Acquire, stalls)
+                .is_ok()
+        {
+            return Err(Error::Model {
+                code: "managed_inference_model_stalled".into(),
+                status: None,
+            });
         }
         let output = if child {
             output("child completed", vec![])
@@ -1398,6 +1413,9 @@ async fn follow_ups_read_along_after_a_crash_are_not_answered_twice() {
     chat.send("four", 1).await;
     assert_eq!(chat.ended("four", 1).await, State::Completed);
     assert_eq!(chat.asked(), asked + 2, "one turn for three, one for four");
+    for message in ["two", "three"] {
+        assert_eq!(chat.ended(message, 1).await, State::Completed, "{message}");
+    }
     for message in ["one", "two", "three", "four"] {
         assert_eq!(chat.heard(message), 1, "{message}");
     }
@@ -3067,4 +3085,178 @@ async fn an_answer_counts_once_and_with_another_model() {
             .unwrap()
             .contains("earlier question")
     );
+}
+
+/// INVARIANT SILENT-12: messages that wait when a turn fails run next, in the
+/// order they were sent, each given to the model once and reported over once.
+async fn messages_wait_while_turns_fail(failing: usize) {
+    use crate::execution_progress::State;
+    use sha2::{Digest, Sha256};
+    const SENT: [&str; 6] = ["one", "two", "three", "four", "five", "six"];
+    let root = tempfile::tempdir().unwrap();
+    let fixture = ModelFixture::new(vec![]);
+    fixture.block_root.store(true, Ordering::Release);
+    fixture.stalls.store(failing, Ordering::Release);
+    let mut native = harness(root.path(), fixture.clone());
+    let profile = native.profile.clone();
+    let registry = Arc::new(crate::HarnessRegistry::new());
+    let core = crate::EngineCore::assemble_with_profile(
+        crate::EngineProfile::legacy_personal(&root.path().join("engine"), "owner")
+            .with_durable_command_commits()
+            .with_managed_recovery(),
+        registry.clone(),
+        HarnessId::Zuse,
+        None,
+    )
+    .unwrap();
+    native.device_id = core.device_id.clone();
+    registry.register(Arc::new(native));
+    let chats = &core.chat_runtime;
+    chats.require_canonical_commands();
+    let facts: Arc<Mutex<Vec<(String, State)>>> = Arc::default();
+    let observed = facts.clone();
+    chats
+        .set_execution_observer(Arc::new(move |fact| {
+            lock(&observed).push((fact.message_id.clone(), fact.state));
+            Ok(())
+        }))
+        .unwrap();
+    let ends = |message: &str| {
+        let facts = lock(&facts);
+        let of = facts.iter().filter(|(id, _)| id == message);
+        of.map(|(_, state)| *state)
+            .filter(|state| !matches!(state, State::Running | State::WaitingInput))
+            .collect::<Vec<_>>()
+    };
+    let cwd = Some(root.path().to_string_lossy().into_owned());
+    core.workspace
+        .create_chat("chat", None, Some(&core.device_id), None, cwd)
+        .unwrap();
+    core.workspace.rename_chat("chat", "Pre-titled").unwrap();
+    let wait = Duration::from_secs(10);
+    let working = || async {
+        tokio::time::timeout(wait, fixture.blocked.notified())
+            .await
+            .expect("a turn works")
+    };
+    for message in SENT {
+        let request = RunRequest {
+            prompt: format!("message {message}"),
+            ..request(root.path())
+        };
+        let entry = serde_json::from_value(json!({
+            "id": format!("send-{message}"),
+            "issuedBy": "cloud-mailbox:hmac-sha256:fixture",
+            "issuedAt": crate::now_ms(),
+            "expiresAt": 9_007_199_254_740_991i64,
+            "status": "pending",
+            "payload": {"kind":"run","messageId":message,"request":request},
+        }))
+        .unwrap();
+        chats.admit("chat", entry, None).await.unwrap();
+        chats.drain("chat").await.unwrap();
+        if message == SENT[0] {
+            working().await;
+        }
+    }
+    let root_id = lock(&fixture.seen)[0].root.clone();
+    let digest = format!("{:x}", Sha256::digest(root_id.as_bytes()));
+    let journal = profile.join("harness").join(digest);
+    // The agent has these messages, and has read none after the first.
+    tokio::time::timeout(wait, async {
+        loop {
+            let state = zuse_harness::journal::JournalStore::inspect(&journal);
+            let state = state.unwrap().unwrap();
+            if SENT.iter().all(|id| state.notifications.contains(*id)) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the agent has them all");
+    for _ in 1..failing {
+        fixture.release.notify_one();
+        working().await;
+        // The others reach the agent again while it works on this one.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    fixture.block_root.store(false, Ordering::Release);
+    fixture.release.notify_one();
+    let over = tokio::time::timeout(wait, async {
+        while !SENT.iter().all(|message| !ends(message).is_empty()) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    });
+    assert!(
+        over.await.is_ok(),
+        "a message never ends: {:?}",
+        lock(&facts)
+    );
+    core.shutdown().await;
+    for (index, message) in SENT.iter().enumerate() {
+        let ends = ends(message);
+        let [end] = ends[..] else {
+            panic!("{message}: {ends:?}")
+        };
+        if index < failing {
+            assert!(matches!(end, State::Failed(_)), "{message}: {end:?}");
+        } else {
+            assert_eq!(end, State::Completed, "{message}");
+        }
+    }
+    let seen = lock(&fixture.seen);
+    let given = serde_json::to_string(&seen.last().unwrap().messages).unwrap();
+    let at = SENT.map(|message| {
+        let text = format!("message {message}");
+        let found = given.match_indices(&text).map(|(at, _)| at);
+        let found = found.collect::<Vec<_>>();
+        assert_eq!(found.len(), 1, "{message} in {given}");
+        found[0]
+    });
+    assert!(at.is_sorted(), "{given}");
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn messages_waiting_when_a_turn_fails_run_next() {
+    messages_wait_while_turns_fail(1).await;
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn messages_waiting_when_two_turns_fail_run_next() {
+    messages_wait_while_turns_fail(2).await;
+}
+
+/// Two messages waited when a turn failed and ran since. A Retry of the failed
+/// one runs it, and nothing else, again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_message_is_tried_again_after_those_that_waited() {
+    use crate::execution_progress::State;
+    let chat = Chat::new(vec![]);
+    chat.fixture.block_root.store(true, Ordering::Release);
+    chat.fixture.stalls.store(1, Ordering::Release);
+    chat.send("one", 1).await;
+    chat.working().await;
+    chat.send("two", 1).await;
+    chat.send("three", 1).await;
+    chat.fixture.block_root.store(false, Ordering::Release);
+    chat.fixture.release.notify_one();
+    let first = chat.ended("one", 1).await;
+    assert!(matches!(first, State::Failed(_)), "{first:?}");
+    for message in ["two", "three"] {
+        assert_eq!(chat.ended(message, 1).await, State::Completed, "{message}");
+    }
+    let asked = chat.asked();
+    chat.send("one", 2).await;
+    assert_eq!(chat.ended("one", 2).await, State::Completed);
+    assert_eq!(chat.asked(), asked + 1);
+    for message in ["one", "two", "three"] {
+        assert_eq!(chat.heard(message), 1, "{message}");
+    }
+    let ended = |id: &str| {
+        let facts = lock(&chat.facts);
+        let of = facts.iter().filter(|(of, _)| of == id);
+        of.filter(|(_, state)| !matches!(state, State::Running))
+            .count()
+    };
+    assert_eq!(["one", "two", "three"].map(ended), [2, 1, 1]);
+    chat.core.shutdown().await;
 }

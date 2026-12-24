@@ -4803,6 +4803,7 @@ impl DocHost {
         let _drain = handle.drain_lock.lock().await;
         if !sessions.turn_in_flight(&handle.chat_id)
             && !sessions.holds_background_work(&handle.chat_id)
+            && !sessions.holds_unread(&handle.chat_id)
             && sessions.carried_question_message(&handle.chat_id).is_none()
         {
             return Ok(false);
@@ -6927,7 +6928,7 @@ impl DocHost {
                         tracing::warn!(chat = %chat_id, error = %err, "run-config backfill failed");
                     }
                 }
-                if sessions.waits_for_turn_end(chat_id) {
+                if self.waits_for_turn_end(sessions, chat_id) {
                     self.hold_until_turn_end(
                         handle,
                         message_id,
@@ -7228,6 +7229,14 @@ impl DocHost {
         Ok(Some(Outcome::AnsweredAsNewTurn))
     }
 
+    /// Whether a prompt is to wait in the queue for the end of the turn. On a
+    /// cloud computer nothing takes it from there once a Stop has ended that
+    /// turn: the dispatch itself waits for a run that is ending.
+    fn waits_for_turn_end(&self, sessions: &SessionsEngine, chat_id: &str) -> bool {
+        let canonical = self.inner.canonical_cloud_commands.load(Ordering::Acquire);
+        sessions.waits_for_turn_end(chat_id) && (!canonical || sessions.has_lasting_run(chat_id))
+    }
+
     /// Park a prompt for a turn-boundary agent in the visible queue instead
     /// of its mailbox, keeping the message id so the transcript entry written
     /// at delivery is the same message. Steers lead ordinary rows.
@@ -7293,7 +7302,7 @@ impl DocHost {
         // transcript when it is actually delivered. Never interrupt to hurry
         // steering.
         let prompt = self.resolve_prompt_attachments(prompt);
-        if !prompt.trim().is_empty() && sessions.waits_for_turn_end(chat_id) {
+        if !prompt.trim().is_empty() && self.waits_for_turn_end(sessions, chat_id) {
             let id = message_id.unwrap_or_else(new_id);
             self.hold_until_turn_end(handle, &id, &prompt, issued_at, true, None)?;
             return Ok(Outcome::HeldUntilTurnEnd);
