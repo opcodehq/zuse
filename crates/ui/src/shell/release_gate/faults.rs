@@ -333,13 +333,13 @@ pub(super) fn stop_with_a_message_waiting(gate: &mut Gate) -> Result<(), String>
             format!("{shown:?}"),
         )?;
         let (given, _) = gate.prompts(&waits)?;
-        // MSG-47: on releases up to 0.29.4, the same ones, the agent still
+        // MSG-46: on releases up to 0.29.4, the same ones, the agent still
         // starts the stopped message. Exactly that is excused there, and a
         // computer without it is red, so that this can't outlive the fault.
         let expected = u64::from(target().stops_joined_messages);
         if expected == 1 {
             gate.note(format!(
-                "MSG-47: known limit of this released computer: the stopped message went to the model {given} times"
+                "MSG-46: known limit of this released computer: the stopped message went to the model {given} times"
             ));
         }
         gate.expect(

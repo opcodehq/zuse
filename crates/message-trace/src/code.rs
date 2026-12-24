@@ -209,6 +209,12 @@ pub const CODES: &[Code] = &[
     ),
     code("stalled", Computer, true, "The agent stopped responding."),
     code(
+        "stopped",
+        Person,
+        true,
+        "Stop was pressed before the agent read it.",
+    ),
+    code(
         "harness_crash",
         Computer,
         true,

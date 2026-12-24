@@ -106,7 +106,7 @@ pub(super) struct Target {
     pub(super) credit_models: bool,
     /// Whether the computers record a message as stopped when another one joins
     /// its turn, as releases up to 0.29.4 do (MSG-30). Those also start a
-    /// message that a Stop ended before the agent read it (MSG-47).
+    /// message that a Stop ended before the agent read it (MSG-46).
     #[serde(default)]
     pub(super) stops_joined_messages: bool,
     /// Whether flow 8 switches to the team workspace first. Staging keeps
