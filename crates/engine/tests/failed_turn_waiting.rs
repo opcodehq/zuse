@@ -92,9 +92,13 @@ impl Hold {
             *at = None;
         }
         self.held.notify_one();
-        let (go_on, changed) = &self.go_on;
-        let go_on = go_on.lock().unwrap();
-        drop(changed.wait_while(go_on, |go_on| !*go_on).unwrap());
+        // This thread may be the one that drives the runtime's timers and io:
+        // it hands that on before it blocks.
+        tokio::task::block_in_place(|| {
+            let (go_on, changed) = &self.go_on;
+            let go_on = go_on.lock().unwrap();
+            drop(changed.wait_while(go_on, |go_on| !*go_on).unwrap());
+        });
     }
     fn release(&self) {
         *self.go_on.0.lock().unwrap() = true;
