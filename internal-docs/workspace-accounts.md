@@ -134,13 +134,28 @@ and an active connection; turning it off never does.
 
 `sso::enforce` runs on every request about a workspace. A member whose verified
 email is on a verified domain needs a session that came through this workspace's
-connection (WorkOS session: `auth_method` `sso` and this `organization_id`).
-Others get 403 `workspace_sso_required`; the app then signs them in again with
+connection, proven as described below. Others get 403 `workspace_sso_required`; the app then signs them in again with
 `organization_id` in the authorize URL and refuses another person's session.
+
+**The proof** (`sso::signed_in_through`) comes from the sign-in, never from what
+the session says now: a session can move to another workspace, and WorkOS doesn't
+say whether its `organization_id` follows. All three must hold:
+
+1. WorkOS lists the session with `auth_method` `sso`.
+2. `session.created` reported that this session began in this workspace.
+3. The last `authentication.sso_succeeded` of the same person around that time
+   went through this workspace's connection.
+
+The two events are kept for a year in `zuse_workspace_sso_sign_ins`. For someone
+who signed in seconds ago the API reads the latest events right away. Without
+the proof the answer is no, so sessions from before this existed sign in again.
+An incomplete answer about the workspace's domains is an error and never saved:
+it must not look like "no domains left", which turns the requirement off.
 
 - **Broken connection.** Owners keep membership, administration and billing
   requests without single sign-on, so they can fix it or turn it off. It is
-  recorded as `sso.owner_access`. They still can't open cloud chats.
+  recorded as `sso.owner_access`. They still can't open cloud chats until they
+  choose "Continue with single sign-on" on the identity provider row.
 - **Local work** never waits on it: `access_on_own_computer` skips the check, and
   signed-out and personal use have no workspace to check.
 - **Members on other domains** sign in as before.
@@ -180,7 +195,12 @@ not the visitor's.
 
 Sign-ins and failures happen at WorkOS. `follow_workspace_security` reads its
 events every 30 seconds, one API server at a time, and copies them with the
-time, address and browser WorkOS saw.
+time, address and browser WorkOS saw. Only sign-ins that concern the workspace
+are copied: through its connection, or by an address on one of its verified
+domains. A contractor's other sign-ins never reach a client's log.
+
+The list shows a short client name (`audit::client_label`, "Chrome on macOS");
+the export has the user agent as it was sent.
 
 `GET /v1/workspace/audit` (`actor`, `action`, `from`, `to`, `before`, `limit`)
 and `GET /v1/workspace/audit/export` (the same filters, CSV in pages of 1,000)
