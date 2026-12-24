@@ -1171,6 +1171,23 @@ impl Chat {
     fn asked(&self) -> usize {
         self.failing.asked.load(Ordering::SeqCst)
     }
+    /// The model's last request has exactly these messages, each once and in
+    /// this order.
+    fn agent_knows(&self, messages: &[&str]) {
+        let seen = lock(&self.fixture.seen);
+        let last = seen.last().expect("the model was asked").messages.iter();
+        let said = last
+            .filter(|message| message.role == Role::User)
+            .map(|message| message.content.to_string())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let known = said.split("the words of ").skip(1).map(|text| {
+            text.split(|letter: char| !letter.is_alphanumeric())
+                .next()
+                .unwrap()
+        });
+        assert_eq!(known.collect::<Vec<_>>(), messages, "{said}");
+    }
     /// How often the model's last request has the words of `message`.
     fn heard(&self, message: &str) -> usize {
         let seen = lock(&self.fixture.seen);
@@ -1385,43 +1402,158 @@ async fn an_update_after_the_answer_was_saved_never_runs_the_turn_again() {
     chat.core.shutdown().await;
 }
 
-/// The process dies with two follow-ups unread. The next one reads them with
-/// the first message, before the server sends each of them again.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn follow_ups_read_along_after_a_crash_are_not_answered_twice() {
-    use crate::execution_progress::State;
-    let chat = Chat::new(vec![]);
+/// The agent works on "one" and has not read `unread`.
+async fn works_with_unread(chat: &Chat, unread: &[&str]) {
     chat.fixture.block_root.store(true, Ordering::Release);
     chat.send("one", 1).await;
     chat.working().await;
-    chat.send("two", 1).await;
-    chat.send("three", 1).await;
+    for message in unread {
+        chat.send(message, 1).await;
+    }
     tokio::time::timeout(Duration::from_secs(10), async {
-        while !["two", "three"].iter().all(|id| chat.has_mail(id)) {
+        while !unread.iter().all(|id| chat.has_mail(id)) {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
     })
     .await
     .expect("the agent has them");
+}
+/// The process dies right now, and another one starts.
+async fn dies(chat: Chat) -> Chat {
     let died = [chat.save("engine"), chat.save("profile")];
-    let chat = chat.restart_with(&died).await;
+    // The next process may start to work at once.
     chat.fixture.block_root.store(false, Ordering::Release);
+    let chat = chat.restart_with(&died).await;
     lock(&chat.facts).clear();
-    let asked = chat.asked();
+    chat
+}
 
-    chat.send("one", 2).await;
-    assert_eq!(chat.ended("one", 1).await, State::Completed);
+/// The server sends each message a dead process left unread again. Each is
+/// answered once, by a turn of its own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn follow_ups_a_crash_left_unread_are_answered_once_each() {
+    use crate::execution_progress::State;
+    let chat = Chat::new(vec![]);
+    works_with_unread(&chat, &["two", "three"]).await;
+    let chat = dies(chat).await;
+    let asked = chat.asked();
+    for message in ["one", "two", "three"] {
+        chat.send(message, 2).await;
+        assert_eq!(chat.ended(message, 1).await, State::Completed, "{message}");
+    }
+    chat.send("four", 1).await;
+    assert_eq!(chat.ended("four", 1).await, State::Completed);
+    assert_eq!(chat.asked(), asked + 4, "one turn for each");
+    chat.agent_knows(&["one", "two", "three", "four"]);
+    chat.core.shutdown().await;
+}
+
+/// They come back quickly, with what was typed since behind them, and before
+/// anyone asks for the turn that was cut off. The agent has them in the order
+/// they were typed, none missing and none twice.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn follow_ups_a_crash_left_unread_keep_their_order() {
+    use crate::execution_progress::State;
+    let chat = Chat::new(vec![]);
+    works_with_unread(&chat, &["two", "three"]).await;
+    let chat = dies(chat).await;
     chat.send("two", 2).await;
     chat.send("three", 2).await;
     chat.send("four", 1).await;
-    assert_eq!(chat.ended("four", 1).await, State::Completed);
-    assert_eq!(chat.asked(), asked + 2, "one turn for three, one for four");
-    for message in ["two", "three"] {
+    for message in ["two", "three", "four"] {
         assert_eq!(chat.ended(message, 1).await, State::Completed, "{message}");
     }
-    for message in ["one", "two", "three", "four"] {
-        assert_eq!(chat.heard(message), 1, "{message}");
+    chat.agent_knows(&["one", "two", "three", "four"]);
+    chat.core.shutdown().await;
+}
+
+/// A process ended with a message unread, and the person read that it failed.
+/// The next message is not answered together with it, and its Retry is a turn
+/// like any other: the model is asked, and the answer arrives.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_retry_of_a_message_an_earlier_process_left_unread_is_answered() {
+    use crate::execution_progress::State;
+    let chat = Chat::new(vec![]);
+    works_with_unread(&chat, &["two"]).await;
+    let chat = dies(chat).await;
+    chat.send("next", 1).await;
+    assert_eq!(chat.ended("next", 1).await, State::Completed);
+    let asked = chat.asked();
+
+    chat.send("two", 2).await;
+    assert_eq!(chat.ended("two", 1).await, State::Completed);
+    assert_eq!(chat.asked(), asked + 1, "the model is asked");
+    chat.agent_knows(&["one", "next", "two"]);
+    chat.core.shutdown().await;
+}
+
+/// The process dies when the model has a follow-up and has not answered. Sent
+/// again, it goes on from there: the agent does not hear it a second time.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_follow_up_the_model_had_before_a_crash_is_not_said_twice() {
+    use crate::execution_progress::State;
+    let write = json!({"path":"made.txt","content":"once","expected_hash":null});
+    let writes = output("writing", vec![call("write", "write_file", write)]);
+    let chat = Chat::new(vec![writes]);
+    works_with_unread(&chat, &["two"]).await;
+    // The next request has the follow-up, and gets no answer either.
+    chat.fixture.release.notify_one();
+    chat.working().await;
+    assert_eq!(chat.heard("two"), 1);
+    let chat = dies(chat).await;
+    let asked = chat.asked();
+
+    chat.send("two", 2).await;
+    assert_eq!(chat.ended("two", 1).await, State::Completed);
+    assert_eq!(chat.asked(), asked + 1);
+    chat.agent_knows(&["one", "two"]);
+    chat.core.shutdown().await;
+}
+
+/// Mail nobody sends again (what a background command said, a turn the
+/// computer started itself) stays, and the next turn reads it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mail_that_is_no_message_of_the_server_survives_a_crash() {
+    use crate::execution_progress::State;
+    let chat = Chat::new(vec![]);
+    works_with_unread(&chat, &["two"]).await;
+    let root = lock(&chat.fixture.seen)[0].root.clone();
+    let died = [chat.save("engine"), chat.save("profile")];
+    {
+        let store = zuse_harness::native::RootStore::acquire(died[1].1.path(), &root).unwrap();
+        let mut state = store.load().unwrap().unwrap();
+        state.notifications.insert("process:1".into());
+        let agent = state.agents.iter_mut().find(|agent| agent.id == root);
+        agent.unwrap().mailbox.push(zuse_harness::Mail {
+            id: "process:1".into(),
+            text: Chat::says("the background command"),
+            images: vec![],
+        });
+        store.save(&state).unwrap();
     }
+    chat.fixture.block_root.store(false, Ordering::Release);
+    let chat = chat.restart_with(&died).await;
+    lock(&chat.facts).clear();
+    chat.send("next", 1).await;
+    assert_eq!(chat.ended("next", 1).await, State::Completed);
+    assert_eq!(chat.heard("the background command"), 1);
+    chat.core.shutdown().await;
+}
+
+/// Nobody sends a message again on a person's own computer. What its agent had
+/// not read is still there, and is read with the turn that goes on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_follow_up_left_unread_on_a_persons_own_computer_is_read() {
+    let chat = Chat::local(vec![]);
+    works_with_unread(&chat, &["two"]).await;
+    let chat = dies(chat).await;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while chat.has_mail("two") {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the turn that goes on reads it");
     chat.core.shutdown().await;
 }
 
@@ -1440,6 +1572,7 @@ async fn a_mark_an_earlier_version_left_on_a_stopped_message_refuses_nothing() {
             message_id: message.into(),
             answers: vec![],
             resumed: false,
+            sent_again: vec![],
         };
         let request = RunRequest {
             prompt: prompt.into(),
@@ -1511,6 +1644,7 @@ async fn initial_delivery_replay_finds_its_journal_without_a_saved_cursor_or_att
         message_id: "first".into(),
         answers: vec![],
         resumed: true,
+        sent_again: vec![],
     };
     let original = request(root.path());
     let (controls, _, _) = run_controls();
@@ -1610,6 +1744,7 @@ async fn initial_delivery_replay_finds_its_journal_without_a_saved_cursor_or_att
                 message_id: "next".into(),
                 answers: vec![],
                 resumed: false,
+                sent_again: vec![],
             },
         )
         .await
@@ -1633,6 +1768,7 @@ async fn crashed_initial_model_request_continues_its_saved_history_without_dupli
         message_id: "first".into(),
         answers: vec![],
         resumed: true,
+        sent_again: vec![],
     };
     let original = request(root.path());
     let (controls, _, _) = run_controls();
@@ -3100,6 +3236,7 @@ async fn an_answer_counts_once_and_with_another_model() {
         message_id: "ask".into(),
         answers: vec![],
         resumed: false,
+        sent_again: vec![],
     };
     let (mut controls, _steering, _) = run_controls();
     let (asked, mut questions) = mpsc::unbounded_channel();

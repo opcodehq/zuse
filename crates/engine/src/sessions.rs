@@ -6075,6 +6075,7 @@ async fn drive_run(
                         message_id: resume_state.user_message_id.clone(),
                         answers: inner.answers_for(&chat_id, &resume_state.user_message_id),
                         resumed: continuing || resume_state.startup_retry,
+                        sent_again: vec![],
                     };
                     zuse_providers::start(
                         stop,
