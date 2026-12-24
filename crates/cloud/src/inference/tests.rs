@@ -1000,6 +1000,30 @@ async fn a_dropped_consumer_stops_upstream_and_is_not_charged() {
     server.abort();
 }
 
+/// INF-15: a consumer that goes away while the model is silent cancels
+/// upstream at once, not at the model's next word.
+#[tokio::test]
+async fn a_consumer_gone_while_the_model_is_silent_stops_upstream_at_once() {
+    let (inference, _, server) = paced_upstream(4, Duration::from_secs(30)).await;
+    let ledger = Arc::new(FakeLedger::default());
+    let response = Arc::new(inference)
+        .execute(
+            ledger.clone(),
+            "account".into(),
+            "silent".into(),
+            "chat".into(),
+            body(),
+            None,
+        )
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    drop(response);
+    settled(&ledger).await;
+    assert!(ledger.outcomes.lock().unwrap().is_empty());
+    server.abort();
+}
+
 /// INF-3: a consumer that holds the reply open but never reads is gone after
 /// the idle limit: upstream is cancelled, the reply ends in an error rather
 /// than a clean end, and nothing is charged.

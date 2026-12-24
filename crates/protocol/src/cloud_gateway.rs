@@ -136,6 +136,9 @@ pub struct InferenceReply {
 }
 pub const INFERENCE_REQUEST: &str = "inference.request";
 pub const INFERENCE_REPLY: &str = "inference.reply";
+/// `{"type":"inference.cancel","id":…}`, computer to server: nobody reads the
+/// replies to that request any more. A server from before it ignores it.
+pub const INFERENCE_CANCEL: &str = "inference.cancel";
 
 /// Magic prefix for raw binary stream multiplexing over the cloud gateway
 /// (distinct from `ZD` deflate frames and `ZUSE` outer gateway envelopes).

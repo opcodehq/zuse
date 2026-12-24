@@ -181,8 +181,9 @@ class Handler(BaseHTTPRequestHandler):
             mode = fault["mode"] if turn and fault["left"] > 0 else "ok"
             if mode != "ok":
                 fault["left"] -= 1
+            request = self.headers.get("x-client-request-id", "")
             server.record(service="credit-model", prompt=prompt, model=body["model"], images=images,
-                          turn=turn, fault=mode)
+                          turn=turn, fault=mode, request=request)
         if mode == "unavailable":
             return self.answer(502, {"error": {"code": "upstream_error", "message": "scripted failure"}})
         if mode == "stall":
@@ -197,6 +198,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
         self.close_connection = True
+        if mode == "slow":
+            return self.slow_answer(server, body, request)
         try:
             if mode == "error":
                 failure = {"type": "error", "error": {"code": "server_error", "message": "scripted failure"}}
@@ -231,6 +234,37 @@ class Handler(BaseHTTPRequestHandler):
         except OSError:
             pass  # The caller gave up on the stream.
         return None
+
+    def slow_answer(self, server, body, request):
+        """A long answer, a line every quarter second for 30 s, then its usage.
+        How far it got is written down: `cut` once the caller hangs up."""
+        message = {"id": f"msg_{uuid4().hex}", "type": "message", "role": "assistant", "status": "in_progress",
+                   "content": []}
+        answer = {"id": f"resp_{uuid4().hex}", "status": "in_progress", "model": body["model"], "output": []}
+        lines, ended = [], "finished"
+
+        def progress(ended):
+            with server.lock:
+                server.record(service="slow-answer", request=request, lines=len(lines), ended=ended)
+        try:
+            self.model_events({"type": "response.created", "response": answer},
+                              {"type": "response.output_item.added", "output_index": 0, "item": message})
+            for number in range(1, 121):
+                lines.append(f"line {number}\n\n")
+                self.model_events({"type": "response.output_text.delta", "output_index": 0, "content_index": 0,
+                                   "item_id": message["id"], "delta": lines[-1]})
+                if number == 8:
+                    progress(None)
+                time.sleep(0.25)
+            message = {**message, "status": "completed",
+                       "content": [{"type": "output_text", "text": "".join(lines), "annotations": []}]}
+            self.model_events({"type": "response.output_item.done", "output_index": 0, "item": message},
+                              {"type": "response.completed", "response": {
+                                  **answer, "status": "completed", "output": [message],
+                                  "usage": {"input_tokens": 10, "output_tokens": 6000, "total_tokens": 6010}}})
+        except OSError:
+            ended = "cut"
+        progress(ended)
 
     def model_events(self, *events):
         for event in events:

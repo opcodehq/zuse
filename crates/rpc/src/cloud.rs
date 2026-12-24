@@ -1246,6 +1246,23 @@ mod control_tests {
             assert_eq!(wire["request"]["token"], "exportable-grant");
             socket.send(Message::Text(serde_json::json!({"type":zuse_protocol::cloud_gateway::INFERENCE_REPLY,"reply":{"id":"relay-request","status":200,"data":[111,107],"done":true}}).to_string().into())).await.unwrap();
             assert_eq!(replies.recv().await.unwrap().data, b"ok");
+            drop(replies);
+
+            // INF-15: a reader that goes away in the middle of its reply (a
+            // Stop) is told to the server, by the request's id. The one above
+            // had its whole reply, so nothing is said about it.
+            let mut replies = crate::cloud_inference::request(workspace, zuse_protocol::cloud_gateway::InferenceRequest {
+                id:"stopped-request".into(), token:"exportable-grant".into(),operation:"responses".into(),headers:Default::default(),body:serde_json::Value::Null,
+            }).await.unwrap();
+            let Message::Text(wire) = socket.next().await.unwrap().unwrap() else {panic!("expected relay request")};
+            let wire: serde_json::Value = serde_json::from_str(&wire).unwrap();
+            assert_eq!((&wire["type"], &wire["request"]["id"]), (&zuse_protocol::cloud_gateway::INFERENCE_REQUEST.into(), &"stopped-request".into()));
+            socket.send(Message::Text(serde_json::json!({"type":zuse_protocol::cloud_gateway::INFERENCE_REPLY,"reply":{"id":"stopped-request","status":200,"data":[111],"done":false}}).to_string().into())).await.unwrap();
+            assert_eq!(replies.recv().await.unwrap().data, b"o");
+            drop(replies);
+            let told = tokio::time::timeout(Duration::from_secs(1), socket.next()).await.expect("the server is told that nobody reads the reply any more");
+            let Message::Text(told) = told.unwrap().unwrap() else {panic!("expected a cancel")};
+            assert_eq!(serde_json::from_str::<serde_json::Value>(&told).unwrap(), serde_json::json!({"type":zuse_protocol::cloud_gateway::INFERENCE_CANCEL,"id":"stopped-request"}));
 
             cancel.cancel();
             guest.await.unwrap().unwrap();

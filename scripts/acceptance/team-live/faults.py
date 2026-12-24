@@ -9,14 +9,17 @@
     flows.py fault model <mode> [count]   the credit models' next `count` turn
         requests (default 1) behave as `mode`: stall (accepts the request and
         sends nothing), keepalive (sends only keepalives), error (its stream
-        says server_error), unavailable (answers 502), or ok (clears the
-        switch)
+        says server_error), unavailable (answers 502), slow (a long answer, a
+        line every quarter second for 30 s), or ok (clears the switch)
     flows.py fault drop-connection <seconds>   the app's connections to the
         server are cut and new ones refused for that long; the server and the
         computers stay up and connected (link.py)
     flows.py fault prompts <text>   how often a model was given a message
         containing <text>, and how many images came with it (a reading, not a
         fault)
+    flows.py fault slow-answer <text>   how far the last slow answer to a
+        message containing <text> got (`ended`: null while it runs, `cut` or
+        `finished`), and the server's record of what it cost (a reading)
 
 A computer's sleep and the server's restart are not here: the app's own Sleep
 and the target's `restartApiCommand` do those.
@@ -121,8 +124,23 @@ def prompts(text):
     return {"requests": len(seen), "images": sum(row.get("images", 0) for row in seen)}
 
 
+def slow_answer(text):
+    from evidence import sql
+    rows = [json.loads(line) for line in (STATE / "services.jsonl").read_text().splitlines()]
+    asked = [row["request"] for row in rows if row["service"] == "credit-model" and row["fault"] == "slow"
+             and text in row["prompt"]]
+    if not asked:
+        return {"requests": 0}
+    seen = [row for row in rows if row["service"] == "slow-answer" and row["request"] == asked[-1]]
+    state, _, charged = sql("SELECT state, coalesce(actual_micros, 0) FROM zuse_inference_requests "
+                            f"WHERE request_id='{asked[-1]}'").strip().partition("|")
+    return {"requests": len(asked), "lines": seen[-1]["lines"] if seen else 0,
+            "ended": seen[-1]["ended"] if seen else None, "state": state, "chargedMicros": int(charged or 0)}
+
+
 def main(arguments):
-    switches = {"kill-runtime": kill_runtime, "kill-starting": kill_starting, "drop-connection": drop_connection, "model": model, "prompts": prompts}
+    switches = {"kill-runtime": kill_runtime, "kill-starting": kill_starting, "drop-connection": drop_connection, "model": model, "prompts": prompts,
+                "slow-answer": slow_answer}
     if not arguments or arguments[0] not in switches:
         print(__doc__)
         return 2

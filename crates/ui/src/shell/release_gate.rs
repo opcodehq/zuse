@@ -49,7 +49,9 @@
 //! 20. an image sent to a model that cannot view images gets a reply, and so
 //!     does the message after it;
 //! 21. the app's connection drops mid-turn: the reply that finished meanwhile
-//!     shows once it is back.
+//!     shows once it is back;
+//! 27. Stop in the middle of a long answer on credits: the model's request is
+//!     cut and nothing is charged for it.
 //!
 //! Staging access comes from two commands (never printed):
 //! `ZUSE_GATE_TOKEN_COMMAND` prints a fresh access token for the staging
@@ -1097,5 +1099,14 @@ fn flow_23_click_a_questions_option(cx: &mut TestAppContext) {
         "23 Click a question's option",
         cx,
         faults::click_a_questions_option,
+    );
+}
+
+#[gpui::test]
+fn flow_27_stop_cuts_the_credit_request(cx: &mut TestAppContext) {
+    run(
+        "27 Stop cuts the credit request",
+        cx,
+        faults::stop_cuts_the_credit_request,
     );
 }

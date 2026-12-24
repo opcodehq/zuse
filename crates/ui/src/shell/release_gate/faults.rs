@@ -1,5 +1,6 @@
 //! Flows 18-22: what a person sees when something under the chat breaks, and
-//! 23, a question of the built-in agent, whose model is scripted here. Each
+//! 23, a question of the built-in agent, whose model is scripted here, and 27,
+//! what a Stop does to that model's request. Each
 //! breaks it through the target's fault switches ([`Gate::fault`]), so they run
 //! on the local stack; the other two breakages are everyday flows: a computer
 //! asleep under a waiting question (15) and a server restart (3 and 9).
@@ -572,4 +573,71 @@ pub(super) fn click_a_questions_option(gate: &mut Gate) -> Result<(), String> {
             "the model is given the option that was clicked",
         )
     })
+}
+
+/// Flow 27: Stop in the middle of a long answer on Zuse credits. The model's
+/// request is cut within seconds instead of running to its end, nothing is
+/// charged for it, and the next message is answered (ZUSE-328).
+pub(super) fn stop_cuts_the_credit_request(gate: &mut Gate) -> Result<(), String> {
+    on_chat(gate, Some(TEXT_ONLY_MODEL), |gate, _| {
+        let tag = format!("long{}", team_intern::nonce());
+        gate.fault("model", &["slow", "1"])?;
+        let how = gate.send(&format!("{tag}: count for as long as you can"))?;
+        gate.note(format!("asked for a long answer: {how}"));
+        gate.wait_slow_answer(&tag, "the long answer is under way", 180, |answer| {
+            answer["lines"].as_u64() >= Some(8) && answer["ended"].is_null()
+        })?;
+        let shell = gate.shell.clone();
+        gate.cx.update(|_, cx| {
+            let composer = shell.read(cx).conversation_composer(cx);
+            composer.update(cx, |composer, cx| composer.interrupt_selected(cx));
+        });
+        gate.note("pressed Stop");
+        let ended = gate.wait_slow_answer(&tag, "the model's request ends", 60, |answer| {
+            !answer["ended"].is_null()
+        })?;
+        gate.expect(
+            "Stop cut the model's request; it did not run to its end",
+            ended["ended"] == "cut" && ended["lines"].as_u64() < Some(60),
+            ended.to_string(),
+        )?;
+        let settled =
+            gate.wait_slow_answer(&tag, "the server has closed the request", 30, |it| {
+                it["state"] != "dispatching" && it["state"] != "streaming"
+            })?;
+        gate.expect(
+            "nothing is charged for the stopped answer, and it was asked once",
+            settled["chargedMicros"] == 0 && settled["requests"] == 1,
+            settled.to_string(),
+        )?;
+        let next = format!("next{}", team_intern::nonce());
+        gate.ask_word(&next, "onwards", "a message after Stop gets its reply")
+    })
+}
+
+impl Gate<'_> {
+    /// Wait until the stack's reading of the slow answer to `tag` is `ready`.
+    /// The stack is asked twice a second.
+    fn wait_slow_answer(
+        &mut self,
+        tag: &str,
+        expected: &str,
+        seconds: u64,
+        ready: impl Fn(&Value) -> bool,
+    ) -> Result<Value, String> {
+        let mut asked = Instant::now() - Duration::from_secs(1);
+        let mut printed = String::new();
+        self.wait(expected, Duration::from_secs(seconds), |gate| {
+            if asked.elapsed() > Duration::from_millis(500) {
+                printed = gate.fault("slow-answer", &[tag])?;
+                asked = Instant::now();
+            }
+            let answer: Value = serde_json::from_str(&printed).unwrap_or_default();
+            if ready(&answer) {
+                Ok(answer)
+            } else {
+                Err(printed.clone())
+            }
+        })
+    }
 }
