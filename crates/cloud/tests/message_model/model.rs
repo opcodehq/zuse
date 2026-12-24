@@ -92,6 +92,8 @@ pub(super) struct Snapshot {
     /// File id to its stored state.
     pub files: BTreeMap<String, String>,
     pub settings: Value,
+    /// A person paused the queue.
+    pub paused: bool,
 }
 
 impl Snapshot {
@@ -123,6 +125,8 @@ impl Snapshot {
         let wakes: i64 = sqlx::query_scalar("SELECT count(*) FROM zuse_rust_lifecycle_operations WHERE workspace_id=$1 AND action='resume'")
             .bind(&ids.workspace).fetch_one(&mut *tx).await.unwrap();
         let settings: Option<Value> = sqlx::query_scalar("SELECT jsonb_build_object('revision',settings_revision,'by',settings_actor_id,'metadata',md5(metadata_ciphertext)) FROM zuse_rust_task_command_sessions WHERE workspace_id=$1 AND session_id=$2")
+            .bind(&ids.workspace).bind(&ids.session).fetch_optional(&mut *tx).await.unwrap();
+        let paused: Option<bool> = sqlx::query_scalar("SELECT queue_paused FROM zuse_rust_task_command_sessions WHERE workspace_id=$1 AND session_id=$2")
             .bind(&ids.workspace).bind(&ids.session).fetch_optional(&mut *tx).await.unwrap();
         tx.commit().await.unwrap();
         let mut messages = BTreeMap::new();
@@ -156,6 +160,7 @@ impl Snapshot {
             messages,
             doubled,
             strays,
+            paused: paused.unwrap_or(false),
             wakes,
             files: files.into_iter().collect(),
             settings: settings.unwrap_or(Value::Null),
@@ -528,7 +533,9 @@ impl Model {
             }
         }
         // I5: the order of the waiting messages changes only by a person's
-        // move of one of them, and a new message goes to the end.
+        // move of one of them, and a new message goes to the end. One a
+        // person types while the queue is paused ends the pause and goes
+        // ahead: it is what they want now.
         let waiting = |snapshot: &Snapshot| -> Vec<(String, i64)> {
             snapshot
                 .messages
@@ -565,6 +572,10 @@ impl Model {
         }
         for (id, seen) in &after.messages {
             if before.messages.contains_key(id) || seen.state != S::Waiting {
+                continue;
+            }
+            let typed = matches!(seen.origin.as_deref(), None | Some("app" | "launch"));
+            if before.paused && !after.paused && typed {
                 continue;
             }
             if let Some((ahead, _)) = was.iter().find(|(_, at)| *at >= seen.position) {

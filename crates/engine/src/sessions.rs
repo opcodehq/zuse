@@ -7562,7 +7562,18 @@ async fn drive_run(
     {
         Vec::new()
     } else if interrupted {
-        orphans.into_iter().filter(|s| s.after_stop).collect()
+        let (after, cancelled): (Vec<_>, Vec<_>) = orphans.into_iter().partition(|s| s.after_stop);
+        for steer in &cancelled {
+            // The agent had not read it, so it is no message of the turn that
+            // just ended, and nothing else says what became of it.
+            inner.observe_execution(
+                &chat_id,
+                &steer.message_id,
+                None,
+                crate::execution_progress::State::Cancelled,
+            );
+        }
+        after
     } else {
         orphans
     };

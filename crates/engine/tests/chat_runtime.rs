@@ -115,6 +115,12 @@ impl Harness for HeldHarness {
                 let (event, ended) = tokio::select! {
                     _ = finish.recv() => (done(&prompts), true),
                     steer = steering.recv() => match steer {
+                        // An agent in the middle of a step: it has the
+                        // message and has not read it.
+                        Some(message) if message.prompt == "unread" => {
+                            prompts.lock().unwrap().push(message.prompt);
+                            (Ok(AgentEvent::TextDelta { text: "still".into() }), false)
+                        }
                         Some(message) => {
                             says = Some(format!("now {}", message.prompt));
                             prompts.lock().unwrap().push(message.prompt);
@@ -489,6 +495,57 @@ async fn a_stop_that_names_either_message_of_a_joined_turn_stops_it() {
         assert_eq!(joined.last(SECOND), State::Cancelled, "stop of {message}");
         joined.rig.core.shutdown().await;
     }
+}
+
+/// MSG-34: a Stop also cancels a message that was sent into the turn and that
+/// the agent had not read yet, and says so. Unsaid, the server took it for a
+/// message still on its way, and everything behind it waited.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_says_that_the_message_the_agent_had_not_read_is_cancelled() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = start(dir.path(), false).await;
+    let facts = Arc::new(Mutex::new(Vec::new()));
+    let observed = facts.clone();
+    let runtime = &rig.core.chat_runtime;
+    runtime.require_canonical_commands();
+    runtime
+        .set_execution_observer(Arc::new(move |fact| {
+            let mut observed = observed.lock().unwrap();
+            observed.push((fact.message_id.clone(), fact.state));
+            Ok(())
+        }))
+        .unwrap();
+    let first = mailbox("run-1", run(FIRST, "long task"), None);
+    runtime.admit(CHAT, first, None).await.unwrap();
+    wait_for(|| runtime.turn_in_flight(CHAT), "the turn to start").await;
+    let steer = SessionCommandPayload::Steer {
+        prompt: "unread".into(),
+        message_id: Some(SECOND.into()),
+    };
+    let steer = mailbox("steer-1", steer, Some(FIRST));
+    runtime.admit(CHAT, steer, None).await.unwrap();
+    wait_for(
+        || rig.prompts().iter().any(|prompt| prompt == "unread"),
+        "the message to reach the agent",
+    )
+    .await;
+    runtime
+        .bind_interrupt(CHAT, "stop-1", Some(("run-1", FIRST)))
+        .unwrap();
+    let stop = mailbox("stop-1", SessionCommandPayload::Interrupt {}, None);
+    runtime.admit(CHAT, stop, None).await.unwrap();
+    runtime.drain(CHAT).await.unwrap();
+    wait_for(|| !runtime.turn_in_flight(CHAT), "the Stop to end the turn").await;
+    let said = |message: &str| -> Vec<State> {
+        let facts = facts.lock().unwrap();
+        let of = facts.iter().filter(|(id, _)| id == message);
+        of.map(|(_, state)| *state).collect()
+    };
+    wait_for(|| !said(SECOND).is_empty(), "what became of the message").await;
+    assert_eq!(said(SECOND), [State::Cancelled]);
+    assert_eq!(said(FIRST).last(), Some(&State::Cancelled));
+    assert_eq!(rig.prompts(), ["long task", "unread"], "nothing runs again");
+    rig.core.shutdown().await;
 }
 
 /// 00560822: a Stop sent right after a steer was marked superseded, because

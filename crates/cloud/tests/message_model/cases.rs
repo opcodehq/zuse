@@ -1817,7 +1817,8 @@ async fn reads_paused(world: &World<'_>) -> Result<bool, String> {
 
 // A person pauses the queue (a released app's request). The read says so,
 // nothing that waits is sent when the turn ends, and the next message a
-// person sends ends the pause: everything runs, in order.
+// person sends ends the pause and goes first, as after a Stop. What waited
+// follows.
 case!(
     paused_queue_sends_nothing_until_a_person_sends,
     old = false,
@@ -1859,12 +1860,12 @@ case!(
             !reads_paused(world).await?,
             "a message a person sends to end the pause",
         )?;
-        bring(world, &m2, Phase::Ended).await?;
         bring(world, &m3, Phase::Ended).await?;
+        bring(world, &m2, Phase::Ended).await?;
         expect(
             world,
             state(world, &m2) == Some(S::Finished) && state(world, &m3) == Some(S::Finished),
-            "M2, then M3, to run once the pause ended",
+            "M3, then M2, to run once the pause ended",
         )?;
     }
 );

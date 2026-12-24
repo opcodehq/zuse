@@ -2,7 +2,10 @@
 //! join the running turn, in the order they were typed. Real PG under the
 //! restricted role.
 use super::asset_release::{Fixture, SESSION, WS, access, execute};
-use super::message_record::{attempt, idle, progress, queue, sealed, send, shown, stored};
+use super::message_record::{
+    attempt, awake, idle, lease, progress, queue, restarted, says, sealed, send, shown, sleep,
+    stored,
+};
 use super::steer_settings::{names_its_turn, runs, settings, submit};
 use super::*;
 use crate::runtime::messages::{NewMessage, Origin};
@@ -462,4 +465,232 @@ async fn a_cancelled_failed_or_dismissed_message_does_not_hold_up_the_next() {
     drained(&f, now + 1).await;
     assert_eq!(attempt(&f, "last:1").await["state"], "queued");
     f.close().await;
+}
+
+/// How far a message sent into the running turn got.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Got {
+    /// Sealed; no computer was given it.
+    Sealed,
+    /// Handed to the computer, which never answered.
+    HandedOut,
+    /// The computer confirmed it has it, and says no more.
+    Confirmed,
+}
+const GOT: [Got; 3] = [Got::Sealed, Got::HandedOut, Got::Confirmed];
+
+/// `m1` runs, `joins` was sent into its turn and got as far as `got`, and
+/// `next` waits for the turn's end. `lifecycle`: today's computer software,
+/// not a released one.
+async fn a_join_on_its_way(got: Got, lifecycle: bool) -> Fixture {
+    let mut f = idle().await;
+    std::sync::Arc::get_mut(&mut f.control)
+        .unwrap()
+        .creation_accounts = vec!["user-test".to_owned()].into();
+    restarted(&f, 1, lifecycle).await;
+    awake(&f).await;
+    let now = f.now;
+    submit(&f, "m1", "run", fixed(), now).await;
+    runs(&f, "send:m1", now).await;
+    submit(&f, "joins", JOIN, fixed(), now + 1).await;
+    submit(&f, "next", AFTER, fixed(), now + 1).await;
+    match got {
+        Got::Sealed => {}
+        Got::HandedOut => assert_eq!(lease(&f, now + 1).await.len(), 1),
+        Got::Confirmed => execute(&f.control, "send:joins", &[], now + 1).await,
+    }
+    assert_eq!(attempt(&f, "send:joins").await["state"], "queued");
+    f
+}
+/// The computer that is there now does all it is given, and all that waits
+/// is sent: what it was given, in that order, each message once.
+async fn runs_dry(f: &Fixture, mut now: i64) -> Vec<String> {
+    let mut ran = vec![];
+    for _ in 0..6 {
+        now += 1;
+        drained(f, now).await;
+        for leased in lease(f, now).await {
+            let command = leased.command.command_id.clone();
+            let ack = zuse_protocol::cloud_commands::RuntimeAcknowledgment {
+                command_id: command.clone(),
+                lease_token: leased.lease_token,
+                fingerprint: leased.command.fingerprint,
+                state: zuse_protocol::cloud_commands::AcknowledgmentState::Applied,
+                category: None,
+                result_iv: None,
+                result_ciphertext: None,
+            };
+            f.control
+                .command_ack(WS, "runtime-fixture", &ack, now)
+                .await
+                .unwrap();
+            if command == "stop" {
+                continue;
+            }
+            for (revision, state) in [(1, E::Starting), (2, E::Running), (3, E::Completed)] {
+                progress(f, &command, revision, state, None, now)
+                    .await
+                    .unwrap();
+            }
+            let row = attempt(f, &command).await;
+            ran.push(row["message_id"].as_str().unwrap().to_owned());
+        }
+    }
+    ran
+}
+
+/// MSG-34: the computer's program dies with a message on its way into the
+/// turn. The computer is put to sleep three minutes after the program could
+/// last have been alive (its credential, 15 minutes at most), and wakes for
+/// the message: it runs, and the one behind it after it.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_join_whose_computer_died_runs_once_the_computer_is_back() {
+    use crate::runtime::lifecycle::backstop::LOST_RUNTIME_GRACE_MS;
+    for got in GOT {
+        let f = a_join_on_its_way(got, true).await;
+        let dead = f.now + 900_000;
+        sqlx::query("UPDATE api_cloud_workspaces SET request_config=jsonb_set(request_config,'{runtimeCredentialExpiresAtMs}',to_jsonb($2::bigint)) WHERE workspace_id=$1")
+            .bind(WS).bind(dead).execute(&f.pool).await.unwrap();
+        let later = dead + LOST_RUNTIME_GRACE_MS;
+        assert!(!f.control.backstop_sleep_once(later - 1).await.unwrap());
+        assert!(
+            f.control.backstop_sleep_once(later).await.unwrap(),
+            "{got:?}"
+        );
+        let pause: String = sqlx::query_scalar("SELECT operation_id FROM zuse_rust_lifecycle_operations WHERE workspace_id=$1 AND action='pause' ORDER BY created_at DESC LIMIT 1")
+            .bind(WS).fetch_one(&f.pool).await.unwrap();
+        sleep(&f, &pause, "paused").await;
+        let mut tx = f.pool.begin().await.unwrap();
+        let woke = f
+            .control
+            .wake_when_paused_tx(&mut tx, WS, &pause, later + 1)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        assert!(woke, "{got:?}: it wakes for the message at once");
+        assert_eq!(shown(&f, "m1").await.0, S::Interrupted, "{got:?}");
+
+        restarted(&f, 2, true).await;
+        awake(&f).await;
+        sqlx::query("UPDATE api_cloud_workspaces SET request_config=jsonb_set(request_config,'{runtimeCredentialExpiresAtMs}',to_jsonb($2::bigint)) WHERE workspace_id=$1")
+            .bind(WS).bind(later + 900_000).execute(&f.pool).await.unwrap();
+        assert_eq!(runs_dry(&f, later + 2).await, ["joins", "next"], "{got:?}");
+        f.close().await;
+    }
+}
+
+/// MSG-34: the computer is replaced, or started again, with a message on its
+/// way into the turn. The computer that is there now runs it; where nobody
+/// knows whether the last one did, it ends with Retry. Either way the one
+/// behind it goes on at once.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_join_whose_computer_was_replaced_runs_or_ends_and_holds_up_nobody() {
+    for got in GOT {
+        // The same disk and today's software: it still has what it confirmed.
+        let f = a_join_on_its_way(got, true).await;
+        restarted(&f, 2, true).await;
+        let now = f.now + 2;
+        if got == Got::Confirmed {
+            assert!(lease(&f, now).await.is_empty(), "it has it already");
+            for (revision, state) in [(1, E::Starting), (2, E::Running), (3, E::Completed)] {
+                let report = says(&f, "send:joins", revision, state, None, Some(false), now);
+                report.await.unwrap();
+            }
+            assert_eq!(runs_dry(&f, now).await, ["next"]);
+        } else {
+            assert_eq!(runs_dry(&f, now).await, ["joins", "next"], "{got:?}");
+        }
+        assert_eq!(shown(&f, "joins").await.0, S::Finished, "{got:?}");
+        f.close().await;
+
+        // Released software, before and after.
+        let f = a_join_on_its_way(got, false).await;
+        restarted(&f, 2, false).await;
+        let ran = runs_dry(&f, f.now + 2).await;
+        if got == Got::Sealed {
+            assert_eq!(ran, ["joins", "next"]);
+        } else {
+            assert_eq!(ran, ["next"], "{got:?}");
+            let (state, _) = shown(&f, "joins").await;
+            assert_eq!(state, S::Interrupted, "{got:?}");
+            let record = super::message_record::record(&f, "joins").await;
+            assert!(record.can_retry && record.notice_open, "{got:?}");
+        }
+        f.close().await;
+    }
+}
+
+/// MSG-34: a person stops the turn with a message on its way into it. The
+/// computer gets the message before the Stop and says that it is cancelled
+/// with the turn. A released one says nothing more of it: then it ends as
+/// stalled, with Retry, after the time any silent turn has. What the person
+/// types next runs first, then the one that waited.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_join_that_a_stop_overtakes_ends_and_holds_up_nobody() {
+    const WINDOW: i64 = 1_200_000;
+    for (got, says_so) in [
+        (Got::Sealed, true),
+        (Got::HandedOut, true),
+        (Got::Confirmed, true),
+        (Got::Confirmed, false),
+    ] {
+        let case = format!("{got:?}, says so: {says_so}");
+        let f = a_join_on_its_way(got, true).await;
+        sqlx::query("UPDATE api_cloud_workspaces SET request_config=jsonb_set(request_config,'{runtimeBootstrapReceipt,capabilities}',$2) WHERE workspace_id=$1")
+            .bind(WS).bind(json!([w::MESSAGE_LIFECYCLE_CAPABILITY, w::LIVENESS_CAPABILITY])).execute(&f.pool).await.unwrap();
+        let mut now = f.now + 2;
+        let stop = json!({
+            "commandId": "stop", "sessionId": SESSION,
+            "action": {"type": "submit", "messageId": "m:stop", "payload": {"kind": "interrupt"}},
+        });
+        send(&f, serde_json::from_value(stop).unwrap(), now)
+            .await
+            .unwrap();
+        if got == Got::Sealed {
+            // The lane hands it out first, whatever was pressed since.
+            execute(&f.control, "send:joins", &[], now).await;
+        }
+        progress(&f, "send:joins", 1, E::Starting, None, now)
+            .await
+            .unwrap();
+        progress(
+            &f,
+            "send:m1",
+            4,
+            E::Cancelled,
+            Some("turn-interrupted"),
+            now,
+        )
+        .await
+        .unwrap();
+        submit(&f, "typed", "run", fixed(), now + 1).await;
+        if says_so {
+            progress(
+                &f,
+                "send:joins",
+                2,
+                E::Cancelled,
+                Some("turn-interrupted"),
+                now + 1,
+            )
+            .await
+            .unwrap();
+            assert_eq!(shown(&f, "joins").await.0, S::Cancelled, "{case}");
+        } else {
+            drained(&f, now + 1).await;
+            assert_eq!(waiting(&f).await, ["next"], "sent, as after any Stop");
+            assert_eq!(attempt(&f, "send:typed").await["state"], "queued");
+            now += WINDOW;
+            assert_eq!(f.control.stall_silent_turns(now, WINDOW).await.unwrap(), 1);
+            let record = super::message_record::record(&f, "joins").await;
+            assert_eq!(record.state, S::Failed, "{case}");
+            assert!(record.can_retry && record.notice_open, "{case}");
+        }
+        now += 2;
+        assert_eq!(runs_dry(&f, now).await, ["typed", "next"], "{case}");
+        f.close().await;
+    }
 }
