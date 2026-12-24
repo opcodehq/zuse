@@ -159,6 +159,58 @@ fn start_error(
     }
 }
 
+/// When a thread that could not be created yet is tried again: after 3
+/// seconds, then twice as long each time, up to a minute. A thread can wait
+/// for hours, and each try may ask the account's provider for its models.
+/// Kept in memory only: a computer that starts again tries at once.
+#[derive(Default)]
+pub(super) struct CreationWaits(std::collections::HashMap<String, CreationWait>);
+
+struct CreationWait {
+    /// The newest request on the thread when it was last tried.
+    newest: String,
+    due: tokio::time::Instant,
+    next: std::time::Duration,
+}
+
+impl CreationWaits {
+    const FIRST: std::time::Duration = std::time::Duration::from_secs(3);
+    const LONGEST: std::time::Duration = std::time::Duration::from_secs(60);
+    /// Passes come every 3 seconds; one this early is on time.
+    const EARLY: std::time::Duration = std::time::Duration::from_millis(500);
+
+    /// Forget the threads that no longer have a request.
+    pub(super) fn keep(&mut self, requests: &std::collections::HashMap<String, String>) {
+        self.0.retain(|chat, _| requests.contains_key(chat));
+    }
+
+    /// Whether to try `chat` now. A request made since the last try (somebody
+    /// wrote to the thread) starts over.
+    pub(super) fn due(&mut self, chat: &str, newest: &str) -> bool {
+        if self.0.get(chat).is_some_and(|wait| wait.newest != newest) {
+            self.0.remove(chat);
+        }
+        self.0
+            .get(chat)
+            .is_none_or(|wait| tokio::time::Instant::now() + Self::EARLY >= wait.due)
+    }
+
+    pub(super) fn tried(&mut self, chat: &str, newest: &str, sent: &Result<()>) {
+        let waits = matches!(sent, Err(error) if error.downcast_ref::<ThreadRefused>().is_none());
+        let wait = self.0.remove(chat).map_or(Self::FIRST, |wait| wait.next);
+        if waits {
+            self.0.insert(
+                chat.into(),
+                CreationWait {
+                    newest: newest.into(),
+                    due: tokio::time::Instant::now() + wait,
+                    next: (wait * 2).min(Self::LONGEST),
+                },
+            );
+        }
+    }
+}
+
 pub(super) fn create_tables(db: &Connection) -> Result<()> {
     db.execute_batch(
         "CREATE TABLE IF NOT EXISTS intern_remote_threads(chat TEXT PRIMARY KEY, intern TEXT NOT NULL, workspace TEXT NOT NULL, session TEXT NOT NULL);

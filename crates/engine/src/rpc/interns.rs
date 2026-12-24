@@ -1383,11 +1383,13 @@ mod tests {
     }
 
     /// A server: what it lists for the account's sign-ins and credits, and
-    /// what it answers a thread's creation until `.2` is set.
+    /// what it answers a thread's creation until `.2` is set. `.3`: when it
+    /// was asked for one.
     struct Server(
         Option<serde_json::Value>,
         &'static str,
         std::sync::atomic::AtomicBool,
+        std::sync::Mutex<Vec<tokio::time::Instant>>,
     );
     impl crate::interns::RemoteThreads for Server {
         fn start(
@@ -1398,6 +1400,7 @@ mod tests {
             _: &InternModel,
             _: Option<zuse_protocol::ReasoningLevel>,
         ) -> anyhow::Result<crate::interns::RemoteThread> {
+            self.3.lock().unwrap().push(tokio::time::Instant::now());
             anyhow::ensure!(self.2.load(std::sync::atomic::Ordering::SeqCst), self.1);
             Ok(crate::interns::RemoteThread {
                 workspace: "computer".into(),
@@ -1439,6 +1442,7 @@ mod tests {
             {"id": "zuse", "name": "Zuse", "defaultModel": "",
              "models": [{"id": "managed/claude-opus-5.5", "label": "Opus"}]}]})),
             "runtime_authority_unreachable",
+            Default::default(),
             Default::default(),
         );
         let core = captain(dir.path(), Some(std::sync::Arc::new(server))).await;
@@ -1496,6 +1500,7 @@ mod tests {
             None,
             "agent_connection_required",
             Default::default(),
+            Default::default(),
         ));
         let core = captain(dir.path(), Some(server)).await;
         let model = serde_json::json!({"harness": "codex", "model": "gpt-6"});
@@ -1537,6 +1542,7 @@ mod tests {
                 "unread": ["codex"]})),
             zuse_protocol::thread_launch::UNREAD,
             Default::default(),
+            Default::default(),
         ));
         let core = captain(dir.path(), Some(server.clone())).await;
         let model = serde_json::json!({"harness": "codex", "model": "gpt-6"});
@@ -1559,6 +1565,56 @@ mod tests {
             threads(&core),
             [("codex".to_owned(), "gpt-6".to_owned(), None)]
         );
+        core.shutdown().await;
+    }
+
+    /// Found 2026-12-24 by reading: every waiting thread asked again every 3
+    /// seconds for as long as it waited, and each time the server asked the
+    /// account's provider for its models.
+    #[tokio::test]
+    async fn a_waiting_thread_is_tried_less_often_until_somebody_writes_to_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = std::sync::Arc::new(Server(
+            None,
+            zuse_protocol::thread_launch::UNREAD,
+            Default::default(),
+            Default::default(),
+        ));
+        let core = captain(dir.path(), Some(server.clone())).await;
+        let model = serde_json::json!({"harness": "codex", "model": "gpt-6"});
+        delegate(&core, "codex", model, None).await.unwrap();
+        let tries = || server.3.lock().unwrap().clone();
+        until("the first try", || !tries().is_empty()).await;
+        // From here only sleeping moves the clock. A try goes out with the
+        // pass after its wait, and passes are 3 seconds apart.
+        tokio::time::pause();
+        tokio::time::sleep(std::time::Duration::from_secs(300)).await;
+        let gaps = |tries: &[tokio::time::Instant]| -> Vec<f32> {
+            let pairs = tries.windows(2);
+            pairs.map(|w| (w[1] - w[0]).as_secs_f32()).collect()
+        };
+        let waited = gaps(&tries());
+        let expected = [3., 6., 12., 24., 48., 60., 60.];
+        assert!(waited.len() >= expected.len(), "{waited:?}");
+        for (n, gap) in waited.iter().enumerate() {
+            let wait = expected.get(n).copied().unwrap_or(60.);
+            assert!((wait - 0.6..wait + 3.6).contains(gap), "{n}: {waited:?}");
+        }
+
+        let before = tries().len();
+        let text = "Is it running yet?".into();
+        let message = InternAction::MessageWorker {
+            chat_id: "zapper-worker-codex".into(),
+            text,
+            automatic: false,
+        };
+        let message = crate::interns::tests::command("captain", "ask", message);
+        core.interns.command(message).unwrap();
+        tokio::time::sleep(std::time::Duration::from_secs(8)).await;
+        let after = tries()[before..].to_vec();
+        assert!(after.len() >= 2, "{} tries in 8 seconds", after.len());
+        assert!(gaps(&after)[0] < 6.6, "{:?}", gaps(&after));
+        tokio::time::resume();
         core.shutdown().await;
     }
 

@@ -89,6 +89,8 @@ struct Inner {
     discord: Mutex<Option<Arc<dyn RemoteDiscord>>>,
     /// On a cloud computer, starts each worker thread on its own computer.
     remote_threads: std::sync::OnceLock<Arc<dyn remote_threads::RemoteThreads>>,
+    /// Threads whose creation is tried again, by worker chat.
+    creation_waits: Mutex<remote_threads::CreationWaits>,
     /// A cloud computer said where its worker threads run.
     threads_placed: std::sync::atomic::AtomicBool,
     /// On a computer running one of an Intern's threads, its Intern link
@@ -528,6 +530,7 @@ impl Interns {
                 slack: Mutex::new(None),
                 discord: Mutex::new(None),
                 remote_threads: std::sync::OnceLock::new(),
+                creation_waits: Default::default(),
                 threads_placed: std::sync::atomic::AtomicBool::new(false),
                 thread_computer: std::sync::OnceLock::new(),
             }),
