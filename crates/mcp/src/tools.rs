@@ -3607,7 +3607,7 @@ mod tests {
                         }
                     }
                     methods::LIST_MODELS => json!([{"id":"computers-own","label":"Own"}]),
-                    other => panic!("unexpected {other}"),
+                    other => return Err(RpcError::Failed(format!("unexpected {other}"))),
                 }))
             }
         }
