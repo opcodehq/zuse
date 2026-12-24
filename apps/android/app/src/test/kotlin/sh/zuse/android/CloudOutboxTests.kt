@@ -194,6 +194,17 @@ class CloudOutboxTests {
     }
 
     @Test
+    fun openingAnotherChatWhileOneOpensShowsNoError() {
+        model = WorkspaceViewModel(app)
+        until("signs in") { model.signedIn }
+        model.openCloud(chat.copy(workspaceId = "other", chatId = "c2", initialSessionId = "s2"))
+        // Before the first has read what it was left with.
+        model.openCloud(chat)
+        until("opens") { model.inputsReady }
+        assertNull(model.error)
+    }
+
+    @Test
     fun chatSwitchDuringSendDoesNotCancelIt() {
         takes = false
         open()

@@ -1756,6 +1756,9 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
                         if (launching) restoredAtLaunch = previous.id
                         selectSession(previous)
                     }
+                } catch (cancelled: CancellationException) {
+                    // Another connection took its place, which is nothing to tell anyone.
+                    throw cancelled
                 } catch (failure: Exception) {
                     error = "Could not restore the previous chat: ${failure.message}"
                 }
