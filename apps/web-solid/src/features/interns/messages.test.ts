@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import type { SessionMessageEntry } from "@/core/protocol";
-import { attribution, isEnvelopeTitle, isIntroduction, reactionReply, internMessage } from "./messages";
+import { attribution, isEnvelopeTitle, isIntroduction, messageLine, reactionReply, internMessage } from "./messages";
 
 const sender = { internId: "z", chatId: "c", name: "Release" };
 const entry = (over: Partial<SessionMessageEntry> & { source?: unknown; text?: string }): SessionMessageEntry => {
@@ -15,6 +16,7 @@ test("reads both names of the envelope and drops the execution context", () => {
   assert.equal(internMessage("[Message from Intern {}]\n\nHi"), null);
   assert.equal(internMessage("[Message from Intern nope"), null);
   assert.equal(isEnvelopeTitle("[Message from Zot {"), true);
+  assert.equal(isEnvelopeTitle("[Message from Zuse chat Release (c-9). Rep"), true);
 });
 
 test("shows the source's words, never the assembled prompt", () => {
@@ -47,3 +49,12 @@ test("reads messages saved before Zappers were renamed Interns", () => {
   const text = '[Message from Zapper {"zapperId":"z","chatId":"c","name":"Bruno"}]\n\nhi\n\n[Zapper execution context]\nbrief';
   assert.deepEqual(internMessage(text), { sender: { internId: "z", chatId: "c", name: "Bruno" }, text: "hi" });
 });
+
+const headers: Record<string, { text: string; shown: { name: string; text: string; report?: string } | null }> =
+  JSON.parse(readFileSync(new URL("../../../../../crates/protocol/fixtures/messages/sender-headers.json", import.meta.url), "utf8"));
+for (const [name, { text, shown }] of Object.entries(headers).filter(([key]) => !key.startsWith("_")))
+  test(`names a message's sender as every app does: ${name}`, () => {
+    const read = internMessage(text);
+    const report = read?.sender.activity ? { report: messageLine(text) } : {};
+    assert.deepEqual(read && { name: read.sender.name, text: read.text, ...report }, shown);
+  });

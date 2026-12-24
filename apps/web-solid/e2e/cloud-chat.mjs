@@ -401,6 +401,48 @@ try {
     assert.equal(await page.eval(`!!${button("Retry")} || !!${button("Dismiss")} || ${has("Audit titles")} || ${has("Computer lost this turn")}`), false);
     await refresh("chat.settle()");
   });
+  await step("another chat's message shows its name and its words, never its header", async () => {
+    const from = words => JSON.stringify("[Message from Zuse chat Release notes (c-9). Reply to it with the Zuse `send_message` tool, chat c-9.]\n\n" + words);
+    await page.eval(`chat.transcript({ reset: [{ id: 'from-chat', role: 'user', parts: [{ kind: 'text', id: 't', text: ${from("Is the build out?")} }], createdAt: 1, deviceId: 'box' }] })`);
+    await refresh(`chat.settle(); chat.put('waits', { state: 'held', intent: 'queue', heldReason: 'turn-running', position: 0, origin: 'thread', input: { text: ${from("Then tell Grace")}, attachments: [] } })`);
+    await page.waitFor(has("Then tell Grace"));
+    await shot("19-from-another-chat");
+    assert.equal(await page.eval("document.querySelector('.t-entry[data-role=user] .t-bubble-text').innerText.trim()"), "Is the build out?");
+    assert.equal(await page.eval("document.querySelector('.zp-message-sender')?.innerText.trim()"), "Release notes");
+    assert.equal(await page.eval("document.querySelector('.cmp-queue-text').innerText.trim()"), "Release notes: Then tell Grace");
+    // Nor when it failed, in what the notice or the chat says about it.
+    await refresh(`chat.settle(); chat.put('waits', { state: 'failed', noticeOpen: true, canRetry: true, origin: 'thread', input: { text: ${from("Then tell Grace")}, attachments: [] } })`);
+    await page.waitFor(button("Retry"));
+    assert.equal(await page.eval("/Message from Zuse|c-9/.test(document.body.innerHTML)"), false);
+    await refresh("chat.settle()");
+  });
+  await step("a worker thread's report is one line, never the report its Intern reads", async () => {
+    const report = JSON.stringify(`[Message from Zapper ${JSON.stringify({ zapperId: "z1", chatId: "w1", name: "Audit titles", avatar: null, activity: true })}]\n\nStatus: completed\nTurn: t-1\nDelivery: d-2`);
+    await page.eval(`chat.transcript({ reset: [{ id: 'u', role: 'user', parts: [{ kind: 'text', id: 't', text: 'Start the audit' }], createdAt: 1, deviceId: 'box' }, { id: 'report', role: 'user', parts: [{ kind: 'text', id: 't', text: ${report} }], createdAt: 2, deviceId: 'box' }] })`);
+    await page.waitFor("document.querySelectorAll('.t-entry').length === 2");
+    await shot("20-report");
+    assert.equal(await page.eval("[...document.querySelectorAll('.t-entry')].at(-1).innerText.replace(/\\s+/g, ' ').trim()"), "Audit titles finished");
+    assert.equal(await page.eval("/Message from Zapper|Turn: |Delivery: /.test(document.body.innerHTML)"), false);
+    // A thread its Intern lists goes by its name there, and opens.
+    const listed = on => page.eval(`(async () => {
+      const [{ setInternsEnabled }, { setState }] = await Promise.all([import('/src/core/experiments.ts'), import('/src/core/store.ts')]);
+      // The setting is the signed-in person's, and this page has not read its account.
+      setState(draft => { draft.accountEpoch = ${on} ? draft.epoch : -1; draft.account = ${on} ? { user: { id: 'user_ada' } } : null; draft.interns = ${on} ? [{ id: 'z1', status: 'active', coordinatorChatId: 'z1-chat', previousCoordinatorChats: [], config: { name: 'Ada', repositories: [] }, decisions: [], issues: [], workers: [{ chatId: 'w1', deviceId: 'box', spaceId: '', objective: 'Audit every page title', followups: 0 }] }] : []; });
+      await Promise.resolve();
+      if (${on}) setInternsEnabled(true);
+    })()`);
+    await listed(true);
+    await page.waitFor("document.querySelector('button.t-report')");
+    await shot("21-report-opens");
+    assert.equal(await page.eval("document.querySelector('button.t-report').innerText"), "Audit every page title finished · Open");
+    await page.eval("document.querySelector('button.t-report').click()");
+    const selected = "import('/src/core/view.ts').then(({ view }) => view.selectedChatId)";
+    await new Promise(done => setTimeout(done, 200));
+    assert.equal(await page.eval(selected), "w1");
+    await listed(false);
+    await page.eval("import('/src/core/view.ts').then(({ openChat }) => openChat('chat1'))");
+    await page.waitFor("document.querySelector('.cmp-input')");
+  });
   await step("a credits failure can be retried", async () => {
     await page.eval("chat.transcript({ reset: [{ id: 'u', role: 'user', parts: [{ kind: 'text', id: 't', text: 'Hi' }], createdAt: 1, deviceId: 'box' }, { id: 'e', role: 'assistant', parts: [{ kind: 'error', id: 'x', message: 'Zuse credits are temporarily unavailable. Try again.' }], createdAt: 2, deviceId: 'box', status: 'complete' }] })");
     await page.waitFor(has("Run failed"));

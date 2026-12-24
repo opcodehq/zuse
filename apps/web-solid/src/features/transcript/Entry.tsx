@@ -3,10 +3,10 @@ import type { MessagePart, SessionMessageEntry } from "@/core/protocol";
 import { state } from "@/core/store";
 import { internsEnabled } from "@/core/experiments";
 import { Avatar, avatarOf, defaultAvatar } from "@/features/interns/Avatar";
-import { attribution, isIntroduction, reactionReply } from "@/features/interns/messages";
+import { attribution, isChat, isIntroduction, reactionReply } from "@/features/interns/messages";
 import { settingsKept, unrunRecords } from "@/features/composer/messages";
 import { ReactButton, ReactionBadge } from "@/features/interns/Reactions";
-import { coordinatorOf } from "@/features/interns/state";
+import { coordinatorOf, shownReport } from "@/features/interns/state";
 import { Summary } from "@/features/interns/Summary";
 import { openChat, view } from "@/core/view";
 import { Icon } from "@/ui/Icon";
@@ -45,10 +45,23 @@ export interface EntryContext {
 }
 
 export function Entry(props: { entry: SessionMessageEntry; ctx: EntryContext }) {
+  // A worker thread's report is one line, never the report its Intern's agent reads.
+  const report = createMemo(() => {
+    const from = props.entry.role === "user" ? attribution(props.entry, userRawText(props.entry)) : null;
+    return from?.sender?.activity ? shownReport(from.sender, from.text) : null;
+  });
   return (
     <Show when={props.entry.role === "user"} fallback={<AssistantEntry entry={props.entry} ctx={props.ctx} />}>
       <Show when={!isImageNote(props.entry) && !isIntroduction(props.entry)}>
-        <UserEntry entry={props.entry} ctx={props.ctx} />
+        <Show when={report()} fallback={<UserEntry entry={props.entry} ctx={props.ctx} />}>
+          {line => (
+            <div class="t-entry" data-role="user">
+              <Show when={line().thread} fallback={<div class="t-report"><span><strong>{line().name}</strong> {line().what}</span></div>}>
+                {thread => <button type="button" class="t-report" title="Open the thread" onClick={() => openChat(thread())}><span><strong>{line().name}</strong> {line().what}</span> · Open</button>}
+              </Show>
+            </div>
+          )}
+        </Show>
       </Show>
     </Show>
   );
@@ -62,6 +75,7 @@ const pictureOf = (internId: string) => state.interns.find(z => z.id === internI
 
 function UserEntry(props: { entry: SessionMessageEntry; ctx: EntryContext }) {
   const attributed = createMemo(() => attribution(props.entry, userRawText(props.entry)));
+  const sender = () => (from => (from && (isChat(from) || internsEnabled()) ? from : null))(attributed()?.sender);
   const parsed = createMemo(() => parseAttachments(attributed()?.text ?? userRawText(props.entry)));
   const switches = createMemo(() =>
     props.entry.parts.flatMap((part) =>
@@ -76,7 +90,7 @@ function UserEntry(props: { entry: SessionMessageEntry; ctx: EntryContext }) {
   const unrun = createMemo(() => unrunRecords(props.ctx.chatId).find(record => record.messageId === props.entry.id));
   return (
     <div class="t-entry" data-role="user" data-intern-message={attributed()?.sender ? "true" : undefined}>
-      <Show when={internsEnabled() && attributed()?.sender}>{sender => <button type="button" class="zp-message-sender" title={`Sent by ${sender().name}`} onClick={() => openChat(sender().chatId)}><Avatar avatar={sender().avatar ?? pictureOf(sender().internId)} size={22} /><strong>{sender().name}</strong><Show when={sender().activity}><span>Activity</span></Show></button>}</Show>
+      <Show when={sender()}>{sender => <button type="button" class="zp-message-sender" title={`Sent by ${sender().name}`} onClick={() => openChat(sender().chatId)}><Show when={!isChat(sender())}><Avatar avatar={sender().avatar ?? pictureOf(sender().internId)} size={22} /></Show><strong>{sender().name}</strong></button>}</Show>
       <Show when={attributed()?.label}>{label => <span class="zp-message-sender" data-plain="true">Sent by {label()}</span>}</Show>
       <For each={switches()}>{(s) => <AgentSwitch from={s.from} to={s.to} />}</For>
       <Show when={parsed().attachments.length}>

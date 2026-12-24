@@ -21,8 +21,26 @@ function readSender(value: unknown): InternSender | null {
   return { internId, chatId: row.chatId, name: row.name, ...(row.avatar ? { avatar: row.avatar } : {}), ...(row.activity ? { activity: true } : {}) };
 }
 
+const CHAT = "[Message from Zuse chat ";
+const REPLY = ". Reply to it with the Zuse `send_message` tool, chat ";
+/** Another chat's message, whose header says how to answer it (`parse_display` of crates/protocol/src/presentation/intern_message.rs). */
+function chatMessage(text: string): { sender: InternSender; text: string } | null {
+  const end = text.indexOf("]\n\n", CHAT.length);
+  const header = end < 0 ? "" : text.slice(CHAT.length, end);
+  const reply = header.lastIndexOf(REPLY);
+  if (reply < 0 || !header.endsWith(".")) return null;
+  const chatId = header.slice(reply + REPLY.length, -1);
+  const label = header.slice(0, reply);
+  const id = ` (${chatId})`;
+  const name = label.endsWith(id) ? label.slice(0, -id.length) : label;
+  return chatId && name.trim() ? { sender: { internId: `chat:${chatId}`, chatId, name }, text: text.slice(end + 3) } : null;
+}
+/** Whether a sender is a plain chat, which has no face. */
+export const isChat = (sender: InternSender) => sender.internId.startsWith("chat:");
+
 /** Display-only projection of the durable engine envelope. Original prompts stay intact. */
 export function internMessage(text: string): { sender: InternSender; text: string } | null {
+  if (text.startsWith(CHAT)) return chatMessage(text);
   const prefix = PREFIXES.find(prefix => text.startsWith(prefix));
   if (!prefix) return null;
   const end = text.indexOf("]\n\n", prefix.length);
@@ -35,8 +53,41 @@ export function internMessage(text: string): { sender: InternSender; text: strin
   }
 }
 
+const OUTCOMES: Record<string, string> = {
+  completed: "finished", "waiting-input": "needs you", failed: "failed", "outcome-unknown": "failed", cancelled: "stopped",
+  settled: "finished", needsInput: "needs you", interrupted: "stopped",
+};
+/** What a report or a wake says happened (`report_outcome` of crates/protocol/src/presentation/intern_message.rs). */
+function outcome(body: string) {
+  const lines = body.split(/\r?\n/);
+  const words = (kind: string | undefined) => (kind && Object.hasOwn(OUTCOMES, kind) ? OUTCOMES[kind]! : "sent an update");
+  const status = lines.find(line => line.startsWith("Status: "));
+  if (status) return { what: words(status.slice(8).split(/[ (]/)[0]), updates: 1 };
+  const entries = lines.filter(line => line.startsWith("## "));
+  if (entries.length > 1) return { what: `${entries.length} updates`, updates: entries.length };
+  const at = entries[0]?.lastIndexOf(" (") ?? -1;
+  return { what: words(at < 0 ? undefined : entries[0]!.slice(at + 2).split(/[,)]/)[0]), updates: 1 };
+}
+/** The thread's name without who delegated it: a name cut inside that is all header. */
+function reporter(name: string) {
+  let source = name.replace(/ · Activity$/, "");
+  if (source.trimStart().startsWith("[Delegated by cloud workspace ")) source = source.includes("]") ? source.slice(source.indexOf("]") + 1) : "";
+  return [...source.trim().split(/\s+/).join(" ")].slice(0, 60).join("") || "A thread";
+}
+/** An activity notice as its one line. The report itself, with its ids, is for the Intern's agent. */
+export const threadReport = (sender: InternSender, body: string) => ({ name: reporter(sender.name), ...outcome(body) });
+
+/** A message as one line of text: its sender's name and its words, or what a report says. */
+export const messageLine = (text: string) => {
+  const message = internMessage(text);
+  if (!message) return text;
+  if (!message.sender.activity) return `${message.sender.name}: ${message.text}`;
+  const report = threadReport(message.sender, message.text);
+  return `${report.name} ${report.what}`;
+};
+
 /** A chat title that is only the envelope of its first message. */
-export const isEnvelopeTitle = (title: string) => PREFIXES.some(prefix => title.startsWith(prefix));
+export const isEnvelopeTitle = (title: string) => [...PREFIXES, CHAT].some(prefix => title.startsWith(prefix));
 
 type Source = { _tag: string; text?: string; typed?: boolean; sender?: unknown; author?: string | null; channel?: string | null; repository?: string; number?: number };
 const sourceOf = (entry: SessionMessageEntry) =>
