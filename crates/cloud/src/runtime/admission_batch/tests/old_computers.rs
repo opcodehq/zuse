@@ -197,9 +197,11 @@ async fn a_runtime_that_reads_commands_strictly_reads_every_command_it_is_sent()
     // No computer had the message sent into that turn, so the Stop took it
     // back: the one typed after the Stop runs first, then this one.
     for command in ["answer", "stop", "waits:1", "joins:2"] {
+        if command.contains(':') {
+            drain(&f, now).await;
+        }
         execute(&f.control, command, &[E::Starting, E::Completed], now).await;
         now += 1;
-        drain(&f, now).await;
     }
     now += 40_000;
     let again = json!({
