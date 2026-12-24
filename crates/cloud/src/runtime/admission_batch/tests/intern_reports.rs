@@ -599,7 +599,7 @@ async fn a_report_that_ended_unheard_runs_again() {
 #[tokio::test]
 #[ignore = "requires explicit isolated localhost PostgreSQL"]
 async fn a_turn_another_message_joined_on_an_older_computer_is_told_when_it_ends() {
-    use super::message_record::{in_turn, progress, queue, restarted, send, stored};
+    use super::message_record::{drain, in_turn, progress, queue, restarted, send, stored};
     let status = |report: &String| {
         let line = report.lines().find(|line| line.starts_with("Status: "));
         line.unwrap_or_default().to_owned()
@@ -608,9 +608,9 @@ async fn a_turn_another_message_joined_on_an_older_computer_is_told_when_it_ends
         let f = a_thread().await;
         restarted(&f, 2, false).await;
         let mut now = f.now + 10;
-        let work = Some(settings("codex", "fixture"));
-        submit(&f, "work", "run", work, now).await;
-        runs(&f, COMMAND, now).await;
+        send(&f, queue("work", "Fix the login"), now).await.unwrap();
+        drain(&f, now).await;
+        runs(&f, "work:1", now).await;
         let mut joins = String::new();
         if case != "alone" {
             submit(&f, "more", "join-turn", None, now + 1).await;
@@ -624,13 +624,13 @@ async fn a_turn_another_message_joined_on_an_older_computer_is_told_when_it_ends
             let mut stop = queue("stop", "");
             stop.action = serde_json::from_value(json!({
                 "type": "submit", "messageId": "m:stop", "payload": {"kind": "interrupt"},
-                "basedOn": {"turnId": TURN},
+                "basedOn": {"turnId": "turn-of-work:1"},
             }))
             .unwrap();
             send(&f, stop, now + 2).await.unwrap();
         }
         now += 3;
-        in_turn(&f, COMMAND, 4, E::Cancelled, TURN, now).await;
+        in_turn(&f, "work:1", 4, E::Cancelled, "turn-of-work:1", now).await;
         if matches!(case, "stopped" | "alone") {
             sweep(&f, now).await;
             let told = told(&f).await;

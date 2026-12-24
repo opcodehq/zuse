@@ -1770,22 +1770,38 @@ async fn a_turn_that_ran_is_not_run_again_by_itself_though_it_said_it_had_not_ac
 #[ignore = "requires explicit isolated localhost PostgreSQL"]
 async fn messages_lost_one_after_the_other_run_again_in_the_order_they_were_sent() {
     let f = idle().await;
-    restarted(&f, 1, false).await;
+    restarted(&f, 1, true).await;
+    let lost = Some("runtime-process-lost");
     send(&f, run("run:m1", &[]), f.now).await.unwrap();
     send(&f, run("run:m2", &[]), f.now + 1).await.unwrap();
     send(&f, queue("m3", "Third"), f.now + 2).await.unwrap();
-    // M1 is leased and lost with its computer.
-    let leased = lease(&f, f.now + 3).await;
-    assert_eq!(leased.len(), 1);
-    assert_eq!(leased[0].command.command_id, "run:m1");
-    restarted(&f, 2, false).await;
+    // M1 is taken and lost with its computer.
+    execute(&f.control, "run:m1", &[], f.now + 3).await;
+    says(
+        &f,
+        "run:m1",
+        1,
+        E::OutcomeUnknown,
+        lost,
+        Some(false),
+        f.now + 3,
+    )
+    .await
+    .unwrap();
     // The next start is given M2, and is lost with it too.
-    let leased = lease(&f, f.now + 4).await;
-    assert_eq!(leased.len(), 1);
-    assert_eq!(leased[0].command.command_id, "run:m2");
+    execute(&f.control, "run:m2", &[], f.now + 4).await;
     assert_eq!(waiting(&f).await, ["m:run:m1", "m3"]);
-    restarted(&f, 3, false).await;
-    assert!(lease(&f, f.now + 5).await.is_empty());
+    says(
+        &f,
+        "run:m2",
+        1,
+        E::OutcomeUnknown,
+        lost,
+        Some(false),
+        f.now + 5,
+    )
+    .await
+    .unwrap();
     assert_eq!(waiting(&f).await, ["m:run:m1", "m:run:m2", "m3"]);
     f.close().await;
 
@@ -1987,7 +2003,11 @@ async fn what_a_released_computer_took_is_never_run_again_by_itself() {
                 // Still that computer's: handed out again, or its own to run.
                 assert_eq!(left.attempt, 1, "{case}");
                 assert_eq!(again.len(), usize::from(!answered), "{case}");
-                for (revision, state) in [(2, E::Running), (3, E::Completed)] {
+                let mut said = vec![(2, E::Running), (3, E::Completed)];
+                if !answered {
+                    said.insert(0, (1, E::Starting));
+                }
+                for (revision, state) in said {
                     says(&f, &command, revision, state, None, Some(false), now + 2)
                         .await
                         .unwrap();
