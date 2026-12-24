@@ -1,0 +1,112 @@
+name: Staging preview open check
+
+# Throwaway: opens the signed preview on a fresh GitHub Mac the way a person
+# would, and publishes nothing. No sign-in, no credentials. Never merge.
+on:
+  push:
+    branches: [swarajbachu/staging-preview-open-check]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  open:
+    runs-on: macos-15
+    timeout-minutes: 20
+    env:
+      BUILD_RUN: "51514244419"
+      BUILD_COMMIT: "117276b00d831858147aaa8d5c2a09b645aa3df4"
+      APP: /Applications/Zuse Preview.app
+    steps:
+      - name: The package comes from the expected build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          head=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD_RUN" --jq .head_sha)
+          echo "build run $BUILD_RUN is commit $head"
+          [ "$head" = "$BUILD_COMMIT" ]
+      - uses: actions/download-artifact@v4
+        with:
+          name: zuse-macos-aarch64
+          path: download
+          run-id: ${{ env.BUILD_RUN }}
+          github-token: ${{ github.token }}
+      - name: Check the download like Gatekeeper does
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          sw_vers; uname -m
+          dmg=$(ls download/*.dmg); ls -l download; shasum -a 256 "$dmg"
+          flag="0081;$(printf %x "$(date +%s)");Safari;$(uuidgen)"
+          xattr -w com.apple.quarantine "$flag" "$dmg"
+          hdiutil verify -quiet "$dmg"
+          codesign --verify --strict --verbose=2 "$dmg"
+          xcrun stapler validate "$dmg"
+          spctl --assess --type open --context context:primary-signature --verbose=2 "$dmg"
+          mkdir -p "$RUNNER_TEMP/dmg"
+          hdiutil attach -readonly -nobrowse -mountpoint "$RUNNER_TEMP/dmg" "$dmg" >/dev/null
+          ls -la "$RUNNER_TEMP/dmg"
+          ditto "$RUNNER_TEMP/dmg/Zuse Preview.app" "$APP"
+          hdiutil detach "$RUNNER_TEMP/dmg" >/dev/null
+          xattr -w com.apple.quarantine "$flag" "$APP"
+          codesign --verify --deep --strict --verbose=2 "$APP"
+          xcrun stapler validate "$APP" || echo "NOTE: no ticket stapled to the app itself"
+          spctl --assess --type execute --verbose=2 "$APP"
+          plist="$APP/Contents/Info.plist"
+          version=$(plutil -extract CFBundleShortVersionString raw "$plist")
+          id=$(plutil -extract CFBundleIdentifier raw "$plist")
+          echo "version $version, id $id"; lipo -archs "$APP/Contents/MacOS/zuse"; du -sh "$APP"
+          [ "$version" = 0.30.0-preview.1 ] && [ "$id" = sh.zuse.app.preview ]
+          ! plutil -extract CFBundleURLTypes json -o - "$plist"
+      - name: Open it
+        run: |
+          set -uo pipefail
+          running() { pgrep -f "$APP/Contents/MacOS/" >/dev/null; }
+          shot() { screencapture -x "evidence/$1.png" && echo "screenshot $1" || echo "NOTE: no screenshot $1"; }
+          (open "$APP"; echo "open returned $?") &
+          sleep 15; shot 1-first-open
+          if running; then how="opened straight away"; else
+            # macOS asks once whether to open something from the internet.
+            for target in CoreServicesUIAgent UserNotificationCenter; do
+              timeout=5; osascript -e "with timeout of $timeout seconds
+                tell application \"System Events\" to tell process \"$target\" to click button \"Open\" of window 1
+              end timeout" 2>&1 || true
+              sleep 2; running && break
+            done
+            if running; then how="opened after answering the macOS question"; else
+              echo "NOTE: could not press the button here; marking the app as approved, which is what the button does"
+              xattr -w com.apple.quarantine "00c1;$(printf %x "$(date +%s)");Safari;$(uuidgen)" "$APP"
+              killall CoreServicesUIAgent 2>/dev/null; open "$APP"; how="opened after marking it approved"
+            fi
+          fi
+          sleep 10; first=$(pgrep -f "$APP/Contents/MacOS/" | sort | head -1)
+          sleep 30; shot 2-after-30s
+          echo "how: $how"; ps -axo pid,ppid,etime,rss,command | grep "[Z]use Preview.app"
+          echo "first process: ${first:-none}"
+          [ -n "$first" ] && kill -0 "$first" || { echo "::error::the app is not running after 30 seconds"; bad=1; }
+          echo "ports:"; lsof -nP -iTCP -sTCP:LISTEN | grep -i zuse || echo none
+          echo "windows:"; osascript -e 'tell application "System Events" to get {name, size} of windows of (first process whose bundle identifier is "sh.zuse.app.preview")' 2>&1 || true
+          echo "data folders:"; ls -d ~/.zuse* 2>/dev/null; ls -la ~/.zuse-preview
+          [ -d ~/.zuse-preview ] && [ ! -e ~/.zuse ] || { echo "::error::data folder is not separate"; bad=1; }
+          echo "log errors:"; find ~/.zuse-preview -name '*.log' -exec grep -hE ' ERROR |panicked' {} + | head -20
+          exit "${bad:-0}"
+      - name: Collect logs and any crash report
+        if: always()
+        run: |
+          mkdir -p evidence/logs
+          find ~/.zuse-preview -name '*.log' -exec cp {} evidence/logs/ \; 2>/dev/null || true
+          cp ~/Library/Logs/DiagnosticReports/*zuse* evidence/logs/ 2>/dev/null || true
+          ls -R evidence
+      - name: Quit, delete, and confirm nothing is left running
+        if: always()
+        run: |
+          osascript -e 'tell application id "sh.zuse.app.preview" to quit' || true
+          sleep 5; pkill -f "$APP/Contents/MacOS/" && echo "NOTE: something was still running after quit" || echo "nothing left running"
+          rm -rf "$APP"; ls ~/Library/LaunchAgents 2>/dev/null | grep -i zuse || echo "no background service left"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: open-check
+          path: evidence
+          retention-days: 14
