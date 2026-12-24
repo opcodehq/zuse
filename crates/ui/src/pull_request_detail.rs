@@ -1619,7 +1619,7 @@ impl PullRequestDetailPage {
                             cx.listener(|page, _, _, cx| {
                                 page.more_open = false;
                                 page.refresh(cx);
-                                page.flows.update(cx, |flows, cx| flows.refresh(cx));
+                                page.flows.update(cx, |flows, cx| flows.reload(cx));
                             }),
                         ),
                     )

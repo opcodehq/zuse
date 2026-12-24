@@ -394,6 +394,7 @@ pub(crate) struct PullRequestFlowControl {
     /// The dialog for a new pull request on top: this one's number and branch.
     starting: Option<(u64, String)>,
     merge_open: bool,
+    menu_focus: gpui::FocusHandle,
     busy: bool,
     error: Option<String>,
     watch: Option<Task<()>>,
@@ -450,6 +451,7 @@ impl PullRequestFlowControl {
             title,
             starting: None,
             merge_open: false,
+            menu_focus: cx.focus_handle(),
             busy: false,
             error: None,
             watch: None,
@@ -550,8 +552,15 @@ impl PullRequestFlowControl {
         }));
     }
 
+    /// Someone asked to see it as it is now, not what was refused earlier.
+    pub(crate) fn reload(&mut self, cx: &mut Context<Self>) {
+        self.error = None;
+        self.refresh(cx);
+        cx.notify();
+    }
+
     /// Read the stack even though nothing here changed.
-    pub(crate) fn refresh(&mut self, cx: &mut Context<Self>) {
+    fn refresh(&mut self, cx: &mut Context<Self>) {
         if let Some((detail, _)) = self.stack_key.split_once('\n') {
             let detail = detail.to_owned();
             self.stack_key.clear();
@@ -740,7 +749,7 @@ impl PullRequestFlowControl {
         // GitHub's queue picks the method itself.
         let direct = stack.merge_service == MergeService::Github;
         let menu = control.merge_open.then(|| {
-            let outside = entity.clone();
+            let (outside, escape) = (entity.clone(), entity.clone());
             gpui::deferred(
                 crate::popover::popover_card(theme)
                     .id("pr-stack-merge-menu")
@@ -753,11 +762,15 @@ impl PullRequestFlowControl {
                     .flex_col()
                     .bg(crate::popover::surface_bg(theme))
                     .occlude()
+                    .track_focus(&control.menu_focus)
+                    .on_key_down(move |event: &gpui::KeyDownEvent, _, cx| {
+                        if event.keystroke.key == "escape" {
+                            cx.stop_propagation();
+                            escape.update(cx, |control, cx| control.close_merge(cx));
+                        }
+                    })
                     .on_mouse_down_out(move |_, _, cx| {
-                        outside.update(cx, |control, cx| {
-                            control.merge_open = false;
-                            cx.notify();
-                        })
+                        outside.update(cx, |control, cx| control.close_merge(cx))
                     })
                     .children(METHODS.map(|(label, method)| {
                         let entity = entity.clone();
@@ -810,16 +823,22 @@ impl PullRequestFlowControl {
                                 "Merge stack",
                                 theme,
                             )
-                            .tip("Merge from the bottom up, each once its checks pass")
+                            // Not over the open menu.
+                            .when(!control.merge_open, |el| {
+                                el.tip("Merge from the bottom up, each once its checks pass")
+                            })
                             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
                                 cx.stop_propagation()
                             })
-                            .on_click(move |_, _, cx| {
+                            .on_click(move |_, window, cx| {
                                 for_merge.update(cx, |control, cx| {
                                     if direct {
                                         control.merge_stack(Method::Squash, cx);
                                     } else {
                                         control.merge_open = !control.merge_open && !control.busy;
+                                        if control.merge_open {
+                                            window.focus(&control.menu_focus, cx);
+                                        }
                                         cx.notify();
                                     }
                                 })
@@ -829,6 +848,11 @@ impl PullRequestFlowControl {
                 )
             })
             .into_any_element()
+    }
+
+    fn close_merge(&mut self, cx: &mut Context<Self>) {
+        self.merge_open = false;
+        cx.notify();
     }
 
     fn merge_stack(&mut self, method: Method, cx: &mut Context<Self>) {
