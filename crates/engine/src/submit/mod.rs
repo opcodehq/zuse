@@ -8,6 +8,7 @@
 //!                └─ refusal ───────────▶ row `refused`   ┘ saved the draft and said so (`ack`)
 //! cancel ─▶ nothing left this device yet: `cancelled` at once
 //!        └▶ else the server is asked until it answers: `cancelled`, or the record stands
+//!             (and a Stop stops its turn there)
 //! prepare ─▶ a draft's file uploads now, under its own name ─▶ a row that names it takes
 //!            the upload along (waits for it; uploads it itself if that failed)
 //!         └▶ nobody sent it and the app let go: stopped
@@ -68,6 +69,9 @@ pub(crate) trait Server: std::marker::Send + Sync {
     async fn submit(&self, to: &Conversation, body: &str) -> Answer;
     /// Post a frozen act on `message`.
     async fn act(&self, to: &Conversation, message: &str, body: &str) -> Answer;
+    /// Stop the turn of `message`, which the server has. `false`: no answer,
+    /// so ask again.
+    async fn stop(&self, to: &Conversation, message: &str) -> bool;
     /// `None`: no answer, so ask again. A refusal is final.
     async fn read(&self, to: &Conversation, query: &ReadQuery) -> Option<Result<Records, Refusal>>;
     /// Put a file where the conversation's computer can read it. `upload`
@@ -537,10 +541,10 @@ impl Submit {
         Ok(row)
     }
 
-    /// The person cancels message `id`. `false`: this outbox does not hold
-    /// it, so the cancel is for the server. `true`: the row says what
-    /// becomes of it: `cancelled`, for a draft to take its text back, or with
-    /// `discard` (the person removed it) gone for good.
+    /// The person pressed Stop for message `id`, or with `discard` removed
+    /// it. `false`: this outbox does not hold it, so the server has it and is
+    /// to be told. `true`: the row says what becomes of it: `cancelled`, for a
+    /// draft to take its text back, or removed, gone for good.
     pub(crate) fn cancel(&self, to: &Conversation, id: &str, discard: bool) -> bool {
         self.lane(to, |lane| {
             let mut found = false;
@@ -791,8 +795,22 @@ impl Worker {
             Answer::Receipt(receipt) if receipt.state == MessageState::Cancelled => {
                 self.settle(&id, RowState::Cancelled);
             }
-            // It started before the cancel: the record stands.
-            Answer::Receipt(_) => self.taken(&id),
+            // A computer has it already: the record stands. A Stop is for
+            // its turn then.
+            Answer::Receipt(receipt) => {
+                let over = matches!(
+                    receipt.state,
+                    MessageState::Finished | MessageState::Failed | MessageState::Interrupted
+                );
+                if !saved.discard && !over {
+                    let stop = self.server.stop(&self.to, &id);
+                    let stopped = tokio::time::timeout(self.timing.attempt, stop).await;
+                    if !stopped.unwrap_or(false) {
+                        return self.wait(&id).await;
+                    }
+                }
+                self.taken(&id);
+            }
             Answer::Refused(refusal) => self.settle(&id, RowState::Refused { refusal }),
             Answer::None => self.wait(&id).await,
         }

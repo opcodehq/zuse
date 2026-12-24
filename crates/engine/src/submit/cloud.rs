@@ -41,6 +41,13 @@ impl Server for Cloud {
         let (status, reply) = api.act_on_message(&self.auth, to, message, body).await;
         answer_of(status, &reply)
     }
+    async fn stop(&self, to: &Conversation, message: &str) -> bool {
+        let Some(api) = &self.api else {
+            return false;
+        };
+        let (status, reply) = api.stop_message(&self.auth, to, message).await;
+        status == 200 || matches!(answer_of(status, &reply), Answer::Refused(_))
+    }
     async fn read(&self, to: &Conversation, query: &ReadQuery) -> Option<Result<Records, Refusal>> {
         let api = self.api.as_ref()?;
         let (status, body) = api.read_messages(&self.auth, to, query).await;

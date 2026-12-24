@@ -569,6 +569,35 @@ struct ReadMessagePartParams {
     part_id: String,
 }
 
+/// The message a Stop names, and its conversation. `None` for one that names
+/// none (its command's own id) and for every other command.
+fn stopped_message(
+    method: &str,
+    params: &serde_json::Value,
+) -> Option<(methods::outbox::Conversation, String)> {
+    use zuse_protocol::cloud_task_commands::{Action, Request};
+    if method != methods::CLOUD_TASK_COMMAND {
+        return None;
+    }
+    let request: Request = serde_json::from_value(params["request"].clone()).ok()?;
+    let Action::Submit {
+        message_id,
+        payload: SessionCommandPayload::Interrupt {},
+        ..
+    } = request.action
+    else {
+        return None;
+    };
+    let text = |key: &str| params[key].as_str().map(str::to_owned);
+    let conversation = methods::outbox::Conversation {
+        account_id: text("expectedAccountId")?,
+        organization_id: text("expectedOrganizationId"),
+        workspace_id: text("workspaceId")?,
+        session_id: request.session_id,
+    };
+    (message_id != request.command_id).then_some((conversation, message_id))
+}
+
 /// Snapshot required for an owner-scoped conditional configuration update.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -3670,6 +3699,14 @@ impl EngineRpc {
                 | methods::OUTBOX_PREPARE
         ) {
             return self.submit(method, params).await;
+        }
+        // A Stop for a message this device still holds is the outbox's: the
+        // server doesn't know the message yet, and would stop another turn.
+        if let Some((to, id)) = stopped_message(method, &params)
+            && let Ok(outbox) = self.outbox()
+            && outbox.cancel(&to, &id, false)
+        {
+            return RpcReply::value(&serde_json::json!({ "outbox": true }));
         }
         if AuthRpc::handles(method) {
             let human_workspace = cloud_human_message_workspace(method, &params);
