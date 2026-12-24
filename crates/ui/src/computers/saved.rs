@@ -19,7 +19,7 @@ use std::path::Path;
 use std::time::Duration;
 
 const MAX_BYTES: u64 = 16 * 1024 * 1024;
-const FILE: &str = "computer-connections.json";
+pub(crate) const FILE: &str = "computer-connections.json";
 /// The file as it was before its first migration, kept once.
 const BACKUP: &str = "computer-connections.before-routes.json";
 /// A file that could not be read at all, kept before it is replaced.
@@ -42,6 +42,11 @@ pub(crate) enum SavedRecipe {
         environment: String,
         label: String,
         controller: String,
+    },
+    /// The engine in a WSL distribution on this computer. Older builds keep
+    /// such an entry as one they cannot read.
+    Wsl {
+        distro: String,
     },
 }
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -82,13 +87,14 @@ impl SavedRecipe {
                 environment,
                 ..
             } => format!("account:{subject}:{environment}"),
+            Self::Wsl { distro } => RouteTarget::Wsl(distro.clone()).key(),
         }
     }
 
     /// Paired links first, the account route last.
     fn rank(&self) -> u8 {
         match self {
-            Self::Paired { .. } => 0,
+            Self::Paired { .. } | Self::Wsl { .. } => 0,
             Self::Account { .. } => 1,
         }
     }
@@ -97,7 +103,7 @@ impl SavedRecipe {
     fn device(&self) -> Option<&str> {
         match self {
             Self::Account { environment, .. } => Some(environment),
-            Self::Paired { .. } => None,
+            Self::Paired { .. } | Self::Wsl { .. } => None,
         }
     }
 }
@@ -208,6 +214,7 @@ impl SavedComputer {
                         zuse_remote::PairedTarget::parse_link(link).is_ok()
                     }
                     SavedRecipe::Account { .. } => true,
+                    SavedRecipe::Wsl { distro } => zuse_wsl::valid_name(distro),
                 })
     }
 }
@@ -573,12 +580,14 @@ impl Computers {
             }
             let snapshot = remote.snapshot(front.as_ref(), cx);
             // New invalid invitations never become a launch target.
-            if snapshot.device.is_none() {
-                continue;
-            }
+            // A WSL distribution is a choice in Settings, kept whether or not
+            // it has answered yet.
             let Recipe::Routes(routes) = &remote.recipe else {
                 continue;
             };
+            if snapshot.device.is_none() && routes.wsl().is_none() {
+                continue;
+            }
             let routes: Vec<SavedRecipe> = routes
                 .routes
                 .iter()
@@ -587,6 +596,9 @@ impl Computers {
                         .export_link()
                         .ok()
                         .map(|link| SavedRecipe::Paired { link }),
+                    RouteTarget::Wsl(distro) => Some(SavedRecipe::Wsl {
+                        distro: distro.clone(),
+                    }),
                     RouteTarget::Account(target) => {
                         let controller =
                             if self.local.client.read(cx).is_controller(&target.controller) {
@@ -691,6 +703,29 @@ mod tests {
         let saved = r#"{"version":1,"active":"account:s:e","computers":[{"key":"account:s:e","label":"Desk","recipe":{"kind":"account","subject":"s","environment":"e","label":"Desk","controller":"local"},"snapshot":{"device":"d","spaces":[],"chats":[],"selected":null}}]}"#;
         let parsed: Saved = serde_json::from_str(saved).unwrap();
         assert_eq!(serde_json::to_string(&parsed).unwrap(), saved);
+    }
+
+    /// A distribution is saved by name, and one whose name could pass for an
+    /// option to `wsl.exe` is never started.
+    #[test]
+    fn a_wsl_computer_is_saved_by_its_distribution() {
+        let recipe = SavedRecipe::Wsl {
+            distro: "Ubuntu-24.04".into(),
+        };
+        let saved = serde_json::to_string(&recipe).unwrap();
+        assert_eq!(saved, r#"{"kind":"wsl","distro":"Ubuntu-24.04"}"#);
+        assert_eq!(recipe.key(), "wsl:Ubuntu-24.04");
+        let entry = |distro: &str| -> SavedComputer {
+            serde_json::from_value(serde_json::json!({
+                "key": "wsl:x", "label": "WSL",
+                "recipe": {"kind": "wsl", "distro": distro},
+                "routes": [{"kind": "wsl", "distro": distro}],
+                "snapshot": {"device": null, "spaces": [], "chats": [], "selected": null}
+            }))
+            .unwrap()
+        };
+        assert!(entry("Ubuntu").readable());
+        assert!(!entry("--shutdown").readable());
     }
 
     /// A computer offline at launch keeps its device names: they are saved

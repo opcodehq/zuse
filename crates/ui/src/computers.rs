@@ -134,6 +134,11 @@ impl Recipe {
         self.routes().is_some_and(ComputerRoutes::paired)
     }
 
+    /// The WSL distribution it is, if it is one.
+    pub(crate) fn wsl(&self) -> Option<&str> {
+        self.routes().and_then(ComputerRoutes::wsl)
+    }
+
     /// Whether one of its routes is this account computer.
     pub(crate) fn has_account(&self, environment: &str, subject: &str) -> bool {
         self.routes()
@@ -674,6 +679,9 @@ pub(crate) fn picks_folders_here(state: &Entity<AppState>, cx: &App) -> bool {
     let read = state.read(cx);
     is_this_computer(state.entity_id(), cx)
         && !read.opens_another_computer()
+        && read
+            .engine()
+            .is_none_or(|engine| engine.wsl_only().is_none())
         && read.effective_device_id().is_some()
         && read.effective_device_id() == read.local_device_id
 }

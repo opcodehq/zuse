@@ -440,12 +440,24 @@ jobs:
       HUGEICONS_LICENSE_KEY: ${{ secrets.HUGEICONS_LICENSE_KEY }}
       ZUSE_REVIEW_TOKEN: ${{ secrets.ZUSE_REVIEW_TOKEN }}
 
+  # The Linux engine inside the Windows app, for people who work in WSL.
+  build-wsl-engine:
+    needs: [verify, prebuilt-windows-x64]
+    if: needs.prebuilt-windows-x64.outputs.run_id == ''
+    uses: ./.github/workflows/wsl-engine.yml
+    with:
+      ref: ${{ inputs.tag || github.ref_name }}
+    secrets:
+      HUGEICONS_LICENSE_KEY: ${{ secrets.HUGEICONS_LICENSE_KEY }}
+      ZUSE_REVIEW_TOKEN: ${{ secrets.ZUSE_REVIEW_TOKEN }}
+
   prepare-windows-x64:
-    needs: [verify, web, prebuilt-windows-x64, build-windows-x64]
+    needs: [verify, web, prebuilt-windows-x64, build-windows-x64, build-wsl-engine]
     if: >-
       ${{ !cancelled() && needs.verify.result == 'success' &&
         needs.prebuilt-windows-x64.result == 'success' && (needs.prebuilt-windows-x64.outputs.run_id != '' ||
-        (needs.web.result == 'success' && needs.build-windows-x64.result == 'success')) }}
+        (needs.web.result == 'success' && needs.build-windows-x64.result == 'success' &&
+        needs.build-wsl-engine.result == 'success')) }}
     uses: ./.github/workflows/release-platform.yml
     with:
       tag: ${{ inputs.tag || github.ref_name }}

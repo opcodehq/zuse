@@ -36,6 +36,20 @@ You can also extract the portable ZIP anywhere you can write to and run `zuse.ex
 
 Windows downloads are not code-signed yet, so SmartScreen warns on first launch: choose **More info**, then **Run anyway**. The built-in browser needs the WebView2 Evergreen Runtime, which Windows 10 and 11 usually already include. If Windows reports a missing `MSVCP140.dll` or `VCRUNTIME140.dll`, install the Microsoft Visual C++ v14 Redistributable (x64).
 
+#### Work in WSL
+
+If your projects live in the Windows Subsystem for Linux, Zuse can run there while its window stays on Windows. You install nothing in Linux yourself.
+
+1. Open **Settings → Remote access** and turn on **Run in WSL**. If you have more than one distribution, pick the one you work in.
+2. Wait for the status to say **Running**. The first time, Zuse sets itself up in that distribution.
+3. Add a project as usual. In the folder picker, choose a folder under `\\wsl.localhost\<distribution>`.
+
+Agents, terminals, git and files for that project then run inside Linux, with the tools and sign-ins you have there. Install and sign in to your agents in WSL, because the ones on Windows are separate.
+
+If all your work is in Linux, also turn on **WSL only**. Zuse restarts and runs nothing on Windows but its window. Your Windows projects and chats stay where they are and come back when you turn it off. The `zuse` command on Windows then talks to Zuse in WSL. Zuse in WSL has its own sign-in, so sign in again there if you use an account. If WSL can't start, Zuse opens on Windows and tells you why.
+
+Agents running in WSL stop when you quit Zuse. WSL support needs an x64 distribution with glibc 2.35 or newer, such as Ubuntu 22.04 or Debian 12, and works with WSL 1 and WSL 2.
+
 ### Linux
 
 Install the DEB or RPM for your architecture (`x86_64` or `aarch64`) with your package manager. On Debian and Ubuntu:

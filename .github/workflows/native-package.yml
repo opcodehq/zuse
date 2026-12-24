@@ -63,6 +63,14 @@ jobs:
           path: dist/web
           run-id: ${{ inputs.artifact_run_id }}
           github-token: ${{ github.token }}
+      # The Linux engine the Windows app installs in WSL.
+      - if: inputs.platform == 'windows'
+        uses: actions/download-artifact@v4
+        with:
+          name: wsl-engine-${{ inputs.arch }}
+          path: target/release/wsl-engine
+          run-id: ${{ inputs.artifact_run_id }}
+          github-token: ${{ github.token }}
       # Downloads the pinned toolkit for its licence files; runs no dependency code.
       - run: cargo fetch --locked
       - run: python scripts/package.py --platform ${{ inputs.platform }} --arch ${{ inputs.arch }} --version "${{ inputs.version }}" --skip-build --output dist/release

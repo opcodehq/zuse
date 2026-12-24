@@ -820,6 +820,25 @@ pub fn check_for_updates(cx: &mut App) {
     }
 }
 
+/// Have the app open again once it has quit. An update that would install on
+/// quit goes in first, so the new version is what opens.
+pub(crate) fn reopen_after_quit(cx: &mut App) -> std::io::Result<()> {
+    let updated = AppUpdate::global(cx).is_some_and(|update| {
+        update.update(cx, |update, cx| {
+            let Flow::Ready { staged, .. } = &update.flow else {
+                return false;
+            };
+            let staged = staged.clone();
+            update.automatic && update.install_for_restart(&staged, cx).is_ok()
+        })
+    });
+    // A test process must not start itself again.
+    if updated || cfg!(test) {
+        return Ok(());
+    }
+    zuse_update::restart_after_exit()
+}
+
 /// See [`AppUpdate::install_on_quit`].
 pub fn install_on_quit(cx: &mut App) {
     if let Some(update) = AppUpdate::global(cx) {

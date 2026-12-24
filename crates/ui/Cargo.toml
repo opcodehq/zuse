@@ -199,6 +199,7 @@ tokio-util.workspace = true
 gpui-base.workspace = true
 zkit-dither.workspace = true
 zuse-viewport.workspace = true
+zuse-wsl.workspace = true
 tokio.workspace = true
 futures.workspace = true
 reqwest.workspace = true

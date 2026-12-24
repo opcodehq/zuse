@@ -24,6 +24,11 @@ with tempfile.TemporaryDirectory(prefix='Zuse installer check ') as temporary:
         path = install.joinpath(*relative.replace('\\', '/').split('/'))
         with path.open('rb') as stream:
             assert hashlib.file_digest(stream, 'sha256').hexdigest() == digest, relative
+    # Releases from before WSL support have no engine to check.
+    if (install / 'wsl').is_dir():
+        digest = (install / 'wsl/engine.tar.gz.sha256').read_text().strip()
+        with (install / 'wsl/engine.tar.gz').open('rb') as stream:
+            assert hashlib.file_digest(stream, 'sha256').hexdigest() == digest, 'WSL engine digest'
     subprocess.run([str(install / 'zuse.exe'), '--noop-browser'], check=True, timeout=30, env=environment)
     for helper in ('zuse-server', 'zuse-relay'):
         subprocess.run(['cmd.exe', '/d', '/c', str(install / 'bin' / f'{helper}.cmd'), '--help'],

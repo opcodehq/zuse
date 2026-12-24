@@ -97,6 +97,7 @@ impl Onboarding {
         let engine = crate::computers::serving_engine(self.state.read(cx), cx);
         let engine = engine.filter(|e| match e.mode() {
             EngineMode::InProcess => true,
+            EngineMode::Remote { .. } if e.wsl_only().is_some() => true,
             EngineMode::Remote { url } => {
                 url.starts_with("ws://127.0.0.1:") || url.starts_with("ws://localhost:")
             }

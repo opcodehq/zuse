@@ -136,6 +136,18 @@ pub enum Command {
         #[arg(long)]
         check: bool,
     },
+    /// The engine for the Windows app, inside a WSL distribution: RPC frames
+    /// on stdin and stdout until stdin closes. The app starts it.
+    #[cfg(target_os = "linux")]
+    #[command(hide = true)]
+    WslHost {
+        /// The app's name for this run of itself.
+        #[arg(long)]
+        session: String,
+        /// Only run the engine, for the app's other connections to it.
+        #[arg(long)]
+        hold: bool,
+    },
 }
 
 #[derive(Subcommand, Debug)]

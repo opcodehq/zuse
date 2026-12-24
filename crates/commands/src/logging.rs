@@ -13,6 +13,9 @@ pub enum Logging {
     Serve,
     /// stdout carries a protocol, so diagnostics go to stderr.
     Stdio,
+    /// The engine inside WSL: stdout carries its connection, so the console
+    /// copy of its log goes to stderr.
+    WslHost,
     /// One-shot commands.
     Brief,
 }
@@ -26,7 +29,10 @@ pub fn init_logging(logging: Logging) {
             .init();
         return;
     }
-    let long_running = matches!(logging, Logging::Headed | Logging::Headless);
+    let long_running = matches!(
+        logging,
+        Logging::Headed | Logging::Headless | Logging::WslHost
+    );
     // loro's internal block-encode diagnostics log at info and flood
     // journald on every snapshot export — enough to fill a disk on a
     // long-running headless host. Quiet them by default.
@@ -54,21 +60,24 @@ pub fn init_logging(logging: Logging) {
     let log_file = match logging {
         Logging::Headed => open_log_file("headed"),
         Logging::Headless => open_log_file("headless"),
+        Logging::WslHost => open_log_file("wsl"),
         _ => None,
     };
-    let registry = tracing_subscriber::registry()
+    let to_stdout = logging != Logging::WslHost;
+    tracing_subscriber::registry()
         .with(filter)
-        .with(tracing_subscriber::fmt::layer());
-    match log_file {
-        Some(file) => registry
-            .with(
-                tracing_subscriber::fmt::layer()
-                    .with_ansi(false)
-                    .with_writer(std::sync::Arc::new(file)),
-            )
-            .init(),
-        None => registry.init(),
-    }
+        .with(to_stdout.then(tracing_subscriber::fmt::layer))
+        .with((!to_stdout).then(|| {
+            tracing_subscriber::fmt::layer()
+                .with_ansi(false)
+                .with_writer(std::io::stderr)
+        }))
+        .with(log_file.map(|file| {
+            tracing_subscriber::fmt::layer()
+                .with_ansi(false)
+                .with_writer(std::sync::Arc::new(file))
+        }))
+        .init();
     if long_running {
         // Finder launches have no visible stderr. Mirror the panic location
         // and backtrace into the same rotating log as engine diagnostics.

@@ -40,9 +40,20 @@ pub(super) trait Source: Send + Sync {
     fn retry(&self, _failed: bool) {}
     async fn connect(self: Arc<Self>) -> Result<(zuse_rpc::reconnect::Channel, String), RpcError>;
     async fn connected(&self, _origin: &str) {}
+    /// How long `connect` may take when that is longer than for a computer
+    /// that only has to answer.
+    fn connect_limit(&self) -> Option<std::time::Duration> {
+        None
+    }
     fn link_status(&self) -> Option<LinkWatch> {
         None
     }
+    /// The distribution, when this is this computer's own engine in WSL.
+    fn wsl_only(&self) -> Option<&str> {
+        None
+    }
+    /// The app is quitting: stop what only ran for it.
+    async fn shut_down(&self) {}
 }
 pub(super) type LinkWatch = tokio::sync::watch::Receiver<Option<zuse_rpc::paired_link::LinkStatus>>;
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -119,9 +130,13 @@ impl EngineBackend for RemoteEngine {
         }
         Ok(RpcClient::new(channel.outgoing, channel.incoming))
     }
+    fn wsl_only(&self) -> Option<&str> {
+        self.source.wsl_only()
+    }
     async fn shutdown(&self) {
         self.source.cancellation().cancel();
         self.control.close();
+        self.source.shut_down().await;
     }
 }
 /// The first connection of a link, under the same rule as a reconnect: a
@@ -414,7 +429,7 @@ async fn reconnect(
             let result = tokio::select! {biased;
                 _=stopped.cancelled()=>return,
                 _=cancelled.cancelled()=>break,
-                result=tokio::time::timeout(ATTEMPT_LIMIT, verified(source.clone()))=>result
+                result=tokio::time::timeout(source.connect_limit().unwrap_or(ATTEMPT_LIMIT), verified(source.clone()))=>result
                     .unwrap_or_else(|_| Err(RpcError::Transport("Reconnect attempt timed out".into()))),
             };
             match result {
