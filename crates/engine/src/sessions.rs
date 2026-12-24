@@ -1350,6 +1350,12 @@ impl SessionsEngine {
             .is_some_and(|carried| carried.is_of(message))
     }
 
+    /// Whether `request_id` is a question carried in this chat.
+    pub(crate) fn keeps_question(&self, chat_id: &str, request_id: &str) -> bool {
+        let kept = self.inner.journal.carried_question(chat_id);
+        kept.is_some_and(|kept| kept.request_ids.iter().any(|id| id == request_id))
+    }
+
     /// Take the answer to one of the chat's carried questions. Exactly one
     /// caller gets each; every later answer to it finds nothing. The turn
     /// resumes with the one that leaves no `request_ids` open.

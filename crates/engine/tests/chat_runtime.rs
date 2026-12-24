@@ -2014,6 +2014,77 @@ async fn a_new_turn_ends_a_question_kept_across_a_shutdown() {
     asked.rig.core.shutdown().await;
 }
 
+/// An answer that says nothing, as released apps send for a clicked option.
+/// A question kept on purpose stays open for a real one. A question that
+/// ended with its computer says why the answer was not used.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_empty_answer_keeps_a_kept_question_and_is_told_to_a_lost_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let asked = restarted_with(dir.path(), vec![question("q1", "Where?")]).await;
+    let runtime = &asked.rig.core.chat_runtime;
+    let empty = |id: &str, request_id: &str| {
+        let answers = vec![zuse_protocol::UserInputAnswer {
+            question_id: "q1".into(),
+            labels: vec!["".into()],
+        }];
+        let request_id = request_id.to_owned();
+        mailbox(
+            id,
+            SessionCommandPayload::RespondInput {
+                request_id,
+                answers,
+            },
+            None,
+        )
+    };
+    let told = || {
+        let entries = asked.rig.entries();
+        let mut parts = entries.iter().flat_map(|entry| &entry.parts);
+        parts.any(|part| {
+            matches!(part, zuse_model::MessagePart::Error { message, .. }
+                if message.starts_with("Your answer was not used"))
+        })
+    };
+    let kept = asked.cards[0].clone();
+    assert_eq!(
+        asked.send(empty("empty", &kept)).await,
+        SessionCommandStatus::Rejected
+    );
+    assert_eq!(input_cards(&asked.rig.entries(), true), [kept.as_str()]);
+    assert!(!told());
+
+    runtime
+        .reopen(CHAT)
+        .unwrap()
+        .doc()
+        .push_message(&SessionMessageEntry {
+            parts: vec![zuse_model::MessagePart::Input {
+                id: "lost-card".into(),
+                request_id: "lost-card".into(),
+                questions: vec![question("q1", "Which?")],
+                resolved: true,
+                answers: Vec::new(),
+            }],
+            id: "lost-turn".into(),
+            role: MessageRole::Assistant,
+            created_at: 1,
+            device_id: asked.rig.core.device_id.clone(),
+            status: Some(zuse_doc::MessageStatus::Aborted),
+            continuation_of: None,
+            duration_ms: None,
+        })
+        .unwrap();
+    assert_eq!(
+        asked.send(empty("late", "lost-card")).await,
+        SessionCommandStatus::Rejected
+    );
+    assert!(told(), "why the answer was not used");
+    assert_eq!(input_cards(&asked.rig.entries(), true), [kept.as_str()]);
+    assert!(runtime.carried_question_message(CHAT).is_some());
+    assert_eq!(asked.requests.lock().unwrap().len(), 1, "nothing ran");
+    asked.rig.core.shutdown().await;
+}
+
 /// INVARIANT ZAP-52 (review of 2026-12-23): dismissing a card ends the kept
 /// question only when that card is the kept question's. A card an earlier
 /// turn left open is not, and dismissing it leaves the kept turn waiting.
