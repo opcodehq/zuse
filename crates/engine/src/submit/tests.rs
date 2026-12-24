@@ -956,3 +956,29 @@ async fn a_message_for_another_organization_says_it_waits_and_goes_when_it_is_op
     until(&submit, "s1", |rows| rows.is_empty()).await;
     assert_eq!(server.accepted(), ["m1"]);
 }
+
+/// Taken back while another account is open: one that never left this device
+/// returns at once, one that may have left waits quietly to be asked about.
+#[tokio::test(start_paused = true)]
+async fn a_message_taken_back_while_another_account_is_open_holds_nothing_up() {
+    let (to, taken_back) = (conversation("s1"), Some(RowState::Cancelled));
+    let server = Fake::new(vec![]);
+    server.closed.store(true, Ordering::SeqCst);
+    let submit = Device::new().start(server.clone());
+    submit.send(message("m1")).await.unwrap();
+    assert!(submit.cancel(&to, "m1", false));
+    until(&submit, "s1", |rows| state(rows, "m1") == taken_back).await;
+
+    let server = Fake::new(vec![Next::Hang]);
+    let submit = Device::new().start(server.clone());
+    submit.send(message("m2")).await.unwrap();
+    while server.sent().is_empty() {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    server.closed.store(true, Ordering::SeqCst);
+    assert!(submit.cancel(&to, "m2", false));
+    tokio::time::sleep(Duration::from_secs(600)).await;
+    assert!(server.acts.lock().unwrap().is_empty());
+    server.closed.store(false, Ordering::SeqCst);
+    until(&submit, "s1", |rows| state(rows, "m2") == taken_back).await;
+}
