@@ -282,6 +282,102 @@ try {
     await refresh("chat.server.gone = null");
     await page.waitFor(`!${has("(conversation-unavailable)")}`);
   });
+  await step("a waiting message an older app is editing takes every act: the act wins", async () => {
+    const edited = () => refresh(`${waiting("being-edited")}; chat.put('m9', { queueId: 'q9', state: 'held', intent: 'queue', heldReason: 'turn-running', position: 2, input: { text: 'And the readme', attachments: [] } })`);
+    const row = `[...document.querySelectorAll('.cmp-queue-row')].find(row => row.textContent.includes('Then update the changelog'))`;
+    const last = async (verb, action) => {
+      const before = (await acts()).length;
+      await page.eval(action);
+      await page.waitFor(`chat.asked('ActOnMessage').length > ${before}`);
+      const made = (await acts()).slice(before);
+      assert.deepEqual(made.map(act => [act.messageId, act.verb]), [["m1", verb]]);
+    };
+    await edited();
+    await page.waitFor(`!!(${row})`);
+    await shot("15-edited-elsewhere");
+    assert.equal(await page.eval(`[...(${row}).querySelectorAll('button')].filter(b => !b.disabled).length`), 3);
+    await last("join-turn", `(${row}).querySelector('[data-primary]').click()`);
+    await last("move", `(${row}).querySelector('.cmp-queue-handle').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', altKey: true, bubbles: true }))`);
+    await page.eval(`(${row}).querySelector('[aria-label=Edit]').click()`);
+    await page.waitFor(has("Editing in composer"));
+    await last("edit", `document.querySelector('[aria-label="Save to queue"]').click()`);
+    await page.waitFor(`!${has("Editing in composer")}`);
+    await edited();
+    await page.waitFor(`!!(${row})`);
+    await last("cancel", `(${row}).querySelector('[aria-label=Remove]').click()`);
+    await refresh("chat.settle()");
+  });
+  await step("a message that ran on the chat's own model says so quietly, and the picker shows that model", async () => {
+    const sentence = "That model isn't available. This message ran on the chat's current one.";
+    const model = "document.querySelector('.cmp-model').getAttribute('aria-label')";
+    const own = await page.eval(model);
+    assert.ok(!own.includes("Mini"), own);
+    // A word this app does not know says the same.
+    for (const [index, word] of ["model-not-offered", "phase-of-the-moon"].entries()) {
+      await refresh(`chat.settle(); chat.server.kept = '${word}'`);
+      await page.eval("chat.live(true)");
+      await page.eval("document.querySelector('.cmp-model').click()");
+      await page.waitFor(has("GPT-5.5 Mini"));
+      await page.eval("[...document.querySelectorAll('.cmp-model-row')].find(r => r.textContent.includes('GPT-5.5 Mini')).click()");
+      await page.waitFor(`${model}.includes('Mini')`);
+      const before = (await sends()).length;
+      await write(`Steer with it ${index}`);
+      await press("Queue message");
+      await page.waitFor(`chat.asked('SubmitMessage').length === ${before + 1}`);
+      const { messageId, settings } = (await sends()).at(-1);
+      assert.equal(settings.model, "gpt-5.5-mini");
+      await page.waitFor(`${model} === ${JSON.stringify(own)}`);
+      await page.eval(`chat.transcript({ reset: [{ id: 'other', role: 'user', parts: [{ kind: 'text', id: 't', text: 'Another message' }], createdAt: 1, deviceId: 'box' }, { id: ${JSON.stringify(messageId)}, role: 'user', parts: [{ kind: 'text', id: 't', text: 'Steer with it ${index}' }], createdAt: 2, deviceId: 'box' }] })`);
+      await page.waitFor(`document.querySelectorAll('.t-kept').length === 1`);
+      assert.deepEqual(await page.eval("[...document.querySelectorAll('.t-entry')].map(entry => entry.querySelector('.t-kept')?.textContent ?? null)"), [null, sentence]);
+      for (const extra of [word, "settings-kept", "Reference:"]) assert.equal(await page.eval(has(extra)), false, extra);
+      assert.equal(await page.eval("document.querySelectorAll('.cmp-tray [role=alert]').length"), 0);
+      await shot(`16-settings-kept-${index}`);
+    }
+    await refresh("chat.settle(); chat.server.kept = null");
+  });
+  await step("messages that ended without running stay in the chat, each with its reason, Reference and Retry", async () => {
+    const lost = "(() => { const lost = (id, at, text, more) => chat.put(id, { state: 'interrupted', noticeOpen: true, canRetry: true, outcomeCode: 'runtime_lost', acceptedAt: at, input: { text, attachments: [] }, ...more });"
+      + " lost('lost1', 20, 'Now the shipping', { input: { text: 'Now the shipping', attachments: [{ assetId: 'a9', mimeType: 'image/png', originalName: 'cart.png', sizeBytes: 3, sha256: 'x' }] } });"
+      + " lost('lost2', 21, 'And the taxes', { state: 'failed', canRetry: false, outcomeCode: 'not_started' }); })()";
+    const row = (id, role, at, text) => `{ id: '${id}', role: '${role}', parts: [{ kind: 'text', id: 't', text: '${text}' }], createdAt: ${at}, deviceId: 'box', status: 'complete' }`;
+    const talk = `chat.transcript({ reset: [${row("u1", "user", 10, "Fix the total")}, ${row("r1", "assistant", 11, "Fixed.")}, ${row("u2", "user", 30, "Thanks")}, ${row("r2", "assistant", 31, "Any time.")}] })`;
+    const shown = "[...document.querySelectorAll('.t-entry')].map(e => (e.querySelector('.t-bubble-text') ?? e).textContent.trim().split('\\n')[0])";
+    const inOrder = `(() => { const t = document.querySelector('.t-list').innerText; const at = ['Fix the total', 'Fixed.', 'Now the shipping', 'And the taxes', 'Thanks', 'Any time.'].map(s => t.indexOf(s)); return at.every((n, i) => n >= 0 && (!i || n > at[i - 1])); })()`;
+    const ended = "[...document.querySelectorAll('.t-ended')]";
+    const check = async () => {
+      await page.waitFor(`${ended}.length === 2`);
+      assert.equal(await page.eval(inOrder), true, JSON.stringify(await page.eval(shown)));
+      const said = await page.eval(`${ended}.map(e => e.innerText)`);
+      assert.match(said[0], /Computer lost this turn.*\(runtime_lost\) Reference: [0-9A-Z]{8}/s);
+      assert.match(said[1], /Agent didn't start.*\(not_started\) Reference: [0-9A-Z]{8}/s);
+      assert.deepEqual(await page.eval(`${ended}.map(e => [...e.querySelectorAll('button')].map(b => b.textContent).join())`), ["Retry,Dismiss,Copy reference", "Dismiss,Copy reference"]);
+      assert.deepEqual(await page.eval("[...document.querySelectorAll('.t-file-pill')].map(e => e.textContent.trim())"), ["cart.png"]);
+      assert.equal(await page.eval("document.querySelectorAll('.cmp-tray [role=alert]').length"), 0, "the tray does not say it a second time");
+    };
+    await refresh(`chat.settle(); ${talk}; ${lost}`);
+    await check();
+    await shot("17-unrun");
+    await page.eval("location.reload()");
+    await new Promise(done => setTimeout(done, 500));
+    await page.waitFor("!!window.chat && !!document.querySelector('.cmp-input')", 60000);
+    await refresh(`${talk}; ${lost}`);
+    await check();
+    // Dismissed: nothing is asked any more, and what the person wrote stays.
+    await page.eval(`[...${ended}[1].querySelectorAll('button')].find(b => b.textContent === 'Dismiss').click()`);
+    await page.waitFor(`!${ended}[1].querySelector('button[data-act]')`);
+    assert.equal(await page.eval(inOrder), true);
+    assert.deepEqual((await acts()).at(-1), { messageId: "lost2", verb: "dismiss" });
+    // The transcript has it after all: once.
+    await page.eval(`chat.transcript({ reset: [${row("u1", "user", 10, "Fix the total")}, ${row("lost2", "user", 21, "And the taxes")}] })`);
+    await page.waitFor(`${ended}.length === 1`);
+    assert.equal(await page.eval("document.querySelector('.t-list').innerText.split('And the taxes').length"), 2);
+    await page.eval(`[...${ended}[0].querySelectorAll('button')].find(b => b.textContent === 'Retry').click()`);
+    await page.waitFor("chat.asked('ActOnMessage').at(-1)?.act.verb === 'retry'");
+    assert.deepEqual((await acts()).at(-1), { messageId: "lost1", verb: "retry" });
+    await page.waitFor(`${ended}.length === 0 && ${has("Now the shipping")}`);
+    await refresh("chat.settle()");
+  });
   await step("a credits failure can be retried", async () => {
     await page.eval("chat.transcript({ reset: [{ id: 'u', role: 'user', parts: [{ kind: 'text', id: 't', text: 'Hi' }], createdAt: 1, deviceId: 'box' }, { id: 'e', role: 'assistant', parts: [{ kind: 'error', id: 'x', message: 'Zuse credits are temporarily unavailable. Try again.' }], createdAt: 2, deviceId: 'box', status: 'complete' }] })");
     await page.waitFor(has("Run failed"));

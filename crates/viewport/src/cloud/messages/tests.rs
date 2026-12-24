@@ -1,7 +1,7 @@
 use super::*;
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender};
 use std::prelude::v1::test;
-use zuse_protocol::presentation::QueueAction;
+use zuse_protocol::presentation::{QueueAction, queue_row_details};
 
 /// Every call a cloud conversation made before the three message calls.
 const OLD: [&str; 13] = [
@@ -1308,6 +1308,240 @@ fn a_waiting_message_sent_now_joins_the_turn(cx: &mut gpui::TestAppContext) {
     f.nothing_old_was_sent();
 }
 
+/// The computer does not offer the model a message named: it joined the
+/// turn on the chat's own. That is said under that message, and the picker
+/// shows the model the chat runs with.
+#[gpui::test]
+fn a_message_that_ran_on_the_chats_model_says_so_and_the_picker_shows_that_model(
+    cx: &mut gpui::TestAppContext,
+) {
+    let sentence = zuse_message_trace::code::SETTINGS_KEPT.text;
+    // A word this app has never heard of says the same.
+    for word in ["model-not-offered", "phase-of-the-moon"] {
+        let mut f = fixture(cx);
+        working(&f, cx, true);
+        let own = json!({"harness":"grok","model":"own-grok","reasoning":null,"modelOptions":{},"sandbox":"workspace-write"});
+        let read = |revision: i64, rows: Vec<Value>| {
+            let mut read = records(revision, rows);
+            read["settings"]["settings"] = own.clone();
+            read
+        };
+        let call = f.send(cx, "Use the other model");
+        assert_eq!(call["params"]["submit"]["settings"]["model"], "chosen-grok");
+        let message = call["params"]["submit"]["messageId"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let mut kept = receipt(&message, "delivered", 5);
+        kept["receipt"]["settingsKept"] = json!(word);
+        f.reply(cx, &call, kept);
+        f.drain();
+        let asked = f.sent[f.seen..]
+            .iter()
+            .rfind(|frame| frame["method"] == methods::READ_MESSAGES)
+            .unwrap()
+            .clone();
+        f.seen = f.sent.len();
+        let row = record(&message, "finished", 6, json!({"settingsKept":word}));
+        f.reply(
+            cx,
+            &asked,
+            read(6, vec![row, record("other", "finished", 4, json!({}))]),
+        );
+        f.window
+            .update(cx, |view, _, _| {
+                assert_eq!(view.cloud_settings_kept(&message), Some(sentence));
+                assert_eq!(view.cloud_settings_kept("other"), None);
+                assert_eq!(view.model.as_deref(), Some("own-grok"));
+                assert_eq!(view.error, None);
+                assert_eq!(view.cloud_held_notice(), None);
+            })
+            .unwrap();
+        // The computer's copy of the choice follows, or its next word would
+        // bring the refused one back.
+        let saved = f
+            .sent
+            .iter()
+            .chain(&{
+                let mut later = vec![];
+                while let Ok(frame) = f.requests.try_recv() {
+                    later.push(frame);
+                }
+                later
+            })
+            .filter(|frame| {
+                frame["method"] == methods::MUTATE && frame["params"]["op"] == "setChatConfig"
+            })
+            .map(|frame| frame["params"]["config"]["model"].clone())
+            .collect::<Vec<_>>();
+        assert_eq!(saved, [json!("own-grok")]);
+    }
+}
+
+/// An older app has a waiting message open for editing: an act wins over
+/// that, so every button of its row works.
+#[gpui::test]
+fn a_message_that_ended_without_running_stays_where_it_was_sent_with_its_reason(
+    cx: &mut gpui::TestAppContext,
+) {
+    fn history(rows: &[(&str, &str, i64)]) -> Vec<SessionMessageEntry> {
+        let entries = rows.iter().map(|(id, role, at)| {
+            serde_json::from_value(
+                json!({"id":id,"role":role,"createdAt":at,"deviceId":"runtime",
+                "parts":[{"id":format!("part of {id}"),"kind":"text","text":id}]}),
+            )
+            .unwrap()
+        });
+        entries.collect()
+    }
+    let lost = |revision: i64, notice: bool| {
+        vec![
+            record(
+                "lost1",
+                "interrupted",
+                revision,
+                json!({"acceptedAt":20,"noticeOpen":notice,"canRetry":notice,"outcomeCode":"runtime_lost",
+                    "input":{"text":"text of lost1","attachments":[],"computerFiles":["/home/user/cart.png"]}}),
+            ),
+            record(
+                "lost2",
+                "failed",
+                revision + 1,
+                json!({"acceptedAt":21,"noticeOpen":notice}),
+            ),
+        ]
+    };
+    let ids = |view: &WorkspaceView| {
+        let ids = view.messages.iter().map(|entry| entry.id.clone());
+        ids.collect::<Vec<_>>()
+    };
+    let turns = [
+        ("a", "user", 10),
+        ("reply a", "assistant", 11),
+        ("b", "user", 30),
+        ("reply b", "assistant", 31),
+    ];
+    // The second view is the first one after a reload, with the notices
+    // dismissed: what the person wrote is still there.
+    for notice in [true, false] {
+        let mut f = fixture(cx);
+        f.window
+            .update(cx, |view, _, cx| {
+                view.messages = history(&turns);
+                view.read_cloud_messages(cx);
+            })
+            .unwrap();
+        f.read(cx, 41, lost(40, notice));
+        f.window
+            .update(cx, |view, _, _| {
+                assert_eq!(
+                    ids(view),
+                    ["a", "reply a", "lost1", "lost2", "b", "reply b"]
+                );
+                let first = view.cloud_unrun("lost1").unwrap();
+                assert_eq!(first.title, "Computer lost this turn");
+                let reference = zuse_message_trace::ref_of("lost1");
+                assert!(
+                    first
+                        .next
+                        .ends_with(&format!("(runtime_lost) Reference: {reference}")),
+                    "{}",
+                    first.next
+                );
+                assert_eq!((first.can_retry, first.can_dismiss), (notice, notice));
+                let second = view.cloud_unrun("lost2").unwrap();
+                assert!(!second.next.contains("Retry"), "{}", second.next);
+                assert!(second.next.contains(&zuse_message_trace::ref_of("lost2")));
+                assert_eq!((second.can_retry, second.can_dismiss), (false, notice));
+                assert!(view.cloud_unrun("b").is_none());
+                assert!(view.cloud_ended_badly().is_none(), "said once, in the chat");
+                let zuse_model::MessagePart::Text { text, .. } = &view.messages[2].parts[0] else {
+                    panic!("{:?}", view.messages[2]);
+                };
+                assert!(text.contains("text of lost1") && text.contains("cart.png"));
+
+                // Earlier history is not loaded: it stands there, not on top.
+                view.transcript_state.has_more = true;
+                view.clear_cloud_record_overlay();
+                view.messages = history(&turns[2..]);
+                view.show_cloud_records();
+                assert_eq!(ids(view), ["b", "reply b"]);
+                view.transcript_state.has_more = false;
+                view.show_cloud_records();
+                assert_eq!(ids(view), ["lost1", "lost2", "b", "reply b"]);
+
+                // The transcript has one of them after all: once.
+                view.clear_cloud_record_overlay();
+                view.messages = history(&[("a", "user", 10), ("lost2", "user", 21)]);
+                view.show_cloud_records();
+                assert_eq!(ids(view), ["a", "lost1", "lost2"]);
+                assert!(view.cloud_unrun("lost2").is_none());
+                assert_eq!(view.cloud_ended_badly().is_some(), notice);
+            })
+            .unwrap();
+        f.nothing_old_was_sent();
+    }
+}
+
+#[gpui::test]
+fn a_message_being_edited_elsewhere_takes_every_act(cx: &mut gpui::TestAppContext) {
+    let mut f = fixture(cx);
+    working(&f, cx, true);
+    let mut edited = queued("q1", 7, 0);
+    edited["heldReason"] = json!("being-edited");
+    let rows = || vec![edited.clone(), queued("q2", 9, 1)];
+    f.window
+        .update(cx, |view, _, cx| view.read_cloud_messages(cx))
+        .unwrap();
+    f.read(cx, 9, rows());
+    let row = f
+        .window
+        .update(cx, |view, _, _| view.queue[0].clone())
+        .unwrap();
+    assert_eq!(queue_row_details(&row).blocked, None);
+    let primary = f
+        .window
+        .update(cx, |view, _, _| view.queued_primary_action(&row))
+        .unwrap()
+        .expect("Send now is offered");
+    for (action, position, act) in [
+        (
+            primary.action(),
+            None,
+            json!({"verb":"join-turn","revision":7}),
+        ),
+        (
+            QueueAction::Move,
+            Some(1),
+            json!({"verb":"move","toIndex":1,"revision":7}),
+        ),
+        (
+            QueueAction::Remove,
+            None,
+            json!({"verb":"cancel","revision":7}),
+        ),
+    ] {
+        f.window
+            .update(cx, |view, _, cx| {
+                view.queue_action(action, &row, position, cx)
+            })
+            .unwrap();
+        assert_eq!(f.act(cx, 9, rows())["act"], act);
+    }
+    f.window
+        .update(cx, |view, _, cx| view.begin_queue_edit(row.clone(), cx))
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(f.composer(cx), "text of q1");
+    f.type_text(cx, "changed");
+    f.press_send(cx);
+    let edit = f.act(cx, 9, rows());
+    assert_eq!(edit["act"]["verb"], "edit");
+    assert_eq!(edit["act"]["revision"], 7);
+    assert_eq!(edit["act"]["content"]["text"], "changed");
+    f.nothing_old_was_sent();
+}
+
 #[gpui::test]
 fn a_viewer_who_may_not_act_reads_the_records_and_sends_nothing(cx: &mut gpui::TestAppContext) {
     let mut f = fixture(cx);
@@ -1347,7 +1581,7 @@ fn a_viewer_who_may_not_act_reads_the_records_and_sends_nothing(cx: &mut gpui::T
             assert_eq!(view.queue[0]["id"], "q1");
             assert!(!view.queue_acts(), "a row to read, with no buttons");
             assert!(view.cloud_held_notice().is_some());
-            assert!(view.cloud_ended_badly().is_some());
+            assert!(view.cloud_unrun("bad").is_some());
             assert!(user_messages(view).contains(&"next".to_owned()));
             view.queue[0].clone()
         })

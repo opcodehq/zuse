@@ -100,6 +100,9 @@ impl WorkspaceView {
             .map(str::to_owned)
             .collect();
         for message in self.messages.iter().rev() {
+            if self.cloud_unrun(&message.id).is_some() {
+                continue; // Its files are only named.
+            }
             for part in &message.parts {
                 match part {
                     zuse_model::MessagePart::Image { path, .. } => paths.push(path.clone()),

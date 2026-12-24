@@ -4,6 +4,7 @@ import { state } from "@/core/store";
 import { internsEnabled } from "@/core/experiments";
 import { Avatar, avatarOf, defaultAvatar } from "@/features/interns/Avatar";
 import { attribution, isIntroduction, reactionReply } from "@/features/interns/messages";
+import { settingsKept, unrunRecords } from "@/features/composer/messages";
 import { ReactButton, ReactionBadge } from "@/features/interns/Reactions";
 import { coordinatorOf } from "@/features/interns/state";
 import { Summary } from "@/features/interns/Summary";
@@ -24,6 +25,7 @@ import { type AgentIdentity, assistantCopyText, formatElapsed, formatTimestamp, 
 import { AgentSwitch, Attachments, ErrorChip, ForkMarker, GeneratedImage, InputChip, UiBlockNotice } from "./parts";
 import { isOpen, toggleOpen } from "./resources";
 import { FoldHeader, type GroupContext, ToolGroup } from "./ToolGroup";
+import { UnrunFiles, UnrunReason } from "./Unrun";
 
 // Agent visuals are rare; their renderer loads with the first one.
 const VisualPart = lazy(() => import("@/features/extras/Visual").then((m) => ({ default: m.VisualPart })));
@@ -71,6 +73,7 @@ function UserEntry(props: { entry: SessionMessageEntry; ctx: EntryContext }) {
   const expanded = () => isOpen(foldKey());
   const bodyId = () => `${props.entry.id}-body`;
   const reactable = () => !!coordinatorOf(props.ctx.chatId) && !attributed()?.sender && !attributed()?.label;
+  const unrun = createMemo(() => unrunRecords(props.ctx.chatId).find(record => record.messageId === props.entry.id));
   return (
     <div class="t-entry" data-role="user" data-intern-message={attributed()?.sender ? "true" : undefined}>
       <Show when={internsEnabled() && attributed()?.sender}>{sender => <button type="button" class="zp-message-sender" title={`Sent by ${sender().name}`} onClick={() => openChat(sender().chatId)}><Avatar avatar={sender().avatar ?? pictureOf(sender().internId)} size={22} /><strong>{sender().name}</strong><Show when={sender().activity}><span>Activity</span></Show></button>}</Show>
@@ -79,6 +82,7 @@ function UserEntry(props: { entry: SessionMessageEntry; ctx: EntryContext }) {
       <Show when={parsed().attachments.length}>
         <Attachments items={parsed().attachments} device={props.ctx.device()} />
       </Show>
+      <Show when={unrun()}>{record => <UnrunFiles record={record()} />}</Show>
       <Show when={parsed().text}>
         <div class="t-user-row">
           <div class="t-bubble">
@@ -94,6 +98,8 @@ function UserEntry(props: { entry: SessionMessageEntry; ctx: EntryContext }) {
         </div>
       </Show>
       <Show when={reactable() && parsed().text}><ReactionBadge chatId={props.ctx.chatId} entryId={props.entry.id} text={parsed().text} onReply={false} /></Show>
+      <Show when={settingsKept(props.ctx.chatId, props.entry.id)}>{said => <div class="t-kept">{said()}</div>}</Show>
+      <Show when={unrun()}>{record => <UnrunReason chatId={props.ctx.chatId} record={record()} />}</Show>
       <MetaStrip entry={props.entry} copy={parsed().text} align="end" react={reactable() ? props.ctx.chatId : undefined} />
     </div>
   );

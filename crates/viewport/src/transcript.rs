@@ -146,6 +146,9 @@ impl WorkspaceView {
             return;
         }
         if let Some(chat) = self.selected.clone() {
+            // The host is asked about what it wrote, not about the messages
+            // shown from their records.
+            self.clear_cloud_record_overlay();
             let resume = zuse_model::TranscriptResume::capture(&self.messages);
             self.transcript_state.resume_requested = resume.is_some();
             self.transcript_watch = Some(self.call(
@@ -160,6 +163,7 @@ impl WorkspaceView {
                     }),
                 ),
             ));
+            self.show_cloud_records();
             let id = self.transcript_watch.unwrap();
             let generation = self.transcript_state.generation;
             self.transcript_state.deadline = Some(cx.spawn(async move |this, cx| {
@@ -308,6 +312,8 @@ impl WorkspaceView {
                 self.transcript_state.has_more = value["historyHasMore"].as_bool().unwrap_or(false);
                 self.transcript_state.next_anchor =
                     value["historyNextAnchor"].as_str().map(str::to_owned);
+                // Which of the records' messages belong to earlier history.
+                self.show_cloud_records();
             }
             self.context_usage = update.context_usage;
             self.context_confirmed = true;

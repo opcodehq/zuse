@@ -55,6 +55,8 @@ export function readRecords(value: unknown): Records | null {
 
 /** What a code says to a person, with the code: every failed or waiting message shows both, and its reference. */
 export const codeWords = (code: string) => `${CODES[code]?.text ?? "Something went wrong."} (${code})`;
+/** Said under a message that ran on the chat's own settings, whatever word its record gives. Nothing failed: no code, no reference. */
+export const SETTINGS_KEPT = CODES["settings-kept"]!.text;
 /** The reference a person can quote for a message: the first 40 bits of its id's SHA-256, as on the server and the computer. */
 export async function referenceOf(messageId: string) {
   const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(messageId)));
