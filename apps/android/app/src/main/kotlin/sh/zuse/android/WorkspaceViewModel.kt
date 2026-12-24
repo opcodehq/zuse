@@ -143,9 +143,15 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
     val shownMessages: List<Message>
         get() = placed.first
 
-    /** What the server has and the transcript doesn't show, after it: on its way, or ended without running. */
+    /**
+     * What the server has and the transcript doesn't show, after it: on its way, or ended without
+     * running. One nobody wrote is here only for why it needs a person.
+     */
     val recordRows: List<MessageRecord>
-        get() = (recordedMessages + placed.second).sortedBy { it.acceptedAt }
+        get() =
+            (recordedMessages + placed.second)
+                .filter { it.shownWords != null || it.personNotice != null }
+                .sortedBy { it.acceptedAt }
 
     /** A message that ended without ever running, by its id. */
     fun endedUnrun(messageId: String): MessageRecord? =

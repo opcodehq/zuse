@@ -44,6 +44,8 @@ class CloudOutboxTests {
     private val texts = java.util.concurrent.ConcurrentHashMap<String, String>()
     /** Why a held message needs a person, for those that do. */
     private val needs = java.util.concurrent.ConcurrentHashMap<String, String>()
+    /** Who sent a message, for those the test says it of. */
+    private val origins = java.util.concurrent.ConcurrentHashMap<String, String>()
     /** Whether the cloud answers messages; otherwise it is out of order. */
     @Volatile private var takes = true
     /** It takes a message and loses the reply. */
@@ -67,7 +69,8 @@ class CloudOutboxTests {
                 state == "held" -> ""","heldReason":"turn-running","intent":"queue""""
                 else -> ""","intent":"run""""
             }
-        return """{"messageId":"$id","sessionId":"s","state":"$state"$held,"queueId":"$id","revision":4,"acceptedAt":1,"input":{"text":${texts[id].orEmpty().json()}}${keptField()}}"""
+        val origin = origins[id]?.let { ""","origin":"$it"""" }.orEmpty()
+        return """{"messageId":"$id","sessionId":"s","state":"$state"$held$origin,"queueId":"$id","revision":4,"acceptedAt":1,"input":{"text":${texts[id].orEmpty().json()}}${keptField()}}"""
     }
 
     private fun keptField() = kept?.let { ""","settingsKept":"$it"""" }.orEmpty()
@@ -524,6 +527,31 @@ class CloudOutboxTests {
         states["m2"] = "accepted"
         until("reads on") { model.recordedMessages.size == 2 }
         until("says nothing") { model.recordedMessages.all { it.personNotice == null } }
+    }
+
+    @Test
+    fun aReportThatNeedsAPersonSaysWhyAndNeverItsWords() {
+        for ((id, origin) in mapOf("m1" to "report", "m2" to "own-thread", "m3" to "report")) {
+            states[id] = "held"
+            texts[id] = "[Message from Zapper {}]\n\nDone"
+            origins[id] = origin
+        }
+        needs["m1"] = "plan-or-credits-needed"
+        // This one waits for nothing but its computer: there is nothing to say of it.
+        needs["m2"] = "computer-asleep"
+        open()
+        until("says why") { model.recordRows.map { it.messageId } == listOf("m1") }
+        val row = model.recordRows.single()
+        assertNull(row.shownWords)
+        assertEquals(
+            "A plan or more credits are needed to run this. (plan-or-credits-needed) Reference: ${CloudMessages.reference("m1")}",
+            row.personNotice,
+        )
+        // Nor in the queue, nor as a notice once it ended.
+        assertTrue(model.queue.rows.isEmpty())
+        states["m1"] = "interrupted"
+        until("says nothing more") { model.recordRows.isEmpty() }
+        assertTrue(model.messageNotices.isEmpty() && model.shownMessages.isEmpty())
     }
 
     @Test

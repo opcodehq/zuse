@@ -243,7 +243,7 @@ private struct CloudLaunch {
   private var recordedMessages: [ChatMessage] {
     guard let session = selectedSession, launchMessages[session.id] == nil else { return [] }
     let shown = shownIDs.union(sent.map(\.messageID))
-    let recorded = conversation.records.filter { $0.onItsWay && !shown.contains($0.messageID) }
+    let recorded = conversation.onTheirWay.filter { !shown.contains($0.messageID) }
       .compactMap {
         PendingMessage(sessionID: session.id, text: $0.text, messageID: $0.messageID).preview
       }

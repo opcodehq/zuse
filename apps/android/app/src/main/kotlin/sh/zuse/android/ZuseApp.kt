@@ -1398,10 +1398,7 @@ private fun LiveConversation(workspace: WorkspaceViewModel, session: Session) {
                             contentType = { "sent" },
                         ) {
                             Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
-                                LaunchMessage(
-                                    if (it.endedUnrun) it.endedMessage().text
-                                    else it.text.ifBlank { if (it.files == 1) "1 file" else "${it.files} files" }
-                                )
+                                it.shownWords?.let { words -> LaunchMessage(words) }
                                 if (it.endedUnrun) EndedNote(workspace, it)
                                 // Only a person can let it go on: never just the thinking indicator.
                                 it.personNotice?.let { notice -> SupportDetail(notice) }

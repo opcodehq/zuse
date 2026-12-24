@@ -219,6 +219,15 @@ data class MessageRecord(
     val isInternal: Boolean
         get() = origin in listOf("report", "own-thread", "self-started")
 
+    /** What a person sees of its words: nothing of an [isInternal] one, whose text is for the agent. */
+    val shownWords: String?
+        get() =
+            when {
+                isInternal -> null
+                endedUnrun -> endedMessage().text
+                else -> text.ifBlank { if (files == 1) "1 file" else "$files files" }
+            }
+
     /** It carries files and no words of the person's. */
     val wordless: Boolean
         get() = files > 0 && (text.isBlank() || text == "Please review the attached files.")

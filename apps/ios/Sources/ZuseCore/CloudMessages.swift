@@ -226,6 +226,8 @@ public struct MessageRecord: Equatable, Sendable, Identifiable {
   public var isInternal: Bool {
     ["report", "own-thread", "self-started"].contains(origin)
   }
+  /// What a person sees of its words: nothing of an internal one, whose text is for the agent.
+  public var shownWords: String? { isInternal ? nil : text }
   /// One that never ran, as its chat shows it: what was written, and why it ended.
   func endedMessage(in sessionID: String) -> ChatMessage {
     let names = fileNames.joined(separator: ", ")
@@ -342,6 +344,8 @@ public struct CloudConversation: Equatable, Sendable {
     queue.paused = paused
     return queue
   }
+  /// Messages about to run or running that a person can see on their way.
+  public var onTheirWay: [MessageRecord] { records.filter { $0.onItsWay && $0.shownWords != nil } }
   /// Messages placed to run that only a person can get going again.
   public var held: [MessageRecord] { records.filter { $0.needsPerson && !$0.queued } }
   /// Every message that ended without anybody having dealt with it, oldest first.

@@ -423,5 +423,9 @@ class CloudMessageTests {
             assertEquals(others.map { "$it" }, ended.endedUnrun(emptyList()).map { it.messageId })
             assertEquals(others.map { "$it" }, ended.notices.map { it.messageId })
         }
+        // Held for a person, or on its way: why is said, and its words never are.
+        val held = CloudConversation().merged(read("held", ""","heldReason":"plan-or-credits-needed""""))
+        assertTrue(held.records.all { it.personNotice != null })
+        assertEquals(others.map { "$it" }, held.records.filter { it.shownWords != null }.map { it.messageId })
     }
 }
