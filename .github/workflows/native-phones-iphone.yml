@@ -1,0 +1,261 @@
+name: iPhone screens
+on:
+  push:
+    branches: [swarajbachu/phones-iphone-scratch]
+    # Starts only when this file changes; it does not exist until the Mac may be used.
+    paths: [apps/ios/screens/go.txt]
+permissions:
+  contents: read
+jobs:
+  iphone:
+    # The release gate signs in as the same account, and restarts the staging server.
+    concurrency:
+      group: desktop-release-gate
+      cancel-in-progress: false
+    runs-on: macos-26-intel
+    timeout-minutes: 180
+    env:
+      # The code under test, without anything of this branch.
+      CODE: 055682a576e03bf29afe390898486c4b03e96468
+      PRIVATE: ${{ github.workspace }}/private
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 055682a576e03bf29afe390898486c4b03e96468
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: native-client-apple
+          save-if: false
+      - name: Build the encrypted pairing bridge
+        run: python3 apps/ios/scripts/build-pairing-apple.py
+      - name: Compile the iPhone app
+        id: compile
+        run: >-
+          xcodebuild -quiet -project apps/ios/Zuse.xcodeproj -scheme Zuse
+          -sdk iphonesimulator -destination 'generic/platform=iOS Simulator'
+          -derivedDataPath apps/ios/DerivedData ONLY_ACTIVE_ARCH=NO ARCHS=x86_64 CODE_SIGNING_ALLOWED=NO build
+      - name: The two new Mac tests
+        if: ${{ !cancelled() }}
+        run: >-
+          xcodebuild -project apps/ios/Zuse.xcodeproj -scheme ZuseMac
+          -destination 'platform=macOS' -derivedDataPath apps/ios/DerivedData
+          -only-testing:ZuseMacModelTests/CloudOutboxTests/testADeletedChatSaysSoByItself
+          -only-testing:ZuseMacModelTests/CloudOutboxTests/testNothingThinksWhileAMessageWaitsForAPerson
+          CODE_SIGNING_ALLOWED=NO test
+      - name: Add the walk and build it
+        id: walk
+        if: ${{ !cancelled() && steps.compile.outcome == 'success' }}
+        run: |
+          git fetch -q --depth 1 origin "$GITHUB_SHA"
+          git checkout -q "$GITHUB_SHA"
+          phone=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; print(next(d["udid"] for r in json.load(sys.stdin)["devices"].values() for d in r if d["name"]=="iPhone 17 Pro"))')
+          echo "PHONE=$phone" >> "$GITHUB_ENV"
+          xcrun simctl boot "$phone"
+          xcodebuild -quiet -project apps/ios/Zuse.xcodeproj -scheme Zuse -destination "id=$phone" \
+            -derivedDataPath apps/ios/DerivedData CODE_SIGNING_ALLOWED=YES build-for-testing
+          xcrun simctl bootstatus "$phone"
+      - name: A certificate for this machine only
+        id: ready
+        if: ${{ !cancelled() && steps.walk.outcome == 'success' }}
+        run: |
+          umask 077
+          mkdir -p "$RUNNER_TEMP/tls" "$PRIVATE/screens" standin/screens
+          cd "$RUNNER_TEMP/tls"
+          printf '[req]\ndistinguished_name=n\nx509_extensions=e\nprompt=no\n[n]\nCN=localhost\n[e]\nsubjectAltName=DNS:localhost\nbasicConstraints=critical,CA:TRUE\nkeyUsage=digitalSignature,keyCertSign\nextendedKeyUsage=serverAuth\n' > c.cnf
+          openssl req -x509 -newkey rsa:2048 -nodes -days 2 -config c.cnf -keyout key.pem -out cert.pem 2> /dev/null
+          xcrun simctl keychain "$PHONE" add-root-cert cert.pem
+      - name: "Stand-in: every state"
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        env:
+          SCREENS: ${{ github.workspace }}/standin/screens
+        run: |
+          python3 apps/ios/screens/standin.py 28444 "$RUNNER_TEMP/tls/cert.pem" "$RUNNER_TEMP/tls/key.pem" > standin/requests.log 2>&1 &
+          server=$!
+          sleep 2
+          bad=0
+          python3 apps/ios/screens/walk.py testStandin || bad=1
+          python3 apps/ios/screens/walk.py testStandinDeleted || bad=1
+          kill "$server"
+          exit "$bad"
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        with:
+          name: iphone-standin-screens
+          path: standin
+          retention-days: 1
+      - name: Stand between the phone and staging
+        id: between
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: |
+          staging=$(sed -n 's/^staging=//p' scripts/desktop-release-gate.sh)
+          curl -fsS "$staging/healthz" > "$PRIVATE/health.txt" 2> /dev/null
+          nohup python3 apps/ios/screens/proxy.py 28443 "$RUNNER_TEMP/tls/cert.pem" "$RUNNER_TEMP/tls/key.pem" > /dev/null 2>&1 &
+          sleep 2
+      - name: Token for testStaging01New
+        if: ${{ !cancelled() && steps.between.outcome == 'success' }}
+        env:
+          GATE_KEY: ${{ secrets.DESKTOP_GATE_SSH_KEY }}
+        run: bash apps/ios/screens/token.sh
+      - name: "Staging: testStaging01New"
+        if: ${{ !cancelled() && steps.between.outcome == 'success' }}
+        env:
+          SCREENS: ${{ github.workspace }}/private/screens
+          PART_SECONDS: '165'
+        run: python3 apps/ios/screens/walk.py testStaging01New
+      - name: Token for testStaging02First
+        if: ${{ !cancelled() && steps.between.outcome == 'success' }}
+        env:
+          GATE_KEY: ${{ secrets.DESKTOP_GATE_SSH_KEY }}
+        run: bash apps/ios/screens/token.sh
+      - name: "Staging: testStaging02First"
+        if: ${{ !cancelled() && steps.between.outcome == 'success' }}
+        env:
+          SCREENS: ${{ github.workspace }}/private/screens
+          PART_SECONDS: '165'
+        run: python3 apps/ios/screens/walk.py testStaging02First
+      - name: Token for testStaging03Second
+        if: ${{ !cancelled() && steps.between.outcome == 'success' }}
+        env:
+          GATE_KEY: ${{ secrets.DESKTOP_GATE_SSH_KEY }}
+        run: bash apps/ios/screens/token.sh
+      - name: "Staging: testStaging03Second"
+        if: ${{ !cancelled() && steps.between.outcome == 'success' }}
+        env:
+          SCREENS: ${{ github.workspace }}/private/screens
+          PART_SECONDS: '165'
+        run: python3 apps/ios/screens/walk.py testStaging03Second
+      - name: Token for testStaging04WhileRunning
+        if: ${{ !cancelled() && steps.between.outcome == 'success' }}
+        env:
+          GATE_KEY: ${{ secrets.DESKTOP_GATE_SSH_KEY }}
+        run: bash apps/ios/screens/token.sh
+      - name: "Staging: testStaging04WhileRunning"
+        if: ${{ !cancelled() && steps.between.outcome == 'success' }}
+        env:
+          SCREENS: ${{ github.workspace }}/private/screens
+          PART_SECONDS: '165'
+        run: python3 apps/ios/screens/walk.py testStaging04WhileRunning
+      - name: Token for testStaging05FollowUp
+        if: ${{ !cancelled() && steps.between.outcome == 'success' }}
+        env:
+          GATE_KEY: ${{ secrets.DESKTOP_GATE_SSH_KEY }}
+        run: bash apps/ios/screens/token.sh
+      - name: "Staging: testStaging05FollowUp"
+        if: ${{ !cancelled() && steps.between.outcome == 'success' }}
+        env:
+          SCREENS: ${{ github.workspace }}/private/screens
+          PART_SECONDS: '165'
+        run: python3 apps/ios/screens/walk.py testStaging05FollowUp
+      - name: Token for testStaging06Model
+        if: ${{ !cancelled() && steps.between.outcome == 'success' }}
+        env:
+          GATE_KEY: ${{ secrets.DESKTOP_GATE_SSH_KEY }}
+        run: bash apps/ios/screens/token.sh
+      - name: "Staging: testStaging06Model"
+        if: ${{ !cancelled() && steps.between.outcome == 'success' }}
+        env:
+          SCREENS: ${{ github.workspace }}/private/screens
+          PART_SECONDS: '165'
+        run: python3 apps/ios/screens/walk.py testStaging06Model
+      - name: Token for testStaging07Question
+        if: ${{ !cancelled() && steps.between.outcome == 'success' }}
+        env:
+          GATE_KEY: ${{ secrets.DESKTOP_GATE_SSH_KEY }}
+        run: bash apps/ios/screens/token.sh
+      - name: "Staging: testStaging07Question"
+        if: ${{ !cancelled() && steps.between.outcome == 'success' }}
+        env:
+          SCREENS: ${{ github.workspace }}/private/screens
+          PART_SECONDS: '165'
+        run: python3 apps/ios/screens/walk.py testStaging07Question
+      - name: Token for testStaging08TypedAnswer
+        if: ${{ !cancelled() && steps.between.outcome == 'success' }}
+        env:
+          GATE_KEY: ${{ secrets.DESKTOP_GATE_SSH_KEY }}
+        run: bash apps/ios/screens/token.sh
+      - name: "Staging: testStaging08TypedAnswer"
+        if: ${{ !cancelled() && steps.between.outcome == 'success' }}
+        env:
+          SCREENS: ${{ github.workspace }}/private/screens
+          PART_SECONDS: '165'
+        run: python3 apps/ios/screens/walk.py testStaging08TypedAnswer
+      - name: Token for testStaging09Reopen
+        if: ${{ !cancelled() && steps.between.outcome == 'success' }}
+        env:
+          GATE_KEY: ${{ secrets.DESKTOP_GATE_SSH_KEY }}
+        run: bash apps/ios/screens/token.sh
+      - name: "Staging: testStaging09Reopen"
+        if: ${{ !cancelled() && steps.between.outcome == 'success' }}
+        env:
+          SCREENS: ${{ github.workspace }}/private/screens
+          PART_SECONDS: '165'
+        run: python3 apps/ios/screens/walk.py testStaging09Reopen
+      - name: Token for testStaging10Sleep
+        if: ${{ !cancelled() && steps.between.outcome == 'success' }}
+        env:
+          GATE_KEY: ${{ secrets.DESKTOP_GATE_SSH_KEY }}
+        run: bash apps/ios/screens/token.sh
+      - name: "Staging: testStaging10Sleep"
+        if: ${{ !cancelled() && steps.between.outcome == 'success' }}
+        env:
+          SCREENS: ${{ github.workspace }}/private/screens
+          PART_SECONDS: '165'
+        run: python3 apps/ios/screens/walk.py testStaging10Sleep
+      - name: Token for testStaging11Woken
+        if: ${{ !cancelled() && steps.between.outcome == 'success' }}
+        env:
+          GATE_KEY: ${{ secrets.DESKTOP_GATE_SSH_KEY }}
+        run: bash apps/ios/screens/token.sh
+      - name: "Staging: testStaging11Woken"
+        if: ${{ !cancelled() && steps.between.outcome == 'success' }}
+        env:
+          SCREENS: ${{ github.workspace }}/private/screens
+          PART_SECONDS: '165'
+        run: python3 apps/ios/screens/walk.py testStaging11Woken
+      - name: Token for testStaging12Intern
+        if: ${{ !cancelled() && steps.between.outcome == 'success' }}
+        env:
+          GATE_KEY: ${{ secrets.DESKTOP_GATE_SSH_KEY }}
+        run: bash apps/ios/screens/token.sh
+      - name: "Staging: testStaging12Intern"
+        if: ${{ !cancelled() && steps.between.outcome == 'success' }}
+        env:
+          SCREENS: ${{ github.workspace }}/private/screens
+          PART_SECONDS: '165'
+        run: python3 apps/ios/screens/walk.py testStaging12Intern
+      - name: Token for testStaging13SignOut
+        if: ${{ !cancelled() && steps.between.outcome == 'success' }}
+        env:
+          GATE_KEY: ${{ secrets.DESKTOP_GATE_SSH_KEY }}
+        run: bash apps/ios/screens/token.sh
+      - name: "Staging: testStaging13SignOut"
+        if: ${{ !cancelled() && steps.between.outcome == 'success' }}
+        env:
+          SCREENS: ${{ github.workspace }}/private/screens
+          PART_SECONDS: '165'
+        run: python3 apps/ios/screens/walk.py testStaging13SignOut
+      - name: Token to clean up
+        if: ${{ always() && steps.between.outcome == 'success' }}
+        env:
+          GATE_KEY: ${{ secrets.DESKTOP_GATE_SSH_KEY }}
+        run: bash apps/ios/screens/token.sh
+      - name: Delete what this run made
+        if: ${{ always() && steps.between.outcome == 'success' }}
+        run: python3 apps/ios/screens/proxy.py clean-up
+      - name: Encrypt the pictures
+        if: always()
+        run: |
+          rm -rf "$RUNNER_TEMP/tls"
+          [ -d "$PRIVATE" ] || exit 0
+          rm -f "$PRIVATE/token" "$PRIVATE"/k.*
+          # A key of its own for the pack, and that key for the certificate: any openssl can do this.
+          tar -czf - -C "$PRIVATE" . | openssl smime -encrypt -aes256 -binary -outform DER -out iphone-screens.cms apps/ios/screens/screens.crt
+          rm -rf "$PRIVATE"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: iphone-staging-screens
+          path: iphone-screens.cms
+          if-no-files-found: ignore
+          retention-days: 1

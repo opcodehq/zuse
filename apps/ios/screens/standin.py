@@ -1,0 +1,154 @@
+"""The cloud API the staging app talks to, answered on this machine: one chat per state to look at."""
+import json, ssl, sys, time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+NOW = int(time.time() * 1000)
+CHATS = {
+    "normal": "Fix the login redirect",
+    "neverran": "Never ran",
+    "kept": "Model not offered",
+    "deleted": "Computer deleted",
+    "credits": "Needs credits",
+    "queue": "Waiting messages",
+    "outage": "Cloud out of order",
+    "intern": "Audit the sitemap",
+}
+HISTORY = [
+    {"role": "user", "text": "The login page sends people back to the start page. Can you fix it?"},
+    {"role": "assistant", "text": "I found it. The redirect dropped the page people came from. It now keeps it, and I added a test."},
+]
+OPUS = {"harness": "claude-code", "model": "claude-opus-5", "sandbox": "workspace-write", "modelOptions": {}, "plan": False, "reasoning": None}
+
+
+def record(chat, id, state, text, at, **more):
+    files = more.pop("files", [])
+    value = {"messageId": id, "sessionId": "s-" + chat, "state": state, "attempt": 1, "noticeOpen": False,
+             "canRetry": False, "revision": 5, "acceptedAt": at, "intent": "run", "queueId": id, "origin": "app",
+             "input": {"text": text, "attachments": [{"assetId": n, "originalName": n, "mediaType": "image/png", "byteSize": 9} for n in files]}}
+    value.update(more)
+    return value
+
+
+ended = dict(noticeOpen=True, canRetry=True)
+RECORDS = {c: {} for c in CHATS}
+SETTINGS = {c: dict(OPUS) for c in CHATS}
+
+
+def add(chat, *args, **more):
+    r = record(chat, *args, **more)
+    RECORDS[chat][r["messageId"]] = r
+
+
+add("neverran", "n1", "interrupted", "Also update the sign-up page the same way.", NOW - 60000, outcomeCode="runtime_lost", **ended)
+add("neverran", "n2", "failed", "And check this screenshot, the button is cut off on small phones.", NOW - 40000, outcomeCode="model_capacity", files=["checkout-small-phone.png"], **ended)
+HEADER = '[Message from Zapper {"zapperId":"i-1","chatId":"c-9","name":"%s","avatar":null%s}]\n\n'
+INTERN_HISTORY = [
+    {"role": "user", "text": HEADER % ("Release lead", "") + "Audit the sitemap and list every page that answers 404.\n\n[Zapper execution context]\nprivate notes for the agent"},
+    {"role": "assistant", "text": "Three pages answer 404: /pricing-old, /blog/draft and /jobs/2024."},
+    {"role": "user", "text": HEADER % ("Audit titles \u00b7 Activity", ',"activity":true') + "Status: completed\nTurn: t-1\nDelivery: d-2"},
+    {"role": "assistant", "text": "The titles are done too. Nothing else is open."},
+]
+add("intern", "i1", "accepted", HEADER % ("Release lead", "") + "Now fix those three links.", NOW - 20000, origin="thread")
+add("credits", "c1", "held", "Run the whole test suite again.", NOW - 30000, heldReason="plan-or-credits-needed")
+add("queue", "q0", "started", "Rewrite the settings page.", NOW - 50000, startedAt=NOW - 49000, deliveredAt=NOW - 49500)
+add("queue", "q1", "held", "Then add a dark theme.", NOW - 40000, heldReason="turn-running", intent="queue", position=1)
+add("queue", "q2", "held", "Look at these two and match them.", NOW - 30000, heldReason="turn-running", intent="queue", position=2, files=["header.png", "footer.png"])
+
+
+def workspace(chat):
+    gone = chat == "deleted" and STATE["gone"]
+    return {"workspaceId": "w-" + chat, "projectId": "p", "chatId": "c-" + chat, "initialSessionId": "s-" + chat,
+            "title": CHATS[chat], "repositoryDisplayName": "acme/web", "state": "deleted" if gone else "paused",
+            "desiredState": "deleted" if gone else "paused", "runtimeState": "paused", "lastActivityAt": NOW, "branch": "fix-login", "sharing": None}
+
+
+STATE = {"gone": False}
+CATALOG = {"providers": [
+    {"id": "claude-code", "name": "Claude", "defaultModel": "claude-opus-5", "models": [
+        {"id": "claude-opus-5", "label": "Opus 5"}, {"id": "claude-haiku-5", "label": "Haiku 5"}]}]}
+
+
+class Api(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *_):
+        pass
+
+    def reply(self, status, value):
+        body = json.dumps(value).encode()
+        self.send_response(status)
+        self.send_header("content-type", "application/json")
+        self.send_header("content-length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+        print(self.command, self.path, status, flush=True)
+
+    def handle_any(self):
+        size = int(self.headers.get("content-length") or 0)
+        body = json.loads(self.rfile.read(size) or b"{}")
+        path = self.path.split("?")[0]
+        part = path.strip("/").split("/")
+        if path == "/standin":
+            STATE.update(body)
+            return self.reply(200, STATE)
+        fixed = {
+            "/v1/cloud/workspaces": {"workspaces": [workspace(c) for c in CHATS]},
+            "/v1/cloud/projects": {"projects": [{"projectId": "p", "displayName": "acme/web", "defaultBranch": "main"}]},
+            "/v1/workspaces": {"available": True, "workspaces": [{"id": "personal", "name": None, "role": "owner"}]},
+            "/v1/environments": {"environments": []},
+            "/v1/cloud/context": {"ownerId": "u", "projects": [{"projectId": "p", "displayName": "acme/web", "defaultBranch": "main"}], "agentCatalog": CATALOG, "launchAttachmentLimit": 4},
+            "/v1/cloud/capabilities": {"providers": [], "canAllocate": True, "allocationBlockers": []},
+        }
+        if path in fixed:
+            return self.reply(200, fixed[path])
+        if len(part) >= 4 and part[2] == "workspaces" and part[3].removeprefix("w-") in CHATS:
+            chat = part[3].removeprefix("w-")
+            gone = chat == "deleted" and STATE["gone"]
+            rest = part[4:]
+            if not rest or rest == ["resume"]:
+                return self.reply(404, {"error": "cloud_workspace_not_found"}) if gone else self.reply(200, workspace(chat))
+            if rest[-1] == "task-history":
+                rows = INTERN_HISTORY if chat == "intern" else HISTORY
+                entries = [{"id": f"h{i}", "role": r["role"], "status": "complete", "createdAt": NOW - 900000 + i * 1000,
+                            "parts": [{"id": "t0", "kind": "text", "text": r["text"]}]} for i, r in enumerate(rows)]
+                return self.reply(200, {"source": "runtime", "head": {"runtimeGeneration": 1, "cursor": {"epoch": "e", "version": 1}, "transcript": {"reset": entries}}})
+            if rest[-1] == "messages" and self.command == "GET":
+                if gone:
+                    return self.reply(404, {"reason": "conversation-unavailable", "code": "cloud_workspace_not_found"})
+                return self.reply(200, {"records": list(RECORDS[chat].values()), "revision": 9, "more": False,
+                                        "settings": {"sessionId": "s-" + chat, "settings": SETTINGS[chat], "revision": 3, "fixed": []}})
+            if rest[-1] == "messages":
+                if chat == "outage":
+                    return self.reply(503, {})
+                if gone:
+                    return self.reply(404, {"reason": "conversation-unavailable", "code": "cloud_workspace_not_found"})
+                id, text = body["messageId"], body["content"]["text"]
+                more = {}
+                if chat == "kept" and (body.get("settings") or {}).get("model") not in (None, OPUS["model"]):
+                    more = {"settingsKept": "model-not-offered"}
+                if id not in RECORDS[chat]:
+                    add(chat, id, "accepted", text, int(time.time() * 1000), **more)
+                return self.reply(200, {"messageId": id, "state": "accepted", "attempt": 1, "revision": 9, **more})
+            if rest[-1] == "act":
+                r = RECORDS[chat][rest[-2]]
+                verb = body["verb"]
+                if verb == "cancel":
+                    r.update(state="cancelled", noticeOpen=False)
+                elif verb == "dismiss":
+                    r.update(noticeOpen=False, canRetry=False)
+                elif verb == "retry":
+                    r.update(state="accepted", noticeOpen=False, canRetry=False, attempt=2)
+                    r.pop("outcomeCode", None)
+                r["revision"] += 1
+                return self.reply(200, {"messageId": r["messageId"], "state": r["state"], "attempt": r["attempt"], "revision": r["revision"]})
+        self.reply(404, {"error": "not_found"})
+
+    do_GET = do_POST = do_PATCH = do_DELETE = do_PUT = handle_any
+
+
+if __name__ == "__main__":
+    server = ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), Api)
+    secure = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    secure.load_cert_chain(sys.argv[2], sys.argv[3])
+    server.socket = secure.wrap_socket(server.socket, server_side=True)
+    server.serve_forever()

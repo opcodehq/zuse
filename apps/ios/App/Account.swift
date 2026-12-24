@@ -135,6 +135,16 @@ final class Account: NSObject, ASWebAuthenticationPresentationContextProviding {
     Bundle.main.object(forInfoDictionaryKey: "WorkOSClientID") as? String ?? ""
   }
   var apiURL: URL {
+    #if DEBUG
+      if let text = ProcessInfo.processInfo.environment["ZUSE_SCRATCH_API"],
+        let url = URL(string: text)
+      {
+        return url
+      }
+    #endif
+    return bundledURL
+  }
+  private var bundledURL: URL {
     URL(
       string: Bundle.main.object(forInfoDictionaryKey: "ZuseAPIURL") as? String
         ?? "https://api-rust.zuse.sh")!
@@ -142,6 +152,11 @@ final class Account: NSObject, ASWebAuthenticationPresentationContextProviding {
   override init() {
     super.init()
     #if DEBUG
+      if let text = ProcessInfo.processInfo.environment["ZUSE_SCRATCH_ACCOUNT"] {
+        credentials = try? JSONDecoder().decode(Credentials.self, from: Data(text.utf8))
+        signedIn = credentials != nil
+        return
+      }
       if CloudPreview.enabled {
         credentials = try? JSONDecoder().decode(Credentials.self, from: CloudPreview.credentials)
         signedIn = credentials != nil
