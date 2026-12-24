@@ -955,12 +955,25 @@ async fn a_lost_launcher_is_repaired_then_updated(
     let waiting = status(control, pool, id).await;
     assert_eq!(waiting.state, u::UpdateState::Pending);
     assert_eq!(waiting.error_code, None);
-    let submit = |key: &'static str, files: &'static [&'static str]| {
-        control.task_command_submit(id, access, run(id, key, files, false), now + 2)
-    };
-    let refused = submit("lost-launcher-files", &[FILE]).await.unwrap_err();
-    assert_eq!(refused.code, u::RUNTIME_UPDATING);
-    submit("lost-launcher-plain", &[]).await.unwrap();
+    super::runtime_outdated::waits(
+        control,
+        pool,
+        access,
+        id,
+        run(id, "lost-launcher-files", &[FILE], false),
+        u::RUNTIME_UPDATING,
+        now + 2,
+    )
+    .await;
+    control
+        .task_command_submit(
+            id,
+            access,
+            run(id, "lost-launcher-plain", &[], false),
+            now + 2,
+        )
+        .await
+        .unwrap();
     assert!(admitted(pool, id, "lost-launcher-plain").await);
 
     // The next attempt succeeds, and the next check brings the update.
