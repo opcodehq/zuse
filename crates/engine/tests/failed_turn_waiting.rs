@@ -330,6 +330,22 @@ impl Rig {
             tokio::spawn(async move { chats.admit("chat", entry.unwrap(), None).await.unwrap() });
         async { admitted.await.unwrap() }
     }
+    /// The same, once it is listed: a computer admits one after the other.
+    async fn listed(
+        &self,
+        id: &str,
+        payload: serde_json::Value,
+    ) -> impl Future<Output = ()> + use<> {
+        let admitted = self.admit(id, payload);
+        let chat = self.core.chat_runtime.reopen("chat").unwrap();
+        let id = format!("send-{id}");
+        let listed = || {
+            let commands = chat.doc().read_commands().unwrap();
+            commands.iter().any(|command| command.id == id)
+        };
+        self.until("listed", listed).await;
+        admitted
+    }
     /// The place the server gave a command.
     fn place(&self, id: &str, place: i64) {
         let chats = &self.core.chat_runtime;
@@ -691,26 +707,26 @@ async fn stop_by_place(joins: bool, first: bool) {
         rig.place(message, place);
     }
     // One is being handed over, one waits for that.
-    let mut admitted = vec![rig.admit("2", sent("2"))];
+    let mut admitted = vec![rig.listed("2", sent("2")).await];
     tokio::time::timeout(Duration::from_secs(10), hold.held.notified())
         .await
         .expect("the message is handed over");
-    admitted.push(rig.admit("3", sent("3")));
-    admitted.push(rig.admit("after", rig.run("after", "after")));
+    admitted.push(rig.listed("3", sent("3")).await);
+    admitted.push(rig.listed("after", rig.run("after", "after")).await);
     // A Retry of the first.
-    let again = || rig.admit("again", rig.run("2", "again"));
+    let again = || rig.listed("again", rig.run("2", "again"));
     if first {
-        admitted.push(again());
+        admitted.push(again().await);
     } else {
-        admitted.push(rig.admit("late", sent("late")));
+        admitted.push(rig.listed("late", sent("late")).await);
     }
     tokio::time::sleep(Duration::from_millis(100)).await;
     rig.stop(Some("1"), 5).await;
     rig.until("stopped", || !rig.ends("1").is_empty()).await;
     if first {
-        admitted.push(rig.admit("late", sent("late")));
+        admitted.push(rig.listed("late", sent("late")).await);
     } else {
-        admitted.push(again());
+        admitted.push(again().await);
     }
     hold.release();
     futures::future::join_all(admitted).await;
