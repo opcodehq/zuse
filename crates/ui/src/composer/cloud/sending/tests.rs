@@ -664,11 +664,16 @@ fn three_with_a_file_first(chat: &mut Chat, cx: &mut gpui::TestAppContext) -> Va
     for text in ["One", "Two", "Three"] {
         chat.send(text, false, cx);
     }
-    let upload = chat.asked(methods::UPLOAD_CHUNK, cx);
-    let passed = std::iter::from_fn(|| chat.next(cx))
-        .find(|request| request["method"] == methods::OUTBOX_SEND);
-    assert_eq!(passed, None, "a later message passed the one uploading");
-    upload
+    let asked: Vec<Value> = std::iter::from_fn(|| chat.next(cx)).collect();
+    let passed = asked
+        .iter()
+        .filter(|it| it["method"] == methods::OUTBOX_SEND);
+    let passed: Vec<_> = passed.map(text_of).collect();
+    assert!(passed.is_empty(), "{passed:?} passed the one uploading");
+    let mut uploads = asked
+        .iter()
+        .filter(|it| it["method"] == methods::UPLOAD_CHUNK);
+    uploads.next().expect("its file goes up").clone()
 }
 
 /// A message takes its place when it is sent: one whose file is still going

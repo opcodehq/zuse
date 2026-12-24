@@ -632,6 +632,31 @@ async fn a_cancel_asks_the_server_once_the_message_may_have_left() {
     assert!(!submit.cancel(&to, "m3", false));
 }
 
+/// The person takes back a message nobody answered and sends another: the
+/// new one goes at once, not after the old one's next attempt was due.
+#[tokio::test]
+async fn a_message_taken_back_between_attempts_holds_up_no_other() {
+    let server = Fake::new(vec![Next::Lost]);
+    let hour = Duration::from_secs(60 * 60);
+    let timing = Timing {
+        backoff: vec![hour],
+        offline: hour,
+        ..Timing::default()
+    };
+    let submit = Submit::new(server.clone(), Disk::default(), timing);
+    submit.send(message("m1")).await.unwrap();
+    while server.sent().is_empty() {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    assert!(submit.cancel(&conversation("s1"), "m1", false));
+    submit.send(message("m2")).await.unwrap();
+    let went = until(&submit, "s1", |rows| state(rows, "m2").is_none());
+    let went = tokio::time::timeout(Duration::from_secs(10), went).await;
+    assert!(went.is_ok(), "m2 waited for m1's next attempt");
+    assert_eq!(server.accepted(), ["m2"]);
+}
+
 /// Whoever watches a conversation gets its records and settings, read again
 /// when a message of it was taken.
 #[tokio::test]
