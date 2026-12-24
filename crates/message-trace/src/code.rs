@@ -2,7 +2,8 @@
 //! failed. One table: the reason's stable code, who can do something about
 //! it, and the sentence. Apps take the sentence from here (web and phones
 //! from `fixtures/codes.json`) and always show the code and the reference
-//! after it, so what is on a screenshot is what is in the logs.
+//! after it, so what is on a screenshot is what is in the logs. The one
+//! exception is [`SETTINGS_KEPT`], which reports no failure.
 //!
 //! Rules:
 //! - a code is lowercase letters, digits, `_` and `-`, at most 64 characters;
@@ -56,6 +57,16 @@ const fn code(code: &'static str, class: Class, retryable: bool, text: &'static 
 }
 
 use Class::{Bug, Computer, Person, Plan, Transient, Waiting};
+
+/// Said under a message whose record carries `settingsKept`, whatever word
+/// that holds. Nothing failed, so it is a quiet line with no code and no
+/// reference after it.
+pub const SETTINGS_KEPT: Code = code(
+    "settings-kept",
+    Person,
+    false,
+    "That model isn't available. This message ran on the chat's current one.",
+);
 
 pub const CODES: &[Code] = &[
     // Why a message waits.
@@ -240,6 +251,7 @@ pub const CODES: &[Code] = &[
         false,
         "You are signed out. Sign in to send this.",
     ),
+    SETTINGS_KEPT,
 ];
 
 /// Whether `code` is shaped like a code at all. Anything else (a sentence,
