@@ -517,6 +517,7 @@ async fn cleanup_workspace_data(
     for (table, column) in [
         ("zuse_workspace_native_chats", "organization_id"),
         ("zuse_workspace_sso", "organization_id"),
+        ("zuse_workspace_sso_sign_ins", "organization_id"),
     ] {
         delete_scoped_rows(&mut tx, table, column, org).await?;
     }

@@ -180,6 +180,7 @@ pub(crate) const RECORDS: &[(&str, &str)] = &[
     ("zuse_workspace_personal_secrets", "user_id"),
     ("zuse_workspace_personal_machine", "user_id"),
     ("zuse_workspace_native_chats", "creator_user_id"),
+    ("zuse_workspace_sso_sign_ins", "account_id"),
 ];
 
 /// Account-tied tables this never deletes from, and why. A test checks that

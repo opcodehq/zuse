@@ -1557,13 +1557,14 @@ fn connection_manager(
 }
 
 // IDs are globally unique; caller-supplied scope never selects an owner.
-// Returns the row's workspace owner and its member (`None` when shared).
+// Returns the row's workspace owner, its member (`None` when shared) and the
+// caller's access.
 async fn agent_connection_holder(
     state: &AppState,
     headers: &HeaderMap,
     id: &str,
     operation: bool,
-) -> Result<(String, Option<String>), ApiError> {
+) -> Result<(String, Option<String>, Access), ApiError> {
     let access = state.access(headers, AccessKind::Content).await?;
     let sql = if operation {
         "SELECT o.owner_id,c.member_id FROM cloud_auth_operations o JOIN cloud_agent_connections c ON c.connection_id=o.connection_id AND c.owner_id=o.owner_id WHERE o.operation_id=$1 AND o.owner_id IN($2,$3)"
@@ -1592,7 +1593,7 @@ async fn agent_connection_holder(
         }
         Err(_) => return Err(missing()),
     }
-    Ok((owner, member))
+    Ok((owner, member, access))
 }
 async fn agent_connection_owner(
     state: &AppState,
@@ -1641,7 +1642,7 @@ async fn configure_agent_connection(
     // Replacing a credential keeps the row where it is; only the people who
     // may manage that row can replace it.
     let (owner, ownership) = if let Some(id) = request.connection_id.clone() {
-        let (owner, member) = agent_connection_holder(&state, &headers, &id, false).await?;
+        let (owner, member, _) = agent_connection_holder(&state, &headers, &id, false).await?;
         let ownership = if member.is_some() {
             ConnectionOwner::Member
         } else {
@@ -1691,7 +1692,7 @@ async fn start_agent_login(
         // Signing an existing row in again keeps it where it is, and only
         // its own member may.
         Some(id) => match agent_connection_holder(&state, &headers, id, false).await? {
-            (owner, Some(member)) if member == access.actor.account_id => owner,
+            (owner, Some(member), _) if member == access.actor.account_id => owner,
             _ => return Err(ApiError::forbidden("agent_connection_not_owned")),
         },
         None => access.owner_id.clone(),
@@ -1779,7 +1780,7 @@ async fn disconnect_agent(
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
-    let owner = agent_connection_owner(&state, &headers, &id, false).await?;
+    let (owner, _, access) = agent_connection_holder(&state, &headers, &id, false).await?;
     let control = state
         .store
         .connections
@@ -1788,7 +1789,6 @@ async fn disconnect_agent(
     control
         .disconnect(&owner, &id, chrono::Utc::now().timestamp_millis())
         .await?;
-    let access = state.access(&headers, AccessKind::Membership).await?;
     let event = Event::new("connection.agent.remove").target(&id);
     audit::record(&state, &access, event).await;
     Ok(Json(json!({"ok":true})))

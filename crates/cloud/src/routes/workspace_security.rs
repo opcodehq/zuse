@@ -133,7 +133,18 @@ async fn domains(api: &WorkosDirectory, organization: &str) -> Result<Vec<Value>
             None,
         )
         .await?;
-    Ok(row["domains"].as_array().cloned().unwrap_or_default())
+    // An answer that leaves something out must not read as "no domains": that
+    // would turn the requirement off.
+    let complete = |domain: &Value| {
+        ["id", "domain", "state"]
+            .iter()
+            .all(|key| domain[*key].as_str().is_some_and(|text| !text.is_empty()))
+    };
+    row["domains"]
+        .as_array()
+        .filter(|domains| row["id"] == organization && domains.iter().all(complete))
+        .cloned()
+        .ok_or_else(|| ApiError::unavailable("organizations_invalid_response"))
 }
 
 /// The connection members sign in with: the active one, or the one being
@@ -195,11 +206,11 @@ async fn view(
     let domains = domains(api, org).await?;
     let connection = connection(api, org).await?;
     let policy = sync_domains(state, pool, org, &domains, account).await?;
-    let signed_in = sso::sign_in(state, headers, account)
+    let signed_in = sso::signed_in_through(state, headers, account)
         .await
         .ok()
         .flatten()
-        .is_some_and(|session| session.sso_organization.as_deref() == Some(org));
+        .is_some_and(|proven| proven == org);
     let domains: Vec<Value> = domains
         .iter()
         .map(|domain| {
@@ -477,19 +488,28 @@ async fn try_join(
         return Ok(false);
     };
     // Most requests stop here, before anything is asked of the directory.
-    if !sso::installed(pool).await?
-        || !sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS(SELECT 1 FROM zuse_workspace_sso WHERE auto_join)",
-        )
-        .fetch_one(pool)
-        .await?
+    let open: Vec<String> = match sqlx::query_scalar(
+        "SELECT domain FROM zuse_workspace_sso,unnest(domains) domain WHERE auto_join",
+    )
+    .fetch_all(pool)
+    .await
+    {
+        Err(error) if sso::not_installed(&error) => return Ok(false),
+        open => open?,
+    };
+    if open.is_empty() {
+        return Ok(false);
+    }
+    let Some(email) = sso::verified_email(state, account).await? else {
+        return Ok(false);
+    };
+    if !email
+        .rsplit_once('@')
+        .is_some_and(|(_, domain)| open.iter().any(|name| name.eq_ignore_ascii_case(domain)))
     {
         return Ok(false);
     }
-    let Some(organization) = sso::sign_in(state, headers, account)
-        .await?
-        .and_then(|session| session.sso_organization)
-    else {
+    let Some(organization) = sso::signed_in_through(state, headers, account).await? else {
         return Ok(false);
     };
     if workspaces
@@ -499,9 +519,6 @@ async fn try_join(
         return Ok(false);
     }
     let policy = sso::policy(pool, &organization).await?;
-    let Some(email) = sso::verified_email(state, account).await? else {
-        return Ok(false);
-    };
     if !policy.auto_join || !policy.covers(&email) {
         return Ok(false);
     }
@@ -568,7 +585,72 @@ const EVENTS: &[&str] = &[
     "connection.deleted",
     "organization_domain.verified",
     "organization_domain.verification_failed",
+    "session.created",
 ];
+/// What proves that a session came through a workspace's connection.
+const PROOF_EVENTS: &[&str] = &["authentication.sso_succeeded", "session.created"];
+
+/// Keep what an event says about a single sign-on, for
+/// [`sso::signed_in_through`]: that a connection let someone in, or that a
+/// session began and in which workspace.
+async fn remember_sign_in(pool: &sqlx::PgPool, event: &Value) -> Result<(), ApiError> {
+    let data = &event["data"];
+    let (organization, session) = match event["event"].as_str() {
+        Some("authentication.sso_succeeded") => (&data["sso"]["organization_id"], None),
+        Some("session.created") => (&data["organization_id"], data["id"].as_str()),
+        _ => return Ok(()),
+    };
+    let (Some(id), Some(account), Some(organization), Some(at)) = (
+        event["id"].as_str(),
+        data["user_id"].as_str(),
+        organization.as_str(),
+        event_time(event),
+    ) else {
+        return Ok(());
+    };
+    if event["event"] == "session.created" && session.is_none() {
+        return Ok(());
+    }
+    sqlx::query("INSERT INTO zuse_workspace_sso_sign_ins(event_id,account_id,organization_id,session_id,at) VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING")
+        .bind(id)
+        .bind(account)
+        .bind(organization)
+        .bind(session)
+        .bind(at)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// Read the sign-ins of the last minutes now, for someone whose session is
+/// newer than the last regular read.
+pub(crate) async fn copy_recent_sign_ins(state: &AppState) -> Result<(), ApiError> {
+    let (Some(pool), Some(api)) = (
+        &state.store.workspace_writer,
+        state.store.workspace_directory.as_deref(),
+    ) else {
+        return Ok(());
+    };
+    let started = chrono::Utc::now().timestamp_millis() - 10 * 60_000;
+    let mut after: Option<String> = None;
+    for _ in 0..10 {
+        let page = events(api, PROOF_EVENTS, after.as_deref(), started).await?;
+        let rows = page["data"]
+            .as_array()
+            .ok_or_else(|| ApiError::unavailable("organizations_invalid_response"))?;
+        for event in rows {
+            remember_sign_in(pool, event).await?;
+        }
+        after = rows
+            .last()
+            .and_then(|event| event["id"].as_str())
+            .map(str::to_owned);
+        if after.is_none() || page["list_metadata"]["after"].is_null() {
+            break;
+        }
+    }
+    Ok(())
+}
 
 impl AppState {
     /// Copy sign-ins and identity provider changes from the directory into
@@ -602,9 +684,14 @@ impl AppState {
             return Ok(());
         };
         audit::forget_old(pool, now).await?;
+        // A session that is a year old signs in again.
+        sqlx::query("DELETE FROM zuse_workspace_sso_sign_ins WHERE at<$1")
+            .bind(now - audit::RETENTION.as_millis() as i64)
+            .execute(pool)
+            .await?;
         // A busy half minute continues in the next turn.
         for _ in 0..10 {
-            let page = match events(api, after.as_deref(), started).await {
+            let page = match events(api, EVENTS, after.as_deref(), started).await {
                 // The directory forgot that event (it keeps them 30 days).
                 Err(error) if error.status == StatusCode::BAD_REQUEST && after.is_some() => {
                     tracing::warn!("Directory event cursor expired; continuing from now");
@@ -656,6 +743,7 @@ impl AppState {
         let (Some(id), Some(kind)) = (event["id"].as_str(), event["event"].as_str()) else {
             return Ok(());
         };
+        remember_sign_in(pool, event).await?;
         let data = &event["data"];
         let at = event_time(event).unwrap_or_else(|| chrono::Utc::now().timestamp_millis());
         if let Some(sign_in) = kind.strip_prefix("authentication.") {
@@ -671,7 +759,7 @@ impl AppState {
             };
             let user = data["user_id"].as_str().unwrap_or("");
             let email = data["email"].as_str();
-            for organization in self.sign_in_workspaces(pool, data).await? {
+            for organization in sign_in_workspaces(pool, data).await? {
                 record_reported(
                     &mut *pool.acquire().await?,
                     &organization,
@@ -724,44 +812,28 @@ impl AppState {
         )
         .await
     }
+}
 
-    /// The workspaces a sign-in is about: the one whose connection was used,
-    /// else every workspace of the person, else (nobody we know) the one that
-    /// verified the domain of the address.
-    async fn sign_in_workspaces(
-        &self,
-        pool: &sqlx::PgPool,
-        data: &Value,
-    ) -> Result<Vec<String>, ApiError> {
-        if let Some(organization) = data["sso"]["organization_id"].as_str() {
-            return Ok(vec![organization.to_owned()]);
-        }
-        if let Some(user) = data["user_id"].as_str().filter(|id| !id.is_empty()) {
-            return Ok(self
-                .identity
-                .account_memberships(user)
-                .await?
-                .into_iter()
-                .filter(|member| member.status == "active")
-                .map(|member| member.organization_id)
-                .collect());
-        }
-        let domain = data["email"]
-            .as_str()
-            .and_then(|email| email.rsplit_once('@'))
-            .map(|(_, domain)| domain.to_ascii_lowercase());
-        Ok(match domain {
-            Some(domain) => {
-                sqlx::query_scalar(
-                    "SELECT organization_id FROM zuse_workspace_sso WHERE $1=ANY(domains)",
-                )
-                .bind(domain)
-                .fetch_all(pool)
-                .await?
-            }
-            None => vec![],
-        })
+/// The workspaces a sign-in is about: the one whose connection was used, and
+/// the one that verified the domain of the address. Signing in to Zuse any
+/// other way is nobody else's business, so a contractor's client does not see
+/// it.
+async fn sign_in_workspaces(pool: &sqlx::PgPool, data: &Value) -> Result<Vec<String>, ApiError> {
+    let domain = data["email"]
+        .as_str()
+        .and_then(|email| email.rsplit_once('@'))
+        .map(|(_, domain)| domain.to_ascii_lowercase());
+    let mut workspaces: Vec<String> =
+        sqlx::query_scalar("SELECT organization_id FROM zuse_workspace_sso WHERE $1=ANY(domains)")
+            .bind(domain)
+            .fetch_all(pool)
+            .await?;
+    if let Some(through) = data["sso"]["organization_id"].as_str()
+        && !workspaces.iter().any(|known| known == through)
+    {
+        workspaces.push(through.to_owned());
     }
+    Ok(workspaces)
 }
 
 fn event_time(event: &Value) -> Option<i64> {
@@ -772,13 +844,14 @@ fn event_time(event: &Value) -> Option<i64> {
 
 async fn events(
     api: &WorkosDirectory,
+    kinds: &[&str],
     after: Option<&str>,
     started: i64,
 ) -> Result<Value, ApiError> {
     let mut url = api.endpoint(&["events"]);
     {
         let mut query = url.query_pairs_mut();
-        for event in EVENTS {
+        for event in kinds {
             query.append_pair("events", event);
         }
         query.append_pair("limit", "100");

@@ -396,13 +396,18 @@ async fn list_workspaces(
         if super::workspace_security::join_by_sign_in(&state, &headers, actor, &rows).await {
             rows = user_workspaces(directory(&state)?, actor).await?;
         }
+        let ids: Vec<String> = rows
+            .iter()
+            .filter_map(|row| row["id"].as_str().map(str::to_owned))
+            .collect();
+        let mut policies = crate::sso::policies(&state.store.pool, &ids).await?;
         for mut workspace in rows {
             let id = workspace["id"].as_str().unwrap_or("").to_owned();
             if super::workspace_administration::is_closing(&state.store.pool, &id).await? {
                 continue;
             }
             // Listed either way, so the client can offer the right sign-in.
-            let policy = crate::sso::policy(&state.store.pool, &id).await?;
+            let policy = policies.remove(&id).unwrap_or_default();
             workspace["ssoRequired"] = json!(
                 crate::sso::missing(&state, &headers, actor, &id, &policy)
                     .await

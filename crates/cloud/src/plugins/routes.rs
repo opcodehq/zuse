@@ -16,7 +16,7 @@ use axum::{
 use serde_json::Value;
 use std::sync::Arc;
 use zuse_protocol::{
-    plugins::{PluginRequest, PluginTenant, PluginToolRequest},
+    plugins::{PluginRequest, PluginResponse, PluginTenant, PluginToolRequest},
     workspace_account::WorkspaceRole,
 };
 
@@ -204,8 +204,28 @@ async fn manage(
         }
     }
     let event = audited(&input);
+    let completes = matches!(
+        &input,
+        PluginRequest::Connect { .. } | PluginRequest::Complete { .. }
+    );
     let organization = tenant.id.strip_prefix("organization:").map(str::to_owned);
     let answer = host.request(&identity, tenant, actor, input).await?;
+    // A plugin is connected once its sign-in finished, not when it started.
+    let event = match &answer {
+        PluginResponse::Attempt {
+            state, plugin_id, ..
+        } if completes && state == "connected" => {
+            let plugin = host.definition(&identity.tenant, plugin_id).await;
+            let name = plugin.ok().flatten().map(|plugin| plugin.name);
+            Some(
+                audit::Event::new("connection.plugin.connect")
+                    .target(plugin_id)
+                    .named(name.unwrap_or_else(|| plugin_id.clone())),
+            )
+        }
+        PluginResponse::Attempt { state, .. } if state == "failed" => None,
+        _ => event,
+    };
     if let (Some(event), Some(organization)) = (event, organization) {
         audit::record_by(&state, &organization, &identity.subject, "", event).await;
     }
@@ -217,9 +237,6 @@ fn audited(request: &PluginRequest) -> Option<audit::Event> {
         audit::Event::new(format!("connection.plugin.{action}")).target(target)
     };
     Some(match request {
-        PluginRequest::Connect {
-            plugin_id, label, ..
-        } => event("connect", plugin_id).named(label),
         PluginRequest::AddServer { name, .. } => event("add", "").named(name),
         PluginRequest::RemoveServer { plugin_id, .. } => event("remove", plugin_id),
         PluginRequest::Disconnect { connection_id, .. } => event("disconnect", connection_id),
@@ -241,6 +258,7 @@ fn audited(request: &PluginRequest) -> Option<audit::Event> {
         PluginRequest::Unshare { connection_id, .. } => event("unshare", connection_id),
         PluginRequest::List { .. }
         | PluginRequest::AddLocalServer { .. }
+        | PluginRequest::Connect { .. }
         | PluginRequest::Poll { .. }
         | PluginRequest::Cancel { .. }
         | PluginRequest::Complete { .. } => return None,

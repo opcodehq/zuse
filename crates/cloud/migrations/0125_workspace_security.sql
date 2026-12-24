@@ -47,6 +47,20 @@ CREATE TABLE IF NOT EXISTS zuse_workspace_sso (
  updated_at bigint NOT NULL,
  CHECK (NOT required OR cardinality(domains) > 0)
 );
+-- What the directory reported about single sign-ons, as it happened. Rows
+-- with a session say in which workspace that session began; rows without one
+-- say whose connection let the person in. Together they prove how a session
+-- came to be, whichever workspace it is used in later. Kept for a year.
+CREATE TABLE IF NOT EXISTS zuse_workspace_sso_sign_ins (
+ event_id text PRIMARY KEY,
+ account_id text NOT NULL,
+ organization_id text NOT NULL,
+ session_id text,
+ at bigint NOT NULL
+);
+CREATE INDEX IF NOT EXISTS zuse_workspace_sso_sign_ins_session ON zuse_workspace_sso_sign_ins(session_id) WHERE session_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS zuse_workspace_sso_sign_ins_account ON zuse_workspace_sso_sign_ins(account_id,at DESC);
+CREATE INDEX IF NOT EXISTS zuse_workspace_sso_sign_ins_age ON zuse_workspace_sso_sign_ins(at);
 -- How far the directory's event list was read. One row.
 CREATE TABLE IF NOT EXISTS zuse_workspace_event_cursor (
  singleton boolean PRIMARY KEY DEFAULT true CHECK(singleton),
@@ -59,6 +73,6 @@ DECLARE app_role text := CASE current_schema() WHEN 'zuse_staging' THEN 'zuse_cl
 BEGIN
  IF app_role IS NOT NULL AND EXISTS(SELECT 1 FROM pg_roles WHERE rolname=app_role) THEN
   EXECUTE format('GRANT SELECT,INSERT,DELETE ON zuse_workspace_audit_events TO %I',app_role);
-  EXECUTE format('GRANT SELECT,INSERT,UPDATE,DELETE ON zuse_workspace_sso, zuse_workspace_event_cursor TO %I',app_role);
+  EXECUTE format('GRANT SELECT,INSERT,UPDATE,DELETE ON zuse_workspace_sso, zuse_workspace_sso_sign_ins, zuse_workspace_event_cursor TO %I',app_role);
  END IF;
 END $grants$;

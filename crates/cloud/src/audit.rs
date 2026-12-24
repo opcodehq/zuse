@@ -68,6 +68,43 @@ pub(crate) fn client_name(agent: &str) -> Option<String> {
     (!name.trim().is_empty()).then(|| name.trim().to_owned())
 }
 
+/// The client as people know it: "Chrome on macOS", "Zuse 0.29.4". The export
+/// has the user agent as it was sent.
+pub(crate) fn client_label(agent: &str) -> String {
+    let first = |names: &[(&'static str, &'static str)]| {
+        names
+            .iter()
+            .find(|(mark, _)| agent.contains(mark))
+            .map(|(_, name)| *name)
+    };
+    if !agent.starts_with("Mozilla/") {
+        // "Zuse/0.29.4 (macos)": the name and version.
+        let product = agent.split_whitespace().next().unwrap_or(agent);
+        return product.replacen('/', " ", 1);
+    }
+    let browser = first(&[
+        ("Edg/", "Edge"),
+        ("OPR/", "Opera"),
+        ("Firefox/", "Firefox"),
+        ("FxiOS/", "Firefox"),
+        ("CriOS/", "Chrome"),
+        ("Chrome/", "Chrome"),
+        ("Safari/", "Safari"),
+    ])
+    .unwrap_or("Browser");
+    match first(&[
+        ("Windows", "Windows"),
+        ("iPhone", "iOS"),
+        ("iPad", "iOS"),
+        ("Android", "Android"),
+        ("Mac OS X", "macOS"),
+        ("Linux", "Linux"),
+    ]) {
+        Some(system) => format!("{browser} on {system}"),
+        None => browser.to_owned(),
+    }
+}
+
 /// Router layer: keeps the request's origin for entries its handler records.
 pub(crate) async fn origin_layer(request: Request, next: Next) -> Response {
     static HEADER: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
@@ -96,7 +133,13 @@ pub(crate) struct Event {
 pub(crate) fn summary(action: &str, detail: &Value) -> String {
     let text = |key: &str| detail[key].as_str().filter(|text| !text.is_empty());
     let name = |or: &str| text("name").unwrap_or(or).to_owned();
-    let role = |key: &str| text(key).unwrap_or("member").to_owned();
+    let role = |key: &str| match text(key) {
+        Some("owner") => "Owner",
+        Some("admin") => "Admin",
+        Some("developer") => "Developer",
+        Some("billing") => "Billing",
+        _ => "Member",
+    };
     let dollars =
         |key: &str, per: f64| format!("${:.2}", detail[key].as_f64().unwrap_or(0.0) / per);
     let method = match text("method").unwrap_or("") {
@@ -111,14 +154,14 @@ pub(crate) fn summary(action: &str, detail: &Value) -> String {
     match action {
         "signin.succeeded" => format!("Signed in with {method}"),
         "signin.failed" => format!("Failed to sign in with {method}"),
-        "signin.refused" => "Was refused: signed in without single sign-on".into(),
+        "signin.refused" => "Refused: not signed in with single sign-on".into(),
         "workspace.invitation.create" => format!("Invited {}", name("someone")),
         "workspace.invitation.resend" => {
             format!("Sent the invitation to {} again", name("someone"))
         }
         "workspace.invitation.revoke" => format!("Cancelled the invitation to {}", name("someone")),
         "workspace.member.join" if text("via") == Some("sso") => {
-            format!("Joined as {} by single sign-on", role("role"))
+            format!("Joined as {} with single sign-on", role("role"))
         }
         "workspace.member.join" => format!("Joined as {}", role("role")),
         "workspace.member.leave" => "Left the workspace".into(),
@@ -143,10 +186,10 @@ pub(crate) fn summary(action: &str, detail: &Value) -> String {
         }
         "sso.require.off" => "Stopped requiring single sign-on".into(),
         "sso.join.update" if detail["autoJoin"] == true => {
-            format!("Let people join by single sign-on as {}", role("role"))
+            format!("Let people join as {} with single sign-on", role("role"))
         }
-        "sso.join.update" => "Stopped people joining by single sign-on".into(),
-        "sso.owner_access" => "Opened the settings as owner without single sign-on".into(),
+        "sso.join.update" => "Stopped people joining with single sign-on".into(),
+        "sso.owner_access" => "Opened settings as an owner without single sign-on".into(),
         "computer.create" => "Created a cloud computer".into(),
         "computer.delete" => "Deleted a cloud computer".into(),
         "computer.replace" => "Replaced a cloud computer".into(),
@@ -431,6 +474,28 @@ pub(crate) async fn forget_old(pool: &sqlx::PgPool, now: i64) -> Result<u64, Api
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_client_reads_as_people_know_it() {
+        for (agent, label) in [
+            (
+                "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Safari/537.36",
+                "Chrome on macOS",
+            ),
+            (
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Safari/537.36 Edg/140.0",
+                "Edge on Windows",
+            ),
+            (
+                "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1",
+                "Safari on iOS",
+            ),
+            ("Zuse/0.29.4 (macos)", "Zuse 0.29.4"),
+            ("curl", "curl"),
+        ] {
+            assert_eq!(client_label(agent), label);
+        }
+    }
 
     #[test]
     fn the_address_comes_from_the_configured_proxy_header_only() {

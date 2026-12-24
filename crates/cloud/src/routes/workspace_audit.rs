@@ -159,7 +159,12 @@ pub(super) async fn list(
     let access = state.access(&headers, AccessKind::Administration).await?;
     let organization = workspace_security::organization(&access)?;
     let limit = filter.limit.unwrap_or(50).clamp(1, PAGE);
-    let (events, next) = entries(&state, organization, &filter, limit).await?;
+    let (mut events, next) = entries(&state, organization, &filter, limit).await?;
+    for entry in &mut events {
+        if let Some(agent) = entry["client"].as_str() {
+            entry["client"] = json!(audit::client_label(agent));
+        }
+    }
     Ok(Json(json!({
         "events": events,
         "nextCursor": next,

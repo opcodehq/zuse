@@ -1,7 +1,7 @@
 //! Single sign-on and the audit log over the real router and PostgreSQL,
 //! with a fake directory standing in for WorkOS.
 use super::*;
-use crate::auth::{Identity, Membership, MembershipRole, Principal, SignIn};
+use crate::auth::{Identity, Membership, MembershipRole, Principal, WorkosIdentity};
 use async_trait::async_trait;
 use std::sync::Mutex;
 use tower::ServiceExt;
@@ -14,6 +14,10 @@ struct World {
     domains: Vec<Value>,
     connections: Vec<Value>,
     events: Vec<Value>,
+    /// Sessions as the directory lists them, by the token that belongs to each.
+    sessions: Vec<Value>,
+    /// The domains are left out of an organization's answer, or incomplete.
+    broken_domains: Option<Value>,
     calls: Vec<String>,
     /// The next `verify` finds the record.
     record_published: bool,
@@ -22,9 +26,11 @@ struct World {
 }
 type Shared = Arc<Mutex<World>>;
 
-/// Tokens are `person` (signed in with a password) or `person/organization`
-/// (signed in through that organization's connection).
-struct FakeIdentity(Shared);
+/// Tokens are `person/anything`, and each token is a session of its own:
+/// [`Fixture::sso`] starts one through a connection, and one the directory
+/// does not list as single sign-on is a password session. The real client asks
+/// the fake directory about them.
+struct FakeIdentity(Shared, WorkosIdentity);
 fn role_of(row: &Value) -> Membership {
     let text = |key: &str| row[key].as_str().unwrap().to_owned();
     Membership {
@@ -44,13 +50,12 @@ impl Identity for FakeIdentity {
             account_id: token.split('/').next().unwrap().to_owned(),
         })
     }
-    async fn sign_in(&self, _: &str, token: &str) -> Result<Option<SignIn>, ApiError> {
-        if self.0.lock().unwrap().sessions_down {
-            return Err(ApiError::unavailable("workos_auth_unavailable"));
-        }
-        Ok(Some(SignIn {
-            sso_organization: token.split_once('/').map(|(_, org)| org.to_owned()),
-        }))
+    async fn sso_session(&self, account: &str, token: &str) -> Result<Option<String>, ApiError> {
+        use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+        let claims = URL_SAFE_NO_PAD.encode(json!({"sub": account, "sid": token}).to_string());
+        self.1
+            .sso_session(account, &format!("e30.{claims}.sig"))
+            .await
     }
     async fn membership(&self, user: &str, organization: &str) -> Result<Membership, ApiError> {
         self.account_memberships(user)
@@ -135,6 +140,17 @@ fn fake_workos(world: Shared) -> Router {
             }),
         )
         .route(
+            "/user_management/users/{id}/sessions",
+            get(move |State(world): State<Shared>, Path(id): Path<String>| async move {
+                let world = world.lock().unwrap();
+                if world.sessions_down {
+                    return StatusCode::SERVICE_UNAVAILABLE.into_response();
+                }
+                page(world.sessions.iter().filter(|s| s["user_id"] == id).cloned().collect())
+                    .into_response()
+            }),
+        )
+        .route(
             "/user_management/invitations",
             get(move || async move { page(vec![]) }).post(|Json(body): Json<Value>| async move {
                 Json(json!({"id":"invitation-1","email":body["email"],"state":"pending"}))
@@ -149,7 +165,11 @@ fn fake_workos(world: Shared) -> Router {
                     .iter()
                     .filter(|d| d["organization_id"] == id)
                     .collect();
-                Json(json!({"id": id, "name": id, "domains": domains}))
+                match &world.broken_domains {
+                    Some(Value::Null) => Json(json!({"id": id, "name": id})),
+                    Some(broken) => Json(json!({"id": id, "name": id, "domains": broken})),
+                    None => Json(json!({"id": id, "name": id, "domains": domains})),
+                }
             }),
         )
         .route(
@@ -214,16 +234,19 @@ fn fake_workos(world: Shared) -> Router {
                 let after = raw.split('&').find_map(|p| p.strip_prefix("after="));
                 assert_ne!(after.is_some(), raw.contains("range_start="));
                 let world = world.lock().unwrap();
+                let kinds: Vec<_> = raw.split('&').filter_map(|p| p.strip_prefix("events=")).collect();
+                let events: Vec<_> = world.events.iter()
+                    .filter(|e| kinds.contains(&e["event"].as_str().unwrap())).collect();
                 let from = match after {
-                    Some(id) => match world.events.iter().position(|e| e["id"] == id) {
+                    Some(id) => match events.iter().position(|e| e["id"] == id) {
                         Some(at) => at + 1,
                         None => return StatusCode::BAD_REQUEST.into_response(),
                     },
                     None => 0,
                 };
                 // Two at a time, so reading them all takes several pages.
-                let rows: Vec<Value> = world.events[from..].iter().take(2).cloned().collect();
-                let next = (from + rows.len() < world.events.len()).then(|| rows.last().unwrap()["id"].clone());
+                let rows: Vec<Value> = events[from..].iter().take(2).map(|e| (*e).clone()).collect();
+                let next = (from + rows.len() < events.len()).then(|| rows.last().unwrap()["id"].clone());
                 Json(json!({"data": rows, "list_metadata": {"after": next}})).into_response()
             }),
         )
@@ -312,10 +335,10 @@ impl Fixture {
         let service = fake_workos(world.clone());
         let server = tokio::spawn(async move { axum::serve(listener, service).await.unwrap() });
         let mut store = Store::from_pool(pool.clone());
-        store.workspace_directory = Some(Arc::new(WorkosDirectory::fixture(origin)));
+        store.workspace_directory = Some(Arc::new(WorkosDirectory::fixture(origin.clone())));
         let state = AppState {
             store,
-            identity: Arc::new(FakeIdentity(world.clone())),
+            identity: Arc::new(FakeIdentity(world.clone(), WorkosIdentity::fixture(origin))),
             organizations_enabled: true,
             runtime: None,
             gateway: Arc::new(crate::gateway::Hub::default()),
@@ -379,6 +402,48 @@ impl Fixture {
         .fetch_all(&self.pool)
         .await
         .unwrap()
+    }
+    /// Sign in through `organization`'s connection: the directory lists the
+    /// session and reports both the connection's answer and the session.
+    fn sso(&self, person: &str, organization: &str) -> String {
+        let token = format!("{person}/{organization}-{}", uuid::Uuid::new_v4().simple());
+        self.vouch(person, organization, 1_000);
+        self.session(&token, "sso", organization, 0);
+        token
+    }
+    /// The identity provider of `organization` let `person` in, `ago` ms ago.
+    fn vouch(&self, person: &str, organization: &str, ago: i64) {
+        self.report(
+            "authentication.sso_succeeded",
+            json!({"user_id":person,"email":format!("{person}@acme.example"),"sso":{"organization_id":organization,"connection_id":"conn","session_id":"saml_session_1"}}),
+            ago,
+        );
+    }
+    /// A session of the token's person that began in `organization`.
+    fn session(&self, token: &str, method: &str, organization: &str, ago: i64) {
+        let person = token.split('/').next().unwrap();
+        self.world.lock().unwrap().sessions.push(json!({"id":token,"user_id":person,"auth_method":method,"organization_id":organization}));
+        self.report(
+            "session.created",
+            json!({"id":token,"user_id":person,"organization_id":organization}),
+            ago,
+        );
+    }
+    fn report(&self, kind: &str, data: Value, ago: i64) {
+        let at = chrono::Utc::now() - chrono::Duration::milliseconds(ago);
+        let mut world = self.world.lock().unwrap();
+        let id = format!("event-{:04}", world.events.len());
+        world
+            .events
+            .push(json!({"id":id,"event":kind,"created_at":at.to_rfc3339(),"data":data}));
+    }
+    /// What a refresh for another workspace may do to the listed session.
+    fn switch(&self, token: &str, organization: &str) {
+        for session in &mut self.world.lock().unwrap().sessions {
+            if session["id"] == token {
+                session["organization_id"] = json!(organization);
+            }
+        }
     }
     /// acme.example verified and the connection active.
     fn connected(&self) {
@@ -610,16 +675,13 @@ async fn required_sso_stops_other_sign_ins_but_never_the_owner_or_local_work() {
     let refused = |answer: &(u16, Value)| answer.0 == 403 && answer.1["error"] == sso::REQUIRED;
 
     // Password, or another workspace's identity provider: not enough.
-    for token in ["enforce-dana", "enforce-dana/other", "enforce-admin"] {
+    let other = f.sso("enforce-dana", "other");
+    for token in ["enforce-dana", other.as_str(), "enforce-admin"] {
         let answer = f.team(token, "GET", team, Value::Null).await;
         assert!(refused(&answer), "{token}: {answer:?}");
     }
-    assert_eq!(
-        f.team("enforce-dana/team", "GET", team, Value::Null)
-            .await
-            .0,
-        200
-    );
+    let through = f.sso("enforce-dana", "team");
+    assert_eq!(f.team(&through, "GET", team, Value::Null).await.0, 200);
     // Someone on a domain the workspace does not own signs in as before.
     assert_eq!(
         f.team("enforce-guest", "GET", team, Value::Null).await.0,
@@ -635,16 +697,20 @@ async fn required_sso_stops_other_sign_ins_but_never_the_owner_or_local_work() {
     // Agents on a member's own computer keep running: that request answers
     // the same however they signed in. (Billing isn't set up here, so the
     // answer itself comes from the check after this one.)
-    let admission = |token: &'static str| {
-        f.team(
-            token,
-            "POST",
-            "/v1/workspace/admission",
-            json!({"capability":"own-machines"}),
-        )
+    let admission = |token: String| {
+        let f = &f;
+        async move {
+            f.team(
+                &token,
+                "POST",
+                "/v1/workspace/admission",
+                json!({"capability":"own-machines"}),
+            )
+            .await
+        }
     };
-    let password = admission("enforce-dana").await;
-    assert_eq!(password, admission("enforce-dana/team").await);
+    let password = admission("enforce-dana".into()).await;
+    assert_eq!(password, admission(through.clone()).await);
     assert_eq!(password.1["error"], "cloud_billing_writes_disabled");
 
     // The list still has the workspace, and says how to get in.
@@ -685,7 +751,7 @@ async fn required_sso_stops_other_sign_ins_but_never_the_owner_or_local_work() {
     // Even when nobody can tell how anyone signed in.
     f.world.lock().unwrap().sessions_down = true;
     assert_eq!(
-        f.team("enforce-dana/team", "GET", team, Value::Null)
+        f.team("enforce-dana/unlisted", "GET", team, Value::Null)
             .await
             .0,
         503
@@ -704,21 +770,13 @@ async fn required_sso_stops_other_sign_ins_but_never_the_owner_or_local_work() {
         200
     );
 
-    // Repeated refusals and owner visits are one entry each: one refusal for
-    // the member, one for the admin and one for the owner asking for content.
-    let refusals: Vec<String> = sqlx::query_scalar(
-        "SELECT DISTINCT actor_id FROM zuse_workspace_audit_events WHERE action='signin.refused'",
-    )
-    .fetch_all(&f.pool)
-    .await
-    .unwrap();
-    assert_eq!(refusals.len(), 3, "{refusals:?}");
+    // Repeated refusals are one entry each, for the member and the admin. The
+    // owner's visit is `sso.owner_access` and not a refusal as well.
     let mut actions = f.actions().await;
     actions.sort();
     assert_eq!(
         actions,
         [
-            "signin.refused",
             "signin.refused",
             "signin.refused",
             "sso.join.update",
@@ -732,13 +790,119 @@ async fn required_sso_stops_other_sign_ins_but_never_the_owner_or_local_work() {
 
 #[tokio::test]
 #[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn only_the_sign_in_itself_proves_which_connection_was_used() {
+    let f = Fixture::new("proof").await;
+    f.connected();
+    assert_eq!(f.save("proof-admin", true, true).await.0, 200);
+    let dana = "proof-dana";
+    let get = |token: String| {
+        let f = &f;
+        async move {
+            f.team(&token, "GET", "/v1/workspace/team", Value::Null)
+                .await
+        }
+    };
+    let refused = |answer: &(u16, Value)| answer.0 == 403 && answer.1["error"] == sso::REQUIRED;
+
+    // Through an identity provider Dana runs, then switched to the team before
+    // the first request there. Whether the directory rewrites the session's
+    // organization or leaves it, that is not the team's connection.
+    for rewritten in [true, false] {
+        let token = f.sso(dana, "other");
+        if rewritten {
+            f.switch(&token, "team");
+        }
+        let answer = get(token).await;
+        assert!(refused(&answer), "rewritten: {rewritten}, {answer:?}");
+    }
+    // The other way round: a proven session stays proven after a switch.
+    let token = f.sso(dana, "team");
+    f.switch(&token, "other");
+    assert_eq!(get(token.clone()).await.0, 200);
+    // Another person cannot use that proof.
+    assert!(refused(
+        &f.team(
+            &token.replace(dana, "proof-admin"),
+            "GET",
+            "/v1/workspace/team",
+            Value::Null
+        )
+        .await
+    ));
+
+    // Listed as single sign-on, but nothing shows whose: no proof, no entry.
+    let unreported = format!("{dana}/unreported");
+    f.world
+        .lock()
+        .unwrap()
+        .sessions
+        .push(json!({"id":unreported,"user_id":dana,"auth_method":"sso","organization_id":"team"}));
+    assert!(refused(&get(unreported).await));
+    // Began in the team, but the last connection that answered was another's.
+    let mixed = format!("{dana}/mixed");
+    f.vouch(dana, "team", 5_000);
+    f.vouch(dana, "other", 1_000);
+    f.session(&mixed, "sso", "team", 0);
+    assert!(refused(&get(mixed).await));
+    // A password session beside a real single sign-on borrows nothing from it.
+    f.sso(dana, "team");
+    let password = format!("{dana}/password");
+    f.session(&password, "password", "team", 0);
+    assert!(refused(&get(password).await));
+
+    // The regular reader stores the same proof, whatever comes first.
+    let later = format!("{dana}/later");
+    f.session(&later, "sso", "team", 0);
+    f.vouch(dana, "team", 500);
+    f.state.follow_workspace_security().await.unwrap();
+    f.world.lock().unwrap().events.clear();
+    assert_eq!(get(later).await.0, 200);
+    f.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn an_incomplete_answer_never_turns_the_requirement_off() {
+    let f = Fixture::new("broken").await;
+    f.connected();
+    assert_eq!(f.save("broken-owner", true, true).await.0, 200);
+    let base = "/v1/workspace/security";
+    for broken in [
+        Value::Null,
+        json!({}),
+        json!([{"id":"domain-acme","domain":"acme.example"}]),
+        json!([null]),
+    ] {
+        f.world.lock().unwrap().broken_domains = Some(broken.clone());
+        let (status, answer) = f.team("broken-owner", "GET", base, Value::Null).await;
+        assert_eq!(
+            (status, &answer["error"]),
+            (503, &json!("organizations_invalid_response")),
+            "{broken}"
+        );
+        let policy = sso::policy(&f.pool, "team").await.unwrap();
+        assert!(policy.required && policy.auto_join, "{broken}");
+        assert_eq!(policy.domains, ["acme.example"]);
+    }
+    assert!(!f.actions().await.contains(&"sso.require.off".to_owned()));
+    // A complete answer without any domain does.
+    f.world.lock().unwrap().broken_domains = Some(json!([]));
+    let (status, off) = f.team("broken-owner", "GET", base, Value::Null).await;
+    assert_eq!((status, &off["required"]), (200, &json!(false)));
+    f.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
 async fn people_join_on_their_first_sso_sign_in_only_when_allowed() {
     let f = Fixture::new("join").await;
     f.connected();
-    let workspaces = |token: &'static str| {
-        let call = f.call(token, None, "GET", "/v1/workspaces", Value::Null);
+    let workspaces = |token: &str| {
+        let (f, token) = (&f, token.to_owned());
         async move {
-            let (status, listed) = call.await;
+            let (status, listed) = f
+                .call(&token, None, "GET", "/v1/workspaces", Value::Null)
+                .await;
             assert_eq!(status, 200, "{listed}");
             listed["workspaces"]
                 .as_array()
@@ -754,8 +918,10 @@ async fn people_join_on_their_first_sso_sign_in_only_when_allowed() {
                 .collect::<Vec<_>>()
         }
     };
+    let [new, unconfirmed, stranger] =
+        ["join-new", "join-unconfirmed", "join-stranger"].map(|person| f.sso(person, "team"));
     assert!(
-        workspaces("join-new/team").await.is_empty(),
+        workspaces(&new).await.is_empty(),
         "off until an admin allows it"
     );
     assert_eq!(f.save("join-owner", false, true).await.0, 200);
@@ -764,15 +930,12 @@ async fn people_join_on_their_first_sso_sign_in_only_when_allowed() {
         "a password sign-in does not join"
     );
     assert!(
-        workspaces("join-unconfirmed/team").await.is_empty(),
+        workspaces(&unconfirmed).await.is_empty(),
         "unconfirmed address"
     );
-    assert!(
-        workspaces("join-stranger/team").await.is_empty(),
-        "another domain"
-    );
-    assert_eq!(workspaces("join-new/team").await, ["team:developer"]);
-    assert_eq!(workspaces("join-new/team").await, ["team:developer"]);
+    assert!(workspaces(&stranger).await.is_empty(), "another domain");
+    assert_eq!(workspaces(&new).await, ["team:developer"]);
+    assert_eq!(workspaces(&new).await, ["team:developer"]);
     // Removed by an admin: signing in again does not undo that.
     let (status, removed) = f
         .team(
@@ -783,7 +946,7 @@ async fn people_join_on_their_first_sso_sign_in_only_when_allowed() {
         )
         .await;
     assert_eq!(status, 200, "{removed}");
-    assert!(workspaces("join-new/team").await.is_empty());
+    assert!(workspaces(&new).await.is_empty());
     assert_eq!(
         f.actions().await,
         [
@@ -872,10 +1035,10 @@ async fn the_audit_log_filters_pages_exports_and_cannot_be_rewritten() {
     let role = &all["events"][2];
     assert_eq!(role["actorName"], "log-admin Example");
     assert_eq!(role["actorEmail"], "admin@acme.example");
-    assert_eq!(role["client"], "Zuse/9.9.9 (linux)");
+    assert_eq!(role["client"], "Zuse 9.9.9");
     assert_eq!(
         role["summary"],
-        "Changed guest@studio.example from member to billing"
+        "Changed guest@studio.example from Member to Billing"
     );
     assert_eq!(all["groups"][0], json!({"id":"signin","label":"Sign-ins"}));
     assert_eq!(role["ip"], Value::Null, "no proxy header is configured");
@@ -962,6 +1125,7 @@ async fn the_audit_log_filters_pages_exports_and_cannot_be_rewritten() {
     let lines: Vec<_> = csv.lines().collect();
     assert_eq!(lines.len(), 5, "{csv}");
     assert!(lines[0].starts_with("time,person,email"));
+    assert!(lines[1].contains("Zuse/9.9.9 (linux)"), "as it was sent");
     assert!(lines[4].contains(",'=cmd@acme.example,"), "{}", lines[4]);
     assert_eq!(
         actions(&list("limit=1").await),
@@ -1010,7 +1174,7 @@ async fn directory_events_become_entries_once_in_the_right_workspace() {
             "authentication.password_failed",
             json!({"user_id":null,"email":"ghost@acme.example","error":{"code":"invalid_credentials","message":"no"}}),
         ),
-        // Dana belongs to two workspaces; both see it.
+        // Dana is in two workspaces: only the one that owns the address sees it.
         event(
             "e3",
             "authentication.oauth_succeeded",
@@ -1020,6 +1184,18 @@ async fn directory_events_become_entries_once_in_the_right_workspace() {
             "e4",
             "authentication.password_failed",
             json!({"user_id":null,"email":"nobody@elsewhere.example"}),
+        ),
+        // A contractor's own sign-in is not the client's business.
+        event(
+            "e4b",
+            "authentication.password_succeeded",
+            json!({"user_id":"events-guest","email":"guest@studio.example","ip_address":"198.51.100.7","user_agent":"Safari"}),
+        ),
+        // Unless they came through the client's connection.
+        event(
+            "e4c",
+            "authentication.sso_succeeded",
+            json!({"user_id":"events-guest","email":"guest@studio.example","sso":{"organization_id":"team"}}),
         ),
         event(
             "e5",
@@ -1082,6 +1258,7 @@ async fn directory_events_become_entries_once_in_the_right_workspace() {
         rows,
         [
             ("sso.connection.inactive", ""),
+            ("signin.succeeded", "guest@studio.example"),
             ("signin.succeeded", "dana@acme.example"),
             ("signin.failed", "ghost@acme.example"),
             ("signin.succeeded", "dana@acme.example"),
@@ -1111,7 +1288,7 @@ async fn directory_events_become_entries_once_in_the_right_workspace() {
             Value::Null,
         )
         .await;
-    assert_eq!(other["events"].as_array().unwrap().len(), 1);
+    assert_eq!(other["events"], json!([]));
     f.close().await;
 }
 

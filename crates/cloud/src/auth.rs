@@ -29,20 +29,13 @@ pub struct MembershipRole {
     pub slug: String,
 }
 
-/// How a session was started.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct SignIn {
-    /// The workspace whose identity provider the person signed in with.
-    /// `None` for every other method.
-    pub sso_organization: Option<String>,
-}
-
 #[async_trait]
 pub trait Identity: Send + Sync {
     async fn verify(&self, token: &str) -> Result<Principal, ApiError>;
-    /// How the session of an already verified `token` was started. `None`
-    /// when it can't be told, which never counts as single sign-on.
-    async fn sign_in(&self, _account: &str, _token: &str) -> Result<Option<SignIn>, ApiError> {
+    /// The session of an already verified `token`, when it was started by
+    /// single sign-on. It does not say through which workspace: that comes
+    /// from the sign-in itself ([`crate::sso::signed_in_through`]).
+    async fn sso_session(&self, _account: &str, _token: &str) -> Result<Option<String>, ApiError> {
         Ok(None)
     }
     async fn membership(&self, account: &str, organization: &str) -> Result<Membership, ApiError>;
@@ -102,8 +95,8 @@ pub struct WorkosIdentity {
     refresh: Mutex<Option<Instant>>,
     /// Accounts being deleted; read on every request, never across an await.
     refused: std::sync::RwLock<std::collections::HashSet<String>>,
-    /// How each session was started, by session id. It never changes.
-    sign_ins: std::sync::Mutex<HashMap<String, SignIn>>,
+    /// Whether each session was started by single sign-on, by session id.
+    sso_sessions: std::sync::Mutex<HashMap<String, bool>>,
 }
 
 impl WorkosIdentity {
@@ -130,7 +123,7 @@ impl WorkosIdentity {
             keys: std::sync::RwLock::new(None),
             refresh: Mutex::new(None),
             refused: Default::default(),
-            sign_ins: Default::default(),
+            sso_sessions: Default::default(),
         }))
     }
 
@@ -280,32 +273,34 @@ impl Identity for WorkosIdentity {
         })
     }
 
-    async fn sign_in(&self, account: &str, token: &str) -> Result<Option<SignIn>, ApiError> {
+    async fn sso_session(&self, account: &str, token: &str) -> Result<Option<String>, ApiError> {
         let Some(id) = session_id(token) else {
             return Ok(None);
         };
-        if let Some(known) = self
-            .sign_ins
+        let known = self
+            .sso_sessions
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .get(&id)
-        {
-            return Ok(Some(known.clone()));
-        }
-        let Some(session) = self.session(account, &id).await? else {
-            return Ok(None);
+            .copied();
+        let sso = match known {
+            Some(sso) => sso,
+            None => {
+                let Some(session) = self.session(account, &id).await? else {
+                    return Ok(None);
+                };
+                // The session's organization is left alone: switching
+                // workspaces may change it.
+                let sso = session["auth_method"] == "sso";
+                let mut known = self.sso_sessions.lock().unwrap_or_else(|e| e.into_inner());
+                if known.len() > 10_000 {
+                    known.clear();
+                }
+                known.insert(id.clone(), sso);
+                sso
+            }
         };
-        let sign_in = SignIn {
-            sso_organization: (session["auth_method"] == "sso")
-                .then(|| session["organization_id"].as_str().map(str::to_owned))
-                .flatten(),
-        };
-        let mut known = self.sign_ins.lock().unwrap_or_else(|e| e.into_inner());
-        if known.len() > 10_000 {
-            known.clear();
-        }
-        known.insert(id, sign_in.clone());
-        Ok(Some(sign_in))
+        Ok(sso.then_some(id))
     }
 
     fn refuse(&self, account: &str) {
@@ -455,6 +450,23 @@ impl Identity for WorkosIdentity {
 }
 
 impl WorkosIdentity {
+    /// Session lookups only, against a fake directory.
+    #[cfg(test)]
+    pub(crate) fn fixture(directory_origin: reqwest::Url) -> Self {
+        Self {
+            jwks_url: directory_origin.clone(),
+            directory_origin,
+            http: reqwest::Client::new(),
+            issuer: "https://api.workos.com".into(),
+            client_id: "client_fixture".into(),
+            api_key: Some("fixture".into()),
+            keys: std::sync::RwLock::new(None),
+            refresh: Mutex::new(None),
+            refused: Default::default(),
+            sso_sessions: Default::default(),
+        }
+    }
+
     /// One session of `account`, newest first through its list.
     async fn session(
         &self,
@@ -605,7 +617,7 @@ mod tests {
     use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 
     #[tokio::test]
-    async fn a_session_counts_as_sso_only_for_the_workspace_it_came_through() {
+    async fn a_session_says_whether_single_sign_on_started_it() {
         let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let counted = asked.clone();
         let app = axum::Router::new().route(
@@ -631,18 +643,7 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = format!("http://{}/", listener.local_addr().unwrap());
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        let identity = WorkosIdentity {
-            directory_origin: origin.parse().unwrap(),
-            http: reqwest::Client::new(),
-            issuer: "https://api.workos.com".into(),
-            client_id: "client_fixture".into(),
-            jwks_url: origin.parse().unwrap(),
-            api_key: Some("fixture".into()),
-            keys: std::sync::RwLock::new(None),
-            refresh: Mutex::new(None),
-            refused: Default::default(),
-            sign_ins: Default::default(),
-        };
+        let identity = WorkosIdentity::fixture(origin.parse().unwrap());
         let token = |sid: &str| {
             let claims = serde_json::json!({"sub":"ada","sid":sid}).to_string();
             format!("e30.{}.sig", URL_SAFE_NO_PAD.encode(claims))
@@ -650,20 +651,18 @@ mod tests {
         let of = |sid: &str| {
             let token = token(sid);
             let identity = &identity;
-            async move { identity.sign_in("ada", &token).await.unwrap() }
+            async move { identity.sso_session("ada", &token).await.unwrap() }
         };
-        let through = |organization: Option<&str>| {
-            Some(SignIn {
-                sso_organization: organization.map(str::to_owned),
-            })
-        };
-        assert_eq!(of("s-sso").await, through(Some("team")));
+        assert_eq!(of("s-sso").await.as_deref(), Some("s-sso"));
         assert_eq!(asked.load(std::sync::atomic::Ordering::Relaxed), 2);
-        assert_eq!(of("s-sso").await, through(Some("team")), "remembered");
+        assert_eq!(of("s-sso").await.as_deref(), Some("s-sso"), "remembered");
         assert_eq!(asked.load(std::sync::atomic::Ordering::Relaxed), 2);
-        assert_eq!(of("s-pass").await, through(None));
+        assert_eq!(of("s-pass").await, None);
         assert_eq!(of("unknown").await, None);
-        assert_eq!(identity.sign_in("ada", "e30.e30.sig").await.unwrap(), None);
+        assert_eq!(
+            identity.sso_session("ada", "e30.e30.sig").await.unwrap(),
+            None
+        );
         server.abort();
     }
     use rsa::{pkcs1::EncodeRsaPrivateKey, traits::PublicKeyParts};
@@ -701,7 +700,7 @@ mod tests {
             keys: std::sync::RwLock::new(None),
             refresh: Mutex::new(None),
             refused: Default::default(),
-            sign_ins: Default::default(),
+            sso_sessions: Default::default(),
         };
         let now = chrono::Utc::now().timestamp();
         let valid = serde_json::json!({"sub":"user_existing","iss":"https://api.workos.com/user_management/client_fixture",

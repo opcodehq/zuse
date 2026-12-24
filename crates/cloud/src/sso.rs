@@ -7,7 +7,8 @@
 //!
 //! When it is required, a member whose email is on a verified domain reaches
 //! the workspace only with a session that came through the workspace's own
-//! connection. Everyone else, and every other workspace, is unaffected:
+//! connection ([`signed_in_through`]). Everyone else, and every other
+//! workspace, is unaffected:
 //!
 //! - Members on other domains (a contractor) sign in as before.
 //! - An owner always reaches the workspace's settings, so a broken
@@ -17,9 +18,8 @@
 use crate::{
     access::{Access, AccessKind},
     audit::{self, Event},
-    auth::SignIn,
     error::ApiError,
-    routes::AppState,
+    routes::{AppState, workspace_security},
 };
 use axum::http::HeaderMap;
 use serde_json::json;
@@ -73,27 +73,53 @@ pub(crate) async fn installed(pool: &sqlx::PgPool) -> Result<bool, ApiError> {
     )
 }
 
+/// Migration 0125 is not installed: nobody has set anything up.
+pub(crate) fn not_installed(error: &sqlx::Error) -> bool {
+    error
+        .as_database_error()
+        .and_then(|error| error.code())
+        .is_some_and(|code| code == "42P01")
+}
+
 pub(crate) async fn policy(pool: &sqlx::PgPool, organization: &str) -> Result<Policy, ApiError> {
-    if !installed(pool).await? {
-        return Ok(Policy::default());
-    }
-    let row: Option<(bool, bool, String, Vec<String>, i64)> = sqlx::query_as(
-        "SELECT required,auto_join,default_role,domains,revision FROM zuse_workspace_sso WHERE organization_id=$1",
+    Ok(policies(pool, &[organization.to_owned()])
+        .await?
+        .remove(organization)
+        .unwrap_or_default())
+}
+
+/// The saved rows of `organizations`, in one query: this runs on every
+/// request about a workspace.
+pub(crate) async fn policies(
+    pool: &sqlx::PgPool,
+    organizations: &[String],
+) -> Result<HashMap<String, Policy>, ApiError> {
+    type Row = (String, bool, bool, String, Vec<String>, i64);
+    let rows: Vec<Row> = match sqlx::query_as(
+        "SELECT organization_id,required,auto_join,default_role,domains,revision FROM zuse_workspace_sso WHERE organization_id=ANY($1)",
     )
-    .bind(organization)
-    .fetch_optional(pool)
-    .await?;
-    Ok(row
+    .bind(organizations)
+    .fetch_all(pool)
+    .await
+    {
+        Err(error) if not_installed(&error) => vec![],
+        rows => rows?,
+    };
+    Ok(rows
+        .into_iter()
         .map(
-            |(required, auto_join, default_role, domains, revision)| Policy {
-                required,
-                auto_join,
-                default_role,
-                domains,
-                revision,
+            |(organization, required, auto_join, default_role, domains, revision)| {
+                let policy = Policy {
+                    required,
+                    auto_join,
+                    default_role,
+                    domains,
+                    revision,
+                };
+                (organization, policy)
             },
         )
-        .unwrap_or_default())
+        .collect())
 }
 
 /// Keep the copy of the verified domains current. Without any left, nobody
@@ -130,15 +156,69 @@ fn bearer(headers: &HeaderMap) -> Option<&str> {
         .map(|(_, token)| token)
 }
 
-/// How the caller signed in, when the identity service says.
-pub(crate) async fn sign_in(
+/// The workspace whose identity provider vouched for the caller when this
+/// session began, or `None` when nothing proves one.
+///
+/// A session can move to another workspace later, so its current one proves
+/// nothing. The proof is what the directory reported at the sign-in: a session
+/// that began in the workspace, right after the workspace's connection let the
+/// same person in. Both reports are stored as they happen and never change.
+pub(crate) async fn signed_in_through(
     state: &AppState,
     headers: &HeaderMap,
     account: &str,
-) -> Result<Option<SignIn>, ApiError> {
-    match bearer(headers) {
-        Some(token) => state.identity.sign_in(account, token).await,
-        None => Ok(None),
+) -> Result<Option<String>, ApiError> {
+    let Some(token) = bearer(headers) else {
+        return Ok(None);
+    };
+    let Some(session) = state.identity.sso_session(account, token).await? else {
+        return Ok(None);
+    };
+    let known = proof(state, account, &session).await?;
+    if known.is_some() {
+        return Ok(known);
+    }
+    // Someone who signed in seconds ago: the reports are not copied yet. The
+    // requests that wait here together share one look.
+    static LOOK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    const PAUSE: Duration = Duration::from_millis(if cfg!(test) { 1 } else { 700 });
+    let _one_at_a_time = LOOK.lock().await;
+    let known = proof(state, account, &session).await?;
+    if known.is_some() || !first_in(Duration::from_secs(10), &format!("look:{session}")) {
+        return Ok(known);
+    }
+    for attempt in 0..3 {
+        if attempt > 0 {
+            tokio::time::sleep(PAUSE).await;
+        }
+        workspace_security::copy_recent_sign_ins(state).await?;
+        let known = proof(state, account, &session).await?;
+        if known.is_some() {
+            return Ok(known);
+        }
+    }
+    Ok(None)
+}
+
+/// The last connection that let `account` in before `session` began counts,
+/// and only when the session began in that same workspace.
+async fn proof(state: &AppState, account: &str, session: &str) -> Result<Option<String>, ApiError> {
+    let proof = sqlx::query_scalar(
+        "SELECT s.organization_id FROM zuse_workspace_sso_sign_ins s WHERE s.session_id=$1 AND s.account_id=$2
+          AND s.organization_id=(SELECT v.organization_id FROM zuse_workspace_sso_sign_ins v
+           WHERE v.account_id=s.account_id AND v.session_id IS NULL AND v.at BETWEEN s.at-$3 AND s.at+$4
+           ORDER BY v.at DESC,v.event_id DESC LIMIT 1)",
+    )
+    .bind(session)
+    .bind(account)
+    // From the identity provider's answer to the session: usually a second.
+    .bind(600_000_i64)
+    .bind(2_000_i64)
+    .fetch_optional(&state.store.pool)
+    .await;
+    match proof {
+        Err(error) if not_installed(&error) => Ok(None),
+        proof => Ok(proof?),
     }
 }
 
@@ -188,17 +268,20 @@ pub(crate) async fn missing(
     if !policy.required {
         return Ok(false);
     }
-    if sign_in(state, headers, account)
-        .await?
-        .is_some_and(|session| session.sso_organization.as_deref() == Some(organization))
-    {
+    let through = signed_in_through(state, headers, account).await;
+    if matches!(&through, Ok(Some(proven)) if proven == organization) {
         return Ok(false);
     }
     // An address that was never confirmed says nothing about the person, so
     // it does not get them past the requirement.
-    Ok(verified_email(state, account)
+    let covered = verified_email(state, account)
         .await?
-        .is_none_or(|email| policy.covers(&email)))
+        .is_none_or(|email| policy.covers(&email));
+    if covered {
+        // Nobody could say how they signed in: not a refusal, but no entry.
+        through?;
+    }
+    Ok(covered)
 }
 
 /// The requirement, checked on every request about a workspace.
@@ -215,10 +298,11 @@ pub(crate) async fn enforce(
     if !policy.required {
         return Ok(());
     }
-    let owner = access
+    let is_owner = access
         .membership
         .as_ref()
-        .is_some_and(|member| member.role.slug == "owner")
+        .is_some_and(|member| member.role.slug == "owner");
+    let owner = is_owner
         && matches!(
             kind,
             AccessKind::Membership | AccessKind::Administration | AccessKind::Billing
@@ -235,7 +319,8 @@ pub(crate) async fn enforce(
         // The identity service is down: an owner still gets to the settings.
         Err(_) if owner => Ok(()),
         Ok(true) => {
-            if first_in_a_while(&format!("refused:{organization}:{account}")) {
+            // An owner's visit is one entry, `sso.owner_access`.
+            if !is_owner && first_in_a_while(&format!("refused:{organization}:{account}")) {
                 audit::record(
                     state,
                     access,
@@ -251,19 +336,23 @@ pub(crate) async fn enforce(
 
 /// Clients ask again every few seconds; an hour of that is one entry.
 fn first_in_a_while(key: &str) -> bool {
-    const QUIET: Duration = Duration::from_secs(3600);
-    static SEEN: OnceLock<Mutex<HashMap<String, Instant>>> = OnceLock::new();
+    first_in(Duration::from_secs(3600), key)
+}
+
+/// Whether `key` was not seen for `quiet`, remembering it now.
+fn first_in(quiet: Duration, key: &str) -> bool {
+    static SEEN: OnceLock<Mutex<HashMap<String, (Instant, Duration)>>> = OnceLock::new();
     let mut seen = SEEN
         .get_or_init(Default::default)
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    if seen.get(key).is_some_and(|at| at.elapsed() < QUIET) {
+    if seen.get(key).is_some_and(|(at, _)| at.elapsed() < quiet) {
         return false;
     }
     if seen.len() > 4096 {
-        seen.retain(|_, at| at.elapsed() < QUIET);
+        seen.retain(|_, (at, quiet)| at.elapsed() < *quiet);
     }
-    seen.insert(key.to_owned(), Instant::now());
+    seen.insert(key.to_owned(), (Instant::now(), quiet));
     true
 }
 
