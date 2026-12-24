@@ -1,5 +1,6 @@
 //! Delivery ACKs do not advance this state. Only a generation/disk/fingerprint-
-//! bound runtime execution report may do so, and terminal facts are immutable.
+//! bound runtime execution report may do so, and terminal facts are immutable,
+//! but for a message this server took for dropped by a Stop (`stopped.rs`).
 use super::*;
 fn transition(before: &str, after: wire::ExecutionState) -> bool {
     use wire::ExecutionState::*;
@@ -169,37 +170,55 @@ impl RuntimeControl {
                 json!({"commandId":report.command_id,"revision":revision,"state":existing["state"]}),
             );
         }
+        if stopped::ended_here(&existing)
+            && existing["message_id"].is_null()
+            && report.state == wire::ExecutionState::Starting
+        {
+            // It only has the message, which a person asked for again since.
+            // Should it start it all the same, it says so next, and must not
+            // hold that back.
+            tx.commit().await?;
+            return Ok(
+                json!({"commandId":report.command_id,"revision":report.revision,"state":existing["state"]}),
+            );
+        }
+        let after_all = stopped::ended_here(&existing)
+            && self
+                .counts_after_all_tx(&mut tx, &row, &existing, report.state, now)
+                .await?;
         // A negative durable delivery receipt or an interruption fence may
         // terminalize the command before its in-flight progress reports land.
         // Return that authority unchanged; never reopen or infer completion.
-        if matches!(
-            existing["state"].as_str(),
-            Some("completed" | "cancelled" | "failed" | "outcome-unknown")
-        ) {
+        if ended && !after_all {
             tx.commit().await?;
             return Ok(
                 json!({"commandId":report.command_id,"revision":revision,"state":existing["state"],"terminal":true,"superseded":true}),
             );
         }
+        let before = if after_all {
+            Some("starting")
+        } else {
+            existing["state"].as_str()
+        };
         let (reported, error_code) = settled_end(
             &report.command_id,
             id,
             report.turn_id.is_some()
                 || existing["turn_id"].is_string()
-                || matches!(
-                    existing["state"].as_str(),
-                    Some("running" | "waiting-input")
-                ),
+                || matches!(before, Some("running" | "waiting-input")),
             report.state,
             report.error_code.as_deref(),
         );
-        if !transition(existing["state"].as_str().unwrap_or(""), reported) {
+        let (reported, error_code) = self
+            .settled_tx(&mut tx, &existing, reported, error_code)
+            .await?;
+        if !transition(before.unwrap_or(""), reported) {
             return Err(error("cloud_task_progress_terminal_or_invalid_transition"));
         }
         // A turn still waiting for the user's answer does no work: repeating
         // that (older computers heartbeat it every minute) is no command
         // write and no activity, so idle sleep is not held off by it.
-        let still_waiting = still_waiting(existing["state"].as_str(), reported);
+        let still_waiting = still_waiting(before, reported);
         let state = transitions::report_tx(
             &mut *tx,
             id,
@@ -261,7 +280,7 @@ impl RuntimeControl {
                 .await?;
         }
         // A message that is over lets go of its files (`assets/release.rs`).
-        let release = if reported.terminal() {
+        let mut release = if reported.terminal() {
             self.settle_command_assets_tx(&mut tx, id, &report.command_id, now)
                 .await?
         } else {
@@ -279,6 +298,14 @@ impl RuntimeControl {
             super::super::mailbox::lane_freed_tx(&mut tx, id, session).await?;
             self.enqueue_task_drain_tx(&mut tx, &row, session, now)
                 .await?;
+        }
+        if reported.terminal() || after_all {
+            // A Stop is done, or the turn it was for is over.
+            release.extend(
+                self.settle_stopped_tx(&mut tx, &row, required(&existing, "session_id")?, now)
+                    .await?
+                    .1,
+            );
         }
         tx.commit().await?;
         self.wrote("report")?;

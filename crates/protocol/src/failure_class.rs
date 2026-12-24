@@ -35,6 +35,10 @@ pub enum FailureClass {
     /// The model cannot take something the turn asked of it (images, tools,
     /// a reasoning level). Older apps read it as no known reason.
     UnsupportedInput,
+    /// A person's Stop ended the turn the message was for before the agent
+    /// read it. Only the server reports it. Older apps read it as no known
+    /// reason.
+    Stopped,
     Unknown,
 }
 
@@ -46,7 +50,7 @@ pub struct Wording {
 }
 
 impl FailureClass {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::ModelCapacity,
         Self::CliModelUnsupported,
         Self::AuthFailed,
@@ -57,6 +61,7 @@ impl FailureClass {
         Self::Stalled,
         Self::NotStarted,
         Self::UnsupportedInput,
+        Self::Stopped,
         Self::Unknown,
     ];
 
@@ -73,6 +78,7 @@ impl FailureClass {
             Self::Stalled => "stalled",
             Self::NotStarted => "not_started",
             Self::UnsupportedInput => "unsupported_input",
+            Self::Stopped => "stopped",
             Self::Unknown => "unknown",
         }
     }
@@ -243,6 +249,10 @@ impl FailureClass {
                 "This model can't do that",
                 "This model can't take part of this message (an image, tools or that reasoning level). Pick another model, then Retry.",
             ),
+            Self::Stopped => (
+                "Message stopped",
+                "It was stopped before the agent read it. Retry to send it again.",
+            ),
             Self::Unknown => return None,
         };
         Some(Wording { title, next })
@@ -255,7 +265,7 @@ mod tests {
 
     /// The strings the cloud runtime reports, the server stores and maps,
     /// and older apps read from `failureClass`.
-    const WIRE: [(&str, FailureClass); 11] = [
+    const WIRE: [(&str, FailureClass); 12] = [
         ("model_capacity", ModelCapacity),
         ("cli_model_unsupported", CliModelUnsupported),
         ("auth_failed", AuthFailed),
@@ -266,6 +276,7 @@ mod tests {
         ("stalled", Stalled),
         ("not_started", NotStarted),
         ("unsupported_input", UnsupportedInput),
+        ("stopped", Stopped),
         ("unknown", Unknown),
     ];
 

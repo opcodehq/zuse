@@ -99,6 +99,15 @@ impl RuntimeControl {
         if self.creation_accounts.is_empty() || !self.task_command_delivery_available().await? {
             return Ok(false);
         }
+        // What a Stop left standing, also under an earlier server, is over.
+        // Computers go to sleep all the same when that can't be told.
+        match self.free_stopped_chats_once(now).await {
+            Ok(0) => {}
+            Ok(_) => return Ok(true),
+            Err(error) => {
+                tracing::warn!(code = error.code, "Stopped conversations not looked at")
+            }
+        }
         // A turn that stopped making progress ends first: it releases its
         // conversation's queue and no longer keeps the computer awake.
         if self.stall_silent_turns_once(now).await? > 0 {

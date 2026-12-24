@@ -511,22 +511,7 @@ async fn runs_dry(f: &Fixture, mut now: i64) -> Vec<String> {
         drained(f, now).await;
         for leased in lease(f, now).await {
             let command = leased.command.command_id.clone();
-            let ack = zuse_protocol::cloud_commands::RuntimeAcknowledgment {
-                command_id: command.clone(),
-                lease_token: leased.lease_token,
-                fingerprint: leased.command.fingerprint,
-                state: zuse_protocol::cloud_commands::AcknowledgmentState::Applied,
-                category: None,
-                result_iv: None,
-                result_ciphertext: None,
-            };
-            f.control
-                .command_ack(WS, "runtime-fixture", &ack, now)
-                .await
-                .unwrap();
-            if command == "stop" {
-                continue;
-            }
+            confirms(f, leased, now).await;
             for (revision, state) in [(1, E::Starting), (2, E::Running), (3, E::Completed)] {
                 progress(f, &command, revision, state, None, now)
                     .await
@@ -539,7 +524,7 @@ async fn runs_dry(f: &Fixture, mut now: i64) -> Vec<String> {
     ran
 }
 
-/// MSG-34: the computer's program dies with a message on its way into the
+/// MSG-40: the computer's program dies with a message on its way into the
 /// turn. The computer is put to sleep three minutes after the program could
 /// last have been alive (its credential, 15 minutes at most), and wakes for
 /// the message: it runs, and the one behind it after it.
@@ -580,7 +565,7 @@ async fn a_join_whose_computer_died_runs_once_the_computer_is_back() {
     }
 }
 
-/// MSG-34: the computer is replaced, or started again, with a message on its
+/// MSG-40: the computer is replaced, or started again, with a message on its
 /// way into the turn. The computer that is there now runs it; where nobody
 /// knows whether the last one did, it ends with Retry. Either way the one
 /// behind it goes on at once.
@@ -622,75 +607,344 @@ async fn a_join_whose_computer_was_replaced_runs_or_ends_and_holds_up_nobody() {
     }
 }
 
-/// MSG-34: a person stops the turn with a message on its way into it. The
-/// computer gets the message before the Stop and says that it is cancelled
-/// with the turn. A released one says nothing more of it: then it ends as
-/// stalled, with Retry, after the time any silent turn has. What the person
-/// types next runs first, then the one that waited.
-#[tokio::test]
-#[ignore = "requires explicit isolated localhost PostgreSQL"]
-async fn a_join_that_a_stop_overtakes_ends_and_holds_up_nobody() {
-    const WINDOW: i64 = 1_200_000;
-    for (got, says_so) in [
-        (Got::Sealed, true),
-        (Got::HandedOut, true),
-        (Got::Confirmed, true),
-        (Got::Confirmed, false),
-    ] {
-        let case = format!("{got:?}, says so: {says_so}");
-        let f = a_join_on_its_way(got, true).await;
-        sqlx::query("UPDATE api_cloud_workspaces SET request_config=jsonb_set(request_config,'{runtimeBootstrapReceipt,capabilities}',$2) WHERE workspace_id=$1")
-            .bind(WS).bind(json!([w::MESSAGE_LIFECYCLE_CAPABILITY, w::LIVENESS_CAPABILITY])).execute(&f.pool).await.unwrap();
-        let mut now = f.now + 2;
-        let stop = json!({
-            "commandId": "stop", "sessionId": SESSION,
-            "action": {"type": "submit", "messageId": "m:stop", "payload": {"kind": "interrupt"}},
-        });
-        send(&f, serde_json::from_value(stop).unwrap(), now)
+/// The computer answers for one command it was given.
+async fn confirms(f: &Fixture, leased: zuse_protocol::cloud_commands::RuntimeLease, now: i64) {
+    let ack = zuse_protocol::cloud_commands::RuntimeAcknowledgment {
+        command_id: leased.command.command_id,
+        lease_token: leased.lease_token,
+        fingerprint: leased.command.fingerprint,
+        state: zuse_protocol::cloud_commands::AcknowledgmentState::Applied,
+        category: None,
+        result_iv: None,
+        result_ciphertext: None,
+    };
+    f.control
+        .command_ack(WS, "runtime-fixture", &ack, now)
+        .await
+        .unwrap();
+}
+/// The computer carries out the Stop and says so; with `turn`, it first says
+/// that the turn was cut off.
+async fn stopped(f: &Fixture, turn: Option<&str>, now: i64) {
+    execute(&f.control, "stop", &[], now).await;
+    if let Some(turn) = turn {
+        cut_off(f, turn, now).await;
+    }
+    for (revision, state) in [(1, E::Starting), (2, E::Completed)] {
+        progress(f, "stop", revision, state, None, now)
             .await
             .unwrap();
-        if got == Got::Sealed {
-            // The lane hands it out first, whatever was pressed since.
-            execute(&f.control, "send:joins", &[], now).await;
+    }
+}
+async fn cut_off(f: &Fixture, turn: &str, now: i64) {
+    progress(f, turn, 4, E::Cancelled, Some("turn-interrupted"), now)
+        .await
+        .unwrap();
+}
+/// Messages that keep the conversation, and its computer, busy.
+async fn open(f: &Fixture) -> i64 {
+    super::message_record::count(f, "SELECT count(*) FROM zuse_rust_task_command_execution WHERE workspace_id=$1 AND state IN ('queued','starting','running','waiting-input')").await
+}
+/// Stopped before its agent read it, and offered again.
+async fn ended_by_the_stop(f: &Fixture, message: &str, case: &str) {
+    let record = super::message_record::record(f, message).await;
+    assert_eq!(record.state, S::Interrupted, "{case}");
+    assert!(record.can_retry && record.notice_open, "{case}");
+    assert_eq!(record.outcome_code.as_deref(), Some("stopped"), "{case}");
+}
+
+/// MSG-43, as it happened on 2026-12-24 in ordinary use: a turn, a second
+/// message for it seconds later, and a Stop. The computer has the message and
+/// drops it with the turn. Released software never says so, and the chat
+/// stood still for good. The computer's word that the Stop is done and the
+/// turn over is enough: the message ends with Retry, at once, and what the
+/// person typed right after the Stop runs, then what waited.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_stop_ends_what_was_on_its_way_and_the_chat_goes_on() {
+    for confirmed in [false, true] {
+        for says_so in [false, true] {
+            for turn_first in [true, false] {
+                let case = format!(
+                    "confirmed: {confirmed}, says so: {says_so}, turn's end first: {turn_first}"
+                );
+                let f = a_join_on_its_way(Got::Sealed, says_so).await;
+                let now = f.now + 2;
+                let mut leased = lease(&f, now).await;
+                assert_eq!(leased.len(), 1, "{case}");
+                let leased = leased.remove(0);
+                let mut later = None;
+                if confirmed {
+                    confirms(&f, leased, now).await;
+                    progress(&f, "send:joins", 1, E::Starting, None, now)
+                        .await
+                        .unwrap();
+                } else {
+                    later = Some(leased);
+                }
+                stop(&f, "stop", "made-up", now).await;
+                submit(&f, "typed", JOIN, fixed(), now + 1).await;
+                assert_eq!(waiting(&f).await, ["typed", "next"], "{case}");
+                if let Some(leased) = later {
+                    confirms(&f, leased, now + 1).await;
+                }
+                if turn_first {
+                    stopped(&f, Some("send:m1"), now + 2).await;
+                } else {
+                    stopped(&f, None, now + 2).await;
+                    assert_eq!(open(&f).await, 2, "{case}: the turn is not over");
+                    cut_off(&f, "send:m1", now + 2).await;
+                }
+                if says_so {
+                    let state = if confirmed { 2 } else { 1 };
+                    let code = Some("turn-interrupted");
+                    progress(&f, "send:joins", state, E::Cancelled, code, now + 2)
+                        .await
+                        .unwrap();
+                }
+                ended_by_the_stop(&f, "joins", &case).await;
+                assert_eq!(open(&f).await, 0, "{case}: nothing keeps it busy");
+                assert_eq!(runs_dry(&f, now + 3).await, ["typed", "next"], "{case}");
+                f.close().await;
+            }
         }
+    }
+}
+
+/// MSG-43 from a released app, which sends both as a steer of its own.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_released_apps_stop_ends_its_steer_and_the_chat_goes_on() {
+    let f = idle().await;
+    let now = f.now;
+    let steer = |id: &str| {
+        let steer = json!({"commandId":format!("send:{id}"),"sessionId":SESSION,"action":{"type":"submit","messageId":id,"payload":{"kind":"steer","messageId":id,"prompt":id}}});
+        serde_json::from_value::<w::Request>(steer).unwrap()
+    };
+    submit(&f, "m1", "run", fixed(), now).await;
+    runs(&f, "send:m1", now).await;
+    send(&f, steer("joins"), now + 1).await.unwrap();
+    assert_eq!(stored(&f, "joins").await["joins_turn"], false);
+    execute(&f.control, "send:joins", &[E::Starting], now + 1).await;
+    stop(&f, "stop", "made-up", now + 2).await;
+    let kept = send(&f, steer("typed"), now + 2).await.unwrap();
+    assert_eq!(kept["state"], "queued", "the turn is being stopped");
+    stopped(&f, Some("send:m1"), now + 3).await;
+    ended_by_the_stop(&f, "joins", "released app").await;
+    assert_eq!(runs_dry(&f, now + 3).await, ["typed"]);
+    send(&f, steer("later"), now + 60).await.unwrap();
+    assert_eq!(runs_dry(&f, now + 60).await, ["later"]);
+    f.close().await;
+}
+
+/// MSG-43: a message that no computer has yet when the Stop is pressed is
+/// taken back. It waits like the others, so it neither runs before the
+/// message typed after the Stop nor holds the Stop up, and it runs after it.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_stop_takes_back_what_no_computer_has_yet() {
+    for lifecycle in [false, true] {
+        let f = a_join_on_its_way(Got::Sealed, lifecycle).await;
+        let now = f.now + 2;
+        submit(&f, "joins-too", JOIN, fixed(), now).await;
+        assert_eq!(waiting(&f).await, ["next", "joins-too"]);
+        // Two in the lane: the first one is the computer's already.
+        let mut leased = lease(&f, now).await;
+        confirms(&f, leased.remove(0), now).await;
+        assert_eq!(act(&f, "joins-too", JOIN, now).await, S::Accepted);
+        stop(&f, "stop", "made-up", now).await;
+        assert_eq!(waiting(&f).await, ["joins-too", "next"], "in their order");
+        let kept = super::message_record::record(&f, "joins-too").await;
+        assert_eq!(kept.state, S::Held);
+        assert!(!kept.notice_open);
+        submit(&f, "typed", "run", fixed(), now + 1).await;
+        assert_eq!(waiting(&f).await, ["typed", "joins-too", "next"]);
+        // The Stop is the next thing the computer is given.
+        stopped(&f, Some("send:m1"), now + 2).await;
+        drained(&f, now + 2).await;
+        assert_eq!(sent(&f).await.last().unwrap(), "run typed");
+        // What the computer never saw it is given as it was sent.
+        runs(&f, "typed:1", now + 3).await;
+        drained(&f, now + 3).await;
+        let again = sealed(&f, &command(&f, "joins-too").await).await;
+        assert_eq!(again["payload"]["messageId"], "joins-too");
+        assert_eq!(again["payload"]["kind"], "steer");
+        assert_ne!(again["runtimeBinding"]["cutOff"], true);
+        f.close().await;
+    }
+}
+
+/// MSG-43: released software runs a message it got after its Stop had begun.
+/// It says so only when it starts, and that counts: the message runs once,
+/// also when a person already asked for it again.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_message_the_computer_starts_after_the_stop_counts_and_runs_once() {
+    // Asked again: not at all, waiting again, and sealed again.
+    for asked in 0..3 {
+        let f = a_join_on_its_way(Got::Confirmed, false).await;
+        let mut now = f.now + 2;
+        stop(&f, "stop", "made-up", now).await;
+        stopped(&f, Some("send:m1"), now).await;
+        ended_by_the_stop(&f, "joins", "the Stop is done").await;
+        // Its first report was still on its way: it is over all the same.
         progress(&f, "send:joins", 1, E::Starting, None, now)
             .await
             .unwrap();
-        progress(
-            &f,
-            "send:m1",
-            4,
-            E::Cancelled,
-            Some("turn-interrupted"),
-            now,
-        )
-        .await
-        .unwrap();
-        submit(&f, "typed", "run", fixed(), now + 1).await;
-        if says_so {
-            progress(
-                &f,
-                "send:joins",
-                2,
-                E::Cancelled,
-                Some("turn-interrupted"),
-                now + 1,
-            )
+        ended_by_the_stop(&f, "joins", "it only had it").await;
+        if asked > 0 {
+            now += 1;
+            act(&f, "joins", "retry", now).await;
+            if asked == 2 {
+                drained(&f, now).await;
+                assert_ne!(command(&f, "joins").await, "send:joins");
+            }
+        } else {
+            submit(&f, "typed", "run", fixed(), now).await;
+        }
+        now += 1;
+        let said = progress(&f, "send:joins", 2, E::Running, None, now)
             .await
             .unwrap();
-            assert_eq!(shown(&f, "joins").await.0, S::Cancelled, "{case}");
+        assert!(said["superseded"].is_null(), "asked {asked}: it counts");
+        assert_eq!(shown(&f, "joins").await.0, S::Started, "asked {asked}");
+        assert_eq!(command(&f, "joins").await, "send:joins");
+        drained(&f, now).await;
+        assert!(lease(&f, now).await.is_empty(), "nothing runs beside it");
+        progress(&f, "send:joins", 3, E::Completed, None, now)
+            .await
+            .unwrap();
+        assert_eq!(shown(&f, "joins").await.0, S::Finished, "asked {asked}");
+        let after = runs_dry(&f, now).await;
+        let expected: &[&str] = if asked == 0 {
+            &["typed", "next"]
         } else {
-            drained(&f, now + 1).await;
-            assert_eq!(waiting(&f).await, ["next"], "sent, as after any Stop");
-            assert_eq!(attempt(&f, "send:typed").await["state"], "queued");
-            now += WINDOW;
-            assert_eq!(f.control.stall_silent_turns(now, WINDOW).await.unwrap(), 1);
-            let record = super::message_record::record(&f, "joins").await;
-            assert_eq!(record.state, S::Failed, "{case}");
-            assert!(record.can_retry && record.notice_open, "{case}");
+            &["next"]
+        };
+        assert_eq!(after, expected, "asked {asked}: it ran once");
+        f.close().await;
+    }
+}
+
+/// MSG-43 is no rule about joins: a message sent as a turn of its own, which
+/// the computer had when the Stop was pressed and never started, is over too.
+/// The Stop was pressed for that one, so it is stopped and nothing else,
+/// whoever says so. What the computer got after that Stop is not touched.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_stop_ends_a_turn_the_computer_had_and_never_started() {
+    for says_so in [false, true] {
+        let mut f = idle().await;
+        std::sync::Arc::get_mut(&mut f.control)
+            .unwrap()
+            .creation_accounts = vec!["user-test".to_owned()].into();
+        let now = f.now;
+        submit(&f, "m1", "run", fixed(), now).await;
+        execute(&f.control, "send:m1", &[E::Starting], now).await;
+        stop(&f, "stop", "made-up", now + 1).await;
+        submit(&f, "typed", "run", fixed(), now + 1).await;
+        assert_eq!(open(&f).await, 3, "nothing says that it is over");
+        stopped(&f, says_so.then_some("send:m1"), now + 2).await;
+        let first = super::message_record::record(&f, "m1").await;
+        assert_eq!(first.state, S::Cancelled, "says so: {says_so}");
+        assert!(!first.can_retry && !first.notice_open);
+        drained(&f, now + 2).await;
+        let typed = command(&f, "typed").await;
+        execute(&f.control, &typed, &[E::Starting], now + 3).await;
+        f.control.idle_sleep_once(now + 4).await.unwrap();
+        assert_eq!(attempt(&f, &typed).await["state"], "starting");
+        for (revision, state) in [(2, E::Running), (3, E::Completed)] {
+            progress(&f, &typed, revision, state, None, now + 5)
+                .await
+                .unwrap();
         }
-        now += 2;
-        assert_eq!(runs_dry(&f, now).await, ["typed", "next"], "{case}");
+        assert_eq!(shown(&f, "typed").await.0, S::Finished);
+        f.close().await;
+    }
+}
+
+/// MSG-43: a Stop pressed for a message on its way into a turn takes that one
+/// back for good, with no Retry, whichever way the computer drops it.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_message_on_its_way_that_is_taken_back_is_cancelled() {
+    for says_so in [false, true] {
+        let f = a_join_on_its_way(Got::Confirmed, says_so).await;
+        let now = f.now + 2;
+        let said = stop(&f, "stop", "joins", now).await;
+        assert_eq!(said["interruptCommandId"], "send:joins");
+        if says_so {
+            let code = Some("turn-interrupted");
+            progress(&f, "send:joins", 1, E::Cancelled, code, now)
+                .await
+                .unwrap();
+        }
+        stopped(&f, Some("send:m1"), now).await;
+        let taken = super::message_record::record(&f, "joins").await;
+        assert_eq!(taken.state, S::Cancelled, "says so: {says_so}");
+        assert!(!taken.can_retry && !taken.notice_open);
+        assert_eq!(open(&f).await, 0, "says so: {says_so}");
+        f.close().await;
+    }
+}
+
+/// MSG-43: only the Stop of its own turn ends a message on its way. One for a
+/// message that was over, or one from before the message, says nothing of it.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_stop_of_something_else_ends_nothing_on_its_way() {
+    let f = a_join_on_its_way(Got::Confirmed, false).await;
+    let now = f.now + 2;
+    // An earlier message is over; its Stop comes late.
+    let launch: Option<String> = sqlx::query_scalar("SELECT message_id FROM zuse_rust_task_command_execution WHERE workspace_id=$1 AND command_id LIKE 'launch:%'")
+        .bind(WS).fetch_one(&f.application).await.unwrap();
+    let said = stop(&f, "stop", &launch.unwrap(), now).await;
+    assert_eq!(said["noCurrentRun"], true);
+    stopped(&f, None, now).await;
+    progress(&f, "send:m1", 4, E::Completed, None, now)
+        .await
+        .unwrap();
+    assert_eq!(attempt(&f, "send:joins").await["state"], "queued");
+    // The computer starts it by itself, as after any turn that just ended.
+    for (revision, state) in [(1, E::Starting), (2, E::Running), (3, E::Completed)] {
+        progress(&f, "send:joins", revision, state, None, now)
+            .await
+            .unwrap();
+    }
+    assert_eq!(runs_dry(&f, now).await, ["next"]);
+    f.close().await;
+}
+
+/// MSG-43: a chat an earlier server left standing still comes free by itself
+/// when this one starts, with nobody pressing anything and no word from the
+/// computer. `asleep`: also when the computer sleeps.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_chat_that_already_stands_still_comes_free_when_the_server_starts() {
+    for asleep in [false, true] {
+        let f = a_join_on_its_way(Got::Confirmed, false).await;
+        let now = f.now + 2;
+        progress(&f, "send:joins", 1, E::Starting, None, now)
+            .await
+            .unwrap();
+        stop(&f, "stop", "made-up", now).await;
+        stopped(&f, Some("send:m1"), now).await;
+        submit(&f, "typed", "run", fixed(), now + 1).await;
+        // As the server before this one left it.
+        sqlx::query("UPDATE zuse_rust_task_command_execution SET state='starting',error_code=NULL,finished_at=NULL,notice_open=false,unknown_reviewed=false WHERE workspace_id=$1 AND command_id='send:joins'")
+            .bind(WS).execute(&f.pool).await.unwrap();
+        if asleep {
+            sleep(&f, "slept", "paused").await;
+        }
+        let later = now + 60_000;
+        assert!(
+            f.control.idle_sleep_once(later).await.unwrap(),
+            "asleep: {asleep}"
+        );
+        ended_by_the_stop(&f, "joins", "the server started").await;
+        if !asleep {
+            assert_eq!(runs_dry(&f, later).await, ["typed", "next"]);
+        }
         f.close().await;
     }
 }
@@ -706,7 +960,7 @@ async fn stop(f: &Fixture, command: &str, message: &str, now: i64) -> Value {
         .unwrap()
 }
 
-/// MSG-35: a Stop that names its message never takes another. `a` is over,
+/// MSG-41: a Stop that names its message never takes another. `a` is over,
 /// `b` is sealed, taken or runs, and `c` waits.
 #[tokio::test]
 #[ignore = "requires explicit isolated localhost PostgreSQL"]
@@ -748,7 +1002,7 @@ async fn a_stop_for_a_message_that_is_over_changes_nothing() {
     }
 }
 
-/// MSG-35: the message a Stop names is stopped wherever it is: waiting,
+/// MSG-41: the message a Stop names is stopped wherever it is: waiting,
 /// sealed, taken, running, or in the turn it joined.
 #[tokio::test]
 #[ignore = "requires explicit isolated localhost PostgreSQL"]
@@ -759,8 +1013,15 @@ async fn a_stop_ends_the_message_it_names_and_no_other() {
     submit(&f, "a", "run", fixed(), now).await;
     runs(&f, "send:a", now).await;
     submit(&f, "b", AFTER, fixed(), now + 1).await;
+    submit(&f, "c", JOIN, fixed(), now + 1).await;
+    assert_eq!(act(&f, "c", JOIN, now + 1).await, S::Accepted);
     let said = stop(&f, "stop", "b", now + 2).await;
     assert!(said["interruptCommandId"].is_null());
+    assert_eq!(
+        attempt(&f, &command(&f, "c").await).await["state"],
+        "queued",
+        "sent, and goes on"
+    );
     assert_eq!(said["queuePaused"], true);
     assert_eq!(shown(&f, "b").await.0, S::Cancelled);
     assert_eq!(attempt(&f, "send:a").await["state"], "running");
