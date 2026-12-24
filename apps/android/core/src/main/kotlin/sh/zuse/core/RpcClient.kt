@@ -94,8 +94,8 @@ class RpcClient(
             Request.Builder()
                 .url(url)
                 .apply {
-                    // The cloud gateway refuses any Origin it was not configured for, so none is sent
-                    // there. Direct computer connections still identify their origin.
+                    // A person's own computer refuses a connection without its own Origin; the cloud
+                    // gateway refuses one with an Origin it was not configured for.
                     if (canonical && !gateway) {
                         header("Origin", "${url.scheme}://${url.toUri().rawAuthority}")
                         if (!token.isNullOrEmpty()) header("Authorization", "Bearer $token")
