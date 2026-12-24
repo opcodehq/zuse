@@ -24,8 +24,14 @@ for (const multiline of [true, false]) {
     assert.deepEqual(answerLabels(many, "", click.picked), ["Legacy CSV"]);
   });
 
-  test(`${kind}: typed text wins over the picked options, whitespace and all`, () => {
-    for (const question of [one, many]) assert.deepEqual(answerLabels(question, "  both,\n in turn ", [0]), ["  both,\n in turn "]);
+  test(`${kind}: typed text joins the ticked options of a choose-all question, exactly as typed`, () => {
+    assert.deepEqual(answerLabels(many, " and XML ", [1, 0]), ["JSON API", "Legacy CSV", " and XML "]);
+    assert.deepEqual(answerLabels(many, " and XML ", []), [" and XML "]);
+    assert.deepEqual(answerLabels(many, "JSON API", [1]), ["JSON API"]);
+  });
+
+  test(`${kind}: typed text wins over a single choice, exactly as typed`, () => {
+    assert.deepEqual(answerLabels(one, "  both,\n in turn ", [0]), ["  both,\n in turn "]);
     assert.deepEqual(choose(one, "both", [], 0), { picked: [0], answers: false });
   });
 

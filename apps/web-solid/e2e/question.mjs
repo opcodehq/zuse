@@ -59,6 +59,15 @@ try {
   assert.deepEqual(await answered("many"), [{ questionId: "q0", labels: ["Legacy CSV", "JSON API"] }]);
   console.log("ok  several picked options are sent together");
 
+  await ask("many-typed", { ...first, multiSelect: true });
+  await page.waitFor("!!document.querySelector('.t-question-input') && !document.querySelector('.t-option[data-picked]')");
+  await click("Legacy CSV");
+  await page.eval("document.querySelector('.t-question-input').focus()");
+  await page.type(" and XML");
+  await press("Submit answer");
+  assert.deepEqual(await answered("many-typed"), [{ questionId: "q0", labels: ["Legacy CSV", " and XML"] }]);
+  console.log("ok  typed text is sent along with the ticked options");
+
   await ask("typed", first);
   await page.waitFor("!!document.querySelector('.t-question-input')");
   await page.eval("document.querySelector('.t-question-input').focus()");
@@ -66,7 +75,7 @@ try {
   await click("JSON API");
   await press("Submit answer");
   assert.deepEqual(await answered("typed"), [{ questionId: "q0", labels: ["  Neither "] }]);
-  console.log("ok  typed text wins over a picked option, spaces and all");
+  console.log("ok  typed text wins over a single choice, exactly as typed");
   await page.close();
 
   page = await openBrowser(`${base}/cloud-interns.html?computer-frame=task-w1#cloud=${encodeURIComponent(JSON.stringify({ workspaceId: "w1", accountId: "user_ada", organizationId: "org_acme" }))}`, { width: 1280, height: 860 });
