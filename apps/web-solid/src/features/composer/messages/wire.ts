@@ -46,6 +46,7 @@ export interface Receipt {
   revision: number;
   reference?: string;
   heldReason?: string;
+  settingsKept?: string;
   mood?: string;
 }
 export interface Refusal {
@@ -98,6 +99,7 @@ export interface Records {
     heldReason?: string;
     position?: number;
     queueId?: string;
+    settingsKept?: string;
   }[];
   revision: number;
   more: boolean;
