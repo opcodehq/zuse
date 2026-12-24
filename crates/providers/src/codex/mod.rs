@@ -2107,12 +2107,14 @@ async fn run_session(session: Session) {
                             continue 'main;
                         }
                         capacity_retry = CapacityRetry::default();
-                        questions.turn_ended();
                         // A message that waited for this end closes the card.
                         if !queued_steers.is_empty() {
                             questions.pass_over();
                         }
-                        if error.is_none() && !interrupted && !stopping && questions.hold_the_run() {
+                        questions.turn_ended();
+                        if error.is_some() || interrupted || stopping {
+                            questions.close();
+                        } else if questions.hold_the_run() {
                             if let Some(reply) = questions.reply() {
                                 if !start_next_turn(
                                     &client, turn_params(&live, &reply), credentials.as_deref(),
@@ -2122,7 +2124,6 @@ async fn run_session(session: Session) {
                             }
                             continue 'main;
                         }
-                        questions.close();
                         if error.as_deref().is_some_and(|message| {
                             let text = message.to_lowercase();
                             ["usage limit", "rate limit", "limit reached", "hit your limit", "quota"].iter().any(|s| text.contains(s))

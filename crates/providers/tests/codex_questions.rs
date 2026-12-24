@@ -128,6 +128,16 @@ impl Chat {
         assert!(!self.seen.iter().any(done), "still waits: {:?}", self.seen);
     }
 
+    /// Codex's turn is being ended, and has not ended yet.
+    async fn interrupted(&self) {
+        let asked = async {
+            while self.sent().is_empty() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        tokio::time::timeout(WAIT, asked).await.unwrap();
+    }
+
     async fn write(&self, prompt: &str, config: Option<RunRequest>) {
         let message = SteerMessage {
             prompt: prompt.into(),
@@ -290,15 +300,25 @@ async fn a_stop_closes_the_card_and_ends_the_turn_once() {
 /// the same again. Codex hears of it with the next message.
 #[tokio::test]
 async fn a_dismissed_question_ends_the_turn_and_the_next_message_says_so() {
-    for scenario in ["ends", "sleeps", "twice"] {
+    for (scenario, codex) in [
+        ("ends", "its turn is over"),
+        ("twice", "its turn is over"),
+        ("sleeps", "its turn was ended"),
+        ("sleeps", "its turn is being ended"),
+        ("lingers", "works on and ends its turn later"),
+    ] {
         let mut chat = Chat::start(scenario).await;
         let (_, reply) = chat.card().await;
-        chat.quiet().await;
+        match codex {
+            "its turn is being ended" => chat.interrupted().await,
+            "works on and ends its turn later" => {}
+            _ => chat.quiet().await,
+        }
         let before = chat.sent();
         reply.send(Vec::new()).unwrap();
-        assert_eq!(chat.end().await, DoneStatus::Completed, "{scenario}");
+        assert_eq!(chat.end().await, DoneStatus::Completed, "{codex}");
         tokio::time::sleep(QUIET).await;
-        assert_eq!(chat.sent(), before, "{scenario}");
+        assert_eq!(chat.sent(), before, "{codex}");
         assert!(chat.cards.try_recv().is_err(), "the one behind it too");
 
         chat.write("Something else", None).await;
@@ -307,7 +327,8 @@ async fn a_dismissed_question_ends_the_turn_and_the_next_message_says_so() {
         let [next] = &sent[..] else {
             panic!("{sent:?}")
         };
-        assert!(next.starts_with("turn/start: > Which color?\n\nNobody has answered"));
+        let note = "turn/start: > Which color?\n\nNobody has answered";
+        assert!(next.starts_with(note), "{codex}: {next}");
         assert!(next.ends_with("\n\nSomething else"), "{next}");
     }
 }
@@ -320,10 +341,7 @@ async fn a_message_closes_the_card_and_goes_on_at_once() {
         let mut chat = Chat::start(scenario).await;
         let (_, mut reply) = chat.card().await;
         if scenario == "sleeps" {
-            // Its turn is being ended, and has not ended yet.
-            while chat.sent().is_empty() {
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
+            chat.interrupted().await;
         } else {
             chat.quiet().await;
         }

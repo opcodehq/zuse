@@ -222,6 +222,9 @@ async fn a_software_switch_keeps_codexs_question() {
         assert_eq!(after.open().expect("still open").0, card.0, "{scenario}");
         for id in ["answer", "answer-again"] {
             after.admit(id, after.answer(&card)).await;
+            // One device after the other: two at once have no order.
+            let pending = Some(SessionCommandStatus::Pending);
+            after.until("taken", || after.outcome(id) != pending).await;
         }
         after.until("over", || !after.ends("1").is_empty()).await;
         assert_eq!(after.ends("1"), [State::Completed], "{scenario}");

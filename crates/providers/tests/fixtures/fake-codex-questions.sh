@@ -99,6 +99,12 @@ while read -r line; do
       ends completed
       ;;
     sleeps | command | tool | agent) sleeps ;;
+    lingers)
+      # Works on for a moment, and ends its turn by itself.
+      sleep 0.6
+      say after 'Tell me when you are ready.'
+      ends completed
+      ;;
     works | raced) ;;
     esac
     ;;

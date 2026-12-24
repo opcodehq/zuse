@@ -119,7 +119,8 @@ impl Questions {
         self.passed_over = true;
     }
 
-    /// The turn that asked is over for good: its cards close.
+    /// The turn that asked was stopped or failed: its cards close, and what
+    /// Codex does not know yet is dropped.
     pub(super) fn close(&mut self) {
         self.pass_over();
         self.delivered();
