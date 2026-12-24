@@ -21,16 +21,15 @@ impl InputAnswers {
             selected.push(label.into());
         }
     }
+    /// What was typed: in place of a single choice, or as one more entry
+    /// after the ticked options of a choose-all question.
     pub fn set_text(&mut self, question: &UserInputQuestion, text: &str) {
         let text = text.trim();
-        self.0.insert(
-            question.id.clone(),
-            if text.is_empty() {
-                vec![]
-            } else {
-                vec![text.into()]
-            },
-        );
+        let selected = self.0.entry(question.id.clone()).or_default();
+        selected.retain(|label| question.multi_select && question.options.contains(label));
+        if !text.is_empty() && !selected.iter().any(|label| label == text) {
+            selected.push(text.into());
+        }
     }
     pub fn complete(&self, questions: &[UserInputQuestion]) -> Option<Vec<UserInputAnswer>> {
         let mut ids = BTreeSet::new();
