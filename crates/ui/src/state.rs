@@ -2466,8 +2466,10 @@ impl AppState {
             self.transcript_cache
                 .retain(|cached| self.chats.iter().any(|c| c.id == cached.chat_id));
         }
+        // The chat a computer opens on is listed once the computer made it.
         if let Some(selected) = &self.selected_chat
             && !self.chats.iter().any(|c| &c.id == selected)
+            && self.initial_cloud_chat.as_ref() != Some(selected)
         {
             changed = true;
             // Selected chat vanished (deleted elsewhere): drop selection + transcript.
