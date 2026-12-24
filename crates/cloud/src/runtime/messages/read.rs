@@ -16,6 +16,44 @@ const WITH_ATTEMPT: &str = "SELECT to_jsonb(q),to_jsonb(e),
      FROM zuse_rust_task_command_queue q LEFT JOIN zuse_rust_task_command_execution e ON e.workspace_id=q.workspace_id AND e.command_id=q.claimed_command_id
      WHERE q.workspace_id=$1 AND q.session_id=$2";
 
+/// Write what the messages of each computer say into its row of a chat list:
+/// `turn`, while one of its conversations has a turn that runs (`running`) or
+/// waits for a person (`waiting-input`), and `lastMessageAt`, when a message
+/// was last accepted or ended. One query for the whole list.
+pub(crate) async fn tell_turns(pool: &sqlx::PgPool, list: &mut [Value]) -> Result<(), ApiError> {
+    if list.is_empty()
+        || !crate::db::schema::present(
+            pool,
+            "SELECT to_regclass('zuse_rust_message_events') IS NOT NULL",
+        )
+        .await?
+    {
+        return Ok(());
+    }
+    let ids: Vec<&str> = list
+        .iter()
+        .map(|row| row["workspaceId"].as_str().unwrap_or_default())
+        .collect();
+    // The states sort as they count: running before waiting for a person.
+    type Told = (i64, Option<String>, Option<i64>);
+    let told: Vec<Told> = sqlx::query_as("SELECT w.at,
+          (SELECT min(e.state) FROM zuse_rust_task_command_execution e WHERE e.workspace_id=w.id AND e.message_id IS NOT NULL AND e.state IN ('running','waiting-input')),
+          GREATEST((SELECT max(q.created_at) FROM zuse_rust_task_command_queue q WHERE q.workspace_id=w.id AND q.ciphertext<>''),
+                   (SELECT max(e.finished_at) FROM zuse_rust_task_command_execution e WHERE e.workspace_id=w.id AND e.message_id IS NOT NULL AND e.finished_at IS NOT NULL))
+         FROM unnest($1::text[]) WITH ORDINALITY w(id,at)")
+        .bind(&ids).fetch_all(pool).await?;
+    for (at, turn, last) in told {
+        let row = &mut list[at as usize - 1];
+        if let Some(turn) = turn {
+            row["turn"] = json!(turn);
+        }
+        if let Some(last) = last {
+            row["lastMessageAt"] = json!(last);
+        }
+    }
+    Ok(())
+}
+
 /// [`state_of`] the stored rows.
 fn shown(
     message: Option<&Value>,
