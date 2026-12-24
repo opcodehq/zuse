@@ -559,6 +559,7 @@ fn redact_permission_display(
         let Some(prompt) = question.approval_prompt.as_mut() else {
             continue;
         };
+        question.question = filter.mask(&question.question);
         match &mut prompt.action {
             PermissionAction::FileWrite { path } => *path = filter.mask(path),
             PermissionAction::Command { command } => *command = filter.mask(command),
@@ -8783,6 +8784,8 @@ mod permission_display_secret_merge_tests {
                     .unwrap()
                     .contains(secret)
             );
+            // An Intern's card is worded after that filter ran.
+            questions[0].question = format!("Run this command?\n\necho {secret}");
             let host_questions = questions.clone();
             redact_permission_display(&mut questions, &filter);
             assert_eq!(questions[0].approval, Some(raw.clone()));
