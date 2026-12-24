@@ -17,6 +17,8 @@
     flows.py fault prompts <text>   how often a model was given a message
         containing <text>, and how many images came with it (a reading, not a
         fault)
+    flows.py fault failures-told    how often a model was told that a worker
+        thread failed (a reading, not a fault)
 
 A computer's sleep and the server's restart are not here: the app's own Sleep
 and the target's `restartApiCommand` do those.
@@ -121,8 +123,14 @@ def prompts(text):
     return {"requests": len(seen), "images": sum(row.get("images", 0) for row in seen)}
 
 
+def failures_told():
+    # The engine words every thread's outcome as "## name (kind, event id)".
+    return {"times": prompts("(failed, event ")["requests"]}
+
+
 def main(arguments):
-    switches = {"kill-runtime": kill_runtime, "kill-starting": kill_starting, "drop-connection": drop_connection, "model": model, "prompts": prompts}
+    switches = {"kill-runtime": kill_runtime, "kill-starting": kill_starting, "drop-connection": drop_connection, "model": model, "prompts": prompts,
+                "failures-told": failures_told}
     if not arguments or arguments[0] not in switches:
         print(__doc__)
         return 2

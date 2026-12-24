@@ -368,14 +368,17 @@ pub(super) fn answer(
     asked: &Screen,
     accepted: Duration,
 ) -> Result<String, String> {
-    // Answer the card as a person does.
-    // A reply after an answered question continues the same agent message
-    // (the question is a tool call inside the turn), so the reply is new
-    // agent text on screen, not a new message.
-    const ANSWER: &str = "Just say hello back in one short sentence; there is no work today.";
+    // Answer the card as a person does. A reply after an answered question
+    // continues the same agent message (the question is a tool call inside
+    // the turn), so it is told by a code word only the answer holds.
+    let code = format!("hello{}", super::team_intern::nonce());
+    let text = format!(
+        "Just say hello back in one short sentence that has the code word {code} in it; \
+         there is no work today."
+    );
     let before = asked.assistant.join("\n");
     let mut answered = gate.question_page();
-    let how = gate.send(ANSWER)?;
+    let how = gate.send(&text)?;
     gate.note(format!("answered the question: {how}"));
     // A card with several questions shows them one page at a time and
     // submits after the last: answer each page, as a person does. Pages are
@@ -391,7 +394,7 @@ pub(super) fn answer(
                 None => Ok(()),
                 Some((next, _)) if page.is_some() && page != answered && pages < 8 => {
                     answered = page;
-                    let how = gate.send(ANSWER)?;
+                    let how = gate.send(&text)?;
                     gate.note(format!("answered the card's next page {next:?}: {how}"));
                     pages += 1;
                     Err(screen.brief())
@@ -411,7 +414,7 @@ pub(super) fn answer(
                 gate.note(format!("waiting for the reply: {}", screen.brief()));
             }
             let now = screen.assistant.join("\n");
-            if now != before && now.len() > before.len() && !screen.working() {
+            if now.contains(&code) && !screen.working() {
                 Ok(now
                     .strip_prefix(before.as_str())
                     .map(str::trim)
@@ -474,12 +477,14 @@ fn worker_thread(gate: &mut Gate, id: &str) -> Result<(), String> {
                 .map(|z| z.coordinator_chat_id.clone())
         })
         .ok_or_else(|| gate.failure("the Intern is listed", "missing"))?;
-    let token = format!(
-        "gate-worker-{}",
-        &uuid::Uuid::new_v4().simple().to_string()[..8]
+    // The request holds a sum, never the token: only the command's output does.
+    let (left, right) = (
+        uuid::Uuid::new_v4().as_fields().0 % 900_000,
+        uuid::Uuid::new_v4().as_fields().0 % 900_000,
     );
+    let token = format!("gate-worker-{}", 100_000 + left + right);
     let how = gate.send(&format!(
-        "Start one worker thread now. Its objective: run the shell command `sleep 60; echo {token}` \
+        "Start one worker thread now. Its objective: run the shell command `sleep 60; echo gate-worker-$((100000 + {left} + {right}))` \
          and report the output. When it reports, tell me the output in one sentence. Do nothing else."
     ))?;
     gate.note(format!("asked for a worker thread: {how}"));
@@ -592,6 +597,7 @@ fn worker_thread(gate: &mut Gate, id: &str) -> Result<(), String> {
         opened,
     )?;
     // The result reaches the Intern: its conversation reports the token.
+    let told_before = failures_told(gate)?;
     let mut last_open = Instant::now() - Duration::from_secs(60);
     let reported = gate.wait(
         "the thread's result reaches the Intern's conversation",
@@ -611,12 +617,38 @@ fn worker_thread(gate: &mut Gate, id: &str) -> Result<(), String> {
                 _ => Err(screen.brief()),
             }
         },
-    )?;
+    );
+    // The thread finished, so the Intern must not have read that it failed on
+    // the way: a notice about the result was once taken for a second report,
+    // of a failure. Checked before the result, which that can hide.
+    if let (Some(before), Some(after)) = (told_before, failures_told(gate)?) {
+        gate.expect(
+            "the Intern is never told that the finished thread failed",
+            after == before,
+            format!("told of a failed thread {} times", after - before),
+        )?;
+    } else {
+        gate.note("what the Intern's model was told can't be read here; not checked");
+    }
+    let reported = reported?;
     gate.note(format!(
         "Intern reported: {:?}",
         reported.chars().take(160).collect::<String>()
     ));
     Ok(())
+}
+
+/// How often a model was told so far that a worker thread failed; `None` where
+/// the target has no scripted model to ask.
+fn failures_told(gate: &mut Gate) -> Result<Option<u64>, String> {
+    if target().fault_command.is_none() {
+        return Ok(None);
+    }
+    let printed = gate.fault("failures-told", &[])?;
+    match serde_json::from_str::<Value>(&printed).unwrap_or_default()["times"].as_u64() {
+        Some(times) => Ok(Some(times)),
+        None => Err(gate.failure("the stack counts the failures told", &printed)),
+    }
 }
 
 /// The models flow 24's Intern names, neither the one it runs on itself: a
@@ -933,18 +965,17 @@ fn quiet_through_restart(
         gate.tick();
     }
     gate.note("no strip for two minutes after the restart");
-    let before = gate.screen().assistant.len();
-    gate.send("Reply with the single word: again")?;
+    let word = format!("again{}", super::team_intern::nonce());
+    gate.send(&format!("Reply with the single word: {word}"))?;
     gate.wait(
-        "a message after the deploy gets a reply",
+        "a message after the deploy gets its reply",
         Duration::from_secs(420),
         |gate| {
-            let screen = gate.screen();
-            if screen.assistant.len() > before && !screen.working() {
-                Ok(())
-            } else {
-                Err(screen.brief())
-            }
+            gate.reply_to(Reply {
+                to: &word,
+                says: &word,
+            })
+            .map(drop)
         },
     )
 }
@@ -999,29 +1030,27 @@ fn slack_chat_answers(
         "the Slack chat opens and shows the agent's reply",
         Duration::from_secs(480),
         |gate| {
-            let screen = gate.screen();
-            if !screen.assistant.is_empty() && !screen.working() {
-                Ok(())
-            } else {
-                Err(screen.brief())
-            }
+            gate.reply_to(Reply {
+                to: nonce,
+                says: "",
+            })
+            .map(drop)
         },
     )?;
-    let before = gate.screen().assistant.len();
+    let again = format!("{nonce}-again");
     let thread = mention["ts"].as_str().unwrap_or_default().to_owned();
-    if let Err(error) = gate.slack_mention(&format!("{nonce}-again"), Some(&thread)) {
+    if let Err(error) = gate.slack_mention(&again, Some(&thread)) {
         return Err(infra(gate.flow, &format!("{error:?}")));
     }
     gate.wait(
         "a reply in the Slack thread reaches the same chat and gets an answer",
         Duration::from_secs(420),
         |gate| {
-            let screen = gate.screen();
-            if screen.assistant.len() > before && !screen.working() {
-                Ok(())
-            } else {
-                Err(screen.brief())
-            }
+            gate.reply_to(Reply {
+                to: &again,
+                says: "",
+            })
+            .map(drop)
         },
     )
 }

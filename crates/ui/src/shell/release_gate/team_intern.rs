@@ -172,28 +172,52 @@ impl Gate<'_> {
         })
     }
 
-    /// Wait for the agent to finish answering what was sent after its
-    /// messages read `before`.
-    pub(super) fn replied(&mut self, expected: &str, before: &str) -> Result<String, String> {
+    /// The finished reply to the user's latest message holding `wanted.to`:
+    /// what the agent said after that message, never what was on screen before
+    /// it. `Err` says what shows instead.
+    pub(super) fn reply_to(&mut self, wanted: Reply) -> Result<String, String> {
+        let Reply {
+            to: tag,
+            says: word,
+        } = wanted;
+        let shell = self.shell.clone();
+        let reply = self.cx.update(|_, cx| {
+            let state = shell.read(cx).conversation_state(cx);
+            crate::shell::cloud_conversation::reply_after(&state.read(cx).transcript, tag)
+        });
+        let screen = self.screen();
+        match reply {
+            Some(reply)
+                if !reply.is_empty()
+                    && reply.to_lowercase().contains(&word.to_lowercase())
+                    && !screen.working() =>
+            {
+                Ok(reply)
+            }
+            Some(reply) => Err(format!(
+                "after the message {tag:?} the agent said {:?}; {}",
+                reply.chars().take(160).collect::<String>(),
+                screen.brief()
+            )),
+            None => Err(format!(
+                "the conversation does not show the message {tag:?}; {}",
+                screen.brief()
+            )),
+        }
+    }
+
+    /// Wait for that reply ([`Gate::reply_to`]).
+    pub(super) fn replied(&mut self, expected: &str, wanted: Reply) -> Result<String, String> {
         let mut last_note = Instant::now();
         self.wait_clean(expected, Duration::from_secs(420), |gate| {
-            let screen = gate.screen();
-            if last_note.elapsed() > Duration::from_secs(60) {
+            let reply = gate.reply_to(wanted);
+            if let Err(seen) = &reply
+                && last_note.elapsed() > Duration::from_secs(60)
+            {
                 last_note = Instant::now();
-                gate.note(format!("waiting for the reply: {}", screen.brief()));
+                gate.note(format!("waiting for the reply: {seen}"));
             }
-            let now = screen.assistant.join("\n");
-            let working =
-                screen.line.starts_with("working") || screen.line.starts_with("subagents");
-            if now != before && now.len() > before.len() && !working {
-                Ok(now
-                    .strip_prefix(before)
-                    .map(str::trim)
-                    .map(str::to_owned)
-                    .unwrap_or_else(|| screen.assistant.last().cloned().unwrap_or_default()))
-            } else {
-                Err(screen.brief())
-            }
+            reply
         })
     }
 }
@@ -393,8 +417,9 @@ pub(super) fn queue_and_send_next(gate: &mut Gate) -> Result<String, String> {
         },
     )?;
     let nonce = nonce();
+    let word = format!("queued{nonce}");
     let how = gate.send(&format!(
-        "Queued {nonce}: when you read this, reply with the single word: queued"
+        "When you read this, reply with the single word: {word}"
     ))?;
     gate.note(format!("sent a message while it works: {how}"));
     let row = gate.wait_clean(
@@ -414,7 +439,6 @@ pub(super) fn queue_and_send_next(gate: &mut Gate) -> Result<String, String> {
         },
     )?;
     gate.note(format!("queued row {} shows {:?}", row.id, row.action));
-    let before = gate.screen().assistant.join("\n");
     let shell = gate.shell.clone();
     let composer = gate
         .cx
@@ -444,7 +468,13 @@ pub(super) fn queue_and_send_next(gate: &mut Gate) -> Result<String, String> {
             }
         },
     )?;
-    let reply = gate.replied("the Intern answers the queued message", &before)?;
+    let reply = gate.replied(
+        "the Intern answers the queued message",
+        Reply {
+            to: &word,
+            says: &word,
+        },
+    )?;
     gate.note(format!(
         "reply after the queued message: {:?}",
         reply.chars().take(120).collect::<String>()
@@ -485,7 +515,6 @@ pub(super) fn image_message(gate: &mut Gate) -> Result<(), String> {
         },
     )?;
     gate.note(format!("attached {attached:?}"));
-    let before = gate.screen().assistant.join("\n");
     composer.update(gate.cx, |composer, cx| composer.submit_for_test(cx));
     gate.tick();
     let sent = gate.wait_clean(
@@ -507,7 +536,13 @@ pub(super) fn image_message(gate: &mut Gate) -> Result<(), String> {
         },
     )?;
     gate.note(format!("sent with an image: {sent}"));
-    let reply = gate.replied("the Intern answers the message with the image", &before)?;
+    let reply = gate.replied(
+        "the Intern answers the message with the image",
+        Reply {
+            to: &format!("Image {nonce}"),
+            says: "",
+        },
+    )?;
     gate.note(format!(
         "reply to the image: {:?}",
         reply.chars().take(120).collect::<String>()
@@ -584,10 +619,15 @@ pub(super) fn change_model(gate: &mut Gate) -> Result<String, String> {
             }
         },
     )?;
-    let before = gate.screen().assistant.join("\n");
     let how = gate.send(AFTER_MODEL_CHANGE)?;
     gate.note(format!("sent after the model change: {how}"));
-    let reply = gate.replied("the Intern answers on the new model", &before)?;
+    let reply = gate.replied(
+        "the Intern answers on the new model",
+        Reply {
+            to: AFTER_MODEL_CHANGE,
+            says: "switched",
+        },
+    )?;
     gate.note(format!(
         "reply on the new model: {:?}",
         reply.chars().take(120).collect::<String>()
