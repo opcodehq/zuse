@@ -4,6 +4,7 @@ import { state } from "@/core/store";
 import { internsEnabled } from "@/core/experiments";
 import { Avatar, avatarOf, defaultAvatar } from "@/features/interns/Avatar";
 import { attribution, isIntroduction, reactionReply } from "@/features/interns/messages";
+import { settingsKept } from "@/features/composer/messages";
 import { ReactButton, ReactionBadge } from "@/features/interns/Reactions";
 import { coordinatorOf } from "@/features/interns/state";
 import { Summary } from "@/features/interns/Summary";
@@ -94,6 +95,7 @@ function UserEntry(props: { entry: SessionMessageEntry; ctx: EntryContext }) {
         </div>
       </Show>
       <Show when={reactable() && parsed().text}><ReactionBadge chatId={props.ctx.chatId} entryId={props.entry.id} text={parsed().text} onReply={false} /></Show>
+      <Show when={settingsKept(props.ctx.chatId, props.entry.id)}>{said => <div class="t-kept">{said()}</div>}</Show>
       <MetaStrip entry={props.entry} copy={parsed().text} align="end" react={reactable() ? props.ctx.chatId : undefined} />
     </div>
   );

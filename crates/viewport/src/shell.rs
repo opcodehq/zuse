@@ -1003,6 +1003,9 @@ impl WorkspaceView {
                             _ => None,
                         }),
                     )
+                    .when_some(self.cloud_settings_kept(&entry.id), |d, said| {
+                        d.child(row().justify_end().child(label(said).text_size(px(11.)).text_color(rgb(MUTED))))
+                    })
                     .child(row().absolute().left_0().right_0().bottom(px(-25.)).h(px(22.)).when(user, |d| d.justify_end()).child(
                         icon_button(SharedString::from(format!("copy-message-{}", entry.id)), "copy", crate::localization::text("chat-assistant_message_actions_copy_message", cx))
                             .opacity(0.).group_hover("message", |d| d.opacity(1.))

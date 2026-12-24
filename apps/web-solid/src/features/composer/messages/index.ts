@@ -13,7 +13,7 @@ import { deleteAttachments, loadAttachments } from "../attachmentStore";
 import { cloudParams, openCloud } from "../cloudTarget";
 import { digest, startProgress, uploadFiles } from "../cloudUpload";
 import type { QueuedMessage } from "../queueEdit";
-import { onItsWay, queuedRecords, referenceOf, type Content, type Reply, type SettingsPick, type Verb } from "./contract";
+import { SETTINGS_KEPT, onItsWay, queuedRecords, referenceOf, type Content, type Reply, type SettingsPick, type Verb } from "./contract";
 import { Outbox, OUTBOX, type Port, type Row, type View } from "./outbox";
 
 export type { Row } from "./outbox";
@@ -154,6 +154,8 @@ export function pendingEntries(chatId: string): SessionMessageEntry[] {
     ...conversation(chatId).sending.filter(row => !known.has(row.messageId)).map(row => ({ id: row.messageId, text: row.content.text, at: row.createdAt })),
   ].map(row => ({ id: row.id, role: "user", createdAt: row.at, deviceId: "", parts: [{ kind: "text", id: "t0", text: row.text }] }));
 }
+/** What is said under a message that ran on the chat's own settings instead of those it named. */
+export const settingsKept = (chatId: string, messageId: string) => (conversation(chatId).records.find(record => record.messageId === messageId)?.settingsKept ? SETTINGS_KEPT : null);
 /** The messages waiting for their turn or for a person. */
 export function queuedMessages(chatId: string): QueuedMessage[] {
   return queuedRecords(conversation(chatId).records).map(record => {
