@@ -1,0 +1,62 @@
+name: Phone screens
+on:
+  push:
+    branches: [swarajbachu/phones-screens-scratch]
+permissions:
+  contents: read
+jobs:
+  standin:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: actions/cache@v4
+        id: apk
+        with:
+          path: apk
+          key: phone-apk-${{ hashFiles('apps/android/app/**', 'apps/android/core/**', 'apps/android/config/**') }}
+      - uses: gradle/actions/setup-gradle@v4
+        if: steps.apk.outputs.cache-hit != 'true'
+        with:
+          cache-read-only: false
+      - name: Build the app
+        if: steps.apk.outputs.cache-hit != 'true'
+        run: |
+          (cd apps/android && ./gradlew --console=plain -q -PdeploymentProfile=staging :app:assembleDebug :app:assembleDebugAndroidTest -x buildPairingNative)
+          mkdir -p apk
+          cp apps/android/app/build/outputs/apk/debug/app-debug.apk apps/android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk apk/
+      - name: Start an emulator
+        run: |
+          ls -l /dev/kvm
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules > /dev/null
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+          echo "$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$ANDROID_HOME/cmdline-tools/latest/bin" | tr ':' '\n' >> "$GITHUB_PATH"
+          export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
+          image='system-images;android-35;google_apis;x86_64'
+          yes | sdkmanager --install emulator "$image" > /dev/null
+          echo no | avdmanager create avd -n phone -k "$image" -d pixel_7 > /dev/null
+          nohup emulator -avd phone -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -memory 4096 -cores 4 > "$RUNNER_TEMP/emulator.log" 2>&1 &
+          timeout 400 adb wait-for-device shell 'while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 1; done'
+          adb shell 'settings put global window_animation_scale 0; settings put global transition_animation_scale 0; settings put global animator_duration_scale 0; input keyevent 82'
+          adb install -r apk/app-debug.apk > /dev/null
+          adb install -r apk/app-debug-androidTest.apk > /dev/null
+          adb reverse tcp:28700 tcp:28700
+      - name: Walk through the states of the stand-in server
+        env:
+          SCREENS: ${{ github.workspace }}/screens
+        run: |
+          mkdir -p "$SCREENS"
+          python3 apps/android/screens/standin.py 28700 > "$SCREENS/requests.log" 2>&1 &
+          sleep 1
+          python3 apps/android/screens/standin_walk.py
+          adb logcat -d '*:E' | grep -iE 'zuse|AndroidRuntime' | tail -50 > "$SCREENS/logcat.txt" || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: standin-screens
+          path: screens
+          retention-days: 1
