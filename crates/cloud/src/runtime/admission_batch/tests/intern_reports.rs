@@ -302,6 +302,10 @@ async fn reports(f: &Fixture) -> Vec<(String, Option<String>)> {
 }
 /// A thread that works for an Intern, awake, with its first turn long over.
 async fn a_thread() -> Fixture {
+    a_thread_of(true).await
+}
+/// The same; when not `begun`, its computer has yet to take the first turn.
+async fn a_thread_of(begun: bool) -> Fixture {
     let setup = concat!(
         include_str!("../../../../migrations/0094_zapper_threads.sql"),
         include_str!("../../../../migrations/0098_drive_cleanup_and_thread_delivery.sql")
@@ -310,13 +314,15 @@ async fn a_thread() -> Fixture {
     std::sync::Arc::get_mut(&mut f.control)
         .unwrap()
         .creation_accounts = vec!["user-test".to_owned()].into();
-    super::asset_release::execute(
-        &f.control,
-        &super::message_record::launch(),
-        &[E::Starting, E::Completed],
-        f.now,
-    )
-    .await;
+    if begun {
+        super::asset_release::execute(
+            &f.control,
+            &super::message_record::launch(),
+            &[E::Starting, E::Completed],
+            f.now,
+        )
+        .await;
+    }
     paid(&f).await;
     super::message_record::restarted(&f, 1, true).await;
     super::message_record::awake(&f).await;
@@ -471,6 +477,76 @@ async fn an_intern_hears_how_its_threads_turn_ended_whoever_ended_it() {
         f.close().await;
     }
     assert!(wrong.is_empty(), "what the Intern was told: {wrong:?}");
+}
+
+/// Stop on a thread before its turn started, wherever the message is: its
+/// Intern waits for this turn, so it hears of the Stop once, and not again
+/// when the computer is there.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn an_intern_hears_of_a_stop_before_its_threads_turn_started() {
+    use super::message_record::{awake, drain, queue, send, sleep, stored};
+    let turn = format!("turn:{WS}");
+    // The thread's computer starts; it starts and the next message waits; it
+    // sleeps, with a message sent out or waiting; it works on another one.
+    for (case, message, waits) in [
+        ("starting", turn.as_str(), false),
+        ("behind the first", "work", true),
+        ("asleep, sent out", "work", false),
+        ("asleep", "work", true),
+        ("busy", "work", true),
+    ] {
+        let f = a_thread_of(!matches!(case, "starting" | "behind the first")).await;
+        let mut now = f.now + 10;
+        match case {
+            "asleep, sent out" | "asleep" => sleep(&f, "slept", "paused").await,
+            "busy" => {
+                submit(&f, "before", "run", Some(settings("codex", "fixture")), now).await;
+                runs(&f, "send:before", now).await;
+            }
+            _ => {}
+        }
+        now += 1;
+        if waits {
+            // As an Intern sends to its thread.
+            send(&f, queue("work", "Go on"), now).await.unwrap();
+        } else if message == "work" {
+            submit(&f, "work", "run", Some(settings("codex", "fixture")), now).await;
+        }
+        let row = stored(&f, message).await;
+        assert_eq!(row["state"] == "queued", waits, "{case}: {}", row["state"]);
+        let stop = json!({"commandId":"stop","sessionId":SESSION,"action":{"type":"submit","messageId":message,"payload":{"kind":"interrupt"}}});
+        let said = send(&f, serde_json::from_value(stop).unwrap(), now + 1)
+            .await
+            .unwrap();
+        assert_eq!(said["noCurrentRun"], false, "{case}");
+        let command = stored(&f, message).await["claimed_command_id"].clone();
+        let expected = format!("{}:outcome-unknown", command.as_str().unwrap());
+        let told: Vec<_> = reports(&f).await;
+        assert_eq!(told, [(expected, Some("stopped".to_owned()))], "{case}");
+        sweep(&f, now + 2).await;
+        awake(&f).await;
+        drain(&f, now + 3).await;
+        sweep(&f, now + 60_000).await;
+        let told = told_on(&f, WS).await;
+        assert_eq!(told.len(), 1, "{case}: {told:?}");
+        assert!(
+            told[0].contains("Status: cancelled (stopped)\n"),
+            "{case}: {told:?}"
+        );
+        let delivery = match message {
+            "work" if waits => "c:work",
+            // Not the Intern's own: a person sent it from an app.
+            "work" => "",
+            _ => "delegate-1",
+        };
+        assert!(
+            told[0].contains(&format!("\nDelivery: {delivery}\n")),
+            "{case}: {told:?}"
+        );
+        assert_eq!(reports(&f).await, [], "{case}: once");
+        f.close().await;
+    }
 }
 
 /// A thread's message whose files are gone ends before any computer has it,

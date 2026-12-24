@@ -9,6 +9,7 @@
 //!
 //! [`ThreadLink`] is the server's one view of a thread: every route that
 //! wakes, messages, archives or reports a thread resolves it here.
+use super::task_commands::leftovers::NEVER_SENT;
 use super::*;
 use zuse_protocol::cloud_orchestration::InternThread;
 use zuse_protocol::cloud_task_commands as wire;
@@ -24,8 +25,9 @@ const MAX_ATTEMPTS: i32 = 20;
 /// conversation's execution lane do (a run, a queued message once sent, the
 /// launch prompt). Answers to a question, steers and stops ride the control
 /// lane: they complete when delivered while the turn goes on, so they never
-/// report a finished turn.
-const TURN_COMMAND: &str = "EXISTS(SELECT 1 FROM zuse_rust_mailbox_commands c WHERE c.workspace_id=e.workspace_id AND c.command_id=e.command_id AND c.lane='task-execution:'||e.session_id)";
+/// report a finished turn. A message that was stopped while it waited has no
+/// command (`$4`), and its turn is over like any other's.
+const TURN_COMMAND: &str = "(e.fingerprint=$4 OR EXISTS(SELECT 1 FROM zuse_rust_mailbox_commands c WHERE c.workspace_id=e.workspace_id AND c.command_id=e.command_id AND c.lane='task-execution:'||e.session_id))";
 
 /// A report that waits for another message's turn is looked at when that turn
 /// ends or waits for a person (`queue_intern_reports_tx`), which may be weeks
@@ -161,6 +163,7 @@ impl RuntimeControl {
                 .bind(child)
                 .bind(now)
                 .bind(None::<Vec<String>>)
+                .bind(NEVER_SENT)
                 .execute(&mut *tx)
                 .await?;
         }
@@ -229,6 +232,7 @@ impl RuntimeControl {
             .bind(child)
             .bind(now)
             .bind(commands)
+            .bind(NEVER_SENT)
             .execute(&mut **tx)
             .await?;
         sqlx::query("UPDATE zuse_rust_zapper_thread_reports SET due_at=$2 WHERE child_workspace=$1 AND attempts=0")
