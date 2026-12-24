@@ -2224,6 +2224,7 @@ impl SessionsEngine {
                 false
             };
             if accepted {
+                self.stop_if_cancelled(chat_id, &user_id);
                 if joins {
                     // The runtime keeps what it runs with; the next turn is
                     // compared against that and starts with these.
@@ -2311,6 +2312,13 @@ impl SessionsEngine {
             && self.take_cancelled_message(chat_id, id)
         {
             tracing::info!(chat = %chat_id, "message cancelled by a later Stop: not dispatched");
+            // No run will say how it ended.
+            self.inner.observe_execution(
+                chat_id,
+                id,
+                None,
+                crate::execution_progress::State::Cancelled,
+            );
             // It never ran, so it isn't an open request either.
             if let Some(interns) = self.inner.interns.get()
                 && let Err(error) = interns.drop_request(chat_id, id)
@@ -2562,11 +2570,8 @@ impl SessionsEngine {
                 preserve_long_parked,
             },
         );
-        // A Stop looks for the run after it cancelled the message, and this
-        // looks for the cancellation after the run is there: one of the two
-        // always finds the other, so no Stop falls between them.
-        if !idle && self.take_cancelled_message(chat_id, &user_id) {
-            self.signal_stop(chat_id, Some(&user_id));
+        if !idle {
+            self.stop_if_cancelled(chat_id, &user_id);
         }
         self.set_status(
             chat_id,
@@ -2822,6 +2827,7 @@ impl SessionsEngine {
         if outcome != SteerOutcome::Accepted {
             return Ok(outcome);
         }
+        self.stop_if_cancelled(chat_id, &user_id);
         let handle = self.doc_handle(chat_id)?;
         let presentation = self
             .inner
@@ -2875,6 +2881,19 @@ impl SessionsEngine {
         lock(&self.inner.cancelled_sends)
             .get_mut(chat_id)
             .is_some_and(|ids| ids.remove(message))
+    }
+
+    /// Called once `message` is with a run. A Stop cancels the message first
+    /// and looks for its run then; this looks for the cancellation once the
+    /// run has the message: one of the two always finds the other, so no Stop
+    /// falls between them.
+    fn stop_if_cancelled(&self, chat_id: &str, message: &str) {
+        if self.take_cancelled_message(chat_id, message)
+            && self.signal_stop(chat_id, Some(message)).is_none()
+        {
+            // That run is gone already: the message is on its way again.
+            self.cancel_sent_messages(chat_id, vec![message.to_owned()]);
+        }
     }
 
     /// Let go of a cancellation meant for an earlier attempt at `message`.
@@ -3031,9 +3050,14 @@ impl SessionsEngine {
             let runs = lock(&self.inner.runs);
             runs.get(chat_id)
                 .filter(|h| {
-                    // A message another one joined is in the same turn.
+                    // A message another one joined is in the same turn, and so
+                    // is one the runtime was given and hasn't taken up. One it
+                    // was given after an earlier Stop goes to the next runtime.
                     message.is_none_or(|message| {
                         h.active_message.as_deref() == Some(message)
+                            || lock(&h.routed_steers)
+                                .iter()
+                                .any(|steer| steer.message_id == message && !steer.after_stop)
                             || (h.active_message.is_some()
                                 && lock(&self.inner.turns)
                                     .get(chat_id)
@@ -7605,10 +7629,17 @@ async fn drive_run(
     // Claim any accepted-but-unconfirmed steers BEFORE the handle goes away:
     // a routed send that raced this exit either finds its entry gone (we own
     // it — re-dispatched below) or reclaims it and starts a fresh run itself.
-    let orphans: Vec<RoutedSteer> = lock(&inner.runs)
+    // Read together with it, because a Stop may come just as the run ends.
+    let (orphans, retiring): (Vec<RoutedSteer>, bool) = lock(&inner.runs)
         .get(&chat_id)
         .filter(|h| h.run_id == run_id)
-        .map(|h| std::mem::take(&mut *lock(&h.routed_steers)).into())
+        .map(|h| {
+            let mut ledger = lock(&h.routed_steers);
+            (
+                std::mem::take(&mut *ledger).into(),
+                h.retiring.load(std::sync::atomic::Ordering::Acquire),
+            )
+        })
         .unwrap_or_default();
     if final_status == SessionStatus::Errored && usage_blocked && !interrupted {
         let engine = SessionsEngine {
@@ -7641,8 +7672,25 @@ async fn drive_run(
         .load(std::sync::atomic::Ordering::Acquire)
     {
         Vec::new()
-    } else if interrupted {
-        orphans.into_iter().filter(|s| s.after_stop).collect()
+    } else if interrupted || retiring {
+        let (next, stopped): (Vec<_>, Vec<_>) = orphans.into_iter().partition(|s| s.after_stop);
+        for steer in stopped {
+            // The run never took it up, so its own end didn't report it.
+            inner.record_turn_results(
+                &doc,
+                &chat_id,
+                &steer.message_id,
+                &[],
+                DoneStatus::Interrupted,
+            );
+            inner.observe_execution(
+                &chat_id,
+                &steer.message_id,
+                None,
+                crate::execution_progress::State::Cancelled,
+            );
+        }
+        next
     } else {
         orphans
     };
