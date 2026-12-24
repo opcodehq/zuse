@@ -434,7 +434,7 @@ const PRIMARY_LABEL: Record<Primary, string> = { steer: "Steer", sendNext: "Send
 const PRIMARY_TIP: Record<Primary, string> = {
   steer: "Steer (keep current work running)",
   sendNext: "Send at the next turn (this agent cannot steer mid-turn)",
-  sendNow: "Send now (interrupt)",
+  sendNow: "Send now",
 };
 
 /** crates/protocol/src/presentation/queue.rs queue_primary_action. */
@@ -451,7 +451,7 @@ export function activateFirstQueued() {
   const row = queuedRows(chatId)[0];
   const action = row && primaryFor(row);
   if (!chatId || !row || !action) return false;
-  void queueAction(action === "sendNow" ? "sendNow" : "steer", chatId, row.id);
+  void queueAction("steer", chatId, row.id);
   return true;
 }
 
@@ -599,8 +599,7 @@ function QueuePanel() {
                           title={primary() ? PRIMARY_TIP[primary()!] : "Waiting for provider capabilities"}
                           disabled={!primary() || (!openCloud && state.connection.kind !== "connected")}
                           onClick={() => {
-                            const p = primary();
-                            if (p) void queueAction(p === "sendNow" ? "sendNow" : "steer", chatId()!, row.id);
+                            if (primary()) void queueAction("steer", chatId()!, row.id);
                           }}
                         >
                           {primary() ? PRIMARY_LABEL[primary()!] : "Send"}

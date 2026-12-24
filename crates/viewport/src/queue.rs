@@ -185,7 +185,7 @@ impl WorkspaceView {
             return;
         };
         if !queue_row_details(current).allows(action) {
-            self.error = Some("This queued message is blocked for editing/review, or needs an explicit send with its attachments.".into());
+            self.error = Some("This queued message is blocked for editing or review.".into());
             cx.notify();
             return;
         }
