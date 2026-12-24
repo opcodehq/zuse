@@ -12,6 +12,11 @@ is decided here from the message alone, first match wins:
   question tool; the reply after the answer repeats the answer;
 - "Start one worker thread now. Its objective: X When it reports": the Intern's
   own delegate command, called for real with the placement its brief names;
+- "Start one worker thread on each of these models now: harness/model, … Each
+  replies with the word X": one delegate command per model, naming it; the
+  reply passes on why the engine refused one;
+- "Message each of these threads now: chat id, … Each replies with the word X":
+  one message command per thread, naming no model;
 - a thread's report (it names a `gate-worker-…` token): the reply passes on
   the token;
 - "run the shell command `X`": a shell call that shows as running. `sleep N`
@@ -323,7 +328,21 @@ class Cli:
         update = re.match(r"(?:\[Message from [^\n]*\]\n\n)?Activity update", said)
         if self.tools and (objective := re.search(
                 r"Start one worker thread now\. Its objective: (.+?) When it reports", said, re.S)):
-            reply = self.delegate(objective.group(1))
+            reply = self.delegate(objective.group(1), "claude-code", self.model)
+        elif self.tools and not update and (chosen := re.search(
+                r"Start one worker thread on each of these models now: (\S+(?:, \S+)*)\. "
+                r"Each replies with the word (\w+)", said)):
+            reply = "\n".join(
+                self.delegate(f"Reply with the single word: {chosen.group(2)}", *choice.split("/", 1))
+                for choice in chosen.group(1).split(", "))
+        elif self.tools and not update and (told := re.search(
+                r"Message each of these threads now: (\S+(?:, \S+)*)\. "
+                r"Each replies with the word (\w+)", said)):
+            reply = "\n".join(
+                self.command({"type": "messageWorker", "chatId": thread, "automatic": True,
+                              "text": f"Reply with the single word: {told.group(2)}"},
+                             "I messaged the thread.")
+                for thread in told.group(1).split(", "))
         elif update and (token := re.search(r"gate-worker-[0-9a-f]+", said)):
             reply = f"The thread reported: {token.group()}"
         elif self.tools and not update and (command := re.search(r"[Rr]un the shell command `([^`]+)`", said)):
@@ -356,7 +375,7 @@ class Cli:
         self.result_of(tool_id, f"The owner answered: {chosen}")
         return f"Hello back. Your answer was: {chosen}"
 
-    def delegate(self, objective):
+    def delegate(self, objective, harness, model):
         """Start a worker thread as an Intern does: its delegate command."""
         brief = argument("--append-system-prompt") or ""
         intern = re.search(r'internId "([^"]+)"', brief)
@@ -364,17 +383,27 @@ class Cli:
         if not intern or not place:
             return "I have no brief that names a place for a thread."
         command = f"gate-{uuid4().hex}"
-        arguments = {"commandId": command, "internId": intern.group(1), "action": {
+        return self.command({
             "type": "delegate", "base": "origin/main",
-            "model": {"harness": "claude-code", "model": self.model},
+            "model": {"harness": harness, "model": model},
             "worker": {"chatId": f"zapper-worker-{command}", "deviceId": place.group(1),
-                       "spaceId": place.group(2), "objective": objective, "followups": 0}}}
+                       "spaceId": place.group(2), "objective": objective, "followups": 0}},
+            "I started the thread.", command)
+
+    def command(self, action, done, command=None):
+        """One Intern command, called for real; says `done`, or why it failed."""
+        intern = re.search(r'internId "([^"]+)"', argument("--append-system-prompt") or "")
+        arguments = {"commandId": command or f"gate-{uuid4().hex}",
+                     "internId": intern.group(1), "action": action}
         tool = "mcp__zuse__intern_command"
         tool_id = self.use(tool, arguments)
         result = call_tool(tool, arguments)
         failed = result.get("isError", False)
         self.result_of(tool_id, result.get("content", []), failed)
-        return "The thread could not start." if failed else "I started the thread."
+        if not failed:
+            return done
+        why = " ".join(block.get("text", "") for block in result.get("content", []))
+        return f"That could not be done. {why}"
 
     def shell(self, command, taken):
         """Run `command` as the shell tool; returns the messages steered in

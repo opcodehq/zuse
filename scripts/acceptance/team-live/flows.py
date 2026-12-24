@@ -30,6 +30,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
 import checks  # noqa: E402
+import computer  # noqa: E402
 from launch import API, BIN, DIRECTORY, PORT, PROFILE, ROOT, STATE, prepare_database, wait_http  # noqa: E402
 from services import CHAT_APP, WORKSPACE  # noqa: E402
 
@@ -58,6 +59,8 @@ FLOWS = {
     20: "flow_20_image_on_text_only_model",
     21: "flow_21_connection_drops_mid_turn",
     22: "flow_22_runtime_killed_as_chat_starts",
+    23: "flow_23_click_a_questions_option",
+    24: "flow_24_intern_threads_on_two_models",
 }
 # A flow number followed by this runs it on computers that sleep without their
 # memory: asleep, they are off, and wake from their disk.
@@ -470,6 +473,8 @@ def run_here(flows, args, timings):
                 print(f"The stack is still running (launcher pid {stack.pid}); state in {STATE}")
             else:
                 stop_stack(stack)
+                # Its computers went with it. Their logs and evidence are in STATE.
+                computer.remove_data(STATE / "computers")
     return rows
 
 

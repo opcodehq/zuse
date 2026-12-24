@@ -991,3 +991,21 @@ fn flow_22_runtime_killed_as_chat_starts(cx: &mut TestAppContext) {
         faults::runtime_killed_as_the_chat_starts,
     );
 }
+
+#[gpui::test]
+fn flow_23_click_a_questions_option(cx: &mut TestAppContext) {
+    run(
+        "23 Click a question's option",
+        cx,
+        faults::click_a_questions_option,
+    );
+}
+
+#[gpui::test]
+fn flow_24_intern_threads_on_two_models(cx: &mut TestAppContext) {
+    run(
+        "24 Intern threads on two models",
+        cx,
+        everyday::intern_threads_on_two_models,
+    );
+}

@@ -63,6 +63,14 @@ pub struct Inference {
     /// Serves the models an account's plan covers ([`route`]).
     plan: Option<Arc<dyn PlanUpstream>>,
 }
+/// The credit models a new chat may start on.
+#[derive(Default)]
+pub(crate) struct LaunchCredits {
+    pub catalog: Option<zuse_protocol::cloud_catalog::CloudAgentModels>,
+    /// A plan-only model may be missing only because the plan could not be
+    /// read just now.
+    pub unread: bool,
+}
 impl Inference {
     /// No config files or credentials are written. Missing key disables the feature.
     pub fn from_env() -> anyhow::Result<Option<Self>> {
@@ -140,7 +148,7 @@ impl Inference {
         &self,
         connection: &mut sqlx::PgConnection,
         owner: &str,
-    ) -> Result<Option<zuse_protocol::cloud_catalog::CloudAgentModels>, ApiError> {
+    ) -> Result<LaunchCredits, ApiError> {
         self.catalog(connection, owner, true).await
     }
     /// Every Zuse-credit model the plan offers, ignoring the workspace model
@@ -151,38 +159,37 @@ impl Inference {
         connection: &mut sqlx::PgConnection,
         owner: &str,
     ) -> Result<Option<zuse_protocol::cloud_catalog::CloudAgentModels>, ApiError> {
-        self.catalog(connection, owner, false).await
+        Ok(self.catalog(connection, owner, false).await?.catalog)
     }
     async fn catalog(
         &self,
         connection: &mut sqlx::PgConnection,
         owner: &str,
         apply_policy: bool,
-    ) -> Result<Option<zuse_protocol::cloud_catalog::CloudAgentModels>, ApiError> {
+    ) -> Result<LaunchCredits, ApiError> {
         if self.authorize(owner).is_err()
             || !credit_eligible(connection, owner, chrono::Utc::now().timestamp_millis()).await?
         {
-            return Ok(None);
+            return Ok(LaunchCredits::default());
         }
         let allowed = if apply_policy {
             workspace_allowed_models(connection, owner).await?
         } else {
             vec![]
         };
-        let models: Vec<_> = self
-            .offered(owner, &allowed, Placement::Cloud)
-            .await
+        let (offered, unread) = self.offered_now(owner, &allowed, Placement::Cloud).await;
+        let models: Vec<_> = offered
             .into_iter()
             .map(|(model, unlimited)| model.launch_model(unlimited))
             .collect();
-        Ok(
+        let catalog =
             (!models.is_empty()).then_some(zuse_protocol::cloud_catalog::CloudAgentModels {
                 id: zuse_protocol::HarnessId::Zuse,
                 name: "Zuse".into(),
                 default_model: String::new(),
                 models,
-            }),
-        )
+            });
+        Ok(LaunchCredits { catalog, unread })
     }
     /// The models a chat on `owner`'s own computer may run: only those the
     /// account's plan covers, narrowed by the workspace model policy

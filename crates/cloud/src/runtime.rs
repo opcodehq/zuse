@@ -50,6 +50,7 @@ pub mod keep_running;
 mod launch_repair;
 #[cfg(test)]
 pub(crate) use launch_repair::rollback_eligible;
+pub(crate) use orchestration_creation::ThreadRequest;
 mod launch_report;
 pub mod lifecycle;
 pub(crate) mod machine_layout;

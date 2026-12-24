@@ -176,27 +176,51 @@ impl Gate<'_> {
     /// The thread opened last in the side panel beside the chat, as
     /// subagents open there: what it shows and whether it runs.
     fn side_thread(&mut self) -> Option<SideThread> {
+        self.side_threads().pop()
+    }
+
+    /// Every thread open beside the chat, in the order they were opened.
+    fn side_threads(&mut self) -> Vec<SideThread> {
         let shell = self.shell.clone();
         self.cx.update(|_, cx| {
             let surface = shell.read(cx).chat(cx);
-            let (_, tab) = surface.subagent_tabs.iter().max_by_key(|(id, _)| **id)?;
-            let state = tab.state.read(cx);
-            let transcript = state.sub_transcript(&tab.doc_id);
-            let streaming = transcript.iter().any(|entry| {
-                entry.role == zuse_model::MessageRole::Assistant
-                    && entry.status == Some(zuse_model::MessageStatus::Streaming)
-            });
-            let working = state
-                .session_for(&tab.doc_id)
-                .is_some_and(|session| session.status == zuse_protocol::SessionStatus::Working);
-            Some(SideThread {
-                title: tab.title.to_string(),
-                entries: transcript.len(),
-                running: streaming || working,
-                answered: transcript
+            let mut tabs: Vec<_> = surface.subagent_tabs.iter().collect();
+            tabs.sort_by_key(|(id, _)| **id);
+            let read = |(_, tab): (&u64, &crate::shell::SubagentTab)| {
+                let state = tab.state.read(cx);
+                let transcript = state.sub_transcript(&tab.doc_id);
+                let replies: Vec<_> = transcript
                     .iter()
-                    .any(|entry| entry.role == zuse_model::MessageRole::Assistant),
-            })
+                    .filter(|entry| entry.role == zuse_model::MessageRole::Assistant)
+                    .collect();
+                let streaming = replies
+                    .iter()
+                    .any(|entry| entry.status == Some(zuse_model::MessageStatus::Streaming));
+                let working = state
+                    .session_for(&tab.doc_id)
+                    .is_some_and(|session| session.status == zuse_protocol::SessionStatus::Working);
+                SideThread {
+                    title: tab.title.to_string(),
+                    entries: transcript.len(),
+                    running: streaming || working,
+                    answered: !replies.is_empty(),
+                    said: replies
+                        .iter()
+                        .flat_map(|entry| entry.parts.iter())
+                        .filter_map(|part| match part {
+                            zuse_model::MessagePart::Text { text, .. } => Some(text.to_string()),
+                            _ => None,
+                        })
+                        .collect::<Vec<_>>()
+                        .join(" "),
+                    model: state
+                        .chats
+                        .iter()
+                        .find(|chat| chat.id == tab.doc_id)
+                        .and_then(|chat| chat.config.as_ref()?.model.clone()),
+                }
+            };
+            tabs.into_iter().map(read).collect()
         })
     }
 
@@ -242,6 +266,10 @@ struct SideThread {
     entries: usize,
     running: bool,
     answered: bool,
+    /// What it replied.
+    said: String,
+    /// The model its picker shows.
+    model: Option<String>,
 }
 
 impl SideThread {
@@ -594,6 +622,173 @@ fn worker_thread(gate: &mut Gate, id: &str) -> Result<(), String> {
         reported.chars().take(160).collect::<String>()
     ));
     Ok(())
+}
+
+/// The models flow 24's Intern names, neither the one it runs on itself: a
+/// Claude model on the owner's sign-in and a credit model on the built-in
+/// agent.
+const THREAD_MODELS: [(&str, &str); 2] = [
+    ("claude-code", "claude-haiku-4-5"),
+    ("zuse", "managed/scripted-text"),
+];
+
+/// Flow 24: an Intern starts two threads at once, each on the model it named.
+/// Each thread runs on exactly that one, shows it, and a model nobody offers
+/// is refused with the ones that can run.
+pub(super) fn intern_threads_on_two_models(gate: &mut Gate) -> Result<(), String> {
+    let id = intern::create(gate, WORKER_PURPOSE)?;
+    let checked = threads_on_two_models(gate, &id);
+    let deleted = intern::delete(gate, &id);
+    checked.and(deleted)
+}
+
+fn threads_on_two_models(gate: &mut Gate, id: &str) -> Result<(), String> {
+    let shell = gate.shell.clone();
+    intern::computer_comes_up(gate, id)?;
+    gate.wait(
+        "the Intern's conversation is in front",
+        Duration::from_secs(60),
+        |gate| {
+            let screen = gate.screen();
+            screen.intern.then_some(()).ok_or_else(|| screen.brief())
+        },
+    )?;
+    let word = format!("gate{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
+    let models = THREAD_MODELS.map(|(harness, model)| format!("{harness}/{model}"));
+    gate.send(&format!(
+        "Start one worker thread on each of these models now: {}, claude-code/claude-retired. \
+         Each replies with the word {word}. Do nothing else.",
+        models.join(", ")
+    ))?;
+    let refusal = gate.wait(
+        "the Intern reads why the third model can't run and which can",
+        Duration::from_secs(120),
+        |gate| {
+            let screen = gate.screen();
+            screen
+                .assistant
+                .iter()
+                .find(|text| text.contains("claude-retired on claude-code"))
+                .cloned()
+                .ok_or_else(|| screen.brief())
+        },
+    )?;
+    gate.expect(
+        "the refusal lists the models that can run now",
+        THREAD_MODELS
+            .iter()
+            .all(|(harness, model)| refusal.contains(harness) && refusal.contains(model)),
+        refusal,
+    )?;
+    let threads = gate.wait(
+        "two worker threads start under the Intern",
+        Duration::from_secs(480),
+        |gate| {
+            let strip = shell.read_with(gate.cx, |shell, cx| {
+                shell.chat_surface.read(cx).gate_thread_strip(cx)
+            });
+            if strip.len() == THREAD_MODELS.len() {
+                Ok(strip.into_iter().map(|(chat, _)| chat).collect::<Vec<_>>())
+            } else {
+                Err(format!("threads {strip:?}; {}", gate.screen().brief()))
+            }
+        },
+    )?;
+    // Open each beside the chat, as a person does; one whose computer isn't
+    // listed yet only says it is starting.
+    for (index, thread) in threads.iter().enumerate() {
+        let mut clicked = Instant::now() - Duration::from_secs(60);
+        gate.wait(
+            "the thread opens beside the chat",
+            Duration::from_secs(120),
+            |gate| {
+                let open = gate.side_threads().len();
+                if open > index {
+                    return Ok(());
+                }
+                if clicked.elapsed() > Duration::from_secs(5) {
+                    clicked = Instant::now();
+                    shell.update(gate.cx, |shell, cx| {
+                        let key = shell.chat_surface.read(cx).front_computer_key();
+                        shell.open_intern_chat_on(&key, thread.clone(), cx)
+                    });
+                }
+                Err(format!("{open} threads beside the chat"))
+            },
+        )?;
+    }
+    let answers = gate.wait(
+        "both threads answer, and say which model answered",
+        Duration::from_secs(480),
+        |gate| {
+            let sides = gate.side_threads();
+            sides
+                .iter()
+                .map(|side| {
+                    let (_, rest) = side.said.split_once(&format!("{word} (answered by "))?;
+                    Some((rest.split(')').next()?.to_owned(), side.model.clone()))
+                })
+                .collect::<Option<Vec<_>>>()
+                .ok_or_else(|| {
+                    let briefs: Vec<_> = sides.iter().map(SideThread::brief).collect();
+                    briefs.join("; ")
+                })
+        },
+    )?;
+    gate.note(format!("threads answered on (and show): {answers:?}"));
+    gate.expect(
+        "each thread shows the model it runs on",
+        answers
+            .iter()
+            .all(|(ran, shown)| shown.as_deref().map(offered) == Some(ran.as_str())),
+        format!("{answers:?}"),
+    )?;
+    let mut shown: Vec<_> = answers
+        .iter()
+        .filter_map(|(_, shown)| shown.as_deref())
+        .collect();
+    shown.sort();
+    let mut named = THREAD_MODELS.map(|(_, model)| model);
+    named.sort();
+    gate.expect(
+        "each thread runs on a model the Intern named",
+        shown == named,
+        format!("named {named:?}, shown {shown:?}"),
+    )?;
+    // A later message from the Intern names no model: each thread goes on
+    // with its own.
+    let again = format!("{word}again");
+    gate.send(&format!(
+        "Message each of these threads now: {}. Each replies with the word {again}. Do nothing else.",
+        threads.join(", ")
+    ))?;
+    let expected: Vec<_> = answers
+        .iter()
+        .map(|(ran, _)| format!("{again} (answered by {ran})"))
+        .collect();
+    gate.wait(
+        "each thread answers the Intern's next message on the same model",
+        Duration::from_secs(480),
+        |gate| {
+            let sides = gate.side_threads();
+            if sides.len() == expected.len()
+                && sides
+                    .iter()
+                    .zip(&expected)
+                    .all(|(side, reply)| side.said.contains(reply))
+            {
+                return Ok(());
+            }
+            let said: Vec<_> = sides.iter().map(|side| side.said.clone()).collect();
+            Err(format!("{said:?}"))
+        },
+    )?;
+    Ok(())
+}
+
+/// The name the model's provider is asked for; credit models carry a prefix.
+fn offered(model: &str) -> &str {
+    model.strip_prefix("managed/").unwrap_or(model)
 }
 
 /// How long a team computer's chat is watched.

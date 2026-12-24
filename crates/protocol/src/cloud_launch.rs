@@ -612,18 +612,24 @@ impl Offers {
     }
 }
 
-fn check_options(model: &Model, options: &Map<String, Value>) -> Result<(), Refusal> {
-    match options.iter().find(|(name, value)| {
-        !value.as_str().is_some_and(|choice| {
-            model
-                .options
-                .iter()
-                .any(|option| option.id == **name && option.choices.iter().any(|c| c.id == choice))
-        })
-    }) {
+pub(crate) fn check_options(model: &Model, options: &Map<String, Value>) -> Result<(), Refusal> {
+    match options
+        .iter()
+        .find(|(name, value)| !option_valid(model, name, value))
+    {
         Some((name, _)) => Err(Refusal::OptionInvalid(name.clone())),
         None => Ok(()),
     }
+}
+
+/// Whether `model` has option `name` with choice `value`.
+pub(crate) fn option_valid(model: &Model, name: &str, value: &Value) -> bool {
+    value.as_str().is_some_and(|choice| {
+        model
+            .options
+            .iter()
+            .any(|option| option.id == name && option.choices.iter().any(|c| c.id == choice))
+    })
 }
 
 #[cfg(test)]
