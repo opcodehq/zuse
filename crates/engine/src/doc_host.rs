@@ -5313,6 +5313,14 @@ impl DocHost {
 
     /// Private authority metadata is retained outside the replicated document.
     /// A late Stop is bound to one Run and must never retarget a later message.
+    pub(crate) fn place_cloud_command(
+        &self,
+        chat: &str,
+        command: &str,
+        place: i64,
+    ) -> Result<(), EngineError> {
+        Ok(self.inner.store.place_cloud_command(chat, command, place)?)
+    }
     pub(crate) fn bind_cloud_interrupt(
         &self,
         chat: &str,
@@ -5334,6 +5342,9 @@ impl DocHost {
             .authorize_cloud_interrupt(chat, command, target)?;
         if let Some((target, message)) = target {
             self.inner.store.stop_cloud_run(chat, target, message)?;
+            if let Some(place) = self.inner.store.cloud_command_place(chat, command)? {
+                self.inner.store.place_cloud_stop(chat, command, place)?;
+            }
         }
         Ok(())
     }
