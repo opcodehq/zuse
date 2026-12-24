@@ -335,6 +335,75 @@ mod tests {
         }
     }
 
+    /// Messages that leave the queue in one update stand in the chat in the
+    /// queue's order, each once, and keep that order while the transcript
+    /// brings them one by one or a copy of it has none of them again.
+    #[gpui::test]
+    fn messages_released_together_keep_their_order_in_the_chat(cx: &mut gpui::TestAppContext) {
+        let shown = |chat: &Chat, cx: &mut gpui::TestAppContext| {
+            chat.state.read_with(cx, |state, _| {
+                assert!(state.queue.is_empty(), "nothing waits any more");
+                let entries = state.transcript.iter().chain(state.pending_echoes());
+                let entries = entries.map(|entry| entry.id.clone());
+                entries.collect::<Vec<_>>()
+            })
+        };
+        let mut chat = Chat::new(cx);
+        let entry = |chat: &Chat, id: &str, at: i64, cx: &mut gpui::TestAppContext| {
+            chat.state
+                .read_with(cx, |s, _| s.user_echo(id, "p".into(), "Hi".into(), at))
+        };
+        let earlier = entry(&chat, "earlier", 1, cx);
+        let first = entry(&chat, "first", 2, cx);
+        let second = entry(&chat, "second", 3, cx);
+        let show = |chat: &Chat, entries: Vec<_>, cx: &mut gpui::TestAppContext| {
+            chat.state
+                .update(cx, |state, _| state.apply_transcript(entries));
+        };
+        show(&chat, vec![earlier.clone()], cx);
+        // Written second, moved up to go first.
+        chat.records = vec![
+            sent("second", "held", Some(2), 1),
+            sent("first", "held", Some(1), 2),
+        ];
+        chat.say(cx);
+        let queued = chat.state.read_with(cx, |state, _| {
+            state
+                .queue
+                .iter()
+                .map(|row| row.id.clone())
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(queued, ["first", "second"]);
+        // Both go in one update; `second` joins the turn `first` starts.
+        chat.records = vec![
+            sent("second", "delivered", None, 3),
+            sent("first", "started", None, 4),
+        ];
+        chat.say(cx);
+        assert_eq!(shown(&chat, cx), ["earlier", "first", "second"], "released");
+        show(&chat, vec![earlier.clone(), first.clone()], cx);
+        assert_eq!(shown(&chat, cx), ["earlier", "first", "second"], "one came");
+        show(&chat, vec![earlier.clone()], cx);
+        assert_eq!(
+            shown(&chat, cx),
+            ["earlier", "first", "second"],
+            "older copy"
+        );
+        show(&chat, vec![earlier, first, second], cx);
+        assert_eq!(
+            shown(&chat, cx),
+            ["earlier", "first", "second"],
+            "both came"
+        );
+        chat.say(cx);
+        assert_eq!(
+            shown(&chat, cx),
+            ["earlier", "first", "second"],
+            "read again"
+        );
+    }
+
     /// Send next, Move and Edit name the revision of the record the row was
     /// read from: the newest one, never one kept from an earlier read.
     #[gpui::test]
