@@ -45,7 +45,8 @@ class CanonicalTranscript {
             val rows =
                 entry.array("parts").mapNotNull { part ->
                     val kind = part.text("kind") ?: return@mapNotNull null
-                    if (kind == "input") return@mapNotNull null
+                    // Questions show as cards, and where a message came from is not text.
+                    if (kind == "input" || kind == "messageSource") return@mapNotNull null
                     // Dispatch metadata only matters when the agent changed.
                     if (
                         kind == "agentContext" &&

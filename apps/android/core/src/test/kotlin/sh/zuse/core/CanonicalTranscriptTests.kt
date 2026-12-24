@@ -41,6 +41,16 @@ class CanonicalTranscriptTests {
         assertEquals("hello🌍", rows.first().array("parts").first().text("text"))
     }
 
+    /** As the computer writes a message another chat sent; iPhone leaves the source out too. */
+    @Test
+    fun `where a message came from is not shown as text`() {
+        val fold = CanonicalTranscript()
+        val source = obj("id" to "s".json(), "kind" to "messageSource".json(), "source" to obj())
+        val text = obj("id" to "p".json(), "kind" to "text".json(), "text" to "Look at this".json())
+        fold.apply(obj("reset" to JsonArray(listOf(obj("id" to "a".json(), "role" to "user".json(), "parts" to JsonArray(listOf(source, text)))))))
+        assertEquals(listOf("text"), fold.messages("chat").map { it.content.text("_tag") })
+    }
+
     @Test
     fun `invalid delta does not corrupt last accepted state`() {
         val fold = CanonicalTranscript()

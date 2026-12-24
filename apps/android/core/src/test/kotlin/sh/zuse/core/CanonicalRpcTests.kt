@@ -8,9 +8,8 @@ import okhttp3.*
 import okhttp3.mockwebserver.*
 
 class CanonicalRpcTests {
-    /** The cloud gateway answers 403 to an Origin it doesn't know, and the app is never one of those. */
-    @Test
-    fun `a cloud chat's connection sends no origin`() = runBlocking {
+    /** A cloud gateway that refuses any Origin, says it is available and answers every call. */
+    private fun gateway(): MockWebServer {
         val server = MockWebServer()
         server.dispatcher =
             object : okhttp3.mockwebserver.Dispatcher() {
@@ -33,11 +32,50 @@ class CanonicalRpcTests {
                             )
             }
         server.start()
-        val client =
-            RpcClient(
-                server.url("/v1/cloud/workspaces/w/gateway").toString().replace("http:", "ws:"),
-                listOf(CloudGateway.RUST, "ticket"),
-            )
+        return server
+    }
+
+    private fun MockWebServer.client(expiresAt: Long? = null) =
+        RpcClient(
+            url("/v1/cloud/workspaces/w/gateway").toString().replace("http:", "ws:"),
+            listOf(CloudGateway.RUST, "ticket"),
+            cloudExpiresAt = expiresAt,
+        )
+
+    /** The ticket only opens the connection; the gateway itself ends one whose access has ended. */
+    @Test
+    fun `a cloud chat's connection stays open after its ticket expires`() = runBlocking {
+        val server = gateway()
+        val expiry = System.currentTimeMillis() + 1_500
+        val client = server.client(expiry)
+        try {
+            client.connect()
+            delay(expiry - System.currentTimeMillis() + 500)
+            assertEquals(obj(), client.call("EngineInfo"))
+        } finally {
+            client.close()
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun `an expired ticket opens nothing`() = runBlocking {
+        val server = gateway()
+        val client = server.client(System.currentTimeMillis() - 1)
+        try {
+            assertFailsWith<IllegalStateException> { client.connect() }
+            Unit
+        } finally {
+            client.close()
+            server.shutdown()
+        }
+    }
+
+    /** The cloud gateway answers 403 to an Origin it doesn't know, and the app is never one of those. */
+    @Test
+    fun `a cloud chat's connection sends no origin`() = runBlocking {
+        val server = gateway()
+        val client = server.client()
         try {
             client.connect()
             val upgrade = server.takeRequest()
