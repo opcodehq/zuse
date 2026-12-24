@@ -824,9 +824,15 @@ async fn withdrawn_mail_can_be_sent_again_and_a_failed_withdrawal_keeps_its_orde
     assert_eq!(said(&recovered.snapshot().await, "first"), 1);
 
     // What was read stays read, unless its attempt is over.
-    let read = || recovered.withdraw_deliveries(&["b".into()]);
-    assert!(read().await.unwrap().is_empty());
-    recovered.forget_deliveries(&["b".into()]).await.unwrap();
+    let read = ["b".into()];
+    assert!(
+        recovered
+            .withdraw_deliveries(&read)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    recovered.forget_deliveries(&read).await.unwrap();
     recovered
         .send_delivery_with_cancel("b".into(), "second again".into(), vec![], &go_on)
         .await
