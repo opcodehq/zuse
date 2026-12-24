@@ -121,7 +121,10 @@ async fn memory_tick(api: &GuestApi, provider: &MemoryFixture) {
     assert_eq!(error.code, "cloud_lifecycle_fenced", "{error:?}");
     let job: String = sqlx::query_scalar("SELECT j.state FROM zuse_rust_jobs j JOIN api_cloud_workspaces w ON w.workspace_id=j.resource_id WHERE w.workspace_id='ws-bob' AND j.kind='workspace-lifecycle' AND j.payload->>'operationId'=w.request_config#>>'{rustLifecycleOperation,id}'")
         .fetch_one(&api.pool).await.unwrap();
-    assert_eq!(job, "completed", "only a completed operation fences its step");
+    assert_eq!(
+        job, "completed",
+        "only a completed operation fences its step"
+    );
 }
 #[tokio::test]
 #[ignore = "requires isolated localhost PostgreSQL and current packaged guest"]
@@ -177,7 +180,10 @@ async fn packaged_memory_resume_preserves_process_terminal_dirty_work_and_recove
     .await
     .is_err()
     {
-        panic!("no reply to the first message: {}", api.message_state(&log).await);
+        panic!(
+            "no reply to the first message: {}",
+            api.message_state(&log).await
+        );
     }
     drop(transcript);
     // Let the mock's completed turn settle before the idle parking boundary.

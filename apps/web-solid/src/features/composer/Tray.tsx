@@ -16,8 +16,8 @@ import { cancelLogin, login, providerName, reopenLoginPage, signsIn, startLogin,
 import { beginQueueEdit, cancelQueueEdit, commitQueueEdit, queueEdit, queuedRows, queueTitle, type QueuedMessage } from "./queueEdit";
 import { classifyError, providerErrorMessage, type ErrorKind } from "./failureClass";
 import { goalPill, queueHeader } from "./cloudSend";
-import { act, conversation, reference, resumeQueue } from "./messages";
-import { codeWords, heldLabel, needsPerson, notice } from "./messages/contract";
+import { act, conversation, reference, resumeQueue, unrunRecords } from "./messages";
+import { codeWords, heldLabel, needsPerson, notice, queuedRecords } from "./messages/contract";
 import { openCloud } from "./cloudCatalog";
 import { useUsageResume } from "./usageResume";
 import { draftKey, hasContent, lastPrompt, queueAction, retry, runLive } from "./send";
@@ -26,7 +26,7 @@ type Tone = "default" | "warning" | "danger" | "accent";
 
 /** One tray row: icon, medium title, muted subtitle, trailing actions, and optional details below. */
 /** What a person quotes to have a message found: its code and its reference. Wherever one is shown, it can be copied. */
-function CopyReference(props: { from: string | undefined }) {
+export function CopyReference(props: { from: string | undefined }) {
   const quote = () => props.from?.match(/\([^)]+\) Reference: [0-9A-Z]{8}/)?.[0];
   return <Show when={quote()}>{found => <button type="button" class="cmp-text-action" title="Copy this message's reference" onClick={() => void navigator.clipboard?.writeText(found())}>Copy reference</button>}</Show>;
 }
@@ -176,7 +176,9 @@ function DeliveryRow() {
     if (!openCloud || !id || busy()) return null;
     const gone = conversation(id).unavailable;
     if (gone) return { messageId: "", title: "This chat can't be read", subtitle: gone, retry: false, dismiss: null, verb: null };
-    const item = notice(conversation(id).records);
+    // One the transcript does not hold says so itself, where it stands in the chat.
+    const said = new Set(unrunRecords(id).map(record => record.messageId));
+    const item = notice(conversation(id).records.filter(record => !said.has(record.messageId)));
     // The transcript's own error says more, and a running turn has moved on.
     if (item && !(runLive(id) || (item.failed && latestError()))) return { ...item, subtitle: [item.subtitle, `(${item.code})${reference(item.messageId)}`].filter(Boolean).join(" "), dismiss: "Dismiss", verb: "dismiss" as const };
     // About to run and held for a person: the reason, under the message, where a thinking indicator alone would say nothing.
@@ -504,15 +506,17 @@ function QueuePanel() {
       </button>
     </>
   );
+  /** The first message says why they all wait, also one that is not listed. */
+  const first = () => (openCloud ? queuedRecords(conversation(chatId()).records)[0] : rows()[0]);
   /** Why the queue waits for a person, with the first message's reference. */
-  const held = () => (label => (label ? `${label}${reference(rows()[0]?.messageId)}` : undefined))(heldLabel(rows()[0]?.heldReason));
+  const held = () => (label => (label ? `${label}${reference(first()?.messageId)}` : undefined))(heldLabel(first()?.heldReason));
   return (
     <Show when={rows().length}>
       <div class="cmp-queue" role="region" aria-label="Queued messages">
         <div class="cmp-queue-head">
           <span>{held() ?? queueHeader({ degraded: (!openCloud && state.connection.kind !== "connected") || deliveryDegraded(), ...queueHold(chatId()!) })}</span>
           <CopyReference from={held()} />
-          <Show when={openCloud && (queueHold(chatId()!).paused || conversation(chatId()).paused || rows()[0]?.heldReason === "paused-by-person")}>
+          <Show when={openCloud && (queueHold(chatId()!).paused || conversation(chatId()).paused || first()?.heldReason === "paused-by-person")}>
             <button type="button" class="cmp-text-action" disabled={resuming()} onClick={() => void resume()}>Resume</button>
           </Show>
         </div>

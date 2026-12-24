@@ -22,7 +22,8 @@ import { ConversationTabs } from "./Tabs";
 import { Annotations } from "./Annotations";
 import { AT_BOTTOM_PX, nextPinned } from "./pin";
 import { entryForNode, selectionWindow } from "./selection";
-import { pendingEntries } from "@/features/composer/messages";
+import { pendingEntries, unrunEntries } from "@/features/composer/messages";
+import { placed } from "@/features/composer/messages/unrun";
 import "./transcript.css";
 
 const JUMP_SHOW_PX = 320;
@@ -85,7 +86,9 @@ function ChatTranscript(props: { chatId: string }) {
   // Hold the displayed document while selecting; engine frames keep arriving in the store.
   // Replacing a streamed part or folding a completed turn must not remove selected nodes.
   const [selectionSnapshot, setSelectionSnapshot] = createSignal<readonly SessionMessageEntry[] | null>(null);
-  const messages = () => selectionSnapshot() ?? state.transcript?.messages ?? [];
+  /** The transcript, with the messages that ended without a row of their own where they were sent. */
+  const merged = createMemo(() => { const extra = unrunEntries(props.chatId); const held = state.transcript?.messages ?? []; return extra.length ? placed(held, extra) : held; });
+  const messages = () => selectionSnapshot() ?? merged();
   const freezeSelection = () => {
     if (!selectionSnapshot()) setSelectionSnapshot(snapshotStore(messages()));
   };

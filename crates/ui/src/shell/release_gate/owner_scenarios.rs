@@ -596,7 +596,7 @@ fn steer(gate: &mut Gate) -> Result<(), String> {
     gate.note(format!(
         "steer shown in the conversation; turn running then: {working}; turn had already replied: {finished_first}"
     ));
-    let reply = gate.replied("the steered turn finishes with a reply", &before)?;
+    let reply = gate.replied("the steered turn finishes with a reply", &code, "")?;
     let reflects = reply.contains(&code);
     gate.note(format!(
         "reply after the steer (has the code word: {reflects}): {:?}",
@@ -624,6 +624,9 @@ fn answer_while_asleep(gate: &mut Gate, id: &str) -> Result<(), String> {
     let shell = gate.shell.clone();
     let state = gate.state.clone();
     everyday::ask(gate)?;
+    // The Intern speaks while its project is still being fetched. Until that
+    // is done its computer is being set up, and cannot go to sleep yet.
+    intern::computer_comes_up(gate, id)?;
     let (workspace, coordinator, key) = gate.cx.update(|_, cx| {
         let state = state.read(cx);
         (
@@ -771,7 +774,6 @@ fn image_while_asleep(
         .save(&path)
         .map_err(|error| format!("writing the test image: {error}"))?;
     let nonce = team_intern::nonce();
-    let before = gate.screen().assistant.join("\n");
     composer.update(gate.cx, |composer, cx| {
         composer.gate_type(
             &format!(
@@ -826,7 +828,8 @@ fn image_while_asleep(
     )?;
     let reply = gate.replied(
         "the computer wakes and the Intern answers the message with the image",
-        &before,
+        &format!("Asleep {nonce}"),
+        "",
     )?;
     gate.delivered("the message with an image sent while the computer slept")?;
     gate.wait("the Intern's computer is awake again", WAKE_LIMIT, |gate| {

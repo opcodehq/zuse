@@ -7,6 +7,7 @@ import { Icon } from "@/ui/Icon";
 import { createEffect, createMemo, createSignal, createStore, For, onCleanup, Show } from "solid-js";
 import { isAnswered, respondInput, submitSecret } from "./actions";
 import { Markdown } from "./Markdown";
+import { answerLabels, canAnswer, choose } from "./question-answer";
 
 type InputPart = Extract<MessagePart, { kind: "input" }>;
 
@@ -60,12 +61,7 @@ function InputPanel(props: { chatId: string; part: InputPart }) {
   const finish = (choice?: { page: number; option: number }) => {
     const answers = questions().map((q, ix) => {
       if (choice?.page === ix) return { questionId: q.id, labels: [q.options[choice.option]!] };
-      const text = q.multiline ? typed[ix] ?? "" : (typed[ix] ?? "").trim();
-      const selected = (picked[ix] ?? []).map((p) => q.options[p]!).filter(Boolean);
-      const labels = q.multiSelect
-        ? (text ? (selected.includes(text) ? selected : [...selected, text]) : selected)
-        : (text || q.multiline ? [text] : selected);
-      return { questionId: q.id, labels };
+      return { questionId: q.id, labels: answerLabels(q, typed[ix] ?? "", picked[ix] ?? []) };
     });
     void respondInput(props.chatId, props.part.requestId, answers);
   };
@@ -99,13 +95,9 @@ function InputPanel(props: { chatId: string; part: InputPart }) {
                 picked={picked[page()] ?? []}
                 typed={typed[page()] ?? ""}
                 onPick={(ix) => {
-                  if (q().multiSelect) {
-                    const list = picked[page()] ?? [];
-                    setPicked(draft => { draft[page()] = list.includes(ix) ? list.filter((p) => p !== ix) : [...list, ix]; });
-                  } else {
-                    setPicked(draft => { draft[page()] = [ix]; });
-                    if (!typed[page()]?.trim() && !q().multiline) advance(ix);
-                  }
+                  const choice = choose(q(), typed[page()] ?? "", picked[page()] ?? [], ix);
+                  setPicked(draft => { draft[page()] = choice.picked; });
+                  if (choice.answers) advance(ix);
                 }}
                 onType={(text) => setTyped(draft => { draft[page()] = text; })}
                 onBack={() => setPage(Math.max(0, page() - 1))}
@@ -216,7 +208,7 @@ function QuestionTray(props: {
   let panel!: HTMLDivElement;
   const inline = () => view.route.kind === "interns";
   const [custom, setCustom] = createSignal<number | null>(null);
-  const optional = () => inline() && !!props.question.options.length && !props.question.multiline;
+  const optional = () => inline() && !!props.question.options.length;
   const keycap = (ix: number) => inline() && ix < 26 ? String.fromCharCode(65 + ix) : ix + 1;
   const editing = () => !optional() || custom() === props.page || !!props.typed;
   createEffect(() => [props.page, editing()] as const, ([, edit]) => {
@@ -225,7 +217,7 @@ function QuestionTray(props: {
     if (edit) editor.focus();
     else panel.focus();
   });
-  const canSubmit = () => !!props.typed.trim() || props.picked.length > 0 || !!props.question.multiline;
+  const canSubmit = () => canAnswer(props.question, props.typed, props.picked);
   const last = () => props.page + 1 === props.count;
   const onKey = (event: KeyboardEvent) => {
     if (event.key === "Enter" && !event.shiftKey && !props.question.multiline) {

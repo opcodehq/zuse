@@ -1241,7 +1241,9 @@ struct WorkspaceView: View {
         && !workspace.connectionIssue)
     let messages =
       live && !(workspace.transcript.messages.isEmpty && opening)
-      ? workspace.transcript.messages : kept
+      ? workspace.shownMessages : kept
+    let settle: ((String, Bool) -> Void)? =
+      live ? { id, retry in Task { await workspace.settle(id, retry: retry) } } : nil
     return ChatColumn {
       Isolated { if live { composer } else { restingComposer(session) } }
     } conversation: { composerHeight in
@@ -1281,6 +1283,7 @@ struct WorkspaceView: View {
         .environment(\.conversationAvatar, conversationOwner(chat)?.avatar)
       #endif
       .environment(\.retryCloudStart, { workspace.retryCloudStart() })
+      .environment(\.settleMessage, settle)
       .environment(\.chatAgent, session.providerId)
       // With no rows yet the list has no width of its own.
       .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -1297,14 +1300,21 @@ struct WorkspaceView: View {
           .allowsHitTesting(false)
         }
       }
-      if live, !workspace.waitingMessages.isEmpty || workspace.messageNotice != nil {
+      if live,
+        !workspace.waitingMessages.isEmpty || !workspace.messageNotices.isEmpty
+          || !workspace.unansweredMessages.isEmpty || !workspace.refusedMessages.isEmpty
+          || !workspace.heldMessages.isEmpty
+      {
         ScrollView(.horizontal) {
           HStack {
-            if let notice = workspace.messageNotice {
+            ForEach(workspace.messageNotices) { notice in
               VStack(alignment: .leading, spacing: 5) {
-                Text(notice.text).lineLimit(2)
+                // The transcript has its words, or will once it is read.
+                if !workspace.hasRow(notice) { Text(notice.text).lineLimit(2) }
                 HStack {
                   Text(notice.endText).foregroundStyle(.secondary)
+                  Text(MessageCodes.reference(notice.outcomeCode, of: notice.messageID))
+                    .foregroundStyle(.tertiary).textSelection(.enabled)
                   if notice.canRetry {
                     Button("Retry") { Task { await workspace.settle(notice, retry: true) } }
                   }
@@ -1312,6 +1322,35 @@ struct WorkspaceView: View {
                 }
                 .disabled(workspace.actingOnQueue.contains(notice.id))
               }.font(.caption).padding(10).frame(maxWidth: 320).background(
+                .quaternary, in: RoundedRectangle(cornerRadius: 12))
+            }
+            // Placed to run, and only a person can get it going: it says why, never just waits.
+            ForEach(workspace.heldMessages) { held in
+              VStack(alignment: .leading, spacing: 5) {
+                if let words = held.shownWords { Text(words).lineLimit(2) }
+                Text(held.waitText ?? "").lineLimit(3).foregroundStyle(.secondary)
+                  .textSelection(.enabled)
+              }.font(.caption).padding(10).frame(maxWidth: 320).background(
+                .quaternary, in: RoundedRectangle(cornerRadius: 12))
+            }
+            // A refusal is final and says why; a message still on its way says only that.
+            ForEach(workspace.refusedMessages + workspace.unansweredMessages) { row in
+              VStack(alignment: .leading, spacing: 5) {
+                Text(row.text).lineLimit(2)
+                HStack {
+                  Text(waiting(row)).lineLimit(3)
+                    .foregroundStyle(row.refusal == nil ? .secondary : Color.red)
+                  if row.cancelling == nil {
+                    Button(row.refusal == nil ? "Remove" : "Dismiss", role: .destructive) {
+                      Task { await workspace.remove(row) }
+                    }
+                  }
+                }
+                if let refusal = row.refusal {
+                  Text(refusal.detail(of: row.id)).foregroundStyle(.tertiary)
+                    .textSelection(.enabled)
+                }
+              }.font(.caption).padding(10).frame(maxWidth: 280).background(
                 .quaternary, in: RoundedRectangle(cornerRadius: 12))
             }
             ForEach(workspace.waitingMessages) { message in
@@ -1355,11 +1394,14 @@ struct WorkspaceView: View {
       if drawn && !live { await workspace.loadSessionPage(session.id) }
     }
   }
-  /// What a message still on this device waits for.
+  /// What a local computer's message still on this device waits for.
   private func waiting(_ message: PendingMessage) -> String {
     if let reason = message.rejected { return "Not sent · " + reason }
-    if message.delivery == .queued { return "Queued" }
-    return workspace.sendsItself(message) ? "Not delivered yet. Trying again…" : "Delivery unconfirmed"
+    return message.delivery == .queued ? "Queued" : "Delivery unconfirmed"
+  }
+  /// What a cloud message still on this device waits for.
+  private func waiting(_ row: OutboxRow) -> String {
+    WorkspaceModel.status(of: row)
   }
   /// The composer's place in a session that isn't open.
   private func restingComposer(_ session: SessionRow) -> some View {

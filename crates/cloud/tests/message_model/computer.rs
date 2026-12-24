@@ -55,6 +55,9 @@ pub(super) struct Turn {
     /// Its agent was launched. A runtime that waits for the server to take
     /// the turn's start says `running` first and launches after the answer.
     pub launched: bool,
+    /// The command whose turn this message joined. It is in that turn: it
+    /// runs and ends with it, and does nothing by itself.
+    pub joined: Option<String>,
 }
 
 #[derive(Clone)]
@@ -139,6 +142,7 @@ impl Computer {
                 own: false,
                 told: true,
                 launched: false,
+                joined: None,
             },
         );
     }
@@ -168,18 +172,29 @@ impl Computer {
                 own: true,
                 told: false,
                 launched: false,
+                joined: None,
             },
         );
         self.advance(&command, Phase::Starting, None);
         command
     }
 
-    /// A leased message joins the turn that runs: it is taken, handed to
-    /// that turn, and done.
+    /// A leased message joins the turn that runs: it is taken and handed to
+    /// that turn. The turn goes on, now for both.
     pub(super) fn join(&mut self, command: &str) {
+        let turn = self
+            .journal
+            .values()
+            .find(|turn| {
+                turn.joined.is_none() && turn.phase >= Phase::Running && turn.phase < Phase::Ended
+            })
+            .map(|turn| turn.command.clone());
         self.advance(command, Phase::Admitted, None);
         self.advance(command, Phase::Starting, None);
-        self.advance(command, Phase::Ended, None);
+        self.advance(command, Phase::Running, None);
+        let joined = self.journal.get_mut(command).unwrap();
+        joined.launched = true;
+        joined.joined = turn;
     }
 
     /// Turns in `phase`, oldest lease first.
@@ -187,7 +202,7 @@ impl Computer {
         let mut turns: Vec<&Turn> = self
             .journal
             .values()
-            .filter(|turn| turn.phase == phase)
+            .filter(|turn| turn.phase == phase && turn.joined.is_none())
             .collect();
         turns.sort_by_key(|turn| turn.order);
         turns.iter().map(|turn| turn.command.clone()).collect()
@@ -255,6 +270,18 @@ impl Computer {
             Phase::Leased => unreachable!("a turn is never leased twice in its journal"),
         }
         self.journal.get_mut(command).unwrap().phase = to;
+        if to == Phase::Ended {
+            // The messages that joined the turn end with it, the same way.
+            let joined: Vec<String> = self
+                .journal
+                .values()
+                .filter(|turn| turn.joined.as_deref() == Some(command) && turn.phase < Phase::Ended)
+                .map(|turn| turn.command.clone())
+                .collect();
+            for joined in joined {
+                self.advance(&joined, Phase::Ended, code);
+            }
+        }
     }
 
     /// The running turn asks the person a question and waits. A question is

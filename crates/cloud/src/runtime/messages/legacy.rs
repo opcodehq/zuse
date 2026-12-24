@@ -7,7 +7,7 @@
 //! |---------------------------------------|----------------------------------------|
 //! | `Queue{queueId,messageId,input,…}`    | a submit, `queue` or `run`; `queueId` stays the row's alias |
 //! | `Submit{Run}` / `Submit{Steer}`       | a submit, `run` / `join-turn` ([`input_of`]) |
-//! | `Delete` `Edit` `Move` `SendNow` `SteerNow` | the acts `cancel` `edit` `move` `send-now` `join-turn`, by queue id and the row's own edit revision |
+//! | `Delete` `Edit` `Move` `SendNow` `SteerNow` | the acts `cancel` `edit` `move` `send-now` `join-turn`, by queue id and the row's own edit revision. Here `SendNow` still stops the running turn, and `SteerNow` is refused for a message with files |
 //! | `ReviewUnknown`                       | accepted; closes the notice ([`RuntimeControl::review_unknown_tx`]) |
 //! | its own Retry (a new message id)      | a new message                          |
 //!
@@ -15,6 +15,8 @@
 //! then `accept_tx` or the queue. Replies keep the acceptance JSON those apps
 //! read ([`repeat`] for a message sent again); pinned by
 //! `crates/protocol/fixtures/messages/legacy-0.29.4.json`.
+//!
+//! One rule here is about computers instead: [`another_joined`].
 use super::*;
 use std::borrow::Cow;
 use zuse_protocol::cloud_task_commands::Input;
@@ -118,6 +120,31 @@ impl RuntimeControl {
     ) -> Result<Value, ApiError> {
         self.task_command_submit_named(id, access, request, Origin::App, Named::AsSent, now)
             .await
+    }
+
+    /// Those apps are refused the steer of a waiting message with files,
+    /// whether or not a turn runs: they then offer to send it now.
+    pub(super) async fn steer_with_files_tx(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        row: &Value,
+        request: &wire::Request,
+    ) -> Result<(), ApiError> {
+        let wire::Action::SteerNow {
+            queue_id, revision, ..
+        } = &request.action
+        else {
+            return Ok(());
+        };
+        let waiting: Option<Value> = sqlx::query_scalar("SELECT to_jsonb(q) FROM zuse_rust_task_command_queue q WHERE workspace_id=$1 AND session_id=$2 AND queue_id=$3 AND state='queued' AND revision=$4")
+            .bind(required(row, "workspace_id")?).bind(&request.session_id).bind(queue_id).bind(revision).fetch_optional(&mut **tx).await?;
+        if let Some(waiting) = waiting {
+            let input = self.open_queue_input(row, &request.session_id, &waiting)?;
+            if !input.attachments.is_empty() || !input.computer_files.is_empty() {
+                return Err(error(super::super::task_commands::STEER_WITH_FILES));
+            }
+        }
+        Ok(())
     }
 
     /// Those apps review a lost message before they send past it: the notice
@@ -239,4 +266,20 @@ impl RuntimeControl {
         }
         Ok(result)
     }
+}
+
+/// Told in a chat app when a computer on a runtime up to 0.29.4 reported the request
+/// interrupted although only another message joined it.
+pub(crate) const JOINED: &str = "Another message joined this request while the agent was working on it. Open the chat in Zuse to see the answer.";
+
+/// Whether `command` ended because another message joined its turn, which went
+/// on. Runtimes up to 0.29.4 report the message that was joined interrupted;
+/// that is no restart and must not read as one.
+pub(crate) async fn another_joined(
+    pool: &sqlx::PgPool,
+    workspace: &str,
+    command: &str,
+) -> Result<bool, ApiError> {
+    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM zuse_rust_task_command_execution e JOIN zuse_rust_task_command_execution j ON j.workspace_id=e.workspace_id AND j.session_id=e.session_id JOIN zuse_rust_mailbox_commands c ON c.workspace_id=j.workspace_id AND c.command_id=j.command_id WHERE e.workspace_id=$1 AND e.command_id=$2 AND e.state='cancelled' AND c.envelope->>'kind'='zuse.session.steer' AND c.accepted_at<=e.finished_at AND j.started_at>=e.finished_at)")
+        .bind(workspace).bind(command).fetch_one(pool).await?)
 }

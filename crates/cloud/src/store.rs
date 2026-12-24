@@ -552,6 +552,7 @@ impl Store {
                 public["lastTeammateMessageAt"] = json!(at);
             }
         }
+        crate::runtime::messages::read::tell_turns(&self.pool, &mut visible).await?;
         Ok(visible)
     }
 

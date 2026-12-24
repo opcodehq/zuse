@@ -16,6 +16,7 @@ pub(super) mod initial;
 mod interrupt;
 mod progress;
 mod queue;
+pub(in crate::runtime) use queue::STEER_WITH_FILES;
 mod read;
 mod sessions;
 pub(in crate::runtime) use sessions::{launch_config, launch_sandbox, session_config};

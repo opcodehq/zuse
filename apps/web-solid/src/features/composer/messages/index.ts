@@ -13,8 +13,9 @@ import { deleteAttachments, loadAttachments } from "../attachmentStore";
 import { cloudParams, openCloud } from "../cloudTarget";
 import { digest, startProgress, uploadFiles } from "../cloudUpload";
 import type { QueuedMessage } from "../queueEdit";
-import { onItsWay, queuedRecords, referenceOf, type Content, type Reply, type SettingsPick, type Verb } from "./contract";
+import { SETTINGS_KEPT, listedRecords, onItsWay, referenceOf, type Content, type MessageRecord, type Reply, type SettingsPick, type Verb } from "./contract";
 import { Outbox, OUTBOX, type Port, type Row, type View } from "./outbox";
+import { settled, unrun } from "./unrun";
 
 export type { Row } from "./outbox";
 
@@ -115,7 +116,7 @@ function begin(mine: Who | null) {
       const now = outbox!.view(conversation);
       for (const id of held.keys()) if (!outbox!.sending(id)) { held.delete(id); void deleteAttachments(fileKey(id)); }
       setViews(draft => { draft[chatOf(conversation)] = now; });
-      for (const id of [...now.sending.map(row => row.messageId), ...now.records.filter(record => record.noticeOpen || record.state === "held").map(record => record.messageId)])
+      for (const id of [...now.sending.map(row => row.messageId), ...now.records.filter(record => record.noticeOpen || record.state === "held" || (record.state !== "started" && !settled(record))).map(record => record.messageId)])
         if (!untrack(() => refs[id])) void referenceOf(id).then(ref => setRefs(draft => { draft[id] = ref; }));
     },
   };
@@ -126,7 +127,10 @@ function begin(mine: Who | null) {
 /** The composer says how a refused message gets back to it; a workspace's page then starts sending what an earlier page left. */
 export function startMessages(back: typeof handBack) {
   handBack = back;
-  if (openCloud && !outbox) begin(openCloud);
+  if (!openCloud || outbox) return;
+  begin(openCloud);
+  // Only now: a reloaded page has its chat open before the outbox is there, and nothing would read it.
+  follow();
 }
 
 export function sendCloudMessage(message: Parameters<Outbox["send"]>[0], files: { id: string; name: string; file: Blob }[]) {
@@ -154,16 +158,25 @@ export function pendingEntries(chatId: string): SessionMessageEntry[] {
     ...conversation(chatId).sending.filter(row => !known.has(row.messageId)).map(row => ({ id: row.messageId, text: row.content.text, at: row.createdAt })),
   ].map(row => ({ id: row.id, role: "user", createdAt: row.at, deviceId: "", parts: [{ kind: "text", id: "t0", text: row.text }] }));
 }
+/** An Intern's own first message is the brief it got, which nobody wrote. */
+const introduces = (id: string) => id.startsWith("intern-introduction-") || id.startsWith("zapper-introduction-");
+/** The messages that ended badly and are in no transcript: only their records have what the person wrote. */
+export const unrunRecords = (chatId: string) => { const shown = shownIds(chatId); return unrun(conversation(chatId).records.filter(record => !introduces(record.messageId)), shown); };
+export const unrunEntries = (chatId: string): SessionMessageEntry[] =>
+  unrunRecords(chatId).map(record => ({ id: record.messageId, role: "user", createdAt: record.acceptedAt, deviceId: "", parts: [{ kind: "text", id: "t0", text: record.input.text }] }));
+/** The names of a message's files. Their contents may be gone with its Retry, so only the names are shown. */
+export const fileNames = (record: MessageRecord) => { const input = record.input as Content; return [...input.attachments.map(asset => String(asset.originalName ?? "")), ...(input.computerFiles ?? []).map(path => path.split("/").pop()!)]; };
+/** What is said under a message that ran on the chat's own settings instead of those it named. */
+export const settingsKept = (chatId: string, messageId: string) => (conversation(chatId).records.find(record => record.messageId === messageId)?.settingsKept ? SETTINGS_KEPT : null);
 /** The messages waiting for their turn or for a person. */
 export function queuedMessages(chatId: string): QueuedMessage[] {
-  const rows = (state.queue[chatId] ?? []) as QueuedMessage[];
-  return queuedRecords(conversation(chatId).records).map(record => {
-    const id = record.queueId ?? record.messageId;
+  return listedRecords(conversation(chatId).records).map(record => {
     const input = record.input as Content;
     return {
-      id, messageId: record.messageId, text: record.input.text, revision: record.revision, heldReason: record.heldReason,
+      id: record.queueId ?? record.messageId, messageId: record.messageId, text: record.input.text, revision: record.revision, heldReason: record.heldReason,
       attachments: [...(input.computerFiles ?? []), ...input.attachments.map(asset => String(asset.originalName ?? ""))],
-      deliveryGate: record.heldReason === "being-edited" ? rows.find(row => row.id === id)?.deliveryGate ?? { kind: "editing" } : null,
+      // An act wins over the edit an older app holds it for, so nothing blocks a row here.
+      deliveryGate: null,
     };
   });
 }
@@ -178,12 +191,13 @@ createRoot(() => {
   // The hosted home page has no workspace open and still sends: a message never waits for its own page.
   if (!openCloud) createEffect(() => (hostedBrowser() ? ownerKey(owner()) : ""), key => { const mine = key ? untrack(owner) : null; begin(mine && { ...mine, workspaceId: null }); });
 });
-if (openCloud) createRoot(() => {
+/** Keeps the open chat's records read. */
+const follow = () => createRoot(() => {
   // Read when the chat opens, its turn starts or ends, or its queue changes: that is when the server's word on a
   // message changes.
   createEffect(() => {
     const id = page.selectedChatId;
-    if (!id || !outbox || !(cloudController() || state.connection.kind === "connected")) return "";
+    if (!id || !(cloudController() || state.connection.kind === "connected")) return "";
     const status = state.sessions[id]?.status;
     const queue = ((state.queue[id] ?? []) as QueuedMessage[]).map(row => `${row.id}:${row.revision}:${!!row.deliveryGate}`);
     return [id, state.epoch, status === "working" || status === "awaitingInput", ...queue].join("|");

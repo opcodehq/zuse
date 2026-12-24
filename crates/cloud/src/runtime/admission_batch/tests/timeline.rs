@@ -116,6 +116,106 @@ async fn a_message_leaves_a_row_for_each_step_of_its_life() {
     f.close().await;
 }
 
+/// 2026-12-24: a chat deleted a second after its message was sent told the
+/// operator again and again that the message had not started. Deleting a
+/// computer ends its messages (MSG-32): each one's timeline says so, and none
+/// looks stuck from then on.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn deleting_a_computer_ends_its_messages() {
+    let f = idle().await;
+    submit(&f, message("over", "run"), f.now).await.unwrap();
+    let states = [E::Starting, E::Running, E::Completed];
+    execute(&f.control, "send:over", &states, f.now + 1).await;
+    submit(&f, message("taken", "run"), f.now + 2)
+        .await
+        .unwrap();
+    execute(&f.control, "send:taken", &[E::Starting], f.now + 3).await;
+    submit(&f, message("waits", "queue"), f.now + 4)
+        .await
+        .unwrap();
+    for at in [5, 6] {
+        f.control
+            .delete_workspace(WS, &access(), Some("delete"), f.now + at)
+            .await
+            .unwrap();
+    }
+    for id in ["taken", "waits"] {
+        let rows = timeline(&f, id).await;
+        let ended: Vec<_> = events(&rows)
+            .into_iter()
+            .filter(|(event, _)| *event == "cancelled")
+            .collect();
+        assert_eq!(ended, [("cancelled", Some("computer-deleted"))], "{id}");
+        assert_eq!(rows.last().unwrap().event, "cancelled", "{id}");
+    }
+    let over = timeline(&f, "over").await;
+    assert!(!events(&over).iter().any(|(event, _)| *event == "cancelled"));
+    let open: i64 = sqlx::query_scalar("SELECT (SELECT count(*) FROM zuse_rust_task_command_execution WHERE workspace_id=$1 AND state IN ('queued','starting','running','waiting-input'))+(SELECT count(*) FROM zuse_rust_task_command_queue WHERE workspace_id=$1 AND state='queued')")
+        .bind(WS).fetch_one(&f.application).await.unwrap();
+    assert_eq!(open, 0);
+    let limits = store::Limits::default();
+    let stuck = store::stuck(&f.application, f.now + 3_600_000, &limits, 100);
+    assert_eq!(stuck.await.unwrap(), []);
+    f.close().await;
+}
+
+/// The chat list says which computer has a turn going and when something last
+/// happened there, from the messages alone, and apps are told to read it again
+/// each time that changes, not for a turn's progress.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn the_chat_list_says_which_chat_works_and_when_it_last_did() {
+    let f = idle().await;
+    let store = crate::store::Store::from_pool(f.application.clone());
+    let row = async || {
+        let list = store.workspaces(&access(), None, true).await.unwrap();
+        let row = list.into_iter().find(|row| row["workspaceId"] == WS);
+        let row = row.expect("the computer is listed");
+        (row["turn"].clone(), row["lastMessageAt"].clone())
+    };
+    // The list events since the last look.
+    let changes = async || -> i64 {
+        sqlx::query_scalar("WITH seen AS (DELETE FROM zuse_rust_account_event_outbox RETURNING kind) SELECT count(*) FROM seen WHERE kind='workspace'")
+            .fetch_one(&f.pool).await.unwrap()
+    };
+    changes().await;
+    let now = f.now + 1_000;
+    submit(&f, message("m1", "run"), now).await.unwrap();
+    assert_eq!(row().await, (Value::Null, json!(now)), "sent, not running");
+    assert_eq!(changes().await, 1);
+    execute(&f.control, "send:m1", &[E::Starting, E::Running], now + 1).await;
+    assert_eq!(row().await, (json!("running"), json!(now)));
+    assert_eq!(changes().await, 1, "one for the start");
+    // The turn goes on: nothing the list shows.
+    progress(&f, "send:m1", 3, E::Running, None, now + 2)
+        .await
+        .unwrap();
+    assert_eq!(changes().await, 0);
+    progress(&f, "send:m1", 4, E::WaitingInput, None, now + 3)
+        .await
+        .unwrap();
+    assert_eq!(row().await, (json!("waiting-input"), json!(now)));
+    assert_eq!(changes().await, 1);
+    // Another conversation of the computer runs while this one waits.
+    sqlx::query("INSERT INTO zuse_rust_task_command_sessions SELECT (jsonb_populate_record(s,'{\"session_id\":\"other\"}')).* FROM zuse_rust_task_command_sessions s WHERE workspace_id=$1 AND session_id=$2")
+        .bind(WS).bind(SESSION).execute(&f.pool).await.unwrap();
+    sqlx::query("INSERT INTO zuse_rust_task_command_execution(workspace_id,command_id,session_id,message_id,fingerprint,state,presentation_ciphertext,created_at,updated_at) VALUES($1,'other','other','other','x','running','x',$2,$2)")
+        .bind(WS).bind(now).execute(&f.pool).await.unwrap();
+    assert_eq!(row().await.0, "running");
+    // The computer is lost with both: nothing runs on it.
+    changes().await;
+    let mut tx = f.application.begin().await.unwrap();
+    use crate::runtime::messages::transitions::{Lost, lost_tx};
+    lost_tx(&mut tx, WS, Lost::ProcessGone, now + 4)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(row().await, (Value::Null, json!(now + 4)));
+    assert_eq!(changes().await, 1, "one for the transaction");
+    f.close().await;
+}
+
 /// A refused message has no record, but it has a row: its refusal carries
 /// the reference that finds it, and the row says why.
 #[tokio::test]

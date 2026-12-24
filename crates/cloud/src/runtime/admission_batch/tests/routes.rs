@@ -9,8 +9,8 @@ use super::*;
 use crate::runtime::messages::{reference, refusal};
 use zuse_protocol::cloud_task_commands::{self as w, ExecutionState as E};
 use zuse_protocol::messages::{
-    Act, Answer, MAX_READ, MessageState as S, RECENT_FINISHED, ReadQuery, Receipt, Records,
-    RefusalReason, Submit, answer_of,
+    Act, Answer, MAX_READ, MessageRecord, MessageState as S, RECENT_FINISHED, ReadQuery, Receipt,
+    Records, RefusalReason, Submit, answer_of,
 };
 
 pub(super) fn contract(name: &str) -> Value {
@@ -95,6 +95,96 @@ async fn failed(f: &Fixture, id: &str, now: i64) {
     submit(f, message(id, "Fails", "run"), now).await.unwrap();
     let command = format!("send:{id}");
     execute(&f.control, &command, &[E::Starting, E::Failed], now).await;
+}
+
+async fn record(f: &Fixture, id: &str) -> MessageRecord {
+    let mut read = read(f, json!({"ids":id})).await;
+    read.records.pop().expect("the message has a record")
+}
+/// The computer's process is gone, with what it had.
+async fn lost(f: &Fixture, now: i64) {
+    use crate::runtime::messages::transitions::{Lost, lost_tx};
+    let mut tx = f.application.begin().await.unwrap();
+    lost_tx(&mut tx, WS, Lost::ProcessGone, now).await.unwrap();
+    tx.commit().await.unwrap();
+}
+
+/// MSG-31: a message that ended without running is in no history, so its
+/// record has what the person wrote: in every read, however old it is, and
+/// after its computer and that computer's disk are gone.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_message_that_never_ran_keeps_its_text_and_files_as_long_as_the_chat() {
+    let f = idle().await;
+    let file: zuse_protocol::cloud_assets::Asset =
+        serde_json::from_value(upload(&f.control, "asset-1", f.now).await).unwrap();
+    // Each way a message ends without running. The computer that is lost with
+    // one it took, twice, after which the server does not run it again.
+    let with_file = |id: &str| {
+        let mut sent = message(id, &format!("Text of {id}"), "run");
+        sent.content.attachments = vec![file.clone()];
+        sent
+    };
+    submit(&f, with_file("lost"), f.now).await.unwrap();
+    let mut now = f.now;
+    while record(&f, "lost").await.state != S::Interrupted {
+        assert!(record(&f, "lost").await.attempt < 9, "it ends some time");
+        now += 60_000;
+        drain(&f, now).await;
+        let command = stored(&f, "lost").await["claimed_command_id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        execute(&f.control, &command, &[E::Starting], now).await;
+        lost(&f, now).await;
+    }
+    submit(&f, with_file("failed"), now).await.unwrap();
+    execute(&f.control, "send:failed", &[E::Starting, E::Failed], now).await;
+    // The person dismisses both: nothing asks about them any more.
+    for id in ["lost", "failed"] {
+        if record(&f, id).await.notice_open {
+            let dismissed = json!({"verb":"dismiss","revision":seen(&f, id).await});
+            act(&f, id, dismissed, now).await.unwrap();
+        }
+    }
+    // A long conversation later.
+    for n in 0..RECENT_FINISHED + 5 {
+        now += 1;
+        let id = format!("m{n}");
+        submit(&f, message(&id, "Hi", "run"), now).await.unwrap();
+        let command = format!("send:{id}");
+        execute(
+            &f.control,
+            &command,
+            &[E::Starting, E::Running, E::Completed],
+            now,
+        )
+        .await;
+    }
+    let told = async |about: &str| {
+        for query in [json!({}), json!({"ids":"lost,failed"})] {
+            let read = read(&f, query).await;
+            for id in ["lost", "failed"] {
+                let record = read.records.iter().find(|record| record.message_id == id);
+                let record = record.unwrap_or_else(|| panic!("{id} is read, {about}"));
+                assert_eq!(record.input.text, format!("Text of {id}"), "{about}");
+                assert_eq!(record.input.attachments, [file.clone()], "{about}");
+                assert_eq!(record.started_at, None);
+            }
+        }
+    };
+    told("in a long conversation").await;
+    assert!(!ids(&read(&f, json!({})).await).contains(&"m0"));
+    // Its files go when nobody can send it again; what they were stays.
+    let later = now + 30 * 86_400_000;
+    while f.control.sweep_asset_releases_once(later).await.unwrap() {}
+    told("after its files expired").await;
+    // The computer is gone for good, and its disk.
+    sqlx::query("UPDATE api_cloud_workspaces SET state='archived',status_code='archived',runtime_state='offline',provider_sandbox_id=NULL WHERE workspace_id=$1")
+        .bind(WS).execute(&f.pool).await.unwrap();
+    lost(&f, later).await;
+    told("after its computer is gone").await;
+    f.close().await;
 }
 
 /// Every request of the contract is taken as it is written there and answers
@@ -340,9 +430,10 @@ async fn every_act_sent_twice_answers_the_same_receipt() {
             json!({"verb":"move","toIndex":0,"revision":0}),
             Some(S::Held),
         ),
-        // The turn names no turn id yet: it can't be joined, and waits on.
-        ("joined", json!({"verb":"join-turn"}), None),
-        ("sent-now", json!({"verb":"send-now"}), Some(S::Accepted)),
+        // The turn names no turn id yet: it can't be joined, and they wait
+        // for its end, first in line.
+        ("joined", json!({"verb":"join-turn"}), Some(S::Held)),
+        ("sent-now", json!({"verb":"send-now"}), Some(S::Held)),
     ];
     let commands = "SELECT count(*) FROM zuse_rust_task_command_actions WHERE workspace_id=$1";
     for (index, (id, mut body, state)) in acts.into_iter().enumerate() {
@@ -1212,6 +1303,241 @@ async fn a_steer_with_files_waits_as_an_ordinary_queued_message() {
     drain(&f, now + 40_000).await;
     assert_eq!(attempts(&f, "with-file").await, 1);
     f.close().await;
+}
+
+/// Someone sends a queued message now. The running turn is never stopped:
+/// text joins it; a message with a file, which the turn can't take, becomes
+/// the first of the waiting and runs next, also when the queue was paused.
+/// `send-now` is the same act by an older name.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_queued_message_sent_now_joins_the_turn_or_runs_next_and_never_stops_it() {
+    use zuse_protocol::messages::Intent;
+    let f = idle().await;
+    let interrupts = "SELECT count(*) FROM zuse_rust_mailbox_commands WHERE workspace_id=$1 AND envelope->>'kind' LIKE '%interrupt%'";
+    let steers = "SELECT count(*) FROM zuse_rust_mailbox_commands WHERE workspace_id=$1 AND envelope->>'kind'='zuse.session.steer'";
+    for (index, (verb, paused)) in [
+        ("join-turn", false),
+        ("send-now", false),
+        ("join-turn", true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let now = f.now + 200_000 * index as i64;
+        let case = format!("{verb}, paused {paused}");
+        let id = |name: &str| format!("{name}-{index}");
+        // Its own file: one is released once its message ran.
+        let asset = upload(&f.control, &id("asset"), now).await;
+        let turn = format!("send:{}", id("turn"));
+        submit(&f, message(&id("turn"), "Run", "run"), now)
+            .await
+            .unwrap();
+        super::steer_settings::runs(&f, &turn, now + 1).await;
+        for name in ["first", "text", "file"] {
+            let mut waits = message(&id(name), "Waits", "queue");
+            if name == "file" {
+                waits.content.attachments = vec![serde_json::from_value(asset.clone()).unwrap()];
+            }
+            let waits = submit(&f, waits, now + 2).await.unwrap();
+            assert_eq!(waits.state, S::Held, "{case}: {name}");
+        }
+        if paused {
+            pause(&f).await;
+        }
+        let steered = count(&f, steers).await;
+        let joined = act(&f, &id("text"), json!({"verb":verb}), now + 3)
+            .await
+            .unwrap();
+        assert_ne!(joined.state, S::Held, "{case}: text joins the turn");
+        assert_eq!(count(&f, steers).await, steered + 1, "{case}");
+
+        let next = act(&f, &id("file"), json!({"verb":verb}), now + 4)
+            .await
+            .unwrap_or_else(|refused| panic!("{case}: {}", refused.code));
+        assert_eq!(
+            (next.state, next.held_reason.as_deref()),
+            (S::Held, Some("turn-running")),
+            "{case}"
+        );
+        // Again, as after a lost reply: the same answer.
+        let again = act(&f, &id("file"), json!({"verb":verb}), now + 5)
+            .await
+            .unwrap();
+        assert_eq!(again, next, "{case}");
+        drain(&f, now + 6).await;
+        let page = read(&f, json!({})).await;
+        let shown = |name: &str| {
+            page.records
+                .iter()
+                .find(|record| record.message_id == id(name))
+                .unwrap_or_else(|| panic!("{case}: no record of {name}"))
+        };
+        assert_eq!(shown("file").intent, Intent::Queue, "{case}");
+        assert_eq!(
+            shown("file").held_reason.as_deref(),
+            Some("turn-running"),
+            "{case}"
+        );
+        assert!(shown("file").position < shown("first").position, "{case}");
+        assert_eq!(attempts(&f, &id("file")).await, 0, "{case}");
+        assert_eq!(shown("turn").state, S::Started, "{case}: it runs on");
+        assert_eq!(count(&f, interrupts).await, 0, "{case}: nothing stops it");
+
+        // The turn ends: it runs, with its file, before the one queued first.
+        let joined = stored(&f, &id("text")).await["claimed_command_id"].clone();
+        execute(
+            &f.control,
+            joined.as_str().unwrap(),
+            &[E::Starting, E::Completed],
+            now + 7,
+        )
+        .await;
+        progress(&f, &turn, 4, E::Completed, None, now + 8)
+            .await
+            .unwrap();
+        drain(&f, now + 40_000).await;
+        for (name, runs) in [("file", 1), ("first", 0)] {
+            assert_eq!(attempts(&f, &id(name)).await, runs, "{case}: {name}");
+        }
+        let command = format!("{}:1", id("file"));
+        let sent = super::message_record::sealed(&f, &command).await;
+        assert_eq!(
+            sent["runtimeBinding"]["attachments"][0]["assetId"], asset["assetId"],
+            "{case}"
+        );
+        execute(
+            &f.control,
+            &command,
+            &[E::Starting, E::Completed],
+            now + 40_001,
+        )
+        .await;
+        drain(&f, now + 80_000).await;
+        let command = format!("{}:1", id("first"));
+        execute(
+            &f.control,
+            &command,
+            &[E::Starting, E::Completed],
+            now + 80_001,
+        )
+        .await;
+    }
+    f.close().await;
+}
+
+/// With nothing running, a message with a file that someone sends now runs,
+/// also from a paused queue, which stays paused for the others; on a sleeping
+/// computer it wakes it. So does one sent for the running turn when none runs.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_message_with_files_sent_now_runs_when_nothing_else_does() {
+    for (verb, asleep) in [
+        ("join-turn", false),
+        ("send-now", false),
+        ("join-turn", true),
+    ] {
+        let f = idle().await;
+        let now = f.now;
+        let asset = upload(&f.control, "asset-1", now).await;
+        let with_file = |id: &str, intent: &str, asset: &Value| {
+            let mut sent = message(id, "Look at this", intent);
+            sent.content.attachments = vec![serde_json::from_value(asset.clone()).unwrap()];
+            sent
+        };
+        submit(&f, message("first", "Waits", "queue"), now)
+            .await
+            .unwrap();
+        submit(&f, with_file("file", "queue", &asset), now + 1)
+            .await
+            .unwrap();
+        // A new message resumes a paused queue, so the pause comes last.
+        pause(&f).await;
+        drain(&f, now + 2).await;
+        for id in ["first", "file"] {
+            let row = stored(&f, id).await;
+            assert_eq!(row["state"], "queued", "the queue is paused: {row}");
+        }
+        if asleep {
+            super::message_record::sleep(&f, "op-sleep", "paused").await;
+        }
+        let case = format!("{verb}, asleep {asleep}");
+        let sent = act(&f, "file", json!({"verb":verb}), now + 3)
+            .await
+            .unwrap_or_else(|refused| panic!("{case}: {}", refused.code));
+        assert_eq!(
+            (sent.state, sent.held_reason),
+            (S::Accepted, None),
+            "{case}"
+        );
+        assert_eq!(attempts(&f, "file").await, 1, "{case}: it runs");
+        let command = stored(&f, "file").await["claimed_command_id"].clone();
+        let sealed = super::message_record::sealed(&f, command.as_str().unwrap()).await;
+        assert_eq!(sealed["payload"]["kind"], "run", "{case}");
+        assert_eq!(
+            sealed["runtimeBinding"]["attachments"][0]["assetId"],
+            asset["assetId"]
+        );
+        let woken = count(&f, "SELECT count(*) FROM zuse_rust_lifecycle_operations WHERE workspace_id=$1 AND action='resume'").await;
+        assert_eq!(woken, i64::from(asleep), "{case}");
+        drain(&f, now + 4).await;
+        assert_eq!(attempts(&f, "first").await, 0, "{case}: still paused");
+        if !asleep {
+            execute(
+                &f.control,
+                command.as_str().unwrap(),
+                &[E::Starting, E::Completed],
+                now + 5,
+            )
+            .await;
+            // A new one, sent for a turn that is not there.
+            let another = upload(&f.control, "asset-2", now + 5).await;
+            let new = submit(&f, with_file("new", "join-turn", &another), now + 6)
+                .await
+                .unwrap();
+            assert_eq!((new.state, new.held_reason), (S::Accepted, None), "{case}");
+            assert_eq!(attempts(&f, "new").await, 1, "{case}: it runs");
+        }
+        f.close().await;
+    }
+}
+
+/// 0.29.4 is still refused the steer of a queued message with files, whether
+/// or not a turn runs, and its `send-now` still stops the running turn.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn the_released_app_steers_and_sends_now_as_it_always_did() {
+    let f = idle().await;
+    let asset = upload(&f.control, "asset-1", f.now).await;
+    let old = async |command: &str, action: Value, now: i64| {
+        let request = json!({"commandId":command,"sessionId":SESSION,"action":action});
+        f.control
+            .released_app_submit(WS, &access(), serde_json::from_value(request).unwrap(), now)
+            .await
+            .map_err(|refused| refused.code)
+    };
+    let interrupts = "SELECT count(*) FROM zuse_rust_mailbox_commands WHERE workspace_id=$1 AND envelope->>'kind' LIKE '%interrupt%'";
+    let mut waits = message("file", "Waits", "queue");
+    waits.content.attachments = vec![serde_json::from_value(asset).unwrap()];
+    submit(&f, waits, f.now).await.unwrap();
+    let steer = json!({"type":"steer-now","explicit":true,"queueId":"file","revision":1});
+    let refused = Err("cloud_task_steer_attachments_unsupported");
+    assert_eq!(old("idle", steer.clone(), f.now + 1).await, refused);
+    submit(&f, message("turn", "Run", "run"), f.now + 2)
+        .await
+        .unwrap();
+    super::steer_settings::runs(&f, "send:turn", f.now + 3).await;
+    assert_eq!(old("running", steer, f.now + 4).await, refused);
+    assert_eq!(attempts(&f, "file").await, 0);
+    assert_eq!(count(&f, interrupts).await, 0);
+    let now = json!({"type":"send-now","queueId":"file","revision":1});
+    old("now", now, f.now + 5).await.unwrap();
+    assert_eq!(count(&f, interrupts).await, 1);
+    f.close().await;
+}
+async fn pause(f: &Fixture) {
+    sqlx::query("UPDATE zuse_rust_task_command_sessions SET queue_paused=true WHERE workspace_id=$1 AND session_id=$2")
+        .bind(WS).bind(SESSION).execute(&f.pool).await.unwrap();
 }
 
 /// W1: a message that names a model this computer does not offer is refused

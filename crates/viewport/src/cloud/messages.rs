@@ -135,6 +135,11 @@ pub(crate) struct State {
     revision: Option<i64>,
     /// What the conversation runs with, as the last read said.
     settings: Option<RunSelection>,
+    /// The messages that ran on those instead of what they named.
+    settings_kept: std::collections::HashSet<String>,
+    /// What such a message sent from here named, until a read says what the
+    /// conversation kept: the picker then shows that.
+    not_adopted: Option<RunSelection>,
     read: Option<u64>,
     read_age: u32,
     /// Something changed while a read was in flight, or it said `more`.
@@ -229,11 +234,53 @@ fn on_its_way(record: &MessageRecord) -> bool {
             | MessageState::Started
     )
 }
+/// It failed or was interrupted, and somebody is still asked about it or
+/// only its record has what the person wrote.
 fn ended_badly(record: &MessageRecord) -> bool {
     matches!(
         record.state,
         MessageState::Failed | MessageState::Interrupted
-    ) && record.notice_open
+    ) && !record.settled()
+}
+/// Why it ended, in the desktop's words. Retry is only named where the
+/// server takes one.
+fn ended_words(record: &MessageRecord) -> (&'static str, &'static str) {
+    let class = record.outcome_code.as_ref().and_then(|code| {
+        serde_json::from_value::<zuse_protocol::failure_class::FailureClass>(json!(code)).ok()
+    });
+    let (ran, retry) = (record.started_at.is_some(), record.can_retry);
+    match class.and_then(|class| class.wording()) {
+        Some(known) if retry || !known.next.contains("Retry") => (known.title, known.next),
+        Some(known) => (known.title, "Send it as a new message."),
+        None if ran && retry => (
+            "The turn failed",
+            "It started and then stopped. Retry to run it again.",
+        ),
+        None if ran => (
+            "The turn failed",
+            "It started and then stopped. Send it as a new message.",
+        ),
+        None if retry => (
+            "Message didn't go through",
+            "The computer couldn't run it. Retry to send it again.",
+        ),
+        None if record.state == MessageState::Interrupted => (
+            "Couldn't confirm this message",
+            "It may have run. Check its reply.",
+        ),
+        None => (
+            "Message didn't go through",
+            "The computer couldn't run it. Send it as a new message.",
+        ),
+    }
+}
+/// What is said under a message that ended and that only its record holds.
+pub(crate) struct Unrun {
+    pub(crate) title: &'static str,
+    /// What to do, the server's word and the message's reference.
+    pub(crate) next: String,
+    pub(crate) can_retry: bool,
+    pub(crate) can_dismiss: bool,
 }
 /// Whether the agent's turn for `message` has ended in the transcript: the
 /// newest assistant entry after it is complete or aborted.
@@ -461,12 +508,15 @@ impl WorkspaceView {
                     )
             })
     }
-    /// The message that ended badly and still says so: its id, whether it
-    /// was interrupted, and whether the server takes a retry.
+    /// The message of the transcript that ended badly and still says so: its
+    /// id, whether it was interrupted, and whether the server takes a retry.
+    /// One the transcript does not hold says so where it stands
+    /// ([`Self::cloud_unrun`]).
     pub(crate) fn cloud_ended_badly(&self) -> Option<(String, bool, bool)> {
         self.cloud_records_of_selection()
             .iter()
-            .filter(|record| ended_badly(record))
+            .filter(|record| ended_badly(record) && record.notice_open)
+            .filter(|record| !self.cloud.messages.overlay.contains(&record.message_id))
             .max_by_key(|record| record.accepted_at)
             .map(|record| {
                 (
@@ -476,9 +526,37 @@ impl WorkspaceView {
                 )
             })
     }
+    /// Why `message` ended, when the transcript has no row of it.
+    pub(crate) fn cloud_unrun(&self, message: &str) -> Option<Unrun> {
+        if !self.cloud.messages.overlay.contains(message) {
+            return None;
+        }
+        let mut records = self.cloud_records_of_selection().iter();
+        let record = records.find(|record| record.message_id == message && ended_badly(record))?;
+        let (title, next) = ended_words(record);
+        let state = match record.state {
+            MessageState::Failed => "failed",
+            _ => "interrupted",
+        };
+        let code = record.outcome_code.as_deref().unwrap_or(state);
+        let tail = zuse_message_trace::reference::suffix(code, message);
+        Some(Unrun {
+            title,
+            next: format!("{next}{tail}"),
+            can_retry: record.can_retry,
+            can_dismiss: record.notice_open,
+        })
+    }
     /// Why a message about to run is held, when that needs a person.
     pub(crate) fn cloud_held_notice(&self) -> Option<String> {
         held_notice(self.cloud_records_of_selection())
+    }
+    /// What is said under `message` when it ran on the conversation's own
+    /// settings, not on those it named.
+    pub(crate) fn cloud_settings_kept(&self, message: &str) -> Option<&'static str> {
+        let messages = &self.cloud.messages;
+        (messages.session == self.cloud_session() && messages.settings_kept.contains(message))
+            .then_some(code::SETTINGS_KEPT.text)
     }
     /// Why the server does not let the open conversation be read.
     pub(crate) fn cloud_read_refused(&self) -> Option<String> {
@@ -937,6 +1015,8 @@ impl WorkspaceView {
         messages.records.clear();
         messages.revision = None;
         messages.settings = None;
+        messages.settings_kept.clear();
+        messages.not_adopted = None;
         messages.read_again = false;
         messages.read_failed = false;
         messages.read_refused = None;
@@ -972,12 +1052,16 @@ impl WorkspaceView {
             if Some(record.session_id.as_str()) != messages.session.as_deref() {
                 continue;
             }
+            if record.settings_kept.is_some() {
+                messages.settings_kept.insert(record.message_id.clone());
+            }
             messages
                 .records
                 .retain(|known| known.message_id != record.message_id);
             messages.records.push(record);
         }
-        // Only what is on its way, waits or still says how it ended is shown.
+        // Only what is on its way, waits or still says how it ended is shown,
+        // and what only its record holds.
         messages
             .records
             .retain(|record| on_its_way(record) || ended_badly(record));
@@ -990,12 +1074,47 @@ impl WorkspaceView {
             // Every read says whether the conversation's queue is paused.
             self.queue_paused = read.paused.is_some();
         }
+        self.show_kept_settings(cx);
         self.show_cloud_records();
         if let Some(session) = self.cloud.messages.session.clone() {
             self.queue_unconfirmed.remove(&session);
         }
         if std::mem::take(&mut self.cloud.messages.read_again) {
             self.request_cloud_records(cx);
+        }
+    }
+    /// A message sent from here ran on the conversation's own model: the
+    /// picker shows that one, unless the person has picked again since. The
+    /// computer's copy of the choice is saved with it, as for any pick.
+    fn show_kept_settings(&mut self, cx: &mut Context<Self>) {
+        let session = self.cloud_session();
+        let messages = &mut self.cloud.messages;
+        if messages.session != session || messages.settings.is_none() {
+            return;
+        }
+        let (Some(named), Some(own)) = (messages.not_adopted.take(), messages.settings.clone())
+        else {
+            return;
+        };
+        let harness = json!(named.harness);
+        let shown = self.current_model_config().is_some_and(|shown| {
+            json!(shown.provider) == harness
+                && shown.model.as_deref() == Some(named.model.as_str())
+                && shown.reasoning == named.reasoning
+                && shown.model_options == named.model_options
+        });
+        let harness = json!(own.harness);
+        let provider = self
+            .composer_providers()
+            .iter()
+            .position(|provider| provider["id"] == harness);
+        if let (true, Some(provider)) = (shown, provider) {
+            self.provider_index = provider;
+            self.model = Some(own.model);
+            self.reasoning = own.reasoning;
+            self.model_options = own.model_options;
+            self.model_choices_changed(cx);
+            self.configure_reasoning_slider(cx);
         }
     }
     /// Remove the messages shown from the records: the transcript's own
@@ -1020,10 +1139,9 @@ impl WorkspaceView {
                 .map(|record| {
                     let mut row = json!({"id":record.message_id,"text":record.input.text,"revision":record.revision,"attachments":file_paths(record)});
                     if let Some(reason) = record.held_reason.as_deref() {
+                        // An act wins over the edit an older app holds it
+                        // for, so no gate blocks a row here.
                         row["heldReason"] = json!(reason);
-                        if reason == held::BEING_EDITED {
-                            row["deliveryGate"] = json!({"kind":"editing"});
-                        }
                     }
                     row
                 })
@@ -1058,12 +1176,25 @@ impl WorkspaceView {
                 duration_ms: None,
             };
         let device = self.device_id.clone().unwrap_or_default();
-        let mut shown = Vec::new();
+        // A message sent before the first loaded entry belongs to the earlier
+        // ones, and is shown with them.
+        let earlier = self.transcript_state.has_more || self.cloud.older_before.is_some();
+        let first = self.messages.first().filter(|_| earlier);
+        let first = first.map(|entry| entry.created_at);
+        let (mut shown, mut ended) = (Vec::new(), Vec::new());
         for record in self.cloud_records_of_selection() {
             if queued(record) || !seen.insert(record.message_id.clone()) {
                 continue;
             }
-            shown.push(entry(
+            let rows = if ended_badly(record) {
+                if first.is_some_and(|first| record.accepted_at < first) {
+                    continue;
+                }
+                &mut ended
+            } else {
+                &mut shown
+            };
+            rows.push(entry(
                 &record.message_id,
                 &record.input.text,
                 &file_paths(record),
@@ -1092,12 +1223,26 @@ impl WorkspaceView {
                 &device,
             ));
         }
-        shown.sort_by(|a, b| {
-            a.created_at
-                .cmp(&b.created_at)
-                .then_with(|| a.id.cmp(&b.id))
-        });
-        self.cloud.messages.overlay = shown.iter().map(|entry| entry.id.clone()).collect();
+        for rows in [&mut shown, &mut ended] {
+            rows.sort_by(|a, b| {
+                a.created_at
+                    .cmp(&b.created_at)
+                    .then_with(|| a.id.cmp(&b.id))
+            });
+        }
+        let ids = shown.iter().chain(&ended).map(|entry| entry.id.clone());
+        self.cloud.messages.overlay = ids.collect();
+        // One that ended stands after everything that was there when it was
+        // sent; what is on its way comes last.
+        for entry in ended {
+            let before = |known: &SessionMessageEntry| known.created_at <= entry.created_at;
+            let at = self
+                .messages
+                .iter()
+                .rposition(before)
+                .map_or(0, |at| at + 1);
+            self.messages.insert(at, entry);
+        }
         self.messages.extend(shown);
     }
 
@@ -1310,6 +1455,11 @@ impl WorkspaceView {
     fn cloud_message_accepted(&mut self, row: &Sending, receipt: &Receipt) {
         if self.cloud_session().as_deref() == Some(row.session.as_str()) {
             self.open_cloud_records(&row.session);
+            if receipt.settings_kept.is_some() {
+                let messages = &mut self.cloud.messages;
+                messages.settings_kept.insert(receipt.message_id.clone());
+                messages.not_adopted = row.submit.settings.clone();
+            }
         }
         // Where the server placed it, as far as a receipt says: the read
         // that follows says it for good.

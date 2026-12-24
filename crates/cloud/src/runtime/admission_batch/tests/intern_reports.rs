@@ -3,16 +3,17 @@
 //! turn's reply; an Intern told in between runs a turn that finds no reply
 //! (F11, flow 7 on runtime 0.29.1). Real PG under the restricted role.
 use super::asset_release::{DISK, Fixture, SESSION, WS, access, fixture_as};
-use super::message_record::{attempt, count, drain, paid, sealed, stored};
+use super::message_record::{attempt, paid};
 use super::steer_settings::{runs, settings, submit};
 use super::*;
 use zuse_protocol::cloud_task_commands::{self as w, ExecutionState as E};
 
 const COMMAND: &str = "send:work";
 const TURN: &str = "turn-of-send:work";
+const WORKER: &str = "worker-computer";
 
-/// One computer that is both the Intern's and its worker's, whose worker
-/// turn completed at the returned time.
+/// An Intern's computer (`WS`) and its worker's own (`WORKER`), whose turn
+/// completed at the returned time.
 async fn a_worker_turn_completed() -> (Fixture, i64) {
     let setup = concat!(
         include_str!("../../../../migrations/0094_zapper_threads.sql"),
@@ -56,47 +57,84 @@ async fn a_worker_turn_completed() -> (Fixture, i64) {
         )
         .await
         .unwrap();
+    // The worker's turn and its report, on a computer of its own.
+    for (table, mut own) in [
+        (
+            "api_cloud_workspaces",
+            json!({"chat_id":"chat-worker","idempotency_key":"key:worker","branch":"task/worker","provider_sandbox_id":"worker-machine"}),
+        ),
+        ("zuse_rust_task_command_policies", json!({})),
+        ("zuse_rust_task_command_sessions", json!({})),
+        ("zuse_rust_task_command_execution", json!({})),
+        (
+            "zuse_rust_zapper_threads",
+            json!({"child_workspace":WORKER,"parent_workspace":WS}),
+        ),
+        (
+            "zuse_rust_zapper_thread_reports",
+            json!({"child_workspace":WORKER}),
+        ),
+    ] {
+        let key = if own.get("child_workspace").is_some() {
+            "child_workspace"
+        } else {
+            "workspace_id"
+        };
+        own[key] = json!(WORKER);
+        sqlx::query(&format!("INSERT INTO {table} SELECT (jsonb_populate_record(NULL::{table},to_jsonb(t)||$2)).* FROM {table} t WHERE t.{key}=$1"))
+            .bind(WS).bind(own).execute(&f.pool).await.unwrap();
+    }
+    sqlx::query("DELETE FROM zuse_rust_zapper_threads WHERE child_workspace=$1")
+        .bind(WS)
+        .execute(&f.pool)
+        .await
+        .unwrap();
     assert_eq!(due(&f).await, 1, "the ended turn has a report");
     (f, ended)
+}
+/// The worker's computer as the server sees it: `state`, and `config` on top
+/// of its settings.
+async fn worker_is(f: &Fixture, state: &str, config: Value) {
+    sqlx::query("UPDATE api_cloud_workspaces SET state=$2,request_config=request_config||$3 WHERE workspace_id=$1")
+        .bind(WORKER).bind(state).bind(config).execute(&f.pool).await.unwrap();
 }
 /// The worker stored its conversation, with the turn's reply as `status`.
 async fn stores_reply(f: &Fixture, status: &str) {
     let owner = access().owner_id;
     sqlx::query("INSERT INTO zuse_rust_task_history_sessions(workspace_id,session_id,runtime_generation,stream_epoch,stream_version,message_count,ciphertext,updated_at) VALUES($1,$2,1,'epoch',1,1,'not-opened',$3) ON CONFLICT DO NOTHING")
-        .bind(WS).bind(SESSION).bind(f.now).execute(&f.pool).await.unwrap();
+        .bind(WORKER).bind(SESSION).bind(f.now).execute(&f.pool).await.unwrap();
     let entry = json!({"id":TURN,"role":"assistant","status":status,"parts":[{"kind":"text","text":"Done"}]});
-    let context = crate::runtime::task_history::history_context(&owner, WS, SESSION, Some(1));
+    let context = crate::runtime::task_history::history_context(&owner, WORKER, SESSION, Some(1));
     let sealed = f
         .control
         .master
         .seal_api(&context, &entry.to_string())
         .unwrap();
     sqlx::query("INSERT INTO zuse_rust_task_history_messages(workspace_id,session_id,message_sequence,projection_cursor,ciphertext) VALUES($1,$2,1,'1:epoch:1',$3) ON CONFLICT(workspace_id,session_id,message_sequence) DO UPDATE SET ciphertext=EXCLUDED.ciphertext")
-        .bind(WS).bind(SESSION).bind(sealed).execute(&f.pool).await.unwrap();
+        .bind(WORKER).bind(SESSION).bind(sealed).execute(&f.pool).await.unwrap();
 }
 /// The reports not posted yet.
 async fn due(f: &Fixture) -> i64 {
-    count(
-        f,
+    sqlx::query_scalar(
         "SELECT count(*) FROM zuse_rust_zapper_thread_reports WHERE child_workspace=$1",
     )
+    .bind(WORKER)
+    .fetch_one(&f.application)
     .await
+    .unwrap()
 }
-/// The reports the Intern's conversation was sent.
-async fn posted(f: &Fixture) -> i64 {
-    count(f, "SELECT count(*) FROM zuse_rust_task_command_queue WHERE workspace_id=$1 AND message_id LIKE 'zapper-report-%' AND origin='report'").await
-}
-/// What the Intern's conversation was told, once it was sent.
-async fn report_text(f: &Fixture) -> String {
-    drain(f, f.now + 300_000).await;
-    let message: String = sqlx::query_scalar("SELECT message_id FROM zuse_rust_task_command_queue WHERE workspace_id=$1 AND origin='report'")
-        .bind(WS).fetch_one(&f.pool).await.unwrap();
-    let command = stored(f, &message).await["claimed_command_id"].clone();
-    let sealed = sealed(f, command.as_str().expect("the report is sent")).await;
-    sealed["payload"]["request"]["prompt"]
-        .as_str()
+/// What the Intern's conversation was told, report by report.
+async fn told(f: &Fixture) -> Vec<String> {
+    let query = zuse_protocol::messages::ReadQuery::default();
+    f.control
+        .message_records(WS, &access(), SESSION, &query)
+        .await
         .unwrap()
-        .to_owned()
+        .records
+        .into_iter()
+        .filter(|record| record.origin.as_deref() == Some("report"))
+        .map(|record| record.input.text)
+        .collect()
 }
 /// One pass of the worker that posts reports.
 async fn sweep(f: &Fixture, now: i64) {
@@ -113,43 +151,121 @@ async fn sweep(f: &Fixture, now: i64) {
 async fn a_worker_report_is_posted_once_the_turns_reply_can_be_read() {
     let (f, ended) = a_worker_turn_completed().await;
     sweep(&f, ended + 1).await;
-    assert_eq!((posted(&f).await, due(&f).await), (0, 1), "no reply yet");
+    assert_eq!(
+        (told(&f).await.len(), due(&f).await),
+        (0, 1),
+        "no reply yet"
+    );
     // Still being written is not the reply.
     stores_reply(&f, "streaming").await;
     sweep(&f, ended + 1_100).await;
-    assert_eq!((posted(&f).await, due(&f).await), (0, 1), "half a reply");
+    assert_eq!((told(&f).await.len(), due(&f).await), (0, 1), "half of it");
+    // A slow computer that is alive is waited for, however long it takes: its
+    // runtime renews, and the result is not thrown away.
+    for minutes in [1, 10, 40] {
+        let now = ended + minutes * 60_000;
+        worker_is(
+            &f,
+            "ready",
+            json!({"runtimeCredentialExpiresAtMs":now+900_000}),
+        )
+        .await;
+        sweep(&f, now).await;
+        assert_eq!(
+            (told(&f).await.len(), due(&f).await),
+            (0, 1),
+            "alive after {minutes} min"
+        );
+    }
     stores_reply(&f, "complete").await;
-    sweep(&f, ended + 2_200).await;
-    assert_eq!(
-        (posted(&f).await, due(&f).await),
-        (1, 0),
-        "the reply is there"
-    );
-    let text = report_text(&f).await;
+    let now = ended + 50 * 60_000;
+    sweep(&f, now).await;
+    let reports = told(&f).await;
+    assert_eq!((reports.len(), due(&f).await), (1, 0), "it is there");
+    let text = &reports[0];
     assert!(text.contains("\nStatus: completed\n"), "{text}");
     assert!(text.contains(&format!("\nReply: {TURN}\n")), "{text}");
-    sweep(&f, ended + 60_000).await;
-    assert_eq!(posted(&f).await, 1, "one report for one turn");
+    sweep(&f, now + 60_000).await;
+    assert_eq!(told(&f).await.len(), 1, "one report for one turn");
     f.close().await;
 }
 
 /// The computer was lost before it stored the reply: the Intern hears once
-/// that the turn failed, with the code, and never that it completed. A reply
-/// stored later changes nothing.
+/// that the turn failed, with the code, and never that it completed. It hears
+/// as soon as the server knows, whichever way it learns, and not before. A
+/// reply stored later changes nothing.
 #[tokio::test]
 #[ignore = "requires explicit isolated localhost PostgreSQL"]
 async fn a_worker_report_whose_reply_never_comes_is_one_failed_report_with_a_code() {
+    for lost in [
+        "its runtime stopped renewing",
+        "it was put to sleep",
+        "it was deleted",
+        "its disk was replaced",
+        "it stayed quiet for as long as a computer may",
+    ] {
+        let (f, ended) = a_worker_turn_completed().await;
+        let mut now = ended + 120_000;
+        let renews = |until: i64| json!({"runtimeCredentialExpiresAtMs":until});
+        worker_is(&f, "ready", renews(now + 900_000)).await;
+        sweep(&f, now).await;
+        assert_eq!(
+            (told(&f).await.len(), due(&f).await),
+            (0, 1),
+            "{lost}: slow"
+        );
+        match lost {
+            "its runtime stopped renewing" => {
+                // Its lease ends, and it misses the renewal by three minutes.
+                now += 900_000 + 180_000;
+                sweep(&f, now - 60_000).await;
+                assert_eq!((told(&f).await.len(), due(&f).await), (0, 1), "{lost}");
+            }
+            "it was put to sleep" => {
+                now += 60_000;
+                worker_is(&f, "paused", json!({})).await;
+            }
+            "it was deleted" => {
+                now += 60_000;
+                worker_is(&f, "deleted", json!({})).await;
+            }
+            "its disk was replaced" => {
+                now += 60_000;
+                let disk = json!({"rustRuntimeStorage":{"storageIncarnationId":"another"}});
+                worker_is(&f, "ready", disk).await;
+            }
+            _ => {
+                now = ended + f.control.max_quiet_awake_ms();
+                worker_is(&f, "ready", renews(now + 900_000)).await;
+            }
+        }
+        sweep(&f, now).await;
+        let reports = told(&f).await;
+        assert_eq!((reports.len(), due(&f).await), (1, 0), "{lost}");
+        let text = &reports[0];
+        assert!(text.contains("\nStatus: failed (runtime_lost)\n"), "{text}");
+        assert!(text.contains("\nReply: \n"), "names no reply: {text}");
+        assert!(!text.contains("completed"), "{text}");
+        stores_reply(&f, "complete").await;
+        sweep(&f, now + 600_000).await;
+        assert_eq!(told(&f).await.len(), 1, "{lost}: no second one");
+        assert_eq!(due(&f).await, 0, "{lost}");
+        f.close().await;
+    }
+}
+
+/// The reply was stored just before the computer went away: the last look
+/// finds it, and the Intern gets the result.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_worker_report_finds_the_reply_of_a_computer_that_is_gone() {
     let (f, ended) = a_worker_turn_completed().await;
-    sweep(&f, ended + 29_000).await;
-    assert_eq!((posted(&f).await, due(&f).await), (0, 1));
-    sweep(&f, ended + 30_000).await;
-    assert_eq!((posted(&f).await, due(&f).await), (1, 0));
-    let text = report_text(&f).await;
-    assert!(text.contains("\nStatus: failed (runtime_lost)\n"), "{text}");
-    assert!(text.contains("\nReply: \n"), "names no reply: {text}");
-    assert!(!text.contains("completed"), "{text}");
     stores_reply(&f, "complete").await;
-    sweep(&f, ended + 600_000).await;
-    assert_eq!((posted(&f).await, due(&f).await), (1, 0), "no second one");
+    worker_is(&f, "paused", json!({})).await;
+    sweep(&f, ended + 3_600_000).await;
+    let reports = told(&f).await;
+    assert_eq!((reports.len(), due(&f).await), (1, 0));
+    let text = &reports[0];
+    assert!(text.contains("\nStatus: completed\n"), "{text}");
     f.close().await;
 }

@@ -14,8 +14,8 @@ import { deleteAttachments, loadAttachments, pruneAttachments, saveAttachment, t
 import { attachmentOnlyText, withAttachments } from "./attachmentNote";
 import { cloudTarget, openCloud } from "./cloudCatalog";
 import { filesBack, rowRevision, runSelection, sendIntent, steersInto } from "./cloudSend";
-import { act, fileKey, queuedMessages, remove, sendCloudMessage, startMessages, type Row } from "./messages";
-import { contentOf, referenceOf } from "./messages/contract";
+import { act, conversation, fileKey, queuedMessages, remove, sendCloudMessage, startMessages, type Row } from "./messages";
+import { contentOf, queuePlace, referenceOf } from "./messages/contract";
 import { catalog, chatConfig, cloudPayer, draftSpace, resolve, selectedChat, setCatalog, targetDeviceId } from "./catalog";
 import { canonicalText, workspaceCommandFor, type WorkspaceCommand } from "./completion";
 import { addAttachment, attachmentsFor, removeAttachment, clearDraft, clearFailure, composer, draftFor, fail, restoreAttachments, setComposer, setDraft, snapshotDraft, takeAttachments, updateAttachment, type Attachment, type Draft, } from "./drafts";
@@ -400,7 +400,7 @@ export async function queueAction(action: QueueAction, chatId: string, id: strin
     if (openCloud) {
       const messageId = queuedMessages(chatId).find(row => row.id === id)?.messageId;
       if (!messageId) return fail(chatId, "That message had already left the queue");
-      return await (action === "remove" ? remove(chatId, messageId) : act(chatId, messageId, action === "move" ? { verb: "move", toIndex: toIndex! } : { verb: "join-turn" }));
+      return await (action === "remove" ? remove(chatId, messageId) : act(chatId, messageId, action === "move" ? { verb: "move", toIndex: queuePlace(conversation(chatId).records, toIndex!) } : { verb: "join-turn" }));
     }
     const row = (state.queue[chatId] as { id?: string; revision?: number }[] | undefined)?.find(row => row.id === id);
     const reply = await rpc.call<Record<string, unknown>>(QUEUE_METHODS[action], chatRequest(chatId, { id, ...rowRevision(row), ...(toIndex === undefined ? {} : { toIndex }) }));

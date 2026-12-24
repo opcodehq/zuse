@@ -1233,14 +1233,14 @@ private fun LiveConversation(workspace: WorkspaceViewModel, session: Session) {
     }
     val start by remember {
         derivedStateOf {
-            val all = workspace.messages
+            val all = workspace.shownMessages
             oldest?.let { id -> all.indexOfFirst { it.id == id }.takeIf { it >= 0 } }
                 ?: TranscriptTimeline.pageStart(all, all.size, TRANSCRIPT_PAGE)
         }
     }
     val entries by remember {
         derivedStateOf {
-            val all = workspace.messages.toList()
+            val all = workspace.shownMessages
             TranscriptTimeline.project(
                 all.subList(minOf(start, all.size), all.size),
                 running = workspace.activeTurnId != null,
@@ -1252,7 +1252,7 @@ private fun LiveConversation(workspace: WorkspaceViewModel, session: Session) {
     }
     val hasEarlier = start > 0 || workspace.olderSequence != null
     fun showEarlier() {
-        val all = workspace.messages
+        val all = workspace.shownMessages
         if (start > 0) oldest = all[TranscriptTimeline.pageStart(all, start, TRANSCRIPT_PAGE)].id
         else if (workspace.olderSequence != null && !workspace.paging) {
             // What arrives waits above until it is asked for.
@@ -1265,7 +1265,7 @@ private fun LiveConversation(workspace: WorkspaceViewModel, session: Session) {
         if (dragging) {
             follow = atLatest
             // What the reader is looking at stays shown as more arrives below.
-            if (oldest == null) oldest = workspace.messages.getOrNull(start)?.id
+            if (oldest == null) oldest = workspace.shownMessages.getOrNull(start)?.id
         }
     }
     // A fling that comes to rest at the end follows the chat again.
@@ -1338,9 +1338,37 @@ private fun LiveConversation(workspace: WorkspaceViewModel, session: Session) {
                     ) { item ->
                         PendingRow(workspace, item)
                     }
+                    items(
+                        workspace.refusedMessages.asReversed(),
+                        key = { "refused:${it.messageId}" },
+                        contentType = { "refused" },
+                    ) { row ->
+                        RefusedRow(workspace, row)
+                    }
+                    items(
+                        workspace.sendingMessages.asReversed(),
+                        key = { "sending:${it.messageId}" },
+                        contentType = { "sending" },
+                    ) { row ->
+                        SendingRow(workspace, row)
+                    }
                     if (workspace.selectedSession?.id == session.id) {
-                        workspace.messageNotice?.let { notice ->
-                            item("message-notice") { MessageNotice(workspace, notice) }
+                        items(
+                            workspace.messageNotices.asReversed(),
+                            key = { "notice:${it.messageId}" },
+                            contentType = { "notice" },
+                        ) { notice ->
+                            Column(Modifier.fillMaxWidth()) {
+                                // The transcript has its words, or will once it is read.
+                                if (!workspace.hasRow(notice))
+                                    Text(
+                                        notice.text,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                MessageNotice(workspace, notice)
+                            }
                         }
                         workspace.cloudLaunch?.takeIf { !it.progress.finished }?.let { launch ->
                             item("launch-progress") { CloudStartupSteps(launch.progress, workspace::retryCloudStart) }
@@ -1365,11 +1393,17 @@ private fun LiveConversation(workspace: WorkspaceViewModel, session: Session) {
                                 }
                             }
                         items(
-                            workspace.recordedMessages.asReversed(),
+                            workspace.recordRows.asReversed(),
                             key = { "sent:${it.messageId}" },
                             contentType = { "sent" },
                         ) {
-                            LaunchMessage(it.text.ifBlank { if (it.files == 1) "1 file" else "${it.files} files" })
+                            Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
+                                it.shownWords?.let { words -> LaunchMessage(words) }
+                                if (it.endedUnrun) EndedNote(workspace, it)
+                                // Only a person can let it go on: never just the thinking indicator.
+                                it.personNotice?.let { notice -> SupportDetail(notice) }
+                                workspace.noteUnder(it.messageId)?.let { note -> MessageNote(note) }
+                            }
                         }
                         // The first message went with the request; it shows until the chat has it.
                         workspace.launchMessage?.let { prompt -> item("launch-message") { LaunchMessage(prompt) } }
@@ -1437,6 +1471,11 @@ private fun LiveConversation(workspace: WorkspaceViewModel, session: Session) {
                             uiDraft = workspace.uiDrafts[message.id].orEmpty(),
                             onUiDraftChange = { name, value ->
                                 workspace.updateUiDraft(message, name, value)
+                            },
+                            below = {
+                                val id = message.content.text("_entryId") ?: message.id
+                                workspace.noteUnder(id)?.let { MessageNote(it) }
+                                workspace.endedUnrun(id)?.let { EndedNote(workspace, it) }
                             },
                         )
                     }
@@ -1705,16 +1744,48 @@ private fun SessionSnapshot(workspace: WorkspaceViewModel, session: Session) {
     }
 }
 
+/** A message's code and reference, for support: a tap copies it. */
+@Composable
+private fun SupportDetail(detail: String) {
+    val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
+    Text(
+        detail,
+        Modifier.padding(top = 2.dp, end = 4.dp).clickable(onClickLabel = "Copy") {
+            clipboard.setText(androidx.compose.ui.text.AnnotatedString(detail))
+        },
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+}
+
+/** Under a message that never ran: its files, why, and what to do about it. */
+@Composable
+private fun EndedNote(workspace: WorkspaceViewModel, ended: MessageRecord) {
+    Column(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalAlignment = Alignment.End) {
+        if (ended.files > 0 && !ended.wordless)
+            Text(
+                ended.fileNames.joinToString(", "),
+                Modifier.padding(end = 4.dp),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        MessageNotice(workspace, ended, Modifier)
+    }
+}
+
 /** A message that ended without an answer, until somebody retries or dismisses it. */
 @Composable
-private fun MessageNotice(workspace: WorkspaceViewModel, notice: MessageRecord) {
+private fun MessageNotice(workspace: WorkspaceViewModel, notice: MessageRecord, modifier: Modifier = Modifier.fillMaxWidth()) {
     val enabled = notice.messageId !in workspace.actingOnQueue
-    Column(Modifier.fillMaxWidth()) {
+    Column(modifier) {
         Text(
             notice.endText,
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+        SupportDetail(notice.detail)
+        // Dealt with: it only says what happened.
+        if (!notice.noticeOpen && !notice.canRetry) return@Column
         JoinedButtons(Modifier.padding(top = 6.dp)) {
             JoinedButton(
                 "Dismiss",
@@ -1734,14 +1805,55 @@ private fun MessageNotice(workspace: WorkspaceViewModel, notice: MessageRecord) 
     }
 }
 
-/** A message waiting on this phone: queued, refused (certainly not sent), or unconfirmed. */
+/**
+ * A cloud chat's message on its way to the server: it shows as sent. Only when the server takes its
+ * time does it say so, and offer to take the message back.
+ */
+@Composable
+private fun SendingRow(workspace: WorkspaceViewModel, row: OutboxRow) {
+    val slow by
+        produceState(System.currentTimeMillis() - row.createdAt > 5_000, row.messageId) {
+            delay((5_000 - (System.currentTimeMillis() - row.createdAt)).coerceAtLeast(0))
+            value = true
+        }
+    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
+        LaunchMessage(row.text.ifBlank { "Attached files" })
+        if (row.cancelling || slow)
+            Text(
+                if (row.cancelling) "Removing…" else "Not delivered yet. Trying again…",
+                Modifier.padding(top = 4.dp, end = 4.dp),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        if (slow) SupportDetail(row.detail)
+        if (slow && !row.cancelling)
+            JoinedButtons(Modifier.padding(top = 6.dp)) {
+                JoinedButton("Edit", Joined.Start, { workspace.rewriteSending(row) })
+                JoinedButton("Remove", Joined.End, { workspace.removeSending(row) })
+            }
+    }
+}
+
+/** A message the server refused: its text is back in the composer, and this says why. */
+@Composable
+private fun RefusedRow(workspace: WorkspaceViewModel, row: OutboxRow) {
+    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
+        Text(
+            row.notSent.orEmpty(),
+            Modifier.padding(top = 4.dp, end = 4.dp),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.error,
+        )
+        SupportDetail(row.detail)
+        JoinedButtons(Modifier.padding(top = 6.dp)) {
+            JoinedButton("Dismiss", Joined.Alone, { workspace.dismissRefused(row.messageId) })
+        }
+    }
+}
+
+/** A message waiting on this phone for its computer: queued, refused (certainly not sent), or unconfirmed. */
 @Composable
 private fun PendingRow(workspace: WorkspaceViewModel, item: PendingMessage) {
-    // On its way to a cloud that takes every message: there is nothing to say or decide.
-    if (workspace.cloudTakesMessages && workspace.sending && item.rejected == null) {
-        LaunchMessage(item.text.ifBlank { "Attached files" })
-        return
-    }
     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
         Surface(
             color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = .6f),
@@ -1759,7 +1871,6 @@ private fun PendingRow(workspace: WorkspaceViewModel, item: PendingMessage) {
         Text(
             when {
                 rejected != null -> "Not sent · $rejected"
-                item.attempted && workspace.sendsItself(item) -> "Not delivered yet. Trying again…"
                 item.attempted -> "Delivery unconfirmed. Check the reply before sending again."
                 item.followUp -> "Waiting to queue for after this turn"
                 else -> "Waiting to send"
@@ -1771,7 +1882,7 @@ private fun PendingRow(workspace: WorkspaceViewModel, item: PendingMessage) {
                 else MaterialTheme.colorScheme.onSurfaceVariant,
         )
         JoinedButtons(Modifier.padding(top = 6.dp)) {
-            val retries = !workspace.sendsItself(item)
+            val retries = rejected != null || item.attempted
             JoinedButton(
                 "Remove",
                 if (retries) Joined.Start else Joined.Alone,
@@ -1784,7 +1895,7 @@ private fun PendingRow(workspace: WorkspaceViewModel, item: PendingMessage) {
                     Joined.End,
                     { workspace.flushOutbox(item.id) },
                     tone = ButtonTone.Primary,
-                    enabled = (workspace.synced || workspace.cloudTakesMessages) && !workspace.sending,
+                    enabled = workspace.synced && !workspace.sending,
                 )
         }
     }

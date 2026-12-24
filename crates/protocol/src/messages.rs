@@ -186,9 +186,14 @@ pub enum Verb {
     /// Waiting: to this place among the waiting. Needs [`Act::revision`].
     #[serde(rename_all = "camelCase")]
     Move { to_index: usize },
-    /// Waiting: before everything else, stopping the running turn.
+    /// The same as [`Verb::JoinTurn`]: it never stops the running turn. New
+    /// senders send `join-turn`; this verb goes once none sends it.
     SendNow,
-    /// Waiting: into the running turn.
+    /// Waiting: into the running turn, or to its computer now when none runs,
+    /// also while the queue is paused. When the turn can't take it (it has
+    /// files, or the turn has only just begun) the message becomes the first
+    /// of the waiting, held [`held::TURN_RUNNING`], and runs next; a paused
+    /// queue goes on. The running turn is never stopped.
     JoinTurn,
 }
 /// One act on the message named in the path by its `messageId`. For a

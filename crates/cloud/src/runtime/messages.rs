@@ -23,9 +23,9 @@ mod accept;
 mod accept_lint;
 mod act;
 pub(in crate::runtime) mod held;
-mod legacy;
+pub(crate) mod legacy;
 mod promote;
-mod read;
+pub(crate) mod read;
 mod reference;
 pub mod refusal;
 mod retry;
@@ -46,4 +46,5 @@ pub use self_started::SelfStarted;
 pub const MIGRATION: &str = concat!(
     include_str!("../../migrations/0116_message_record.sql"),
     include_str!("../../migrations/0117_conversation_settings.sql"),
+    include_str!("../../migrations/0119_workspace_turns.sql"),
 );

@@ -58,9 +58,11 @@ case "$suite" in
     else
       # Only the PostgreSQL integration binary runs against released guests;
       # don't compile unrelated package and unit-test harnesses for this matrix.
+      # Every test that starts a guest lives in its runtime_engine module; the
+      # others never start one, so a released guest cannot change their result.
       cargo nextest run "${tests[@]}" -p zuse-cloud --test postgres \
         --features zuse-cloud/runtime-acceptance,zuse-cloud-runtime/engine --run-ignored only \
-        -E 'package(zuse-cloud) & binary(postgres) & (test(rust_cloud) | test(recovery_acceptance)) & !test(rust_cloud_composer_launch_close_and_reopen)'
+        -E 'package(zuse-cloud) & binary(postgres) & test(/^runtime_engine::/) & !test(rust_cloud_composer_launch_close_and_reopen)'
     fi
     ;;
   *) printf 'Unknown CI suite: %s\n' "$suite" >&2; exit 2 ;;

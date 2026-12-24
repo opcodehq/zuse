@@ -409,13 +409,9 @@ public struct CanonicalWorkspace: Sendable {
   public func queue(chatID: String, command: JSONValue) async throws {
     _ = try await rpc.call("QueueCommand", ["chatId": .string(chatID), "command": command])
   }
-  /// The run a message starts, from the chat's resolved agent and folder. A cloud chat's message
-  /// carries the model and permissions picked for it. A cloud session its computer hasn't seen yet
-  /// starts like the chat it was added to (`chatID`).
-  public func runCommand(
-    _ message: PendingMessage, choices: CloudChatChoices? = nil, addedTo chatID: String? = nil
-  ) async throws -> JSONValue {
-    guard let chat = try await row(message.sessionID, addedTo: chatID),
+  /// The run a message starts, from the chat's resolved agent and folder.
+  public func runCommand(_ message: PendingMessage) async throws -> JSONValue {
+    guard let chat = try await row(message.sessionID, addedTo: nil),
       let cwd = chat["cwd"].string, chat["config"]["harness"].string != nil
     else { throw ClientError("The host has not resolved this chat's agent and folder.") }
     let input = message.input ?? .null
@@ -427,8 +423,7 @@ public struct CanonicalWorkspace: Sendable {
       : (text.isEmpty ? "Please review the attached files." : text)
         + MessageQueue.attachmentNote
         + paths.map { "- " + $0 }.joined(separator: "\n")
-    let config =
-      choices?.applied(to: chat["config"], chat: message.sessionID) ?? chat["config"]
+    let config = chat["config"]
     let options: JSONValue =
       if case .object = config["modelOptions"] { config["modelOptions"] } else { .object([:]) }
     let sandbox = AccessLevel.sandbox(config["sandbox"].string ?? AccessLevel.ask)
@@ -457,22 +452,33 @@ public struct CanonicalWorkspace: Sendable {
       chatID: chatID,
       command: Self.answerCommand(requestID: requestID, questions: questions, answers: answers))
   }
-  /// Answers to an agent's question, as the command that delivers them.
+  /// Answers to an agent's question, as the command that delivers them. Every question has one:
+  /// what was typed, or else the chosen option; to a choose-all question, the ticked options and
+  /// what was typed.
   public static func answerCommand(
     requestID: String, questions: [JSONValue], answers: [JSONValue]
   ) throws -> JSONValue {
+    let answered = Set(answers.compactMap { $0["questionIndex"].int })
+    guard !questions.isEmpty, answered.count == questions.count else {
+      throw ClientError("Answer every question first.")
+    }
     let encoded = try answers.map { answer -> JSONValue in
       guard let index = answer["questionIndex"].int, questions.indices.contains(index),
         let id = questions[index]["id"].string
       else { throw ClientError("The question changed. Refresh before answering.") }
       let options = questions[index]["options"].array
+      let typed = (answer["other"].string ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+      if !typed.isEmpty, !questions[index]["multiSelect"].bool {
+        return .object(["questionId": .string(id), "labels": .array([.string(typed)])])
+      }
       var labels = try answer["selected"].array.map { selected -> JSONValue in
         guard let index = selected.int, options.indices.contains(index) else {
           throw ClientError("The answer option changed.")
         }
         return options[index]
       }
-      if let other = answer["other"].string, !other.isEmpty { labels.append(.string(other)) }
+      if !typed.isEmpty { labels.append(.string(typed)) }
+      guard !labels.isEmpty else { throw ClientError("Answer every question first.") }
       return .object(["questionId": .string(id), "labels": .array(labels)])
     }
     return .object([

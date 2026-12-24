@@ -81,7 +81,7 @@ impl Accepted {
 
 /// Whether the settings a message names are judged when it is accepted
 /// ([`RuntimeControl::offered_tx`]). Only the released apps' adapter
-/// (`legacy.rs`) says they are not.
+/// (`legacy.rs`) says they are not, and is what `AsSent` stands for.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::runtime) enum Named {
     Judged,
@@ -358,9 +358,13 @@ impl RuntimeControl {
         sender: &crate::access::Access,
         request: &wire::Request,
         origin: Origin,
+        named: Named,
         now: i64,
     ) -> Result<Accepted, ApiError> {
         let mut held = self.not_now_tx(tx, row, &request.session_id).await?;
+        if held.is_none() && named == Named::AsSent {
+            self.steer_with_files_tx(tx, row, request).await?;
+        }
         if held.is_none() {
             let mut attempt = sqlx::Acquire::begin(&mut **tx).await?;
             match self

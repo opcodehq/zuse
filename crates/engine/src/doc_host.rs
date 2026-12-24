@@ -1191,6 +1191,55 @@ impl ChatDocHandle {
         Ok(asked)
     }
 
+    /// Close every question this computer still shows open. Only for a chat
+    /// whose turn is lost: nobody is left to take an answer.
+    pub(crate) fn close_lost_questions(&self) -> Result<(), DocError> {
+        let open: Vec<String> = self
+            .doc
+            .read_entries()?
+            .iter()
+            .filter(|entry| entry.device_id == self.device_id)
+            .flat_map(|entry| &entry.parts)
+            .filter_map(|part| match part {
+                MessagePart::Input {
+                    request_id,
+                    resolved: false,
+                    ..
+                } => Some(request_id.clone()),
+                _ => None,
+            })
+            .collect();
+        if !open.is_empty() {
+            self.close_inputs(&open)?;
+        }
+        Ok(())
+    }
+
+    /// An answer reached a question whose turn is gone. Its card closes, and
+    /// the chat says why the answer was not used; the refusal itself never
+    /// reaches the person. A question that was answered stays as it is.
+    fn refuse_late_answer(&self, request_id: &str, dismissed: bool) -> Result<(), DocError> {
+        let asked = self.doc.read_entries()?.into_iter().find(|entry| {
+            entry.parts.iter().any(|part| {
+                matches!(part, MessagePart::Input { request_id: id, answers, .. }
+                    if id == request_id && answers.is_empty())
+            })
+        });
+        let Some(entry) = asked else {
+            return Ok(());
+        };
+        self.doc.resolve_input(request_id, &[])?;
+        if !dismissed {
+            self.doc.append_error_part(
+                &entry.id,
+                &format!("{request_id}-late"),
+                "Your answer was not used: this question ended when its computer restarted. Send it as a new message.",
+            )?;
+        }
+        self.publish_messages();
+        Ok(())
+    }
+
     fn publish_messages(&self) {
         let _import = lock(&self.transcript_import);
         self.publish_messages_locked();
@@ -5343,7 +5392,10 @@ impl DocHost {
         executing.insert(command_id.to_owned());
         let result = (|| {
             self.inner.store.mark_processed(command_id)?;
-            if commands.iter().any(|entry| entry.id == command_id) {
+            if let Some(entry) = commands.iter().find(|entry| entry.id == command_id) {
+                // The process that admitted it died before its queue drained.
+                // The server's record shows it only until it is reviewed.
+                self.keep_unrun_message(&handle, entry);
                 handle.doc.set_command_status(
                     command_id,
                     Outcome::Unknown.status(),
@@ -6489,6 +6541,7 @@ impl DocHost {
         tracing::warn!(chat = %handle.chat_id, command,
             "command consumed but never resolved (crash mid-execute?); rejecting");
         let outcome = if self.inner.managed_recovery.load(Ordering::Acquire) {
+            self.keep_unrun_message(handle, entry);
             Outcome::Unknown
         } else {
             Outcome::rejected("interrupted before completion — retry to send again")
@@ -6546,24 +6599,42 @@ impl DocHost {
     }
 
     /// `entry` is a prompt sent before the Stop that has already acted on
-    /// this chat: the Stop cancelled it. Returns its message id.
-    fn cancelled_by_stop(
-        &self,
-        handle: &Arc<ChatDocHandle>,
-        entry: &SessionCommandEntry,
-    ) -> Option<String> {
-        let message_id = match &entry.payload {
-            SessionCommandPayload::Run { message_id, .. } => message_id.clone(),
-            SessionCommandPayload::Steer { message_id, .. } => {
-                message_id.clone().unwrap_or_else(|| entry.id.clone())
-            }
-            _ => return None,
+    /// this chat: the Stop cancelled it.
+    fn cancelled_by_stop(&self, handle: &Arc<ChatDocHandle>, entry: &SessionCommandEntry) -> bool {
+        if !matches!(
+            entry.payload,
+            SessionCommandPayload::Run { .. } | SessionCommandPayload::Steer { .. }
+        ) {
+            return false;
+        }
+        let Some(stop) = lock(&handle.stopped_by).clone() else {
+            return false;
         };
-        let stop = lock(&handle.stopped_by).clone()?;
-        let commands = handle.doc.read_commands().ok()?;
-        let at = commands.iter().position(|c| c.id == entry.id)?;
-        let stop_at = commands.iter().position(|c| c.id == stop)?;
-        (at < stop_at).then_some(message_id)
+        let Ok(commands) = handle.doc.read_commands() else {
+            return false;
+        };
+        let at = |id: &str| commands.iter().position(|c| c.id == id);
+        matches!((at(&entry.id), at(&stop)), (Some(at), Some(stop)) if at < stop)
+    }
+
+    /// A prompt that will not run is still the user's message: it stays in
+    /// the transcript, unrun. A message already there is left as it is.
+    fn keep_unrun_message(&self, handle: &ChatDocHandle, entry: &SessionCommandEntry) {
+        let (message_id, prompt) = match &entry.payload {
+            SessionCommandPayload::Run {
+                request,
+                message_id,
+            } => (message_id, &request.prompt),
+            SessionCommandPayload::Steer { prompt, message_id } => {
+                (message_id.as_ref().unwrap_or(&entry.id), prompt)
+            }
+            _ => return,
+        };
+        if let Err(err) =
+            handle.write_user_message(message_id, prompt, entry.issued_at.min(now_ms()))
+        {
+            tracing::warn!(chat = %handle.chat_id, error = %err, "unrun message write failed");
+        }
     }
 
     async fn execute(
@@ -6609,18 +6680,8 @@ impl DocHost {
         entry: &SessionCommandEntry,
     ) -> Result<Outcome, EngineError> {
         let chat_id = &handle.chat_id;
-        if let Some(message_id) = self.cancelled_by_stop(handle, entry) {
-            // Still the user's message: it stays in the transcript, unrun.
-            let prompt = match &entry.payload {
-                SessionCommandPayload::Run { request, .. } => request.prompt.clone(),
-                SessionCommandPayload::Steer { prompt, .. } => prompt.clone(),
-                _ => String::new(),
-            };
-            if let Err(err) =
-                handle.write_user_message(&message_id, &prompt, entry.issued_at.min(now_ms()))
-            {
-                tracing::warn!(chat = %chat_id, error = %err, "cancelled message write failed");
-            }
+        if self.cancelled_by_stop(handle, entry) {
+            self.keep_unrun_message(handle, entry);
             tracing::info!(chat = %chat_id, "prompt sent before a Stop that has acted: cancelled");
             return Ok(Outcome::CancelledByStop);
         }
@@ -6928,6 +6989,10 @@ impl DocHost {
                     return Ok(outcome);
                 }
                 if self.inner.canonical_cloud_commands.load(Ordering::Acquire) {
+                    // A live run settles its own questions.
+                    if !sessions.has_run(chat_id) {
+                        handle.refuse_late_answer(request_id, answers.is_empty())?;
+                    }
                     return Ok(Outcome::rejected(
                         "This input request is no longer active; send a new task message.",
                     ));

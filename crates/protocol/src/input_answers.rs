@@ -21,16 +21,15 @@ impl InputAnswers {
             selected.push(label.into());
         }
     }
-    pub fn set_text(&mut self, id: &str, text: &str) {
+    /// What was typed: in place of a single choice, or as one more entry
+    /// after the ticked options of a choose-all question.
+    pub fn set_text(&mut self, question: &UserInputQuestion, text: &str) {
         let text = text.trim();
-        self.0.insert(
-            id.into(),
-            if text.is_empty() {
-                vec![]
-            } else {
-                vec![text.into()]
-            },
-        );
+        let selected = self.0.entry(question.id.clone()).or_default();
+        selected.retain(|label| question.multi_select && question.options.contains(label));
+        if !text.is_empty() && !selected.iter().any(|label| label == text) {
+            selected.push(text.into());
+        }
     }
     pub fn complete(&self, questions: &[UserInputQuestion]) -> Option<Vec<UserInputAnswer>> {
         let mut ids = BTreeSet::new();
@@ -50,5 +49,53 @@ impl InputAnswers {
                 })
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn question(multi_select: bool) -> UserInputQuestion {
+        UserInputQuestion {
+            approval_prompt: None,
+            approval: None,
+            id: "readers".into(),
+            header: "Choice".into(),
+            question: "Which readers move?".into(),
+            options: vec!["CSV".into(), "JSON".into()],
+            multi_select,
+            prefill: None,
+            multiline: true,
+        }
+    }
+
+    #[test]
+    fn typed_text_joins_the_ticked_options_of_a_choose_all_question() {
+        let question = question(true);
+        let mut answers = InputAnswers::default();
+        answers.choose(&question, "JSON");
+        answers.set_text(&question, "XML");
+        assert_eq!(answers.selected("readers"), ["JSON", "XML"]);
+        // Typing again replaces what was typed, never what was ticked.
+        answers.choose(&question, "CSV");
+        answers.set_text(&question, "YAML");
+        assert_eq!(answers.selected("readers"), ["JSON", "CSV", "YAML"]);
+        answers.set_text(&question, "CSV");
+        assert_eq!(answers.selected("readers"), ["JSON", "CSV"]);
+        answers.set_text(&question, " ");
+        assert_eq!(answers.selected("readers"), ["JSON", "CSV"]);
+    }
+
+    #[test]
+    fn typed_text_takes_the_place_of_a_single_choice() {
+        let question = question(false);
+        let mut answers = InputAnswers::default();
+        answers.choose(&question, "JSON");
+        answers.set_text(&question, "XML");
+        assert_eq!(answers.selected("readers"), ["XML"]);
+        answers.set_text(&question, " ");
+        assert!(answers.selected("readers").is_empty());
+        assert!(answers.complete(&[question]).is_none());
     }
 }

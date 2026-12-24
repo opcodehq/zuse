@@ -6,6 +6,8 @@ use crate::shell::cloud_conversation::CloudConversation;
 const PROMPT: &str = "This is an automated test. Reply with one word: the letters e, 2, e, \
 then a hyphen, then the letters o and k, all lowercase. Use no tools.";
 const EXPECT: &str = "e2e-ok";
+/// What names [`PROMPT`] among the conversation's messages.
+const PROMPT_TAG: &str = "This is an automated test.";
 /// The notice a started chat must never show (today's bug).
 const CHOOSE_MODEL: &str = "Choose a Cloud model before starting.";
 
@@ -194,7 +196,13 @@ pub(super) fn start_cloud_chat_on(
     model: Option<&str>,
 ) -> Result<Entity<CloudConversation>, String> {
     let chat = open_cloud_chat_on(gate, model)?;
-    let reply = wait_for_reply(gate, &chat, "the agent replies to the first message")?;
+    let reply = wait_for_reply(
+        gate,
+        &chat,
+        "the agent replies to the first message",
+        PROMPT_TAG,
+        "",
+    )?;
     gate.note(format!(
         "agent replied {:?}{}",
         reply.chars().take(80).collect::<String>(),
@@ -207,25 +215,26 @@ pub(super) fn start_cloud_chat_on(
     Ok(chat)
 }
 
+/// Wait for the reply to the message holding `tag` ([`Gate::reply_to`]).
 fn wait_for_reply(
     gate: &mut Gate,
     chat: &Entity<CloudConversation>,
     expected: &str,
+    tag: &str,
+    word: &str,
 ) -> Result<String, String> {
     let chat = chat.clone();
     gate.wait(expected, Duration::from_secs(420), |gate| {
-        gate.cx.update(|_, cx| {
-            let view = chat.read(cx);
-            match view.gate_reply(cx) {
-                Some(reply) if !reply.is_empty() => Ok(reply),
-                _ => Err(format!(
-                    "{}; strip {:?}; error {:?}; {}",
+        gate.reply_to(tag, word).map_err(|seen| {
+            gate.cx.update(|_, cx| {
+                let view = chat.read(cx);
+                format!(
+                    "{seen}; {}; error {:?}; {}",
                     view.gate_transcript_summary(cx),
-                    view.gate_strip(cx),
                     view.gate_error(),
                     view.gate_availability(cx)
-                )),
-            }
+                )
+            })
         })
     })
 }
@@ -346,14 +355,21 @@ fn reconnects(gate: &mut Gate, chat: &Entity<CloudConversation>) -> Result<(), S
         gate.note("the connection never visibly dropped; checking it still answers");
     }
     let composer = gate.cx.update(|_, cx| chat.read(cx).composer.clone());
+    let word = format!("again{}", super::team_intern::nonce());
     composer.update(gate.cx, |composer, cx| {
         composer.input.update(cx, |input, cx| {
-            input.set_text("Reply with the single word: again", cx)
+            input.set_text(&format!("Reply with the single word: {word}"), cx)
         });
         composer.submit_for_test(cx);
     });
     gate.tick();
-    let reply = wait_for_reply(gate, &chat, "a message after the reconnect gets a reply")?;
+    let reply = wait_for_reply(
+        gate,
+        &chat,
+        "a message after the reconnect gets its reply",
+        &word,
+        &word,
+    )?;
     gate.note(format!(
         "after reconnect the agent replied {:?}",
         reply.chars().take(80).collect::<String>()

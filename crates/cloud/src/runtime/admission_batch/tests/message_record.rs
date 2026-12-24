@@ -938,6 +938,33 @@ async fn says(
         .task_command_progress(WS, "runtime-fixture", &report, now)
         .await
 }
+/// A report that names the turn, as a computer's do from the first output on.
+pub(super) async fn in_turn(
+    f: &Fixture,
+    command: &str,
+    revision: i64,
+    state: E,
+    turn: &str,
+    now: i64,
+) {
+    let report = w::Progress {
+        command_id: command.into(),
+        fingerprint: attempt(f, command).await["fingerprint"]
+            .as_str()
+            .unwrap()
+            .into(),
+        storage_incarnation_id: DISK.into(),
+        revision,
+        state,
+        turn_id: Some(turn.into()),
+        error_code: (state == E::Cancelled).then(|| "turn-interrupted".into()),
+        acted: Some(true),
+    };
+    f.control
+        .task_command_progress(WS, "runtime-fixture", &report, now)
+        .await
+        .unwrap();
+}
 /// Leased and taken by its computer, which has not started its turn.
 async fn starts(f: &Fixture, command: &str, now: i64) {
     execute(&f.control, command, &[], now).await;
@@ -996,6 +1023,92 @@ pub(super) async fn sealed(f: &Fixture, command: &str) -> Value {
     let key = zuse_cloud_runtime::mailbox::CommandKey::parse(&key).unwrap();
     let envelope = serde_json::from_value(envelope).unwrap();
     serde_json::from_slice(&key.decrypt(&envelope).unwrap()).unwrap()
+}
+
+/// MSG-30: two messages in one turn. A third one joins it, a person's Stop
+/// finds it, and each message ends as the turn ends: none runs again and none
+/// is offered to be sent again.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_message_another_one_joined_ends_with_their_turn() {
+    for stopped in [false, true] {
+        let f = idle().await;
+        restarted(&f, 1, true).await;
+        let now = f.now;
+        let join = |id: &str| {
+            let mut join = queue(id, "Also this");
+            if let w::Action::Queue {
+                join_turn,
+                hold_for_turn_end,
+                ..
+            } = &mut join.action
+            {
+                *join_turn = true;
+                *hold_for_turn_end = false;
+            }
+            join
+        };
+        send(&f, run("run:first", &[]), now).await.unwrap();
+        execute(&f.control, "run:first", &[E::Starting], now).await;
+        in_turn(&f, "run:first", 2, E::Running, "reply-1", now).await;
+        send(&f, join("second"), now + 1).await.unwrap();
+        let second = stored(&f, "second").await["claimed_command_id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        execute(&f.control, &second, &[E::Starting], now + 1).await;
+        // They are one turn, at the reply it writes now.
+        in_turn(&f, "run:first", 3, E::Running, "reply-2", now + 1).await;
+        in_turn(&f, &second, 2, E::Running, "reply-2", now + 1).await;
+        for message in ["m:run:first", "second"] {
+            assert_eq!(shown(&f, message).await.0, w::MessageState::Started);
+        }
+        send(&f, join("third"), now + 2).await.unwrap();
+        let third = stored(&f, "third").await["claimed_command_id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let joins = sealed(&f, &third).await;
+        assert_eq!(joins["payload"]["kind"], "steer");
+        assert_eq!(joins["basedOn"]["turnId"], "reply-2");
+
+        let ends = if stopped {
+            let stop = json!({
+                "commandId": "stop", "sessionId": SESSION,
+                "action": {"type": "submit", "messageId": "m:stop",
+                    "payload": {"kind": "interrupt"}, "basedOn": {"turnId": "reply-2"}},
+            });
+            send(&f, serde_json::from_value(stop).unwrap(), now + 3)
+                .await
+                .unwrap();
+            let bound = sealed(&f, "stop").await["runtimeBinding"]["interruptMessageId"].clone();
+            assert!(
+                bound == "m:run:first" || bound == "second",
+                "the Stop names a message of the turn: {bound}"
+            );
+            E::Cancelled
+        } else {
+            execute(&f.control, &third, &[E::Starting], now + 2).await;
+            in_turn(&f, &third, 2, E::Running, "reply-3", now + 2).await;
+            in_turn(&f, &third, 3, E::Completed, "reply-3", now + 3).await;
+            E::Completed
+        };
+        in_turn(&f, "run:first", 4, ends, "reply-3", now + 4).await;
+        in_turn(&f, &second, 3, ends, "reply-3", now + 4).await;
+        for message in ["m:run:first", "second"] {
+            let record = record(&f, message).await;
+            let state = if stopped {
+                w::MessageState::Cancelled
+            } else {
+                w::MessageState::Finished
+            };
+            assert_eq!((record.state, record.attempt), (state, 1), "{message}");
+            assert!(!record.notice_open, "{message}");
+            assert_eq!(record.turn_id.as_deref(), Some("reply-3"));
+        }
+        assert_eq!(waiting(&f).await, Vec::<String>::new());
+        f.close().await;
+    }
 }
 
 /// MSG-9: a computer that restarts on its disk keeps what it had not started.

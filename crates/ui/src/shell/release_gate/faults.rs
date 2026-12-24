@@ -96,42 +96,23 @@ impl Gate<'_> {
 
     /// Ask for the word `word`, tagged `tag`, and wait for it.
     fn ask_word(&mut self, tag: &str, word: &str, expected: &str) -> Result<(), String> {
-        let before = self.screen().assistant.join("\n");
         let how = self.send(&format!("{tag}: reply with the single word: {word}"))?;
         self.note(format!("asked for {word:?} ({tag}): {how}"));
-        self.said(word, &before, expected)
+        self.said(tag, word, expected)
     }
 
-    /// Wait for a new reply holding `word`, with the turn over.
-    fn said(&mut self, word: &str, before: &str, expected: &str) -> Result<(), String> {
+    /// Wait for the reply to the message tagged `tag`: it holds `word` and
+    /// its turn is over.
+    fn said(&mut self, tag: &str, word: &str, expected: &str) -> Result<(), String> {
         self.wait_clean(expected, Duration::from_secs(180), |gate| {
-            gate.answered(&[word], before)
+            gate.reply_to(tag, word).map(drop).map_err(|seen| {
+                format!(
+                    "{seen}; failed turn {:?}; queue {:?}",
+                    gate.failed_turn(),
+                    gate.queue()
+                )
+            })
         })
-    }
-
-    /// The replies since `before` hold `words` in that order and the turn is
-    /// over; `Err` says what shows instead.
-    fn answered(&mut self, words: &[&str], before: &str) -> Result<(), String> {
-        let screen = self.screen();
-        let now = screen.assistant.join("\n");
-        let mut new = now.strip_prefix(before).unwrap_or(&now);
-        let mut all = true;
-        for word in words {
-            match new.split_once(word) {
-                Some((_, after)) => new = after,
-                None => all = false,
-            }
-        }
-        if all && !screen.working() {
-            Ok(())
-        } else {
-            Err(format!(
-                "{}; failed turn {:?}; queue {:?}",
-                screen.brief(),
-                self.failed_turn(),
-                self.queue()
-            ))
-        }
     }
 
     /// The server's record of the message holding `text`, as the composer in
@@ -280,13 +261,12 @@ pub(super) fn runtime_killed_mid_turn(gate: &mut Gate) -> Result<(), String> {
         gate.running(COMMAND)?;
         gate.fault("kill-runtime", &[workspace])?;
         let second = format!("second{}", team_intern::nonce());
-        let before = gate.screen().assistant.join("\n");
         let how = gate.send(&format!("{second}: reply with the single word: recovered"))?;
         gate.note(format!("sent while the runtime was down: {how}"));
         gate.wait_beside_outcome(
             "the message sent while the runtime was down gets its reply and the chat goes idle",
             Duration::from_secs(180),
-            |gate| gate.answered(&["recovered"], &before),
+            |gate| gate.reply_to(&second, "recovered").map(drop),
         )?;
         let lost = gate.wait_beside_outcome(
             "the interrupted message's record says interrupted on its first attempt, with its notice open and Retry possible",
@@ -440,7 +420,6 @@ pub(super) fn connection_drops_mid_turn(gate: &mut Gate) -> Result<(), String> {
         const COMMAND: &str = "sleep 8";
         const AWAY: &str = "15";
         let tag = format!("away{}", team_intern::nonce());
-        let before = gate.screen().assistant.join("\n");
         let how = gate.send(&format!(
             "{tag}: Run the shell command `{COMMAND}` and then reply with the single word: kept."
         ))?;
@@ -458,8 +437,8 @@ pub(super) fn connection_drops_mid_turn(gate: &mut Gate) -> Result<(), String> {
         let shown = gate.screen().brief();
         gate.note(format!("while disconnected: {shown}"));
         gate.said(
+            &tag,
             "kept",
-            &before,
             "the reply that finished while disconnected shows once the connection is back",
         )?;
         gate.wait_clean(
@@ -513,7 +492,6 @@ pub(super) fn model_stops_responding(gate: &mut Gate) -> Result<(), String> {
 fn stopped_and_retried(gate: &mut Gate, mode: &str) -> Result<(), String> {
     let tag = format!("{mode}{}", team_intern::nonce());
     gate.fault("model", &[mode, "50"])?;
-    let before = gate.screen().assistant.join("\n");
     let how = gate.send(&format!("{tag}: reply with the single word: back"))?;
     gate.note(format!("sent while the model only does {mode}: {how}"));
     let shown = gate.wait_clean(
@@ -536,7 +514,7 @@ fn stopped_and_retried(gate: &mut Gate, mode: &str) -> Result<(), String> {
     )?;
     gate.fault("model", &["ok"])?;
     gate.click("tray-error-retry")?;
-    gate.said("back", &before, "Retry gets the reply")
+    gate.said(&tag, "back", "Retry gets the reply")
 }
 
 /// Flow 20: an image sent to a model that cannot view images still gets a
@@ -576,7 +554,6 @@ pub(super) fn click_a_questions_option(gate: &mut Gate) -> Result<(), String> {
         let Some(picked) = options.get(1).cloned() else {
             return Err(gate.failure("the question has two options", &format!("{options:?}")));
         };
-        let before = gate.screen().assistant.join("\n");
         gate.click("question-send")?;
         let until = Instant::now() + Duration::from_secs(3);
         while Instant::now() < until {
@@ -590,8 +567,8 @@ pub(super) fn click_a_questions_option(gate: &mut Gate) -> Result<(), String> {
         )?;
         gate.click("question-option-1")?;
         gate.said(
+            &tag,
             &format!("You answered: {picked}"),
-            &before,
             "the model is given the option that was clicked",
         )
     })

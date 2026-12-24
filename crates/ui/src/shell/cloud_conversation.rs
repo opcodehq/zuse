@@ -1785,6 +1785,40 @@ impl CloudConversation {
         }));
     }
 }
+/// What the agent said after the user's latest message holding `tag`, up to
+/// the next message of the user; `None` while the message does not show.
+#[cfg(test)]
+pub(super) fn reply_after(
+    transcript: &[zuse_model::SessionMessageEntry],
+    tag: &str,
+) -> Option<String> {
+    let texts = |entry: &zuse_model::SessionMessageEntry| {
+        entry
+            .parts
+            .iter()
+            .filter_map(|part| match part {
+                zuse_model::MessagePart::Text { text, .. } => Some(text.trim().to_owned()),
+                _ => None,
+            })
+            .filter(|text| !text.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let message = transcript.iter().rposition(|entry| {
+        entry.role == zuse_model::MessageRole::User && texts(entry).contains(tag)
+    })?;
+    Some(
+        transcript[message + 1..]
+            .iter()
+            .take_while(|entry| entry.role != zuse_model::MessageRole::User)
+            .filter(|entry| entry.role == zuse_model::MessageRole::Assistant)
+            .map(texts)
+            .filter(|text| !text.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n"),
+    )
+}
+
 /// What the desktop release gate (`super::release_gate`) reads of a cloud
 /// chat: what the user sees, not the engine's own answers.
 #[cfg(all(test, feature = "release-gate"))]
@@ -1795,29 +1829,6 @@ impl CloudConversation {
         self.connection_notice(cx).map(|notice| match notice {
             notice => (notice.offers_reconnect(), notice.text().to_string()),
         })
-    }
-    /// The agent's text reply to the latest message, once there is one.
-    pub(super) fn gate_reply(&self, cx: &App) -> Option<String> {
-        let transcript = &self.state.read(cx).transcript;
-        if !latest_message_answered(transcript) {
-            return None;
-        }
-        let last_user = transcript
-            .iter()
-            .rposition(|entry| entry.role == zuse_model::MessageRole::User)?;
-        Some(
-            transcript[last_user + 1..]
-                .iter()
-                .filter(|entry| entry.role == zuse_model::MessageRole::Assistant)
-                .flat_map(|entry| entry.parts.iter())
-                .filter_map(|part| match part {
-                    zuse_model::MessagePart::Text { text, .. } => Some(text.trim()),
-                    _ => None,
-                })
-                .filter(|text| !text.is_empty())
-                .collect::<Vec<_>>()
-                .join(" "),
-        )
     }
     /// Messages in the transcript, by role, for failure output.
     pub(super) fn gate_transcript_summary(&self, cx: &App) -> String {
@@ -2453,6 +2464,35 @@ mod tests {
         ));
         assert!(latest_message_settled(&transcript), "the error settles it");
         assert!(!latest_message_answered(&transcript), "but is no reply");
+    }
+
+    /// 2026-12-24: flow 3 took the reply on screen for the answer to a
+    /// message the conversation did not show yet, in every run.
+    #[test]
+    fn a_reply_is_what_the_agent_said_after_its_own_message() {
+        let entry = |role, text: &str| zuse_model::SessionMessageEntry {
+            id: text.into(),
+            role,
+            parts: vec![zuse_model::MessagePart::Text {
+                id: "t".into(),
+                text: text.into(),
+            }],
+            created_at: 0,
+            device_id: "runtime".into(),
+            status: Some(zuse_model::MessageStatus::Complete),
+            continuation_of: None,
+            duration_ms: None,
+        };
+        use zuse_model::MessageRole::{Assistant, User};
+        let mut transcript = vec![entry(User, "first"), entry(Assistant, "e2e-ok")];
+        assert_eq!(reply_after(&transcript, "second"), None, "not shown yet");
+        transcript.push(entry(User, "say second"));
+        assert_eq!(reply_after(&transcript, "second").as_deref(), Some(""));
+        transcript.push(entry(Assistant, "again"));
+        transcript.push(entry(User, "third"));
+        transcript.push(entry(Assistant, "later"));
+        assert_eq!(reply_after(&transcript, "second").as_deref(), Some("again"));
+        assert_eq!(reply_after(&transcript, "first").as_deref(), Some("e2e-ok"));
     }
     fn initialize(cx: &mut App) {
         gpui_base::init(cx);

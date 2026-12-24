@@ -55,6 +55,8 @@ export function readRecords(value: unknown): Records | null {
 
 /** What a code says to a person, with the code: every failed or waiting message shows both, and its reference. */
 export const codeWords = (code: string) => `${CODES[code]?.text ?? "Something went wrong."} (${code})`;
+/** Said under a message that ran on the chat's own settings, whatever word its record gives. Nothing failed: no code, no reference. */
+export const SETTINGS_KEPT = CODES["settings-kept"]!.text;
 /** The reference a person can quote for a message: the first 40 bits of its id's SHA-256, as on the server and the computer. */
 export async function referenceOf(messageId: string) {
   const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(messageId)));
@@ -81,10 +83,25 @@ export const needsPerson = (records: MessageRecord[]) => records.find(record => 
 export const queuedRecords = (records: MessageRecord[]) => records.filter(record => record.state === "held" && record.intent === "queue")
   .sort((a, b) => (a.position ?? Infinity) - (b.position ?? Infinity) || a.acceptedAt - b.acceptedAt);
 
+/**
+ * What Interns, their worker threads and computers send by themselves (`origin` of crates/protocol/src/messages.rs).
+ * Nobody wrote it, so it is no queue row and nobody is asked about it. Any other origin, also an unknown one or
+ * none, is shown.
+ */
+const INTERNAL = ["report", "own-thread", "self-started"];
+export const isInternal = (record: MessageRecord) => INTERNAL.includes(record.origin ?? "");
+/** The waiting messages a person sees in the queue. */
+export const listedRecords = (records: MessageRecord[]) => queuedRecords(records).filter(record => !isInternal(record));
+/** Where the server's queue, which counts the hidden messages too, holds the message listed at `index`. */
+export const queuePlace = (records: MessageRecord[], index: number) => {
+  const target = listedRecords(records)[index];
+  return target ? queuedRecords(records).indexOf(target) : index;
+};
+
 export interface Notice { messageId: string; title: string; subtitle?: string; retry: boolean; failed: boolean; code: string }
 /** The newest message that ended failed or interrupted with nobody having dealt with it. */
 export function notice(records: MessageRecord[]): Notice | null {
-  const record = records.filter(item => item.noticeOpen).sort((a, b) => b.acceptedAt - a.acceptedAt)[0];
+  const record = records.filter(item => item.noticeOpen && !isInternal(item)).sort((a, b) => b.acceptedAt - a.acceptedAt)[0];
   if (!record) return null;
   const wording = failureWording(failureClass(record.outcomeCode));
   const failed = record.state === "failed";
