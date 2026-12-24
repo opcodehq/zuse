@@ -266,6 +266,7 @@ zuse-engine = { workspace = true, features = ["test-support"] }
 tokio = { workspace = true, features = ["test-util"] }
 zuse-mcp.workspace = true
 rcgen = "0.14"
+rusqlite = { workspace = true, features = ["backup"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 zuse-serve.workspace = true
 gpui = { workspace = true, features = ["test-support"] }

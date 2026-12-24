@@ -299,19 +299,57 @@ impl Drop for Session {
 }
 
 /// Copy an app's data for the next start of it. This process still holds the
-/// stopped engine's lock, so a second start in it needs its own folder.
+/// stopped engine's lock, so a second start in it needs its own folder. A quit
+/// app's stores closed with its process; here they may still be closing, which
+/// moves saved rows between a store's files and removes some of them. So SQLite
+/// copies a store itself, with every saved row, and never file by file.
 fn copy_data(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
-    for entry in std::fs::read_dir(from)? {
+    let named = |path: &std::path::Path, error: std::io::Error| {
+        std::io::Error::new(error.kind(), format!("{}: {error}", path.display()))
+    };
+    for entry in std::fs::read_dir(from).map_err(|error| named(from, error))? {
         let entry = entry?;
-        let (kind, to) = (entry.file_type()?, to.join(entry.file_name()));
+        let (from, to) = (entry.path(), to.join(entry.file_name()));
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let kind = entry.file_type()?;
         if kind.is_dir() {
             std::fs::create_dir_all(&to)?;
-            copy_data(&entry.path(), &to)?;
-        } else if kind.is_file() && !entry.file_name().to_string_lossy().ends_with(".lock") {
-            std::fs::copy(entry.path(), &to)?;
+            copy_data(&from, &to)?;
+        } else if kind.is_file()
+            && ![".lock", "-wal", "-shm", "-journal"]
+                .iter()
+                .any(|end| name.ends_with(end))
+        {
+            if is_store(&from).map_err(|error| named(&from, error))? {
+                copy_store(&from, &to)
+                    .map_err(|error| named(&from, std::io::Error::other(error)))?;
+            } else {
+                std::fs::copy(&from, &to).map_err(|error| named(&from, error))?;
+            }
         }
     }
     Ok(())
+}
+
+/// Whether `path` is an SQLite database, by its first bytes.
+fn is_store(path: &std::path::Path) -> std::io::Result<bool> {
+    use std::io::Read;
+    let mut start = Vec::new();
+    std::fs::File::open(path)?
+        .take(16)
+        .read_to_end(&mut start)?;
+    Ok(start == b"SQLite format 3\0")
+}
+
+fn copy_store(from: &std::path::Path, to: &std::path::Path) -> rusqlite::Result<()> {
+    let from = rusqlite::Connection::open(from)?;
+    from.busy_timeout(Duration::from_secs(5))?;
+    let mut to = rusqlite::Connection::open(to)?;
+    rusqlite::backup::Backup::new(&from, &mut to)?.run_to_completion(
+        i32::MAX,
+        Duration::from_millis(1),
+        None,
+    )
 }
 
 /// Start the app over `data_dir`, as opening it does.
@@ -663,7 +701,8 @@ impl Gate<'_> {
     }
 
     /// Quit the app and open it again on the data it left: nothing of the old
-    /// one's state is in memory.
+    /// one's state is in memory. It is open again whatever went wrong on the
+    /// way, so what the flow made can still be deleted, and the failure told.
     pub(super) fn restart_app(&mut self) -> Result<(), String> {
         let state = self.state.clone();
         let engine = self.cx.update(|_, cx| state.read(cx).engine().cloned());
@@ -675,23 +714,30 @@ impl Gate<'_> {
         // one event feed from the next.
         let account = std::path::Path::new("account");
         let login = account.join("session.json");
-        std::fs::create_dir_all(data.path().join(account))
+        let moved = std::fs::create_dir_all(data.path().join(account))
             .and_then(|()| std::fs::rename(self.data.path().join(&login), data.path().join(&login)))
-            .map_err(|error| format!("moving the sign-in: {error}"))?;
-        if let Some(engine) = engine {
+            .map_err(|error| format!("moving the sign-in: {error}"));
+        let stopped = engine.map_or(Ok(()), |engine| {
             self.runtime
                 .block_on(async {
                     tokio::time::timeout(Duration::from_secs(20), engine.shutdown()).await
                 })
-                .map_err(|_| "the engine did not stop within 20 s".to_owned())?;
-        }
-        copy_data(self.data.path(), data.path())
-            .map_err(|error| format!("copying the app's data: {error}"))?;
-        self.session = Session::open(target(), &self.runtime, data.path(), target().token()?)?;
+                .map(drop)
+                .map_err(|_| "the engine did not stop within 20 s".to_owned())
+        });
+        let copied = copy_data(self.data.path(), data.path())
+            .map_err(|error| format!("copying the app's data: {error}"));
+        let signed = target()
+            .token()
+            .and_then(|token| Session::open(target(), &self.runtime, data.path(), token))
+            .map(|session| self.session = session);
         let (state, shell, cx) = open_app(next, &self.runtime, data.path());
         self.data = data;
         (self.state, self.shell, self.cx) = (state, shell, cx);
         self.note("the app was quit and opened again");
+        if let Err(error) = moved.and(stopped).and(copied).and(signed) {
+            return Err(self.failure("the app is quit and opened again on its data", &error));
+        }
         self.signed_in()
     }
 
@@ -1137,4 +1183,52 @@ fn flow_26_stop_with_a_message_waiting(cx: &mut TestAppContext) {
         cx,
         faults::stop_with_a_message_waiting,
     );
+}
+
+/// The stopped engine closes its stores a moment after it stopped: they fold
+/// up while they are copied, and what they held is in the copy all the same.
+#[test]
+fn stores_that_close_while_they_are_copied_are_copied_whole() {
+    use std::sync::atomic::{AtomicBool, AtomicI64, Ordering::SeqCst};
+    let old = tempfile::tempdir().unwrap();
+    let path = old.path().join("docs.sqlite3");
+    let open = |path: &std::path::Path| {
+        let store = rusqlite::Connection::open(path).unwrap();
+        store.busy_timeout(Duration::from_secs(5)).unwrap();
+        store
+    };
+    open(&path)
+        .execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE docs(id INTEGER PRIMARY KEY);")
+        .unwrap();
+    let (saved, over) = (AtomicI64::new(0), AtomicBool::new(false));
+    let failed = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            while !over.load(SeqCst) {
+                let store = open(&path);
+                store
+                    .execute("INSERT INTO docs DEFAULT VALUES", [])
+                    .unwrap();
+                saved.fetch_add(1, SeqCst);
+            }
+        });
+        let failed = (0..200).find_map(|round| {
+            let next = tempfile::tempdir().unwrap();
+            let before = saved.load(SeqCst);
+            if let Err(error) = copy_data(old.path(), next.path()) {
+                return Some(format!("copy {round}: {error}"));
+            }
+            let docs = open(&next.path().join("docs.sqlite3")).query_row(
+                "SELECT count(*) FROM docs",
+                [],
+                |row| row.get::<_, i64>(0),
+            );
+            match docs {
+                Ok(docs) if docs >= before => None,
+                docs => Some(format!("copy {round}: {docs:?} of {before} saved")),
+            }
+        });
+        over.store(true, SeqCst);
+        failed
+    });
+    assert_eq!(failed, None);
 }
