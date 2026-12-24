@@ -866,6 +866,7 @@ async fn a_mark_an_earlier_version_left_on_a_stopped_message_refuses_nothing() {
         let identity = RunIdentity {
             chat_id: "chat-a".into(),
             message_id: message.into(),
+            answers: vec![],
         };
         let request = RunRequest {
             prompt: prompt.into(),
