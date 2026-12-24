@@ -265,6 +265,27 @@ pub fn list_row(
     description: impl Into<SharedString>,
     trailing: Option<AnyElement>,
 ) -> Div {
+    row(first, leading, title, description, trailing, false)
+}
+
+/// A [`list_row`] whose description may take more than one line.
+pub fn wrapping_row(
+    first: bool,
+    title: impl Into<SharedString>,
+    description: impl Into<SharedString>,
+    trailing: Option<AnyElement>,
+) -> Div {
+    row(first, None, title, description, trailing, true)
+}
+
+fn row(
+    first: bool,
+    leading: Option<AnyElement>,
+    title: impl Into<SharedString>,
+    description: impl Into<SharedString>,
+    trailing: Option<AnyElement>,
+    wraps: bool,
+) -> Div {
     let description: SharedString = description.into();
     div()
         .w_full()
@@ -295,7 +316,7 @@ pub fn list_row(
                 .when(!description.is_empty(), |v| {
                     v.child(
                         div()
-                            .truncate()
+                            .when(!wraps, |v| v.truncate())
                             .text_size(px(12.))
                             .line_height(px(17.))
                             .text_color(muted())

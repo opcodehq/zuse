@@ -959,3 +959,75 @@ fn security_belongs_to_admins_and_a_required_sign_in_closes_the_page(cx: &mut Te
         })
         .unwrap();
 }
+#[gpui::test]
+fn an_export_keeps_the_filters_it_started_with_and_a_failed_read_can_be_retried(
+    cx: &mut TestAppContext,
+) {
+    cx.update(crate::initialize);
+    let window = cx.add_window(|window, cx| TeamCard::new(window, cx));
+    let asked = std::rc::Rc::new(std::cell::RefCell::new(
+        Vec::<(u64, &'static str, Value)>::new(),
+    ));
+    let log = asked.clone();
+    let card = window.root(cx).unwrap();
+    cx.update(|cx| {
+        cx.subscribe(&card, move |_, request: &Request, _| {
+            log.borrow_mut()
+                .push((request.id, request.method, request.params.clone()))
+        })
+        .detach()
+    });
+    let reply = |data: Value| json!({"accountId":"ada","organizationId":"team","data":data});
+    let last = || asked.borrow().last().cloned().unwrap();
+    window
+        .update(cx, |card, _, cx| {
+            card.owner = Some(("ada".into(), Some("team".into())));
+            card.workspaces_loaded = true;
+            card.workspaces = vec![json!({"id":"team","name":"Acme","role":"owner"})];
+            card.data = json!({"role":"owner"});
+            assert!(
+                card.security_section(cx).is_none(),
+                "nothing before the first answer"
+            );
+            card.load_security(false, cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let (id, ..) = last();
+    window
+        .update(cx, |card, _, cx| {
+            card.receive(id, Err("offline".into()), cx);
+            assert!(card.security_section(cx).is_some(), "the error shows");
+            card.load_security(true, cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let (id, ..) = last();
+    window
+        .update(cx, |card, _, cx| {
+            card.receive(id, Ok(reply(json!({"domains":[]}))), cx);
+            assert!(!card.security_failed(), "a later answer clears it");
+            card.export_log_of("ada", cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let (id, method, first) = last();
+    assert_eq!(method, methods::CLOUD_WORKSPACE_AUDIT_EXPORT);
+    window
+        .update(cx, |card, _, cx| {
+            card.filter_log_by("grace");
+            card.receive(
+                id,
+                Ok(reply(json!({"csv":"time,person\n","nextCursor":"5.2"}))),
+                cx,
+            );
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let (_, method, mut second) = last();
+    assert_eq!(method, methods::CLOUD_WORKSPACE_AUDIT_EXPORT);
+    assert_eq!(second["before"], "5.2");
+    second.as_object_mut().unwrap().remove("before");
+    assert_eq!(second, first, "the same person and the same time range");
+    assert_eq!(second["actor"], "ada");
+}

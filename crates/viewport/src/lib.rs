@@ -1791,8 +1791,10 @@ impl WorkspaceView {
                         .as_str()
                         .or(value["user"]["email"].as_str())
                         .map(str::to_owned);
+                    let email = value["user"]["email"].as_str().map(str::to_owned);
                     self.team_card.update(cx, |card, cx| {
                         card.set_account_name(name, cx);
+                        card.set_account_email(email);
                         card.set_owner(owner, cx)
                     });
                     self.update_cloud_account_catalog(changed, cx);

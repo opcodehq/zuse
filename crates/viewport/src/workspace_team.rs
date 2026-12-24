@@ -108,6 +108,7 @@ pub struct TeamCard {
     owner: Option<(String, Option<String>)>,
     /// The signed-in account's name, which labels its legacy personal workspace.
     account_name: Option<String>,
+    account_email: Option<String>,
     workspaces: Vec<Value>,
     workspaces_loaded: bool,
     incoming: incoming::Invitations,
@@ -171,7 +172,13 @@ impl TeamCard {
                     .await;
                 if this
                     .update(cx, |this, cx| {
-                        if this.selected_org().is_some() && this.pending.is_none() {
+                        if this.selected_org().is_none() || this.pending.is_some() {
+                            return;
+                        }
+                        if this.sso_blocked() {
+                            // Only the list says when the sign-in counts.
+                            this.request_list(cx);
+                        } else {
                             this.send(Kind::Team, methods::CLOUD_WORKSPACE_TEAM, json!({}), cx);
                         }
                     })
@@ -197,6 +204,7 @@ impl TeamCard {
         Self {
             owner: None,
             account_name: None,
+            account_email: None,
             workspaces: vec![],
             workspaces_loaded: false,
             incoming: Default::default(),
@@ -256,6 +264,10 @@ impl TeamCard {
             self.account_name = name;
             cx.notify();
         }
+    }
+    /// The signed-in account's address, named where someone must sign in again.
+    pub fn set_account_email(&mut self, email: Option<String>) {
+        self.account_email = email;
     }
     /// The host's shortcut for each switcher row, first row first.
     pub fn set_shortcuts(&mut self, shortcuts: Vec<String>, cx: &mut Context<Self>) {

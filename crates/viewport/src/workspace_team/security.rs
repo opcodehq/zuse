@@ -2,9 +2,7 @@
 //! domains, its identity provider, what is required of members, and the
 //! audit log as a page of its own. Also what someone sees whose workspace
 //! asks them to sign in through its identity provider first.
-use super::style::{
-    list_row, person, primary_with_glyph, secondary, section, small_primary, text_button,
-};
+use super::style::{list_row, person, secondary, section, small_primary, text_button};
 use super::*;
 use crate::cloud_settings::{kit, style as cs};
 use crate::onboarding::look;
@@ -14,6 +12,8 @@ use crate::onboarding::look;
 enum Ask {
     Read,
     Change,
+    /// Checks the DNS record of the domain at this place in the list.
+    Verify(usize),
     AddDomain,
     Setup,
     SignIn,
@@ -29,6 +29,7 @@ const RANGES: [(i64, &str); 4] = [
     (90, "Last 90 days"),
     (0, "Any time"),
 ];
+const DEFAULT_DAYS: i64 = 30;
 const DAY_MS: i64 = 86_400_000;
 
 struct Log {
@@ -39,8 +40,9 @@ struct Log {
     action: String,
     days: i64,
     loaded: bool,
-    /// Pages of the export collected so far.
+    /// Pages of the export collected so far, and the query they all share.
     csv: String,
+    export: Value,
 }
 
 impl Default for Log {
@@ -51,9 +53,10 @@ impl Default for Log {
             groups: vec![],
             actor: String::new(),
             action: String::new(),
-            days: 30,
+            days: DEFAULT_DAYS,
             loaded: false,
             csv: String::new(),
+            export: Value::Null,
         }
     }
 }
@@ -71,6 +74,27 @@ pub(super) struct Security {
     log: Log,
     /// Setup or sign-in continues in the browser: read again on return.
     away: bool,
+}
+
+impl Log {
+    /// Whether an empty list may be empty because of the filters.
+    fn filtered(&self) -> bool {
+        !self.actor.is_empty() || !self.action.is_empty() || !matches!(self.days, 0 | DEFAULT_DAYS)
+    }
+
+    fn query(&self) -> Value {
+        let mut query = json!({});
+        if !self.actor.is_empty() {
+            query["actor"] = json!(self.actor);
+        }
+        if !self.action.is_empty() {
+            query["action"] = json!(self.action);
+        }
+        if self.days > 0 {
+            query["from"] = json!(chrono::Utc::now().timestamp_millis() - self.days * DAY_MS);
+        }
+        query
+    }
 }
 
 impl Security {
@@ -94,16 +118,24 @@ impl Security {
     }
 }
 
-/// "OktaSAML" named "Okta" reads "Okta (SAML)".
+/// "OktaSAML" reads "Okta (SAML)", under the connection's own name if it has
+/// one. The web app's `connectionLabel` says the same.
 fn connection_label(connection: &Value) -> String {
     let kind = connection["type"].as_str().unwrap_or("");
     let protocol = ["SAML", "OIDC"]
         .into_iter()
         .find(|protocol| kind.ends_with(protocol));
+    let provider = match kind.strip_suffix(protocol.unwrap_or("")).unwrap_or(kind) {
+        "Azure" => "Microsoft Entra ID",
+        "Google" => "Google Workspace",
+        "ADFS" => "AD FS",
+        "" | "Generic" => "Identity provider",
+        other => other,
+    };
     let name = connection["name"]
         .as_str()
         .filter(|name| !name.is_empty())
-        .unwrap_or("Identity provider");
+        .unwrap_or(provider);
     match protocol {
         Some(protocol) => format!("{name} ({protocol})"),
         None => name.to_owned(),
@@ -131,6 +163,23 @@ fn require_blocked(security: &Security) -> Option<&'static str> {
     }
 }
 
+/// What the requirement's row says. `refused`: this owner's own session
+/// doesn't meet it.
+fn require_status(security: &Security, refused: bool) -> &'static str {
+    match require_blocked(security) {
+        Some(blocked) => blocked,
+        None if security.data["required"] != true => {
+            "Members on your domains must sign in through your identity provider."
+        }
+        None if refused => {
+            "You're not signed in with single sign-on, so cloud chats stay closed for you. Continue with single sign-on to open them."
+        }
+        None => {
+            "Members on your domains sign in through your identity provider. Owners can always open these settings."
+        }
+    }
+}
+
 fn actor_name(entry: &Value) -> String {
     entry["actorName"]
         .as_str()
@@ -140,7 +189,7 @@ fn actor_name(entry: &Value) -> String {
             if entry["actorId"].as_str().is_some_and(|id| !id.is_empty()) {
                 "Former member"
             } else {
-                "Identity provider"
+                "Automatic"
             },
         )
         .to_owned()
@@ -166,40 +215,11 @@ fn small(text: impl Into<SharedString>) -> Div {
         .child(text.into())
 }
 
-/// A title over a description that may wrap, then controls.
-fn wrapped_row(
-    title: impl Into<SharedString>,
-    description: impl Into<SharedString>,
-    trailing: impl IntoElement,
-) -> Div {
-    div()
-        .w_full()
-        .min_h(px(60.))
-        .px(px(14.))
-        .py(px(10.))
-        .flex()
-        .items_center()
-        .gap(px(12.))
-        .border_t_1()
-        .border_color(look::hairline())
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .gap(px(1.))
-                .child(
-                    div()
-                        .text_size(px(14.))
-                        .line_height(px(20.))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(look::text())
-                        .child(title.into()),
-                )
-                .child(small(description)),
-        )
-        .child(trailing)
+/// Dims a button that does nothing right now.
+fn quiet_unless(enabled: bool, button: Stateful<Div>) -> Stateful<Div> {
+    button.when(!enabled, |button| {
+        button.tab_index(-1).opacity(0.45).cursor_default()
+    })
 }
 
 /// The switch at the end of a row; it does nothing while `enabled` is false.
@@ -217,11 +237,18 @@ impl TeamCard {
     /// The workspace is open, but this session may not use it: its admins
     /// require single sign-on. Owners keep the page, to be able to fix it.
     pub(super) fn sso_blocked(&self) -> bool {
-        let Some(selected) = self.selected_org() else {
-            return false;
-        };
-        self.workspaces.iter().any(|row| {
-            row["id"] == selected && row["ssoRequired"] == true && row["role"] != "owner"
+        self.sso_refused(|role| role != "owner")
+    }
+
+    /// This session doesn't meet the open workspace's requirement, for
+    /// someone whose role there is one of `roles`.
+    fn sso_refused(&self, roles: fn(&str) -> bool) -> bool {
+        self.selected_org().is_some_and(|selected| {
+            self.workspaces.iter().any(|row| {
+                row["id"] == selected
+                    && row["ssoRequired"] == true
+                    && roles(row["role"].as_str().unwrap_or(""))
+            })
         })
     }
 
@@ -319,7 +346,11 @@ impl TeamCard {
         }
         let data = &value["data"];
         match ask {
-            Ask::Read | Ask::Change | Ask::AddDomain => {
+            Ask::Read | Ask::Change | Ask::Verify(_) | Ask::AddDomain => {
+                if self.security.data.is_null() {
+                    // The first read had failed.
+                    self.security.error = None;
+                }
                 if ask == Ask::AddDomain {
                     self.security.adding = false;
                 }
@@ -362,7 +393,7 @@ impl TeamCard {
                     .csv
                     .push_str(data["csv"].as_str().unwrap_or(""));
                 match data["nextCursor"].as_str() {
-                    Some(before) => self.export_page(Some(before.to_owned()), cx),
+                    Some(before) => self.export_page(Some(before), cx),
                     None => self.save_export(cx),
                 }
             }
@@ -453,7 +484,10 @@ impl TeamCard {
             "Chats and agents on members' own computers keep working.".into(),
         ];
         if self.security.data["signedInWithSso"] != true {
-            details.push("You're not signed in with single sign-on yourself. Use Test sign-in first to check that it works.".into());
+            details.push(
+                "To check first that it works, cancel and choose Continue with single sign-on."
+                    .into(),
+            );
         }
         self.dialog_surface = Surface::Page;
         self.confirmation = Some(Confirmation {
@@ -501,18 +535,26 @@ impl TeamCard {
             return None;
         }
         let security = &self.security;
+        if security.data.is_null() && security.error.is_none() {
+            // Nothing until the first answer, so rows never appear above ones
+            // already there.
+            return None;
+        }
         let free = !security.busy() && self.pending.is_none();
         let mut rows: Vec<AnyElement> = vec![];
         if security.data.is_object() {
             rows.push(
-                list_row(
+                look::wrapping_row(
                     true,
-                    None,
                     "Domains",
-                    "Prove your company owns its email domain.",
+                    "Prove your company owns its email domain. Single sign-on applies to addresses on it.",
                     Some(
-                        secondary("workspace-domain-add", "Add domain")
-                            .on_click(cx.listener(|this, _, _, cx| this.open_add_domain(cx)))
+                        quiet_unless(free, secondary("workspace-domain-add", "Add domain"))
+                            .when(free, |button| {
+                                button.on_click(
+                                    cx.listener(|this, _, _, cx| this.open_add_domain(cx)),
+                                )
+                            })
                             .into_any_element(),
                     ),
                 )
@@ -524,35 +566,37 @@ impl TeamCard {
             }
             rows.push(self.provider_row(free, cx));
             let required = security.data["required"] == true;
-            let blocked = require_blocked(security);
-            let enabled = free && blocked.is_none();
+            let enabled = free && require_blocked(security).is_none();
             rows.push(
-                wrapped_row(
+                look::wrapping_row(
+                    false,
                     "Require single sign-on",
-                    blocked.unwrap_or(if required {
-                        "Members on your domains sign in through your identity provider. Owners can always open these settings."
-                    } else {
-                        "Members on your domains must sign in through your identity provider."
-                    }),
-                    switch(
-                        "workspace-sso-required",
-                        "Require single sign-on",
-                        required,
-                        enabled,
-                    )
-                    .when(enabled, |toggle| {
-                        toggle.on_click(cx.listener(move |this, _, _, cx| {
-                            if required {
-                                this.save_security(json!({"required": false}), cx)
-                            } else {
-                                this.ask_require(cx)
-                            }
-                        }))
-                    }),
+                    require_status(security, self.sso_refused(|_| true)),
+                    Some(
+                        switch(
+                            "workspace-sso-required",
+                            "Require single sign-on",
+                            required,
+                            enabled,
+                        )
+                        .when(enabled, |toggle| {
+                            toggle.on_click(cx.listener(move |this, _, _, cx| {
+                                if required {
+                                    this.save_security(json!({"required": false}), cx)
+                                } else {
+                                    this.ask_require(cx)
+                                }
+                            }))
+                        })
+                        .into_any_element(),
+                    ),
                 )
                 .into_any_element(),
             );
             rows.push(self.join_row(free, cx));
+            if security.data["autoJoin"] == true {
+                rows.push(self.join_role_row(free, cx));
+            }
         }
         rows.push(
             list_row(
@@ -582,7 +626,17 @@ impl TeamCard {
                     .py(px(10.))
                     .border_t_1()
                     .border_color(look::hairline())
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
                     .child(look::error(error.clone()))
+                    .when(security.data.is_null(), |row| {
+                        row.child(
+                            text_button("workspace-security-retry", "Try again").on_click(
+                                cx.listener(|this, _, _, cx| this.load_security(true, cx)),
+                            ),
+                        )
+                    })
                     .into_any_element(),
             );
         }
@@ -602,31 +656,44 @@ impl TeamCard {
         let mut controls = div().flex_none().flex().items_center().gap(px(8.));
         if !verified {
             let id = id.clone();
+            let label = if self.security.asking(Ask::Verify(index)) {
+                "Verifying…"
+            } else {
+                "Verify"
+            };
             controls = controls.child(
-                secondary(("workspace-domain-verify", index), "Verify").when(free, |button| {
-                    button.on_click(cx.listener(move |this, _, _, cx| {
-                        this.ask(
-                            Ask::Change,
-                            methods::CLOUD_WORKSPACE_DOMAIN_VERIFY,
-                            json!({"domainId": id}),
-                            cx,
-                        )
-                    }))
-                }),
+                quiet_unless(free, secondary(("workspace-domain-verify", index), label)).when(
+                    free,
+                    |button| {
+                        button.on_click(cx.listener(move |this, _, _, cx| {
+                            this.ask(
+                                Ask::Verify(index),
+                                methods::CLOUD_WORKSPACE_DOMAIN_VERIFY,
+                                json!({"domainId": id}),
+                                cx,
+                            )
+                        }))
+                    },
+                ),
             );
         }
         let name = domain.clone();
         controls = controls.child(
-            text_button(("workspace-domain-remove", index), "Remove").when(free, |button| {
+            quiet_unless(
+                free,
+                text_button(("workspace-domain-remove", index), "Remove…"),
+            )
+            .when(free, |button| {
                 button.on_click(cx.listener(move |this, _, _, cx| {
                     this.ask_remove_domain(id.clone(), name.clone(), cx)
                 }))
             }),
         );
-        let mut out = div().w_full().child(wrapped_row(
+        let mut out = div().w_full().child(look::wrapping_row(
+            false,
             domain,
             domain_status(row["state"].as_str().unwrap_or("")),
-            controls,
+            Some(controls.into_any_element()),
         ));
         let record = &row["record"];
         if !verified && record.is_object() {
@@ -702,7 +769,9 @@ impl TeamCard {
             )
         };
         let enabled = free && (verified || !connection.is_null());
-        let label = if connection.is_null() {
+        let label = if security.asking(Ask::Setup) {
+            "Opening…"
+        } else if connection.is_null() {
             "Configure"
         } else {
             "Manage"
@@ -712,17 +781,30 @@ impl TeamCard {
             .flex()
             .items_center()
             .gap(px(8.))
-            .when(security.connected(), |row| {
-                row.child(
-                    text_button("workspace-sso-test", "Test sign-in").when(free, |button| {
-                        button.on_click(cx.listener(|this, _, _, cx| this.sign_in_with_sso(cx)))
-                    }),
-                )
-            })
+            .when(
+                security.connected() && security.data["signedInWithSso"] != true,
+                |row| {
+                    let label = if security.asking(Ask::SignIn) {
+                        "Opening your browser…"
+                    } else {
+                        "Continue with single sign-on"
+                    };
+                    row.child(
+                        quiet_unless(free, secondary("workspace-sso-continue", label)).when(
+                            free,
+                            |button| {
+                                button.on_click(
+                                    cx.listener(|this, _, _, cx| this.sign_in_with_sso(cx)),
+                                )
+                            },
+                        ),
+                    )
+                },
+            )
             .child(
-                secondary("workspace-sso-setup", label)
-                    .when(!enabled, |button| button.opacity(0.45).cursor_default())
-                    .when(enabled, |button| {
+                quiet_unless(enabled, secondary("workspace-sso-setup", label)).when(
+                    enabled,
+                    |button| {
                         button.on_click(cx.listener(|this, _, _, cx| {
                             this.ask(
                                 Ask::Setup,
@@ -731,49 +813,68 @@ impl TeamCard {
                                 cx,
                             )
                         }))
-                    }),
+                    },
+                ),
             );
-        wrapped_row("Identity provider", status, controls).into_any_element()
+        look::wrapping_row(
+            false,
+            "Identity provider",
+            status,
+            Some(controls.into_any_element()),
+        )
+        .into_any_element()
     }
 
     fn join_row(&self, free: bool, cx: &mut Context<Self>) -> AnyElement {
         let security = &self.security;
         let on = security.data["autoJoin"] == true;
-        let enabled = free && (on || !security.verified().is_empty());
-        let role = match security.data["defaultRole"].as_str() {
+        let possible = on || !security.verified().is_empty();
+        let enabled = free && possible;
+        let toggle = switch(
+            "workspace-sso-join",
+            "Let people on your domains join",
+            on,
+            enabled,
+        )
+        .when(enabled, |toggle| {
+            toggle.on_click(
+                cx.listener(move |this, _, _, cx| this.save_security(json!({"autoJoin": !on}), cx)),
+            )
+        });
+        look::wrapping_row(
+            false,
+            "Let people on your domains join",
+            if possible {
+                "Someone new becomes a member the first time they use single sign-on, without an invitation."
+            } else {
+                "Needs a verified domain."
+            },
+            Some(toggle.into_any_element()),
+        )
+        .into_any_element()
+    }
+
+    fn join_role_row(&self, free: bool, cx: &mut Context<Self>) -> AnyElement {
+        let role = match self.security.data["defaultRole"].as_str() {
             Some("developer") => "Developer",
             _ => "Member",
         };
-        let mut controls = div().flex_none().flex().items_center().gap(px(10.));
-        if on {
-            controls = controls.child(self.picker(
-                "workspace-join-role",
-                role.to_owned(),
-                vec![
-                    ("member".into(), "Member".into()),
-                    ("developer".into(), "Developer".into()),
-                ],
-                |this, value, cx| this.save_security(json!({"defaultRole": value}), cx),
-                cx,
-            ));
-        }
-        controls = controls.child(
-            switch(
-                "workspace-sso-join",
-                "Let people on your domains join",
-                on,
-                enabled,
-            )
-            .when(enabled, |toggle| {
-                toggle.on_click(cx.listener(move |this, _, _, cx| {
-                    this.save_security(json!({"autoJoin": !on}), cx)
-                }))
-            }),
+        let picker = self.picker(
+            "workspace-join-role",
+            role.to_owned(),
+            vec![
+                ("member".into(), "Member".into()),
+                ("developer".into(), "Developer".into()),
+            ],
+            free,
+            |this, value, cx| this.save_security(json!({"defaultRole": value}), cx),
+            cx,
         );
-        wrapped_row(
-            "Let people on your domains join",
-            "Someone new becomes a member the first time they use single sign-on, without an invitation.",
-            controls,
+        look::wrapping_row(
+            false,
+            "New people join as",
+            "You can change anyone's role later under Members.",
+            Some(picker),
         )
         .into_any_element()
     }
@@ -784,15 +885,21 @@ impl TeamCard {
         id: &'static str,
         current: String,
         choices: Vec<(String, String)>,
+        enabled: bool,
         choose: fn(&mut Self, String, &mut Context<Self>),
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let open = self.menu.as_deref() == Some(id);
+        let open = enabled && self.menu.as_deref() == Some(id);
         let mut select = div().relative().flex_none().child(
             kit::select_trigger(id, current.clone(), open)
                 .h(px(30.))
                 .text_size(px(13.))
-                .on_click(cx.listener(move |this, _, _, cx| this.toggle_menu(id.to_owned(), cx))),
+                .when(!enabled, |select| select.opacity(0.45).cursor_default())
+                .when(enabled, |select| {
+                    select.on_click(
+                        cx.listener(move |this, _, _, cx| this.toggle_menu(id.to_owned(), cx)),
+                    )
+                }),
         );
         if open {
             let mut menu = kit::menu_surface()
@@ -825,23 +932,8 @@ impl TeamCard {
 
     // The audit log.
 
-    fn log_query(&self) -> Value {
-        let log = &self.security.log;
-        let mut query = json!({});
-        if !log.actor.is_empty() {
-            query["actor"] = json!(log.actor);
-        }
-        if !log.action.is_empty() {
-            query["action"] = json!(log.action);
-        }
-        if log.days > 0 {
-            query["from"] = json!(chrono::Utc::now().timestamp_millis() - log.days * DAY_MS);
-        }
-        query
-    }
-
     fn load_log(&mut self, more: bool, cx: &mut Context<Self>) {
-        let mut query = self.log_query();
+        let mut query = self.security.log.query();
         query["limit"] = json!(50);
         if more {
             let Some(before) = self.security.log.next.clone() else {
@@ -852,8 +944,16 @@ impl TeamCard {
         self.ask(Ask::Audit(more), methods::CLOUD_WORKSPACE_AUDIT, query, cx);
     }
 
-    fn export_page(&mut self, before: Option<String>, cx: &mut Context<Self>) {
-        let mut query = self.log_query();
+    fn start_export(&mut self, cx: &mut Context<Self>) {
+        let log = &mut self.security.log;
+        log.csv.clear();
+        // Every page answers the same question, whatever is chosen meanwhile.
+        log.export = log.query();
+        self.export_page(None, cx)
+    }
+
+    fn export_page(&mut self, before: Option<&str>, cx: &mut Context<Self>) {
+        let mut query = self.security.log.export.clone();
         if let Some(before) = before {
             query["before"] = json!(before);
         }
@@ -945,7 +1045,19 @@ impl TeamCard {
             .iter()
             .find(|(days, _)| *days == log.days)
             .map_or("Any time", |(_, label)| *label);
-        let ready = !self.security.busy() && !log.entries.is_empty();
+        let free = !self.security.busy();
+        let ready = free && !log.entries.is_empty();
+        let export = secondary(
+            "workspace-audit-export",
+            if self.security.asking(Ask::Export) {
+                "Exporting…"
+            } else {
+                "Export CSV"
+            },
+        );
+        let export = quiet_unless(ready, export).when(ready, |button| {
+            button.on_click(cx.listener(|this, _, _, cx| this.start_export(cx)))
+        });
         let filters = div()
             .flex()
             .items_center()
@@ -954,6 +1066,7 @@ impl TeamCard {
                 "workspace-audit-person",
                 person_label,
                 people,
+                free,
                 |this, value, cx| {
                     this.security.log.actor = value;
                     this.load_log(false, cx)
@@ -964,6 +1077,7 @@ impl TeamCard {
                 "workspace-audit-activity",
                 group_label,
                 groups,
+                free,
                 |this, value, cx| {
                     this.security.log.action = value;
                     this.load_log(false, cx)
@@ -978,30 +1092,13 @@ impl TeamCard {
                         .iter()
                         .map(|(days, label)| (days.to_string(), (*label).to_owned()))
                         .collect(),
+                    free,
                     |this, value, cx| {
                         this.security.log.days = value.parse().unwrap_or(0);
                         this.load_log(false, cx)
                     },
                     cx,
                 ),
-            )
-            .child(div().flex_1())
-            .child(
-                secondary(
-                    "workspace-audit-export",
-                    if self.security.asking(Ask::Export) {
-                        "Exporting…"
-                    } else {
-                        "Export CSV"
-                    },
-                )
-                .when(!ready, |button| button.opacity(0.45).cursor_default())
-                .when(ready, |button| {
-                    button.on_click(cx.listener(|this, _, _, cx| {
-                        this.security.log.csv.clear();
-                        this.export_page(None, cx)
-                    }))
-                }),
             );
         let mut rows: Vec<AnyElement> = log
             .entries
@@ -1036,13 +1133,12 @@ impl TeamCard {
             })
             .collect();
         if rows.is_empty() {
-            let filtered = !log.actor.is_empty() || !log.action.is_empty() || log.days > 0;
             let text = if !log.loaded || matches!(self.security.request, Some((_, Ask::Audit(_)))) {
                 "Reading the latest entries…"
-            } else if filtered {
+            } else if log.filtered() {
                 "Nothing matches. Choose other filters to see more."
             } else {
-                "Sign-ins and changes to this workspace show up here."
+                "Nothing recorded yet. Sign-ins and changes to this workspace show up here."
             };
             rows.push(
                 div()
@@ -1075,35 +1171,84 @@ impl TeamCard {
             .flex()
             .flex_col()
             .gap(px(14.))
-            .child(
-                div()
-                    .flex()
-                    .child(text_button("workspace-audit-back", "‹ Workspace").on_click(
-                        cx.listener(|this, _, _, cx| {
-                            this.security.log_open = false;
-                            this.security.error = None;
-                            this.menu = None;
-                            this.load_security(false, cx);
-                            cx.notify();
-                        }),
-                    )),
-            )
+            .child(self.log_breadcrumb(cx))
             .child(section(
                 "Audit log",
-                None,
+                Some(export.into_any_element()),
                 look::note("Who signed in and what they changed. Entries are kept for a year."),
             ))
             .when_some(self.security.error.clone(), |page, error| {
-                page.child(look::error(error))
+                page.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(look::error(error))
+                        .child(
+                            text_button("workspace-audit-retry", "Try again")
+                                .on_click(cx.listener(|this, _, _, cx| this.load_log(false, cx))),
+                        ),
+                )
             })
             .child(filters)
             .child(look::card(rows))
     }
 
+    /// "‹ Workspace / Audit log", as on a plugin's page.
+    fn log_breadcrumb(&self, cx: &mut Context<Self>) -> Div {
+        div()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .h(px(28.))
+            .text_size(px(13.))
+            .child(
+                div()
+                    .id("workspace-audit-back")
+                    .role(Role::Button)
+                    .aria_label("Back to workspace settings")
+                    .tab_index(0)
+                    .h(px(28.))
+                    .ml(px(-6.))
+                    .pl(px(4.))
+                    .pr(px(8.))
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .rounded(px(7.))
+                    .cursor_pointer()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(look::muted())
+                    .hover(|v| v.bg(s::frame_bg()).text_color(look::text()))
+                    .child(
+                        crate::assets::icon("alt-arrow-left")
+                            .size(px(14.))
+                            .text_color(look::muted()),
+                    )
+                    .child("Workspace")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.security.log_open = false;
+                        this.security.error = None;
+                        this.menu = None;
+                        this.load_security(false, cx);
+                        cx.notify();
+                    })),
+            )
+            .child(div().text_color(look::muted().opacity(0.4)).child("/"))
+            .child(div().text_color(look::text()).child("Audit log"))
+    }
+
     /// In place of the page for someone who has to use single sign-on first.
     pub(super) fn sso_required_page(&self, cx: &mut Context<Self>) -> Div {
         let starting = self.security.asking(Ask::SignIn);
-        let body = "Sign in with your company's identity provider to open its cloud chats and settings. Chats on this computer keep working.";
+        let signed_in = self
+            .account_email
+            .as_ref()
+            .map(|email| format!(" You're signed in as {email}."))
+            .unwrap_or_default();
+        let body = format!(
+            "Sign in with your company's identity provider to open its cloud chats and settings.{signed_in} Chats on this computer keep working."
+        );
         let page = self.whole_page(
             super::style::avatar(
                 self.selected_id().unwrap_or("local"),
@@ -1112,7 +1257,7 @@ impl TeamCard {
             )
             .into_any_element(),
             &format!("{} requires single sign-on", self.current_name()),
-            body,
+            &body,
             Some(
                 small_primary(
                     "workspace-sso-continue",
@@ -1148,15 +1293,33 @@ impl TeamCard {
                     cx.stop_propagation();
                 }
             }))
-            .child(super::dialogs::heading(
-                "Add a domain",
-                "You'll get a DNS record to add where the domain is managed.",
-            ))
+            .child(
+                div()
+                    .flex()
+                    .items_start()
+                    .justify_between()
+                    .gap(px(12.))
+                    .child(super::dialogs::heading(
+                        "Add a domain",
+                        "You'll get a DNS record to add where the domain is managed.",
+                    ))
+                    .child(
+                        look::close_button("workspace-domain-close")
+                            .on_click(cx.listener(|this, _, _, cx| this.close_add_domain(cx))),
+                    ),
+            )
             .child(
                 div()
                     .flex()
                     .flex_col()
                     .gap(px(6.))
+                    .child(
+                        div()
+                            .text_size(px(13.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(look::text())
+                            .child("Domain"),
+                    )
                     .child(look::field().child(div().flex_1().min_w_0().child(self.domain.clone())))
                     .child(look::note(
                         "The part after @ in your company's addresses. Add each subdomain you use for email separately.",
@@ -1172,9 +1335,8 @@ impl TeamCard {
                             .on_click(cx.listener(|this, _, _, cx| this.close_add_domain(cx))),
                     )
                     .child(
-                        primary_with_glyph(
+                        small_primary(
                             "workspace-domain-confirm",
-                            "plus",
                             if saving { "Adding…" } else { "Add domain" },
                             enabled,
                         )
@@ -1185,5 +1347,72 @@ impl TeamCard {
                     ),
             );
         look::dialog("workspace-domain-scrim", window.viewport_size(), card)
+    }
+}
+
+#[cfg(test)]
+impl TeamCard {
+    pub(super) fn security_failed(&self) -> bool {
+        self.security.error.is_some()
+    }
+    pub(super) fn filter_log_by(&mut self, actor: &str) {
+        self.security.log.actor = actor.into();
+    }
+    pub(super) fn export_log_of(&mut self, actor: &str, cx: &mut Context<Self>) {
+        self.filter_log_by(actor);
+        self.start_export(cx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DEFAULT_DAYS, Log, Security, connection_label, require_status};
+    use serde_json::json;
+
+    #[test]
+    fn a_connection_reads_as_people_know_its_provider() {
+        for (name, kind, label) in [
+            ("Acme Okta", "OktaSAML", "Acme Okta (SAML)"),
+            ("", "OktaSAML", "Okta (SAML)"),
+            ("", "AzureSAML", "Microsoft Entra ID (SAML)"),
+            ("", "ADFSSAML", "AD FS (SAML)"),
+            ("", "GenericOIDC", "Identity provider (OIDC)"),
+            ("", "", "Identity provider"),
+        ] {
+            assert_eq!(
+                connection_label(&json!({"name": name, "type": kind})),
+                label
+            );
+        }
+    }
+
+    #[test]
+    fn the_first_look_at_an_empty_log_is_not_a_filters_doing() {
+        let mut log = Log::default();
+        assert!(!log.filtered());
+        assert!(log.query()["from"].is_i64());
+        log.days = 0;
+        assert!(!log.filtered());
+        assert_eq!(log.query(), json!({}));
+        log.days = 7;
+        assert!(log.filtered());
+        log.days = DEFAULT_DAYS;
+        log.actor = "ada".into();
+        assert!(log.filtered());
+    }
+
+    #[test]
+    fn the_requirement_says_what_it_means_for_the_person_reading_it() {
+        let mut security = Security {
+            data: json!({"required": true, "domains": [{"domain": "acme.example", "state": "verified"}]}),
+            ..Default::default()
+        };
+        assert!(require_status(&security, false).contains("Owners can always open"));
+        assert!(require_status(&security, true).contains("cloud chats stay closed"));
+        security.data["required"] = json!(false);
+        assert_eq!(
+            require_status(&security, false),
+            "Needs an active identity provider."
+        );
     }
 }
