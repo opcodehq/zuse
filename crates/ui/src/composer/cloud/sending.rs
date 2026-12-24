@@ -551,9 +551,8 @@ impl Composer {
         let folder = draft_disk::folder_of(take);
         let handed = match (route, route.outbox_send(message), &folder) {
             (Route::Cloud(target), Some(send), Some(folder)) => {
-                let into = folder.clone();
-                let written = executor
-                    .spawn(async move { draft_disk::becomes_message(&into, send) })
+                let written = cx
+                    .update(|cx| draft_disk::becomes_message(folder, send, cx))
                     .await;
                 match written {
                     Ok(send) => crate::submit::hand_to_outbox(&target.controller, &executor, &send)
@@ -561,7 +560,7 @@ impl Composer {
                         .map(|()| Taken::default()),
                     Err(error) => {
                         tracing::error!(message_id = %message.id, %error, "a message could not be written before sending");
-                        Err("This message couldn't be saved on this device. Free up disk space, then send it again.".to_owned())
+                        Err(zuse_protocol::methods::outbox::unsaved(&error))
                     }
                 }
             }
@@ -575,9 +574,7 @@ impl Composer {
             }
             Err(reason) => {
                 if let Some(folder) = folder.filter(|_| route.is_cloud()) {
-                    executor
-                        .spawn(async move { draft_disk::stays_draft(&folder) })
-                        .await;
+                    cx.update(|cx| draft_disk::stays_draft(folder, cx)).await;
                 }
                 if this.upgrade().is_none() {
                     cx.update(|cx| draft_disk::left(take, cx));

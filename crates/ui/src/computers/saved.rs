@@ -468,7 +468,7 @@ pub(crate) fn write(root: &Path, bytes: &[u8]) -> anyhow::Result<()> {
         bytes.len() as u64 <= MAX_BYTES,
         "Saved computer registry is too large"
     );
-    write_private(root, FILE, bytes)
+    Ok(write_private(root, FILE, bytes)?)
 }
 fn transcript_name(key: &str) -> String {
     format!("{:x}.json", Sha256::digest(key.as_bytes()))
@@ -494,12 +494,16 @@ pub(crate) fn write_transcript(root: &Path, key: &str, cached: &CachedChat) -> a
         bytes.len() as u64 <= MAX_TRANSCRIPT_BYTES,
         "Cached chat is too large"
     );
-    write_private(&root.join(TRANSCRIPTS), &transcript_name(key), &bytes)
+    Ok(write_private(
+        &root.join(TRANSCRIPTS),
+        &transcript_name(key),
+        &bytes,
+    )?)
 }
 pub(crate) fn remove_transcript(root: &Path, key: &str) {
     let _ = std::fs::remove_file(root.join(TRANSCRIPTS).join(transcript_name(key)));
 }
-pub(crate) fn write_private(root: &Path, name: &str, bytes: &[u8]) -> anyhow::Result<()> {
+pub(crate) fn write_private(root: &Path, name: &str, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     std::fs::create_dir_all(root)?;
     let mut temporary = tempfile::NamedTempFile::new_in(root)?;

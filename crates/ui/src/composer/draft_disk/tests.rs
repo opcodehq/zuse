@@ -717,8 +717,16 @@ fn message(id: &str) -> outbox::Send {
 
 /// The draft in `folder` becomes a message, as `change` number `sequence`.
 fn become_message(folder: &Path, sequence: u64, shared: &Shared) -> std::io::Result<()> {
-    let _ = (sequence, shared);
-    becomes_message(folder, message("m1")).map(|_| ())
+    let mut send = message("m1");
+    let change = Change {
+        folder: folder.to_owned(),
+        sequence,
+        what: What::Message {
+            from: send_from(folder, &mut send),
+            send: Box::new(send),
+        },
+    };
+    change.run(shared)
 }
 
 /// A send whose folder an earlier change was still to remove was refused, and

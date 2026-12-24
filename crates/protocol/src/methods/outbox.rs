@@ -159,10 +159,40 @@ pub const FILE_REFUSED: &str = "outbox_file_refused";
 pub const FILE_TOO_LARGE: &str = "outbox_file_too_large";
 pub const FILE_UNREADABLE: &str = "outbox_file_unreadable";
 
+/// What the person reads when a message could not be written on this device,
+/// with `error` on a line of its own. Only a full disk asks for space.
+pub fn unsaved(error: &(dyn std::error::Error + 'static)) -> String {
+    use std::io::ErrorKind::{QuotaExceeded, StorageFull};
+    let full = std::iter::successors(Some(error), |error| error.source()).any(|error| {
+        let kind = error.downcast_ref::<std::io::Error>().map(|e| e.kind());
+        matches!(kind, Some(StorageFull | QuotaExceeded))
+            // The outbox's database says it in words.
+            || error.to_string().contains("database or disk is full")
+    });
+    let next = if full {
+        "Free up disk space, then send it again."
+    } else {
+        "Send it again."
+    };
+    format!("This message couldn't be saved on this device. {next}\n{error}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::messages::{Content, Intent, RefusalReason};
+
+    #[test]
+    fn only_a_full_disk_asks_for_disk_space() {
+        use std::io::{Error, ErrorKind};
+        let full = unsaved(&Error::from(ErrorKind::StorageFull));
+        assert!(full.contains("Free up disk space"), "{full}");
+        let gone = unsaved(&Error::other("no such folder"));
+        assert_eq!(
+            gone,
+            "This message couldn't be saved on this device. Send it again.\nno such folder"
+        );
+    }
 
     #[test]
     fn a_row_reads_back_with_its_state() {
