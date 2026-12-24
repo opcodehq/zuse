@@ -13,7 +13,7 @@ import { deleteAttachments, loadAttachments } from "../attachmentStore";
 import { cloudParams, openCloud } from "../cloudTarget";
 import { digest, startProgress, uploadFiles } from "../cloudUpload";
 import type { QueuedMessage } from "../queueEdit";
-import { onItsWay, queuedRecords, referenceOf, type Content, type Reply, type SettingsPick, type Verb } from "./contract";
+import { SETTINGS_KEPT, onItsWay, queuedRecords, referenceOf, type Content, type Reply, type SettingsPick, type Verb } from "./contract";
 import { Outbox, OUTBOX, type Port, type Row, type View } from "./outbox";
 
 export type { Row } from "./outbox";
@@ -154,16 +154,17 @@ export function pendingEntries(chatId: string): SessionMessageEntry[] {
     ...conversation(chatId).sending.filter(row => !known.has(row.messageId)).map(row => ({ id: row.messageId, text: row.content.text, at: row.createdAt })),
   ].map(row => ({ id: row.id, role: "user", createdAt: row.at, deviceId: "", parts: [{ kind: "text", id: "t0", text: row.text }] }));
 }
+/** What is said under a message that ran on the chat's own settings instead of those it named. */
+export const settingsKept = (chatId: string, messageId: string) => (conversation(chatId).records.find(record => record.messageId === messageId)?.settingsKept ? SETTINGS_KEPT : null);
 /** The messages waiting for their turn or for a person. */
 export function queuedMessages(chatId: string): QueuedMessage[] {
-  const rows = (state.queue[chatId] ?? []) as QueuedMessage[];
   return queuedRecords(conversation(chatId).records).map(record => {
-    const id = record.queueId ?? record.messageId;
     const input = record.input as Content;
     return {
-      id, messageId: record.messageId, text: record.input.text, revision: record.revision, heldReason: record.heldReason,
+      id: record.queueId ?? record.messageId, messageId: record.messageId, text: record.input.text, revision: record.revision, heldReason: record.heldReason,
       attachments: [...(input.computerFiles ?? []), ...input.attachments.map(asset => String(asset.originalName ?? ""))],
-      deliveryGate: record.heldReason === "being-edited" ? rows.find(row => row.id === id)?.deliveryGate ?? { kind: "editing" } : null,
+      // An act wins over the edit an older app holds it for, so nothing blocks a row here.
+      deliveryGate: null,
     };
   });
 }

@@ -144,9 +144,10 @@ export class Outbox {
     }
     this.edit(row.messageId, null);
     // Until a read brings the record, the receipt and the row say all of it.
-    if (answer.revision > (chat.records.get(row.messageId)?.revision ?? -1)) chat.records.set(row.messageId, { ...answer, origin: "app", intent: row.intent === "queue" || (row.intent === "join-turn" && row.content.attachments.length) ? "queue" : "run", sessionId: row.conversation, waitingForPerson: false, noticeOpen: false, canRetry: false, acceptedAt: row.createdAt, input: { ...row.content, ...(row.settings ? { runSelection: row.settings } : {}) } as MessageRecord["input"] });
-    // An accepted message's settings are the conversation's from then on.
-    if (row.settings && chat.settings) chat.settings = { ...chat.settings, settings: row.settings as SettingsView["settings"] };
+    // Its settings are the conversation's from then on, unless the server kept the conversation's own.
+    const taken = answer.settingsKept ? null : row.settings;
+    if (answer.revision > (chat.records.get(row.messageId)?.revision ?? -1)) chat.records.set(row.messageId, { ...answer, origin: "app", intent: row.intent === "queue" || (row.intent === "join-turn" && row.content.attachments.length) ? "queue" : "run", sessionId: row.conversation, waitingForPerson: false, noticeOpen: false, canRetry: false, acceptedAt: row.createdAt, input: { ...row.content, ...(taken ? { runSelection: taken } : {}) } as MessageRecord["input"] });
+    if (taken && chat.settings) chat.settings = { ...chat.settings, settings: taken as SettingsView["settings"] };
     this.port.changed(row.conversation);
     void this.read(row.conversation);
   }

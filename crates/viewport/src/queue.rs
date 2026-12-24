@@ -378,6 +378,23 @@ mod tests {
         out
     }
 
+    /// A paired computer's queue enforces its edits: a row being edited
+    /// elsewhere takes no send, no matter who asks.
+    #[gpui::test]
+    fn a_paired_row_being_edited_stays_blocked(cx: &mut TestAppContext) {
+        let mut f = fixture(cx);
+        f.window
+            .update(cx, |view, window, cx| {
+                view.queue[1]["deliveryGate"] = json!({"kind":"editing"});
+                let row = view.queue[1].clone();
+                assert!(view.queued_primary_action(&row).is_none());
+                view.queue_action(QueueAction::Steer, &row, None, cx);
+                view.submit_composer(true, window, cx);
+            })
+            .unwrap();
+        assert!(mutations(&mut f).is_empty());
+    }
+
     /// On a paired computer too: a message with a file joins the turn.
     #[gpui::test]
     fn queue_shortcut_never_stops_the_turn(cx: &mut TestAppContext) {

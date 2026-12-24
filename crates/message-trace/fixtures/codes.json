@@ -196,5 +196,11 @@
   "class": "person",
   "retryable": false,
   "text": "You are signed out. Sign in to send this."
+ },
+ {
+  "code": "settings-kept",
+  "class": "person",
+  "retryable": false,
+  "text": "That model isn't available. This message ran on the chat's current one."
  }
 ]

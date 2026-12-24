@@ -32,7 +32,7 @@ Object.assign(world, { signedIn: true, org: "org_acme", subscribed: true, github
 const ACCOUNT = "user_ada";
 const row = (change: Row = {}) => ({ workspaceId: "ws1", chatId: "chat_c1", initialSessionId: "chat1", branch: "fix-cart", state: "provisioning", desiredState: "ready", statusCode: "", revision: 1, title: "Fix the cart total", projectId: "p-acme-storefront", createdAt: Date.now(), updatedAt: Date.now(), ...change });
 const sharing = { workspaceId: "ws1", revision: 1, audience: "private", permission: "view", canManage: true, yourPermission: "edit", workspaceName: "Acme", creator: { membershipId: "m1", displayName: "Ada Lovelace", email: "ada@acme.dev" }, grants: [{ membershipId: "m2", displayName: "Grace Hopper", email: "grace@acme.dev", permission: "view" }], candidates: [{ membershipId: "m3", displayName: "Alan Turing", email: "alan@acme.dev" }] };
-const server = { holdUploads: true, status: row(), revision: 1, messages: [] as Row[], held: null as string | null, refuse: null as Row | null, gone: null as Row | null, hang: false, settings: { sessionId: "chat1", revision: 1, settings: { harness: "codex", model: "gpt-5.5", reasoning: "high", modelOptions: {}, sandbox: "workspace-write", plan: false } }, fail: {} as Record<string, string | undefined>, create: null as string | null, sharing, queue: { items: [] as Row[], queuePaused: false, queueError: null as string | null } };
+const server = { holdUploads: true, status: row(), revision: 1, messages: [] as Row[], held: null as string | null, kept: null as string | null, refuse: null as Row | null, gone: null as Row | null, hang: false, settings: { sessionId: "chat1", revision: 1, settings: { harness: "codex", model: "gpt-5.5", reasoning: "high", modelOptions: {}, sandbox: "workspace-write", plan: false } }, fail: {} as Record<string, string | undefined>, create: null as string | null, sharing, queue: { items: [] as Row[], queuePaused: false, queueError: null as string | null } };
 const bound = (extra: Row) => ({ accountId: ACCOUNT, organizationId: "org_acme", ...extra });
 /** Writes a record the way the server does: every change gets the next revision. */
 const pieces = new Map<string, Row[]>();
@@ -60,9 +60,9 @@ world.extra = {
     if (server.refuse) return { refusal: server.refuse };
     const known = server.messages.find(item => item.messageId === messageId);
     if (known) return { receipt: receipt(known) };
-    if (settings) server.settings = { ...server.settings, revision: ++server.revision, settings: settings as typeof server.settings.settings };
+    if (settings && !server.kept) server.settings = { ...server.settings, revision: ++server.revision, settings: settings as typeof server.settings.settings };
     const state = server.held ? { state: "held", heldReason: server.held } : intent === "queue" ? { state: "held", intent: "queue", heldReason: "turn-running", position: 1 } : { state: "accepted" };
-    return { receipt: receipt(put(messageId, { ...state, input: content })) };
+    return { receipt: receipt(put(messageId, { ...state, input: content, ...(server.kept ? { settingsKept: server.kept } : {}) })) };
   },
   [MESSAGES.act]: (params: Row) => {
     const { verb, content } = params.act as { verb: string; content?: Row };

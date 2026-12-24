@@ -135,6 +135,11 @@ pub(crate) struct State {
     revision: Option<i64>,
     /// What the conversation runs with, as the last read said.
     settings: Option<RunSelection>,
+    /// The messages that ran on those instead of what they named.
+    settings_kept: std::collections::HashSet<String>,
+    /// What such a message sent from here named, until a read says what the
+    /// conversation kept: the picker then shows that.
+    not_adopted: Option<RunSelection>,
     read: Option<u64>,
     read_age: u32,
     /// Something changed while a read was in flight, or it said `more`.
@@ -486,6 +491,13 @@ impl WorkspaceView {
     /// Why a message about to run is held, when that needs a person.
     pub(crate) fn cloud_held_notice(&self) -> Option<String> {
         held_notice(self.cloud_records_of_selection())
+    }
+    /// What is said under `message` when it ran on the conversation's own
+    /// settings, not on those it named.
+    pub(crate) fn cloud_settings_kept(&self, message: &str) -> Option<&'static str> {
+        let messages = &self.cloud.messages;
+        (messages.session == self.cloud_session() && messages.settings_kept.contains(message))
+            .then_some(code::SETTINGS_KEPT.text)
     }
     /// Why the server does not let the open conversation be read.
     pub(crate) fn cloud_read_refused(&self) -> Option<String> {
@@ -944,6 +956,8 @@ impl WorkspaceView {
         messages.records.clear();
         messages.revision = None;
         messages.settings = None;
+        messages.settings_kept.clear();
+        messages.not_adopted = None;
         messages.read_again = false;
         messages.read_failed = false;
         messages.read_refused = None;
@@ -979,6 +993,9 @@ impl WorkspaceView {
             if Some(record.session_id.as_str()) != messages.session.as_deref() {
                 continue;
             }
+            if record.settings_kept.is_some() {
+                messages.settings_kept.insert(record.message_id.clone());
+            }
             messages
                 .records
                 .retain(|known| known.message_id != record.message_id);
@@ -997,12 +1014,47 @@ impl WorkspaceView {
             // Every read says whether the conversation's queue is paused.
             self.queue_paused = read.paused.is_some();
         }
+        self.show_kept_settings(cx);
         self.show_cloud_records();
         if let Some(session) = self.cloud.messages.session.clone() {
             self.queue_unconfirmed.remove(&session);
         }
         if std::mem::take(&mut self.cloud.messages.read_again) {
             self.request_cloud_records(cx);
+        }
+    }
+    /// A message sent from here ran on the conversation's own model: the
+    /// picker shows that one, unless the person has picked again since. The
+    /// computer's copy of the choice is saved with it, as for any pick.
+    fn show_kept_settings(&mut self, cx: &mut Context<Self>) {
+        let session = self.cloud_session();
+        let messages = &mut self.cloud.messages;
+        if messages.session != session || messages.settings.is_none() {
+            return;
+        }
+        let (Some(named), Some(own)) = (messages.not_adopted.take(), messages.settings.clone())
+        else {
+            return;
+        };
+        let harness = json!(named.harness);
+        let shown = self.current_model_config().is_some_and(|shown| {
+            json!(shown.provider) == harness
+                && shown.model.as_deref() == Some(named.model.as_str())
+                && shown.reasoning == named.reasoning
+                && shown.model_options == named.model_options
+        });
+        let harness = json!(own.harness);
+        let provider = self
+            .composer_providers()
+            .iter()
+            .position(|provider| provider["id"] == harness);
+        if let (true, Some(provider)) = (shown, provider) {
+            self.provider_index = provider;
+            self.model = Some(own.model);
+            self.reasoning = own.reasoning;
+            self.model_options = own.model_options;
+            self.model_choices_changed(cx);
+            self.configure_reasoning_slider(cx);
         }
     }
     /// Remove the messages shown from the records: the transcript's own
@@ -1027,10 +1079,9 @@ impl WorkspaceView {
                 .map(|record| {
                     let mut row = json!({"id":record.message_id,"text":record.input.text,"revision":record.revision,"attachments":file_paths(record)});
                     if let Some(reason) = record.held_reason.as_deref() {
+                        // An act wins over the edit an older app holds it
+                        // for, so no gate blocks a row here.
                         row["heldReason"] = json!(reason);
-                        if reason == held::BEING_EDITED {
-                            row["deliveryGate"] = json!({"kind":"editing"});
-                        }
                     }
                     row
                 })
@@ -1317,6 +1368,11 @@ impl WorkspaceView {
     fn cloud_message_accepted(&mut self, row: &Sending, receipt: &Receipt) {
         if self.cloud_session().as_deref() == Some(row.session.as_str()) {
             self.open_cloud_records(&row.session);
+            if receipt.settings_kept.is_some() {
+                let messages = &mut self.cloud.messages;
+                messages.settings_kept.insert(receipt.message_id.clone());
+                messages.not_adopted = row.submit.settings.clone();
+            }
         }
         // Where the server placed it, as far as a receipt says: the read
         // that follows says it for good.
