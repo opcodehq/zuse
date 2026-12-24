@@ -27,6 +27,9 @@ struct Agent {
     prompts: Arc<Mutex<Vec<String>>>,
     hold: Mutex<Option<Hold>>,
 }
+/// Prompts that make the agent behave badly.
+const NEVER_STARTS: &str = "never start";
+const TALKS_ON: &str = "talk on after a Stop";
 struct Hold {
     reached: mpsc::Sender<()>,
     go_on: mpsc::Receiver<()>,
@@ -63,9 +66,31 @@ impl Harness for Agent {
     async fn run(
         &self,
         request: RunRequest,
-        _controls: RunControls,
+        controls: RunControls,
     ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
         self.prompts.lock().unwrap().push(request.prompt.clone());
+        if request.prompt == NEVER_STARTS {
+            std::future::pending::<()>().await;
+        }
+        if request.prompt == TALKS_ON {
+            let text = |text: &str| Ok(AgentEvent::TextDelta { text: text.into() });
+            let stop = controls.interrupt.clone();
+            let rest =
+                futures::stream::once(async move { stop.cancelled().await }).flat_map(move |()| {
+                    futures::stream::iter([
+                        text("the rest"),
+                        Ok(AgentEvent::Done {
+                            status: DoneStatus::Interrupted,
+                            result: None,
+                            error: None,
+                            session_id: None,
+                        }),
+                    ])
+                });
+            return Ok(futures::stream::iter([text("the start")])
+                .chain(rest)
+                .boxed());
+        }
         Ok(futures::stream::iter(vec![
             Ok(AgentEvent::SessionStarted {
                 harness: HarnessId::Mock,
@@ -176,6 +201,23 @@ impl Rig {
     fn prompts(&self) -> Vec<String> {
         self.agent.prompts.lock().unwrap().clone()
     }
+    /// Everything the chat shows.
+    fn transcript(&self) -> String {
+        let entries = self.core.doc_host.open(CHAT).unwrap();
+        format!("{:?}", entries.writer().read_entries().unwrap())
+    }
+    /// Let the turn of `message` get as far as `until`, then stop it.
+    async fn stop_once(&self, message: &str, until: impl Fn(&Self) -> bool) {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !until(self) {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the turn got that far");
+        let stop = self.core.sessions.stop_admitted_message(CHAT, message);
+        stop.await.unwrap();
+    }
     /// How the turn of `message` ended, once it has.
     async fn ended(&self, message: &str) -> State {
         let over = || {
@@ -268,5 +310,38 @@ async fn a_stop_never_hits_a_later_attempt_at_its_message() {
     runtime.drain(CHAT).await.unwrap();
     assert_eq!(rig.ended("message-1").await, State::Completed);
     assert_eq!(rig.prompts(), ["again"]);
+    rig.core.shutdown().await;
+}
+
+/// An agent that is still starting is not waited for.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_ends_a_turn_whose_agent_never_gets_started() {
+    let rig = rig(None).await;
+    rig.admit("run-1", "message-1", NEVER_STARTS).await;
+    rig.core.chat_runtime.drain(CHAT).await.unwrap();
+    rig.stop_once("message-1", |rig| !rig.prompts().is_empty())
+        .await;
+    assert_eq!(rig.ended("message-1").await, State::Cancelled);
+    let shown = rig.transcript();
+    assert!(!shown.contains("Error"), "a Stop is no error: {shown}");
+
+    rig.admit("run-2", "message-2", "next").await;
+    rig.core.chat_runtime.drain(CHAT).await.unwrap();
+    assert_eq!(rig.ended("message-2").await, State::Completed);
+    rig.core.shutdown().await;
+}
+
+/// What an agent still says while it winds down is not shown.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn nothing_more_of_the_answer_appears_after_a_stop() {
+    let rig = rig(None).await;
+    rig.admit("run-1", "message-1", TALKS_ON).await;
+    rig.core.chat_runtime.drain(CHAT).await.unwrap();
+    rig.stop_once("message-1", |rig| rig.transcript().contains("the start"))
+        .await;
+    assert_eq!(rig.ended("message-1").await, State::Cancelled);
+    let shown = rig.transcript();
+    assert!(shown.contains("the start"), "{shown}");
+    assert!(!shown.contains("the rest"), "{shown}");
     rig.core.shutdown().await;
 }
