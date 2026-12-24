@@ -2017,9 +2017,20 @@ impl SessionsEngine {
             // it never runs on a runtime worker.
             let (store, chat) = (interns.clone(), chat_id.to_owned());
             let message = message_id.clone();
+            let engine = self.inner.clone();
             request = tokio::task::spawn_blocking(move || {
+                let continues = |cwd: &str, harness| {
+                    lock(&engine.runs).contains_key(&chat)
+                        || engine.resume_for_harness(&chat, cwd, harness).is_some()
+                };
                 store
-                    .prepare_message(&chat, harness_id, message.as_deref(), &mut request)
+                    .prepare_message_for(
+                        &chat,
+                        harness_id,
+                        message.as_deref(),
+                        &mut request,
+                        &continues,
+                    )
                     .map(|()| request)
             })
             .await

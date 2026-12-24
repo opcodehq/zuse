@@ -841,14 +841,26 @@ impl Interns {
     ) -> Result<()> {
         self.prepare_message(chat, harness, None, request)
     }
-    /// Adds what an Intern chat runs with to its message. `harness` is the one
-    /// the run would use when the request names none.
+    #[cfg(test)]
     pub fn prepare_message(
         &self,
         chat: &str,
         harness: zuse_protocol::HarnessId,
         message_id: Option<&str>,
         request: &mut zuse_protocol::RunRequest,
+    ) -> Result<()> {
+        self.prepare_message_for(chat, harness, message_id, request, &|_, _| true)
+    }
+    /// Adds what an Intern chat runs with to its message. `harness` is the one
+    /// the run would use when the request names none. `continues` says whether
+    /// that agent, in that folder, still has this chat's conversation.
+    pub fn prepare_message_for(
+        &self,
+        chat: &str,
+        harness: zuse_protocol::HarnessId,
+        message_id: Option<&str>,
+        request: &mut zuse_protocol::RunRequest,
+        continues: &dyn Fn(&str, zuse_protocol::HarnessId) -> bool,
     ) -> Result<()> {
         let attributed = zuse_protocol::presentation::intern_message::parse(&request.prompt)
             .map(|(sender, body)| (sender, body.to_owned()));
@@ -908,12 +920,13 @@ impl Interns {
                     request.prompt = turn;
                 }
                 let harness = request.harness.unwrap_or(harness);
-                self.prepare_coordinator_turn(
+                self.prepare_coordinator_turn_for(
                     &intern,
                     chat,
                     harness,
                     request,
                     attributed.is_none(),
+                    continues,
                 )?;
             } else if intern
                 .previous_coordinator_chats
