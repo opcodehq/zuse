@@ -20,7 +20,7 @@ export const CORRECTIONS_EMAIL = "hi@zuse.sh";
 
 /** Search-result description; kept under the ~160 characters engines display. */
 export function directoryMetaDescription(count: number): string {
-	return `Compare ${count} hosted cloud coding agents side by side on pricing, GitHub and PR support, self-hosting, BYO plans, and open source. Updated ${CHECKED_ON_LABEL}.`;
+	return `Compare ${count} cloud coding agents, workspaces and coding CLIs side by side on pricing, GitHub and PR support, self-hosting, your own plans and open source.`;
 }
 
 interface DirectoryFile {

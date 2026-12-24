@@ -1,0 +1,170 @@
+---
+title: "讓每個代理對話都在自己的 git worktree 中執行：Claude Code、Codex 或 Zuse"
+seoTitle: "並行程式設計代理的 Git Worktree：設定指南"
+description: "讓每個並行的 Claude Code、Codex 或其他代理擁有自己的 Git worktree 和分支。包含設定命令、應用程式內建選項、diff 審查和清理。"
+date: "2026-05-28"
+updated: "2026-12-21"
+category: "Guide"
+related: ["parallel-agents-without-collisions", "clean-up-agent-worktrees", "choose-where-agents-run"]
+timeToRead: "約 11 分鐘"
+authorName: "Zuse 團隊"
+authorRole: "產品筆記"
+authorAvatar: "/app-icon.png"
+labels:
+  [
+    { name: "Git", hex: "#84CC16" },
+    { name: "工作流", hex: "#38BDF8" },
+  ]
+faq:
+  - q: "對話開始後，我還能把它移進 worktree 嗎？"
+    a: "在 Codex 中可以：Handoff 能在 Local 和 Worktree 之間移動對話。在 Zuse 中不行：對話一旦建立，它的檢出目錄就固定了，所以請使用 Fork into new thread 或新建一個對話。"
+  - q: "worktree 能避免合併衝突嗎？"
+    a: "不能。每個代理在自己的檢出目錄中工作，但你仍然要自己 fetch、合併或 rebase 這些分支，所以重疊的修改會在合併時相遇。另外，如果某個分支已經在另一個 worktree 中檢出，Git 會拒絕再檢出它。"
+  - q: "需要把什麼加入 gitignore 嗎？"
+    a: "Claude Code 需要：預設情況下，它的 worktree 位於儲存庫內的 .claude/worktrees/ 下，請把這個資料夾加入 .gitignore，否則它會顯示為未追蹤。Codex 和 Zuse 預設在儲存庫外建立 worktree。"
+  - q: "同一個 Zuse 對話中的分頁會各自擁有 worktree 嗎？"
+    a: "不會。同一個對話中的會話分頁和側邊對話共享它的檢出目錄，當你希望第二個代理審查同一批檔案時，這正是你想要的。當工作需要自己的 worktree 時，請新建一個對話，或使用 Fork into new thread。"
+  - q: "怎樣避免遺留的代理 worktree 佔用磁碟空間？"
+    a: "在 Claude Code 中，未命名的會話在退出時如果 worktree 是乾淨的，就會移除它；命名會話則會先詢問。在 Codex 中，舊的託管 worktree 會在超過最近 15 個之後被清理。在 Zuse 中，歸檔一個已合併的對話會移除 Zuse 建立的 worktree（前提是沒有其他對話在使用它），同時保留對話記錄和分支；你也可以用 git worktree prune 手動清理遺留項。"
+  - q: "費用是多少？"
+    a: "Claude Code 需要 Pro、Max、Ultra、Team、Enterprise 或 Console 帳號，或 Amazon Bedrock 等第三方 API 服務商；免費的 Claude 方案不包含它。Codex 列出的 worktree 適用於每月 $20 的 ChatGPT Plus 及以上方案。Zuse 桌面應用程式在 Beta 期間免費，並且從不對模型 token 收費，但你仍然需要自己已經在付費的代理方案。"
+---
+
+要並行執行程式設計代理而不讓它們互相覆蓋，就給每個代理對話一個自己的 Git worktree 和分支。Claude Code 和 Codex 都能為自己的會話做到這一點，而 Zuse 可以為你選擇的任何代理做到這一點。
+
+如果你只用 Claude Code，就在各自的終端裡用 `claude --worktree <name>` 開始每個任務。每個會話都有自己的 worktree 和分支，對於只用一家廠商的並行工作來說這就夠了。如果你只用 Codex，在 ChatGPT 桌面應用程式的輸入框下方選擇 **Worktree**，或者用 `codex --worktree` 啟動 CLI。Codex 還能在你的主資料夾和 worktree 之間移動正在執行的對話，這一點 Zuse 做不到。當同一個儲存庫裡有來自不同廠商的代理，並且你想要隔離的工作區、在拉取要求前集中審查 diff，以及自動清理 worktree 時，選擇 Zuse：每個以 **Worktree** 開始的對話都有自己的資料夾和分支，所有代理共用一個 **Diff** 檢視，歸檔已合併的對話會移除其 worktree，這樣遺留的檢出目錄就不會佔用你的磁碟。你還可以把對話交給另一個代理，在同一分支上繼續。worktree 讓代理在工作時彼此分開；每個分支仍然要由你自己合併。我們是 Zuse 的開發者。
+
+## 該用哪一個
+
+| 情況 | 選擇 | 原因 |
+| --- | --- | --- |
+| 你只用 Claude Code，而且習慣在終端裡工作 | `claude --worktree <name>`，每個任務一個終端 | 每次執行都有自己的 worktree 和分支。未命名會話退出時，乾淨的 worktree 會被移除；命名會話會先詢問。 |
+| 你只用 Codex，而且喜歡桌面應用程式 | ChatGPT 桌面應用程式中的 **Worktree**，或 CLI 中的 `codex --worktree` | 多個 Codex 對話可以在同一個專案中執行而互不干擾，diff 面板可以提交、推送並開啟拉取要求。 |
+| 你想在主資料夾和 worktree 之間移動正在執行的對話 | Codex | Handoff 能在 Local 和 Worktree 之間移動對話。Zuse 對話一旦建立，其檢出目錄就固定了。 |
+| 一個任務需要並行的 Claude 助手 | 帶 worktree 隔離的 Claude Code 子代理 | 每個子代理都可以在自己的 worktree 中執行。代理團隊不會把隊友隔離在 worktree 中。 |
+| 同一個儲存庫裡，一個任務用 Claude Code，另一個任務用 Codex 或 Grok | Zuse | 每個以 **Worktree** 開始的對話都有自己的 worktree，每個代理都使用相同的 worktree 和審查流程。 |
+| 你想讓第二個代理在同一分支上審查或接手第一個代理的工作 | Zuse | 從模型選擇器切換代理，或用另一個代理開啟另一個會話分頁，操作同一批檔案和同一個分支。 |
+| 你只需要第二個檢出目錄，不需要代理工具 | 普通的 `git worktree add` | 這是 git 原生功能。在 expressjs/express 上，一個 worktree 佔用 1.6 MB，而第二個 clone佔用 13 MB。 |
+
+## Claude Code、Codex 和 Zuse 的 worktree 並排對比
+
+| | Claude Code | Codex | Zuse |
+| --- | --- | --- | --- |
+| 啟動隔離會話 | `claude --worktree <name>`（或 `-w`）；桌面應用程式中的 **Worktree** 開關，預設關閉 | ChatGPT 桌面應用程式輸入框下方的 **Worktree**；CLI 中的 `codex --worktree` 或 `/worktree` | 傳送第一條訊息前，在工作區標籤上選擇 **Worktree**；**Local** 使用主資料夾；或使用 **Cloud** 電腦 |
+| 哪些代理能在其中工作 | Claude 會話；其他工具只能作為 MCP 伺服器加入 | Codex 對話 | Claude Code、Codex、Grok 和其他內建代理，可在同一個對話中切換 |
+| 得到的分支 | 新分支 `worktree-<name>` | 處於分離 HEAD 狀態，直到你點選 **Create branch here** | 每個 worktree 對話都有自己的分支 |
+| 資料夾位置 | 預設在儲存庫內的 `.claude/worktrees/` 下；請把它加入 `.gitignore` | 預設在 Codex 自己的資料夾中，位於你的儲存庫之外 | 預設在你的主目錄中，位於你的儲存庫之外 |
+| 新 worktree 中的設定 | 只有在 `.worktreeinclude` 中列出時，才會複製 `.env` 等被 gitignore 的檔案 | 建立 worktree 時執行設定指令碼 | 建立 worktree 時可以執行專案設定操作 |
+| 審查與提交 | 桌面 diff 檢視，在拉取要求前逐個檔案審查 | diff 面板：暫存或還原始碼塊或檔案，提交、推送、開啟拉取要求 | 每個對話都有 **Diff**，包括 **Latest turn**；Git 面板用於暫存和 **Commit**；從不強制推送 |
+| 使用價格 | 需要 Pro、Max、Ultra、Team、Enterprise 或 Console 帳號，或第三方 API 服務商；免費方案不包含 | worktree 列在 Plus（每月 $20）及以上方案中，也適用於 API 金鑰使用 | 桌面應用程式在 Beta 期間免費；自帶你的代理方案；Zuse 從不對模型 token 收費 |
+
+## Claude Code 內建的 worktree，以及它的侷限
+
+執行 `claude --worktree bugfix`（或 `claude -w bugfix`），Claude Code 就會在它自己的 git worktree 中啟動會話（[Claude Code worktree 文件](https://code.claude.com/docs/en/worktrees)）。預設情況下，資料夾是儲存庫根目錄下的 `.claude/worktrees/bugfix/`，位於名為 `worktree-bugfix` 的新分支上。要並行處理第二個任務，在另一個終端裡用不同的名稱執行同樣的命令。
+
+在 [Claude 桌面應用程式](https://code.claude.com/docs/en/desktop)中，開始會話前先開啟 **Worktree**；它預設關閉，所以除非你開啟它，Claude 會在專案資料夾中工作。桌面 diff 檢視讓你在建立拉取要求前逐個檔案審查改動。如果一個任務需要多個 Claude 助手，可以讓 Claude “use worktrees for your agents”，或給子代理加上 `isolation: worktree`，這樣每個子代理都會在自己的 worktree 中執行。代理團隊則不同：它們不會把隊友隔離在 worktree 中。
+
+Claude Code CLI 支援 macOS 13.0+、Windows 10 1809+ 或 Windows Server 2019+、Ubuntu 20.04+、Debian 10+ 和 Alpine Linux 3.19+。桌面應用程式可在 macOS 和 Windows 上執行，Linux 版處於 Beta 階段。Claude Code 需要 Pro、Max、Ultra、Team、Enterprise 或 Console 帳號；免費的 Claude 方案不包含它。你也可以透過 Amazon Bedrock、Google Cloud 的 Agent Platform 或 Microsoft Foundry 等第三方 API 服務商使用它。[Pro](https://claude.com/pricing) 按月計費為每月 $20，按年計費摺合每月 $17。
+
+它的侷限：
+
+- **預設情況下，worktree 位於你的儲存庫內。** 把 `.claude/worktrees/` 加入 `.gitignore`，否則主檢出目錄會把它們列為未追蹤檔案。
+- **每個 worktree 都是全新的檢出。** 需要在那裡安裝依賴。`.env` 等被 gitignore 的檔案只有在你把它們列入 `.worktreeinclude` 檔案時才會被複制進去。
+- **退出時可能會丟失 `.env`。** 當你離開互動式 worktree 會話時，被 gitignore 的檔案不算作工作成果，所以請先把需要的內容複製出來。
+- **清理只在部分情況下自動進行。** 對於未命名會話，Claude 會為你移除乾淨的 worktree 及其分支；命名會話會先詢問。
+- **有些 shell 寫入不會被攔截。** Claude 的編輯工具無法寫入主檢出目錄，但 `cp` 或重定向這類寫入主檢出目錄的 shell 命令不會被追蹤。
+- **每個工作者都是 Claude 會話。** 其他工具只能作為 MCP 伺服器加入，所以 Codex 或 Grok 任務要在這套設定之外執行。
+
+## 應用程式和 CLI 中的 Codex worktree，以及它的侷限
+
+在新對話中，選擇輸入框下方的 **Worktree**，選擇起始分支，然後提交你的提示詞；Codex 會在這時建立 worktree（[Codex worktree 文件](https://learn.chatgpt.com/docs/environments/git-worktrees)）。這樣，多個對話可以在同一個專案中執行而互不干擾。
+
+在 CLI 中，`codex --worktree` 會在一個新的託管 worktree 中啟動會話，`codex exec --worktree` 對指令碼化執行做同樣的事；兩者都需要本機執行（[Codex CLI 命令](https://learn.chatgpt.com/docs/developer-commands?surface=cli)）。在會話中，`/worktree` 會在 worktree 中開始一個新對話，或把目前對話移入 worktree。
+
+Codex 還可以移動你已經開始的對話。Handoff 能在 Local 和 Worktree 之間移動對話，移動所需的 git 操作由 Codex 完成。Codex 建立 worktree 時會自動執行設定指令碼。diff 面板讓你可以暫存或還原始碼塊或整個檔案、提交、推送分支並建立拉取要求，而無需離開應用程式。
+
+ChatGPT 桌面應用程式可在 macOS 和 Windows 上執行，Linux 版處於預覽階段。OpenAI 的 [Codex 價格](https://learn.chatgpt.com/docs/pricing)列出的 worktree 和內建 Git 工具適用於 Plus、Pro、Business、Enterprise 和 API 金鑰使用。Plus 每月 $20。
+
+它的侷限：
+
+- **新 worktree 沒有分支。** Codex 在分離 HEAD 狀態下工作，直到你點選對話頂部的 **Create branch here**。
+- **未提交的改動會一起帶過去。** 如果你的起始分支有未提交的改動，Codex 也會把它們套用到新的 worktree 中。
+- **Handoff 時被 gitignore 的檔案會留在原地。** 只有列入 `.worktreeinclude` 的檔案才會移動。
+- **舊 worktree 會被清理。** 預設情況下，Codex 保留最近 15 個由 Codex 管理的 worktree，並在刪除前儲存一個快照。
+
+## Zuse：為你選擇的任何代理提供 worktree 對話
+
+Zuse 是一款適用於 macOS、Windows 和 Linux 的桌面應用程式，在一個工作區中執行 Claude Code、Codex、Grok 和其他代理。一個對話擁有一個檢出目錄，該對話中的每個會話都基於它工作。你在傳送第一條訊息前選擇檢出目錄：開啟工作區標籤，選擇 **Worktree**（*Fresh isolated branch*）或 **Local**（*Use the main checkout*），或者讓對話在 **Cloud** 電腦上執行。Zuse 會記住你對該專案的選擇。這個標籤只會出現在你電腦上的 Git 專案對話中；Cloud 對話總是在其雲端電腦上獲得一個新分支（[選擇代理執行的位置](/blog/choose-where-agents-run)）。
+
+每個 worktree 對話都有自己的分支，位於儲存庫外的資料夾中。如果沒有選擇起點，Zuse 會從剛 fetch 的遠端預設分支開始建立 worktree，而不是從你專案資料夾目前檢出的分支開始。**Create from…** 則可以從已有的拉取要求、分支或 issue 開始一個對話。建立 worktree 時可以執行專案設定操作。每個 worktree 中的檔案、依賴和建置產物都是獨立的。要嘗試修復同一個 bug 的兩種思路，就開兩個對話；每個都會得到自己的 worktree 和分支。
+
+Zuse 額外提供的是：對話中的代理由你選擇，而且可以更換。在會話的模型選擇器中選擇另一個代理並發送下一條訊息；新代理會把之前的對話記錄作為上下文，在同一批檔案和同一個分支上工作（[任務中途切換程式設計代理](/zh-Hant/blog/switch-coding-agents-mid-task)）。會話分頁旁邊的 **+** 會在同一個檢出目錄中啟動另一個代理會話，例如請第二個代理做審查。每個代理都使用相同的 worktree 和審查流程。
+
+桌面應用程式在 Beta 期間免費。[Cloud](https://www.zuse.sh/pricing) 首週 $1，之後每月 $20，Cloud Max 每月 $50。Zuse 從不對模型 token 收費。
+
+它的侷限：
+
+- **對話不能更換檢出目錄。** 對話一旦建立，其檢出目錄就固定了。沒有相當於 Handoff 的功能：要獲得新的 worktree，請使用 **Fork into new thread** 或新建一個對話。
+- **分頁共享一個 worktree。** 同一個對話中的會話分頁和側邊對話使用該對話的檢出目錄，所以獨立的工作需要單獨的對話。
+- **切換代理時只傳遞對話記錄。** 上一個代理的推理過程和內部狀態不會傳遞過去。
+- **代理需要你自己準備。** 每個代理都必須已安裝並登入，Zuse 不附帶訂閱。
+- **worktree 不會跟隨基礎分支。** 建立之後，Zuse 不會讓 worktree 與其基礎分支保持同步；你需要自己 fetch、合併或 rebase。
+
+## 合併前審查每個對話的改動
+
+Claude Code 和 Codex 都能審查自家代理的工作：Claude 的桌面 diff 檢視逐個檔案審查，Codex 的 diff 面板可以暫存、提交、推送並開啟拉取要求。在 Zuse 中，無論改動是哪個代理做的，審查方式都一樣。
+
+開啟對話的 **Diff**。它始終顯示目前對話的檢出目錄，所以 worktree 對話審查的是它自己的分支。**Latest turn** 只顯示代理最近一個回合改動的內容。你在 diff 行上留下的評論會進入 **Annotations** 匣，並隨你的下一條訊息一起傳送。確認無誤後，點選 **Source control and commit** 開啟 Git 面板，勾選要暫存的檔案，填寫 **Commit message** 並點選 **Commit**；只有已暫存的檔案會被提交。Pull 只會快進，任何操作都不會強制推送。想要第二意見時，用會話分頁旁邊的 **+** 請另一個代理審查同一個分支。
+
+worktree 不會讓衝突消失。兩個代理如果修改了相同的程式碼行，在你合併它們的分支時仍然會相遇。 當多個代理差不多同時完成時，[審查多個代理的 diff](/blog/review-diffs-from-multiple-agents) 會逐步介紹如何檢查哪些檔案重疊、試合併分支，以及閱讀每個拉取要求。
+
+## worktree 參數實際在磁碟上建立了什麼
+
+我們在一個小型測試儲存庫 `demo` 上用 worktree 參數啟動了兩個 CLI：一個提交，以及一個故意留有 bug（`return a - b`）的 `calc.py`。兩個 CLI 都沒有登入，所以沒有代理做任何工作，但兩者都先建立了各自的 worktree。然後我們在 `bugfix` worktree 中手動完成修復，並檢視其他檢出目錄。
+
+```bash
+$ claude -p --worktree bugfix "reply with ok"
+$ git status --short                 # main checkout
+?? .claude/
+$ claude -p --worktree refactor "reply with ok"
+$ codex exec --skip-git-repo-check --worktree "reply with ok"
+$ git worktree list
+.../demo                              5e954e7 [main]
+~/.codex/worktrees/6e4b/demo          5e954e7 (detached HEAD)
+.../demo/.claude/worktrees/bugfix     5e954e7 [worktree-bugfix] locked
+.../demo/.claude/worktrees/refactor   5e954e7 [worktree-refactor] locked
+
+$ sed -i 's/a - b/a + b/' .claude/worktrees/bugfix/calc.py
+$ git -C .claude/worktrees/bugfix status --short
+ M calc.py
+$ git -C .claude/worktrees/refactor status --short
+$ cat calc.py                        # main checkout: still "return a - b"
+$ git checkout worktree-bugfix       # in the main checkout
+fatal: 'worktree-bugfix' is already used by worktree at '.../demo/.claude/worktrees/bugfix'
+```
+
+隔離是有效的：修改只出現在 `bugfix` 中，而 `refactor` 和主檢出目錄都沒有變化。實際使用中你會遇到三件事：
+
+1. **Claude 的 worktree 會出現在你的主檢出目錄中。** 在你把 `.claude/worktrees/` 加入 `.gitignore` 之前，`git status` 會把 `.claude/` 列為未追蹤。
+2. **Codex 的 worktree 不在任何分支上。** 它位於 Codex 自己的資料夾中，處於分離 HEAD 狀態，所以推送前要先建立分支（應用程式中的 **Create branch here**）。
+3. **一個分支同一時間只能存在於一個檢出目錄中。** 當 worktree 佔用 `worktree-bugfix` 時，Git 拒絕在主資料夾中檢出它。請在 worktree 內審查它，或先移除該 worktree。
+
+關於如何避免並行代理相互衝突，請參閱[無衝突的並行代理](/blog/parallel-agents-without-collisions)。
+
+## 為什麼用 worktree 而不是第二個 clone
+
+worktree 只包含工作檔案，不包含第二份歷史記錄（[git worktree](https://git-scm.com/docs/git-worktree)）。在 expressjs/express（216 個被追蹤檔案）上，`git worktree add` 耗時 0.016 秒，佔用 1.6 MB；而用 `git clone --no-local` 做完整的本機複製耗時 0.45 秒，佔用 13 MB。這是各自執行一次的結果，用 `time` 計時、用 `du -sh` 測量，測試物件是一個小型儲存庫。
+
+## 哪些人不該選 Zuse
+
+1. **你只用 Claude Code，而且在終端裡用得很順手。** 在每個終端裡執行 `claude --worktree <name>` 已經能隔離每個會話，並在退出時處理清理。
+2. **你只用 Codex，而且喜歡它的應用程式。** ChatGPT 桌面應用程式已經可以讓每個對話在 worktree 中開始，並且有設定指令碼和一個可以提交、推送和開啟拉取要求的 diff 面板。
+3. **你想在 worktree 和主資料夾之間移動正在執行的對話。** Codex 的 Handoff 能做到這一點。在 Zuse 中，對話一旦建立，其檢出目錄就固定了，所以請使用 **Fork into new thread** 或新建一個對話。
+
+## 合併之後，記得清理
+
+在 Zuse 中，當對話的分支合併後，**Archive** 該對話：對話記錄和分支會保留，工作檔案會被儲存為檢查點，除非另一個活躍對話在使用它，否則 Zuse 會移除它建立的 worktree。Claude Code 在退出時移除乾淨的未命名 worktree，Codex 保留最近 15 個；其他情況請參閱[清理程式設計代理的 worktree](/blog/clean-up-agent-worktrees)。
+
+對於跨越多個執行緒的更大目標，[Interns](/zh-Hant/product/interns) 會把工作分給你的各個程式設計代理，[功能頁](/features)列出了 Zuse 最近發佈的內容。
+
+下一步：如果你還沒有 Zuse，先[下載 Zuse](https://zuse.sh/download)，然後在 Zuse 中開啟一個 Git 專案，在工作區標籤上選擇 **Worktree**，並開始兩個對話，每個使用不同的代理。在每個對話中開啟 **Toggle environment summary**：分支那幾行應該不同，而且在一個對話中做的改動應該只出現在該對話的 **Diff** 中（[用 worktree 並行執行任務](https://docs.zuse.sh/how-to/local-parallel-worktrees)）。

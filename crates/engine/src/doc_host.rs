@@ -42,7 +42,7 @@ use crate::http_error::describe_http_error;
 use crate::project_actions::{
     ProjectActionSetupHandoff, ProjectActionsStore, launch_project_setup_action,
 };
-use crate::sessions::{SessionsEngine, SteerOutcome};
+use crate::sessions::{SessionsEngine, SteerOutcome, TurnReading};
 use crate::workspace_host::WorkspaceHost;
 use crate::{EngineError, Terminals, new_id, now_ms};
 
@@ -1193,6 +1193,55 @@ impl ChatDocHandle {
         }
         self.publish_messages();
         Ok(asked)
+    }
+
+    /// Close every question this computer still shows open. Only for a chat
+    /// whose turn is lost: nobody is left to take an answer.
+    pub(crate) fn close_lost_questions(&self) -> Result<(), DocError> {
+        let open: Vec<String> = self
+            .doc
+            .read_entries()?
+            .iter()
+            .filter(|entry| entry.device_id == self.device_id)
+            .flat_map(|entry| &entry.parts)
+            .filter_map(|part| match part {
+                MessagePart::Input {
+                    request_id,
+                    resolved: false,
+                    ..
+                } => Some(request_id.clone()),
+                _ => None,
+            })
+            .collect();
+        if !open.is_empty() {
+            self.close_inputs(&open)?;
+        }
+        Ok(())
+    }
+
+    /// An answer reached a question whose turn is gone. Its card closes, and
+    /// the chat says why the answer was not used; the refusal itself never
+    /// reaches the person. A question that was answered stays as it is.
+    fn refuse_late_answer(&self, request_id: &str, dismissed: bool) -> Result<(), DocError> {
+        let asked = self.doc.read_entries()?.into_iter().find(|entry| {
+            entry.parts.iter().any(|part| {
+                matches!(part, MessagePart::Input { request_id: id, answers, .. }
+                    if id == request_id && answers.is_empty())
+            })
+        });
+        let Some(entry) = asked else {
+            return Ok(());
+        };
+        self.doc.resolve_input(request_id, &[])?;
+        if !dismissed {
+            self.doc.append_error_part(
+                &entry.id,
+                &format!("{request_id}-late"),
+                "Your answer was not used: this question ended when its computer restarted. Send it as a new message.",
+            )?;
+        }
+        self.publish_messages();
+        Ok(())
     }
 
     fn publish_messages(&self) {
@@ -4580,9 +4629,14 @@ impl DocHost {
             // Explicit send-now/steer and fresh prompt paths bypass this drain
             // and start a new turn before thawing the queue, so Errored does
             // not permanently prevent deliberate recovery.
-            if sessions
-                .session_status(&handle.chat_id)
-                .is_some_and(|session| session.status == zuse_protocol::SessionStatus::Errored)
+            //
+            // The turn is read ONCE per pass. Asking "failed?" here and "in
+            // flight?" below as two readings let a turn fail between them:
+            // the first saw it running, the second saw it over, and the next
+            // row went out behind the failure. A turn that ends after this
+            // reading is the status watcher's to drain.
+            let turn = sessions.turn_reading(&handle.chat_id);
+            if turn == TurnReading::Failed
                 && handle.doc.read_queue().is_ok_and(|rows| !rows.is_empty())
             {
                 handle.set_queue_paused(true);
@@ -4590,6 +4644,8 @@ impl DocHost {
                 self.save_snapshot(handle);
                 return;
             }
+            #[cfg(test)]
+            queue_drain_tests::after_turn_read(&handle.chat_id);
             let head = chat_queue::ready(chat_queue::head(&mut DocQueue::new(handle), now_ms()));
             let head = match head {
                 Ok(chat_queue::Head::Ready(row)) => row.stored,
@@ -4616,7 +4672,7 @@ impl DocHost {
             // the turn too, and the composer queues on the same reading. Taking
             // `AwaitingInput` for idle would send the follow-up as a fresh turn
             // and abandon the question.
-            if sessions.turn_in_flight(&handle.chat_id) {
+            if turn == TurnReading::InFlight {
                 return; // All queued messages wait, including rows from older clients.
             }
             // A row from another device names its images by `pending://` ref
@@ -5429,7 +5485,10 @@ impl DocHost {
         executing.insert(command_id.to_owned());
         let result = (|| {
             self.inner.store.mark_processed(command_id)?;
-            if commands.iter().any(|entry| entry.id == command_id) {
+            if let Some(entry) = commands.iter().find(|entry| entry.id == command_id) {
+                // The process that admitted it died before its queue drained.
+                // The server's record shows it only until it is reviewed.
+                self.keep_unrun_message(&handle, entry);
                 handle.doc.set_command_status(
                     command_id,
                     Outcome::Unknown.status(),
@@ -6558,6 +6617,7 @@ impl DocHost {
         tracing::warn!(chat = %handle.chat_id, command,
             "command consumed but never resolved (crash mid-execute?); rejecting");
         let outcome = if self.inner.managed_recovery.load(Ordering::Acquire) {
+            self.keep_unrun_message(handle, entry);
             Outcome::Unknown
         } else {
             Outcome::rejected("interrupted before completion — retry to send again")
@@ -6615,24 +6675,42 @@ impl DocHost {
     }
 
     /// `entry` is a prompt sent before the Stop that has already acted on
-    /// this chat: the Stop cancelled it. Returns its message id.
-    fn cancelled_by_stop(
-        &self,
-        handle: &Arc<ChatDocHandle>,
-        entry: &SessionCommandEntry,
-    ) -> Option<String> {
-        let message_id = match &entry.payload {
-            SessionCommandPayload::Run { message_id, .. } => message_id.clone(),
-            SessionCommandPayload::Steer { message_id, .. } => {
-                message_id.clone().unwrap_or_else(|| entry.id.clone())
-            }
-            _ => return None,
+    /// this chat: the Stop cancelled it.
+    fn cancelled_by_stop(&self, handle: &Arc<ChatDocHandle>, entry: &SessionCommandEntry) -> bool {
+        if !matches!(
+            entry.payload,
+            SessionCommandPayload::Run { .. } | SessionCommandPayload::Steer { .. }
+        ) {
+            return false;
+        }
+        let Some(stop) = lock(&handle.stopped_by).clone() else {
+            return false;
         };
-        let stop = lock(&handle.stopped_by).clone()?;
-        let commands = handle.doc.read_commands().ok()?;
-        let at = commands.iter().position(|c| c.id == entry.id)?;
-        let stop_at = commands.iter().position(|c| c.id == stop)?;
-        (at < stop_at).then_some(message_id)
+        let Ok(commands) = handle.doc.read_commands() else {
+            return false;
+        };
+        let at = |id: &str| commands.iter().position(|c| c.id == id);
+        matches!((at(&entry.id), at(&stop)), (Some(at), Some(stop)) if at < stop)
+    }
+
+    /// A prompt that will not run is still the user's message: it stays in
+    /// the transcript, unrun. A message already there is left as it is.
+    fn keep_unrun_message(&self, handle: &ChatDocHandle, entry: &SessionCommandEntry) {
+        let (message_id, prompt) = match &entry.payload {
+            SessionCommandPayload::Run {
+                request,
+                message_id,
+            } => (message_id, &request.prompt),
+            SessionCommandPayload::Steer { prompt, message_id } => {
+                (message_id.as_ref().unwrap_or(&entry.id), prompt)
+            }
+            _ => return,
+        };
+        if let Err(err) =
+            handle.write_user_message(message_id, prompt, entry.issued_at.min(now_ms()))
+        {
+            tracing::warn!(chat = %handle.chat_id, error = %err, "unrun message write failed");
+        }
     }
 
     async fn execute(
@@ -6678,18 +6756,8 @@ impl DocHost {
         entry: &SessionCommandEntry,
     ) -> Result<Outcome, EngineError> {
         let chat_id = &handle.chat_id;
-        if let Some(message_id) = self.cancelled_by_stop(handle, entry) {
-            // Still the user's message: it stays in the transcript, unrun.
-            let prompt = match &entry.payload {
-                SessionCommandPayload::Run { request, .. } => request.prompt.clone(),
-                SessionCommandPayload::Steer { prompt, .. } => prompt.clone(),
-                _ => String::new(),
-            };
-            if let Err(err) =
-                handle.write_user_message(&message_id, &prompt, entry.issued_at.min(now_ms()))
-            {
-                tracing::warn!(chat = %chat_id, error = %err, "cancelled message write failed");
-            }
+        if self.cancelled_by_stop(handle, entry) {
+            self.keep_unrun_message(handle, entry);
             tracing::info!(chat = %chat_id, "prompt sent before a Stop that has acted: cancelled");
             return Ok(Outcome::CancelledByStop);
         }
@@ -7005,6 +7073,10 @@ impl DocHost {
                     return Ok(outcome);
                 }
                 if self.inner.canonical_cloud_commands.load(Ordering::Acquire) {
+                    // A live run settles its own questions.
+                    if !sessions.has_run(chat_id) {
+                        handle.refuse_late_answer(request_id, answers.is_empty())?;
+                    }
                     return Ok(Outcome::rejected(
                         "This input request is no longer active; send a new task message.",
                     ));
@@ -8262,6 +8334,185 @@ mod queue_hold_tests {
         handle.thaw_queue_unless_held_since(starting);
         assert!(handle.queue_paused());
         host.shutdown_workers().await;
+    }
+}
+
+#[cfg(test)]
+mod queue_drain_tests {
+    use super::*;
+    use futures::StreamExt;
+    use zuse_protocol::{AgentEvent, DoneStatus, SessionStatus};
+
+    type Step = Box<dyn FnOnce() + Send>;
+
+    /// One armed step: the next drain of this chat runs it after reading the
+    /// turn and before reading the queue.
+    static AFTER_TURN_READ: Mutex<Option<(String, Step)>> = Mutex::new(None);
+
+    pub(super) fn after_turn_read(chat: &str) {
+        let armed = {
+            let mut slot = lock(&AFTER_TURN_READ);
+            if slot.as_ref().is_some_and(|(armed, _)| armed == chat) {
+                slot.take()
+            } else {
+                None
+            }
+        };
+        if let Some((_, step)) = armed {
+            step();
+        }
+    }
+
+    /// A turn that runs until the test fails it.
+    struct FailsOnCue {
+        fail: tokio::sync::broadcast::Sender<()>,
+        prompts: Arc<Mutex<Vec<String>>>,
+    }
+
+    #[async_trait::async_trait]
+    impl zuse_providers::Harness for FailsOnCue {
+        fn id(&self) -> HarnessId {
+            HarnessId::Mock
+        }
+        fn display_name(&self) -> &str {
+            "Fails on cue"
+        }
+        fn supports_steering(&self) -> bool {
+            true
+        }
+        fn steering_mode(&self) -> zuse_protocol::SteeringMode {
+            zuse_protocol::SteeringMode::TurnBoundary
+        }
+        fn reasoning_levels(&self) -> &[zuse_protocol::ReasoningLevel] {
+            &[zuse_protocol::ReasoningLevel::Medium]
+        }
+        async fn models(&self) -> Result<Vec<zuse_protocol::Model>, zuse_providers::HarnessError> {
+            Ok(vec![])
+        }
+        async fn run(
+            &self,
+            request: zuse_protocol::RunRequest,
+            _controls: zuse_providers::RunControls,
+        ) -> Result<
+            futures::stream::BoxStream<'static, Result<AgentEvent, zuse_providers::HarnessError>>,
+            zuse_providers::HarnessError,
+        > {
+            let mut fail = self.fail.subscribe();
+            lock(&self.prompts).push(request.prompt.clone());
+            let started = futures::stream::iter(vec![Ok(AgentEvent::SessionStarted {
+                harness: HarnessId::Mock,
+                model: "mock-1".into(),
+                tools: vec![],
+                cwd: request.cwd.clone(),
+                session_id: "sess-fails-on-cue".into(),
+                assistant_message_id: format!("a-{}", request.prompt),
+            })]);
+            let failed = futures::stream::once(async move {
+                let _ = fail.recv().await;
+                Ok(AgentEvent::Done {
+                    status: DoneStatus::Errored,
+                    result: None,
+                    error: None,
+                    session_id: Some("sess-fails-on-cue".into()),
+                })
+            });
+            Ok(started.chain(failed).boxed())
+        }
+    }
+
+    async fn wait_for(what: &str, done: impl Fn() -> bool) {
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !done() {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "timed out waiting for {what}"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    }
+
+    /// 2026-12-23: `failed_turn_pauses_queue_until_an_explicit_send_then_preserves_order`
+    /// timed out once in 32 CI runs, and 3 times in 7,680 loaded runs: the
+    /// message queued behind a failed turn was sent as the next turn. The
+    /// drain asked "did the turn fail?" and then "is a turn in flight?" as
+    /// two readings. The turn failed between them, so the first said no (it
+    /// was still running) and the second said no (it was over), and the row
+    /// went out.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_turn_that_fails_while_the_queue_is_drained_still_holds_the_queue() {
+        const CHAT: &str = "chat-fails-mid-drain";
+        let dir = tempfile::tempdir().unwrap();
+        let (fail, _) = tokio::sync::broadcast::channel(4);
+        let prompts = Arc::new(Mutex::new(Vec::new()));
+        let registry = crate::HarnessRegistry::new();
+        registry.register(Arc::new(FailsOnCue {
+            fail: fail.clone(),
+            prompts: prompts.clone(),
+        }));
+        let core =
+            crate::EngineCore::assemble(dir.path(), Arc::new(registry), HarnessId::Mock, None)
+                .unwrap();
+        zuse_rpc::memory_client(core.rpc_service())
+            .call(
+                zuse_rpc::methods::MUTATE,
+                serde_json::json!({
+                    "op": "createChat",
+                    "chatId": CHAT,
+                    "deviceId": core.device_id,
+                }),
+            )
+            .await
+            .unwrap();
+        // Pre-titled, so the titler never asks the harness for a run of its own.
+        core.workspace.rename_chat(CHAT, "Pre-titled").unwrap();
+        let handle = core.doc_host.open(CHAT).unwrap();
+
+        core.doc_host
+            .queue_message(CHAT, "opening", vec![])
+            .unwrap();
+        wait_for("the opening turn", || lock(&prompts).len() == 1).await;
+        core.doc_host.queue_message(CHAT, "second", vec![]).unwrap();
+
+        // The next drain reads the turn as running; the turn then fails
+        // before that drain reads the queue.
+        let sessions = core.sessions.clone();
+        let step: Step = Box::new(move || {
+            fail.send(()).unwrap();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while sessions
+                .session_status(CHAT)
+                .is_none_or(|session| session.status != SessionStatus::Errored)
+            {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "the turn never failed"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+        });
+        *lock(&AFTER_TURN_READ) = Some((CHAT.into(), step));
+        core.doc_host.drain_queue(&handle).await;
+
+        wait_for(
+            "the failed turn to hold the queue, or the row to go out",
+            || handle.queue_paused() || lock(&prompts).len() > 1,
+        )
+        .await;
+        assert_eq!(
+            *lock(&prompts),
+            vec!["opening"],
+            "the queued message was sent after the turn failed"
+        );
+        assert!(handle.queue_paused());
+        let queued: Vec<String> = handle
+            .doc
+            .read_queue()
+            .unwrap()
+            .into_iter()
+            .map(|row| row.text)
+            .collect();
+        assert_eq!(queued, vec!["second"]);
+        core.shutdown().await;
     }
 }
 

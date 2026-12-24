@@ -5323,11 +5323,10 @@ async fn request_draining_with_access(
             res = &mut fut => break res,
             inc = incoming.recv() => match inc {
                 Some(inc) => handle_incoming(inc),
-                None => {
-                    return Err(HarnessError::Protocol(format!(
-                        "{method}: agent exited during setup"
-                    )));
-                }
+                // The reader hands over every reply before it closes this
+                // channel, and fails the requests that got none: an agent
+                // that answers and leaves is still heard.
+                None => break fut.await,
             },
         }
     };
@@ -7506,6 +7505,42 @@ async fn run_session(session: Session) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An agent may refuse a setup step and exit at once. Its reason is what
+    /// the user needs, not that it exited.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_setup_reply_is_read_though_the_agent_already_exited() {
+        // The engine picks among events that are ready together at random.
+        for _ in 0..20 {
+            for (reply, expected) in [
+                (
+                    r#"{"id":1,"error":{"code":-32602,"message":"mode change refused"}}"#,
+                    "mode change refused",
+                ),
+                ("", "exited before responding"),
+            ] {
+                let mut child = tokio::process::Command::new("/bin/sh")
+                    .args(["-c", "printf '%s\\n' \"$1\"", "agent", reply])
+                    .stdin(std::process::Stdio::piped())
+                    .stdout(std::process::Stdio::piped())
+                    .spawn()
+                    .unwrap();
+                let (client, mut incoming) =
+                    RpcClient::new(child.stdin.take().unwrap(), child.stdout.take().unwrap());
+                // Nothing is read until this test yields: the reply and the
+                // exit are both waiting by then.
+                while child.try_wait().unwrap().is_none() {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                let error = request_draining(&client, &mut incoming, "session/set_mode", json!({}))
+                    .await
+                    .unwrap_err()
+                    .to_string();
+                assert!(error.contains(expected), "{error}");
+            }
+        }
+    }
 
     #[test]
     fn quota_refusal_emits_a_reset_without_reclassifying_other_turns() {

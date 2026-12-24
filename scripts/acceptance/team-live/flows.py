@@ -30,6 +30,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
 import checks  # noqa: E402
+import computer  # noqa: E402
 from launch import API, BIN, DIRECTORY, PORT, PROFILE, ROOT, STATE, prepare_database, wait_http  # noqa: E402
 from services import CHAT_APP, WORKSPACE  # noqa: E402
 
@@ -470,6 +471,8 @@ def run_here(flows, args, timings):
                 print(f"The stack is still running (launcher pid {stack.pid}); state in {STATE}")
             else:
                 stop_stack(stack)
+                # Its computers went with it. Their logs and evidence are in STATE.
+                computer.remove_data(STATE / "computers")
     return rows
 
 

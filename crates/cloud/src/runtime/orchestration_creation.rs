@@ -16,6 +16,29 @@ pub(super) struct SourceFence<'a> {
     pub intern_thread: Option<&'a zuse_protocol::cloud_orchestration::InternThread>,
 }
 
+/// The agent and model a thread launches on: what its source conversation runs
+/// on now, with the payer read by the rule admission uses. The computer's own
+/// launch choice names the model only for a conversation on that same harness
+/// that has picked none.
+fn launch_selection(
+    policy: &task_commands::Policy,
+    source: &ChatConfig,
+) -> Result<(&'static str, String), ApiError> {
+    let model = match &source.model {
+        Some(model) => model.clone(),
+        None if policy.catalog.id == source.harness => policy.initial_model.clone(),
+        None => {
+            return Err(ApiError::forbidden(
+                "cloud_orchestration_source_config_missing",
+            ));
+        }
+    };
+    let agent = zuse_protocol::cloud_launch::Billing::of(source.harness, &model)
+        .and_then(task_commands::agents::payer_agent)
+        .ok_or_else(|| ApiError::conflict("cloud_task_agent_not_installed"))?;
+    Ok((agent, model))
+}
+
 fn inherited_request(
     row: &Value,
     policy: &task_commands::Policy,
@@ -37,16 +60,10 @@ fn inherited_request(
     if config_permissions_unsupported(&row["request_config"]) {
         return Err(ApiError::conflict("runtime_permission_import_required"));
     }
-    // A child cannot select another project, connection, resource size or access
-    // mode. A subsequent explicit run can select another installed agent through
+    // A child cannot select another project, resource size or access mode. A
+    // subsequent explicit run can select another installed agent through
     // canonical command admission.
-    let same_harness = policy.catalog.id == source.harness
-        && (source.harness != zuse_protocol::HarnessId::Zuse
-            || source
-                .model
-                .as_deref()
-                .and_then(zuse_protocol::cloud_catalog::native_provider)
-                == Some(policy.agent.as_str()));
+    let (agent, model) = launch_selection(policy, source)?;
     let config = &row["request_config"];
     let idempotency = format!(
         "agent-thread:{}",
@@ -57,32 +74,18 @@ fn inherited_request(
         ))
     );
     Ok(CloudWorkspaceCreateRequest {
-        agent_connection_id: policy.connection_id.clone(),
+        // The caller binds it; see `thread_connection_tx`.
+        agent_connection_id: None,
         environment_revision: config["environmentRevision"].as_i64(),
         attachments: vec![],
         pending_attachments: vec![],
         project_id: required(row, "project_id")?.into(),
         provider_id: required(row, "provider")?.into(),
         base_ref: required(row, "base_ref")?.into(),
-        agent: policy.agent.clone(),
-        model: if same_harness {
-            source
-                .model
-                .clone()
-                .unwrap_or_else(|| policy.initial_model.clone())
-        } else {
-            policy.initial_model.clone()
-        },
-        reasoning: if same_harness {
-            source.reasoning
-        } else {
-            policy.reasoning
-        },
-        model_options: if same_harness {
-            source.model_options.clone().into_iter().collect()
-        } else {
-            policy.model_options.clone().into_iter().collect()
-        },
+        agent: agent.into(),
+        model,
+        reasoning: source.reasoning,
+        model_options: source.model_options.clone().into_iter().collect(),
         idempotency_key: idempotency.clone(),
         branch: Some(
             branch.unwrap_or_else(|| format!("zuse/agent-{}", &super::hash(&idempotency)[..12])),
@@ -124,6 +127,41 @@ fn config_permissions_unsupported(config: &Value) -> bool {
 }
 
 impl RuntimeControl {
+    /// The connection a thread launches with: the one its source
+    /// conversation's own turns use. None for credits.
+    async fn thread_connection_tx(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        row: &Value,
+        agent: &str,
+        model: &str,
+    ) -> Result<Option<String>, ApiError> {
+        if agent == "zuse" {
+            return Ok(None);
+        }
+        let binding = self
+            .bind_task_agent_tx(tx, row, agent)
+            .await?
+            .ok_or_else(|| ApiError::conflict("agent_connection_required"))?;
+        // This agent refuses a model its sign-in does not advertise, so the
+        // thread's computer would start only to fail.
+        if agent == "antigravity"
+            && let Some(models) = crate::connections::advertised::read(
+                &mut **tx,
+                &binding.owner_id,
+                &binding.connection_id,
+                agent,
+            )
+            .await?
+            && !models.iter().any(|offered| offered.id == model)
+        {
+            return Err(ApiError::conflict(
+                zuse_protocol::cloud_launch::Refusal::ModelUnavailable.code(),
+            ));
+        }
+        Ok(Some(binding.connection_id))
+    }
+
     pub(super) async fn orchestration_creation_fence_tx(
         &self,
         tx: &mut Transaction<'_, Postgres>,
@@ -212,7 +250,6 @@ impl RuntimeControl {
         let access = fresh_access.as_ref().map_or(access, |(access, _)| access);
         let mut tx = self.pool.begin().await?;
         let (policy, _) = self.task_policy_tx(&mut tx, row).await?;
-        tx.commit().await?;
         if prompt.trim().is_empty() || prompt.len() > 128 * 1024 {
             return Err(ApiError::bad_request("cloud_orchestration_create_invalid"));
         }
@@ -223,6 +260,10 @@ impl RuntimeControl {
         );
         let mut body =
             inherited_request(row, &policy, source, request_id, &attributed_prompt, branch)?;
+        body.agent_connection_id = self
+            .thread_connection_tx(&mut tx, row, &body.agent, &body.model)
+            .await?;
+        tx.commit().await?;
         // An Intern's thread runs on its Intern's access ("Approve for me"),
         // also when the Intern's computer was created asking for everything.
         if intern_thread.is_some() {
@@ -271,10 +312,6 @@ mod tests {
             Some(zuse_protocol::cloud::CloudRuntimeMode::ApprovalRequired)
         ));
         assert_eq!(request.project_id, "repository");
-        assert_eq!(
-            request.agent_connection_id.as_deref(),
-            Some("account_connection")
-        );
         assert_eq!(request.environment_revision, Some(7));
         assert_eq!(request.size_id.as_deref(), Some("small"));
         assert_eq!(
@@ -324,6 +361,154 @@ mod tests {
             )
             .unwrap()
             .idempotency_key
+        );
+    }
+    /// 2026-12-23: every thread of an Intern failed at start, because it was
+    /// launched on the Intern computer's launch choice.
+    fn launched(policy: Value, source: Value) -> Result<CloudWorkspaceCreateRequest, ApiError> {
+        let (row, base, _) = fixtures();
+        let mut sealed = serde_json::to_value(base).unwrap();
+        for (key, value) in policy.as_object().unwrap() {
+            sealed[key] = value.clone();
+        }
+        inherited_request(
+            &row,
+            &serde_json::from_value(sealed).unwrap(),
+            &serde_json::from_value(source).unwrap(),
+            "request",
+            "Inspect code",
+            None,
+        )
+    }
+    fn antigravity_computer() -> Value {
+        json!({"agent":"antigravity","initialModel":"gemini-3.7-flash","reasoning":"high","catalog":{"id":"antigravity","name":"Agent","defaultModel":"gemini-3.7-flash","models":[{"id":"gemini-3.7-flash","label":"Model"}]}})
+    }
+    #[test]
+    fn a_thread_launches_on_what_its_coordinator_runs_on_not_the_computers_launch_choice() {
+        let request = launched(
+            antigravity_computer(),
+            json!({"harness":"claude-code","model":"claude-opus-5-5","reasoning":"low","sandbox":"auto","plan":false}),
+        )
+        .unwrap();
+        assert_eq!(request.agent, "claude");
+        assert_eq!(request.model, "claude-opus-5-5");
+        assert_eq!(request.reasoning, Some(zuse_protocol::ReasoningLevel::Low));
+    }
+    #[test]
+    fn a_thread_of_a_coordinator_on_credits_keeps_its_credit_model() {
+        let request = launched(
+            json!({"agent":"zuse","connectionId":null,"connectionOwnerId":null,"initialModel":"managed/first","catalog":{"id":"zuse","name":"Zuse","defaultModel":"","models":[{"id":"managed/first","label":"First"},{"id":"managed/claude-opus-5.5","label":"Picked"}]}}),
+            json!({"harness":"zuse","model":"managed/claude-opus-5.5","sandbox":"auto","plan":false}),
+        )
+        .unwrap();
+        assert_eq!(request.agent, "zuse");
+        assert_eq!(request.model, "managed/claude-opus-5.5");
+    }
+    #[test]
+    fn a_coordinator_without_a_model_on_another_harness_starts_no_thread() {
+        let error = launched(
+            antigravity_computer(),
+            json!({"harness":"claude-code","sandbox":"auto","plan":false}),
+        )
+        .err()
+        .unwrap();
+        assert_eq!(error.code, "cloud_orchestration_source_config_missing");
+    }
+    #[tokio::test]
+    #[ignore = "requires explicit isolated localhost PostgreSQL"]
+    async fn a_thread_launches_with_its_coordinators_connection_or_is_refused() {
+        use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD as B64};
+        let url = std::env::var("ZUSE_CLOUD_TEST_DATABASE_URL").unwrap();
+        assert!(matches!(
+            reqwest::Url::parse(&url).unwrap().host_str(),
+            Some("localhost" | "127.0.0.1" | "::1")
+        ));
+        let admin = PgPool::connect(&url).await.unwrap();
+        let schema = format!("thread_connection_{}", uuid::Uuid::new_v4().simple());
+        sqlx::query(&format!("CREATE SCHEMA {schema}"))
+            .execute(&admin)
+            .await
+            .unwrap();
+        let search = schema.clone();
+        let pool = PgPoolOptions::new()
+            .max_connections(2)
+            .after_connect(move |c, _| {
+                let search = search.clone();
+                Box::pin(async move {
+                    sqlx::query(&format!("SET search_path={search}"))
+                        .execute(c)
+                        .await?;
+                    Ok(())
+                })
+            })
+            .connect(&url)
+            .await
+            .unwrap();
+        sqlx::raw_sql("CREATE TABLE api_cloud_workspaces(workspace_id text PRIMARY KEY,account_id text,request_config jsonb);CREATE TABLE cloud_agent_connections(connection_id text PRIMARY KEY,owner_id text,agent text,state text,credential_ciphertext text,method text,member_id text,authority_epoch bigint,advertised_models jsonb,advertised_models_epoch bigint);CREATE TABLE zuse_rust_task_command_policies(workspace_id text,owner_id text,policy_revision bigint,ciphertext text)").execute(&pool).await.unwrap();
+        let signing = ed25519_dalek::SigningKey::from_bytes(&[84; 32]);
+        let jwk = json!({"kty":"OKP","crv":"Ed25519","d":B64.encode([84;32]),"x":B64.encode(signing.verifying_key().as_bytes())});
+        let control = RuntimeControl::from_pool(
+            pool.clone(),
+            MasterKey::parse(&B64.encode([83; 32])).unwrap(),
+            TicketSigner::from_jwk(&jwk.to_string(), "https://fixture.invalid").unwrap(),
+        );
+        let catalog = |id: &str, model: &str| json!({"id":id,"name":"Agent","defaultModel":model,"models":[{"id":model,"label":"Model"}]});
+        let gemini = catalog("antigravity", "gemini-3.7-flash");
+        let policy = json!({"agent":"antigravity","connectionId":"agy","connectionOwnerId":"owner","runtimeMode":"auto","initialModel":"gemini-3.7-flash","reasoning":null,"modelOptions":{},"catalog":gemini,"catalogs":{"antigravity":gemini,"claude":catalog("claude-code","claude-opus-5-5"),"codex":catalog("codex","model")}});
+        let ciphertext = control
+            .master
+            .seal_api(
+                "task-command-v2:owner:source::policy:1",
+                &policy.to_string(),
+            )
+            .unwrap();
+        sqlx::query("INSERT INTO zuse_rust_task_command_policies VALUES('source','owner',1,$1)")
+            .bind(ciphertext)
+            .execute(&pool)
+            .await
+            .unwrap();
+        // The sign-in no longer lists the model the computer was created on.
+        sqlx::query("INSERT INTO cloud_agent_connections VALUES('agy','owner','antigravity','connected','synthetic','subscription','owner',1,$1,1),('claude','owner','claude','connected','synthetic','subscription','owner',1,NULL,NULL)")
+            .bind(json!([{"id":"gemini-4-neon","label":"Gemini 4 Neon"}]))
+            .execute(&pool)
+            .await
+            .unwrap();
+        let row: Value = sqlx::query_scalar("INSERT INTO api_cloud_workspaces VALUES('source','owner',$1) RETURNING to_jsonb(api_cloud_workspaces)")
+            .bind(json!({"agent":"antigravity","agentConnectionId":"agy","agentConnectionOwnerId":"owner","rustActorId":"owner"}))
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        let mut results = Vec::new();
+        for (agent, model) in [
+            ("claude", "claude-opus-5-5"),
+            ("zuse", "managed/claude-opus-5.5"),
+            ("antigravity", "gemini-4-neon"),
+            ("antigravity", "gemini-3.7-flash"),
+            ("codex", "model"),
+        ] {
+            let mut tx = pool.begin().await.unwrap();
+            results.push(
+                control
+                    .thread_connection_tx(&mut tx, &row, agent, model)
+                    .await
+                    .map_err(|error| error.code.to_string()),
+            );
+        }
+        pool.close().await;
+        sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
+            .execute(&admin)
+            .await
+            .unwrap();
+        admin.close().await;
+        assert_eq!(
+            results,
+            [
+                Ok(Some("claude".into())),
+                Ok(None),
+                Ok(Some("agy".into())),
+                Err("launch_model_unavailable".into()),
+                Err("agent_connection_required".into()),
+            ]
         );
     }
     #[test]

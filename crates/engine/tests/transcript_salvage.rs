@@ -106,7 +106,9 @@ async fn blank_journaled_chat_recovers_entries_from_fat_rollback() {
             .ok()
             .and_then(|h| h.doc().read_entries().ok())
             .unwrap_or_default();
-        if entries.len() == 2 {
+        // An entry is written field by field, so a reader can meet the second
+        // one before its status is in. Wait for the whole entry.
+        if entries.len() == 2 && entries[1].status.is_some() {
             break entries;
         }
         assert!(
