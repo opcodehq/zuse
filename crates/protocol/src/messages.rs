@@ -405,6 +405,17 @@ impl MessageRecord {
             _ => false,
         }
     }
+
+    /// An Intern, its worker threads or a computer sent it by itself. Nobody
+    /// wrote it, so no app lists it as a waiting message of a person or asks
+    /// anybody about how it ended. Every other origin is shown, also one this
+    /// reader does not know and none.
+    pub fn internal(&self) -> bool {
+        matches!(
+            self.origin.as_deref(),
+            Some(origin::REPORT | origin::OWN_THREAD | origin::SELF_STARTED)
+        )
+    }
 }
 
 /// Who sent a message ([`MessageRecord::origin`]), as the server stores it.
