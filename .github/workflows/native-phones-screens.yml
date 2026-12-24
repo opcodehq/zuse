@@ -13,7 +13,7 @@ jobs:
       fail-fast: false
       matrix:
         # The states staging can't be made to show, and the staging script itself on trial.
-        walk: ${{ fromJSON(contains(github.event.head_commit.message, '[states]') && '["states"]' || '["states","script"]') }}
+        walk: ${{ fromJSON(contains(github.event.head_commit.message, '[crash]') && '["crash"]' || contains(github.event.head_commit.message, '[states]') && '["states"]' || '["states","script"]') }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -90,11 +90,12 @@ jobs:
           python3 apps/android/screens/proxy.py clean-up || failed="$failed clean-up"
           echo "red parts:${failed:- none}"
           [ -z "$failed" ]
+      - name: Try the crash check itself
+        if: ${{ matrix.walk == 'crash' }}
+        run: bash apps/android/screens/crash_try.sh
       - name: The app itself never stopped answering or crashed
-        if: always()
-        run: |
-          adb logcat -d > "$RUNNER_TEMP/log"
-          if grep -oE '(ANR in|Process:) com\.zuse\.sh[a-z.]*' "$RUNNER_TEMP/log"; then exit 1; fi
+        if: ${{ !cancelled() && matrix.walk != 'crash' }}
+        run: bash apps/android/screens/crashed.sh
       - name: Keep the phone's own errors
         if: always()
         run: adb logcat -d '*:E' | grep -iE 'zuse|AndroidRuntime' | tail -50 > screens/logcat.txt || true
