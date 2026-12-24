@@ -303,7 +303,7 @@ pub(super) async fn exercise(
         .execute(pool)
         .await
         .unwrap();
-    // Starting has no turn id yet. A refused attempt keeps its row unclaimed;
+    // Starting has no turn id yet. The message is kept, to join once it has;
     // after completion a fresh Steer delivers a normal next run immediately.
     sqlx::query(
         "UPDATE zuse_rust_task_command_execution SET state='completed' WHERE workspace_id=$1",
@@ -313,10 +313,17 @@ pub(super) async fn exercise(
     .await
     .unwrap();
     sqlx::query("UPDATE zuse_rust_task_command_execution SET state='starting',turn_id=NULL WHERE workspace_id=$1 AND command_id=$2").bind(id).bind(format!("launch:{id}")).execute(pool).await.unwrap();
-    assert_eq!(
-        steer(true, None).await,
-        Err("cloud_task_steer_turn_required")
-    );
+    let sealed = "SELECT count(*) FROM zuse_rust_mailbox_commands WHERE workspace_id=$1";
+    let sealed = async || -> i64 {
+        sqlx::query_scalar(sealed)
+            .bind(id)
+            .fetch_one(pool)
+            .await
+            .unwrap()
+    };
+    let before = sealed().await;
+    assert_eq!(steer(true, None).await, Ok(()));
+    assert_eq!(sealed().await, before, "nothing is sent yet");
     sqlx::query(
         "UPDATE zuse_rust_task_command_execution SET state='completed' WHERE workspace_id=$1",
     )

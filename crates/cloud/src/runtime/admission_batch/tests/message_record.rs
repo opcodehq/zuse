@@ -2109,9 +2109,9 @@ async fn an_attempt_the_previous_server_handed_out_is_never_run_again_by_itself(
 }
 
 /// MSG-15: a message sent while its computer restarts takes the turn first, as
-/// a steer with nothing left to join. The interrupted one is sealed behind it,
-/// so the end of that turn has to tell the computer to ask for work again: by
-/// itself it would only ask a minute later.
+/// a steer with nothing left to join. The interrupted one waits behind it, and
+/// the end of that turn tells the computer to ask for work again: by itself it
+/// would only ask a minute later.
 #[tokio::test]
 #[ignore = "requires explicit isolated localhost PostgreSQL"]
 async fn an_interrupted_message_runs_right_after_the_turn_that_overtook_it() {
@@ -2139,7 +2139,11 @@ async fn an_interrupted_message_runs_right_after_the_turn_that_overtook_it() {
     .await
     .unwrap();
     drain(&f, f.now + 5).await;
-    assert_eq!(attempt(&f, "m:run:cut:2").await["state"], "queued");
+    assert_eq!(
+        attempt(&f, "m:run:cut:2").await,
+        Value::Null,
+        "it waits for the one that is on its way"
+    );
     for (revision, state) in [(1, E::Starting), (2, E::Running)] {
         progress(&f, "steer:next", revision, state, None, f.now + 6)
             .await
@@ -2155,6 +2159,7 @@ async fn an_interrupted_message_runs_right_after_the_turn_that_overtook_it() {
         f.control.mailbox_revision(WS).await.unwrap() > before,
         "the computer is told to ask again"
     );
+    drain(&f, f.now + 9).await;
     let next = lease(&f, f.now + 9).await;
     assert_eq!(next.len(), 1);
     assert_eq!(next[0].command.command_id, "m:run:cut:2");

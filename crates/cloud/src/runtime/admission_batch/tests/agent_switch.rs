@@ -139,6 +139,14 @@ async fn antigravity_runs_only_its_owners_turns(
 ) {
     sqlx::query("INSERT INTO cloud_agent_connections(connection_id,owner_id,idempotency_key,request_digest,agent,method,state,credential_ciphertext,created_at,updated_at) VALUES('switch-antigravity',$1,'switch-antigravity','fixture','antigravity','google-sign-in','connected','synthetic-not-opened',$2,$2)")
         .bind(&access.owner_id).bind(now).execute(pool).await.unwrap();
+    // Nothing of the earlier steps waits before this owner's turn.
+    sqlx::query(
+        "DELETE FROM zuse_rust_task_command_queue WHERE workspace_id=$1 AND state='queued'",
+    )
+    .bind(id)
+    .execute(pool)
+    .await
+    .unwrap();
     let run = |index: usize| {
         let payload:SessionCommandPayload=serde_json::from_value(json!({"kind":"run","messageId":format!("agy-message-{index}"),"request":{"prompt":"Continue","harness":"antigravity","model":"fixture","reasoning":null,"modelOptions":{},"cwd":".","sandbox":"workspace-write","autoApprove":false,"resume":null,"worktree":null,"mcp":null,"attachments":[]}})).unwrap();
         w::Request {

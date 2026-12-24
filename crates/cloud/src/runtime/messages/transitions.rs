@@ -18,6 +18,8 @@ pub(in crate::runtime) struct Row<'a> {
     pub actor_id: &'a str,
     pub actor: Option<Value>,
     pub hold_for_turn_end: bool,
+    /// Sent to join the running turn, when it can.
+    pub joins_turn: bool,
     pub ciphertext: String,
     pub origin: Option<&'static str>,
     pub now: i64,
@@ -32,9 +34,9 @@ pub(in crate::runtime) async fn waiting_tx(
     row: &Row<'_>,
 ) -> Result<Option<i64>, ApiError> {
     const LAST: &str = "(SELECT COALESCE(MAX(position),0)+1 FROM zuse_rust_task_command_queue WHERE workspace_id=$1 AND session_id=$2)";
-    let again: Option<i64> = sqlx::query_scalar(&format!("UPDATE zuse_rust_task_command_queue q SET state='queued',claimed_command_id=NULL,queue_id=$3,actor_id=$5,actor=$6,revision=revision+1,position={LAST},hold_for_turn_end=$7,ciphertext=$8,origin=$9,retry_cause=NULL,held_reason=NULL,settings_kept=NULL,wake_attempts=0,wake_next_at=NULL,cancelled_at=NULL,edit_lease_hash=NULL,edit_actor_id=NULL,edit_device_id=NULL,edit_instance_id=NULL,edit_expires_at=NULL,created_at=$10,updated_at=$10 WHERE workspace_id=$1 AND session_id=$2 AND message_id=$4 AND state='deleted' AND cancelled_at IS NULL AND NOT EXISTS(SELECT 1 FROM zuse_rust_task_command_queue other WHERE other.workspace_id=$1 AND other.session_id=$2 AND other.queue_id=$3 AND other.message_id<>$4) RETURNING revision::bigint"))
+    let again: Option<i64> = sqlx::query_scalar(&format!("UPDATE zuse_rust_task_command_queue q SET state='queued',claimed_command_id=NULL,queue_id=$3,actor_id=$5,actor=$6,revision=revision+1,position={LAST},hold_for_turn_end=$7,ciphertext=$8,origin=$9,joins_turn=$11,retry_cause=NULL,held_reason=NULL,settings_kept=NULL,wake_attempts=0,wake_next_at=NULL,cancelled_at=NULL,edit_lease_hash=NULL,edit_actor_id=NULL,edit_device_id=NULL,edit_instance_id=NULL,edit_expires_at=NULL,created_at=$10,updated_at=$10 WHERE workspace_id=$1 AND session_id=$2 AND message_id=$4 AND state='deleted' AND cancelled_at IS NULL AND NOT EXISTS(SELECT 1 FROM zuse_rust_task_command_queue other WHERE other.workspace_id=$1 AND other.session_id=$2 AND other.queue_id=$3 AND other.message_id<>$4) RETURNING revision::bigint"))
         .bind(row.workspace).bind(row.session).bind(row.queue_id).bind(row.message_id).bind(row.actor_id).bind(&row.actor)
-        .bind(row.hold_for_turn_end).bind(&row.ciphertext).bind(row.origin).bind(row.now).fetch_optional(&mut *conn).await?;
+        .bind(row.hold_for_turn_end).bind(&row.ciphertext).bind(row.origin).bind(row.now).bind(row.joins_turn).fetch_optional(&mut *conn).await?;
     let of = trace::Of::Message {
         session: row.session,
         message: row.message_id,
@@ -43,13 +45,25 @@ pub(in crate::runtime) async fn waiting_tx(
         trace::note_tx(conn, row.workspace, of, Event::Accepted, None, row.now).await;
         return Ok(again);
     }
-    let added = sqlx::query(&format!("INSERT INTO zuse_rust_task_command_queue(workspace_id,session_id,queue_id,message_id,actor_id,actor,revision,position,state,hold_for_turn_end,ciphertext,origin,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,1,{LAST},'queued',$7,$8,$9,$10,$10) ON CONFLICT DO NOTHING"))
+    let added = sqlx::query(&format!("INSERT INTO zuse_rust_task_command_queue(workspace_id,session_id,queue_id,message_id,actor_id,actor,revision,position,state,hold_for_turn_end,ciphertext,origin,created_at,updated_at,joins_turn) VALUES($1,$2,$3,$4,$5,$6,1,{LAST},'queued',$7,$8,$9,$10,$10,$11) ON CONFLICT DO NOTHING"))
         .bind(row.workspace).bind(row.session).bind(row.queue_id).bind(row.message_id).bind(row.actor_id).bind(&row.actor)
-        .bind(row.hold_for_turn_end).bind(&row.ciphertext).bind(row.origin).bind(row.now).execute(&mut *conn).await?;
+        .bind(row.hold_for_turn_end).bind(&row.ciphertext).bind(row.origin).bind(row.now).bind(row.joins_turn).execute(&mut *conn).await?;
     if added.rows_affected() == 1 {
         trace::note_tx(conn, row.workspace, of, Event::Accepted, None, row.now).await;
     }
     Ok((added.rows_affected() == 1).then_some(1))
+}
+
+/// A waiting message is to join the running turn once it can.
+pub(in crate::runtime) async fn joins_tx(
+    conn: &mut sqlx::PgConnection,
+    workspace: &str,
+    session: &str,
+    queue_id: &str,
+) -> Result<(), ApiError> {
+    sqlx::query("UPDATE zuse_rust_task_command_queue SET joins_turn=true WHERE workspace_id=$1 AND session_id=$2 AND queue_id=$3 AND state='queued' AND NOT joins_turn")
+        .bind(workspace).bind(session).bind(queue_id).execute(conn).await?;
+    Ok(())
 }
 
 /// A message sealed as `command` the moment it was accepted. One that left
@@ -61,7 +75,7 @@ pub(in crate::runtime) async fn sent_at_once_tx(
     row: &Row<'_>,
     command: &str,
 ) -> Result<bool, ApiError> {
-    let added = sqlx::query("INSERT INTO zuse_rust_task_command_queue AS q(workspace_id,session_id,queue_id,message_id,actor_id,actor,revision,position,state,claimed_command_id,hold_for_turn_end,ciphertext,origin,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,1,0,'claimed',$7,false,$8,$9,$10,$10) ON CONFLICT(workspace_id,session_id,message_id) DO UPDATE SET state='claimed',claimed_command_id=EXCLUDED.claimed_command_id,queue_id=EXCLUDED.queue_id,ciphertext=EXCLUDED.ciphertext,actor_id=EXCLUDED.actor_id,actor=EXCLUDED.actor,origin=EXCLUDED.origin,revision=q.revision+1,retry_cause=NULL,held_reason=NULL,settings_kept=NULL,wake_attempts=0,wake_next_at=NULL,cancelled_at=NULL,edit_lease_hash=NULL,edit_actor_id=NULL,edit_device_id=NULL,edit_instance_id=NULL,edit_expires_at=NULL,updated_at=EXCLUDED.updated_at WHERE q.state='deleted' AND q.cancelled_at IS NULL")
+    let added = sqlx::query("INSERT INTO zuse_rust_task_command_queue AS q(workspace_id,session_id,queue_id,message_id,actor_id,actor,revision,position,state,claimed_command_id,hold_for_turn_end,ciphertext,origin,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,1,0,'claimed',$7,false,$8,$9,$10,$10) ON CONFLICT(workspace_id,session_id,message_id) DO UPDATE SET state='claimed',claimed_command_id=EXCLUDED.claimed_command_id,queue_id=EXCLUDED.queue_id,ciphertext=EXCLUDED.ciphertext,actor_id=EXCLUDED.actor_id,actor=EXCLUDED.actor,origin=EXCLUDED.origin,joins_turn=false,revision=q.revision+1,retry_cause=NULL,held_reason=NULL,settings_kept=NULL,wake_attempts=0,wake_next_at=NULL,cancelled_at=NULL,edit_lease_hash=NULL,edit_actor_id=NULL,edit_device_id=NULL,edit_instance_id=NULL,edit_expires_at=NULL,updated_at=EXCLUDED.updated_at WHERE q.state='deleted' AND q.cancelled_at IS NULL")
         .bind(row.workspace).bind(row.session).bind(row.queue_id).bind(row.message_id).bind(row.actor_id).bind(&row.actor)
         .bind(command).bind(&row.ciphertext).bind(row.origin).bind(row.now).execute(&mut *conn).await?;
     if added.rows_affected() == 1 {
@@ -104,7 +118,7 @@ pub(in crate::runtime) async fn hold_first_tx(
     code: Option<&str>,
     now: i64,
 ) -> Result<(), ApiError> {
-    let changed: Option<String> = sqlx::query_scalar("UPDATE zuse_rust_task_command_queue SET held_reason=$3,updated_at=$4 WHERE workspace_id=$1 AND session_id=$2 AND queue_id=(SELECT queue_id FROM zuse_rust_task_command_queue WHERE workspace_id=$1 AND session_id=$2 AND state='queued' ORDER BY position,queue_id LIMIT 1) AND held_reason IS DISTINCT FROM $3 RETURNING message_id")
+    let changed: Option<String> = sqlx::query_scalar(&format!("UPDATE zuse_rust_task_command_queue SET held_reason=$3,updated_at=$4 WHERE workspace_id=$1 AND session_id=$2 AND queue_id=({}) AND held_reason IS DISTINCT FROM $3 RETURNING message_id", *promote::FRONT))
         .bind(workspace).bind(session).bind(code).bind(now).fetch_optional(&mut *conn).await?;
     if let Some(message) = &changed {
         let of = trace::Of::Message { session, message };

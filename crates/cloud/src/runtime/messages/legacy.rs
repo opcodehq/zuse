@@ -62,10 +62,15 @@ pub(in crate::runtime) fn input_of(action: &wire::Action) -> Result<Input, ApiEr
 
 /// The request as a waiting message. One that asked for a turn takes its
 /// message id as its queue id, so the sent bubble becomes its queued row. A
-/// message meant for the running turn becomes the next turn: the computer
-/// that ran it is not there.
+/// message meant for the running turn joins it once it can, or is the next
+/// turn.
 pub(super) fn waiting_form(request: &wire::Request) -> Result<Cow<'_, wire::Request>, ApiError> {
-    let wire::Action::Submit { message_id, .. } = &request.action else {
+    let wire::Action::Submit {
+        message_id,
+        payload,
+        ..
+    } = &request.action
+    else {
         return Ok(Cow::Borrowed(request));
     };
     let input = input_of(&request.action)?;
@@ -78,7 +83,7 @@ pub(super) fn waiting_form(request: &wire::Request) -> Result<Cow<'_, wire::Requ
             message_id: message_id.clone(),
             input,
             hold_for_turn_end: true,
-            join_turn: false,
+            join_turn: matches!(payload, Payload::Steer { .. }),
         },
         wake: Default::default(),
     }))
