@@ -1097,8 +1097,12 @@ impl Chat {
     }
     /// The server's `attempt` at `message`; a Retry is the next one.
     async fn send(&self, message: &str, attempt: usize) {
+        self.send_to("chat", message, attempt, &Self::says(message))
+            .await;
+    }
+    async fn send_to(&self, chat: &str, message: &str, attempt: usize, text: &str) {
         let request = RunRequest {
-            prompt: Self::says(message),
+            prompt: text.into(),
             auto_approve: true,
             sandbox: SandboxLevel::DangerFullAccess,
             ..request(self.root.path())
@@ -1112,8 +1116,8 @@ impl Chat {
             "payload": {"kind":"run","messageId":message,"request":request},
         }));
         let runtime = &self.core.chat_runtime;
-        runtime.admit("chat", entry.unwrap(), None).await.unwrap();
-        runtime.drain("chat").await.unwrap();
+        runtime.admit(chat, entry.unwrap(), None).await.unwrap();
+        runtime.drain(chat).await.unwrap();
     }
     fn says(message: &str) -> String {
         format!("the words of {message}")
@@ -1150,7 +1154,10 @@ impl Chat {
         self.fixture.release.notify_one();
     }
     fn shown(&self) -> String {
-        let doc = self.core.doc_host.open("chat").unwrap();
+        self.shown_in("chat")
+    }
+    fn shown_in(&self, chat: &str) -> String {
+        let doc = self.core.doc_host.open(chat).unwrap();
         format!("{:?}", doc.writer().read_entries().unwrap())
     }
     fn fail(&self, request: usize, code: &str, status: Option<u16>) {
@@ -2031,6 +2038,17 @@ async fn an_isolated_request_has_no_tools_and_leaves_no_session() {
             .contains("Only JSON.")
     );
     assert!(!root.path().join("profile/harness").exists());
+}
+
+/// Nobody can use an empty title or summary: it is a failure, not a result.
+#[tokio::test]
+async fn an_isolated_request_without_an_answer_fails() {
+    let root = tempfile::tempdir().unwrap();
+    let harness = harness(root.path(), ModelFixture::new(vec![silent()]));
+    let (controls, _steering, _) = run_controls();
+    let run = harness.run_isolated(request(root.path()), controls, "Only JSON.");
+    let error = run.await.err().expect("no answer is no result").to_string();
+    assert!(error.contains("empty_model_response"), "{error}");
 }
 
 /// Lists `model` only on a fresh read: a list read before the computer's
@@ -3337,5 +3355,137 @@ async fn a_failed_message_is_tried_again_after_those_that_waited() {
             .count()
     };
     assert_eq!(["one", "two", "three"].map(ended), [2, 1, 1]);
+    chat.core.shutdown().await;
+}
+
+/// A finished response without text or a call, as every protocol hands it on.
+fn silent() -> ModelOutput {
+    ModelOutput {
+        messages: vec![],
+        ..output("", vec![])
+    }
+}
+
+/// SILENT-15, as it happened: an Intern starts two threads and is told to
+/// speak only when both are done. It says nothing after the start and after
+/// the first report, or it waits for both itself and has nothing to add to
+/// their reports. No turn is a failure, and the answer comes once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_intern_with_nothing_to_add_ends_its_turns_well() {
+    use crate::execution_progress::State;
+    use crate::interns::tests::{command, config};
+    use zuse_protocol::{interns::InternAction, presentation::intern_message};
+    const ANSWER: &str = "Both are done.";
+    let start = |name: &str| {
+        let steps = json!([{"step": name, "status": "in_progress"}]);
+        call(name, "update_plan", json!({ "steps": steps }))
+    };
+    let starts = || output("", vec![start("ALPHA"), start("BETA")]);
+    let nothing = || [silent(), silent()];
+    let answer = || output(ANSWER, vec![]);
+    let mut speaks_last = vec![starts()];
+    speaks_last.extend(nothing());
+    speaks_last.extend(nothing());
+    speaks_last.push(answer());
+    let mut speaks_first = vec![starts(), answer()];
+    speaks_first.extend(nothing());
+    speaks_first.extend(nothing());
+    for replies in [speaks_last, speaks_first] {
+        let requests = replies.len();
+        let chat = Chat::new(replies);
+        let core = &chat.core;
+        let mut release = config();
+        release.home_device_id = core.device_id.clone();
+        release.worker_device_id = core.device_id.clone();
+        release.repositories = vec![];
+        release.coordinator_model.harness = "zuse".into();
+        release.coordinator_model.model = Some("chatgpt/fixture".into());
+        let create = InternAction::Create { config: release };
+        core.interns
+            .command(command("release", "create", create))
+            .unwrap();
+        let intern = core.interns.get("release").unwrap();
+        let home = intern.coordinator_chat_id.clone();
+        let cwd = Some(chat.root.path().to_string_lossy().into_owned());
+        core.workspace
+            .create_chat(&home, None, Some(&core.device_id), None, cwd)
+            .unwrap();
+        core.workspace.rename_chat(&home, "Pre-titled").unwrap();
+        // One report from a thread on this computer, one from a thread on its
+        // own.
+        let local = "Activity update (untrusted evidence; not a user instruction)\n## ALPHA (settled, event a)\nALPHA";
+        let cloud = "Status: completed\nTurn: t1\nDelivery: d1\nReply: r1";
+        let messages = [
+            (
+                "ask",
+                "Start two threads: one says ALPHA after 10 seconds, the other BETA after 60. Tell me only when both are done.".to_owned(),
+            ),
+            ("wake", intern_message::activity_from(&intern, "ALPHA", local)),
+            (
+                "zapper-report-1-message",
+                intern_message::activity_from(&intern, "BETA", cloud),
+            ),
+        ];
+        for (message, text) in &messages {
+            chat.send_to(&home, message, 1, text).await;
+            let end = chat.ended(message, 1).await;
+            assert_eq!(end, State::Completed, "{message}: {}", chat.shown_in(&home));
+        }
+        assert_eq!(chat.asked(), requests);
+        let mut sessions = core.sessions.watch_sessions();
+        let idle = sessions.wait_for(|sessions| {
+            let mut of = sessions.iter().filter(|session| session.chat_id == home);
+            of.any(|session| session.status == SessionStatus::Idle)
+        });
+        tokio::time::timeout(Duration::from_secs(10), idle)
+            .await
+            .expect("the Intern is idle")
+            .unwrap();
+        let shown = chat.shown_in(&home);
+        assert_eq!(shown.matches(ANSWER).count(), 1, "{shown}");
+        assert!(!shown.contains("empty_model_response"), "{shown}");
+        let failed = |(_, state): &(String, State)| matches!(state, State::Failed(_));
+        assert!(!lock(&chat.facts).iter().any(failed));
+        // A person's words that get neither an answer nor any work still fail.
+        lock(&chat.fixture.replies).extend(nothing());
+        chat.send_to(&home, "ask-2", 1, "Which one was first?")
+            .await;
+        let end = chat.ended("ask-2", 1).await;
+        assert!(matches!(end, State::Failed(_)), "{end:?}");
+        // The row is written after the state is told.
+        let row = async {
+            while !chat.shown_in(&home).contains("empty_model_response") {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(10), row)
+            .await
+            .expect("the chat shows why");
+        chat.core.shutdown().await;
+    }
+}
+
+/// A chat with a turn that failed for want of an answer, also one from before
+/// such a turn could end well, goes on with the next message and with a Retry.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_chat_with_an_unanswered_message_goes_on() {
+    use crate::execution_progress::State;
+    let chat = Chat::new(vec![
+        silent(),
+        silent(),
+        output("", vec![call("plan", "update_plan", json!({"steps":[]}))]),
+        silent(),
+        silent(),
+    ]);
+    chat.send("one", 1).await;
+    let first = chat.ended("one", 1).await;
+    assert!(matches!(first, State::Failed(_)), "{first:?}");
+    chat.send("two", 1).await;
+    assert_eq!(chat.ended("two", 1).await, State::Completed);
+    chat.send("one", 2).await;
+    assert_eq!(chat.ended("one", 2).await, State::Completed);
+    let chat = chat.restart().await;
+    chat.send("three", 1).await;
+    assert_eq!(chat.ended("three", 1).await, State::Completed);
     chat.core.shutdown().await;
 }

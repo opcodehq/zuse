@@ -161,6 +161,34 @@ pub(super) fn event_id(parts: &[&str]) -> String {
     format!("{:x}", Sha256::digest(parts.join("\0")))
 }
 
+/// What an Intern reads of a turn its worker finished without a word.
+pub(super) const NO_REPLY: &str = "The worker wrote no reply this turn.";
+
+/// The last thing the agent wrote in the turn that ended at entry `turn`, or
+/// in the latest one. A turn without words never repeats an earlier result.
+fn turn_text(entries: &[zuse_model::SessionMessageEntry], turn: Option<&str>) -> Option<String> {
+    let end = turn
+        .and_then(|turn| entries.iter().position(|entry| entry.id == turn))
+        .map_or(entries.len(), |at| at + 1);
+    entries[..end]
+        .iter()
+        .rev()
+        .take_while(|entry| entry.role != zuse_model::MessageRole::User)
+        .filter(|entry| entry.role == zuse_model::MessageRole::Assistant)
+        .find_map(|entry| {
+            let text = entry
+                .parts
+                .iter()
+                .filter_map(|part| match part {
+                    zuse_model::MessagePart::Text { text, .. } => Some(text.as_str()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            (!text.trim().is_empty()).then_some(text)
+        })
+}
+
 pub(super) fn bounded_report(text: &str) -> String {
     let mut chars = text.chars();
     let mut report: String = chars.by_ref().take(16384).collect();
@@ -540,38 +568,27 @@ fn reconcile_with_pending(
                         .into(),
                 }
             } else {
-                let full = docs
+                let entries = docs
                     .open(&worker.chat_id)
                     .ok()
-                    .and_then(|doc| doc.doc_arc().read_entries().ok())
-                    .and_then(|entries| {
-                        entries
-                            .into_iter()
-                            .rev()
-                            .filter(|entry| entry.role == zuse_model::MessageRole::Assistant)
-                            .find_map(|entry| {
-                                let text = entry
-                                    .parts
-                                    .into_iter()
-                                    .filter_map(|part| match part {
-                                        zuse_model::MessagePart::Text { text, .. } => Some(text),
-                                        _ => None,
-                                    })
-                                    .collect::<Vec<_>>()
-                                    .join("\n");
-                                (!text.trim().is_empty()).then_some(text)
-                            })
-                    });
-                full.map(|text| bounded_report(&text))
-                    .or_else(|| {
-                        workspace
-                            .chat(&worker.chat_id)
-                            .ok()
-                            .flatten()
-                            .and_then(|c| c.last_message_preview)
-                            .map(|text| format!("{text}…"))
-                    })
-                    .unwrap_or_else(|| format!("Worker update: {kind}"))
+                    .and_then(|doc| doc.doc_arc().read_entries().ok());
+                // The marker names the turn that finished last, which one
+                // that failed or asks a question comes after.
+                let turn = status.last_completed_turn.as_deref();
+                let said = match &entries {
+                    Some(entries) => turn_text(entries, turn.filter(|_| kind == "settled")),
+                    None => workspace
+                        .chat(&worker.chat_id)
+                        .ok()
+                        .flatten()
+                        .and_then(|c| c.last_message_preview)
+                        .map(|text| format!("{text}…")),
+                };
+                match said {
+                    Some(text) => bounded_report(&text),
+                    None if kind == "settled" => NO_REPLY.into(),
+                    None => format!("Worker update: {kind}"),
+                }
             };
             interns.record_event(&InternEvent {
                 id: report_id,
@@ -1216,6 +1233,100 @@ mod hosted_tests {
         let admitted = commands.iter().find(|c| c.id == turn).expect("admitted");
         assert_eq!(admitted.issued_by, "zapper:release");
         assert!(pass(&core).unwrap().is_empty(), "woken once");
+        core.shutdown().await;
+    }
+
+    /// A worker that finishes without a word tells its Intern so, once. Its
+    /// earlier result never comes again as a new one.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_turn_without_words_never_reports_the_result_before_it() {
+        use zuse_protocol::{AgentEvent, DoneStatus, HarnessId, ToolCall};
+        let dir = tempfile::tempdir().unwrap();
+        let core = interns_with_updates(dir.path(), &[]).await;
+        let mut intern = config();
+        intern.home_device_id = core.device_id.clone();
+        intern.worker_device_id = core.device_id.clone();
+        intern.repositories[0].device_id = core.device_id.clone();
+        core.interns
+            .command(command(
+                "release",
+                "create",
+                InternAction::Create { config: intern },
+            ))
+            .unwrap();
+        let checkout = dir.path().to_str().unwrap();
+        core.workspace
+            .create_space("repo", &core.device_id, checkout, None, true)
+            .unwrap();
+        core.workspace
+            .create_chat(
+                "worker",
+                None,
+                Some(&core.device_id),
+                Some(zuse_protocol::ChatConfig {
+                    plan: false,
+                    harness: HarnessId::Mock,
+                    model: None,
+                    reasoning: None,
+                    model_options: Default::default(),
+                    sandbox: SandboxLevel::WorkspaceWrite,
+                }),
+                Some(dir.path().to_string_lossy().into_owned()),
+            )
+            .unwrap();
+        let worker = InternWorker {
+            device_id: core.device_id.clone(),
+            ..crate::interns::tests::worker()
+        };
+        core.interns
+            .command(command(
+                "release",
+                "adopt",
+                InternAction::AdoptWorker { worker },
+            ))
+            .unwrap();
+        let reports = || {
+            let events = core.interns.events("release").unwrap();
+            events
+                .into_iter()
+                .filter(|event| event.kind == "settled")
+                .map(|event| event.summary)
+                .collect::<Vec<_>>()
+        };
+        let done = AgentEvent::Done {
+            status: DoneStatus::Completed,
+            result: None,
+            error: None,
+            session_id: None,
+        };
+        let said = AgentEvent::TextDelta {
+            text: "ALPHA".into(),
+        };
+        let worked = AgentEvent::ToolCall {
+            id: "work".into(),
+            call: ToolCall::Exec {
+                command: "true".into(),
+            },
+        };
+        for (turn, did) in [said, worked].into_iter().enumerate() {
+            core.registry
+                .register(Arc::new(zuse_providers::mock::MockHarness {
+                    script: vec![did, done.clone()],
+                }));
+            let message = delivery(format!("message-{turn}"), "Go on".into(), None);
+            core.chat_runtime
+                .deliver_from("worker", message, "owner".into())
+                .unwrap();
+            let reported = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+                while reports().len() <= turn {
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                    pass(&core).unwrap();
+                }
+            });
+            reported.await.expect("the worker reports");
+        }
+        pass(&core).unwrap();
+        assert_eq!(reports(), ["ALPHA", NO_REPLY]);
         core.shutdown().await;
     }
 

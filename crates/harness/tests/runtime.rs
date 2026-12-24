@@ -106,6 +106,9 @@ impl Host for Fixture {
         *lock(&self.store) = Some(state.clone());
         Ok(())
     }
+    fn coordinator(&self) -> bool {
+        self.mode.load(Ordering::Relaxed) == 15
+    }
     async fn instructions(&self) -> Result<String, Error> {
         Ok("Preserve user requirements.".into())
     }
@@ -1141,4 +1144,51 @@ async fn a_conversation_a_released_version_left_stuck_goes_on_with_the_next_mess
     assert_eq!(f.executions.load(Ordering::Relaxed), 0);
     drop(requests);
     e.close().await.unwrap();
+}
+
+/// SILENT-16. This only proves that the rule is sent, with every request and
+/// always in the same place; that models follow it is seen in the real app.
+#[tokio::test]
+async fn every_conversation_is_told_to_deal_with_each_waiting_message() {
+    const RULE: &str = "deal with every one of them, in order";
+    // A new conversation, one an earlier version saved, and its reopening.
+    for coordinator in [false, true] {
+        for saved in [false, true] {
+            let spawn = call("spawn", "spawn_agent", json!({"message":"look"}));
+            let f = Fixture::new(vec![
+                output("one", vec![]),
+                output("two", vec![spawn]),
+                output("three", vec![]),
+                output("four", vec![]),
+                output("five", vec![]),
+            ]);
+            f.mode
+                .store(if coordinator { 15 } else { 0 }, Ordering::Relaxed);
+            if saved {
+                let mut state = engine(f.clone()).await.snapshot().await;
+                let history = &mut state.agent_mut("root").unwrap().history;
+                let old = history[0].plain();
+                let (old, _) = old.split_once(" When several messages").unwrap();
+                history[0] = Message::text(Role::System, old);
+                *lock(&f.store) = Some(state);
+            }
+            let e = engine(f.clone()).await;
+            e.send("first".into(), vec![]).await.unwrap();
+            drop(e);
+            let e = engine(f.clone()).await;
+            e.send("second".into(), vec![]).await.unwrap();
+            let requests = lock(&f.requests);
+            assert!(requests.iter().any(|(agent, _)| agent != "root"));
+            let standing = |messages: &Messages| {
+                let system = messages.iter().filter(|m| m.role == Role::System);
+                system.map(Message::plain).collect::<Vec<_>>()
+            };
+            let first = standing(&requests[0].1);
+            assert_eq!(first.concat().matches(RULE).count(), 1, "{first:?}");
+            assert_eq!(first[0].starts_with("You are a persistent"), coordinator);
+            for (agent, messages) in requests.iter() {
+                assert_eq!(standing(messages), first, "{agent}");
+            }
+        }
+    }
 }
