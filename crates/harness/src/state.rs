@@ -264,6 +264,8 @@ pub struct Checkpoint {
     pub notifications: BTreeSet<String>,
     #[serde(default)]
     pub consumed_notifications: BTreeMap<String, String>,
+    /// Earlier versions refused these ids for good after a Stop. Nothing adds
+    /// to it any more; a start clears it ([`Self::lift_refusals`]).
     #[serde(default)]
     pub cancelled_notifications: BTreeSet<String>,
     pub tools: BTreeMap<String, Receipt>,
@@ -271,6 +273,15 @@ pub struct Checkpoint {
     pub reviews: Vec<RecoveryReview>,
 }
 impl Checkpoint {
+    /// A Stop ends one attempt, never the message: let every id an earlier
+    /// version refused be sent again. `false` if there was none.
+    pub fn lift_refusals(&mut self) -> bool {
+        let refused = std::mem::take(&mut self.cancelled_notifications);
+        for id in &refused {
+            self.notifications.remove(id);
+        }
+        !refused.is_empty()
+    }
     /// Trusted recovery control only. This mutates no runtime and starts no work.
     pub fn resolve_unknown(
         &mut self,

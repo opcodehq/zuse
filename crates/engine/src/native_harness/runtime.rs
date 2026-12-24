@@ -286,6 +286,11 @@ pub(super) async fn start(
     let stop = controls.interrupt.child_token();
     let store = RootStore::acquire(&harness.profile, &root).map_err(failure)?;
     let mut saved = store.load().map_err(failure)?;
+    if let Some(state) = &mut saved
+        && state.lift_refusals()
+    {
+        store.save(state).map_err(failure)?;
+    }
     if request.resume.is_some() && saved.is_none() {
         return Err(failure(
             "The saved Zuse conversation journal is missing. Restore it before resuming.",
@@ -310,7 +315,7 @@ pub(super) async fn start(
         store.save(saved).map_err(failure)?;
     }
     // An interrupted model request can continue from its durable history.
-    // A completed response or a deliberate Stop must never become a new turn.
+    // A completed response, or one a Stop cut off, must never become a new turn.
     // So does a turn whose question is answered now. Answers that no call
     // takes are said by the prompt, as a message of their own.
     let resuming_request = identity.as_ref().is_some_and(|identity| {
@@ -331,34 +336,26 @@ pub(super) async fn start(
     });
     if let Some(identity) = identity.as_ref().filter(|_| answers.is_empty() || answered)
         && let Some(saved) = &saved
-        && ((saved
+        && saved
             .consumed_notifications
             .contains_key(&identity.message_id)
-            && !resuming_request)
-            || saved.cancelled_notifications.contains(&identity.message_id))
+        && !resuming_request
     {
-        let consumed = saved
-            .consumed_notifications
-            .contains_key(&identity.message_id);
         let lease = controls.execution_lease.take();
-        let mut events = vec![AgentEvent::SessionStarted {
+        let events = vec![AgentEvent::SessionStarted {
             harness: HarnessId::Zuse,
             model: saved.model.clone(),
             tools: vec![],
             cwd: request.cwd.clone(),
             session_id: session.clone(),
             assistant_message_id: uuid::Uuid::new_v4().to_string(),
-        }];
-        if consumed {
-            events.push(AgentEvent::DeliveryAcknowledged {
-                message_id: identity.message_id.clone(),
-            });
-        }
-        events.push(AgentEvent::Done {
+        }, AgentEvent::DeliveryAcknowledged {
+            message_id: identity.message_id.clone(),
+        }, AgentEvent::Done {
             status: DoneStatus::Interrupted, result: None,
-            error: consumed.then(|| "This message was already accepted before restart. Review the conversation and send a new message to continue.".into()),
+            error: Some("This message was already accepted before restart. Review the conversation and send a new message to continue.".into()),
             session_id: Some(session),
-        });
+        }];
         return Ok(Box::pin(futures::stream::iter(events).map(move |event| {
             let _held = (&store, &lease);
             Ok(event)
@@ -513,7 +510,7 @@ pub(super) async fn start(
             stopped = true;
             admission.cancel();
             if let Some(id) = &initial_delivery {
-                if let Err(error) = engine.cancel_deliveries(std::slice::from_ref(id)).await {
+                if let Err(error) = engine.withdraw_deliveries(std::slice::from_ref(id)).await {
                     let _ = emit(&tx, Err(failure(error)), &stop).await;
                     stop.cancel();
                 }
@@ -560,16 +557,11 @@ pub(super) async fn start(
                     stopped = true;
                     if engine.stop_turn().await.is_err() { break; }
                     let unread = |id: &&String| controls.turn.steer_cancelled(id);
-                    let steers = mapper.steers.iter().filter(unread).cloned().collect::<Vec<_>>();
-                    let initial = initial_delivery.iter().filter(unread).cloned().collect::<Vec<_>>();
+                    let unread = mapper.steers.iter().chain(&initial_delivery).filter(unread).cloned().collect::<Vec<_>>();
                     // Only a computer going to sleep stops a turn like this:
                     // the turn is over, and a message the agent has not read
                     // is sent again.
-                    let taken_back = match engine.withdraw_deliveries(&steers).await {
-                        Ok(steers) => engine.cancel_deliveries(&initial).await.map(|initial| [steers, initial].concat()),
-                        Err(error) => Err(error),
-                    };
-                    match taken_back {
+                    match engine.withdraw_deliveries(&unread).await {
                         Ok(ids) => for id in ids { mapper.steers.remove(&id); controls.turn.forget_steer(&id); },
                         Err(error) => { let _ = emit(&tx, Err(failure(error)), &stop).await; break; }
                     }
@@ -609,11 +601,6 @@ pub(super) async fn start(
                             controls.turn.forget_steer(&id);
                             return Ok(());
                         }
-                        if engine.delivery_cancelled(&id).await {
-                            engine.cancel_deliveries(std::slice::from_ref(&id)).await.map_err(failure)?;
-                            controls.turn.forget_steer(&id);
-                            return Ok(());
-                        }
                         if engine.acknowledge_consumed_delivery(&id).await.map_err(failure)? {
                             mapper.replays.insert(id);
                             return Ok(());
@@ -642,17 +629,18 @@ pub(super) async fn start(
         if let Some(ahead) = ahead {
             let _ = ahead.task.await;
         }
-        // Freeze runners before withdrawing only the deliveries explicitly
-        // cancelled by the host. A dropped stream must retain retryable mail.
+        // Freeze runners before forgetting only the deliveries a Stop dropped,
+        // so that each can be sent again. A dropped stream must retain
+        // retryable mail.
         let _ = engine.interrupt(None).await;
-        let cancelled = mapper
+        let dropped = mapper
             .steers
             .iter()
             .chain(initial_delivery.iter())
             .filter(|id| controls.turn.steer_cancelled(id))
             .cloned()
             .collect::<Vec<_>>();
-        if let Err(error) = engine.cancel_deliveries(&cancelled).await {
+        if let Err(error) = engine.forget_deliveries(&dropped).await {
             let _ = tx.try_send(Err(failure(error)));
         }
         let _ = engine.close().await;

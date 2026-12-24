@@ -406,9 +406,6 @@ impl Engine {
             let mut state = self.0.state.lock().await;
             check(admission)?;
             if let Some(delivery) = &delivery_id {
-                if state.cancelled_notifications.contains(delivery) {
-                    return Err(Error::Interrupted);
-                }
                 if state.consumed_notifications.contains_key(delivery) {
                     self.persist(&state).await?;
                     return Ok(SendOutcome::AlreadyConsumed);
@@ -459,9 +456,6 @@ impl Engine {
         {
             let mut state = self.0.state.lock().await;
             state.agent(agent_id)?;
-            if state.cancelled_notifications.contains(&delivery_id) {
-                return Err(Error::Interrupted);
-            }
             if state.notifications.contains(&delivery_id) {
                 self.persist(&state).await?;
                 if let Some(owner) = state.consumed_notifications.get(&delivery_id) {
@@ -503,53 +497,34 @@ impl Engine {
         });
         Ok(true)
     }
-    /// Withdraw unconsumed host deliveries durably. Consumed history is never
-    /// rewritten; its acknowledgement must settle before the stopped turn.
-    pub async fn delivery_cancelled(&self, id: &str) -> bool {
-        self.0
-            .state
-            .lock()
-            .await
-            .cancelled_notifications
-            .contains(id)
-    }
-    /// Take these back for good: the same id is never accepted again.
-    pub async fn cancel_deliveries(&self, ids: &[String]) -> Result<Vec<String>, Error> {
-        self.take_back(ids, true).await
-    }
-    /// Take these back unread; each may be sent again under its id.
+    /// Take these back unread. What was read stays: its acknowledgement
+    /// settles before the turn ends. Each may be sent again under its id.
     pub async fn withdraw_deliveries(&self, ids: &[String]) -> Result<Vec<String>, Error> {
         self.take_back(ids, false).await
     }
-    async fn take_back(&self, ids: &[String], for_good: bool) -> Result<Vec<String>, Error> {
+    /// The attempts at these messages are over, and the host was not told that
+    /// any was read. Sent again, each is a new message.
+    pub async fn forget_deliveries(&self, ids: &[String]) -> Result<(), Error> {
+        self.take_back(ids, true).await.map(drop)
+    }
+    async fn take_back(&self, ids: &[String], read_too: bool) -> Result<Vec<String>, Error> {
         let mut state = self.0.state.lock().await;
-        let cancelled = ids
+        let ids = ids
             .iter()
-            .filter(|id| !state.consumed_notifications.contains_key(*id))
+            .filter(|id| read_too || !state.consumed_notifications.contains_key(*id))
             .cloned()
             .collect::<std::collections::BTreeSet<_>>();
-        let mut added_notifications = vec![];
-        let mut added_cancelled = vec![];
-        let mut withdrawn = vec![];
-        for id in &cancelled {
-            if !for_good {
-                if !state.cancelled_notifications.contains(id) && state.notifications.remove(id) {
-                    withdrawn.push(id.clone());
-                }
-                continue;
-            }
-            if state.notifications.insert(id.clone()) {
-                added_notifications.push(id.clone());
-            }
-            if state.cancelled_notifications.insert(id.clone()) {
-                added_cancelled.push(id.clone());
+        let mut taken = vec![];
+        for id in &ids {
+            if state.notifications.remove(id) {
+                taken.push((id.clone(), state.consumed_notifications.remove(id)));
             }
         }
         let mut removed = vec![];
         for agent in &mut state.agents {
             let mut mail = vec![];
             for (index, message) in std::mem::take(&mut agent.mailbox).into_iter().enumerate() {
-                if cancelled.contains(&message.id) {
+                if ids.contains(&message.id) {
                     mail.push((index, message));
                 } else {
                     agent.mailbox.push(message);
@@ -560,13 +535,12 @@ impl Engine {
             }
         }
         if let Err(error) = self.persist(&state).await {
-            for id in added_notifications {
-                state.notifications.remove(&id);
+            for (id, reader) in taken {
+                if let Some(reader) = reader {
+                    state.consumed_notifications.insert(id.clone(), reader);
+                }
+                state.notifications.insert(id);
             }
-            for id in added_cancelled {
-                state.cancelled_notifications.remove(&id);
-            }
-            state.notifications.extend(withdrawn);
             for (agent, mail) in removed {
                 for (index, message) in mail {
                     state.agent_mut(&agent)?.mailbox.insert(index, message);
@@ -574,7 +548,7 @@ impl Engine {
             }
             return Err(error);
         }
-        Ok(cancelled.into_iter().collect())
+        Ok(ids.into_iter().collect())
     }
     pub async fn notify_process(
         &self,
