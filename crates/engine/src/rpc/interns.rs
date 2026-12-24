@@ -1562,6 +1562,7 @@ mod tests {
             ("wake", intern_message::activity(&intern, "Two updates")),
             ("zapper-report-1", "Status: completed".into()),
             ("automation-message:1", "Check the build".into()),
+            ("github-4f2a", "The check `test` failed.".into()),
             (
                 "agent",
                 "[Message from Zuse chat B (b). Reply to it with the Zuse `send_message` tool, chat b.]\n\nGo".into(),
