@@ -103,7 +103,7 @@ fun Composer(workspace: WorkspaceViewModel) {
             workspace.draft,
             workspace::updateDraft,
             expanded,
-            workspace.inputsReady,
+            workspace.canType,
             placeholder = placeholder,
             onFocus = { focused = it },
             focusRequester = input,
@@ -170,7 +170,7 @@ fun Composer(workspace: WorkspaceViewModel) {
                         dictation,
                         { workspace.draft },
                         workspace::updateDraft,
-                        enabled = workspace.inputsReady,
+                        enabled = workspace.canType,
                     )
                 ComposerSend(sendEnabled, stopping) {
                     dictation.end()

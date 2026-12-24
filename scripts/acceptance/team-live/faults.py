@@ -3,6 +3,8 @@
     flows.py fault kill-runtime <workspace>   SIGKILL the runtime of that
         computer and nothing else; its supervisor starts it again. It waits
         ZUSE_FAULT_KILL_AFTER seconds first (default 0)
+    flows.py fault pause-runtime|resume-runtime <workspace>   that runtime
+        stands still, so its computer takes no message up, and goes on
     flows.py fault kill-starting arm|status   SIGKILL the runtime of the next
         new computer the moment it says its chat is ready, the first instant
         a relaunch has only the disk to start from (KILL-13)
@@ -49,11 +51,22 @@ def computer(workspace):
     raise SystemExit(f"no local computer runs {workspace}")
 
 
+def on_runtime(verb, workspace):
+    return int(subprocess.run([sys.executable, str(COMPUTER), verb, str(computer(workspace))],
+                              check=True, capture_output=True, text=True).stdout.strip())
+
+
 def kill_runtime(workspace):
     time.sleep(float(os.environ.get("ZUSE_FAULT_KILL_AFTER", "0")))
-    killed = subprocess.run([sys.executable, str(COMPUTER), "kill-runtime", str(computer(workspace))],
-                            check=True, capture_output=True, text=True).stdout.strip()
-    return {"killed": int(killed)}
+    return {"killed": on_runtime("kill-runtime", workspace)}
+
+
+def pause_runtime(workspace):
+    return {"paused": on_runtime("pause-runtime", workspace)}
+
+
+def resume_runtime(workspace):
+    return {"resumed": on_runtime("resume-runtime", workspace)}
 
 
 READY = b"serving workspace gateway"
@@ -144,7 +157,8 @@ def failures_told():
 
 
 def main(arguments):
-    switches = {"kill-runtime": kill_runtime, "kill-starting": kill_starting, "drop-connection": drop_connection, "model": model, "prompts": prompts,
+    switches = {"kill-runtime": kill_runtime, "pause-runtime": pause_runtime,
+                "resume-runtime": resume_runtime, "kill-starting": kill_starting, "drop-connection": drop_connection, "model": model, "prompts": prompts,
                 "given": given, "failures-told": failures_told}
     if not arguments or arguments[0] not in switches:
         print(__doc__)

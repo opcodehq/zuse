@@ -13551,16 +13551,18 @@ impl Composer {
         // Pressed is pressed: nothing the screen does, another chat, account
         // or window, takes this back.
         cx.spawn(async move |this, cx| {
-            let Err(error) = stop.await else {
-                return;
-            };
-            tracing::warn!(chat = %chat_id, %error, "a Stop did not get through");
+            let answer = stop.await;
             let _ = this.update(cx, |composer, cx| {
-                // Its turn ended anyway, or another account's chats show.
+                // The answer ends the Stop, whatever it says. None is open
+                // when its turn ended first or another account's chats show.
                 let pending = composer.interrupting.get(&chat_id) == Some(&target);
                 if pending {
                     composer.interrupting.remove(&chat_id);
                 }
+                let Err(error) = answer else {
+                    return;
+                };
+                tracing::warn!(chat = %chat_id, %error, "a Stop did not get through");
                 if !pending && !composer.stoppable(&chat_id, cx) {
                     return;
                 }
@@ -13572,11 +13574,11 @@ impl Composer {
         .detach();
     }
 
-    /// Whether the turn `chat_id` runs now has been stopped already.
+    /// Whether a Stop for the turn `chat_id` runs now is on its way.
     pub(crate) fn is_interrupting(&self, chat_id: &str, cx: &App) -> bool {
         self.interrupting
             .get(chat_id)
-            .is_some_and(|stopped| stopped.is(&self.stop_target(chat_id, cx)))
+            .is_some_and(|stopped| *stopped == self.stop_target(chat_id, cx))
     }
 
     /// Whether `chat_id` has a turn to stop. The one judgement the Stop

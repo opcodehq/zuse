@@ -450,7 +450,7 @@ pub(super) fn answer(
     Ok(reply)
 }
 
-const WORKER_PURPOSE: &str = "Release gate check for worker threads. Do exactly what the owner asks \
+pub(super) const WORKER_PURPOSE: &str = "Release gate check for worker threads. Do exactly what the owner asks \
 and nothing more. Never ask questions; when the owner gives you a task, start it at once.";
 
 /// How soon after a thread starts its transcript must be on screen. The

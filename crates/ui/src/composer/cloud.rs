@@ -496,8 +496,22 @@ impl Composer {
         state
             .selected_chat
             .as_deref()
-            .map(|chat| TurnActivity::local(state, chat, chrono::Utc::now()))
+            .map(|chat| self.local_facts(cx).activity().intern_starting(state, chat))
             .unwrap_or_default()
+    }
+    /// What the app state knows about the chat in front. A computer that
+    /// restarted lists no session: the server's record, where there is one,
+    /// still says what became of the newest message.
+    fn local_facts(&self, cx: &App) -> turn_activity::Local {
+        let state = self.state.read(cx);
+        let Some(chat) = state.selected_chat.as_deref() else {
+            return Default::default();
+        };
+        let mut local = turn_activity::Local::read(state, chat, chrono::Utc::now());
+        let newest = state.newest_unanswered();
+        local.reply_awaited &= !newest
+            .is_some_and(|entry| turn_activity::cloud::given_up(self.cloud_records(), &entry.id));
+        local
     }
     /// What a cloud chat's sources say about its turn, when this composer
     /// belongs to one.
@@ -507,19 +521,10 @@ impl Composer {
     ) -> Option<turn_activity::cloud::Facts<'a>> {
         self.cloud.native.as_ref()?;
         let state = self.state.read(cx);
-        let mut local = state
-            .selected_chat
-            .as_deref()
-            .map(|chat| turn_activity::Local::read(state, chat, chrono::Utc::now()))
-            .unwrap_or_default();
+        let local = self.local_facts(cx);
         let records = self.cloud_records();
         let connected =
             state.engine().is_some() && state.connection == crate::state::ConnectionStatus::Ready;
-        // The computer lists no session once it restarted: the server's
-        // record still says what became of the newest message.
-        let newest = state.newest_unanswered();
-        local.reply_awaited &=
-            !newest.is_some_and(|entry| turn_activity::cloud::given_up(records, &entry.id));
         let local = if connected {
             local
         } else {

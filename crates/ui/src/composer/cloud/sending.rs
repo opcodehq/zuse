@@ -606,11 +606,24 @@ impl Composer {
         }
     }
     fn unshow(&mut self, chat: &str, id: &str, cx: &mut Context<Self>) {
+        self.over(chat, id, cx);
         self.state.update(cx, |state, cx| {
             state.remove_echo(chat, id);
-            state.end_pending_send(chat, id);
             state.drop_optimistic_queued(chat, id);
             cx.notify();
+        });
+    }
+    /// The message `id` will have no turn: it was taken back, or its record
+    /// says it ended early. Nothing shows as working for it from here on, in
+    /// the chat, on its tab or in the sidebar.
+    fn over(&mut self, chat: &str, id: &str, cx: &mut Context<Self>) {
+        if self.cloud.admitted_native.as_deref() == Some(id) {
+            self.cloud.admitted_native = None;
+        }
+        self.state.update(cx, |state, cx| {
+            if state.end_pending_send(chat, id) {
+                cx.notify();
+            }
         });
     }
     /// A message that was never handed over goes back to the draft it came
@@ -730,6 +743,18 @@ impl Composer {
                     pickers.cloud_settings_kept(named, own.as_ref(), cx);
                 }
             });
+        }
+        // One asked to run again is not over: its next attempt says so.
+        let retried = |it: &MessageRecord| {
+            let act = (it.message_id.clone(), it.attempt);
+            self.cloud.sending.settled.get(&act) == Some(&true)
+        };
+        let records = self.cloud.sending.records.iter();
+        let over =
+            records.filter(|it| crate::turn_activity::cloud::ended_early(it) && !retried(it));
+        let over: Vec<_> = over.map(|it| it.message_id.clone()).collect();
+        for id in over {
+            self.over(&chat, &id, cx);
         }
         // What left the outbox since the last read.
         for row in &before {
@@ -1201,6 +1226,12 @@ impl Composer {
                 match result {
                     Ok(_) => {
                         sending.settled.insert((id.clone(), record.attempt), retry);
+                        // A cloud chat reads it from the record alone.
+                        if retry && !this.is_native_cloud() {
+                            this.state.update(cx, |state, _| {
+                                state.begin_pending_send(chat, id, chrono::Utc::now())
+                            });
+                        }
                         this.note_messages(cx);
                         cx.emit(ComposerEvent::CloudLaunchChanged);
                     }

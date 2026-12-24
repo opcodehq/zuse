@@ -143,10 +143,14 @@ impl Gate<'_> {
         let shell = self.shell.clone();
         self.cx.update(|_, cx| {
             let state = shell.read(cx).conversation_state(cx);
+            let state = state.read(cx);
+            // A message that ended without running is in no transcript: it is
+            // drawn among it, from its record.
+            let unrun = state.unrun(false).into_iter();
             state
-                .read(cx)
                 .transcript
                 .iter()
+                .chain(unrun)
                 .filter(|entry| entry.role == zuse_model::MessageRole::User)
                 .map(|entry| Sent {
                     text: entry

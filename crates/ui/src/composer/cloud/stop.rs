@@ -8,19 +8,16 @@ impl Composer {
     /// the moment it is sent: its turn has no other name for a while.
     pub(in crate::composer) fn stop_target(&self, chat: &str, cx: &App) -> StopTarget {
         let state = self.state.read(cx);
-        let Some(facts) = self
-            .cloud_turn_facts(cx)
-            .filter(|_| state.selected_chat.as_deref() == Some(chat))
-        else {
+        if state.selected_chat.as_deref() != Some(chat) {
             return StopTarget::Turn;
-        };
-        if let Some(record) = to_stop(facts.records, facts.transcript) {
+        }
+        if let Some(record) = to_stop(self.cloud_records(), &state.transcript) {
             return StopTarget::Message(record.message_id.clone());
         }
         // A turn no record has (an Intern's own) runs: that one, not a
         // message sent meanwhile.
         if matches!(
-            facts.local.indicator,
+            state.session_indicator(chat, chrono::Utc::now()),
             Indicator::Working | Indicator::AwaitingInput
         ) {
             return StopTarget::Turn;
@@ -314,6 +311,200 @@ mod tests {
             if !saved {
                 assert_eq!(places(&chat, "hello", cx), ["composer"]);
             }
+        }
+    }
+
+    /// A cloud chat, or an Intern's: that one runs on the connected computer,
+    /// with the app's own state of a send in flight.
+    fn open(intern: bool, cx: &mut gpui::TestAppContext) -> Chat {
+        cx.update(crate::submit::started_again);
+        if !intern {
+            return Chat::new(cx);
+        }
+        let mut chat = Chat::connected(cx);
+        chat.composer.update(cx, |c, cx| c.watch_outbox(cx));
+        chat.earlier = chat.asked(methods::OUTBOX_WATCH, cx);
+        chat
+    }
+    /// Whether anything shows as working: the chat with its Stop, and what
+    /// the tab and the sidebar read.
+    fn works(chat: &Chat, cx: &mut gpui::TestAppContext) -> bool {
+        chat.composer.read_with(cx, |c, cx| {
+            let activity = c.turn_activity(false, cx);
+            let row = c
+                .state
+                .read(cx)
+                .indicator_for("session", chrono::Utc::now());
+            c.run_live(cx)
+                || activity.indicator().is_some()
+                || activity.line != crate::turn_activity::Line::None
+                || row != crate::state::Indicator::None
+        })
+    }
+
+    /// A Stop before the computer had the message ends "working" with it, and
+    /// the next message has a Stop of its own (a88c, 2026-12-24: S2PJ1268
+    /// stopped, then five presses for BX1HPZCC asked for nothing).
+    #[gpui::test]
+    fn a_stop_before_the_turn_leaves_the_next_message_its_own(cx: &mut gpui::TestAppContext) {
+        for intern in [false, true] {
+            let mut chat = open(intern, cx);
+            let mut records = Vec::new();
+            for text in ["one", "two", "three"] {
+                chat.send(text, false, cx);
+                let (request, message) = chat.handed_over(cx);
+                let id = message.submit.message_id;
+                chat.take(&request, cx);
+                press(&chat, cx);
+                let sent = asked(&mut chat, cx);
+                assert_eq!(stops(&sent).len(), 1, "{intern} {text}: {sent:?}");
+                let stop = stops(&sent)[0].clone();
+                assert_eq!(*target(&stop), json!(id), "{intern} {text}");
+                // Pressed again while it is on its way: asked already.
+                press(&chat, cx);
+                assert!(stops(&asked(&mut chat, cx)).is_empty(), "{intern} {text}");
+                chat.answer(&stop, json!({"data":{"durablyAdmitted":true}}), cx);
+                records.push(stopped(&id));
+                chat.records = records.clone();
+                chat.say(cx);
+                assert!(!works(&chat, cx), "{intern} {text}");
+            }
+        }
+    }
+
+    /// Taken back into the composer, a message leaves nothing at work, also
+    /// once the chat was left (a88c, 2026-12-24: minutes of "working").
+    #[gpui::test]
+    fn a_message_taken_back_leaves_nothing_at_work(cx: &mut gpui::TestAppContext) {
+        for intern in [false, true] {
+            let mut chat = open(intern, cx);
+            chat.send("hello", false, cx);
+            let (request, _) = chat.handed_over(cx);
+            chat.saved(&request, cx);
+            press(&chat, cx);
+            let sent = asked(&mut chat, cx);
+            chat.answer(stops(&sent)[0], json!({"outbox":true}), cx);
+            let row = super::super::test_chat::row;
+            chat.rows = vec![row(&request["params"], json!({"state":"cancelled"}))];
+            chat.say(cx);
+            assert_eq!(places(&chat, "hello", cx), ["composer"], "{intern}");
+            assert!(!works(&chat, cx), "{intern}: taken back");
+            let ack = chat.asked(methods::OUTBOX_ACK, cx);
+            chat.answer(&ack, json!({}), cx);
+            chat.rows.clear();
+            chat.say(cx);
+            assert!(!works(&chat, cx), "{intern}: let go of");
+            // Sent again it is a new message, which works and can be stopped.
+            chat.send("hello", false, cx);
+            let (request, message) = chat.handed_over(cx);
+            chat.take(&request, cx);
+            assert!(works(&chat, cx), "{intern}: sent again");
+            press(&chat, cx);
+            let sent = asked(&mut chat, cx);
+            let id = json!(message.submit.message_id);
+            assert_eq!(*target(stops(&sent)[0]), id, "{intern}: sent again");
+        }
+    }
+
+    /// Retry is a new attempt of a stopped message: it shows as working, also
+    /// while the records still have the old one, and has its own Stop.
+    #[gpui::test]
+    fn a_retried_message_works_and_can_be_stopped(cx: &mut gpui::TestAppContext) {
+        for intern in [false, true] {
+            let mut chat = open(intern, cx);
+            chat.send("hello", false, cx);
+            let (request, message) = chat.handed_over(cx);
+            let id = message.submit.message_id;
+            chat.take(&request, cx);
+            chat.records = vec![stopped(&id)];
+            chat.say(cx);
+            assert!(!works(&chat, cx), "{intern}: stopped");
+            chat.composer.update(cx, |c, cx| {
+                c.act_on_outcome(&id, zuse_protocol::messages::Verb::Retry, cx)
+            });
+            let sent = asked(&mut chat, cx);
+            chat.answer(acts(&sent)[0], receipt(&id, "accepted"), cx);
+            // A read from before the retry.
+            chat.say(cx);
+            assert!(!intern || works(&chat, cx), "retried");
+            let mut again = stopped(&id);
+            again["attempt"] = json!(2);
+            again["state"] = json!("accepted");
+            again["noticeOpen"] = json!(false);
+            chat.records = vec![again];
+            chat.say(cx);
+            assert!(works(&chat, cx), "{intern}: its second attempt");
+            press(&chat, cx);
+            let sent = asked(&mut chat, cx);
+            assert_eq!(*target(stops(&sent)[0]), json!(id), "{intern}");
+            let mut over = stopped(&id);
+            over["attempt"] = json!(2);
+            chat.records = vec![over];
+            chat.say(cx);
+            assert!(!works(&chat, cx), "{intern}: stopped again");
+        }
+    }
+
+    /// Two messages sent quickly: a Stop for the first leaves the second at
+    /// work, whether or not its record is here, with a Stop of its own.
+    #[gpui::test]
+    fn a_stop_for_the_first_of_two_leaves_the_second_at_work(cx: &mut gpui::TestAppContext) {
+        for intern in [false, true] {
+            for recorded in [false, true] {
+                let mut chat = open(intern, cx);
+                let mut ids = Vec::new();
+                for text in ["one", "two"] {
+                    chat.send(text, false, cx);
+                    let (request, message) = chat.handed_over(cx);
+                    chat.take(&request, cx);
+                    ids.push(message.submit.message_id);
+                }
+                let mut second = record(&ids[1], "accepted");
+                second["acceptedAt"] = json!(2);
+                let records = |first: &str| {
+                    let mut records = vec![record(&ids[0], first)];
+                    records.extend(recorded.then(|| second.clone()));
+                    records
+                };
+                chat.records = records("started");
+                chat.say(cx);
+                press(&chat, cx);
+                let sent = asked(&mut chat, cx);
+                assert_eq!(*target(stops(&sent)[0]), json!(ids[0]));
+                chat.answer(stops(&sent)[0], json!({"data":{}}), cx);
+                chat.records = records("cancelled");
+                chat.say(cx);
+                assert!(works(&chat, cx), "{intern} {recorded}: the second");
+                press(&chat, cx);
+                let sent = asked(&mut chat, cx);
+                assert_eq!(*target(stops(&sent)[0]), json!(ids[1]));
+            }
+        }
+    }
+
+    /// A turn no message of this app started (a thread's report, a schedule)
+    /// is stopped too, each with a Stop of its own.
+    #[gpui::test]
+    fn an_interns_own_turns_each_have_a_stop(cx: &mut gpui::TestAppContext) {
+        let mut chat = open(true, cx);
+        chat.records = vec![record("message", "finished")];
+        chat.say(cx);
+        for turn in ["one", "two"] {
+            chat.state.update(cx, |state, cx| {
+                let now = chrono::Utc::now();
+                let session = json!({"id":"s","chatId":"session","deviceId":"here",
+                    "status":"working","startedAt":now,"updatedAt":now});
+                state.sessions = vec![serde_json::from_value(session).unwrap()];
+                cx.notify();
+            });
+            press(&chat, cx);
+            let sent = asked(&mut chat, cx);
+            assert_eq!(stops(&sent).len(), 1, "{turn}");
+            assert_ne!(*target(stops(&sent)[0]), json!("message"), "{turn}");
+            press(&chat, cx);
+            assert!(stops(&asked(&mut chat, cx)).is_empty(), "{turn}: open");
+            // The next turn starts before this app sees the last one end.
+            chat.answer(stops(&sent)[0], json!({"data":{}}), cx);
         }
     }
 

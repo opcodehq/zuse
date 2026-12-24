@@ -48,6 +48,7 @@ The flows are the staging gate's own code (`crates/ui/src/shell/release_gate`). 
 | 22 | `fault kill-starting arm` | The next new computer's runtime is killed as its chat becomes ready, before anything else is saved (KILL-13) |
 | 23 | none | The built-in agent asks a question, a person clicks an option, and the scripted model repeats the option it was given |
 | 24 | none | An Intern starts two threads at once, each on the model it named, one of them the scripted model |
+| 25 | `fault pause-runtime`, `resume-runtime <workspace>`, `drop-connection` | Stop, then a message in the same chat. One stopped while the app can't reach the server is back in the composer. The runtime stands still (SIGSTOP) while a message is sent and stopped, so it can't have taken it up: it stays with Retry, nothing shows as working, and the next message runs and is stopped by its own Stop, in a chat and with an Intern |
 
 Splitting the flows up:
 

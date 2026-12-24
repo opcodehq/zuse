@@ -6,6 +6,7 @@
 use super::cloud_chat;
 use super::team_intern;
 use super::*;
+use crate::state::Indicator;
 use zuse_protocol::messages::{MessageRecord, MessageState};
 
 /// The scripted credit models (`services.py`, `CREDIT_MODELS`): only the
@@ -38,7 +39,50 @@ impl Gate<'_> {
     /// How often the conversation shows a message of the user holding `text`.
     fn copies(&mut self, text: &str) -> usize {
         let sent = self.sent();
-        sent.iter().filter(|sent| sent.text.contains(text)).count()
+        let shown = sent.iter().filter(|sent| sent.text.contains(text)).count();
+        let shell = self.shell.clone();
+        let waiting = self.cx.update(|_, cx| {
+            let state = shell.read(cx).conversation_state(cx);
+            let state = state.read(cx);
+            let echoes = state.pending_echoes().iter();
+            let echoes =
+                echoes.filter(|echo| !state.transcript.iter().any(|row| row.id == echo.id));
+            echoes
+                .filter(|echo| {
+                    echo.parts.iter().any(|part| match part {
+                        zuse_model::MessagePart::Text { text: it, .. } => it.contains(text),
+                        _ => false,
+                    })
+                })
+                .count()
+        });
+        shown + waiting
+    }
+
+    /// The message holding `tag` never ran: it is painted in the conversation,
+    /// once, and under it that it was stopped, with its Retry.
+    fn painted_as_stopped(&mut self, tag: &str) -> Result<(), String> {
+        let Some(record) = self.record(tag) else {
+            return Err(self.failure("the server has a record of the message", tag));
+        };
+        // Painted names are static; a flow asks for a handful.
+        let painted = |what: &str| -> &'static str {
+            Box::leak(format!("{what}-{}", record.message_id).into_boxed_str())
+        };
+        let (bubble, note) = (painted("user-message"), painted("message-failed"));
+        self.scroll_up_to(note)?;
+        let (bubble, note, retry) = (
+            self.cx.debug_bounds(bubble),
+            self.cx.debug_bounds(note),
+            self.cx.debug_bounds(RETRY),
+        );
+        let once = self.copies(tag) == 1;
+        self.expect(
+            "the stopped message is on screen once, with Retry under it",
+            once && matches!((bubble, note, retry), (Some(bubble), Some(note), Some(retry))
+                if note.top() >= bubble.bottom() && note.intersects(&retry)),
+            format!("once {once}, bubble {bubble:?}, note {note:?}, Retry {retry:?}"),
+        )
     }
 
     /// Click what is painted as `target`.
@@ -52,21 +96,21 @@ impl Gate<'_> {
         Ok(())
     }
 
-    /// Scroll the cloud conversation up, as with a wheel, until `target` is
+    /// Scroll the conversation in front up, as with a wheel, until `target` is
     /// in view: the newest message is held at the top, so an older one is out
     /// of sight and not painted.
     fn scroll_up_to(&mut self, target: &'static str) -> Result<(), String> {
         let shell = self.shell.clone();
-        let mut seen = String::from("no cloud conversation");
+        let mut seen = String::new();
         for _ in 0..40 {
             let view = self.cx.update(|_, cx| {
-                let cloud = shell.read(cx).chat(cx).front.cloud().cloned()?;
-                let transcript = cloud.read(cx).transcript_for_test().clone();
-                Some(transcript.read(cx).gate_viewport())
+                let chat = shell.read(cx).chat(cx);
+                let transcript = match chat.front.cloud() {
+                    Some(cloud) => cloud.read(cx).transcript_for_test().clone(),
+                    None => chat.transcript().clone(),
+                };
+                transcript.read(cx).gate_viewport()
             });
-            let Some(view) = view else {
-                break;
-            };
             let at = self.cx.debug_bounds(target);
             seen = format!("it is at {at:?}, the conversation at {view:?}");
             // Clear of the title bar, which fades the first rows.
@@ -731,11 +775,189 @@ pub(super) fn click_a_questions_option(gate: &mut Gate) -> Result<(), String> {
 }
 
 /// Flow 25: Stop while the built-in agent runs a command, then a message in
-/// the same chat, then a Stop as soon as it shows, then one for a message no
-/// computer has taken up. The model refuses a history whose call has no
-/// result, as the real ones do, so the chat only goes on if the cut-off call
-/// got one.
+/// the same chat, then a Stop as soon as it shows, then Stops for messages no
+/// computer has taken up, each with another message and its own Stop after it,
+/// in the chat and with an Intern. The model refuses a history whose call has
+/// no result, as the real ones do, so the chat only goes on if the cut-off
+/// call got one.
 pub(super) fn message_after_stop(gate: &mut Gate) -> Result<(), String> {
+    after_stop_in_chat(gate)?;
+    let id = intern::create(gate, everyday::WORKER_PURPOSE)?;
+    let checked = after_stop_with_intern(gate, &id);
+    let deleted = intern::delete(gate, &id);
+    checked.and(deleted)
+}
+
+fn after_stop_with_intern(gate: &mut Gate, id: &str) -> Result<(), String> {
+    intern::computer_comes_up(gate, id)?;
+    gate.wait(
+        "the Intern's conversation is in front",
+        Duration::from_secs(60),
+        |gate| match gate.screen() {
+            screen if screen.intern => Ok(()),
+            screen => Err(screen.brief()),
+        },
+    )?;
+    let state = gate.state.clone();
+    let workspace = gate
+        .cx
+        .update(|_, cx| state.read(cx).cloud_intern_workspaces.get(id).cloned())
+        .unwrap_or_default();
+    let ready = format!("ready{}", team_intern::nonce());
+    let asked = Reply {
+        to: &ready,
+        says: "ready",
+    };
+    gate.ask_word(asked, "the Intern replies")?;
+    let stopped = stops_before_the_turn(gate, &workspace)?;
+    // Away to the Threads and back.
+    let shell = gate.shell.clone();
+    let (chat, key) = gate.cx.update(|_, cx| {
+        let shell = shell.read(cx);
+        let chat = shell.conversation_state(cx).read(cx).selected_chat.clone();
+        (chat, shell.chat_surface.read(cx).front_computer_key())
+    });
+    shell.update(gate.cx, |shell, cx| shell.open_threads(cx));
+    gate.watch(1);
+    let chat = chat.unwrap_or_default();
+    shell.update(gate.cx, |shell, cx| {
+        shell.open_intern_chat_on(&key, chat, cx)
+    });
+    gate.watch(2);
+    gate.painted_as_stopped(&stopped)?;
+    nothing_works(gate)
+}
+
+/// Stop for a message that has not left this app, then for one no computer has
+/// taken up, before the app has its record and after, each time followed by a message whose turn runs and is stopped.
+/// Returns what the last one that never ran holds.
+fn stops_before_the_turn(gate: &mut Gate, workspace: &str) -> Result<String, String> {
+    let mut last = String::new();
+    stopped_before_it_left(gate)?;
+    for (nth, recorded) in [false, true].into_iter().enumerate() {
+        let early = format!("unclaimed{}", team_intern::nonce());
+        let text = format!("{early}: reply with the single word: never");
+        stopped_unclaimed(gate, workspace, &early, &text, recorded)?;
+        if recorded {
+            gate.painted_as_stopped(&early)?;
+        }
+        // One call each: a stopped one still shows.
+        let command = format!("sleep {}", 601 + nth);
+        gate.send(&format!(
+            "Run the shell command `{command}` and then reply with the single word: slept. Do nothing else."
+        ))?;
+        gate.running(&command)?;
+        press_stop(gate)?;
+        gate.note("the message after an early Stop was stopped too");
+        last = early;
+    }
+    Ok(last)
+}
+
+/// Send a message and press Stop while this app can't reach the server: once
+/// it can, the server takes the message back before it ever had it. It is in
+/// the composer again, in no other place, and nothing shows as working.
+fn stopped_before_it_left(gate: &mut Gate) -> Result<(), String> {
+    let tag = format!("kept{}", team_intern::nonce());
+    gate.fault("drop-connection", &["4"])?;
+    gate.send(&format!("{tag}: reply with the single word: never"))?;
+    only_press_stop(gate)?;
+    let shell = gate.shell.clone();
+    let input = gate.cx.update(|_, cx| {
+        let composer = shell.read(cx).conversation_composer(cx);
+        composer.read(cx).input.clone()
+    });
+    gate.wait_beside_outcome(
+        "a message stopped before it left is back in the composer",
+        Duration::from_secs(60),
+        |gate| {
+            let draft = gate.cx.update(|_, cx| input.read(cx).text().to_string());
+            match gate.copies(&tag) {
+                0 if draft.contains(&tag) => Ok(()),
+                shown => Err(format!("{shown} copies, the composer has {draft:?}")),
+            }
+        },
+    )?;
+    nothing_works(gate)?;
+    gate.watch(3);
+    nothing_works(gate)?;
+    input.update(gate.cx, |input, cx| input.set_text("", cx));
+    Ok(())
+}
+
+/// Send `text`, which holds `tag`, and press Stop while the computer stands
+/// still, so no agent can have the message: the server ends it, or it had not
+/// left this app. `recorded`: only once the server's record is here, which
+/// leaves the server alone to end it. It keeps its place in the chat with
+/// Retry, or is back in the composer, and nothing shows as working.
+fn stopped_unclaimed(
+    gate: &mut Gate,
+    workspace: &str,
+    tag: &str,
+    text: &str,
+    recorded: bool,
+) -> Result<(), String> {
+    gate.fault("pause-runtime", &[workspace])?;
+    let stopped = stopped_while_paused(gate, tag, text, recorded);
+    gate.fault("resume-runtime", &[workspace])?;
+    stopped?;
+    gate.watch(3);
+    nothing_works(gate)
+}
+
+fn stopped_while_paused(
+    gate: &mut Gate,
+    tag: &str,
+    text: &str,
+    recorded: bool,
+) -> Result<(), String> {
+    gate.send(text)?;
+    if recorded {
+        gate.wait_beside_outcome(
+            "the server has the message, and no agent does",
+            Duration::from_secs(15),
+            |gate| match gate.record(tag) {
+                Some(record) if record.started_at.is_none() => Ok(()),
+                record => Err(told(&record)),
+            },
+        )?;
+    }
+    press_stop(gate)?;
+    let shell = gate.shell.clone();
+    gate.wait_beside_outcome(
+        "a message stopped before any agent had it stays once, as stopped, with Retry",
+        Duration::from_secs(30),
+        |gate| {
+            let input = gate.cx.update(|_, cx| {
+                let composer = shell.read(cx).conversation_composer(cx);
+                composer.read(cx).input.clone()
+            });
+            let returned = gate.cx.update(|_, cx| input.read(cx).text().contains(tag));
+            match (gate.copies(tag), gate.record(tag)) {
+                (1, Some(record))
+                    if !returned
+                        && record.state == MessageState::Interrupted
+                        && record.outcome_code.as_deref() == Some("stopped")
+                        && record.can_retry =>
+                {
+                    Ok(())
+                }
+                // Stopped before it left this app.
+                (0, _) if returned && !recorded => {
+                    input.update(gate.cx, |input, cx| input.set_text("", cx));
+                    gate.note("the stopped message was back in the composer");
+                    Ok(())
+                }
+                (shown, seen) => Err(format!(
+                    "{shown} copies, in the composer {returned}, {}",
+                    told(&seen)
+                )),
+            }
+        },
+    )
+}
+
+fn after_stop_in_chat(gate: &mut Gate) -> Result<(), String> {
     on_chat(gate, Some(TEXT_ONLY_MODEL), |gate, workspace| {
         const COMMAND: &str = "sleep 600";
         let first = format!("stopped{}", team_intern::nonce());
@@ -804,25 +1026,21 @@ pub(super) fn message_after_stop(gate: &mut Gate) -> Result<(), String> {
             seen,
         )?;
 
-        // No agent is there to take the next one up.
-        gate.fault("kill-runtime", &[workspace])?;
+        stops_before_the_turn(gate, workspace)?;
         let waits = format!("waits{}", team_intern::nonce());
-        gate.send(&format!("{waits}: reply with the single word: retried"))?;
-        press_stop(gate)?;
-        gate.wait_beside_outcome(
-            "a message stopped before any agent had it stays once, as stopped, with Retry",
-            Duration::from_secs(30),
-            |gate| match (gate.copies(&waits), gate.record(&waits)) {
-                (1, Some(record))
-                    if record.state == MessageState::Interrupted
-                        && record.outcome_code.as_deref() == Some("stopped")
-                        && record.can_retry =>
-                {
-                    Ok(())
-                }
-                (shown, seen) => Err(format!("{shown} copies, {}", told(&seen))),
-            },
-        )?;
+        let text = format!("{waits}: reply with the single word: retried");
+        stopped_unclaimed(gate, workspace, &waits, &text, true)?;
+        gate.painted_as_stopped(&waits)?;
+        let shell = gate.shell.clone();
+        let front = gate
+            .cx
+            .update(|_, cx| shell.read(cx).chat(cx).front.cloud().cloned());
+        let Some(front) = front else {
+            return Err(gate.failure("the cloud chat is in front", "no cloud chat"));
+        };
+        owner_scenarios::reopen(gate, front)?;
+        gate.painted_as_stopped(&waits)?;
+        nothing_works(gate)?;
         let tag = format!("after{}", team_intern::nonce());
         gate.ask_word(
             Reply {
@@ -857,6 +1075,11 @@ pub(super) fn message_after_stop(gate: &mut Gate) -> Result<(), String> {
 
 /// Press Stop once it shows, and see the turn end.
 fn press_stop(gate: &mut Gate) -> Result<(), String> {
+    only_press_stop(gate)?;
+    nothing_works(gate)
+}
+
+fn only_press_stop(gate: &mut Gate) -> Result<(), String> {
     let shell = gate.shell.clone();
     gate.wait_beside_outcome("Stop shows", Duration::from_secs(15), |gate| {
         gate.cx.update(|_, cx| {
@@ -871,14 +1094,36 @@ fn press_stop(gate: &mut Gate) -> Result<(), String> {
         })
     })?;
     gate.note("pressed Stop");
+    Ok(())
+}
+
+/// Nothing shows as working soon after Stop: no line and no Stop in the chat,
+/// nothing on its tab or in the sidebar.
+fn nothing_works(gate: &mut Gate) -> Result<(), String> {
+    let shell = gate.shell.clone();
     gate.wait_beside_outcome(
-        "the working line is gone soon after Stop",
+        "nothing shows as working soon after Stop",
         // Shorter than the 15 s the line may wait for a reply: the turn
         // before this one has just finished, and must not hold it up.
         Duration::from_secs(3),
-        |gate| match gate.screen() {
-            screen if !screen.working() => Ok(()),
-            screen => Err(screen.brief()),
+        |gate| {
+            let (stop, row) = gate.cx.update(|_, cx| {
+                let composer = shell.read(cx).conversation_composer(cx);
+                let state = shell.read(cx).conversation_state(cx);
+                let state = state.read(cx);
+                let row = state
+                    .selected_chat
+                    .as_deref()
+                    .map(|chat| state.indicator_for(chat, chrono::Utc::now()));
+                (composer.read(cx).run_live(cx), row)
+            });
+            let screen = gate.screen();
+            let busy = matches!(row, Some(Indicator::Working | Indicator::AwaitingInput));
+            if screen.line == "none" && !stop && !busy {
+                Ok(())
+            } else {
+                Err(format!("{}; Stop {stop}, the row {row:?}", screen.brief()))
+            }
         },
     )
 }
