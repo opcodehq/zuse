@@ -296,6 +296,9 @@ impl AppState {
                 self.interns.push(intern.clone());
             }
         }
+        let mut interns = std::mem::take(&mut self.interns);
+        self.order_interns(&mut interns);
+        self.interns = interns;
         zuse_viewport::intern_avatar::remember_interns(&self.interns);
         if let Some(subscribed) = snapshot.subscribed {
             self.apply_cloud_subscription(&(key.user, key.organization), Some(subscribed));
