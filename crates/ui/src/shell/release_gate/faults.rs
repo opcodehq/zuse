@@ -731,11 +731,12 @@ pub(super) fn click_a_questions_option(gate: &mut Gate) -> Result<(), String> {
 }
 
 /// Flow 25: Stop while the built-in agent runs a command, then a message in
-/// the same chat, then a Stop as soon as it shows. The model refuses a history
-/// whose call has no result, as the real ones do, so the chat only goes on if
-/// the cut-off call got one.
+/// the same chat, then a Stop as soon as it shows, then one for a message no
+/// computer has taken up. The model refuses a history whose call has no
+/// result, as the real ones do, so the chat only goes on if the cut-off call
+/// got one.
 pub(super) fn message_after_stop(gate: &mut Gate) -> Result<(), String> {
-    on_chat(gate, Some(TEXT_ONLY_MODEL), |gate, _| {
+    on_chat(gate, Some(TEXT_ONLY_MODEL), |gate, workspace| {
         const COMMAND: &str = "sleep 600";
         let first = format!("stopped{}", team_intern::nonce());
         let how = gate.send(&format!(
@@ -775,6 +776,11 @@ pub(super) fn message_after_stop(gate: &mut Gate) -> Result<(), String> {
             "{early}: Run the shell command `{COMMAND}` and then reply with the single word: slept."
         ))?;
         press_stop(gate)?;
+        let shell = gate.shell.clone();
+        let draft = gate.cx.update(|_, cx| {
+            let composer = shell.read(cx).conversation_composer(cx);
+            composer.read(cx).input.read(cx).text().to_string()
+        });
         let tag = format!("after{}", team_intern::nonce());
         gate.ask_word(
             Reply {
@@ -782,6 +788,69 @@ pub(super) fn message_after_stop(gate: &mut Gate) -> Result<(), String> {
                 says: "further",
             },
             "a message after an early Stop gets its reply",
+        )?;
+        // Stop took nothing away: the message is back in the composer when it
+        // had not left, else in its place, with Retry if no turn had begun.
+        let (shown, record) = (gate.copies(&early), gate.record(&early));
+        let kept = record.as_ref().is_some_and(|record| {
+            record.started_at.is_some()
+                || record.state == MessageState::Interrupted && record.can_retry
+        });
+        let seen = format!("draft {draft:?}, {shown} copies, {}", told(&record));
+        gate.note(seen.clone());
+        gate.expect(
+            "Stop kept the text of the message it was pressed for",
+            draft.contains(&early) || shown == 1 && kept,
+            seen,
+        )?;
+
+        // No agent is there to take the next one up.
+        gate.fault("kill-runtime", &[workspace])?;
+        let waits = format!("waits{}", team_intern::nonce());
+        gate.send(&format!("{waits}: reply with the single word: retried"))?;
+        press_stop(gate)?;
+        gate.wait_beside_outcome(
+            "a message stopped before any agent had it stays once, as stopped, with Retry",
+            Duration::from_secs(30),
+            |gate| match (gate.copies(&waits), gate.record(&waits)) {
+                (1, Some(record))
+                    if record.state == MessageState::Interrupted
+                        && record.outcome_code.as_deref() == Some("stopped")
+                        && record.can_retry =>
+                {
+                    Ok(())
+                }
+                (shown, seen) => Err(format!("{shown} copies, {}", told(&seen))),
+            },
+        )?;
+        let tag = format!("after{}", team_intern::nonce());
+        gate.ask_word(
+            Reply {
+                to: &tag,
+                says: "onwards",
+            },
+            "a message after that Stop gets its reply",
+        )?;
+        let ran = gate.prompts(&waits)?.0;
+        gate.scroll_up_to(RETRY)?;
+        gate.click(RETRY)?;
+        gate.wait_asked(
+            "Retry runs the stopped message, for the first time",
+            &waits,
+            ran + 1,
+            Duration::from_secs(180),
+            |gate| {
+                let reply = Reply {
+                    to: &waits,
+                    says: "retried",
+                };
+                gate.reply_to(reply).map(drop)
+            },
+        )?;
+        gate.expect(
+            "the stopped message had not run",
+            ran == 0,
+            format!("{ran} requests"),
         )
     })
 }
