@@ -1,0 +1,46 @@
+name: Staging preview app
+
+# Throwaway: builds one signed preview for the owner and publishes nothing.
+# No tag, no release, no update feed. Never merge this file.
+on:
+  push:
+    branches: [swarajbachu/staging-preview-app-4]
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: staging-preview-app-4
+  cancel-in-progress: true
+
+jobs:
+  web:
+    uses: ./.github/workflows/release-web.yml
+    with:
+      ref: ${{ github.sha }}
+      retention_days: 14
+    secrets:
+      HUGEICONS_LICENSE_KEY: ${{ secrets.HUGEICONS_LICENSE_KEY }}
+  compile-linux:
+    uses: ./.github/workflows/native-compile.yml
+    with:
+      ref: ${{ github.sha }}
+      os: ubuntu-24.04
+      platform: linux
+      arch: x86_64
+      target: x86_64-unknown-linux-gnu
+      retention_days: 14
+    secrets:
+      HUGEICONS_LICENSE_KEY: ${{ secrets.HUGEICONS_LICENSE_KEY }}
+      ZUSE_REVIEW_TOKEN: ${{ secrets.ZUSE_REVIEW_TOKEN }}
+  package-linux:
+    needs: [web, compile-linux]
+    uses: ./.github/workflows/native-package.yml
+    with:
+      ref: ${{ github.sha }}
+      os: ubuntu-24.04
+      platform: linux
+      arch: x86_64
+      version: 0.30.0-preview.1
+      artifact_run_id: ${{ github.run_id }}
