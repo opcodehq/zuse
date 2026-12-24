@@ -4333,6 +4333,22 @@ impl AppState {
         self.host_queue_read(items, message_ids, internal);
     }
 
+    /// The messages of `released` that the queue of `chat` shows leave it for
+    /// the chat, where each stands until the transcript has it.
+    pub(crate) fn leave_queue_for_chat(&mut self, chat: &str, released: Vec<(String, String)>) {
+        if self.selected_chat.as_deref() != Some(chat) {
+            return;
+        }
+        for (id, text) in released {
+            let listed = self.queue.iter().any(|row| row.id == id);
+            if listed && !self.transcript.iter().any(|entry| entry.id == id) {
+                let now = chrono::Utc::now().timestamp_millis();
+                let echo = self.user_echo(&id, format!("text:{id}"), text, now);
+                self.push_echo(chat, echo);
+            }
+        }
+    }
+
     fn host_queue_read(
         &mut self,
         items: Vec<zuse_doc::QueuedMessage>,

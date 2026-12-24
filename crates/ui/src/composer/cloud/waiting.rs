@@ -13,16 +13,29 @@
 //!
 //! A record placed to run (intent `run`) is never a row, also while it waits
 //! for its computer: it shows as the chat's working line alone.
+use super::sending::with_file_names;
 use super::*;
 use crate::turn_activity::cloud::queued;
 use zuse_doc::QueuedMessage;
-use zuse_protocol::messages::{MessageRecord, held};
+use zuse_protocol::messages::{MessageRecord, MessageState, held};
 
 /// The records that wait in the queue, in the order they will be sent.
 pub(in crate::composer) fn waiting(records: &[MessageRecord]) -> Vec<&MessageRecord> {
     let mut waiting: Vec<_> = records.iter().filter(|record| queued(record)).collect();
     waiting.sort_by_key(|record| (record.position, record.accepted_at));
     waiting
+}
+
+/// Whether a message that waited belongs in the chat now: the server took it
+/// out of the queue to run it. One that ended without running has its row
+/// from [`AppState::set_unrun`].
+fn released(record: &MessageRecord) -> bool {
+    use MessageState::{Accepted, Delivered, Finished, Held, Started};
+    let runs = matches!(
+        record.state,
+        Accepted | Held | Delivered | Started | Finished
+    );
+    !queued(record) && !record.internal() && (runs || record.started_at.is_some())
 }
 
 /// A waiting record as the queue's row.
@@ -93,6 +106,11 @@ impl Composer {
             .collect();
         let internal = waiting.iter().filter(|record| record.internal());
         let internal = internal.map(|record| record.message_id.clone()).collect();
+        let released: Vec<_> = records
+            .iter()
+            .filter(|record| released(record))
+            .map(|record| (record.message_id.clone(), with_file_names(record)))
+            .collect();
         let paused = self.cloud.sending.paused();
         let recorded: HashSet<&str> = records
             .iter()
@@ -101,6 +119,7 @@ impl Composer {
         self.state.update(cx, |state, cx| {
             let before = (state.queue.clone(), state.selected_queue_paused());
             state.set_queue_paused(chat, paused);
+            state.leave_queue_for_chat(chat, released);
             let known = |message: &str| recorded.contains(message);
             state.apply_cloud_queue(chat, rows, sends, internal, known);
             if before != (state.queue.clone(), state.selected_queue_paused()) {
@@ -113,7 +132,6 @@ impl Composer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use zuse_protocol::messages::MessageState;
 
     fn record(id: &str, state: MessageState) -> MessageRecord {
         serde_json::from_value(json!({

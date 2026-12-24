@@ -1301,7 +1301,7 @@ pub(crate) fn show_unrun(state: &mut AppState, chat: &str, records: &[MessageRec
 
 /// What the person wrote, with the names of its files: their contents may be
 /// gone with the message.
-fn with_file_names(record: &MessageRecord) -> String {
+pub(super) fn with_file_names(record: &MessageRecord) -> String {
     let assets = record.input.attachments.iter();
     let on_computer = record.input.computer_files.iter();
     let on_computer = on_computer.filter_map(|path| path.rsplit('/').next());
