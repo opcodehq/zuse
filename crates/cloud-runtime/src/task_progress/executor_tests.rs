@@ -798,7 +798,7 @@ async fn a_stop_while_the_start_waits_for_the_server_ends_the_wait_and_launches_
     rig.close().await;
 }
 
-/// INVARIANT MSG-43. What a Stop ends goes by the order in which the server
+/// INVARIANT SILENT-13. What a Stop ends goes by the order in which the server
 /// took it and the message, whichever the computer is handed first.
 #[tokio::test]
 async fn a_stop_ends_by_the_servers_order_what_the_computer_gets_after_it() {

@@ -659,7 +659,7 @@ async fn a_stop_the_agent_answers_at_once_is_no_crash() {
     }
 }
 
-/// INVARIANT MSG-43: a Stop ends each message the server placed before it and
+/// INVARIANT SILENT-13: a Stop ends each message the server placed before it and
 /// no agent has started, wherever that stands: the server has them as stopped.
 /// One placed after it runs, also if it got here first. `joins`: the messages
 /// were sent into the turn. `first`: the Stop is here before one it ends.
@@ -751,7 +751,7 @@ async fn a_stop_ends_what_was_on_its_way_after_the_stopped_turn() {
     }
 }
 
-/// MSG-43: a Stop that was for nothing ends nothing on its way, and neither
+/// SILENT-13: a Stop that was for nothing ends nothing on its way, and neither
 /// does one from before the message.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_stop_of_something_else_ends_nothing_on_its_way() {
@@ -782,7 +782,7 @@ async fn a_stop_of_something_else_ends_nothing_on_its_way() {
     }
 }
 
-/// MSG-43: the run has both messages already when the Stop gets here. It ends
+/// SILENT-13: the run has both messages already when the Stop gets here. It ends
 /// only the one the server put before it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_message_sent_after_the_stop_runs_although_the_stopped_run_had_it() {
@@ -815,7 +815,7 @@ async fn a_message_sent_after_the_stop_runs_although_the_stopped_run_had_it() {
     assert_eq!(*asked.lock().unwrap(), ["1 long", "after"]);
 }
 
-/// MSG-43: the engine starts again after the Stop, with messages it had taken
+/// SILENT-13: the engine starts again after the Stop, with messages it had taken
 /// and not started. `placed`: admitted by software that keeps their places;
 /// earlier software kept only the list they stand in.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

@@ -344,7 +344,7 @@ enum Ending<'a> {
 }
 
 /// Where the server put a chat's messages and its last Stop among the commands
-/// it gave this computer. INVARIANT MSG-43: this decides what a Stop ends, not
+/// it gave this computer. INVARIANT SILENT-13: this decides what a Stop ends, not
 /// when either one gets here.
 #[derive(Default)]
 struct Places {
