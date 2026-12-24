@@ -11,6 +11,7 @@ CHATS = {
     "credits": "Needs credits",
     "queue": "Waiting messages",
     "outage": "Cloud out of order",
+    "intern": "Audit the sitemap",
 }
 HISTORY = [
     {"role": "user", "text": "The login page sends people back to the start page. Can you fix it?"},
@@ -40,6 +41,14 @@ def add(chat, *args, **more):
 
 add("neverran", "n1", "interrupted", "Also update the sign-up page the same way.", NOW - 60000, outcomeCode="runtime_lost", **ended)
 add("neverran", "n2", "failed", "And check this screenshot, the button is cut off on small phones.", NOW - 40000, outcomeCode="model_capacity", files=["checkout-small-phone.png"], **ended)
+HEADER = '[Message from Zapper {"zapperId":"i-1","chatId":"c-9","name":"%s","avatar":null%s}]\n\n'
+INTERN_HISTORY = [
+    {"role": "user", "text": HEADER % ("Release lead", "") + "Audit the sitemap and list every page that answers 404.\n\n[Zapper execution context]\nprivate notes for the agent"},
+    {"role": "assistant", "text": "Three pages answer 404: /pricing-old, /blog/draft and /jobs/2024."},
+    {"role": "user", "text": HEADER % ("Audit titles \u00b7 Activity", ',"activity":true') + "Status: completed\nTurn: t-1\nDelivery: d-2"},
+    {"role": "assistant", "text": "The titles are done too. Nothing else is open."},
+]
+add("intern", "i1", "accepted", HEADER % ("Release lead", "") + "Now fix those three links.", NOW - 20000, origin="thread")
 add("credits", "c1", "held", "Run the whole test suite again.", NOW - 30000, heldReason="plan-or-credits-needed")
 add("queue", "q0", "started", "Rewrite the settings page.", NOW - 50000, startedAt=NOW - 49000, deliveredAt=NOW - 49500)
 add("queue", "q1", "held", "Then add a dark theme.", NOW - 40000, heldReason="turn-running", intent="queue", position=1)
@@ -102,14 +111,14 @@ class Api(BaseHTTPRequestHandler):
                 return self.reply(200, {"source": "admission", "queuePaused": False, "messageRecordVersion": 1, "messages": []})
             if rest[-1] == "messages" and self.command == "GET":
                 if gone:
-                    return self.reply(409, {"reason": "conversation-unavailable", "code": "cloud_workspace_not_found"})
+                    return self.reply(404, {"reason": "conversation-unavailable", "code": "cloud_workspace_not_found"})
                 return self.reply(200, {"records": list(RECORDS[chat].values()), "revision": 9, "more": False,
                                         "settings": {"sessionId": "s-" + chat, "settings": SETTINGS[chat], "revision": 3, "fixed": []}})
             if rest[-1] == "messages":
                 if chat == "outage":
                     return self.reply(503, {})
                 if gone:
-                    return self.reply(409, {"reason": "conversation-unavailable", "code": "cloud_workspace_not_found"})
+                    return self.reply(404, {"reason": "conversation-unavailable", "code": "cloud_workspace_not_found"})
                 id, text = body["messageId"], body["content"]["text"]
                 more = {}
                 if chat == "kept" and (body.get("settings") or {}).get("model") not in (None, OPUS["model"]):

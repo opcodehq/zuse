@@ -1,12 +1,12 @@
 """Every state staging can't be made to show, one chat each, against standin.py."""
 import json, time, urllib.request
 from phone import Phone, seed, b64, shell
-from standin import CHATS, HISTORY
+from standin import CHATS, HISTORY, INTERN_HISTORY
 
 p = Phone()
 seed({"account": {"access_token": f"e30.{b64({'sub': 'user_test', 'email': 'ada@zuse.invalid', 'exp': 4102444800})}.test",
                   "refresh_token": "test", "user": {"first_name": "Sam"}},
-      "chats": {f"w-{c}|s-{c}": HISTORY for c in CHATS}})
+      "chats": {f"w-{c}|s-{c}": INTERN_HISTORY if c == "intern" else HISTORY for c in CHATS}})
 
 
 def chat(title, name):
@@ -85,6 +85,10 @@ def credits():
     chat("Needs credits", "credits")
 
 
+def intern():
+    chat("Audit the sitemap", "intern-headers")
+
+
 def queue():
     chat("Waiting messages", "queue")
     p.tap("Queued messages")
@@ -109,7 +113,7 @@ def outage():
 def deleted():
     chat("Computer deleted", "deleted-before")
     urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:28700/standin", json.dumps({"gone": True}).encode(), method="POST"))
-    time.sleep(6)
+    time.sleep(18)
     p.shot("deleted-while-open")
     write("Are you still there?", "deleted")
     time.sleep(5)
@@ -117,6 +121,6 @@ def deleted():
 
 
 shell("settings put system font_scale 1.0")
-for part in (home, normal, neverran, kept, credits, queue, outage, deleted):
+for part in (home, normal, neverran, kept, credits, intern, queue, outage, deleted):
     step(part)
 print("could not find:", p.problems)

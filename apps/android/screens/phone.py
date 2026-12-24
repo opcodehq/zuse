@@ -16,7 +16,12 @@ def shell(command, **more):
 
 class Phone:
     def __init__(self, say=print):
-        self.count, self.say, self.problems = 0, say, []
+        self.count, self.say, self.problems = len([f for f in os.listdir(OUT) if f.endswith(".png")]), say, []
+        # A signed-in part ends before its token does.
+        self.until = time.time() + float(os.environ.get("PART_SECONDS", "3600"))
+
+    def left(self):
+        return self.until - time.time()
 
     def shot(self, name):
         self.count += 1
@@ -49,7 +54,7 @@ class Phone:
         return hits
 
     def wait(self, what, seconds=30, exact=False):
-        end = time.time() + seconds
+        end = min(time.time() + seconds, self.until)
         while time.time() < end:
             hits = self.find(what, exact)
             if hits:
@@ -66,6 +71,17 @@ class Phone:
             return False
         l, t, r, b = hits[-1 if last else 0][1]
         shell(f"input tap {(l + r) // 2} {(t + b) // 2}")
+        time.sleep(1.2)
+        return True
+
+    def hold(self, what, seconds=20):
+        hits = self.wait(what, seconds)
+        if not hits:
+            self.problems.append(what)
+            return False
+        l, t, r, b = hits[0][1]
+        x, y = (l + r) // 2, (t + b) // 2
+        shell(f"input swipe {x} {y} {x} {y} 900")
         time.sleep(1.2)
         return True
 

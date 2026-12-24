@@ -69,3 +69,234 @@ jobs:
           name: standin-screens
           path: screens
           retention-days: 1
+
+  staging:
+    needs: standin
+    if: always()
+    # The release gate signs in as the same account, and restarts the staging server.
+    concurrency:
+      group: desktop-release-gate
+      cancel-in-progress: false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 110
+    env:
+      PRIVATE: ${{ github.workspace }}/private
+      SCREENS: ${{ github.workspace }}/private/screens
+      PART_SECONDS: '165'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: actions/cache/restore@v4
+        id: apk
+        with:
+          path: apk
+          key: phone-apk-${{ hashFiles('apps/android/app/**', 'apps/android/core/**', 'apps/android/config/**') }}
+      - uses: gradle/actions/setup-gradle@v4
+        if: steps.apk.outputs.cache-hit != 'true'
+        with:
+          cache-read-only: false
+      - name: Build the app
+        if: steps.apk.outputs.cache-hit != 'true'
+        run: |
+          (cd apps/android && ./gradlew --console=plain -q -PdeploymentProfile=staging :app:assembleDebug :app:assembleDebugAndroidTest -x buildPairingNative)
+          mkdir -p apk
+          cp apps/android/app/build/outputs/apk/debug/app-debug.apk apps/android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk apk/
+      - uses: actions/cache/save@v4
+        if: steps.apk.outputs.cache-hit != 'true'
+        with:
+          path: apk
+          key: ${{ steps.apk.outputs.cache-primary-key }}
+      - name: Start an emulator
+        env:
+          ANDROID_AVD_HOME: ${{ github.workspace }}/avd
+        run: |
+          mkdir -p "$ANDROID_AVD_HOME"
+          trap 'tail -40 "$RUNNER_TEMP/emulator.log"; adb devices' ERR
+          ls -l /dev/kvm
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules > /dev/null
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+          echo "$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$ANDROID_HOME/cmdline-tools/latest/bin" | tr ':' '\n' >> "$GITHUB_PATH"
+          export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
+          image='system-images;android-35;google_apis;x86_64'
+          yes | sdkmanager --install emulator "$image" > /dev/null
+          echo no | avdmanager create avd -n phone -k "$image" -d pixel_7 > /dev/null
+          nohup emulator -avd phone -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -memory 4096 -cores 4 > "$RUNNER_TEMP/emulator.log" 2>&1 &
+          timeout 400 adb wait-for-device shell 'while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 1; done'
+          adb shell 'settings put global window_animation_scale 0; settings put global transition_animation_scale 0; settings put global animator_duration_scale 0; input keyevent 82'
+          adb install -r apk/app-debug.apk > /dev/null
+          adb install -r apk/app-debug-androidTest.apk > /dev/null
+          adb reverse tcp:28700 tcp:28700
+      - name: Token for signin
+        if: ${{ !cancelled() }}
+        env:
+          GATE_KEY: ${{ secrets.DESKTOP_GATE_SSH_KEY }}
+        run: bash apps/android/screens/token.sh
+      - name: Stand between the phone and staging
+        run: |
+          mkdir -p "$SCREENS"
+          curl -fsS https://api-rust-stag.zuse.sh/healthz > "$PRIVATE/health.txt"
+          nohup python3 apps/android/screens/proxy.py 28700 > /dev/null 2>&1 &
+          sleep 1
+      - name: "Staging: signin"
+        if: ${{ !cancelled() }}
+        timeout-minutes: 6
+        run: python3 apps/android/screens/staging_walk.py signin
+      - name: Token for newchat
+        if: ${{ !cancelled() }}
+        env:
+          GATE_KEY: ${{ secrets.DESKTOP_GATE_SSH_KEY }}
+        run: bash apps/android/screens/token.sh
+      - name: "Staging: newchat"
+        if: ${{ !cancelled() }}
+        timeout-minutes: 6
+        run: python3 apps/android/screens/staging_walk.py newchat
+      - name: Token for firstreply
+        if: ${{ !cancelled() }}
+        env:
+          GATE_KEY: ${{ secrets.DESKTOP_GATE_SSH_KEY }}
+        run: bash apps/android/screens/token.sh
+      - name: "Staging: firstreply"
+        if: ${{ !cancelled() }}
+        timeout-minutes: 6
+        run: python3 apps/android/screens/staging_walk.py firstreply
+      - name: Token for rename
+        if: ${{ !cancelled() }}
+        env:
+          GATE_KEY: ${{ secrets.DESKTOP_GATE_SSH_KEY }}
+        run: bash apps/android/screens/token.sh
+      - name: "Staging: rename"
+        if: ${{ !cancelled() }}
+        timeout-minutes: 6
+        run: python3 apps/android/screens/staging_walk.py rename
+      - name: Token for second
+        if: ${{ !cancelled() }}
+        env:
+          GATE_KEY: ${{ secrets.DESKTOP_GATE_SSH_KEY }}
+        run: bash apps/android/screens/token.sh
+      - name: "Staging: second"
+        if: ${{ !cancelled() }}
+        timeout-minutes: 6
+        run: python3 apps/android/screens/staging_walk.py second
+      - name: Token for whilerunning
+        if: ${{ !cancelled() }}
+        env:
+          GATE_KEY: ${{ secrets.DESKTOP_GATE_SSH_KEY }}
+        run: bash apps/android/screens/token.sh
+      - name: "Staging: whilerunning"
+        if: ${{ !cancelled() }}
+        timeout-minutes: 6
+        run: python3 apps/android/screens/staging_walk.py whilerunning
+      - name: Token for followup
+        if: ${{ !cancelled() }}
+        env:
+          GATE_KEY: ${{ secrets.DESKTOP_GATE_SSH_KEY }}
+        run: bash apps/android/screens/token.sh
+      - name: "Staging: followup"
+        if: ${{ !cancelled() }}
+        timeout-minutes: 6
+        run: python3 apps/android/screens/staging_walk.py followup
+      - name: Token for model
+        if: ${{ !cancelled() }}
+        env:
+          GATE_KEY: ${{ secrets.DESKTOP_GATE_SSH_KEY }}
+        run: bash apps/android/screens/token.sh
+      - name: "Staging: model"
+        if: ${{ !cancelled() }}
+        timeout-minutes: 6
+        run: python3 apps/android/screens/staging_walk.py model
+      - name: Token for question
+        if: ${{ !cancelled() }}
+        env:
+          GATE_KEY: ${{ secrets.DESKTOP_GATE_SSH_KEY }}
+        run: bash apps/android/screens/token.sh
+      - name: "Staging: question"
+        if: ${{ !cancelled() }}
+        timeout-minutes: 6
+        run: python3 apps/android/screens/staging_walk.py question
+      - name: Token for typedquestion
+        if: ${{ !cancelled() }}
+        env:
+          GATE_KEY: ${{ secrets.DESKTOP_GATE_SSH_KEY }}
+        run: bash apps/android/screens/token.sh
+      - name: "Staging: typedquestion"
+        if: ${{ !cancelled() }}
+        timeout-minutes: 6
+        run: python3 apps/android/screens/staging_walk.py typedquestion
+      - name: Token for reopen
+        if: ${{ !cancelled() }}
+        env:
+          GATE_KEY: ${{ secrets.DESKTOP_GATE_SSH_KEY }}
+        run: bash apps/android/screens/token.sh
+      - name: "Staging: reopen"
+        if: ${{ !cancelled() }}
+        timeout-minutes: 6
+        run: python3 apps/android/screens/staging_walk.py reopen
+      - name: Token for sleep
+        if: ${{ !cancelled() }}
+        env:
+          GATE_KEY: ${{ secrets.DESKTOP_GATE_SSH_KEY }}
+        run: bash apps/android/screens/token.sh
+      - name: "Staging: sleep"
+        if: ${{ !cancelled() }}
+        timeout-minutes: 6
+        run: python3 apps/android/screens/staging_walk.py sleep
+      - name: Token for woken
+        if: ${{ !cancelled() }}
+        env:
+          GATE_KEY: ${{ secrets.DESKTOP_GATE_SSH_KEY }}
+        run: bash apps/android/screens/token.sh
+      - name: "Staging: woken"
+        if: ${{ !cancelled() }}
+        timeout-minutes: 6
+        run: python3 apps/android/screens/staging_walk.py woken
+      - name: Token for intern
+        if: ${{ !cancelled() }}
+        env:
+          GATE_KEY: ${{ secrets.DESKTOP_GATE_SSH_KEY }}
+        run: bash apps/android/screens/token.sh
+      - name: "Staging: intern"
+        if: ${{ !cancelled() }}
+        timeout-minutes: 6
+        run: python3 apps/android/screens/staging_walk.py intern
+      - name: Token for internreply
+        if: ${{ !cancelled() }}
+        env:
+          GATE_KEY: ${{ secrets.DESKTOP_GATE_SSH_KEY }}
+        run: bash apps/android/screens/token.sh
+      - name: "Staging: internreply"
+        if: ${{ !cancelled() }}
+        timeout-minutes: 6
+        run: python3 apps/android/screens/staging_walk.py internreply
+      - name: Token for signout
+        if: ${{ !cancelled() }}
+        env:
+          GATE_KEY: ${{ secrets.DESKTOP_GATE_SSH_KEY }}
+        run: bash apps/android/screens/token.sh
+      - name: "Staging: signout"
+        if: ${{ !cancelled() }}
+        timeout-minutes: 6
+        run: python3 apps/android/screens/staging_walk.py signout
+      - name: Token to clean up
+        if: always()
+        env:
+          GATE_KEY: ${{ secrets.DESKTOP_GATE_SSH_KEY }}
+        run: bash apps/android/screens/token.sh
+      - name: Delete what this run made
+        if: always()
+        run: python3 apps/android/screens/proxy.py clean-up
+      - name: Encrypt the pictures
+        if: always()
+        run: |
+          rm -f "$PRIVATE/token" "$PRIVATE"/k.*
+          adb logcat -d '*:E' > "$PRIVATE/logcat.txt" 2>/dev/null || true
+          tar -czf - -C "$PRIVATE" . | openssl cms -encrypt -aes256 -binary -outform DER -stream -out staging-screens.cms apps/android/screens/screens.crt
+          rm -rf "$PRIVATE"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: staging-screens
+          path: staging-screens.cms
+          retention-days: 1
