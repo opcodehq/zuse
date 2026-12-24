@@ -4,14 +4,14 @@ name: Staging preview app
 # No tag, no release, no update feed. Never merge this file.
 on:
   push:
-    branches: [swarajbachu/staging-preview-app-5-mac]
+    branches: [swarajbachu/staging-preview-app-11-mac]
 
 permissions:
   contents: read
   actions: read
 
 concurrency:
-  group: staging-preview-app-5-mac
+  group: staging-preview-app-11-mac
   cancel-in-progress: true
 
 jobs:
@@ -43,7 +43,7 @@ jobs:
       os: macos-latest
       platform: macos
       arch: aarch64
-      version: 0.30.0-preview.2
+      version: 0.29.5-preview.1
       artifact_run_id: ${{ github.run_id }}
     secrets:
       CSC_LINK: ${{ secrets.CSC_LINK }}
@@ -63,7 +63,7 @@ jobs:
       - run: ls -l download; sha256sum download/*.dmg
       - uses: actions/upload-artifact@v4
         with:
-          name: Zuse-Preview-2-for-Mac
+          name: Zuse-0.29.5-preview.1-for-Mac
           path: download/*.dmg
           if-no-files-found: error
           compression-level: 0
