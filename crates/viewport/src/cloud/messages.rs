@@ -487,6 +487,11 @@ impl WorkspaceView {
     pub(crate) fn cloud_held_notice(&self) -> Option<String> {
         held_notice(self.cloud_records_of_selection())
     }
+    /// What is said under `message` when it ran on the conversation's own
+    /// settings, not on those it named.
+    pub(crate) fn cloud_settings_kept(&self, _message: &str) -> Option<&'static str> {
+        None
+    }
     /// Why the server does not let the open conversation be read.
     pub(crate) fn cloud_read_refused(&self) -> Option<String> {
         let messages = &self.cloud.messages;

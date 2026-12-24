@@ -20,8 +20,8 @@ function world(storage: { rows: Row[] } = { rows: [] }, server = { records: [] a
     submits: [] as string[], acts: [] as { messageId: string; bytes: string }[], reads: [] as (number | null)[], uploads: [] as string[], backs: [] as { text: string; why: string }[], handed: [] as Row[],
     /** What happens to the next submits: "lost" applies it and drops the reply. */
     faults: [] as ("lost" | "down" | "hang" | Refusal)[],
-    refuse: null as Refusal | null, gone: null as Refusal | null, back: () => {},
-    receipt(record: Stored): Receipt { return { messageId: record.messageId, state: record.state as Receipt["state"], heldReason: record.heldReason as string | undefined, attempt: 1, revision: record.revision }; },
+    kept: null as string | null, refuse: null as Refusal | null, gone: null as Refusal | null, back: () => {},
+    receipt(record: Stored): Receipt { return { messageId: record.messageId, state: record.state as Receipt["state"], heldReason: record.heldReason as string | undefined, attempt: 1, revision: record.revision, ...(record.settingsKept ? { settingsKept: record.settingsKept as string } : {}) }; },
     put(messageId: string, change: Record<string, unknown>) {
       const old = server.records.find(item => item.messageId === messageId);
       const next = { messageId, sessionId: "s", attempt: 1, waitingForPerson: false, noticeOpen: false, canRetry: false, acceptedAt: server.revision, input: { text: messageId, attachments: [] }, ...old, ...change, revision: ++server.revision } as Stored;
@@ -32,9 +32,10 @@ function world(storage: { rows: Row[] } = { rows: [] }, server = { records: [] a
       const { messageId, content, settings = null, intent } = JSON.parse(bytes);
       const known = server.records.find(item => item.messageId === messageId);
       if (known) return w.receipt(known);
-      if (settings) server.settings = settings;
+      const taken = w.kept ? null : settings;
+      if (taken) server.settings = taken;
       const state = w.asleep ? { state: "held", heldReason: "computer-asleep" } : intent === "queue" ? { state: "held", heldReason: "turn-running", position: server.revision } : { state: "accepted" };
-      return w.receipt(w.put(messageId, { ...state, origin: "app", intent: intent === "queue" ? "queue" : "run", input: { ...content, runSelection: settings } }));
+      return w.receipt(w.put(messageId, { ...state, origin: "app", intent: intent === "queue" ? "queue" : "run", input: { ...content, ...(taken ? { runSelection: taken } : {}) }, ...(w.kept ? { settingsKept: w.kept } : {}) }));
     },
   };
   const port: Port = {
@@ -276,6 +277,21 @@ test("a model pick is the draft's until a message carries it", async () => {
   refused.send("Hi", { settings: picked });
   await settle();
   assert.deepEqual(refused.view().pick, pick);
+});
+
+test("a message that ran on the chat's own model leaves the chat's settings as they were", async () => {
+  const w = world();
+  await w.box.read("s");
+  const before = w.view().settings;
+  w.box.pick("s", { model: { harness: "codex", model: "gone", modelOptions: {} } });
+  w.kept = "model-not-offered";
+  // The read that follows never answers: the receipt alone says enough.
+  w.gone = { reason: "other", code: "c" };
+  const id = w.send("Hi", { intent: "join-turn", settings: { ...selection, model: "gone" } });
+  await settle();
+  const record = w.view().records.find(item => item.messageId === id)!;
+  assert.deepEqual([record.settingsKept, record.input.runSelection], ["model-not-offered", undefined]);
+  assert.deepEqual([w.view().settings, w.view().pick], [before, null]);
 });
 
 test("a message of another workspace is sent from here; its draft and its files wait for its own page", async () => {

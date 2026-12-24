@@ -1308,6 +1308,76 @@ fn a_waiting_message_sent_now_joins_the_turn(cx: &mut gpui::TestAppContext) {
     f.nothing_old_was_sent();
 }
 
+/// The computer does not offer the model a message named: it joined the
+/// turn on the chat's own. That is said under that message, and the picker
+/// shows the model the chat runs with.
+#[gpui::test]
+fn a_message_that_ran_on_the_chats_model_says_so_and_the_picker_shows_that_model(
+    cx: &mut gpui::TestAppContext,
+) {
+    let sentence = zuse_message_trace::code::SETTINGS_KEPT.text;
+    // A word this app has never heard of says the same.
+    for word in ["model-not-offered", "phase-of-the-moon"] {
+        let mut f = fixture(cx);
+        working(&f, cx, true);
+        let own = json!({"harness":"grok","model":"own-grok","reasoning":null,"modelOptions":{},"sandbox":"workspace-write"});
+        let read = |revision: i64, rows: Vec<Value>| {
+            let mut read = records(revision, rows);
+            read["settings"]["settings"] = own.clone();
+            read
+        };
+        let call = f.send(cx, "Use the other model");
+        assert_eq!(call["params"]["submit"]["settings"]["model"], "chosen-grok");
+        let message = call["params"]["submit"]["messageId"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let mut kept = receipt(&message, "delivered", 5);
+        kept["receipt"]["settingsKept"] = json!(word);
+        f.reply(cx, &call, kept);
+        f.drain();
+        let asked = f.sent[f.seen..]
+            .iter()
+            .rfind(|frame| frame["method"] == methods::READ_MESSAGES)
+            .unwrap()
+            .clone();
+        f.seen = f.sent.len();
+        let row = record(&message, "finished", 6, json!({"settingsKept":word}));
+        f.reply(
+            cx,
+            &asked,
+            read(6, vec![row, record("other", "finished", 4, json!({}))]),
+        );
+        f.window
+            .update(cx, |view, _, _| {
+                assert_eq!(view.cloud_settings_kept(&message), Some(sentence));
+                assert_eq!(view.cloud_settings_kept("other"), None);
+                assert_eq!(view.model.as_deref(), Some("own-grok"));
+                assert_eq!(view.error, None);
+                assert_eq!(view.cloud_held_notice(), None);
+            })
+            .unwrap();
+        // The computer's copy of the choice follows, or its next word would
+        // bring the refused one back.
+        let saved = f
+            .sent
+            .iter()
+            .chain(&{
+                let mut later = vec![];
+                while let Ok(frame) = f.requests.try_recv() {
+                    later.push(frame);
+                }
+                later
+            })
+            .filter(|frame| {
+                frame["method"] == methods::MUTATE && frame["params"]["op"] == "setChatConfig"
+            })
+            .map(|frame| frame["params"]["config"]["model"].clone())
+            .collect::<Vec<_>>();
+        assert_eq!(saved, [json!("own-grok")]);
+    }
+}
+
 /// An older app has a waiting message open for editing: an act wins over
 /// that, so every button of its row works.
 #[gpui::test]

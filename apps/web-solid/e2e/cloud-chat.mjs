@@ -307,6 +307,35 @@ try {
     await last("cancel", `(${row}).querySelector('[aria-label=Remove]').click()`);
     await refresh("chat.settle()");
   });
+  await step("a message that ran on the chat's own model says so quietly, and the picker shows that model", async () => {
+    const sentence = "That model isn't available. This message ran on the chat's current one.";
+    const model = "document.querySelector('.cmp-model').getAttribute('aria-label')";
+    const own = await page.eval(model);
+    assert.ok(!own.includes("Mini"), own);
+    // A word this app does not know says the same.
+    for (const [index, word] of ["model-not-offered", "phase-of-the-moon"].entries()) {
+      await refresh(`chat.settle(); chat.server.kept = '${word}'`);
+      await page.eval("chat.live(true)");
+      await page.eval("document.querySelector('.cmp-model').click()");
+      await page.waitFor(has("GPT-5.5 Mini"));
+      await page.eval("[...document.querySelectorAll('.cmp-model-row')].find(r => r.textContent.includes('GPT-5.5 Mini')).click()");
+      await page.waitFor(`${model}.includes('Mini')`);
+      const before = (await sends()).length;
+      await write(`Steer with it ${index}`);
+      await press("Queue message");
+      await page.waitFor(`chat.asked('SubmitMessage').length === ${before + 1}`);
+      const { messageId, settings } = (await sends()).at(-1);
+      assert.equal(settings.model, "gpt-5.5-mini");
+      await page.waitFor(`${model} === ${JSON.stringify(own)}`);
+      await page.eval(`chat.transcript({ reset: [{ id: 'other', role: 'user', parts: [{ kind: 'text', id: 't', text: 'Another message' }], createdAt: 1, deviceId: 'box' }, { id: ${JSON.stringify(messageId)}, role: 'user', parts: [{ kind: 'text', id: 't', text: 'Steer with it ${index}' }], createdAt: 2, deviceId: 'box' }] })`);
+      await page.waitFor(`document.querySelectorAll('.t-kept').length === 1`);
+      assert.deepEqual(await page.eval("[...document.querySelectorAll('.t-entry')].map(entry => entry.querySelector('.t-kept')?.textContent ?? null)"), [null, sentence]);
+      for (const extra of [word, "settings-kept", "Reference:"]) assert.equal(await page.eval(has(extra)), false, extra);
+      assert.equal(await page.eval("document.querySelectorAll('.cmp-tray [role=alert]').length"), 0);
+      await shot(`16-settings-kept-${index}`);
+    }
+    await refresh("chat.settle(); chat.server.kept = null");
+  });
   await step("a credits failure can be retried", async () => {
     await page.eval("chat.transcript({ reset: [{ id: 'u', role: 'user', parts: [{ kind: 'text', id: 't', text: 'Hi' }], createdAt: 1, deviceId: 'box' }, { id: 'e', role: 'assistant', parts: [{ kind: 'error', id: 'x', message: 'Zuse credits are temporarily unavailable. Try again.' }], createdAt: 2, deviceId: 'box', status: 'complete' }] })");
     await page.waitFor(has("Run failed"));
