@@ -26,7 +26,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use chrono::Utc;
-use futures::StreamExt;
+use futures::{FutureExt, StreamExt};
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 
 use zuse_doc::{
@@ -6245,6 +6245,8 @@ async fn drive_run(
     // What the agent's stream said before this loop heard of the Stop that
     // came first (see where it is read).
     let mut early = None;
+    // A question card that waits for what the agent said before it asked.
+    let mut card = None;
     let mut saw_session_started = false;
     // Liveness heartbeat: this loop RUNNING is proof the harness stream is
     // open, so freshness must not depend on events arriving. Silent stretches
@@ -6580,12 +6582,28 @@ async fn drive_run(
                     }
                     break SessionStatus::Idle;
                 }
-                Some(event) = engine_rx.recv() => event,
-                next = async {
-                    match early.take() {
-                        Some(next) => next,
-                        None => stream.next().await,
+                // A card does not come through the agent's stream. While this
+                // loop was busy, text from before the question may have
+                // gathered there: that goes first, or the card would stand in
+                // the middle of a sentence.
+                Some(event) = engine_rx.recv(), if card.is_none() => {
+                    if matches!(event, AgentEvent::InputRequested { .. }) {
+                        card = Some(event);
+                        continue;
                     }
+                    event
+                }
+                next = async {
+                    if let Some(next) = early.take() {
+                        return next;
+                    }
+                    if card.is_none() {
+                        return stream.next().await;
+                    }
+                    // Unconstrained: "nothing there" must not mean that this
+                    // task has had its share.
+                    let there = tokio::task::unconstrained(stream.next()).now_or_never();
+                    there.unwrap_or_else(|| card.take().map(Ok))
                 } => match next {
                     // The Stop came after this pass looked for one, and the
                     // agent answered at once. That is no crash, which would
