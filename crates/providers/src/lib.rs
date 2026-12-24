@@ -65,6 +65,10 @@ impl HarnessError {
 pub struct RunIdentity {
     pub chat_id: String,
     pub message_id: String,
+    /// The host brings back an attempt whose end it never saw (after an update,
+    /// a restart, or a process that died). Otherwise this is a new attempt at
+    /// the message: its first, or a person's Retry.
+    pub resumed: bool,
 }
 
 /// A steer prompt pushed into a live run; delivered at the harness's steering boundary.
