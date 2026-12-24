@@ -40,6 +40,7 @@ use zuse_protocol::{
 use zuse_providers::{CancellationToken, Harness, RunControls, SteerMessage, TurnControl};
 
 use crate::doc_host::{ChatDocHandle, DocHost, WeakDocHost};
+use crate::interns::AgentConversation;
 use crate::registry::{HarnessDescriptor, HarnessRegistry};
 use crate::run_journal::RunJournal;
 use crate::{EngineError, new_id, now_ms};
@@ -2087,9 +2088,26 @@ impl SessionsEngine {
             // it never runs on a runtime worker.
             let (store, chat) = (interns.clone(), chat_id.to_owned());
             let message = message_id.clone();
+            let engine = self.inner.clone();
             request = tokio::task::spawn_blocking(move || {
+                // Outside the Interns locks, which it must never hold up.
+                let conversation = match store.coordinator(&chat) {
+                    Ok(None) => AgentConversation::Live,
+                    _ if lock(&engine.runs).contains_key(&chat) => AgentConversation::Live,
+                    _ => engine
+                        .session_of_harness(&chat, request.harness.unwrap_or(harness_id))
+                        .map_or(AgentConversation::None, |cwd| {
+                            AgentConversation::Resumable { cwd }
+                        }),
+                };
                 store
-                    .prepare_message(&chat, harness_id, message.as_deref(), &mut request)
+                    .prepare_message_for(
+                        &chat,
+                        harness_id,
+                        message.as_deref(),
+                        &mut request,
+                        &conversation,
+                    )
                     .map(|()| request)
             })
             .await
@@ -4460,31 +4478,30 @@ impl Inner {
     /// never rides `--resume`. An empty stored id is the explicit tombstone —
     /// no resume, no falling through to staler sources.
     fn resume_for(&self, chat_id: &str, cwd: &str) -> Option<String> {
-        // The same directory, however it is spelled: an agent reports where
-        // it runs with symlinks resolved (`/private/var/…` for `/var/…` on
-        // macOS), and until a turn's Done restores the request's spelling a
-        // mid-turn crash leaves that one stored — a string compare then
-        // started the resumed run in a fresh session, its history gone.
-        let cwd_ok = |session_cwd: &str| {
-            session_cwd.is_empty()
-                || session_cwd == cwd
-                || std::fs::canonicalize(session_cwd)
-                    .is_ok_and(|a| std::fs::canonicalize(cwd).is_ok_and(|b| a == b))
-        };
+        let (session, session_cwd) = self.known_session(chat_id)?;
+        same_session_folder(&session_cwd, cwd).then_some(session)
+    }
+
+    /// The folder of the session `harness` can resume in this chat.
+    fn session_of_harness(&self, chat_id: &str, harness: HarnessId) -> Option<String> {
+        let (session, cwd) = self.known_session(chat_id)?;
+        (self.harness_session_owner(chat_id, &session) == Some(harness)).then_some(cwd)
+    }
+
+    /// The chat's last harness session and its folder.
+    fn known_session(&self, chat_id: &str) -> Option<(String, String)> {
         if let Some(known) = lock(&self.harness_sessions).get(chat_id).cloned() {
-            return (!known.session_id.is_empty() && cwd_ok(&known.cwd))
-                .then_some(known.session_id);
+            return (!known.session_id.is_empty()).then_some((known.session_id, known.cwd));
         }
         if let Some(ws) = self.workspace()
             && let Some((session_id, session_cwd)) = ws.chat_harness_session(chat_id)
         {
-            return (!session_id.is_empty() && cwd_ok(session_cwd.as_deref().unwrap_or("")))
-                .then_some(session_id);
+            return (!session_id.is_empty()).then(|| (session_id, session_cwd.unwrap_or_default()));
         }
         let (session_id, session_cwd) = self.journal_harness_session(chat_id)?;
         // Cache the journal hit (memory + row) so later dispatches skip the scan.
         self.remember_harness_session(chat_id, &session_id, &session_cwd);
-        cwd_ok(&session_cwd).then_some(session_id)
+        Some((session_id, session_cwd))
     }
 
     /// The last harness session id named anywhere in the chat's journal, with
@@ -7811,6 +7828,18 @@ async fn drive_run(
             }
         });
     }
+}
+
+/// The same directory, however it is spelled: an agent reports where it runs
+/// with symlinks resolved (`/private/var/…` for `/var/…` on macOS), and until a
+/// turn's Done restores the request's spelling a mid-turn crash leaves that one
+/// stored — a string compare then started the resumed run in a fresh session,
+/// its history gone. A session without a folder resumes anywhere.
+pub(crate) fn same_session_folder(session_cwd: &str, cwd: &str) -> bool {
+    session_cwd.is_empty()
+        || session_cwd == cwd
+        || std::fs::canonicalize(session_cwd)
+            .is_ok_and(|a| std::fs::canonicalize(cwd).is_ok_and(|b| a == b))
 }
 
 /// A driver's background task record as the session row carries it.

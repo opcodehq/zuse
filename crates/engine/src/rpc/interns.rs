@@ -2108,6 +2108,134 @@ mod tests {
         core.shutdown().await;
     }
 
+    /// Its first run ends before the agent has a conversation, as when it is
+    /// not signed in yet; later runs work.
+    struct FailsToStartOnce(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
+    #[async_trait::async_trait]
+    impl zuse_providers::Harness for FailsToStartOnce {
+        fn id(&self) -> HarnessId {
+            HarnessId::Mock
+        }
+        fn display_name(&self) -> &str {
+            "Fails to start once"
+        }
+        fn supports_steering(&self) -> bool {
+            false
+        }
+        fn steering_mode(&self) -> zuse_protocol::SteeringMode {
+            zuse_protocol::SteeringMode::TurnBoundary
+        }
+        fn reasoning_levels(&self) -> &[zuse_protocol::ReasoningLevel] {
+            &[]
+        }
+        async fn models(&self) -> Result<Vec<zuse_protocol::Model>, zuse_providers::HarnessError> {
+            Ok(vec![])
+        }
+        async fn run(
+            &self,
+            request: zuse_protocol::RunRequest,
+            _: zuse_providers::RunControls,
+        ) -> Result<
+            futures::stream::BoxStream<
+                'static,
+                Result<zuse_protocol::AgentEvent, zuse_providers::HarnessError>,
+            >,
+            zuse_providers::HarnessError,
+        > {
+            use futures::StreamExt;
+            use zuse_protocol::{AgentEvent, DoneStatus};
+            let mut prompts = self.0.lock().unwrap();
+            prompts.push(request.prompt);
+            let done = |status, error: Option<&str>, session: Option<&str>| {
+                Ok(AgentEvent::Done {
+                    status,
+                    result: None,
+                    error: error.map(Into::into),
+                    session_id: session.map(Into::into),
+                })
+            };
+            let events = if prompts.len() == 1 {
+                vec![done(
+                    DoneStatus::Errored,
+                    Some("Sign in to this agent first."),
+                    None,
+                )]
+            } else {
+                vec![
+                    Ok(AgentEvent::SessionStarted {
+                        harness: HarnessId::Mock,
+                        model: "mock-1".into(),
+                        tools: vec![],
+                        cwd: request.cwd,
+                        session_id: "conversation".into(),
+                        assistant_message_id: format!("reply-{}", prompts.len()),
+                    }),
+                    done(DoneStatus::Completed, None, Some("conversation")),
+                ]
+            };
+            Ok(futures::stream::iter(events).boxed())
+        }
+    }
+
+    /// A new Intern's opening never reached an agent. The owner's message
+    /// then starts the agent's conversation, so it says who the Intern is;
+    /// the message after that doesn't say it again. (ZAP-68)
+    #[tokio::test]
+    async fn an_agent_that_starts_fresh_is_told_who_the_intern_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let prompts = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let mut registry = HarnessRegistry::new();
+        registry.register(std::sync::Arc::new(FailsToStartOnce(prompts.clone())));
+        let core = EngineCore::assemble_with_profile(
+            EngineProfile::local(dir.path()).unwrap(),
+            std::sync::Arc::new(registry),
+            HarnessId::Mock,
+            None,
+        )
+        .unwrap();
+        let mut config = crate::interns::tests::config();
+        config.home_device_id = core.device_id.clone();
+        config.worker_device_id = core.device_id.clone();
+        config.repositories.clear();
+        config.name = "seo agent".into();
+        let command =
+            crate::interns::tests::command("seo", "create", InternAction::Create { config });
+        let mut params = serde_json::to_value(command).unwrap();
+        params["introduce"] = true.into();
+        value(&core.rpc_service(), "InternCommand", params).await;
+        let chat = core.interns.get("seo").unwrap().coordinator_chat_id;
+        let ran = async |count: usize| {
+            tokio::time::timeout(std::time::Duration::from_secs(20), async {
+                while prompts.lock().unwrap().len() < count || core.sessions.turn_in_flight(&chat) {
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap();
+            prompts.lock().unwrap()[count - 1].clone()
+        };
+        let opening = ran(1).await;
+        assert!(opening.contains("## New conversation"), "{opening}");
+        assert!(opening.contains("You are seo agent"), "{opening}");
+        for (message, count) in [("Grow organic signups", 2), ("Start with the blog", 3)] {
+            let request = serde_json::from_value(serde_json::json!({
+                "prompt": message, "cwd": "/tmp", "sandbox": "workspace-write"}))
+            .unwrap();
+            core.sessions
+                .dispatch(&chat, HarnessId::Mock, request, Some(format!("m{count}")))
+                .await
+                .unwrap();
+            let prompt = ran(count).await;
+            assert!(prompt.ends_with(&format!("## User message\n{message}")));
+            assert_eq!(
+                prompt.contains("You are seo agent"),
+                count == 2,
+                "message {count}: {prompt}"
+            );
+        }
+        core.shutdown().await;
+    }
+
     #[tokio::test]
     async fn a_new_intern_opens_its_own_conversation_once() {
         use zuse_protocol::presentation::intern_message;

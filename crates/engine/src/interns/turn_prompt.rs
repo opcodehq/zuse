@@ -559,8 +559,7 @@ impl Interns {
         Ok(())
     }
 
-    /// Wraps a coordinator's message as its turn and stamps the system
-    /// prompt on harnesses that take one.
+    #[cfg(test)]
     pub(super) fn prepare_coordinator_turn(
         &self,
         intern: &Intern,
@@ -568,6 +567,28 @@ impl Interns {
         harness: HarnessId,
         request: &mut zuse_protocol::RunRequest,
         owner: bool,
+    ) -> Result<()> {
+        self.prepare_coordinator_turn_for(
+            intern,
+            chat,
+            harness,
+            request,
+            owner,
+            &AgentConversation::Live,
+        )
+    }
+
+    /// Wraps a coordinator's message as its turn and stamps the system
+    /// prompt on harnesses that take one. Without a conversation to continue
+    /// the agent knows nothing, whatever was prepared for it before.
+    pub(super) fn prepare_coordinator_turn_for(
+        &self,
+        intern: &Intern,
+        chat: &str,
+        harness: HarnessId,
+        request: &mut zuse_protocol::RunRequest,
+        owner: bool,
+        conversation: &AgentConversation,
     ) -> Result<()> {
         // The files come first, with no lock held: on a cloud computer they
         // are on the Drive, and nothing may wait for this turn's admission
@@ -651,6 +672,7 @@ impl Interns {
         {
             request.cwd = workdir.to_string_lossy().into_owned();
         }
+        let previous: Option<Ledger> = previous.filter(|_| conversation.continues_in(&request.cwd));
         let mut turn = compose(
             &intern,
             &self.projects_section(&intern),
