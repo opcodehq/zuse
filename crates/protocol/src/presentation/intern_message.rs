@@ -76,6 +76,11 @@ pub fn is_introduction(message_id: &str) -> bool {
 /// is still written.
 const REPORT_IDS: [&str; 2] = ["zapper-report-", "intern-report-"];
 
+/// Whether the server queued this message as a worker thread's report.
+pub fn is_thread_report(message_id: &str) -> bool {
+    REPORT_IDS.iter().any(|p| message_id.starts_with(p))
+}
+
 /// Whether a message is an Intern's own delivery rather than something a
 /// person wrote: a worker thread's report, a coordinator wake, a schedule or
 /// check-in, an introduction, or the coordinator's message to a worker. Such a
@@ -83,7 +88,7 @@ const REPORT_IDS: [&str; 2] = ["zapper-report-", "intern-report-"];
 /// in a person's queue of messages they typed. A teammate's message (one that
 /// names a workspace member) and anything without an Intern header is not.
 pub fn is_internal_delivery(message_id: &str, text: &str) -> bool {
-    if is_introduction(message_id) || REPORT_IDS.iter().any(|p| message_id.starts_with(p)) {
+    if is_introduction(message_id) || is_thread_report(message_id) {
         return true;
     }
     let Some(rest) = PREFIXES.iter().find_map(|prefix| text.strip_prefix(prefix)) else {

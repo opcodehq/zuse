@@ -829,12 +829,22 @@ impl Interns {
             .optional()?)
     }
 
-    /// Adds what an Intern chat runs with to its message. `harness` is the one
-    /// the run would use when the request names none.
+    #[cfg(test)]
     pub fn prepare_request(
         &self,
         chat: &str,
         harness: zuse_protocol::HarnessId,
+        request: &mut zuse_protocol::RunRequest,
+    ) -> Result<()> {
+        self.prepare_message(chat, harness, None, request)
+    }
+    /// Adds what an Intern chat runs with to its message. `harness` is the one
+    /// the run would use when the request names none.
+    pub fn prepare_message(
+        &self,
+        chat: &str,
+        harness: zuse_protocol::HarnessId,
+        message_id: Option<&str>,
         request: &mut zuse_protocol::RunRequest,
     ) -> Result<()> {
         let attributed = zuse_protocol::presentation::intern_message::parse(&request.prompt)
@@ -889,9 +899,8 @@ impl Interns {
                 request.cwd = self.workspace(&intern.id)?.to_string_lossy().into_owned();
                 request.worktree = None;
                 request.plan = false;
-                // A worker on its own computer reported back through the server.
                 if let Some((sender, body)) = &attributed
-                    && let Some(turn) = self.take_remote_report(&intern, sender, body)?
+                    && let Some(turn) = self.thread_report(&intern, message_id, sender, body)?
                 {
                     request.prompt = turn;
                 }
@@ -945,14 +954,7 @@ impl Interns {
                 .strip_suffix(&body)
                 .unwrap_or(&request.prompt)
                 .trim_end();
-            request.prompt = format!(
-                "{}{}]\n\n{}{}{}",
-                zuse_protocol::presentation::intern_message::PREFIX,
-                serde_json::to_string(&sender)?,
-                body,
-                zuse_protocol::presentation::intern_message::EXECUTION_CONTEXT,
-                context
-            );
+            request.prompt = with_context(&sender, &body, context)?;
         }
         Ok(())
     }
@@ -2076,6 +2078,22 @@ fn valid_id(value: &str) -> Result<()> {
     );
     Ok(())
 }
+/// A message as its sender sent it, with what only the agent reads after it.
+fn with_context(
+    sender: &zuse_protocol::presentation::intern_message::InternSender,
+    body: &str,
+    context: &str,
+) -> Result<String> {
+    Ok(format!(
+        "{}{}]\n\n{}{}{}",
+        zuse_protocol::presentation::intern_message::PREFIX,
+        serde_json::to_string(sender)?,
+        body,
+        zuse_protocol::presentation::intern_message::EXECUTION_CONTEXT,
+        context
+    ))
+}
+
 /// An empty device id means this engine's device, so a client can create a
 /// Intern on a cloud computer without learning the computer's device id.
 fn on_this_device(config: &InternConfig, device: &str) -> InternConfig {
