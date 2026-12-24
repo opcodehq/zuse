@@ -609,7 +609,43 @@ fn steer(gate: &mut Gate) -> Result<(), String> {
         format!(
             "shown while the turn ran: {working}; the turn had replied before the steer showed: {finished_first}; reply has {code}: {reflects}"
         ),
-    )
+    )?;
+    six_in_order(gate)
+}
+
+/// Six messages about two seconds apart, the first to a turn that outlasts
+/// them all: each shows once, in the order sent, and the last is answered.
+fn six_in_order(gate: &mut Gate) -> Result<(), String> {
+    const COMMAND: &str = "sleep 14";
+    let nonce = team_intern::nonce();
+    let tag = |at: usize| format!("row{at}of{nonce}");
+    gate.send(&format!(
+        "{}: Run the shell command `{COMMAND}` and then reply with the single word: slept.",
+        tag(1)
+    ))?;
+    for at in 2..=6 {
+        let until = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < until {
+            team_intern::allow_permission(gate);
+            gate.tick();
+        }
+        gate.send(&format!("{}: reply with the single word: number{at}", tag(at)))?;
+    }
+    gate.note("sent six messages two seconds apart");
+    gate.replied("the last of six messages is answered", &tag(6), "number6")?;
+    let shown: Vec<usize> = gate
+        .sent()
+        .iter()
+        .filter_map(|sent| (1..=6).find(|at| sent.text.contains(&tag(*at))))
+        .collect();
+    let (rows, held) = gate.queue();
+    let queued = rows.iter().filter(|row| row.text.contains(&nonce)).count();
+    gate.expect(
+        "six messages show once each, in the order they were sent",
+        shown == [1, 2, 3, 4, 5, 6] && queued == 0,
+        format!("shown {shown:?}, {queued} still queued; queue {rows:?}, header {held:?}"),
+    )?;
+    gate.delivered("six messages in a row")
 }
 
 /// Flow 15.
@@ -969,5 +1005,6 @@ fn queue_once(gate: &mut Gate) -> Result<(), String> {
     )?;
     // Still the one act, well after the reply.
     team_intern::acted_once(gate, &nonce, "The press")?;
-    gate.delivered("Send next")
+    gate.delivered("Send next")?;
+    six_in_order(gate)
 }
