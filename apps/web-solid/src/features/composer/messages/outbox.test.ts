@@ -344,3 +344,20 @@ test("a conversation the server does not know says so, with its code, and never 
   await w.box.read("s");
   assert.equal(w.view().unavailable, null);
 });
+
+test("a message taken back never holds up the next one, though its own attempt or upload is still unanswered", async () => {
+  for (const discard of [false, true]) for (const files of [[], ["shot.png"]]) {
+    const w = world();
+    if (files.length) w.port.upload = () => HANG;
+    else w.faults = ["hang"];
+    const first = w.send("First", { files });
+    await settle();
+    await w.box.act("s", first, { verb: "cancel" }, undefined, discard);
+    await settle();
+    const second = w.send("Second");
+    await settle();
+    assert.deepEqual(w.submits.map(bytes => JSON.parse(bytes).messageId), files.length ? [second] : [first, second]);
+    assert.deepEqual(w.backs.map(back => back.text), discard ? [] : ["First"]);
+    assert.deepEqual(w.storage.rows, []);
+  }
+});
