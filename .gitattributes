@@ -3,3 +3,6 @@ crates/harness/bridge/model-bridge.mjs -whitespace linguist-generated=true
 
 # PDF fixtures contain format-required whitespace and binary document data.
 *.pdf binary
+
+# A saved conversation, byte for byte as a release wrote it.
+crates/harness/tests/fixtures/** -text
