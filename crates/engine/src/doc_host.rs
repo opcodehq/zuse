@@ -4920,8 +4920,16 @@ impl DocHost {
         request.resume = None; // dispatch re-derives the harness session
         request.attachments = attachments;
         let harness = self.harness_for_request(chat_id, &request);
-        self.dispatch_with_source_context(&sessions, chat_id, harness, request, Some(message_id))
+        let run = self
+            .dispatch_with_source_context(
+                &sessions,
+                chat_id,
+                harness,
+                request,
+                Some(message_id.clone()),
+            )
             .await?;
+        sessions.report_if_stopped(chat_id, &message_id, &run);
         // Cleanup follows successful admission; failure must not put an admitted turn back in the queue.
         if let Err(error) = handle.doc.set_queued_run_request(&item.id, None) {
             tracing::warn!(chat=%chat_id,%error,"queued request cleanup failed");
@@ -5407,6 +5415,39 @@ impl DocHost {
         })();
         executing.remove(command_id);
         result
+    }
+
+    /// A Stop reached this mailbox message before the chat's durable queue had
+    /// it, so no drain can have given it to an agent: it never runs, and stays
+    /// in the transcript as the person wrote it. Its admission is over by now.
+    /// `false`: it may have got further, and nothing is changed.
+    pub(crate) fn stop_unsent_command(
+        &self,
+        chat_id: &str,
+        command_id: &str,
+        message_id: &str,
+        prompt: &str,
+        at: i64,
+    ) -> Result<bool, EngineError> {
+        if !self.is_host(chat_id) {
+            return Ok(false);
+        }
+        let handle = self.open_local(chat_id)?;
+        let queued = handle
+            .doc
+            .read_commands()?
+            .iter()
+            .any(|entry| entry.id == command_id);
+        if queued
+            || self.inner.store.is_processed(command_id)?
+            || lock(&self.inner.executing).contains(command_id)
+        {
+            return Ok(false);
+        }
+        self.inner.store.mark_processed(command_id)?;
+        handle.write_user_message(message_id, prompt, at.min(now_ms()))?;
+        self.persist_fork(&handle)?;
+        Ok(true)
     }
 
     /// Upgrade adapter for launches accepted before canonical mailbox queue receipts existed.
@@ -6617,6 +6658,45 @@ impl DocHost {
         matches!((at(&entry.id), at(&stop)), (Some(at), Some(stop)) if at < stop)
     }
 
+    /// `entry` is a prompt whose own cloud Stop was here before it.
+    fn cancelled_by_bound_stop(
+        &self,
+        sessions: &SessionsEngine,
+        chat_id: &str,
+        entry: &SessionCommandEntry,
+    ) -> Result<bool, EngineError> {
+        let message = match &entry.payload {
+            SessionCommandPayload::Run { message_id, .. } => message_id,
+            SessionCommandPayload::Steer { message_id, .. } => {
+                message_id.as_ref().unwrap_or(&entry.id)
+            }
+            _ => return Ok(false),
+        };
+        if !self.inner.canonical_cloud_commands.load(Ordering::Acquire) {
+            return Ok(false);
+        }
+        // A Stop of an earlier attempt at this message is not for this one.
+        // Before the check: a Stop is stored for its command first, so one for
+        // this command is either found here or waits at the dispatch.
+        sessions.forget_cancelled_message(chat_id, message);
+        Ok(self
+            .inner
+            .store
+            .cloud_run_stopped(chat_id, &entry.id, message)?)
+    }
+
+    /// What a prompt's dispatch came to. A message a Stop cancelled on its way
+    /// has no run to report its end, so its command does.
+    fn dispatched(&self, run: &str, started: Outcome) -> Outcome {
+        if run != crate::sessions::STOPPED_BEFORE_DISPATCH {
+            started
+        } else if self.inner.canonical_cloud_commands.load(Ordering::Acquire) {
+            Outcome::CancelledByBoundStop
+        } else {
+            Outcome::CancelledByStop
+        }
+    }
+
     /// A prompt that will not run is still the user's message: it stays in
     /// the transcript, unrun. A message already there is left as it is.
     fn keep_unrun_message(&self, handle: &ChatDocHandle, entry: &SessionCommandEntry) {
@@ -6685,20 +6765,15 @@ impl DocHost {
             tracing::info!(chat = %chat_id, "prompt sent before a Stop that has acted: cancelled");
             return Ok(Outcome::CancelledByStop);
         }
+        if self.cancelled_by_bound_stop(sessions, chat_id, entry)? {
+            self.keep_unrun_message(handle, entry);
+            return Ok(Outcome::CancelledByBoundStop);
+        }
         match &entry.payload {
             SessionCommandPayload::Run {
                 request,
                 message_id,
             } => {
-                if self.inner.canonical_cloud_commands.load(Ordering::Acquire)
-                    && self
-                        .inner
-                        .store
-                        .cloud_run_stopped(chat_id, &entry.id, message_id)?
-                {
-                    return Ok(Outcome::CancelledByBoundStop);
-                }
-
                 if self
                     .inner
                     .project_creation
@@ -6879,20 +6954,24 @@ impl DocHost {
                 // From here the agent may have it.
                 self.inner.store.mark_processed(&entry.id)?;
                 let held = handle.queue_hold_mark();
-                self.dispatch_with_source_context(
-                    sessions,
-                    chat_id,
-                    harness,
-                    request,
-                    Some(message_id.clone()),
-                )
-                .await?;
+                let run = self
+                    .dispatch_with_source_context(
+                        sessions,
+                        chat_id,
+                        harness,
+                        request,
+                        Some(message_id.clone()),
+                    )
+                    .await?;
                 // A fresh user-authored turn is the deliberate action that
                 // thaws a queue frozen by Cancel. Clear only after dispatch
                 // succeeds so a failed send cannot silently unfreeze it, and
                 // never a hold placed while it was starting.
-                handle.thaw_queue_unless_held_since(held);
-                Ok(Outcome::Applied)
+                let outcome = self.dispatched(&run, Outcome::Applied);
+                if outcome == Outcome::Applied {
+                    handle.thaw_queue_unless_held_since(held);
+                }
+                Ok(outcome)
             }
             SessionCommandPayload::Steer { prompt, message_id } => {
                 self.deliver_prompt(
@@ -7252,10 +7331,14 @@ impl DocHost {
                 // images; this prompt's own refs (if any) ride its text.
                 request.attachments = Vec::new();
                 let harness = self.harness_for_request(chat_id, &request);
-                self.dispatch_with_source_context(sessions, chat_id, harness, request, message_id)
+                let run = self
+                    .dispatch_with_source_context(sessions, chat_id, harness, request, message_id)
                     .await?;
-                handle.thaw_queue_unless_held_since(held);
-                Ok(Outcome::QueuedAsNewTurn)
+                let outcome = self.dispatched(&run, Outcome::QueuedAsNewTurn);
+                if outcome == Outcome::QueuedAsNewTurn {
+                    handle.thaw_queue_unless_held_since(held);
+                }
+                Ok(outcome)
             }
             SteerOutcome::DeferredByUpdate => {
                 let id = message_id.unwrap_or_else(new_id);

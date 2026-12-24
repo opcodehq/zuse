@@ -112,6 +112,21 @@ impl ChatRuntime {
             .quarantine_mailbox_command(chat, command, fingerprint)
     }
 
+    /// End a mailbox message a Stop reached while it was still being prepared.
+    /// `false`, with nothing changed, unless it is certain that it never
+    /// entered the chat's queue.
+    pub fn stop_unsent(
+        &self,
+        chat: &str,
+        command: &str,
+        message: &str,
+        prompt: &str,
+        at: i64,
+    ) -> Result<bool, EngineError> {
+        self.docs
+            .stop_unsent_command(chat, command, message, prompt, at)
+    }
+
     /// Bind a cloud Stop to the one run it targets (`(command, message)`), or
     /// to whatever is running when `None`.
     pub fn bind_interrupt(

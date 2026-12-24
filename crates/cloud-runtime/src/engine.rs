@@ -61,6 +61,38 @@ impl crate::mailbox::Executor for EngineExecutor {
         Ok(())
     }
 
+    async fn stopped_unsent(
+        &self,
+        payload: &zuse_protocol::cloud_commands::CloudSessionCommand,
+        fingerprint: &str,
+        created_at: i64,
+    ) -> Result<bool> {
+        let zuse_protocol::session_commands::SessionCommandPayload::Run {
+            request,
+            message_id,
+        } = &payload.payload
+        else {
+            return Ok(false);
+        };
+        // Without the turn's own report nothing would say how it ended.
+        let Some(progress) = &self.progress else {
+            return Ok(false);
+        };
+        // A conversation this computer has no row of has no queue either.
+        let unsent = self.core.workspace.chat(&payload.session_id)?.is_none()
+            || self.core.chat_runtime.stop_unsent(
+                &payload.session_id,
+                &payload.command_id,
+                message_id,
+                &request.prompt,
+                created_at,
+            )?;
+        if unsent {
+            progress.stopped_unsent(payload, fingerprint)?;
+        }
+        Ok(unsent)
+    }
+
     async fn native_admitted(
         &self,
         payload: &zuse_protocol::cloud_commands::CloudSessionCommand,

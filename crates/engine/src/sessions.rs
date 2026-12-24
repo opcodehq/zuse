@@ -283,6 +283,9 @@ enum Boundary {
 /// thread while preventing multi-chat workflows from retaining gigabytes of
 /// idle agent + MCP processes. Override with `ZUSE_MAX_PARKED_RUNTIMES`.
 const DEFAULT_MAX_PARKED_RUNTIMES: usize = 1;
+/// What a dispatch returns for a message a Stop cancelled on its way: no run
+/// started, so none will report its end.
+pub(crate) const STOPPED_BEFORE_DISPATCH: &str = "";
 
 static NEXT_PARKED_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
@@ -2221,6 +2224,7 @@ impl SessionsEngine {
                 false
             };
             if accepted {
+                self.stop_if_cancelled(chat_id, &user_id);
                 if joins {
                     // The runtime keeps what it runs with; the next turn is
                     // compared against that and starts with these.
@@ -2305,9 +2309,7 @@ impl SessionsEngine {
         // A Stop sent after this message cancelled it while it was on its
         // way: never start the stopped work again in a fresh runtime.
         if let Some(id) = &message_id
-            && lock(&self.inner.cancelled_sends)
-                .get_mut(chat_id)
-                .is_some_and(|ids| ids.remove(id))
+            && self.take_cancelled_message(chat_id, id)
         {
             tracing::info!(chat = %chat_id, "message cancelled by a later Stop: not dispatched");
             // It never ran, so it isn't an open request either.
@@ -2316,7 +2318,7 @@ impl SessionsEngine {
             {
                 tracing::warn!(chat = %chat_id, %error, "cancelled owner request still listed");
             }
-            return Ok(String::new());
+            return Ok(STOPPED_BEFORE_DISPATCH.into());
         }
         let harness = self.inner.registry.resolve(harness_id)?;
         let handle = self.doc_handle(chat_id)?;
@@ -2561,6 +2563,9 @@ impl SessionsEngine {
                 preserve_long_parked,
             },
         );
+        if !idle {
+            self.stop_if_cancelled(chat_id, &user_id);
+        }
         self.set_status(
             chat_id,
             if idle {
@@ -2815,6 +2820,7 @@ impl SessionsEngine {
         if outcome != SteerOutcome::Accepted {
             return Ok(outcome);
         }
+        self.stop_if_cancelled(chat_id, &user_id);
         let handle = self.doc_handle(chat_id)?;
         let presentation = self
             .inner
@@ -2862,6 +2868,47 @@ impl SessionsEngine {
             .entry(chat_id.to_string())
             .or_default()
             .extend(message_ids);
+    }
+
+    fn take_cancelled_message(&self, chat_id: &str, message: &str) -> bool {
+        lock(&self.inner.cancelled_sends)
+            .get_mut(chat_id)
+            .is_some_and(|ids| ids.remove(message))
+    }
+
+    /// Called once `message` is with a run. A Stop cancels the message first
+    /// and looks for its run then; this looks for the cancellation once the
+    /// run has the message: one of the two always finds the other, so no Stop
+    /// falls between them.
+    fn stop_if_cancelled(&self, chat_id: &str, message: &str) {
+        if self.take_cancelled_message(chat_id, message)
+            && self.signal_stop(chat_id, Some(message)).is_none()
+        {
+            // That run is gone already: the message is on its way again.
+            self.cancel_sent_messages(chat_id, vec![message.to_owned()]);
+        }
+    }
+
+    /// Report the end of a message whose dispatch came to `run`, when a Stop
+    /// kept it from starting. For a dispatch no command reports for.
+    pub(crate) fn report_if_stopped(&self, chat_id: &str, message: &str, run: &str) {
+        if run == STOPPED_BEFORE_DISPATCH {
+            // Nor does the next message continue it.
+            lock(&self.inner.continuing_turns).remove(chat_id);
+            self.inner.observe_execution(
+                chat_id,
+                message,
+                None,
+                crate::execution_progress::State::Cancelled,
+            );
+        }
+    }
+
+    /// Let go of a cancellation meant for an earlier attempt at `message`.
+    pub(crate) fn forget_cancelled_message(&self, chat_id: &str, message: &str) {
+        if let Some(ids) = lock(&self.inner.cancelled_sends).get_mut(chat_id) {
+            ids.remove(message);
+        }
     }
 
     /// The user's Stop: a hard boundary. The in-flight turn ends `aborted`
@@ -2975,7 +3022,12 @@ impl SessionsEngine {
     ) -> Result<bool, EngineError> {
         self.cancel_sent_messages(chat_id, vec![message.to_owned()]);
         let stopped = self.terminate_matching(chat_id, Some(message)).await?;
-        Ok(self.end_carried_question(chat_id, |kept| kept.is_of(message))? || stopped)
+        let stopped = self.end_carried_question(chat_id, |kept| kept.is_of(message))? || stopped;
+        if stopped {
+            // Its turn is over: nothing is on its way any more.
+            self.forget_cancelled_message(chat_id, message);
+        }
+        Ok(stopped)
     }
 
     async fn terminate_matching(
@@ -2992,13 +3044,29 @@ impl SessionsEngine {
         {
             self.inner.journal.clear_update_restart(chat_id);
         }
-        let target = {
+        let Some(cancel) = self.signal_stop(chat_id, message) else {
+            return Ok(false);
+        };
+        // The run task appends Done + stamps `aborted`.
+        run_ended(chat_id, &cancel).await;
+        Ok(true)
+    }
+
+    /// Tell the chat's live run to stop, if it is `message`'s (any, without
+    /// one). Returns what [`run_ended`] waits on.
+    fn signal_stop(&self, chat_id: &str, message: Option<&str>) -> Option<watch::Sender<bool>> {
+        let (token, cancel, pending) = {
             let runs = lock(&self.inner.runs);
             runs.get(chat_id)
                 .filter(|h| {
-                    // A message another one joined is in the same turn.
+                    // A message another one joined is in the same turn, and so
+                    // is one the runtime was given and hasn't taken up. One it
+                    // was given after an earlier Stop goes to the next runtime.
                     message.is_none_or(|message| {
                         h.active_message.as_deref() == Some(message)
+                            || lock(&h.routed_steers)
+                                .iter()
+                                .any(|steer| steer.message_id == message && !steer.after_stop)
                             || (h.active_message.is_some()
                                 && lock(&self.inner.turns)
                                     .get(chat_id)
@@ -3015,10 +3083,7 @@ impl SessionsEngine {
                         h.cancel.clone(),
                         h.pending_inputs.clone(),
                     )
-                })
-        };
-        let Some((token, cancel, pending)) = target else {
-            return Ok(false);
+                })?
         };
         // Publish cancellation BEFORE waking the harness. Otherwise a fast
         // EOF after token.cancel() can beat this watch notification and be
@@ -3031,9 +3096,7 @@ impl SessionsEngine {
         }
         // Harness-level interrupt (protocol + child teardown) …
         token.cancel();
-        // The run task appends Done + stamps `aborted`.
-        run_ended(chat_id, &cancel).await;
-        Ok(true)
+        Some(cancel)
     }
 
     /// Fold an engine-made event (a `show_visual` page) into the chat's live
@@ -3396,11 +3459,12 @@ impl SessionsEngine {
                         &chat_id,
                         harness_id,
                         request,
-                        Some(user_id),
+                        Some(user_id.clone()),
                     )
                     .await
                 {
-                    Ok(_) => {
+                    Ok(run) => {
+                        sessions.report_if_stopped(&chat_id, &user_id, &run);
                         sessions.inner.journal.clear_update_restart(&chat_id);
                         tracing::info!(chat = %chat_id, attempt, "auto-resumed interrupted run")
                     }
@@ -5578,29 +5642,19 @@ async fn drive_run(
                     wire_request.prompt =
                         zuse_protocol::invocation::harness_prompt(&wire_request.prompt, harness_id);
                 }
-                if controls.interrupt.is_cancelled() {
-                    Ok(futures::stream::once(async {
-                        Ok(AgentEvent::Done {
-                            status: DoneStatus::Interrupted,
-                            result: None,
-                            error: None,
-                            session_id: None,
-                        })
-                    })
-                    .boxed())
-                } else if resume_state.idle {
-                    harness.start_idle(wire_request, controls).await
+                let stop = controls.interrupt.clone();
+                if resume_state.idle {
+                    zuse_providers::start(stop, harness.start_idle(wire_request, controls)).await
                 } else {
-                    harness
-                        .run_delivery(
-                            wire_request,
-                            controls,
-                            zuse_providers::RunIdentity {
-                                chat_id: chat_id.clone(),
-                                message_id: resume_state.user_message_id.clone(),
-                            },
-                        )
-                        .await
+                    let identity = zuse_providers::RunIdentity {
+                        chat_id: chat_id.clone(),
+                        message_id: resume_state.user_message_id.clone(),
+                    };
+                    zuse_providers::start(
+                        stop,
+                        harness.run_delivery(wire_request, controls, identity),
+                    )
+                    .await
                 }
             } else {
                 Ok(futures::stream::once(async {
@@ -6261,6 +6315,21 @@ async fn drive_run(
             ),
             event => (event, false),
         };
+
+        // Stopped by the user: what the agent still says while it winds down
+        // is not shown. A runtime taken down for an update keeps it, because
+        // that turn goes on afterwards.
+        if interrupted
+            && matches!(
+                event,
+                AgentEvent::TextDelta { .. } | AgentEvent::ReasoningDelta { .. }
+            )
+            && !inner
+                .shutting_down
+                .load(std::sync::atomic::Ordering::Acquire)
+        {
+            continue;
+        }
 
         // Replayed consumption is a receipt, never an assistant boundary.
         if let AgentEvent::DeliveryAcknowledged { message_id } = &event {
@@ -7570,10 +7639,17 @@ async fn drive_run(
     // Claim any accepted-but-unconfirmed steers BEFORE the handle goes away:
     // a routed send that raced this exit either finds its entry gone (we own
     // it — re-dispatched below) or reclaims it and starts a fresh run itself.
-    let orphans: Vec<RoutedSteer> = lock(&inner.runs)
+    // Read together with it, because a Stop may come just as the run ends.
+    let (orphans, retiring): (Vec<RoutedSteer>, bool) = lock(&inner.runs)
         .get(&chat_id)
         .filter(|h| h.run_id == run_id)
-        .map(|h| std::mem::take(&mut *lock(&h.routed_steers)).into())
+        .map(|h| {
+            let mut ledger = lock(&h.routed_steers);
+            (
+                std::mem::take(&mut *ledger).into(),
+                h.retiring.load(std::sync::atomic::Ordering::Acquire),
+            )
+        })
         .unwrap_or_default();
     if final_status == SessionStatus::Errored && usage_blocked && !interrupted {
         let engine = SessionsEngine {
@@ -7606,11 +7682,17 @@ async fn drive_run(
         .load(std::sync::atomic::Ordering::Acquire)
     {
         Vec::new()
-    } else if interrupted {
-        let (after, cancelled): (Vec<_>, Vec<_>) = orphans.into_iter().partition(|s| s.after_stop);
-        for steer in &cancelled {
-            // The agent had not read it, so it is no message of the turn that
-            // just ended, and nothing else says what became of it.
+    } else if interrupted || retiring {
+        let (next, stopped): (Vec<_>, Vec<_>) = orphans.into_iter().partition(|s| s.after_stop);
+        for steer in stopped {
+            // The run never took it up, so its own end didn't report it.
+            inner.record_turn_results(
+                &doc,
+                &chat_id,
+                &steer.message_id,
+                &[],
+                DoneStatus::Interrupted,
+            );
             inner.observe_execution(
                 &chat_id,
                 &steer.message_id,
@@ -7618,7 +7700,7 @@ async fn drive_run(
                 crate::execution_progress::State::Cancelled,
             );
         }
-        after
+        next
     } else {
         orphans
     };
@@ -7650,7 +7732,7 @@ async fn drive_run(
                     tracing::warn!(chat = %chat, "orphaned steer lost: doc host unavailable");
                     break;
                 };
-                if let Err(err) = host
+                match host
                     .dispatch_with_source_context_and_protection(
                         &engine,
                         &chat,
@@ -7661,11 +7743,14 @@ async fn drive_run(
                     )
                     .await
                 {
-                    tracing::warn!(chat = %chat, error = %err, "orphaned steer re-dispatch failed");
-                    engine
-                        .inner
-                        .set_status(&chat, SessionStatus::Errored, false);
-                    break;
+                    Ok(run) => engine.report_if_stopped(&chat, &steer.message_id, &run),
+                    Err(err) => {
+                        tracing::warn!(chat = %chat, error = %err, "orphaned steer re-dispatch failed");
+                        engine
+                            .inner
+                            .set_status(&chat, SessionStatus::Errored, false);
+                        break;
+                    }
                 }
             }
         });

@@ -1609,7 +1609,7 @@ async fn run_session(session: Session) {
                         session_id: None,
                     }))
                     .await;
-                shutdown_child(&mut child, kill_grace).await;
+                crate::shutdown_agent(&mut child, Vec::new(), kill_grace).await;
                 return;
             }
         },
@@ -1622,7 +1622,7 @@ async fn run_session(session: Session) {
                     session_id: None,
                 }))
                 .await;
-            shutdown_child(&mut child, kill_grace).await;
+            crate::shutdown_agent(&mut child, Vec::new(), kill_grace).await;
             return;
         }
     };
@@ -1680,14 +1680,14 @@ async fn run_session(session: Session) {
     )
     .await
     {
-        shutdown_child(&mut child, kill_grace).await;
+        crate::shutdown_agent(&mut child, Vec::new(), kill_grace).await;
         return;
     }
 
     if let Some(event) = goal_event
         && !send(&event_tx, event).await
     {
-        shutdown_child(&mut child, kill_grace).await;
+        crate::shutdown_agent(&mut child, Vec::new(), kill_grace).await;
         return;
     }
 
@@ -1709,10 +1709,26 @@ async fn run_session(session: Session) {
         )
         .await
         {
-            shutdown_child(&mut child, kill_grace).await;
+            crate::shutdown_agent(&mut child, Vec::new(), kill_grace).await;
             return;
         }
-        match start_turn(&client, turn_params(&live, &request.prompt)).await {
+        let started = tokio::select! {
+            biased;
+            _ = interrupt.cancelled() => {
+                let _ = event_tx
+                    .send(Ok(AgentEvent::Done {
+                        status: DoneStatus::Interrupted,
+                        result: None,
+                        error: None,
+                        session_id: Some(thread_id.clone()),
+                    }))
+                    .await;
+                crate::shutdown_agent(&mut child, Vec::new(), kill_grace).await;
+                return;
+            }
+            started = start_turn(&client, turn_params(&live, &request.prompt)) => started,
+        };
+        match started {
             Ok(id) => router.adopt_started(id),
             Err(e) => {
                 let _ = event_tx
@@ -1723,7 +1739,7 @@ async fn run_session(session: Session) {
                         session_id: Some(thread_id.clone()),
                     }))
                     .await;
-                shutdown_child(&mut child, kill_grace).await;
+                crate::shutdown_agent(&mut child, Vec::new(), kill_grace).await;
                 return;
             }
         }

@@ -98,7 +98,9 @@ use zuse_protocol::{
 };
 
 use crate::process::{Child, ChildStdin, Command, Stdio};
-use crate::{Harness, HarnessError, RunControls, Signal, send_signal, shutdown_child};
+use crate::{
+    Harness, HarnessError, RunControls, Signal, interrupted_start, send_signal, shutdown_child,
+};
 pub use catalog::proxy_models;
 use catalog::{apply_ultrathink, to_effort};
 use normalize::Normalizer;
@@ -732,18 +734,6 @@ impl Harness for ClaudeHarness {
         self.run_with_mode(request, controls, Some(instructions))
             .await
     }
-}
-
-fn interrupted_start(
-    session_id: Option<String>,
-) -> BoxStream<'static, Result<AgentEvent, HarnessError>> {
-    futures::stream::iter([Ok(AgentEvent::Done {
-        status: DoneStatus::Interrupted,
-        result: None,
-        error: None,
-        session_id,
-    })])
-    .boxed()
 }
 
 impl ClaudeHarness {

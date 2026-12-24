@@ -328,7 +328,7 @@ async fn exercise_asset_turn(stop_inputs: bool) {
                     .lock()
                     .unwrap()
                     .iter()
-                    .any(|ack| ack["commandId"] == "run" && ack["state"] == "outcome-unknown")
+                    .any(|ack| ack["commandId"] == "run" && ack["state"] == "applied")
                 {
                     break;
                 }
@@ -340,8 +340,25 @@ async fn exercise_asset_turn(stop_inputs: bool) {
         let previous = mailbox.apply(&initial).await.unwrap().unwrap();
         assert!(matches!(
             previous.state,
-            zuse_protocol::cloud_commands::AcknowledgmentState::OutcomeUnknown
+            zuse_protocol::cloud_commands::AcknowledgmentState::Applied
         ));
+        // It never reached the agent, for certain: it reads as stopped, not
+        // as lost, and stays in the conversation.
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while !state.reports.lock().unwrap().iter().any(|report| {
+                report["commandId"] == "run"
+                    && report["state"] == "cancelled"
+                    && report["errorCode"] == "turn-interrupted"
+            }) {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the stopped turn is reported as stopped");
+        let unrun = core.chat_runtime.reopen("session").unwrap();
+        let entries = unrun.doc().read_entries().unwrap();
+        assert_eq!(entries.len(), 1, "{entries:?}");
+        assert_eq!(entries[0].role, zuse_doc::MessageRole::User);
         assert!(
             harness.requests.lock().unwrap().is_empty(),
             "stopped input preparation reached the harness"
@@ -393,11 +410,13 @@ async fn exercise_asset_turn(stop_inputs: bool) {
         .await
         .unwrap();
         let prompt = harness.requests.lock().unwrap()[1].prompt.clone();
+        // The conversation so far (the stopped message is in it), then this.
+        let (_, told) = prompt.split_once("</conversation>\n\n").unwrap();
         assert!(
-            prompt.starts_with("Your last turn was interrupted"),
+            told.starts_with("Your last turn was interrupted"),
             "{prompt}"
         );
-        assert!(prompt.ends_with("read attachment"), "{prompt}");
+        assert!(told.ends_with("read attachment"), "{prompt}");
         let written: Vec<_> = core
             .chat_runtime
             .reopen("session")
@@ -762,8 +781,9 @@ async fn a_stop_while_the_start_waits_for_the_server_ends_the_wait_and_launches_
     // The server has still not answered the start.
     rig.until("the stop is taken", |rig| rig.acked("stop", "applied"))
         .await;
-    rig.until("the wait ends", |rig| rig.acked("run", "outcome-unknown"))
+    rig.until("the wait ends", |rig| rig.acked("run", "applied"))
         .await;
+    assert_eq!(rig.held("run"), "cancelled", "stopped, not lost");
     assert_eq!(rig.launches(), 0, "launched a stopped turn");
 
     rig.take_start.add_permits(8);
@@ -775,6 +795,28 @@ async fn a_stop_while_the_start_waits_for_the_server_ends_the_wait_and_launches_
     assert_eq!(rig.launches(), 0, "launched a stopped turn later");
     cancel.cancel();
     mailbox.await.unwrap().unwrap();
+    rig.close().await;
+}
+
+/// "Stopped" is only said when it is certain that the agent never got the
+/// message. One that entered the conversation's queue may have reached it:
+/// nothing is claimed, and its turn reports its own end.
+#[tokio::test]
+async fn a_message_that_entered_the_queue_is_never_called_unsent() {
+    use crate::mailbox::Executor;
+    let rig = start_rig(start_taken).await;
+    rig.take_start.add_permits(8);
+    rig.admit().await.unwrap().unwrap();
+    rig.until("the turn ends", |rig| rig.held("run") == "completed")
+        .await;
+    let command: CloudSessionCommand = serde_json::from_value(json!({"commandId":"run","sessionId":"session","runtimeBinding":{"version":2,"policyRevision":1,"cwdRelative":".","attempt":3},"payload":{"kind":"run","messageId":"message","request":{"prompt":"start once","harness":"codex","model":"fixture","cwd":".","sandbox":"workspace-write"}}})).unwrap();
+    let unsent = rig
+        .executor
+        .stopped_unsent(&command, "hmac-sha256:fixture", crate::now_ms())
+        .await
+        .unwrap();
+    assert!(!unsent);
+    assert_eq!(rig.held("run"), "completed");
     rig.close().await;
 }
 

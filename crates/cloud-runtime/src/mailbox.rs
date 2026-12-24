@@ -132,6 +132,19 @@ pub trait Executor: Send + Sync {
         Ok(())
     }
 
+    /// A Stop ended this command's admission, which is dropped by now. When
+    /// it is certain that the command never entered the conversation's queue,
+    /// and so never reached an agent, end its turn as stopped: `true`. `false`
+    /// when that is not certain.
+    async fn stopped_unsent(
+        &self,
+        _payload: &CloudSessionCommand,
+        _fingerprint: &str,
+        _created_at: i64,
+    ) -> Result<bool> {
+        Ok(false)
+    }
+
     /// Read proof only. A missing proof must never execute work without a fresh lease.
     /// Whether this command's admission ended while its launch still waited
     /// for the server to take its start: it never launched, and never will.
@@ -881,21 +894,16 @@ impl Mailbox {
         Ok(answered)
     }
     async fn interrupt_admission(&self, lease: &RuntimeLease) -> Result<RuntimeAcknowledgment> {
-        // Reuse a committed receipt if admission won the race. Otherwise the
-        // boundary may have crossed: quarantine rather than claim cancellation.
+        // Reuse a committed receipt if admission won the race. Otherwise it is
+        // stopped when nothing can have run, and quarantined when the
+        // boundary may have been crossed.
         if let Some(mut receipt) = self.receipts.bind(lease)? {
             receipt.lease_token = lease.lease_token.clone();
             self.receipts.save(&receipt)?;
             return Ok(receipt);
         }
-        self.executor
-            .quarantine(
-                &lease.command.session_id,
-                &lease.command.command_id,
-                &execution_identity(&lease.command, self.organization.as_deref())?,
-            )
-            .await?;
-        let receipt = RuntimeAcknowledgment {
+        let identity = execution_identity(&lease.command, self.organization.as_deref())?;
+        let mut receipt = RuntimeAcknowledgment {
             command_id: lease.command.command_id.clone(),
             lease_token: lease.lease_token.clone(),
             fingerprint: lease.command.fingerprint.clone(),
@@ -904,6 +912,34 @@ impl Mailbox {
             result_iv: None,
             result_ciphertext: None,
         };
+        let stopped = match self.decode(&lease.command) {
+            Ok(DecodedCommand::Session(command)) => {
+                self.executor
+                    .stopped_unsent(&command, &identity, lease.command.created_at)
+                    .await?
+            }
+            _ => false,
+        };
+        if stopped {
+            // Taken and over: the turn's own report says it was stopped.
+            tracing::info!(command = %lease.command.command_id, "Message stopped before an agent got it");
+            let result = json!({"commandId":lease.command.command_id,"result":null});
+            let (iv, ciphertext) = self
+                .key
+                .encrypt(&lease.command, result.to_string().as_bytes())?;
+            receipt.state = AcknowledgmentState::Applied;
+            receipt.category = None;
+            receipt.result_iv = Some(iv);
+            receipt.result_ciphertext = Some(ciphertext);
+        } else {
+            self.executor
+                .quarantine(
+                    &lease.command.session_id,
+                    &lease.command.command_id,
+                    &identity,
+                )
+                .await?;
+        }
         self.receipts.save(&receipt)?;
         Ok(receipt)
     }
