@@ -15,7 +15,7 @@ mod monitor;
 mod open_menu;
 mod reconnect;
 
-pub(super) use computer::{ComputerSummary, Tone};
+pub(super) use computer::{ComputerSummary, Tone, issue as computer_issue, setup_retry};
 mod history;
 mod load;
 pub(super) use load::{MachineLoad, machine_load};

@@ -390,6 +390,16 @@ pub(super) fn updating_step(row: &Value) -> Option<&'static str> {
     }
     None
 }
+/// Whether the server takes a runtime restart of this computer now.
+fn restartable(row: &Value) -> bool {
+    !active(row) && row["runtimeRepairAvailable"] == true
+}
+/// The restart that sets a computer up again, for a page outside its chat;
+/// `None` while the server takes none. The caller knows who may ask: the row
+/// of an Intern's computer doesn't say.
+pub(in crate::shell) fn setup_retry(scope: Value, key: &str, row: &Value) -> Option<Value> {
+    restartable(row).then(|| request(scope, Action::Restart, key, row, false))?
+}
 pub(super) fn allowed(row: &Value, action: Action) -> bool {
     if !editable(row)
         || matches!(
@@ -400,11 +410,7 @@ pub(super) fn allowed(row: &Value, action: Action) -> bool {
         return false;
     }
     match action {
-        Action::Restart => {
-            !active(row)
-                && row["runtimeRepairCanEdit"] == true
-                && row["runtimeRepairAvailable"] == true
-        }
+        Action::Restart => row["runtimeRepairCanEdit"] == true && restartable(row),
         Action::Recreate => {
             !active(row)
                 && row["computerRecreationCanEdit"] == true
@@ -446,7 +452,8 @@ fn retry_action(row: &Value) -> Option<Action> {
     .into_iter()
     .find(|action| allowed(row, *action))
 }
-pub(super) fn issue(row: &Value) -> Option<(&'static str, &'static str)> {
+/// Why this computer needs attention, for every place that says so.
+pub(in crate::shell) fn issue(row: &Value) -> Option<(&'static str, &'static str)> {
     issue_code(row["statusCode"].as_str().unwrap_or_default()).or_else(|| {
         zuse_viewport::cloud_preparation_progress(row,false).steps.into_iter()
             .filter(|step|step.key!="computer" && step.state==zuse_viewport::CloudPreparationStepState::Failed)
@@ -471,7 +478,7 @@ fn issue_code(code: &str) -> Option<(&'static str, &'static str)> {
         )),
         "repository_network_unavailable" => Some((
             "Couldn't reach GitHub from the cloud computer",
-            "Network problem on the cloud computer, not a GitHub access problem. Retry restarts setup on this computer; your message stays saved and is sent once setup finishes.",
+            "Network problem on the cloud computer, not a GitHub access problem. Retry restarts setup on this computer. Your message is kept; if it didn't go through, send it again with its own Retry.",
         )),
         // Nobody's identity to push as yet: linking it is the fix.
         "github_user_reconnect_required" | "github_user_connection_required" => Some((

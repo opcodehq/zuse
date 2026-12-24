@@ -499,10 +499,25 @@ impl ComputerStatus {
         {
             return None;
         }
+        // Retry of a failed set-up stops the runtime and starts it again.
+        let repair = &row["runtimeRepair"];
+        if repair["operationId"].is_string()
+            && !matches!(
+                repair["state"].as_str(),
+                Some("ready" | "failed" | "attention-required") | None
+            )
+        {
+            return Some(Self::Starting);
+        }
+        // A step that failed leaves the state on set-up until someone retries.
+        let step_failed = row["preparation"]
+            .as_object()
+            .is_some_and(|steps| steps.values().any(|step| step["state"] == "failed"));
         Some(match state {
             "failed" | "error" => Self::Failed,
             "paused" | "pausing" => Self::Asleep,
             "ready" | "running" | "active" => Self::Running,
+            _ if step_failed => Self::Failed,
             _ => Self::Starting,
         })
     }
