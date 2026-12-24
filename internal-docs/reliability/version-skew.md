@@ -77,7 +77,10 @@ have (#1017).
    `continue-on-error`, skipped itself without credentials and listed only 0.27.8
    and 0.26.0. It now fails its run. It still runs only on `workflow_dispatch`,
    and its tests never send a command as today's server writes it: with
-   `runtimeBinding` renamed on the wire, 0.29.3 passed all 19.
+   `runtimeBinding` renamed on the wire, 0.29.3 passed all 19. The
+   suite now has a test that does, and in the `old-runtime-flows` job 0.28.0
+   and 0.29.3 act as the computer in four desktop flows
+   (`scripts/old-runtime-flows.sh`).
 
 ## Fixes that worked / fixes that didn't
 
@@ -124,7 +127,7 @@ Did not work, or only partly:
 | SKEW-11 | Frozen `==` versions are never bumped (admission receipt 2, envelope protocol 3, schema/key 1). | `crates/cloud-runtime/src/capabilities.rs` `legacy_receipt_serialization_stays_exact_and_agent_support_is_explicit`; `crates/protocol/src/cloud_commands.rs` `cloud_command_original_v3_aad_and_wire_round_trip`. Grant `protocolVersion` and projection `schema_version` have no pin. | TESTED (partial) |
 | SKEW-12 | A runtime without `zuse-additive-wire-v1` is sent only fields its strict decoder knows. | MISSING. In `crates/cloud/src/runtime/task_commands` tests: build the run command admission seals for a row whose receipt lacks the capability; walk the JSON and assert every key path is in a key set captured from the pre-#1033 strict types (`git show fea04a7df^:crates/protocol/src/cloud_task_commands.rs`, `cloud_commands.rs`), stored as a fixture. Catches a new field breaking every message on released runtimes. Today no server code reads the capability. | MISSING |
 | SKEW-13 | New lifecycle actions, mailbox kinds and `SessionCommandPayload` kinds go only to runtimes advertising a capability for them (audit L2, L3). | MISSING. Unit test in `crates/cloud/src/runtime/mailbox.rs`: for a receipt with only the capabilities of the oldest supported runtime, the control-lane filter and lifecycle directive builder emit only the kinds in a frozen fixture list. | MISSING |
-| SKEW-14 | The old-runtime suite runs against the runtimes computers actually boot, and blocks merges that break them. | PARTLY. A dispatched run fails when a listed runtime breaks or cannot be downloaded. Missing: run `old-runtime` in `.github/workflows/cloud.yml` on PRs touching `crates/protocol`, `crates/cloud/src/runtime`, `crates/cloud-runtime`; send the old runtime a command written by the current server; add a check in `infra/cloud/tests/` that every stable base's runtime sha is in `infra/cloud/runtime-compat.json`. | MISSING |
+| SKEW-14 | The old-runtime suite runs against the runtimes computers actually boot, and blocks merges that break them. | PARTLY. A dispatched run fails when a listed runtime breaks or cannot be downloaded (`old-runtime`), or misreads a command as the current server writes it (`old-runtime` with `rust_cloud_guest_reads_commands_as_the_server_writes_them`, and `old-runtime-flows`). Missing: run `old-runtime` in `.github/workflows/cloud.yml` on PRs touching `crates/protocol`, `crates/cloud/src/runtime`, `crates/cloud-runtime`; flows on 0.26.0 and 0.27.8, which cannot join the loopback stack; add a check in `infra/cloud/tests/` that every stable base's runtime sha is in `infra/cloud/runtime-compat.json`. | MISSING |
 | SKEW-15 | Unknown capability names from a newer runtime are accepted; malformed ones refused. | `crates/cloud/src/runtime_releases.rs` `capability_names_tolerate_unknown_names_but_not_bad_shapes` | TESTED |
 | SKEW-16 | Every `zuse_rust_*` table named in cloud SQL is created by a migration, and no SQL names an `intern` table or column. | `crates/cloud/src/db/sql_names_lint.rs` `sql_names_only_tables_and_columns_the_migrations_create` | ADDED |
 | SKEW-17 | A rename never changes a stored or wire name: renamed types write the pre-rename names and read both. | `crates/protocol/tests/intern_wire_names.rs`; `crates/remote/src/session.rs` dictionary hash test; `crates/cloud/src/runtime/intern_snapshots.rs` `a_snapshot_sealed_before_the_rename_still_opens`; `crates/engine/src/interns/migrate.rs` tests (exact v0.28.6 schema) | ADDED |

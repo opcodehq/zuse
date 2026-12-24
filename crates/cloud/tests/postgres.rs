@@ -4116,6 +4116,125 @@ for line in sys.stdin:
         drop(db);
         api.finish().await;
     }
+    /// The server itself writes these commands (`task_seal_submit_tx`), so a
+    /// field it adds or renames reaches the runtime under test. The test
+    /// harness has no Claude: a runtime that read the run and its binding
+    /// refuses it for that, and one that could not read it says so instead.
+    #[tokio::test]
+    #[ignore = "requires isolated PostgreSQL and ZUSE_CLOUD_TEST_GUEST_BIN"]
+    async fn rust_cloud_guest_reads_commands_as_the_server_writes_them() {
+        use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD as B64};
+        let api = GuestApi::start_options(true, false, false).await;
+        for migration in [
+            include_str!("fixtures/creation.sql"),
+            include_str!("../migrations/0009_computers.sql"),
+            include_str!("../migrations/0008_launch_assets.sql"),
+            include_str!("../migrations/0015_github.sql"),
+            include_str!("../migrations/0017_account_events.sql"),
+            include_str!("../migrations/0019_workload_secrets.sql"),
+            include_str!("../migrations/0026_task_command_admission.sql"),
+            include_str!("../migrations/0034_runtime_releases.sql"),
+            include_str!("../migrations/0036_harness_bundles.sql"),
+        ] {
+            sqlx::raw_sql(migration).execute(&api.pool).await.unwrap();
+        }
+        let now = chrono::Utc::now().timestamp_millis();
+        let catalog = json!({"id":"claude-code","name":"Claude","defaultModel":"fixture","models":[{"id":"fixture","label":"Fixture","reasoningLevels":[]}]});
+        let policy = json!({"agent":"claude-code","runtimeMode":"approval-required","initialModel":"fixture","reasoning":null,"modelOptions":{},"catalog":catalog,"catalogs":{"claude":catalog}});
+        let sealed = zuse_cloud::crypto::MasterKey::parse(&B64.encode([15; 32]))
+            .unwrap()
+            .seal_api(
+                "task-command-v2:user-bob:ws-bob::policy:1",
+                &policy.to_string(),
+            )
+            .unwrap();
+        sqlx::query("INSERT INTO zuse_rust_task_command_policies(workspace_id,owner_id,policy_revision,ciphertext,created_at,updated_at) VALUES('ws-bob','user-bob',1,$1,$2,$2)").bind(sealed).bind(now).execute(&api.pool).await.unwrap();
+        sqlx::query("INSERT INTO zuse_rust_task_command_sessions(workspace_id,session_id,thread_id,state,created_at) VALUES('ws-bob','session-bob','chat-bob','active',$1)").bind(now).execute(&api.pool).await.unwrap();
+        sqlx::query("UPDATE api_cloud_workspaces SET request_config=request_config||$1 WHERE workspace_id='ws-bob'")
+            .bind(json!({"agent":"claude-code","commandDeliveryMode":zuse_protocol::cloud_task_commands::MODE,"rustCommandAdmissionVersion":zuse_protocol::cloud_task_commands::VERSION}))
+            .execute(&api.pool).await.unwrap();
+        let temporary = tempfile::tempdir().unwrap();
+        let checkout = temporary.path().join("checkout");
+        std::fs::create_dir(&checkout).unwrap();
+        let boot = temporary.path().join("boot");
+        std::fs::write(&boot, "packaged-guest-boot").unwrap();
+        let log = temporary.path().join("guest.log");
+        let mut child = guest_command(
+            &api,
+            &temporary.path().join("runtime"),
+            &checkout,
+            Some(&boot),
+            &log,
+        )
+        .spawn()
+        .unwrap();
+        // The server seals a command with the key the computer gets when it
+        // enrolls, so there is nothing to seal with before that.
+        tokio::time::timeout(Duration::from_secs(30), async {
+            loop {
+                let enrolled: bool = sqlx::query_scalar("SELECT wrapped_transcript_key IS NOT NULL FROM api_cloud_workspaces WHERE workspace_id='ws-bob'").fetch_one(&api.pool).await.unwrap();
+                if enrolled {
+                    break;
+                }
+                assert!(
+                    child.try_wait().unwrap().is_none(),
+                    "{}",
+                    std::fs::read_to_string(&log).unwrap()
+                );
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let run = json!({"kind":"run","messageId":"message-run","request":{"prompt":"Hello","harness":"claude-code","model":"fixture","cwd":".","sandbox":"workspace-write","autoApprove":false}});
+        let steer = json!({"kind":"steer","prompt":"And this","messageId":"message-steer"});
+        let endpoint = format!("{}/v1/cloud/workspaces/ws-bob/task-commands", api.origin);
+        let mut answers = Vec::new();
+        for (id, payload) in [
+            ("run", run),
+            ("steer", steer),
+            ("interrupt", json!({"kind":"interrupt"})),
+        ] {
+            let request = json!({"commandId":id,"sessionId":"session-bob","action":{"type":"submit","messageId":format!("message-{id}"),"payload":payload}});
+            let (status, body) = runtime_post_for_url(&endpoint, "bob", &request).await;
+            assert!((200..300).contains(&status), "{id}: {status} {body}");
+            let answer = tokio::time::timeout(Duration::from_secs(30), async {
+                loop {
+                    let (state, category): (String, Option<String>) = sqlx::query_as("SELECT state,category FROM zuse_rust_mailbox_commands WHERE workspace_id='ws-bob' AND command_id=$1").bind(id).fetch_one(&api.pool).await.unwrap();
+                    if matches!(state.as_str(), "applied" | "rejected" | "outcome-unknown") {
+                        break (id, state, category);
+                    }
+                    assert!(
+                        child.try_wait().unwrap().is_none(),
+                        "{id}: {}",
+                        std::fs::read_to_string(&log).unwrap()
+                    );
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            })
+            .await
+            .unwrap_or_else(|_| {
+                panic!("{id} unanswered: {}", std::fs::read_to_string(&log).unwrap())
+            });
+            answers.push(answer);
+        }
+        assert_eq!(
+            answers,
+            [
+                (
+                    "run",
+                    "rejected".to_owned(),
+                    Some("cloud_command_agent_not_installed".to_owned())
+                ),
+                ("steer", "applied".to_owned(), None),
+                ("interrupt", "applied".to_owned(), None),
+            ],
+            "{}",
+            std::fs::read_to_string(&log).unwrap()
+        );
+        stop_guest(&mut child).await;
+        api.finish().await;
+    }
     fn rusqlite_for_acceptance(path: &std::path::Path) -> rusqlite::Connection {
         let db = rusqlite::Connection::open_with_flags(
             path,
