@@ -79,10 +79,12 @@ const messages = [
   text("answer", "assistant", "Yes. Checkout is fixed and every check passed."),
 ];
 
+let publish: (value: unknown) => void = () => {};
+
 setHostedBrowser(true);
 Object.assign(rpc, {
   call: framed ? engine : reply,
-  subscribe: (method: string, _params: unknown, onItem: (value: unknown) => void) => { requests.push({ method, params: null }); if (framed && method === M.WATCH_DOC_MESSAGES) queueMicrotask(() => onItem({ reset: messages })); return { cancel: () => {} }; },
+  subscribe: (method: string, _params: unknown, onItem: (value: unknown) => void) => { requests.push({ method, params: null }); if (framed && method === M.WATCH_DOC_MESSAGES) { publish = onItem; queueMicrotask(() => onItem({ reset: messages })); } return { cancel: () => {} }; },
 });
 setState(draft => { draft.connection = { kind: "connected" }; draft.accountEpoch = draft.epoch; draft.workspaceSynced = true; });
 world.signedIn = true;
@@ -111,6 +113,8 @@ if (framed) {
 flush();
 Object.assign(window, { interns: {
   requests, state: () => state,
+  /** The Intern's reply ends in this question. */
+  ask: (part: unknown) => { publish({ reset: [...messages, { ...text("question", "assistant", ""), status: "streaming", parts: [part] }] }); flush(); },
   thread: () => { setView(draft => { draft.selectedChatId = "worker"; }); flush(); },
 } });
 render(() => <App />, document.getElementById("root")!);
