@@ -322,8 +322,10 @@ fn settle_coordinator_mode(
     };
     settled.plan = false;
     settled.sandbox = SandboxLevel::Auto;
-    if workspace.chat_config(&chat.id).as_ref() != Some(&settled) {
-        workspace.set_chat_config(&chat.id, &settled)?;
+    // Only over what was read: a pick made since then wins, and the next round
+    // settles it.
+    if chat.config.as_ref() != Some(&settled) {
+        workspace.compare_set_chat_config(&chat.id, &chat.device_id, &chat.config, &settled)?;
     }
     Ok(())
 }
