@@ -61,9 +61,44 @@ enum End {
 }
 /// An agent whose first run ends like that. The next answer each message.
 struct Failing {
+    /// Holds a message on its way to a run, at the last step.
+    hold: Arc<Hold>,
     end: End,
     release: Arc<tokio::sync::Notify>,
     asked: Arc<Mutex<Vec<String>>>,
+}
+#[derive(Clone, Copy, PartialEq)]
+enum Place {
+    /// About to get a run of its own.
+    Run,
+    /// About to join the one that runs.
+    Join,
+}
+#[derive(Default)]
+struct Hold {
+    /// Set: hold the next message that comes here.
+    at: Mutex<Option<Place>>,
+    held: tokio::sync::Notify,
+    go_on: (Mutex<bool>, std::sync::Condvar),
+}
+impl Hold {
+    fn pass(&self, place: Place) {
+        {
+            let mut at = self.at.lock().unwrap();
+            if *at != Some(place) {
+                return;
+            }
+            *at = None;
+        }
+        self.held.notify_one();
+        let (go_on, changed) = &self.go_on;
+        let go_on = go_on.lock().unwrap();
+        drop(changed.wait_while(go_on, |go_on| !*go_on).unwrap());
+    }
+    fn release(&self) {
+        *self.go_on.0.lock().unwrap() = true;
+        self.go_on.1.notify_all();
+    }
 }
 fn done(status: DoneStatus, error: Option<&str>) -> AgentEvent {
     AgentEvent::Done {
@@ -89,6 +124,14 @@ impl Harness for Failing {
     }
     fn reasoning_levels(&self) -> &[ReasoningLevel] {
         &[]
+    }
+    fn parked_idle_window(&self) -> Option<Duration> {
+        self.hold.pass(Place::Run);
+        None
+    }
+    fn validate_prompt(&self, _: &str) -> Result<(), HarnessError> {
+        self.hold.pass(Place::Join);
+        Ok(())
     }
     async fn models(&self) -> Result<Vec<Model>, HarnessError> {
         Ok(vec![])
@@ -321,6 +364,7 @@ async fn fail_first(end: End) -> (Vec<Vec<State>>, Vec<String>) {
     const SENT: [&str; 3] = ["1", "2", "3"];
     let (release, asked) = (Arc::new(tokio::sync::Notify::new()), Arc::default());
     let agent = Failing {
+        hold: Arc::default(),
         end,
         release: release.clone(),
         asked: Arc::clone(&asked),
@@ -383,4 +427,75 @@ async fn a_message_an_agent_read_along_ends_with_the_turn_that_read_it() {
     let (ends, asked) = fail_first(End::ReadAlong).await;
     assert_eq!(ends, [[State::Completed]; 3]);
     assert_eq!(asked, ["1"]);
+}
+
+/// INVARIANT SILENT-12: a Stop also ends what waits after a failed turn and is
+/// with no run yet. Each is reported as stopped, none runs, and a message sent
+/// after the Stop does. `target`: the message the Stop is for; none for the
+/// chat's own. `held`: `Run` holds the first of the waiting, `Join` the second.
+async fn stop_while_handed_over(target: Option<&str>, held: Place) {
+    const WAITING: [&str; 3] = ["2", "3", "4"];
+    let (release, asked) = (Arc::new(tokio::sync::Notify::new()), Arc::default());
+    let hold = Arc::<Hold>::default();
+    let agent = Failing {
+        hold: hold.clone(),
+        end: End::NotStarted,
+        release: release.clone(),
+        asked: Arc::clone(&asked),
+    };
+    let rig = Rig::new(true, |_| Arc::new(agent)).await;
+    let sessions = &rig.core.sessions;
+    rig.send("1", "1").await;
+    rig.until("asked", || !asked.lock().unwrap().is_empty())
+        .await;
+    for message in WAITING {
+        rig.send(message, message).await;
+    }
+    *hold.at.lock().unwrap() = Some(held);
+    release.notify_one();
+    tokio::time::timeout(Duration::from_secs(10), hold.held.notified())
+        .await
+        .expect("the next message is handed over");
+    match target {
+        Some(message) => sessions.stop_admitted_message("chat", message).await,
+        None => sessions.interrupt("chat").await,
+    }
+    .unwrap();
+    hold.release();
+    rig.send("5", "5").await;
+    let all = ["1", "2", "3", "4", "5"];
+    let over = || all.iter().all(|message| !rig.ends(message).is_empty());
+    rig.until("over", over).await;
+    rig.core.shutdown().await;
+    for message in WAITING {
+        let ends = rig.ends(message);
+        // The one with a run may have been answered before the Stop.
+        let answered = held == Place::Join && message == "2" && ends == [State::Completed];
+        assert!(
+            answered || ends == [State::Cancelled],
+            "{message}: {ends:?}"
+        );
+    }
+    assert_eq!(rig.ends("5"), [State::Completed]);
+    let asked = asked.lock().unwrap().clone();
+    // The one with a run may have got that far.
+    let asked: Vec<_> = asked
+        .iter()
+        .filter(|asked| held == Place::Run || *asked != "2")
+        .collect();
+    assert_eq!(asked, ["1", "5"]);
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stop_while_the_first_waiting_message_is_handed_over_ends_them_all() {
+    // The chat's Stop, one for the message handed over, one for a message
+    // behind it, and one for the turn that failed just before it arrived.
+    for target in [None, Some("2"), Some("4"), Some("1")] {
+        stop_while_handed_over(target, Place::Run).await;
+    }
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stop_once_the_first_waiting_message_has_its_run_ends_the_rest() {
+    for target in [None, Some("2"), Some("3")] {
+        stop_while_handed_over(target, Place::Join).await;
+    }
 }
