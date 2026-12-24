@@ -1604,7 +1604,12 @@ impl Shell {
             // fade instead of leaving a permanent gutter beside the chrome.
             let mut header = div()
                 .flex_none()
-                .when(section_ix == 0, |header| header.pt(px(8.0)));
+                .when(section_ix == 0, |header| header.pt(px(8.0)))
+                // A last section still without rows ends like one with them.
+                .when(
+                    section_ix + 1 == sections.len() && section.rows.is_empty(),
+                    |header| header.pb(px(8.0)),
+                );
             if section_ix > 0 {
                 header = header.child(spaces::sidebar_separator(&theme).w_full().my(px(8.0)));
             }

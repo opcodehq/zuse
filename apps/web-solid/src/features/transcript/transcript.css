@@ -463,7 +463,7 @@
 .t-find-button:hover:not(:disabled) { background: var(--hover); }
 .t-find-button:disabled { color: var(--text-faint); cursor: default; }
 ::highlight(t-find) { background-color: color-mix(in srgb, var(--accent) 26%, transparent); }
-::highlight(t-find-active) { background-color: color-mix(in srgb, var(--accent) 78%, transparent); color: var(--on-accent); }
+::highlight(t-find-active) { background-color: var(--accent-strong); color: var(--on-accent); }
 
 /* Native text selection remains available throughout the conversation. */
 .t-column { -webkit-user-select: text; user-select: text; }

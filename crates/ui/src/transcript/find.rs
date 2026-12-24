@@ -441,7 +441,8 @@ impl Transcript {
             needle: find.needle.clone(),
             active: active.map(|m| (m.row_id.clone(), m.ordinal)),
             wash: theme.accent.opacity(0.26),
-            active_wash: theme.accent.opacity(0.78),
+            active_fill: theme.accent_strong,
+            active_text: theme.on_accent,
         });
         let count: SharedString = if find.needle.is_empty() {
             SharedString::default()

@@ -170,7 +170,18 @@ pub struct Highlight {
     /// The active match: its row id and occurrence inside that row.
     pub active: Option<(SharedString, usize)>,
     pub wash: Hsla,
-    pub active_wash: Hsla,
+    /// The active match is filled, and its text drawn again in the color
+    /// made for that fill.
+    pub active_fill: Hsla,
+    pub active_text: Hsla,
+}
+
+/// The active match of the text element painting now, in displayed bytes.
+#[derive(Clone)]
+pub struct ActiveMatch {
+    pub range: Range<usize>,
+    pub fill: Hsla,
+    pub text: Hsla,
 }
 
 impl Highlight {
@@ -184,6 +195,7 @@ impl Highlight {
 
 thread_local! {
     static HIGHLIGHT: RefCell<Option<Highlight>> = const { RefCell::new(None) };
+    static ACTIVE_MATCH: RefCell<Option<ActiveMatch>> = const { RefCell::new(None) };
     static ACTIVE_BOUNDS: Cell<Option<Bounds<Pixels>>> = const { Cell::new(None) };
 }
 
@@ -200,6 +212,20 @@ pub fn clear_highlight(surface: u64) {
             *h = None;
         }
     });
+}
+
+/// Leave the active match for the overlay painted right after its text.
+pub fn set_active_match(found: Option<ActiveMatch>) {
+    ACTIVE_MATCH.with(|active| *active.borrow_mut() = found);
+}
+
+pub fn take_active_match() -> Option<ActiveMatch> {
+    ACTIVE_MATCH.take()
+}
+
+/// Whether any surface is showing matches.
+pub fn highlighting() -> bool {
+    HIGHLIGHT.with(|h| h.borrow().is_some())
 }
 
 /// Where the painter put the active match, in window space.

@@ -13093,6 +13093,7 @@ fn user_bubble_text(
         })
         .collect();
     let sel_key: std::sync::Arc<str> = format!("{row_id}:u").into();
+    let active_match = render::active_match_overlay(&layout);
     let sel_theme = theme.clone();
     let underlay = canvas(
         |bounds, window, _| window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal),
@@ -13146,6 +13147,7 @@ fn user_bubble_text(
     let text = render::selectable_text_wrap()
         .child(underlay)
         .child(styled)
+        .children(active_match)
         .into_any_element();
     if overlays.is_empty() {
         return text;
