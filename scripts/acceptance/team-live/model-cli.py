@@ -22,7 +22,7 @@ is decided here from the message alone, first match wins:
   allows it when the run asks before acting; a request to "report the output"
   is answered with it;
 - "single word: X": the reply is X, followed by the model that answered and
-  any "code word" a steered message asked for;
+  any "code word" the message or a steered one asked for;
 - anything else: the fixture's reply.
 
 A message with an image attached adds how many images the model read.
@@ -319,7 +319,8 @@ class Cli:
         # An Intern's turn restates its board and open requests first; only
         # the owner's message or a thread's update after them is new.
         said = re.split(r"\n## (?:User message|Automated update[^\n]*)\n", text)[-1]
-        update = said.startswith("Activity update")
+        # An update sent on by another computer says first who it is from.
+        update = re.match(r"(?:\[Message from [^\n]*\]\n\n)?Activity update", said)
         if self.tools and (objective := re.search(
                 r"Start one worker thread now\. Its objective: (.+?) When it reports", said, re.S)):
             reply = self.delegate(objective.group(1))
@@ -330,6 +331,8 @@ class Cli:
             if "report the output" in said:
                 reply = f"Status: done. The output is: {output}"
         words = re.findall(r"single word: (\w+)", text)
+        if self.tools:   # an answer that comes as a message, after a sleep
+            words += re.findall(r"code word (\w+)", said)
         for each in steered:
             words += re.findall(r"single word: (\w+)", each)
             words += re.findall(r"code word (\w+)", each)
