@@ -1001,8 +1001,12 @@ mod tests {
             None,
         )
         .unwrap();
-        let account =
-            crate::account::Account::ephemeral_fixture(&origin, &origin, "public").unwrap();
+        let account = crate::account::Account::ephemeral_fixture(
+            "https://a.test",
+            "https://a.test",
+            "public",
+        )
+        .unwrap();
         account.fixture_install("owner");
         let mut rpc = (*core.rpc_service()).clone();
         rpc.auth = Some(crate::auth::Auth::new(crate::auth::AuthConfig::new(
