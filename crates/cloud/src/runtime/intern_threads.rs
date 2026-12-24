@@ -234,6 +234,7 @@ impl RuntimeControl {
     /// yet whether one joined.
     async fn turn_of(&self, child: &str, command: &str) -> Result<Option<Turn>, ApiError> {
         let mut command = command.to_owned();
+        let mut before = vec![];
         loop {
             let row: Option<(String, Option<String>, String, i64, Option<i64>)> = sqlx::query_as("SELECT state,error_code,session_id,COALESCE(started_at,created_at),finished_at FROM zuse_rust_task_command_execution WHERE workspace_id=$1 AND command_id=$2")
                 .bind(child).bind(&command).fetch_optional(&self.pool).await?;
@@ -253,11 +254,12 @@ impl RuntimeControl {
                     .await?
                 && let Some(joined) =
                     super::messages::legacy::another_joined(&self.pool, child, &command).await?
+                && !before.contains(&joined.command)
             {
                 if !joined.started {
                     return Ok(None);
                 }
-                command = joined.command;
+                before.push(std::mem::replace(&mut command, joined.command));
                 continue;
             }
             return Ok(Some(Turn {

@@ -284,12 +284,13 @@ pub(crate) struct Joined {
 /// The message that joined the turn of `command`, which went on when
 /// `command` ended. Runtimes up to 0.29.4 report the message that was joined
 /// interrupted; that is no restart and no stop, and must not read as one.
+/// `None` once every message that might still join has ended unstarted.
 pub(crate) async fn another_joined(
     pool: &sqlx::PgPool,
     workspace: &str,
     command: &str,
 ) -> Result<Option<Joined>, ApiError> {
-    let joined: Option<(String, bool)> = sqlx::query_as("SELECT j.command_id,j.started_at IS NOT NULL FROM zuse_rust_task_command_execution e JOIN zuse_rust_task_command_execution j ON j.workspace_id=e.workspace_id AND j.session_id=e.session_id JOIN zuse_rust_mailbox_commands c ON c.workspace_id=j.workspace_id AND c.command_id=j.command_id WHERE e.workspace_id=$1 AND e.command_id=$2 AND e.state='cancelled' AND c.envelope->>'kind'='zuse.session.steer' AND c.accepted_at<=e.finished_at AND (j.started_at>=e.finished_at OR (j.started_at IS NULL AND j.finished_at IS NULL AND j.runtime_generation IS NOT NULL)) ORDER BY j.started_at NULLS LAST,c.accepted_at LIMIT 1")
+    let joined: Option<(String, bool)> = sqlx::query_as("SELECT j.command_id,j.started_at IS NOT NULL FROM zuse_rust_task_command_execution e JOIN zuse_rust_task_command_execution j ON j.workspace_id=e.workspace_id AND j.session_id=e.session_id JOIN zuse_rust_mailbox_commands c ON c.workspace_id=j.workspace_id AND c.command_id=j.command_id WHERE e.workspace_id=$1 AND e.command_id=$2 AND j.command_id<>e.command_id AND e.state='cancelled' AND c.envelope->>'kind'='zuse.session.steer' AND c.accepted_at<=e.finished_at AND (j.started_at>=e.finished_at OR (j.started_at IS NULL AND j.finished_at IS NULL AND j.runtime_generation IS NOT NULL)) ORDER BY j.started_at NULLS LAST,c.accepted_at LIMIT 1")
         .bind(workspace).bind(command).fetch_optional(pool).await?;
     Ok(joined.map(|(command, started)| Joined { command, started }))
 }

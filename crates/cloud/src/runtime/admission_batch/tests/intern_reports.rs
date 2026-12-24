@@ -687,3 +687,142 @@ async fn a_turn_another_message_joined_on_an_older_computer_is_told_when_it_ends
         f.close().await;
     }
 }
+
+/// The report that waits always ends, once: when the message that might join
+/// ends without starting, whichever way; at the last of several that joined;
+/// and when the thread is archived meanwhile. While it waits, other reports
+/// go out, and a pass comes to an end (`sweep`).
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_report_that_waits_for_a_joined_turn_always_ends_once() {
+    use super::message_record::{in_turn, progress, restarted, stored};
+    let gone = Some("runtime-process-lost");
+    let cut = "Status: cancelled (turn-interrupted)";
+    for (case, expected) in [
+        ("lost", cut),
+        ("asleep", cut),
+        ("deleted", cut),
+        ("refused", cut),
+        ("cancelled", cut),
+        ("twice", "Status: completed"),
+        ("at once", "Status: completed"),
+        ("archived", "Status: outcome-unknown (runtime-process-lost)"),
+    ] {
+        let f = a_thread().await;
+        restarted(&f, 2, false).await;
+        let mut now = f.now + 10;
+        let work = Some(settings("codex", "fixture"));
+        submit(&f, "work", "run", work, now).await;
+        runs(&f, COMMAND, now).await;
+        let join = async |id: &str, now: i64| {
+            submit(&f, id, "join-turn", None, now).await;
+            stored(&f, id).await["claimed_command_id"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        };
+        let joins = join("more", now + 1).await;
+        let given = super::message_record::lease(&f, now + 1).await;
+        assert_eq!(given.len(), 1, "{case}");
+        let answer = |state: &str| {
+            serde_json::from_value(json!({
+                "commandId": joins, "leaseToken": given[0].lease_token,
+                "fingerprint": given[0].command.fingerprint, "state": state
+            }))
+            .unwrap()
+        };
+        if case != "refused" {
+            f.control
+                .command_ack(WS, "runtime-fixture", &answer("applied"), now + 1)
+                .await
+                .unwrap();
+            progress(&f, &joins, 1, E::Starting, None, now + 1)
+                .await
+                .unwrap();
+        }
+        now += 3;
+        in_turn(&f, COMMAND, 4, E::Cancelled, TURN, now).await;
+        // Another report, due after the one that waits.
+        sqlx::query("INSERT INTO zuse_rust_zapper_thread_reports(child_workspace,command_id,state,error_code,created_at,due_at) VALUES($1,'other:failed','failed','runtime_lost',$2,$2)")
+            .bind(WS).bind(now).execute(&f.pool).await.unwrap();
+        sweep(&f, now).await;
+        let others = told(&f).await;
+        assert_eq!(others.len(), 1, "{case}: only the other one: {others:?}");
+        assert!(others[0].contains("\nTurn: other\n"), "{case}");
+
+        match case {
+            "lost" => {
+                progress(&f, &joins, 2, E::OutcomeUnknown, gone, now)
+                    .await
+                    .unwrap();
+            }
+            "asleep" => {
+                now += 3_600_000 + 600_000;
+                assert!(f.control.backstop_sleep_once(now).await.unwrap());
+            }
+            "deleted" => {
+                let mut tx = f.pool.begin().await.unwrap();
+                crate::runtime::messages::transitions::deleted_tx(&mut tx, WS, now)
+                    .await
+                    .unwrap();
+                tx.commit().await.unwrap();
+            }
+            "refused" => f
+                .control
+                .command_ack(WS, "runtime-fixture", &answer("rejected"), now)
+                .await
+                .map(|_| ())
+                .unwrap(),
+            "cancelled" => {
+                progress(&f, &joins, 2, E::Cancelled, None, now)
+                    .await
+                    .unwrap();
+            }
+            "twice" | "at once" => {
+                // The second one joins the turn too, in the same moment the
+                // first one ends or later.
+                let later = if case == "twice" { 5 } else { 0 };
+                in_turn(&f, &joins, 2, E::Running, "reply-2", now).await;
+                let last = join("last", now).await;
+                super::asset_release::execute(&f.control, &last, &[E::Starting], now).await;
+                in_turn(&f, &joins, 3, E::Cancelled, "reply-2", now + later).await;
+                sweep(&f, now + 20_000).await;
+                in_turn(&f, &last, 2, E::Running, "reply-3", now + later).await;
+                sweep(&f, now + 40_000).await;
+                assert_eq!(told(&f).await.len(), 1, "{case}: it goes on");
+                stores_reply_of(&f, WS, "reply-3", "complete").await;
+                in_turn(&f, &last, 3, E::Completed, "reply-3", now + 40_000).await;
+                now += 40_000;
+            }
+            _ => {
+                in_turn(&f, &joins, 2, E::Running, "reply-2", now).await;
+                sqlx::query("UPDATE api_cloud_workspaces SET desired_state='archived' WHERE workspace_id=$1")
+                    .bind(WS).execute(&f.pool).await.unwrap();
+                sweep(&f, now + 20_000).await;
+                assert_eq!(told(&f).await.len(), 1, "{case}: it goes on");
+                now += 20_000;
+                progress(&f, &joins, 3, E::OutcomeUnknown, gone, now)
+                    .await
+                    .unwrap();
+            }
+        }
+        for later in [20_000, 40_000] {
+            sweep(&f, now + later).await;
+        }
+        let told = told(&f).await;
+        assert_eq!(told.len(), 2, "{case}: {told:?}");
+        let report = told.iter().find(|told| !told.contains("\nTurn: other\n"));
+        let report = report.unwrap();
+        assert!(
+            report.contains(&format!("\n{expected}\n")),
+            "{case}: {report}"
+        );
+        assert_eq!(
+            report.contains("archived before its turn ended"),
+            case == "archived",
+            "{report}"
+        );
+        assert_eq!(reports(&f).await, [], "{case}: nothing waits");
+        f.close().await;
+    }
+}
