@@ -17,10 +17,10 @@ pub(super) struct Prompt {
     pub(super) wizard: Option<Wizard>,
     decision: Option<(String, InternDecision)>,
     dismissed: HashSet<String>,
-    editor: Option<Entity<TextInput>>,
+    pub(super) editor: Option<Entity<TextInput>>,
     custom: bool,
     // An unsolicited question must not turn an existing draft into an answer.
-    use_composer: bool,
+    pub(super) use_composer: bool,
 }
 
 impl Prompt {
@@ -109,8 +109,9 @@ impl Composer {
             return false;
         }
         let value = self.input.read(cx).text().to_owned();
-        if !value.trim().is_empty() {
-            self.intern_prompt.wizard.as_mut().unwrap().set_typed(value);
+        let wizard = self.intern_prompt.wizard.as_mut().unwrap();
+        if wizard.can_answer(&value) {
+            wizard.set_typed(value);
             self.advance_intern_question(cx);
         }
         true
@@ -132,7 +133,7 @@ impl Composer {
         };
         let value = editor.read(cx).value(cx);
         if let Some(wizard) = self.intern_prompt.wizard.as_mut() {
-            if value.trim().is_empty() && !wizard.current().is_some_and(|q| q.multiline) {
+            if !wizard.can_answer(&value) {
                 return;
             }
             wizard.set_typed(value);
@@ -149,10 +150,13 @@ impl Composer {
         if wizard.current().is_none_or(|q| index >= q.options.len()) {
             return;
         }
-        wizard.set_typed(String::new());
-        let step = wizard.select(index);
-        self.intern_prompt.reset_editor();
-        if matches!(step, WizardStep::AutoAdvance) {
+        if wizard.current().is_some_and(|q| q.multi_select) {
+            // One more of several: what is typed goes along with it.
+            wizard.select(index);
+        } else {
+            wizard.set_typed(String::new());
+            wizard.select(index);
+            self.intern_prompt.reset_editor();
             self.advance_intern_question(cx);
         }
         cx.notify();
@@ -240,7 +244,11 @@ impl Composer {
         if focus_custom {
             window.focus(&editor.focus_handle(cx), cx);
         }
-        let disabled = !multiline && editor.read(cx).value(cx).trim().is_empty();
+        let value = editor.read(cx).value(cx);
+        let disabled = match &self.intern_prompt.wizard {
+            Some(wizard) => !wizard.can_answer(&value),
+            None => value.trim().is_empty(),
+        };
         let focused = editor.focus_handle(cx).is_focused(window);
         div()
             .flex()
@@ -267,6 +275,7 @@ impl Composer {
             .child(
                 send_button(&theme, "Send")
                     .id("intern-answer-send")
+                    .debug_selector(|| "intern-answer-send".into())
                     .role(Role::Button)
                     .tab_index(0)
                     .when(disabled, |d| d.opacity(0.45))
@@ -380,6 +389,7 @@ impl Composer {
                     card = card.child(
                         choice(&theme, index, label, wizard.is_picked(index), false)
                             .id(("intern-option", index))
+                            .debug_selector(move || format!("intern-option-{index}"))
                             .role(Role::Button)
                             .tab_index(0)
                             .aria_label(label.clone())
