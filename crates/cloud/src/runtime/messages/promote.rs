@@ -128,16 +128,25 @@ impl RuntimeControl {
         Ok(())
     }
 
-    /// Nothing waits in the conversation's queue. A message sealed for a
+    /// Nothing waited in the conversation's queue. A message sealed for a
     /// computer that has not begun it is the wake rule's until the computer
     /// has it: the rule is asked here, on the drain's timer. The job ends
     /// once there is nothing more to ask for.
+    ///
+    /// That is decided under the computer's lock, which every message is
+    /// accepted under. A job's `revision` alone does not say that nothing new
+    /// came: it starts at 1 again when another pass ended the job before, and
+    /// the message accepted since would wait with no job for good.
     async fn look_at_sealed(&self, job: &Job<'_>, now: i64) -> Result<(), ApiError> {
         let (id, session) = (job.workspace, job.session);
         let mut tx = self.pool.begin().await?;
         let (workspace, _, _) = locked_workspace_with(&mut tx, id, WorkspaceLock::Command).await?;
-        let sealed: bool = sqlx::query_scalar(&format!("SELECT EXISTS(SELECT 1 FROM zuse_rust_task_command_queue q WHERE q.workspace_id=$1 AND q.session_id=$2 AND {})", wake::SEALED))
+        let (waits, sealed): (bool, bool) = sqlx::query_as(&format!("SELECT EXISTS(SELECT 1 FROM zuse_rust_task_command_queue q WHERE q.workspace_id=$1 AND q.session_id=$2 AND q.state='queued'),EXISTS(SELECT 1 FROM zuse_rust_task_command_queue q WHERE q.workspace_id=$1 AND q.session_id=$2 AND {})", wake::SEALED))
             .bind(id).bind(session).fetch_one(&mut *tx).await?;
+        if waits {
+            // Accepted since this pass looked: its job is still due.
+            return Ok(());
+        }
         let wake = if sealed {
             self.evaluate_tx(&mut tx, &workspace, now).await?
         } else {
