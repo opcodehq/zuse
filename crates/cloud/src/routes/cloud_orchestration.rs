@@ -1,5 +1,6 @@
 //! Agent operations reuse the public command authority after runtime-scoped authorization.
 use super::*;
+use crate::runtime::ThreadRequest;
 use zuse_protocol::cloud_orchestration::{Action, Request};
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -46,6 +47,8 @@ pub(super) async fn handle(
             prompt,
             branch,
             intern,
+            model,
+            reasoning,
         } => {
             if target != source["workspace_id"].as_str().unwrap_or_default() {
                 return Err(ApiError::bad_request(
@@ -55,20 +58,45 @@ pub(super) async fn handle(
             if let Some(link) = &intern {
                 control.validate_intern_thread(&id, link).await?;
             }
-            let (value, created) = control
-                .orchestration_create_thread(
-                    &access,
-                    &source,
-                    &config,
-                    &envelope.chat_id,
-                    runtime_bearer(&headers)?,
-                    &request_id,
-                    &prompt,
-                    branch,
-                    intern.as_ref(),
-                    now,
-                )
+            let request = ThreadRequest {
+                request_id: &request_id,
+                prompt: &prompt,
+                branch,
+                intern_thread: intern.as_ref(),
+                model: model.as_ref(),
+                reasoning,
+            };
+            let prior = control
+                .orchestration_prior_thread(&access.owner_id, &source, &envelope.chat_id, &request)
                 .await?;
+            let (value, created) = match prior {
+                Some(value) => (value, false),
+                None => {
+                    let usable = thread_models(&state, control, &access, &source).await?;
+                    control
+                        .orchestration_create_thread(
+                            &access,
+                            &source,
+                            &config,
+                            &envelope.chat_id,
+                            runtime_bearer(&headers)?,
+                            &request,
+                            &usable,
+                            now,
+                        )
+                        .await
+                        .inspect_err(|error| {
+                            tracing::warn!(
+                                workspace = %id,
+                                chat = %envelope.chat_id,
+                                harness = model.as_ref().map(|m| m.harness.as_str()),
+                                model = model.as_ref().and_then(|m| m.model.as_deref()),
+                                code = error.code,
+                                "Intern thread refused"
+                            )
+                        })?
+                }
+            };
             // An Intern's worker reports each finished turn to its coordinator.
             if let Some(link) = &intern {
                 let child = value["workspace"]["workspaceId"]
@@ -113,8 +141,14 @@ pub(super) async fn handle(
                 .await?
         }
         Action::Context => {
+            // Only the chat's own computer starts threads.
+            let usable = if source["workspace_id"] == target.as_str() {
+                Some(thread_models(&state, control, &access, &source).await?)
+            } else {
+                None
+            };
             control
-                .orchestration_context(target, &access, &source, &config)
+                .orchestration_context(target, &access, &source, &config, usable.as_ref())
                 .await?
         }
         Action::Sessions {
@@ -210,6 +244,23 @@ pub(super) async fn handle(
         object.insert("workspaceId".into(), json!(target));
     }
     Ok(Json(result).into_response())
+}
+
+/// What a thread started from this computer can run on now, for the member
+/// it works for. Read fresh: a sign-in or a plan may have changed since the
+/// computer was created.
+async fn thread_models(
+    state: &AppState,
+    control: &crate::runtime::RuntimeControl,
+    access: &Access,
+    source: &Value,
+) -> Result<zuse_protocol::cloud_catalog::CloudAgentCatalog, ApiError> {
+    let connections = available_agent_connections(state, access).await?;
+    let launch = state
+        .store
+        .launch_offers_for(&access.owner_id, &connections)
+        .await?;
+    control.orchestration_thread_models(source, &launch).await
 }
 
 fn attribute(

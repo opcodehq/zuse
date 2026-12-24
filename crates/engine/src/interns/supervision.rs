@@ -809,6 +809,7 @@ fn reconcile_with_pending(
                 InternAction::Delegate {
                     worker,
                     model,
+                    reasoning,
                     base,
                     ..
                 } => {
@@ -823,7 +824,10 @@ fn reconcile_with_pending(
                         &chat,
                         Some(&worker.space_id),
                         Some(&worker.device_id),
-                        Some(config(model, Some(SandboxLevel::Auto))?),
+                        Some(ChatConfig {
+                            reasoning: *reasoning,
+                            ..config(model, Some(SandboxLevel::Auto))?
+                        }),
                         None,
                         None,
                     )?;
@@ -970,6 +974,21 @@ fn settle_delivery(
 ) -> Result<()> {
     match sent {
         Ok(()) => interns.outbox_phase(id, if stopping { "settled" } else { "sent" }, None),
+        Err(error)
+            if error
+                .downcast_ref::<remote_threads::ThreadRefused>()
+                .is_some() =>
+        {
+            interns.outbox_phase(id, "cancelled", Some(&error.to_string()))?;
+            interns.record_event(&InternEvent {
+                id: event_id(&[id, "refused"]),
+                intern_id: intern.id.clone(),
+                worker_chat_id: chat,
+                kind: "failed".into(),
+                summary: error.to_string(),
+                acknowledged: false,
+            })
+        }
         Err(error) => {
             interns.outbox_phase(id, "sending", Some(&error.to_string()))?;
             interns.record_event(&InternEvent {

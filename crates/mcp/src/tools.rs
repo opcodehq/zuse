@@ -88,7 +88,7 @@ fn intern_command_description() -> &'static str {
         format!(
             "Apply one Intern command: commandId (new and unique; reuse only to retry a lost result), internId, expectedRevision (optional: the revision you read; it only conflicts when what the action depends on changed since, such as the issue you edit) and action {{type, ...fields}} (an object, or the same object as a JSON string). \
 Actions (? = optional): {}. \
-Shapes: details = {{title, description, doneCriteria, outOfScope, status, priority, owner {{type: intern | thread (chatId)}}, assigned, parent, dueDate, labels, relations}}; editIssue replaces every field. askUser hands the issue to the user. closeIssue outcome is completed | merged | dropped. delegate worker = {{chatId: zapper-worker-<commandId>, deviceId, spaceId, objective, followups: 0}}, model = {{harness, model}}, base = a ref such as origin/main. The optional worker.queuePosition is computed by the engine (1 = next); omit it from commands. decide decision = {{id, workerChatId, question, answer: null}}. writeFile expectedVersion is the file's current version; The owner controls INSTRUCTIONS.md, SOUL.md, AGENTS.md and WORKERS.md. \
+Shapes: details = {{title, description, doneCriteria, outOfScope, status, priority, owner {{type: intern | thread (chatId)}}, assigned, parent, dueDate, labels, relations}}; editIssue replaces every field. askUser hands the issue to the user. closeIssue outcome is completed | merged | dropped. delegate worker = {{chatId: zapper-worker-<commandId>, deviceId, spaceId, objective, followups: 0}}, model = {{harness, model, modelOptions?}} and reasoning? decide what the thread runs on, exactly as named (see list_harnesses and list_models; a choice that can't run is refused and says what can; what you leave out follows your own chat where that model has it), base = a ref such as origin/main. The optional worker.queuePosition is computed by the engine (1 = next); omit it from commands. decide decision = {{id, workerChatId, question, answer: null}}. writeFile expectedVersion is the file's current version; The owner controls INSTRUCTIONS.md, SOUL.md, AGENTS.md and WORKERS.md. \
 Returns a compact result: the new revision, the changed issue, worker, decision or file, and a one-line summary. Pass fullState: true to get the whole Intern state instead.",
             zuse_protocol::interns::action_catalog()
         )
@@ -2198,7 +2198,36 @@ impl Tools {
         }))
     }
 
+    /// What an Intern's threads can run on now. On a cloud computer they get
+    /// computers of their own, so the server answers for the account's
+    /// sign-ins and credits; this computer's agents say nothing about them.
+    /// `None` when threads run on this device, or the server is older.
+    async fn thread_models(
+        &self,
+    ) -> anyhow::Result<Option<zuse_protocol::cloud_catalog::CloudAgentCatalog>> {
+        if !self.cloud_computers || !self.zuse.is_coordinator() {
+            return Ok(None);
+        }
+        let context = self
+            .zuse
+            .orchestration(zuse_protocol::cloud_orchestration::Request {
+                workspace_id: String::new(),
+                action: zuse_protocol::cloud_orchestration::Action::Context,
+            })
+            .await?;
+        Ok(serde_json::from_value(context["threadModels"].clone())?)
+    }
+
     async fn list_harnesses(&self, args: DeviceArgs) -> anyhow::Result<Value> {
+        if let Some(usable) = self.thread_models().await? {
+            return Ok(json!({
+                "harnesses": usable.providers.iter().map(|agent| json!({
+                    "id": agent.id,
+                    "name": agent.name,
+                    "available": true,
+                })).collect::<Vec<_>>()
+            }));
+        }
         let device = match args.device.as_deref() {
             Some(key) => Some(self.zuse.resolve_device_id(Some(key)).await?),
             None => None,
@@ -2220,11 +2249,27 @@ impl Tools {
     async fn list_models(&self, args: ListModelsArgs) -> anyhow::Result<Value> {
         let harness: HarnessId =
             parse_enum("harness", &args.harness).map_err(anyhow::Error::msg)?;
-        let device = match args.device.as_deref() {
-            Some(key) => Some(self.zuse.resolve_device_id(Some(key)).await?),
-            None => None,
+        let models = match self.thread_models().await? {
+            Some(usable) => usable
+                .providers
+                .iter()
+                .find(|agent| agent.id == harness)
+                .map(|agent| agent.models.clone())
+                .ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "no thread can run on {} now. Usable: {}",
+                        args.harness,
+                        zuse_protocol::thread_launch::usable_now(&usable)
+                    )
+                })?,
+            None => {
+                let device = match args.device.as_deref() {
+                    Some(key) => Some(self.zuse.resolve_device_id(Some(key)).await?),
+                    None => None,
+                };
+                self.zuse.models_on(harness, device.as_deref()).await?
+            }
         };
-        let models = self.zuse.models_on(harness, device.as_deref()).await?;
         Ok(json!({
             "harness": harness,
             "models": models.iter().map(|m| json!({
@@ -2232,6 +2277,8 @@ impl Tools {
                 "label": m.label,
                 "description": m.description,
                 "reasoningLevels": m.reasoning_levels,
+                "options": m.options,
+                "usesCredits": zuse_protocol::cloud_launch::is_credit_model(&m.id) && !m.unlimited,
             })).collect::<Vec<_>>()
         }))
     }
@@ -3539,6 +3586,70 @@ mod tests {
         assert_eq!(calls[0].0, a::SAVE);
         assert_eq!(calls[0].1["targetDeviceId"], "dev-local");
         assert_eq!(calls[0].1["config"]["projectId"], "space-1");
+    }
+
+    /// An Intern on a cloud computer chooses among what its threads can run
+    /// on, not among the agents its own computer happens to have.
+    #[tokio::test]
+    async fn a_cloud_intern_lists_what_its_threads_can_run_on() {
+        struct Computer(bool);
+        #[async_trait]
+        impl RpcService for Computer {
+            async fn handle(&self, method: &str, params: Value) -> Result<RpcReply, RpcError> {
+                Ok(RpcReply::Value(match method {
+                    zuse_protocol::cloud_orchestration::METHOD => {
+                        assert_eq!(params["request"]["action"]["type"], "context");
+                        if self.0 {
+                            json!({"threadModels":{"providers":[{"id":"zuse","name":"Zuse","defaultModel":"","models":[
+                                {"id":"managed/claude-opus-5.5","label":"Opus","reasoningLevels":["low"]}]}]}})
+                        } else {
+                            json!({"catalog":{}})
+                        }
+                    }
+                    methods::LIST_MODELS => json!([{"id":"computers-own","label":"Own"}]),
+                    other => panic!("unexpected {other}"),
+                }))
+            }
+        }
+        let tools = |server_lists: bool, cloud: bool| {
+            Tools::new(Arc::new(
+                Zuse::with_client(
+                    memory_client(Arc::new(Computer(server_lists))),
+                    Origin {
+                        chat_id: Some("zapper-seo-0".into()),
+                        device_id: None,
+                    },
+                )
+                .with_control_context(Some("grant".into()), true),
+            ))
+            .with_cloud_computers(cloud)
+        };
+        let cloud = tools(true, true);
+        let harnesses = cloud.call("list_harnesses", json!({})).await.unwrap();
+        assert_eq!(harnesses["harnesses"][0]["id"], "zuse");
+        let models = cloud
+            .call("list_models", json!({"harness":"zuse"}))
+            .await
+            .unwrap();
+        assert_eq!(models["models"][0]["id"], "managed/claude-opus-5.5");
+        assert_eq!(models["models"][0]["usesCredits"], true);
+        let error = cloud
+            .call("list_models", json!({"harness":"codex"}))
+            .await
+            .unwrap_err();
+        assert!(
+            format!("{error:?}").contains("zuse: managed/claude-opus-5.5"),
+            "{error:?}"
+        );
+        // A server that doesn't list them, and an Intern on a desktop, read
+        // the device's own.
+        for own in [tools(false, true), tools(true, false)] {
+            let models = own
+                .call("list_models", json!({"harness":"zuse"}))
+                .await
+                .unwrap();
+            assert_eq!(models["models"][0]["id"], "computers-own");
+        }
     }
 
     #[tokio::test]

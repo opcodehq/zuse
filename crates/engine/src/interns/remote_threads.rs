@@ -91,18 +91,66 @@ impl ThreadTranscript {
 /// derives the thread's agent and access from it. The computer's thread id
 /// is not a conversation and is refused.
 pub trait RemoteThreads: Send + Sync {
-    /// Start a new computer for `link.worker_chat_id` with `prompt`.
+    /// Start a new computer for `link.worker_chat_id` with `prompt`, on the
+    /// model the Intern chose. A refusal's error is its code, one of
+    /// [`zuse_protocol::thread_launch::REFUSALS`].
     fn start(
         &self,
         link: &zuse_protocol::cloud_orchestration::InternThread,
         request: &str,
         prompt: &str,
+        model: &InternModel,
+        reasoning: Option<zuse_protocol::ReasoningLevel>,
     ) -> Result<RemoteThread>;
+    /// What a thread of `coordinator` can run on now, for the account's
+    /// sign-ins and credits. `None` from a server that doesn't say.
+    fn usable_models(
+        &self,
+        coordinator: &str,
+    ) -> Result<Option<zuse_protocol::cloud_catalog::CloudAgentCatalog>>;
     /// Send a follow-up. The thread continues on the agent it started with.
     fn message(&self, thread: &CloudThread, request: &str, text: &str) -> Result<()>;
     fn stop(&self, thread: &CloudThread, request: &str) -> Result<()>;
     fn archive(&self, thread: &CloudThread, request: &str) -> Result<()>;
     fn transcript(&self, thread: &CloudThread) -> Result<ThreadTranscript>;
+}
+
+/// The server refused what a thread would run on. Sending it again can't
+/// change that, so the delivery ends and the Intern is told what to pick.
+#[derive(Debug)]
+pub(super) struct ThreadRefused(String);
+
+impl std::fmt::Display for ThreadRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for ThreadRefused {}
+
+/// `error` from starting a thread, as the Intern should read it.
+fn start_error(
+    remote: &dyn RemoteThreads,
+    coordinator: &str,
+    model: &InternModel,
+    reasoning: Option<zuse_protocol::ReasoningLevel>,
+    error: anyhow::Error,
+) -> anyhow::Error {
+    let Some(refusal) = zuse_protocol::thread_launch::refused(&error.to_string()) else {
+        return error;
+    };
+    match remote.usable_models(coordinator) {
+        Ok(Some(usable)) => ThreadRefused(format!(
+            "{} ({error})",
+            zuse_protocol::thread_launch::explain(&refusal, model, reasoning, &usable)
+        ))
+        .into(),
+        _ => ThreadRefused(format!(
+            "The thread was not started: it can't run {} on {} ({error}). Pick another with list_harnesses and list_models, and delegate again with a new commandId.",
+            model.model.as_deref().unwrap_or("its model"),
+            model.harness
+        ))
+        .into(),
+    }
 }
 
 pub(super) fn create_tables(db: &Connection) -> Result<()> {
@@ -335,7 +383,12 @@ impl Interns {
         action: &InternAction,
     ) -> Result<()> {
         match action {
-            InternAction::Delegate { worker, .. } => {
+            InternAction::Delegate {
+                worker,
+                model,
+                reasoning,
+                ..
+            } => {
                 if self.cloud_thread(chat)?.is_some() {
                     return Ok(());
                 }
@@ -348,7 +401,7 @@ impl Interns {
                     .chars()
                     .take(80)
                     .collect();
-                let thread = remote.start(
+                let started = remote.start(
                     &zuse_protocol::cloud_orchestration::InternThread {
                         intern_id: intern.id.clone(),
                         coordinator_chat_id: intern.coordinator_chat_id.clone(),
@@ -357,7 +410,18 @@ impl Interns {
                     },
                     id,
                     &self.remote_worker_message(intern, chat, &worker.objective)?,
-                )?;
+                    model,
+                    *reasoning,
+                );
+                let thread = started.map_err(|error| {
+                    start_error(
+                        remote,
+                        &intern.coordinator_chat_id,
+                        model,
+                        *reasoning,
+                        error,
+                    )
+                })?;
                 self.inner
                     .db
                     .lock()
@@ -589,6 +653,8 @@ mod tests {
         calls: Mutex<Vec<String>>,
         fail_reply: Mutex<bool>,
         prompts: Mutex<Vec<String>>,
+        models: Mutex<Vec<(InternModel, Option<zuse_protocol::ReasoningLevel>)>>,
+        refuse: Mutex<Option<&'static str>>,
     }
     impl RemoteThreads for MemoryThreads {
         fn start(
@@ -596,7 +662,13 @@ mod tests {
             link: &zuse_protocol::cloud_orchestration::InternThread,
             request: &str,
             prompt: &str,
+            model: &InternModel,
+            reasoning: Option<zuse_protocol::ReasoningLevel>,
         ) -> Result<RemoteThread> {
+            self.models.lock().unwrap().push((model.clone(), reasoning));
+            if let Some(code) = *self.refuse.lock().unwrap() {
+                bail!(code);
+            }
             assert_eq!(link.name, "Fix the login redirect");
             assert!(
                 link.coordinator_chat_id
@@ -614,6 +686,16 @@ mod tests {
                 workspace: format!("computer-{}", link.worker_chat_id),
                 session: "session".into(),
             })
+        }
+        fn usable_models(
+            &self,
+            _: &str,
+        ) -> Result<Option<zuse_protocol::cloud_catalog::CloudAgentCatalog>> {
+            Ok(Some(serde_json::from_value(
+                serde_json::json!({"providers": [
+                {"id": "claude-code", "name": "Claude", "defaultModel": "claude-opus-5-5",
+                 "models": [{"id": "claude-opus-5-5", "label": "Opus"}]}]}),
+            )?))
         }
         fn message(&self, thread: &CloudThread, request: &str, text: &str) -> Result<()> {
             assert!(
@@ -665,6 +747,35 @@ mod tests {
         }
     }
 
+    /// The Intern reads which model, why and what it can use now; a server
+    /// that is only out of reach is tried again instead.
+    #[test]
+    fn a_refused_model_ends_the_delivery_and_a_lost_connection_does_not() {
+        let threads = MemoryThreads::default();
+        let model = InternModel {
+            harness: "antigravity".into(),
+            model: Some("gemini-4-neon".into()),
+            model_options: None,
+        };
+        let error =
+            |code: &'static str| start_error(&threads, "chat", &model, None, anyhow::anyhow!(code));
+        let refused = error("agent_connection_required");
+        assert!(refused.downcast_ref::<ThreadRefused>().is_some());
+        for part in [
+            "gemini-4-neon on antigravity",
+            "no sign-in",
+            "claude-code: claude-opus-5-5",
+            "agent_connection_required",
+        ] {
+            assert!(refused.to_string().contains(part), "{refused}");
+        }
+        assert!(
+            error("runtime_authority_unreachable")
+                .downcast_ref::<ThreadRefused>()
+                .is_none()
+        );
+    }
+
     #[tokio::test]
     async fn worker_threads_start_on_their_own_computers_and_report_back() {
         let dir = tempfile::tempdir().unwrap();
@@ -695,16 +806,28 @@ mod tests {
             ))
             .unwrap();
         let intern = store.get("release").unwrap();
+        // The Intern's choice, not the model its own chat runs on.
+        let chosen = InternModel {
+            harness: "zuse".into(),
+            model: Some("managed/claude-opus-5.5".into()),
+            model_options: None,
+        };
+        assert_ne!(chosen, intern.config.coordinator_model);
         let delegate = InternAction::Delegate {
             issue_id: None,
             worker: thread.clone(),
-            model: intern.config.coordinator_model.clone(),
+            model: chosen.clone(),
+            reasoning: Some(zuse_protocol::ReasoningLevel::Low),
             base: "main".into(),
         };
         let remote = store.remote_threads().unwrap().clone();
         store
             .deliver_remote(remote.as_ref(), &intern, "d1", &thread.chat_id, &delegate)
             .unwrap();
+        assert_eq!(
+            *threads.models.lock().unwrap(),
+            [(chosen, Some(zuse_protocol::ReasoningLevel::Low))]
+        );
         // A retried delivery doesn't start a second computer.
         store
             .deliver_remote(remote.as_ref(), &intern, "d1", &thread.chat_id, &delegate)

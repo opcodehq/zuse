@@ -65,6 +65,7 @@ pub mod session_commands;
 pub mod sidebar_pins;
 pub mod skew;
 pub mod thread_groups;
+pub mod thread_launch;
 pub mod view;
 pub mod visual_session;
 pub mod voice;

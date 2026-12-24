@@ -428,6 +428,7 @@ impl RuntimeControl {
         access: &Access,
         source: &Value,
         config: &ChatConfig,
+        thread_models: Option<&zuse_protocol::cloud_catalog::CloudAgentCatalog>,
     ) -> Result<Value, ApiError> {
         let mut tx = self.pool.begin().await?;
         let target = self.task_read_workspace_tx(&mut tx, id, access).await?;
@@ -448,7 +449,7 @@ impl RuntimeControl {
             }
         }
         Ok(
-            json!({"orchestrationVersion":zuse_protocol::cloud_orchestration::VERSION,"capabilities":capabilities,"mutationsAllowed":mutations_allowed,"accessCeiling":config.sandbox,"workspaceId":id,"threadId":target["chat_id"],"accountId":access.owner_id,"actorId":access.actor.account_id,"sourceWorkspaceId":source["workspace_id"],"sourceConfig":config,"config": {"harness":policy.catalog.id,"model":policy.initial_model,"reasoning":policy.reasoning,"modelOptions":policy.model_options,"sandbox":config.sandbox,"plan":config.plan},"agent":policy.agent,"model":policy.initial_model,"reasoning":policy.reasoning,"modelOptions":policy.model_options,"runtimeMode":policy.runtime_mode,"catalog":policy.catalog,"catalogs":policy.catalogs}),
+            json!({"orchestrationVersion":zuse_protocol::cloud_orchestration::VERSION,"capabilities":capabilities,"mutationsAllowed":mutations_allowed,"accessCeiling":config.sandbox,"workspaceId":id,"threadId":target["chat_id"],"accountId":access.owner_id,"actorId":access.actor.account_id,"sourceWorkspaceId":source["workspace_id"],"sourceConfig":config,"config": {"harness":policy.catalog.id,"model":policy.initial_model,"reasoning":policy.reasoning,"modelOptions":policy.model_options,"sandbox":config.sandbox,"plan":config.plan},"agent":policy.agent,"model":policy.initial_model,"reasoning":policy.reasoning,"modelOptions":policy.model_options,"runtimeMode":policy.runtime_mode,"catalog":policy.catalog,"catalogs":policy.catalogs,"threadModels":thread_models}),
         )
     }
 }
