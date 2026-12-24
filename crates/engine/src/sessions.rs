@@ -6133,6 +6133,9 @@ async fn drive_run(
     // stream (its token was cancelled); past it, a terminal Done is synthesized.
     let mut interrupt_deadline: Option<tokio::time::Instant> = None;
     let mut interrupted = false;
+    // What the agent's stream said before this loop heard of the Stop that
+    // came first (see where it is read).
+    let mut early = None;
     let mut saw_session_started = false;
     // Liveness heartbeat: this loop RUNNING is proof the harness stream is
     // open, so freshness must not depend on events arriving. Silent stretches
@@ -6469,7 +6472,19 @@ async fn drive_run(
                     break SessionStatus::Idle;
                 }
                 Some(event) = engine_rx.recv() => event,
-                next = stream.next() => match next {
+                next = async {
+                    match early.take() {
+                        Some(next) => next,
+                        None => stream.next().await,
+                    }
+                } => match next {
+                    // The Stop came after this pass looked for one, and the
+                    // agent answered at once. That is no crash, which would
+                    // run the message again: hear of the Stop first.
+                    next if !interrupted && *cancel_rx.borrow() => {
+                        early = Some(next);
+                        continue;
+                    }
                     Some(Ok(event)) => {
                         // Progress the cloud computer's background-work
                         // report carries (see `background_work`).
