@@ -378,6 +378,21 @@ mod tests {
         out
     }
 
+    /// On a paired computer too: a message with a file joins the turn.
+    #[gpui::test]
+    fn queue_shortcut_never_stops_the_turn(cx: &mut TestAppContext) {
+        let mut f = fixture(cx);
+        f.window
+            .update(cx, |view, window, cx| {
+                view.queue[1]["attachments"] = json!(["/host/context.txt"]);
+                view.submit_composer(true, window, cx);
+            })
+            .unwrap();
+        let writes = mutations(&mut f);
+        assert_eq!(writes.len(), 1);
+        assert_eq!(writes[0]["method"], methods::STEER_QUEUED_MESSAGE_NOW);
+    }
+
     #[gpui::test]
     fn queue_shortcut_keeps_content_queued_and_never_skips_a_blocked_latest_row(
         cx: &mut TestAppContext,
