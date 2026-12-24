@@ -1160,7 +1160,29 @@ mod tests {
             assert!(text.contains(known), "{known}");
         }
 
-        // The queued run may already have been prepared; start from nothing.
+        // The engine sends the queued opening itself, and preparing it is
+        // part of that send. Wait for the send to be settled before preparing
+        // anything here: two preparations of one chat at once would each
+        // count the other as the conversation's earlier turn.
+        let settled = || {
+            core.doc_host
+                .open(&bot.coordinator_chat_id)
+                .unwrap()
+                .doc()
+                .read_commands()
+                .unwrap()
+                .iter()
+                .all(|command| command.status != zuse_doc::SessionCommandStatus::Pending)
+        };
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !settled() {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the engine never settled the opening"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        // Whatever that send left behind, start from nothing.
         core.interns
             .forget_coordinator_turn(&bot.coordinator_chat_id)
             .unwrap();
