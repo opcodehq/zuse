@@ -227,7 +227,7 @@ impl Transcript {
             // The text reads differently once rendered: the message itself
             // is still the place to open.
             self.begin_scroll_navigation();
-            self.scroll_to_row(row_ix);
+            self.put_row_at_top(row_ix);
             Self::draw_again(cx);
         }
     }
@@ -353,7 +353,7 @@ impl Transcript {
         self.unfold_row(row_ix);
         self.begin_scroll_navigation();
         if self.list.bounds_for_item(row_ix).is_none() {
-            self.scroll_to_row(row_ix);
+            self.put_row_at_top(row_ix);
         }
         // Where the match itself is shows once its row is painted.
         chat_find::take_active_bounds();
@@ -365,7 +365,7 @@ impl Transcript {
 
     /// Put a row at the top. The list's own reveal adds up row heights, and rows
     /// that were never on screen have none yet.
-    fn scroll_to_row(&self, row_ix: usize) {
+    fn put_row_at_top(&self, row_ix: usize) {
         self.list.scroll_to(ListOffset {
             item_ix: row_ix,
             offset_in_item: px(-self.own_send_inset(row_ix)),
@@ -409,7 +409,7 @@ impl Transcript {
         if find.settle + 2 == SETTLE_FRAMES
             && let Some(row_ix) = row_ix.map(|found| found.row_ix)
         {
-            self.scroll_to_row(row_ix);
+            self.put_row_at_top(row_ix);
         }
         Self::draw_again(cx);
     }
