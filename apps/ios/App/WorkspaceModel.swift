@@ -2104,6 +2104,8 @@ private struct CloudLaunch {
     }
   }
   private var sessionModelOptions: [String: [String: String]] = [:]
+  /// How many messages were sent from the composer, by conversation: each brings its reader to the end.
+  private(set) var ownSends: [String: Int] = [:]
   /// Sends what is in the composer; the id of the message it became, when it was saved.
   @discardableResult func send() async -> String? {
     guard canSend, await AIConsent.shared.request() else { return nil }
@@ -2149,6 +2151,7 @@ private struct CloudLaunch {
       if let pending {
         if pending.followUp == true { followUps.append(pending) } else { sent.append(pending) }
       }
+      ownSends[session.id, default: 0] += 1
       do {
         if let row {
           // Saved first; from here the outbox sends it, whatever happens to this chat's view.

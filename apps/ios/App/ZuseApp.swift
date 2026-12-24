@@ -1281,6 +1281,7 @@ struct WorkspaceView: View {
       )
       #if os(iOS)
         .environment(\.conversationAvatar, conversationOwner(chat)?.avatar)
+        .environment(\.ownSends, workspace.ownSends[session.id] ?? 0)
       #endif
       .environment(\.retryCloudStart, { workspace.retryCloudStart() })
       .environment(\.settleMessage, settle)

@@ -622,6 +622,21 @@ import ZuseCore
     XCTAssertTrue(model.queuedMessages.isEmpty, "placed to run: not a queue row")
   }
 
+  /// The chat goes to its end for what its reader sends, and for nothing that comes in.
+  func testOnlyTheReadersOwnSendBringsThemToTheEnd() async throws {
+    try await open(model)
+    cloud.keep(
+      #"{"messageId":"m9","sessionId":"s","state":"held","heldReason":"computer-asleep","intent":"run","origin":"app","revision":1,"acceptedAt":1,"input":{"text":"From another phone"}}"#
+    )
+    try await until("another phone's message shows") { model.sendingMessages.count == 1 }
+    XCTAssertNil(model.ownSends["s"])
+    try await send("Hi")
+    XCTAssertEqual(model.ownSends, ["s": 1])
+    try await until("the server has it") { cloud.accepted.count == 1 }
+    try await until("its row goes") { try await self.saved(model).outbox?.isEmpty == true }
+    XCTAssertEqual(model.ownSends, ["s": 1])
+  }
+
   func testADeletedChatSaysSoByItself() async throws {
     try await open(model)
     XCTAssertFalse(model.chatGone)

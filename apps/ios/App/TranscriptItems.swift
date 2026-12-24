@@ -31,6 +31,8 @@ private enum TextSize {
 
 extension EnvironmentValues {
   @Entry var conversationAvatar: InternAvatar?
+  /// How many messages were sent from the composer in this conversation.
+  @Entry var ownSends = 0
 }
 
 /// One transcript row: a message you sent, the agent's work or reply, or an event between them.
