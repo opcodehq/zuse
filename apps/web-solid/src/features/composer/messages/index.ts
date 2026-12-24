@@ -15,6 +15,7 @@ import { digest, startProgress, uploadFiles } from "../cloudUpload";
 import type { QueuedMessage } from "../queueEdit";
 import { SETTINGS_KEPT, listedRecords, onItsWay, referenceOf, type Content, type MessageRecord, type Reply, type SettingsPick, type Verb } from "./contract";
 import { Outbox, OUTBOX, type Port, type Row, type View } from "./outbox";
+import { toStop } from "./stop";
 import { settled, unrun } from "./unrun";
 
 export type { Row } from "./outbox";
@@ -146,6 +147,19 @@ export const refreshConversation = (chatId: string) => outbox!.read(at(chatId));
 export async function resumeQueue(chatId: string) {
   await call(M.CLOUD_TASK_COMMAND, { ...cloudParams(openCloud!), request: { commandId: crypto.randomUUID(), sessionId: chatId, action: { type: "pause-queue", paused: false } } });
   void refreshConversation(chatId);
+}
+
+/** How long a Stop waits for its answer: until then its key takes no second press. */
+export const STOP_ANSWER_MS = 20_000;
+/** Stops the message whose turn runs, by name, so it can't take the one after it. */
+export async function stopTurn(chatId: string) {
+  // The records on screen may be from before this turn: a name that is over would stop nothing.
+  await Promise.race([refreshConversation(chatId), new Promise(resolve => setTimeout(resolve, 2_000))]);
+  const entries = state.transcript?.chatId === chatId ? state.transcript.messages : [];
+  const commandId = crypto.randomUUID();
+  // A command about no message names itself.
+  const messageId = toStop(conversation(chatId).records, entries) ?? commandId;
+  await call(M.CLOUD_TASK_COMMAND, { ...cloudParams(openCloud!), request: { commandId, sessionId: chatId, action: { type: "submit", messageId, payload: { kind: "interrupt" } } } }, STOP_ANSWER_MS);
 }
 
 const shownIds = (chatId: string) => new Set(state.transcript?.chatId === chatId ? state.transcript.messages.map(entry => entry.id) : []);

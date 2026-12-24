@@ -14,7 +14,7 @@ import { deleteAttachments, loadAttachments, pruneAttachments, saveAttachment, t
 import { attachmentOnlyText, withAttachments } from "./attachmentNote";
 import { cloudTarget, openCloud } from "./cloudCatalog";
 import { filesBack, rowRevision, runSelection, sendIntent, steersInto } from "./cloudSend";
-import { act, conversation, fileKey, queuedMessages, remove, sendCloudMessage, startMessages, type Row } from "./messages";
+import { act, conversation, fileKey, queuedMessages, remove, sendCloudMessage, startMessages, STOP_ANSWER_MS, stopTurn, type Row } from "./messages";
 import { typedText } from "@/features/interns/messages";
 import { contentOf, queuePlace, referenceOf } from "./messages/contract";
 import { catalog, chatConfig, cloudPayer, draftSpace, resolve, selectedChat, setCatalog, targetDeviceId } from "./catalog";
@@ -353,11 +353,6 @@ createRoot(() => {
   createEffect(() => (state.workspaceSynced ? Object.keys(composer.attachments).filter((key) => key && !state.chats[key] && key !== view.selectedChatId) : []), (gone) => {
     for (const key of gone) for (const row of attachmentsFor(key)) removeAttachment(key, row.id);
   });
-  // A stop request lasts until its run ends; the next run gets a fresh Stop key.
-  createEffect(
-    () => Object.entries(composer.interrupting).filter(([id, pending]) => pending && !runLive(id)).map(([id]) => id),
-    ids => setComposer(draft => { for (const id of ids) draft.interrupting[id] = false; }),
-  );
   // The open chat was deleted elsewhere and core moved to the new-chat canvas: carry its draft along.
   createEffect(() => view.selectedChatId, (next, prev) => {
     if (next !== null || !prev || state.chats[prev] || !state.workspaceSynced) return;
@@ -372,14 +367,17 @@ createRoot(() => {
   });
 });
 
+/** A Stop lasts until it is answered: whatever runs then has a Stop of its own. */
 export async function interrupt(chatId: string | null = view.selectedChatId) {
   if (!chatId || composer.interrupting[chatId]) return;
   setComposer(draft => { draft["interrupting"]![chatId] = true; });
   try {
-    await rpc.call(M.QUEUE_COMMAND, chatRequest(chatId, { command: { kind: "interrupt" } }));
+    if (openCloud) await stopTurn(chatId);
+    else await rpc.call(M.QUEUE_COMMAND, chatRequest(chatId, { command: { kind: "interrupt" } }), { timeoutMs: STOP_ANSWER_MS });
   } catch (error) {
-    setComposer(draft => { draft["interrupting"]![chatId] = false; });
     fail(chatId, `Stop failed: ${errorText(error)}`);
+  } finally {
+    setComposer(draft => { draft["interrupting"]![chatId] = false; });
   }
 }
 

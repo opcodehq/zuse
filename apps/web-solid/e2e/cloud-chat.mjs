@@ -145,6 +145,42 @@ try {
     assert.match((await sends()).at(-1).content.computerFiles[0], /^\/data\/uploads\//);
     await refresh("chat.settle()");
   });
+  // The last Stop asked for: which message it names, "" for whatever runs.
+  const stops = () => page.eval(`[...chat.asked('CloudTaskCommand').filter(c => c.request.action.payload?.kind === 'interrupt').map(c => c.request.action.messageId === c.request.commandId ? '' : c.request.action.messageId), ...chat.asked('QueueCommand').map(() => 'unnamed')]`);
+  const stopShown = `(() => { const b = ${button("Stop")}; return b ? (b.disabled ? 'asking' : 'ready') : 'none'; })()`;
+  await step("a Stop names its message and ends with its answer: the next message has a Stop of its own", async () => {
+    const run = (id, change = {}) => `chat.put('${id}', ${JSON.stringify({ state: "started", startedAt: 1, input: { text: id, attachments: [] }, ...change })})`;
+    await refresh(`chat.settle(); ${run("first")}`);
+    await page.eval("chat.server.holdStop = true; chat.live(true)");
+    await press("Stop");
+    await page.waitFor(`${stopShown} === 'asking'`);
+    await page.eval(`${button("Stop")}.click()`);
+    await page.eval("chat.server.holdStop = false");
+    // The next message runs before this page sees the chat at rest.
+    await page.eval(`chat.put('first', { state: 'interrupted', outcomeCode: 'stopped' }); ${run("second", { acceptedAt: Date.now() + 1 })}`);
+    await page.waitFor(`${stopShown} === 'ready'`, 5000);
+    await press("Stop");
+    await page.waitFor(`${stopShown} === 'ready'`);
+    assert.deepEqual(await stops(), ["first", "second"], "pressed twice while it was asked, asked once");
+    // An Intern's own turn has no message: that Stop is for whatever runs.
+    await page.eval("chat.settle()");
+    await press("Stop");
+    await page.waitFor(`${stopShown} === 'ready'`);
+    assert.deepEqual(await stops(), ["first", "second", ""]);
+    await refresh("chat.settle()");
+  });
+  await step("a message stopped before its turn began leaves nothing working, and the next one works again", async () => {
+    await write("Never begun");
+    await press("Send message");
+    await page.waitFor(`${pending} === 1 && !!document.querySelector('.t-working')`);
+    const { messageId } = (await sends()).at(-1);
+    await refresh(`chat.put(${JSON.stringify(messageId)}, { state: 'interrupted', outcomeCode: 'stopped', noticeOpen: true, canRetry: true })`);
+    await page.waitFor(`${pending} === 0 && !document.querySelector('.t-working') && ${stopShown} === 'none' && ${has("Never begun")}`);
+    await write("Begun");
+    await press("Send message");
+    await page.waitFor(`${pending} === 1 && !!document.querySelector('.t-working')`);
+    await refresh("chat.settle()");
+  });
   await step("a changed model is the composer's own until a message carries it", async () => {
     const before = (await sends()).length;
     await page.eval("document.querySelector('.cmp-model').click()");
@@ -250,6 +286,7 @@ try {
     await press("Cancel");
     await page.waitFor("document.querySelector('.cmp-input').value === 'With a picture' && !!document.querySelector('.cmp-thumb[data-state=ready]')");
     await page.waitFor("Object.keys(localStorage).filter(key => key.startsWith('zuse.web.outbox.')).length === 0");
+    assert.deepEqual(await page.eval(`[${pending}, !!document.querySelector('.t-working'), ${stopShown}]`), [0, false, "none"], "taken back, so nothing works");
     await shot("15-draft-with-file");
     await press("Send message");
     await page.waitFor(`chat.asked('SubmitMessage').some(c => c.submit.messageId !== ${JSON.stringify(first.messageId)} && c.submit.content.text === 'With a picture')`);
