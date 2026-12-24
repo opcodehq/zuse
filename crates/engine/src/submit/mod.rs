@@ -48,6 +48,7 @@ use zuse_protocol::{
     },
     methods::outbox::{
         Ack, Conversation, LocalFile, Prepare, Prepared, Row, RowState, Send, Watch, Watched,
+        unsaved,
     },
 };
 use zuse_sync::DocsStore;
@@ -477,7 +478,6 @@ impl Submit {
     /// Save the message on this device and return. Sending goes on by itself.
     /// An id this outbox holds returns that row and changes nothing.
     pub(crate) async fn send(&self, send: Send) -> Result<Row, String> {
-        const UNSAVED: &str = "This message couldn't be saved on this device. Free up disk space, then send it again.";
         let id = send.submit.message_id.clone();
         if id.is_empty() || id.len() > 128 {
             return Err("This message has no identity. Send it again.".into());
@@ -494,11 +494,11 @@ impl Submit {
         let (kept_id, files) = (id.clone(), send.files);
         let files = tokio::task::spawn_blocking(move || disk.keep(&kept_id, &files))
             .await
-            .map_err(|error| error.to_string())
-            .and_then(|kept| kept.map_err(|error| error.to_string()))
+            .map_err(std::io::Error::other)
+            .and_then(|kept| kept)
             .map_err(|error| {
                 tracing::error!(message = %id, %error, "a message's files could not be saved before sending");
-                UNSAVED.to_owned()
+                unsaved(&error)
             })?;
         // Uploads started for its files are the message's from here on.
         for upload in files.iter().filter_map(|file| file.upload_id.as_ref()) {
@@ -530,7 +530,7 @@ impl Submit {
         }
         self.0.disk.save(&saved).map_err(|error| {
             tracing::error!(message = %id, %error, "a message could not be saved before sending");
-            UNSAVED.to_owned()
+            unsaved(error.as_ref())
         })?;
         let row = saved.row.clone();
         self.list(saved);

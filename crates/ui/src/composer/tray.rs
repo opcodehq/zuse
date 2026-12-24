@@ -1030,7 +1030,8 @@ pub(super) fn send_failure_detail(mut message: &str) -> &str {
     while let Some(detail) = message.strip_prefix("Couldn't send:") {
         message = detail.trim_start();
     }
-    message
+    // What went wrong underneath is for the open row and its copy button.
+    message.lines().next().unwrap_or_default()
 }
 
 impl Composer {
