@@ -16,7 +16,8 @@ def artifacts(missing=(), expired=()):
 
 
 def job(platform, arch, status='in_progress', conclusion=None):
-    target = {'linux': 'unknown-linux-gnu', 'macos': 'apple-darwin'}[platform]
+    target = {'linux': 'unknown-linux-gnu', 'macos': 'apple-darwin',
+              'windows': 'pc-windows-msvc'}[platform]
     return dict(name=f'binaries / build (runner, {platform}, {arch}, {arch}-{target}) / build',
                 status=status, conclusion=conclusion)
 
@@ -71,6 +72,15 @@ class PrebuildTests(unittest.TestCase):
             run(status='in_progress', conclusion=None), artifacts()], platform='macos', arch='aarch64')
         self.assertEqual(result, '42')
         self.assertEqual(sleep.call_count, 1)
+
+    def test_windows_also_needs_the_wsl_engine(self):
+        engine = dict(name='binaries / wsl-engine / build', status='completed', conclusion='failure')
+        progress = run(status='in_progress', conclusion=None)
+        responses = [progress, artifacts(missing={'wsl-engine-x86_64'}),
+                     jobs(engine, job('windows', 'x86_64'))]
+        self.assertEqual(self.wait(responses, platform='windows')[0], '')
+        self.assertEqual(self.wait([progress, artifacts(missing={'wsl-engine-x86_64'})],
+                                   platform='linux')[0], '42')
 
     def test_failed_or_cancelled_platform_falls_back(self):
         for conclusion in ['failure', 'cancelled']:

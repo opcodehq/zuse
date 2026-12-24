@@ -72,6 +72,59 @@ pub(crate) fn refresh() -> Option<OsString> {
     }
 }
 
+/// Holds the Windows directories [`set_windows_dirs_aside`] took off `PATH`.
+#[cfg(target_os = "linux")]
+const WINDOWS_PATH: &str = "ZUSE_WSL_WINDOWS_PATH";
+
+/// WSL puts the Windows `PATH` after its own. Looking there finds the
+/// Windows `claude`, `node` or `npm`, which run outside Linux and can't work
+/// on its files. Take those directories off this process's `PATH`;
+/// terminals and agents get them back at the end, so `explorer.exe` or
+/// `code` keep working there.
+///
+/// # Safety
+/// Nothing else may read or write the environment meanwhile: call it before
+/// starting threads that do.
+#[cfg(target_os = "linux")]
+pub unsafe fn set_windows_dirs_aside() {
+    let Some(path) = std::env::var_os("PATH") else {
+        return;
+    };
+    let (windows, linux): (Vec<_>, Vec<_>) =
+        std::env::split_paths(&path).partition(|dir| on_windows_drive(dir));
+    if windows.is_empty() {
+        return;
+    }
+    if let (Ok(linux), Ok(windows)) = (std::env::join_paths(linux), std::env::join_paths(windows)) {
+        // SAFETY: the caller's.
+        unsafe {
+            std::env::set_var("PATH", linux);
+            std::env::set_var(WINDOWS_PATH, windows);
+        }
+    }
+}
+
+/// `/mnt/c/...`: where WSL mounts a Windows drive.
+#[cfg(target_os = "linux")]
+fn on_windows_drive(dir: &std::path::Path) -> bool {
+    let mut parts = dir
+        .strip_prefix("/mnt")
+        .into_iter()
+        .flat_map(|rest| rest.iter());
+    parts
+        .next()
+        .is_some_and(|drive| drive.len() == 1 && drive.as_encoded_bytes()[0].is_ascii_alphabetic())
+}
+
+/// The directories to put last on a child's `PATH`: Windows's, under WSL.
+pub fn windows_dirs() -> Vec<std::path::PathBuf> {
+    #[cfg(target_os = "linux")]
+    if let Some(path) = std::env::var_os(WINDOWS_PATH) {
+        return std::env::split_paths(&path).collect();
+    }
+    Vec::new()
+}
+
 /// Kick off the snapshot on a background thread so the first harness resolve
 /// doesn't pay the shell-startup latency inline. Call at daemon startup.
 pub fn prewarm() {
@@ -290,5 +343,32 @@ mod unix {
         haystack
             .windows(needle.len())
             .rposition(|window| window == needle)
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod wsl_tests {
+    use super::on_windows_drive;
+    use std::path::Path;
+
+    #[test]
+    fn only_drive_mounts_are_windows_directories() {
+        for windows in [
+            "/mnt/c/Windows/System32",
+            "/mnt/d",
+            "/mnt/c/Program Files/nodejs",
+        ] {
+            assert!(on_windows_drive(Path::new(windows)), "{windows}");
+        }
+        for linux in [
+            "/usr/bin",
+            "/mnt",
+            "/mnt/wsl/bin",
+            "/mnt/data/bin",
+            "mnt/c",
+            "/usr/lib/wsl/lib",
+        ] {
+            assert!(!on_windows_drive(Path::new(linux)), "{linux}");
+        }
     }
 }

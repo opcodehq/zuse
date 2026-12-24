@@ -47,6 +47,7 @@ pub mod wallpaper;
 pub mod wallpaper_colors;
 pub mod widgets;
 mod worktrees;
+pub(crate) mod wsl;
 
 /// Sidebar panel dimensions shared with the browser workspace.
 pub const SIDEBAR_MIN: f32 = zuse_viewport::workspace_style::SIDEBAR_MIN;
@@ -1248,6 +1249,9 @@ pub struct UiSettings {
     pub quit_gesture: QuitGesture,
     pub default_model: Option<zuse_protocol::presentation::DefaultModelSelection>,
     pub claude_proxy_adopted: bool,
+    /// Run this computer's engine in this WSL distribution and none on
+    /// Windows. Read when the app starts.
+    pub wsl_only: Option<String>,
     pub default_permission_mode: zuse_protocol::presentation::PermissionMode,
     /// Legacy global opt-in; per-harness preferences take precedence.
     pub skills_in_slash_menu: bool,
@@ -1598,6 +1602,7 @@ impl Default for UiSettings {
             quit_gesture: QuitGesture::default(),
             default_model: None,
             claude_proxy_adopted: false,
+            wsl_only: None,
             default_permission_mode: Default::default(),
             skills_in_slash_menu: false,
             skill_completion_by_harness: Default::default(),
@@ -2483,6 +2488,7 @@ impl UiSettings {
             quit_gesture,
             default_model,
             claude_proxy_adopted,
+            wsl_only,
             default_permission_mode,
             skills_in_slash_menu,
             skill_completion_by_harness,

@@ -1011,6 +1011,9 @@ pub(super) struct AddSpaceFlow {
     location: Option<(String, Option<String>)>,
     /// The selected device.
     device: Option<Device>,
+    /// The engine that device's folders and projects are on, when it is not
+    /// this computer's.
+    pub(super) owner: Option<Entity<AppState>>,
     /// Filter input; Enter descends into the highlighted folder. Carries the
     /// tab-completion ghost (the faint suffix ⇥ accepts), and a trailing `/`
     /// on a folder-naming query descends immediately.
@@ -1571,10 +1574,6 @@ impl Shell {
 
     /// Open the new-session canvas in a just-added space, preserving the
     /// sidebar's current project filter.
-    pub(super) fn land_in_space(&mut self, space_id: String, cx: &mut Context<Self>) {
-        self.land_in_owned_space(&self.state.clone(), space_id, cx);
-    }
-
     pub(super) fn land_in_owned_space(
         &mut self,
         owner: &Entity<AppState>,
@@ -5156,6 +5155,7 @@ impl Shell {
             step: ProjectStep::Devices,
             location: None,
             device: None,
+            owner: None,
             search,
             browser: Loadable::Idle,
             drives: Loadable::Idle,
@@ -5283,6 +5283,8 @@ impl Shell {
 
     /// Selecting a device advances to its locations.
     pub(super) fn add_space_pick_device(&mut self, device: Device, cx: &mut Context<Self>) {
+        let owner = self.project_owner_for(&device.id, cx);
+        let owner = (owner != self.state).then_some(owner);
         let Some(flow) = self.add_space.as_mut() else {
             return;
         };
@@ -5292,6 +5294,7 @@ impl Shell {
         flow.load_task = None;
         flow.drives_task = None;
         flow.list_scroll.set_offset(gpui::Point::default());
+        flow.owner = owner;
         flow.device = Some(device);
         flow.browser = Loadable::Idle;
         flow.drives = Loadable::Idle;
@@ -5379,7 +5382,12 @@ impl Shell {
         let Some(flow) = &self.add_space else {
             return Vec::new();
         };
-        let devices = &self.state.read(cx).devices;
+        let mut devices = self.state.read(cx).devices.clone();
+        for (_, device) in self.project_other_computers(cx) {
+            if !devices.iter().any(|known| known.id == device.id) {
+                devices.push(device);
+            }
+        }
         let names: Vec<_> = devices.iter().map(|d| d.name.as_str()).collect();
         popover::filter_indices(flow.search.read(cx).text(), &names)
             .into_iter()
@@ -5761,7 +5769,8 @@ impl Shell {
 
     /// Create the space for the browser's current folder.
     fn submit_add_space(&mut self, cx: &mut Context<Self>) {
-        let Some(engine) = self.project_owner().read(cx).engine().cloned() else {
+        let owner = self.project_owner().clone();
+        let Some(engine) = owner.read(cx).engine().cloned() else {
             return;
         };
         let Some(flow) = self.add_space.as_ref() else {
@@ -5788,8 +5797,7 @@ impl Shell {
         // Same (device, folder) already has a space → just switch to it. The
         // engine dedupes this case too (a createSpace for a duplicate pair
         // no-ops), so creating would leave the minted id dangling.
-        if let Some(existing) = self
-            .state
+        if let Some(existing) = owner
             .read(cx)
             .spaces
             .iter()
@@ -5797,7 +5805,7 @@ impl Shell {
             .map(|s| s.id.clone())
         {
             self.close_add_space(cx);
-            self.land_in_space(existing, cx);
+            self.land_in_owned_space(&owner, existing, cx);
             return;
         }
         let Some(flow) = self.add_space.as_mut() else {
@@ -5820,7 +5828,7 @@ impl Shell {
             remote_repository: None,
             created_at: Utc::now(),
         };
-        self.state.update(cx, |s, cx| {
+        owner.update(cx, |s, cx| {
             if !s.spaces.iter().any(|existing| existing.id == space.id) {
                 s.spaces.push(space);
             }
@@ -5840,11 +5848,11 @@ impl Shell {
                 match result {
                     Ok(_) => {
                         shell.close_add_space(cx);
-                        shell.land_in_space(submit_id.clone(), cx);
+                        shell.land_in_owned_space(&owner, submit_id.clone(), cx);
                     }
                     Err(err) => {
                         // Roll the optimistic row back; surface the error inline.
-                        shell.state.update(cx, |s, cx| {
+                        owner.update(cx, |s, cx| {
                             s.spaces.retain(|space| space.id != submit_id);
                             cx.notify();
                         });
@@ -6095,7 +6103,9 @@ impl Shell {
         match step {
             ProjectStep::Devices => {
                 for (ix, device) in self.add_space_devices(cx).into_iter().enumerate() {
-                    let online = self.state.read(cx).device_online(&device.id, Utc::now());
+                    // Another computer's own device is listed while connected.
+                    let online = self.project_owner_for(&device.id, cx) != self.state
+                        || self.state.read(cx).device_online(&device.id, Utc::now());
                     let name = device.name.clone();
                     rows.push(
                         row(ix)

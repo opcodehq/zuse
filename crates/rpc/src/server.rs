@@ -6,6 +6,7 @@ use std::sync::Arc;
 use futures::{SinkExt, StreamExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Semaphore, mpsc};
+use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message as WsMessage;
 use tokio_tungstenite::tungstenite::handshake::server::{
     ErrorResponse, Request as HandshakeRequest, Response as HandshakeResponse,
@@ -288,7 +289,8 @@ pub async fn serve_ws_listener(listener: TcpListener, service: Arc<dyn RpcServic
     }
 }
 
-async fn serve_ws_socket(stream: TcpStream, service: Arc<dyn RpcService>) {
+/// The WebSocket handshake of a local client. `None` when it isn't one.
+async fn accept_local(stream: TcpStream) -> Option<WebSocketStream<TcpStream>> {
     // Native viewports dial this socket with a bare `connect_async` and send
     // no `Origin` header. A browser always attaches `Origin` to a WebSocket
     // handshake and cannot forge or suppress it from script, and WebSockets
@@ -311,12 +313,23 @@ async fn serve_ws_socket(stream: TcpStream, service: Arc<dyn RpcService>) {
         }
         Ok(resp)
     };
-    let ws = match tokio_tungstenite::accept_hdr_async(stream, reject_cross_origin).await {
-        Ok(ws) => ws,
-        Err(err) => {
-            tracing::warn!(error = %err, "rpc: websocket handshake failed");
-            return;
-        }
+    tokio_tungstenite::accept_hdr_async(stream, reject_cross_origin)
+        .await
+        .inspect_err(|err| tracing::warn!(error = %err, "rpc: websocket handshake failed"))
+        .ok()
+}
+
+/// Accept a local client whose requests another engine answers, and carry its
+/// frames as they are. The same clients are refused as by an engine's own port.
+pub async fn accept_ws_frames(
+    stream: TcpStream,
+) -> Option<(mpsc::Sender<String>, mpsc::Receiver<String>)> {
+    Some(crate::client::carry_frames(accept_local(stream).await?))
+}
+
+async fn serve_ws_socket(stream: TcpStream, service: Arc<dyn RpcService>) {
+    let Some(ws) = accept_local(stream).await else {
+        return;
     };
     let service = match service.capture_connection().await {
         Ok(Some(captured)) => captured,

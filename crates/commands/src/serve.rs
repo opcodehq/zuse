@@ -338,13 +338,13 @@ async fn serve(
 
 const IPC_RECORD: &str = "serve-ipc.json";
 
-struct IpcPortRecord {
+pub(crate) struct IpcPortRecord {
     path: PathBuf,
     value: Vec<u8>,
 }
 
 impl IpcPortRecord {
-    fn publish(profile: &std::path::Path, port: u16) -> anyhow::Result<Self> {
+    pub(crate) fn publish(profile: &std::path::Path, port: u16) -> anyhow::Result<Self> {
         use std::io::Write;
         let path = profile.join(IPC_RECORD);
         let value = serde_json::to_vec(&json!({"pid": std::process::id(), "port": port}))?;
@@ -364,7 +364,7 @@ impl Drop for IpcPortRecord {
     }
 }
 
-fn recorded_ipc_port(profile: &std::path::Path) -> Option<u16> {
+pub(crate) fn recorded_ipc_port(profile: &std::path::Path) -> Option<u16> {
     let record: serde_json::Value =
         serde_json::from_slice(&std::fs::read(profile.join(IPC_RECORD)).ok()?).ok()?;
     let pid = record["pid"].as_u64()?.to_string();
@@ -377,7 +377,7 @@ fn recorded_ipc_port(profile: &std::path::Path) -> Option<u16> {
         .filter(|port| *port != 0)
 }
 
-async fn bind_ipc(
+pub(crate) async fn bind_ipc(
     requested: Option<u16>,
     default: u16,
 ) -> std::io::Result<tokio::net::TcpListener> {
@@ -388,6 +388,27 @@ async fn bind_ipc(
         }
         result => result,
     }
+}
+
+/// Connect to the engine on `port`, which must be the one running `profile`.
+pub(crate) async fn identify_engine(
+    profile: &std::path::Path,
+    port: u16,
+) -> anyhow::Result<zuse_rpc::RpcClient> {
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        let client = zuse_rpc::connect_ws(&format!("ws://127.0.0.1:{port}")).await?;
+        let info = client
+            .call(zuse_rpc::methods::ENGINE_INFO, json!({}))
+            .await?;
+        let expected = std::fs::read_to_string(profile.join("device-id"))?;
+        anyhow::ensure!(
+            !expected.trim().is_empty() && Some(expected.trim()) == info["deviceId"].as_str(),
+            "The engine on port {port} belongs to another profile"
+        );
+        Ok::<_, anyhow::Error>(client)
+    })
+    .await
+    .context("Timed out identifying the running engine")?
 }
 
 async fn reuse_engine(
@@ -404,20 +425,7 @@ async fn reuse_engine(
             && args.token.is_none(),
         "This profile is already running. Use `zuse serve` to open its browser, configure remote access in Settings, or stop it before supplying remote access/token flags"
     );
-    let client = tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        let client = zuse_rpc::connect_ws(&format!("ws://127.0.0.1:{port}")).await?;
-        let info = client
-            .call(zuse_rpc::methods::ENGINE_INFO, json!({}))
-            .await?;
-        let expected = std::fs::read_to_string(profile.join("device-id"))?;
-        anyhow::ensure!(
-            !expected.trim().is_empty() && Some(expected.trim()) == info["deviceId"].as_str(),
-            "The engine on port {port} belongs to another profile"
-        );
-        Ok::<_, anyhow::Error>(client)
-    })
-    .await
-    .context("Timed out identifying the running engine")??;
+    let client = identify_engine(profile, port).await?;
     let device = std::fs::read_to_string(profile.join("device-id"))?;
     let target = json!({"targetDeviceId": device.trim()});
     let status = client

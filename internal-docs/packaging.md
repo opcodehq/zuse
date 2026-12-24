@@ -209,6 +209,23 @@ install it if Windows reports missing `MSVCP140.dll` or `VCRUNTIME140.dll`.
 A zip install does not
 update itself; the app links to the releases page when a new version is out.
 
+### The WSL engine
+
+The Windows package carries the Linux engine that the app installs in a person's
+WSL distribution:
+
+```text
+wsl/engine.tar.gz          zuse, zuse-review when built, release.json
+wsl/engine.tar.gz.sha256   its digest, which names the installed copy
+```
+
+`wsl-engine.yml` builds it from `zuse-cli` in an Ubuntu 22.04 container (glibc
+2.35), older than the Linux release's baseline, and fails if it needs a library
+outside the base system. `package.py` takes it from `wsl-engine/` inside the
+`--binaries` directory. A package assembled without that directory works, but
+cannot turn WSL on. To try one in development, set `ZUSE_WSL_ENGINE` to an
+archive with its `.sha256` beside it.
+
 ## Provider requirements and profiles
 
 Install Node.js 22 or newer for the SDK model transport. Individual agent CLIs

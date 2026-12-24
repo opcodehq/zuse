@@ -2219,6 +2219,8 @@ enum PendingExit {
     Quit,
     RuntimeChange,
     InstallUpdate(PathBuf),
+    /// Quit and open again with this use of WSL.
+    UseWsl(crate::settings::wsl::WslUse),
 }
 
 /// A capture destination contains identity metadata only, never credentials.
@@ -9211,7 +9213,7 @@ impl Shell {
             self.show_notice(crate::toast::ToastKind::Error, "Engine not connected", cx);
             return;
         };
-        if engine.mode() == EngineMode::InProcess {
+        if engine.mode() == EngineMode::InProcess || engine.wsl_only().is_some() {
             crate::app_menus::quit_after_save(cx);
             return;
         }
@@ -17594,6 +17596,7 @@ impl Render for Shell {
                             PendingExit::InstallUpdate(staged) => {
                                 shell.apply_staged_update(staged, cx)
                             }
+                            PendingExit::UseWsl(next) => shell.restart_with_wsl(next, cx),
                             PendingExit::Quit => unreachable!(),
                         })
                         .ok();
@@ -19185,6 +19188,11 @@ mod exit_regressions {
                         shell.pending_exit,
                         Some(PendingExit::InstallUpdate(_))
                     ));
+                    // Neither the choice nor the restart gets past them.
+                    let only = crate::settings::wsl::WslUse::Only("Ubuntu".into());
+                    shell.use_wsl(only, cx);
+                    assert!(matches!(shell.pending_exit, Some(PendingExit::UseWsl(_))));
+                    assert!(crate::settings::current(cx).wsl_only.is_none());
                     shell.cancel_file_close(RightSurface::File(0), cx);
                 })
                 .unwrap();

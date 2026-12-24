@@ -1,0 +1,106 @@
+name: Compile the WSL engine
+
+# The Linux engine inside the Windows app, which installs it in a person's WSL
+# distribution. It is the standalone command, built on an older Ubuntu than the
+# Linux release so it also starts on Ubuntu 22.04 and Debian 12.
+on:
+  workflow_call:
+    inputs:
+      ref:
+        type: string
+        required: true
+      retention_days:
+        type: number
+        default: 2
+    secrets:
+      HUGEICONS_LICENSE_KEY:
+        required: false
+      ZUSE_REVIEW_TOKEN:
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    container: ubuntu:22.04
+    defaults:
+      run:
+        shell: bash
+    env:
+      HUGEICONS_LICENSE_KEY: ${{ secrets.HUGEICONS_LICENSE_KEY }}
+      HUGEICONS_SOLID_VERSION: ${{ vars.HUGEICONS_SOLID_VERSION }}
+      ZUSE_POSTHOG_KEY: ${{ vars.ZUSE_POSTHOG_KEY }}
+      ZUSE_POSTHOG_HOST: ${{ vars.ZUSE_POSTHOG_HOST }}
+      # Only whether the token exists, as in native-compile.yml.
+      BUNDLE_REVIEWER: ${{ secrets.ZUSE_REVIEW_TOKEN != '' }}
+      CARGO_PROFILE_RELEASE_LTO: 'false'
+      # The app reaches this engine over its standard input and output.
+      ZUSE_REQUIRE_TSNET: '0'
+      TARGET: x86_64-unknown-linux-gnu
+    steps:
+      - name: Install build tools
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            build-essential ca-certificates clang cmake curl git libclang-dev libssl-dev lld pkg-config python3
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+      - name: Trust the checkout, which another user owns inside the container
+        run: git config --global --add safe.directory '*'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-gnu
+      - run: echo "CARGO_TARGET_DIR=$PWD/target" >> "$GITHUB_ENV"
+      - run: python3 scripts/cargo_dev.py --github-env
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: release-wsl-engine
+          env-vars: HUGEICONS_BUILD_KEY HUGEICONS_SOLID_VERSION ZUSE_POSTHOG_KEY ZUSE_POSTHOG_HOST CARGO_PROFILE_RELEASE_LTO
+          cache-on-failure: true
+      - run: bash scripts/ci-linux-linker.sh
+      - name: Build the engine
+        run: cargo build --locked --release --target "$TARGET" -p zuse-cli --bins
+      - name: Read the pinned Zuse Review revision
+        if: env.BUNDLE_REVIEWER == 'true'
+        id: reviewer
+        run: echo "revision=$(tr -d '[:space:]' < dist/zuse-review-revision)" >> "$GITHUB_OUTPUT"
+      - name: Check out Zuse Review
+        if: env.BUNDLE_REVIEWER == 'true'
+        uses: actions/checkout@v4
+        with:
+          repository: opcodehq/zuse-review
+          ref: ${{ steps.reviewer.outputs.revision }}
+          token: ${{ secrets.ZUSE_REVIEW_TOKEN }}
+          path: .zuse-review
+          persist-credentials: false
+      - name: Build Zuse Review
+        if: env.BUNDLE_REVIEWER == 'true'
+        run: >-
+          CARGO_TARGET_DIR="$PWD/target-review" cargo build --locked --release --target "$TARGET"
+          --manifest-path .zuse-review/Cargo.toml -p zuse-review --bin zuse-review
+      - name: Stage the engine and check it needs only the base system
+        run: |
+          mkdir wsl-engine
+          cp "target/$TARGET/release/zuse-cli" wsl-engine/
+          if [ "$BUNDLE_REVIEWER" = true ]; then cp "target-review/$TARGET/release/zuse-review" wsl-engine/; fi
+          for binary in wsl-engine/*; do
+            extra=$(ldd "$binary" | awk '{print $1}' | grep -vE '^(linux-vdso|libc|libm|libdl|librt|libpthread|libgcc_s|libstdc\+\+|/lib64/ld-linux-x86-64)\.so' || true)
+            if [ -n "$extra" ]; then
+              echo "::error::$binary needs libraries a WSL distribution may not have: $extra"
+              exit 1
+            fi
+          done
+          wsl-engine/zuse-cli --version
+          wsl-engine/zuse-cli wsl-host --help > /dev/null
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wsl-engine-x86_64
+          path: wsl-engine/
+          if-no-files-found: error
+          retention-days: ${{ inputs.retention_days }}
