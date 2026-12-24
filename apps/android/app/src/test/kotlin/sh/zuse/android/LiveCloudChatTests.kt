@@ -21,7 +21,6 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
-import org.robolectric.annotation.ConscryptMode
 import sh.zuse.core.*
 
 /**
@@ -31,8 +30,6 @@ import sh.zuse.core.*
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
-// The test server's certificate is Java's own to check and to show.
-@ConscryptMode(ConscryptMode.Mode.OFF)
 class LiveCloudChatTests {
     private val app
         get() = ApplicationProvider.getApplicationContext<ZuseApplication>()
@@ -72,7 +69,7 @@ class LiveCloudChatTests {
     @Before
     fun connects(): Unit = runBlocking {
         if (Security.getProvider("AndroidKeyStore") == null) Security.addProvider(MemoryKeys())
-        gateway.useHttps(tls.socketFactory, false)
+        gateway.useHttps(tls().socketFactory, false)
         gateway.dispatcher =
             object : Dispatcher() {
                 override fun dispatch(request: RecordedRequest) =
@@ -177,30 +174,36 @@ class LiveCloudChatTests {
     }
 
     companion object {
+        /** A certificate for this machine. */
+        private val store: File by lazy {
+            File.createTempFile("localhost", ".p12").apply {
+                delete()
+                deleteOnExit()
+                val made =
+                    ProcessBuilder(
+                            File(System.getProperty("java.home"), "bin/keytool").path, "-genkeypair", "-alias", "localhost",
+                            "-keyalg", "RSA", "-dname", "CN=localhost", "-ext", "SAN=dns:localhost,ip:127.0.0.1",
+                            "-storetype", "PKCS12", "-keystore", path, "-storepass", "changeit",
+                        )
+                        .redirectErrorStream(true)
+                        .start()
+                assertTrue(made.waitFor(60, TimeUnit.SECONDS) && made.exitValue() == 0)
+            }
+        }
+
         /** Before the app makes its first connection, which reads what to trust once. */
         @BeforeClass
         @JvmStatic
         fun trust() {
-            tls
-        }
-
-        /** A certificate for this machine, which this process trusts. */
-        private val tls: SSLContext by lazy {
-            val store = File.createTempFile("localhost", ".p12").apply { delete(); deleteOnExit() }
-            val made =
-                ProcessBuilder(
-                        File(System.getProperty("java.home"), "bin/keytool").path, "-genkeypair", "-alias", "localhost",
-                        "-keyalg", "RSA", "-dname", "CN=localhost", "-ext", "SAN=dns:localhost,ip:127.0.0.1",
-                        "-storetype", "PKCS12", "-keystore", store.path, "-storepass", "changeit",
-                    )
-                    .redirectErrorStream(true)
-                    .start()
-            assertTrue(made.waitFor(60, TimeUnit.SECONDS) && made.exitValue() == 0)
             System.setProperty("javax.net.ssl.trustStore", store.path)
             System.setProperty("javax.net.ssl.trustStorePassword", "changeit")
             System.setProperty("javax.net.ssl.trustStoreType", "PKCS12")
+        }
+
+        /** From the provider every test here runs with, which is there once a test starts. */
+        private fun tls(): SSLContext {
             val keys = KeyStore.getInstance("PKCS12").apply { store.inputStream().use { load(it, "changeit".toCharArray()) } }
-            SSLContext.getInstance("TLS").apply {
+            return SSLContext.getInstance("TLS", "Conscrypt").apply {
                 init(
                     KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm())
                         .apply { init(keys, "changeit".toCharArray()) }
