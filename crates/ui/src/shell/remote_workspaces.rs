@@ -3667,6 +3667,89 @@ mod tests {
         );
     }
 
+    /// Staging, 2026-12-24: Retry under a message in an Intern's chat did
+    /// nothing. The buttons there act on that message, however it ended, and
+    /// a refusal says why.
+    #[gpui::test]
+    fn the_buttons_under_an_interns_message_act_on_it(cx: &mut TestAppContext) {
+        use serde_json::json;
+        use zuse_protocol::methods;
+        let controller = std::sync::Arc::new(CloudController::default());
+        let (_dir, runtime, root, state, cx) = cloud_intern_window(cx, controller);
+        let _entered = runtime.enter();
+        new_intern_window(&root, &state, cx);
+        root.update(cx, |shell, _| shell.splash = SplashPhase::Gone);
+        let intern = seo_intern();
+        let coordinator = intern.coordinator_chat_id.clone();
+        let (send, mut requests) = tokio::sync::mpsc::channel(256);
+        let (replies, receive) = tokio::sync::mpsc::channel(256);
+        let engine =
+            crate::state::EngineHandle::from_test_client(zuse_rpc::RpcClient::new(send, receive));
+        state.update(cx, |state, cx| {
+            let target = crate::state::CloudTarget {
+                controller: engine.clone().into(),
+                subject: "owner".into(),
+                organization: None,
+                workspace: "seo-computer".into(),
+                initial_session: coordinator.clone(),
+            };
+            state.set_test_engine(engine.on_test_computer(target));
+            state.interns = vec![intern.clone()];
+            state.apply_chats(vec![started_chat(&coordinator)]);
+            state.select_chat(Some(coordinator.clone()), cx);
+        });
+        let composer = root.read_with(cx, |shell, cx| {
+            shell.chat_surface.read(cx).chat.composer().clone()
+        });
+        // What is asked for with `method`, once everything settled.
+        let mut asked = |method: &str, cx: &mut gpui::VisualTestContext| {
+            let mut all = Vec::new();
+            for _ in 0..4 {
+                pump_cloud(&runtime, cx);
+                settings_redraw(cx);
+                all.extend(drain(&mut requests));
+            }
+            all.retain(|request| request["method"] == method);
+            all
+        };
+        let reply = |frame: serde_json::Value| replies.try_send(format!("{frame}\n")).unwrap();
+        let watch = asked(methods::OUTBOX_WATCH, cx);
+        let watch = watch.last().expect("the chat's messages are read")["id"].clone();
+        reply(json!({"id": watch, "ok": {"stream": true}}));
+        let presses = [("retry-message", "retry"), ("dismiss-message", "dismiss")];
+        let endings = [("interrupted", "stopped"), ("failed", "not_started")];
+        let mut at = 0;
+        for (state, code) in endings {
+            for (button, verb) in presses {
+                at += 1;
+                let id = format!("message-{at}");
+                reply(json!({"id": watch, "item": {"sending": [], "records": [{
+                    "messageId": id, "sessionId": coordinator, "state": state, "attempt": 1,
+                    "revision": at, "acceptedAt": at, "noticeOpen": true, "canRetry": true,
+                    "outcomeCode": code, "input": {"text": "Check the sitemap"}}]}}));
+                asked("", cx);
+                let place = cx.debug_bounds(button).expect("the button shows");
+                cx.simulate_click(place.center(), gpui::Modifiers::default());
+                let acts = asked(methods::ACT_ON_MESSAGE, cx);
+                assert_eq!(acts.len(), 1, "{verb} on a {code} message");
+                let params = &acts[0]["params"];
+                assert_eq!(params["messageId"], id);
+                assert_eq!(params["workspaceId"], "seo-computer");
+                assert_eq!(params["act"]["verb"], verb);
+                reply(json!({"id": acts[0]["id"], "ok":
+                    {"refusal": {"reason": "invalid", "code": "cloud_workspace_deleted"}}}));
+                asked("", cx);
+                let said = composer.read_with(cx, |composer, _| composer.failure.clone());
+                let said = said.expect("a refusal says why");
+                assert!(
+                    said.starts_with(&format!("Couldn't {verb} the message")),
+                    "{said}"
+                );
+                assert!(said.contains("cloud_workspace_deleted"), "{said}");
+            }
+        }
+    }
+
     /// Owner, 2026-12-21: a thread opened from the Intern's page (its
     /// Threads list or Overview), from a report or a "Delegated to a thread"
     /// row in its chat, or from anywhere a chat opens, replaced the Intern's
