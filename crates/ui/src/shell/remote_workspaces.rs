@@ -1828,6 +1828,8 @@ mod tests {
     #[derive(Default)]
     struct CloudController {
         paused: std::sync::atomic::AtomicBool,
+        /// No network: no computer can be reached.
+        offline: bool,
         wakes: std::sync::atomic::AtomicUsize,
         /// Messages handed to this computer's engine (`OutboxSend`).
         admitted: std::sync::Mutex<Vec<serde_json::Value>>,
@@ -1901,6 +1903,9 @@ mod tests {
             }
             let initial = match method {
                 methods::CLOUD_ACCOUNT_STATUS => json!({"user":{"id":"owner"}}),
+                methods::CLOUD_ENVIRONMENT if self.offline => {
+                    return Err(zuse_rpc::RpcError::Transport("no network".into()));
+                }
                 methods::CLOUD_ENVIRONMENT if params["interactiveResume"] == true => {
                     self.wakes.fetch_add(1, SeqCst);
                     json!({"state":"starting"})
@@ -2873,13 +2878,44 @@ mod tests {
         });
     }
 
-    /// The app starts on the sleeping Intern that was in front when it quit.
+    /// The seo Intern's computer, asleep, with its saved history on the
+    /// server.
+    fn sleeping_computer() -> CloudController {
+        CloudController {
+            paused: true.into(),
+            history: std::sync::Mutex::new(Some(saved_intern_history(
+                &seo_intern().coordinator_chat_id,
+                "paused",
+                "Report posted",
+            ))),
+            ..Default::default()
+        }
+    }
+
+    /// The same computer without a network: only the copy on this disk
+    /// answers.
+    fn unreachable_computer() -> CloudController {
+        let mut saved = saved_intern_history(
+            &seo_intern().coordinator_chat_id,
+            "paused",
+            "from this disk",
+        );
+        saved["provisional"] = serde_json::json!(true);
+        CloudController {
+            offline: true,
+            cached: std::sync::Mutex::new(Some(saved)),
+            ..Default::default()
+        }
+    }
+
+    /// The app starts on the Intern that was in front when it quit.
     /// What this computer knows arrives in turn: the account, with the
     /// Interns it listed last, then the chats here, then who uses this
     /// computer (another name than the account's, and the one Interns are
     /// turned on for). `listed`: the account still has the Intern.
-    fn start_on_a_sleeping_intern(
+    fn start_on_an_intern(
         cx: &mut TestAppContext,
+        controller: CloudController,
         listed: bool,
     ) -> (
         tempfile::TempDir,
@@ -2889,17 +2925,8 @@ mod tests {
         &mut gpui::VisualTestContext,
     ) {
         let coordinator = seo_intern().coordinator_chat_id;
-        let controller = std::sync::Arc::new(CloudController {
-            paused: true.into(),
-            ..Default::default()
-        });
-        *controller.history.lock().unwrap() = Some(saved_intern_history(
-            &coordinator,
-            "paused",
-            "Report posted",
-        ));
         let (dir, runtime, root, state, cx) =
-            cloud_intern_window_for(cx, controller, "user:this-computer");
+            cloud_intern_window_for(cx, std::sync::Arc::new(controller), "user:this-computer");
         let entered = runtime.enter();
         state.update(cx, |state, _| state.connection = ConnectionStatus::Ready);
         root.update(cx, |shell, _| {
@@ -2943,7 +2970,7 @@ mod tests {
     /// nothing about the computer.
     #[gpui::test]
     fn starting_on_a_sleeping_intern_shows_its_history(cx: &mut TestAppContext) {
-        let (_dir, _runtime, root, state, cx) = start_on_a_sleeping_intern(cx, true);
+        let (_dir, _runtime, root, state, cx) = start_on_an_intern(cx, sleeping_computer(), true);
         let key = crate::computers::cloud_key("seo-computer");
         let box_shown = cx
             .debug_bounds("tray-computer-asleep-title Sleeping")
@@ -2977,7 +3004,41 @@ mod tests {
     /// here, as with nothing saved in front.
     #[gpui::test]
     fn starting_on_an_intern_that_is_gone_opens_the_latest_chat(cx: &mut TestAppContext) {
-        let (_dir, _runtime, root, state, cx) = start_on_a_sleeping_intern(cx, false);
+        let (_dir, _runtime, root, state, cx) = start_on_an_intern(cx, sleeping_computer(), false);
+        root.read_with(cx, |shell, cx| {
+            assert_eq!(shell.front_key(cx), crate::computers::LOCAL);
+        });
+        state.read_with(cx, |state, _| {
+            assert_eq!(state.selected_chat.as_deref(), Some("latest-chat-here"));
+        });
+    }
+
+    /// A start without a network never waits for one: the Intern in front
+    /// shows the copy saved on this disk, and an Intern this computer no
+    /// longer knows gives way to the latest chat here. (Who is signed in is
+    /// read from this disk too: `who_is_signed_in_is_known_without_a_network`
+    /// in the engine.)
+    #[gpui::test]
+    fn starting_on_an_intern_without_a_network_shows_its_saved_copy(cx: &mut TestAppContext) {
+        let (_dir, _runtime, root, _state, cx) =
+            start_on_an_intern(cx, unreachable_computer(), true);
+        root.read_with(cx, |shell, cx| {
+            let shown = shell.conversation_state(cx);
+            let shown = shown.read(cx);
+            assert_eq!(
+                shown.selected_chat,
+                Some(seo_intern().coordinator_chat_id),
+                "its chat is in front"
+            );
+            let rows: Vec<_> = shown.transcript.iter().map(|m| m.id.as_str()).collect();
+            assert_eq!(rows, ["hello", "from discord", "from this disk"]);
+        });
+    }
+
+    #[gpui::test]
+    fn starting_without_a_network_or_its_intern_opens_the_latest_chat(cx: &mut TestAppContext) {
+        let (_dir, _runtime, root, state, cx) =
+            start_on_an_intern(cx, unreachable_computer(), false);
         root.read_with(cx, |shell, cx| {
             assert_eq!(shell.front_key(cx), crate::computers::LOCAL);
         });
@@ -2990,7 +3051,7 @@ mod tests {
     /// of this computer, never an empty one of the Intern's.
     #[gpui::test]
     fn turning_interns_off_leaves_the_interns_computer(cx: &mut TestAppContext) {
-        let (_dir, runtime, root, _state, cx) = start_on_a_sleeping_intern(cx, true);
+        let (_dir, runtime, root, _state, cx) = start_on_an_intern(cx, sleeping_computer(), true);
         let _entered = runtime.enter();
         cx.update(|_, cx| {
             settings::update(settings::SavePolicy::Immediate, cx, |settings| {
