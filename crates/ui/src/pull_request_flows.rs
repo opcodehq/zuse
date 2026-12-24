@@ -391,6 +391,10 @@ fn row_button(
 /// Another pull request of the stack can change without this one hearing of it.
 const STACK_REFRESH: Duration = Duration::from_secs(2 * 60);
 
+/// Nothing else reads a stack again after GitHub or the engine failed once.
+const STACK_TRIES: u32 = 3;
+const STACK_RETRY: Duration = Duration::from_secs(3);
+
 /// Keeps `flows` current from the engine on `target`, reconnecting quietly.
 fn follow<T: 'static>(
     state: &Entity<AppState>,
@@ -598,17 +602,24 @@ impl PullRequestFlowControl {
         };
         let params = self.params(serde_json::json!({}));
         self.read = Some(cx.spawn(async move |this, cx| {
-            let result = crate::pull_request_detail::read_request(
-                &engine,
-                methods::GET_PULL_REQUEST_STACK,
-                params,
-                cx.background_executor().clone(),
-            )
-            .await;
-            // The page still reads without it.
-            let stack = result
-                .ok()
-                .and_then(|value| serde_json::from_value(value).ok());
+            let mut stack = None;
+            for tries in 1..=STACK_TRIES {
+                let result = crate::pull_request_detail::read_request(
+                    &engine,
+                    methods::GET_PULL_REQUEST_STACK,
+                    params.clone(),
+                    cx.background_executor().clone(),
+                )
+                .await;
+                // The page still reads without it.
+                stack = result
+                    .ok()
+                    .and_then(|value| serde_json::from_value(value).ok());
+                if stack.is_some() || tries == STACK_TRIES {
+                    break;
+                }
+                cx.background_executor().timer(STACK_RETRY).await;
+            }
             let _ = this.update(cx, |control, cx| {
                 control.read = None;
                 if stack.is_some() {
