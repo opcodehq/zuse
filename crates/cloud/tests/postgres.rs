@@ -4017,6 +4017,12 @@ for line in sys.stdin:
             )
             .await
             .unwrap();
+        // A released computer gets a retried message under an id of its own.
+        let shown = if keeps {
+            gap_message.to_owned()
+        } else {
+            format!("{gap_message}:2")
+        };
         tokio::time::timeout(Duration::from_secs(10), async {
             let mut entries = Vec::new();
             loop {
@@ -4024,17 +4030,8 @@ for line in sys.stdin:
                     serde_json::from_value(messages.recv().await.unwrap()).unwrap();
                 zuse_doc::transcript_delta::apply_transcript_frame(&mut entries, snapshot.frame)
                     .unwrap();
-                if entries
-                    .iter()
-                    .any(|entry| entry.id == "mailbox-receipt-gap")
-                {
-                    assert_eq!(
-                        entries
-                            .iter()
-                            .filter(|entry| entry.id == "mailbox-receipt-gap")
-                            .count(),
-                        1
-                    );
+                if entries.iter().any(|entry| entry.id == shown) {
+                    assert_eq!(entries.iter().filter(|entry| entry.id == shown).count(), 1);
                     break;
                 }
             }

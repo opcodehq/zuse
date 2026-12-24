@@ -706,6 +706,7 @@ async fn a_report_that_waits_for_a_joined_turn_always_ends_once() {
         ("lost", cut),
         ("asleep", cut),
         ("deleted", cut),
+        ("deleted after weeks", cut),
         ("refused", cut),
         ("cancelled", cut),
         ("twice", "Status: completed"),
@@ -830,9 +831,31 @@ async fn a_report_that_waits_for_a_joined_turn_always_ends_once() {
                 now += 3_600_000 + 600_000;
                 assert!(f.control.backstop_sleep_once(now).await.unwrap());
             }
-            "deleted" => {
+            "deleted" | "deleted after weeks" => {
+                // The computer sleeps on: hardly anything is looked at.
+                let weeks = if case == "deleted" {
+                    0
+                } else {
+                    21 * 86_400_000
+                };
+                let (until, mut looks) = (now + weeks, 0);
+                while now < until {
+                    sweep(&f, now).await;
+                    looks += 1;
+                    now = sqlx::query_scalar(
+                        "SELECT min(due_at) FROM zuse_rust_zapper_thread_reports",
+                    )
+                    .fetch_one(&f.pool)
+                    .await
+                    .unwrap();
+                }
+                assert!(looks < 650, "{looks} looks in three weeks");
                 let mut tx = f.pool.begin().await.unwrap();
-                crate::runtime::messages::transitions::deleted_tx(&mut tx, WS, now)
+                let ended = crate::runtime::messages::transitions::deleted_tx(&mut tx, WS, now)
+                    .await
+                    .unwrap();
+                f.control
+                    .queue_intern_reports_tx(&mut tx, WS, &ended, now)
                     .await
                     .unwrap();
                 tx.commit().await.unwrap();
@@ -876,11 +899,13 @@ async fn a_report_that_waits_for_a_joined_turn_always_ends_once() {
                     .unwrap();
             }
         }
-        for later in [20_000, 40_000] {
+        // At once, not when it would have been looked at next.
+        for later in [0, 20_000, 3_600_000] {
             sweep(&f, now + later).await;
+            let told = told_on(&f, INTERN).await;
+            assert_eq!(told.len(), 2, "{case}: {later}: {told:?}");
         }
         let told = told_on(&f, INTERN).await;
-        assert_eq!(told.len(), 2, "{case}: {told:?}");
         let report = told.iter().find(|told| !told.contains("\nTurn: other\n"));
         let report = report.unwrap();
         assert!(

@@ -27,6 +27,11 @@ const MAX_ATTEMPTS: i32 = 20;
 /// report a finished turn.
 const TURN_COMMAND: &str = "EXISTS(SELECT 1 FROM zuse_rust_mailbox_commands c WHERE c.workspace_id=e.workspace_id AND c.command_id=e.command_id AND c.lane='task-execution:'||e.session_id)";
 
+/// A report that waits for another message's turn is looked at when that turn
+/// ends or waits for a person (`queue_intern_reports_tx`), which may be weeks
+/// away on a computer that sleeps. This is how rarely it is looked at besides.
+const UNTIL_TOLD: i64 = 3_600_000;
+
 /// The turn a report is about, as it reads now.
 struct Turn {
     command: String,
@@ -208,7 +213,8 @@ impl RuntimeControl {
     /// Intern hears, when it works for one. Only a command that ran a turn
     /// reports: answering the thread's question is not the end of its turn.
     /// Runs in the transaction that wrote their state; for an end that is
-    /// [`Self::ended_tx`], whoever ended them.
+    /// [`Self::ended_tx`], whoever ended them. A report of the thread that
+    /// waits for one of them is looked at again now.
     pub(in crate::runtime) async fn queue_intern_reports_tx(
         &self,
         tx: &mut Transaction<'_, Postgres>,
@@ -223,6 +229,11 @@ impl RuntimeControl {
             .bind(child)
             .bind(now)
             .bind(commands)
+            .execute(&mut **tx)
+            .await?;
+        sqlx::query("UPDATE zuse_rust_zapper_thread_reports SET due_at=$2 WHERE child_workspace=$1 AND attempts=0")
+            .bind(child)
+            .bind(now)
             .execute(&mut **tx)
             .await?;
         Ok(())
@@ -312,11 +323,11 @@ impl RuntimeControl {
         if !crate::db::schema::present_in(&mut *self.pool.acquire().await?, THREADS_SCHEMA).await? {
             return Ok(false);
         }
-        let due: Option<(String, String, String, Option<String>, i32, i64)> = sqlx::query_as("SELECT child_workspace,command_id,state,error_code,attempts,created_at FROM zuse_rust_zapper_thread_reports WHERE due_at<=$1 ORDER BY due_at LIMIT 1")
+        let due: Option<(String, String, String, Option<String>, i32, i64, i64)> = sqlx::query_as("SELECT child_workspace,command_id,state,error_code,attempts,created_at,due_at FROM zuse_rust_zapper_thread_reports WHERE due_at<=$1 ORDER BY due_at LIMIT 1")
             .bind(now)
             .fetch_optional(&self.pool)
             .await?;
-        let Some((child, command, state, error, attempts, created)) = due else {
+        let Some((child, command, state, error, attempts, created, was_due)) = due else {
             return Ok(false);
         };
         let done = || async {
@@ -349,13 +360,19 @@ impl RuntimeControl {
             done().await?;
             return Ok(true);
         };
-        let later = || async {
-            sqlx::query("UPDATE zuse_rust_zapper_thread_reports SET due_at=$3 WHERE child_workspace=$1 AND command_id=$2")
-                .bind(&child)
-                .bind(&command)
-                .bind(now + ((now - created) / 10).clamp(1_000, 10_000))
+        // Looked at again after a tenth of the time it has waited, at most
+        // `most`. Not when the turn it waits for ended while this looked.
+        let later = |most: i64| {
+            let (child, command) = (&child, &command);
+            async move {
+                sqlx::query("UPDATE zuse_rust_zapper_thread_reports SET due_at=$3 WHERE child_workspace=$1 AND command_id=$2 AND due_at=$4")
+                .bind(child)
+                .bind(command)
+                .bind(now + ((now - created) / 10).clamp(1_000, most))
+                .bind(was_due)
                 .execute(&self.pool)
                 .await
+            }
         };
         let sent = command
             .rsplit_once(':')
@@ -373,7 +390,7 @@ impl RuntimeControl {
                     (turn, state, error) = (now_of.command, now_of.state, now_of.error);
                 }
                 _ => {
-                    later().await?;
+                    later(UNTIL_TOLD).await?;
                     return Ok(true);
                 }
             }
@@ -414,7 +431,7 @@ impl RuntimeControl {
             {
                 lost = false;
             } else if !lost {
-                later().await?;
+                later(10_000).await?;
                 return Ok(true);
             }
         }
@@ -497,7 +514,7 @@ impl RuntimeControl {
             }
             // Posting it again changes nothing.
             Ok(()) => {
-                later().await?;
+                later(UNTIL_TOLD).await?;
             }
             // The coordinator chat or its access is gone: it can never land.
             Err(error)

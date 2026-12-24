@@ -16,6 +16,17 @@ const WITH_ATTEMPT: &str = "SELECT to_jsonb(q),to_jsonb(e),
      FROM zuse_rust_task_command_queue q LEFT JOIN zuse_rust_task_command_execution e ON e.workspace_id=q.workspace_id AND e.command_id=q.claimed_command_id
      WHERE q.workspace_id=$1 AND q.session_id=$2";
 
+/// The rows of [`tell_turns`] for the computers `$1`. The states sort as they
+/// count: running before waiting for a person. However long a conversation is,
+/// each part reads one end of an index (0119).
+pub(in crate::runtime) const TURNS: &str = "SELECT w.at,
+          (SELECT min(e.state) FROM zuse_rust_task_command_execution e WHERE e.workspace_id=w.id AND e.message_id IS NOT NULL AND e.state IN ('running','waiting-input')),
+          GREATEST((SELECT max(q.created_at) FROM zuse_rust_task_command_queue q WHERE q.workspace_id=w.id AND q.ciphertext<>''),
+                   last.finished_at),
+          last.state,last.error_code
+         FROM unnest($1::text[]) WITH ORDINALITY w(id,at)
+         LEFT JOIN LATERAL (SELECT e.finished_at,e.state,e.error_code FROM zuse_rust_task_command_execution e WHERE e.workspace_id=w.id AND e.message_id IS NOT NULL AND e.finished_at IS NOT NULL ORDER BY e.finished_at DESC LIMIT 1) last ON true";
+
 /// Write what the messages of each computer say into its row of a chat list:
 /// `turn`, while one of its conversations has a turn that runs (`running`) or
 /// waits for a person (`waiting-input`), `lastMessageAt`, when a message was
@@ -36,7 +47,6 @@ pub(crate) async fn tell_turns(pool: &sqlx::PgPool, list: &mut [Value]) -> Resul
         .iter()
         .map(|row| row["workspaceId"].as_str().unwrap_or_default())
         .collect();
-    // The states sort as they count: running before waiting for a person.
     type Told = (
         i64,
         Option<String>,
@@ -44,14 +54,7 @@ pub(crate) async fn tell_turns(pool: &sqlx::PgPool, list: &mut [Value]) -> Resul
         Option<String>,
         Option<String>,
     );
-    let told: Vec<Told> = sqlx::query_as("SELECT w.at,
-          (SELECT min(e.state) FROM zuse_rust_task_command_execution e WHERE e.workspace_id=w.id AND e.message_id IS NOT NULL AND e.state IN ('running','waiting-input')),
-          GREATEST((SELECT max(q.created_at) FROM zuse_rust_task_command_queue q WHERE q.workspace_id=w.id AND q.ciphertext<>''),
-                   last.finished_at),
-          last.state,last.error_code
-         FROM unnest($1::text[]) WITH ORDINALITY w(id,at)
-         LEFT JOIN LATERAL (SELECT e.finished_at,e.state,e.error_code FROM zuse_rust_task_command_execution e WHERE e.workspace_id=w.id AND e.message_id IS NOT NULL AND e.finished_at IS NOT NULL ORDER BY e.finished_at DESC LIMIT 1) last ON true")
-        .bind(&ids).fetch_all(pool).await?;
+    let told: Vec<Told> = sqlx::query_as(TURNS).bind(&ids).fetch_all(pool).await?;
     for (at, turn, last, state, code) in told {
         let row = &mut list[at as usize - 1];
         if let Some(turn) = turn {
