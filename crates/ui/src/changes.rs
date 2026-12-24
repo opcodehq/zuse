@@ -4923,6 +4923,7 @@ fn review_progress(reviewed: usize, total: usize, theme: &Theme) -> AnyElement {
         .child(
             div()
                 .min_w_0()
+                .flex_shrink(1000.0)
                 .overflow_hidden()
                 .w(px(TRACK))
                 .h(px(4.0))
@@ -4938,8 +4939,8 @@ fn review_progress(reviewed: usize, total: usize, theme: &Theme) -> AnyElement {
         )
         .child(
             div()
-                .flex_none()
-                .whitespace_nowrap()
+                .min_w_0()
+                .truncate()
                 .text_color(if done {
                     theme.success
                 } else {

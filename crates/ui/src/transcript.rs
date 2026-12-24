@@ -14383,7 +14383,7 @@ fn chip_header_row(
     });
     // Beside a result, a narrow row keeps the start of the command.
     let detail_floor = if ended.is_some() {
-        px(detail.chars().count().min(8) as f32 * 7.5)
+        px(detail.chars().count().min(4) as f32 * 7.5)
     } else {
         px(0.0)
     };
