@@ -690,9 +690,12 @@ impl PullRequestFlowControl {
         );
     }
 
-    /// The queue's word on this pull request, for the status card.
+    /// The queue's word on this pull request, for the status card, which
+    /// says itself once it is merged.
     pub(crate) fn queue_line(&self) -> Option<(String, Tone, Option<String>)> {
-        let entry = self.entry()?;
+        let entry = self
+            .entry()
+            .filter(|entry| entry.state != MergeQueueState::Merged)?;
         let (label, tone) = queue_status(entry);
         let about = entry
             .reason
@@ -1064,6 +1067,13 @@ impl MergeQueue {
             })
             .cloned()
             .collect()
+    }
+
+    pub(crate) fn merged(&self, url: &str) -> bool {
+        self.flows
+            .as_ref()
+            .and_then(|flows| flows.queued(url))
+            .is_some_and(|entry| entry.state == MergeQueueState::Merged)
     }
 
     /// Why `url` is no longer in the queue.

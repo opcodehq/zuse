@@ -2390,7 +2390,8 @@ impl PullRequestDetailPage {
             let current = ix == position;
             let url = entry.url.clone();
             let device = device.clone();
-            let (glyph, color, _) = state_style("OPEN", entry.is_draft, theme);
+            let state = if current { &detail.state } else { "OPEN" };
+            let (glyph, color, _) = state_style(state, entry.is_draft, theme);
             div()
                 .id(SharedString::from(format!("pr-stack-{}", entry.number)))
                 .debug_selector({

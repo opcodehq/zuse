@@ -487,6 +487,7 @@ impl PullRequestsPage {
                 PersonalView::Starred => stars.contains(&star_key(&item.url)),
             })
             .filter(|item| queue.iter().all(|entry| entry.url != item.url))
+            .filter(|item| !self.landed(item, cx))
             .cloned()
             .collect();
         let groups: Vec<_> = items.iter().map(request_group).collect();
@@ -559,8 +560,12 @@ impl PullRequestsPage {
         });
         if !unchanged {
             let top = self.board_list.logical_scroll_top();
+            // At the very top there is nothing to hold, and rows that arrive
+            // above, like the merge queue, should be seen.
+            let at_top = top.item_ix == 0 && top.offset_in_item <= px(0.0);
             let anchor = previous
                 .as_ref()
+                .filter(|_| !at_top)
                 .and_then(|previous| previous.rows.get(top.item_ix).map(|row| (previous, row)))
                 .and_then(|(previous, row)| previous.row_key(row));
             self.board_list
@@ -594,6 +599,11 @@ impl PullRequestsPage {
             }
             _ => Vec::new(),
         }
+    }
+
+    /// Merged from the queue since the open ones were read.
+    fn landed(&self, item: &ChangeRequestListItem, cx: &gpui::App) -> bool {
+        self.filter == ChangeRequestFilter::All && self.merge_queue.read(cx).merged(&item.url)
     }
 
     /// The shell's titlebar clearance for the header, eased with the sidebar.
@@ -2609,9 +2619,13 @@ impl Render for PullRequestsPage {
             && !matches!(self.load_state, PullRequestsLoadState::Failed(_))
             || !self.items.is_empty())
         .then(|| {
-            self.paging.total.map_or(self.items.len(), |total| {
-                (total as usize).max(self.items.len())
-            })
+            let landed = self.items.iter().filter(|item| self.landed(item, cx));
+            self.paging
+                .total
+                .map_or(self.items.len(), |total| {
+                    (total as usize).max(self.items.len())
+                })
+                .saturating_sub(landed.count())
         });
         let (state, target) = (self.state.clone(), self.target_device.clone());
         self.merge_queue
