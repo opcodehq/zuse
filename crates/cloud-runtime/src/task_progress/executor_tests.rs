@@ -410,11 +410,13 @@ async fn exercise_asset_turn(stop_inputs: bool) {
         .await
         .unwrap();
         let prompt = harness.requests.lock().unwrap()[1].prompt.clone();
+        // The conversation so far (the stopped message is in it), then this.
+        let (_, told) = prompt.split_once("</conversation>\n\n").unwrap();
         assert!(
-            prompt.starts_with("Your last turn was interrupted"),
+            told.starts_with("Your last turn was interrupted"),
             "{prompt}"
         );
-        assert!(prompt.ends_with("read attachment"), "{prompt}");
+        assert!(told.ends_with("read attachment"), "{prompt}");
         let written: Vec<_> = core
             .chat_runtime
             .reopen("session")

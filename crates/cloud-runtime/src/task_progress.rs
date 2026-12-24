@@ -2744,7 +2744,10 @@ mod tests {
             )
             .unwrap();
         assert_eq!(state, "cancelled");
-        assert!(handle.doc().read_entries().unwrap().is_empty());
+        // It stays in the chat as the person wrote it; no agent got it.
+        let entries = handle.doc().read_entries().unwrap();
+        let kept: Vec<_> = entries.iter().map(|entry| entry.id.as_str()).collect();
+        assert_eq!(kept, ["message"]);
         assert!(core.sessions.watch_sessions().borrow().is_empty());
         core.shutdown().await;
     }
