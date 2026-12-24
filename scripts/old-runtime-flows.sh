@@ -39,6 +39,8 @@ while read -r version commit; do
     git worktree prune
     git worktree add -q --detach "$source" "$commit"
   fi
+  # The stack makes its files anew; what an earlier run left would stop it.
+  find "$state/$version" -mindepth 1 -maxdepth 1 ! -name source -exec rm -rf {} +
   echo "Building runtime $version…"
   # Its own target folder: the same crates at another commit would replace the stack's.
   (cd "$source" && CARGO_TARGET_DIR="$CARGO_TARGET_DIR/runtime-$version" cargo build --locked \
