@@ -196,18 +196,17 @@ fn each_message_transition_has_exactly_one_writer() {
                 "too_old_tx",
             ],
         ),
-        // The computer's answer and its reports carry the state they name, what a
-        // Stop ended depends on whether it was pressed for it, and a
-        // turn it started itself begins where it says it is.
+        // The computer's answer and its reports carry the state they name, and
+        // a turn it started itself begins where it says it is.
         (
             "execution",
             "?",
-            &["delivered_tx", "dropped_tx", "report_tx", "self_started_tx"],
+            &["delivered_tx", "report_tx", "self_started_tx"],
         ),
         (
             "execution",
             "outcome-unknown",
-            &["INTERRUPTED", "too_old_tx"],
+            &["INTERRUPTED", "STOPS", "too_old_tx"],
         ),
         (
             "execution",
@@ -253,8 +252,9 @@ fn the_check_sees_writes_and_ignores_reads() {
 /// leaves an Intern waiting for good for a thread that is over.
 #[test]
 fn whoever_ends_an_attempt_tells_its_intern() {
-    const ENDS: [&str; 7] = [
+    const ENDS: [&str; 8] = [
         "dropped_tx(",
+        "stopped_unsent_tx(",
         "lost_tx(",
         "unsendable_tx(",
         "cancel_tx(",

@@ -828,8 +828,8 @@ async fn a_message_the_computer_starts_after_the_stop_counts_and_runs_once() {
 
 /// MSG-43 is no rule about joins: a message sent as a turn of its own, which
 /// the computer had when the Stop was pressed and never started, is over too.
-/// The Stop was pressed for that one, so it is stopped and nothing else,
-/// whoever says so. What the computer got after that Stop is not touched.
+/// It ends like any other, whoever says so. What the computer got after that
+/// Stop is not touched.
 #[tokio::test]
 #[ignore = "requires explicit isolated localhost PostgreSQL"]
 async fn a_stop_ends_a_turn_the_computer_had_and_never_started() {
@@ -845,9 +845,7 @@ async fn a_stop_ends_a_turn_the_computer_had_and_never_started() {
         submit(&f, "typed", "run", fixed(), now + 1).await;
         assert_eq!(open(&f).await, 3, "nothing says that it is over");
         stopped(&f, says_so.then_some("send:m1"), now + 2).await;
-        let first = super::message_record::record(&f, "m1").await;
-        assert_eq!(first.state, S::Cancelled, "says so: {says_so}");
-        assert!(!first.can_retry && !first.notice_open);
+        ended_by_the_stop(&f, "m1", &format!("says so: {says_so}")).await;
         drained(&f, now + 2).await;
         let typed = command(&f, "typed").await;
         execute(&f.control, &typed, &[E::Starting], now + 3).await;
@@ -863,11 +861,11 @@ async fn a_stop_ends_a_turn_the_computer_had_and_never_started() {
     }
 }
 
-/// MSG-43: a Stop pressed for a message on its way into a turn takes that one
-/// back for good, with no Retry, whichever way the computer drops it.
+/// MSG-43: a Stop pressed for a message on its way into a turn ends that one
+/// too as stopped, with Retry, whichever way the computer drops it.
 #[tokio::test]
 #[ignore = "requires explicit isolated localhost PostgreSQL"]
-async fn a_message_on_its_way_that_is_taken_back_is_cancelled() {
+async fn a_stop_pressed_for_a_message_on_its_way_ends_it_with_retry() {
     for says_so in [false, true] {
         let f = a_join_on_its_way(Got::Confirmed, says_so).await;
         let now = f.now + 2;
@@ -880,9 +878,7 @@ async fn a_message_on_its_way_that_is_taken_back_is_cancelled() {
                 .unwrap();
         }
         stopped(&f, Some("send:m1"), now).await;
-        let taken = super::message_record::record(&f, "joins").await;
-        assert_eq!(taken.state, S::Cancelled, "says so: {says_so}");
-        assert!(!taken.can_retry && !taken.notice_open);
+        ended_by_the_stop(&f, "joins", &format!("says so: {says_so}")).await;
         assert_eq!(open(&f).await, 0, "says so: {says_so}");
         f.close().await;
     }
@@ -960,6 +956,123 @@ async fn stop(f: &Fixture, command: &str, message: &str, now: i64) -> Value {
         .unwrap()
 }
 
+/// MSG-47, staging 2026-12-24: Stop was pressed 0.4 seconds after sending. No
+/// computer had the message, so no transcript has its text, and it was gone
+/// once the chat was left. It stays, stopped, with Retry: sealed or still
+/// waiting, and whether or not the Stop names it. It never runs by itself, and
+/// a Retry runs it once. What is typed next runs at once.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_message_stopped_before_any_computer_had_it_stays_and_can_be_sent_again() {
+    for (waits, named, lifecycle) in [
+        (false, true, true),
+        (false, false, true),
+        (false, true, false),
+        (true, true, true),
+        (true, true, false),
+    ] {
+        let case = format!("waits: {waits}, named: {named}, lifecycle: {lifecycle}");
+        let f = idle().await;
+        restarted(&f, 1, lifecycle).await;
+        awake(&f).await;
+        let mut now = f.now;
+        if waits {
+            submit(&f, "before", "run", fixed(), now).await;
+            runs(&f, "send:before", now).await;
+        }
+        let verb = if waits { AFTER } else { "run" };
+        submit(&f, "early", verb, fixed(), now + 1).await;
+        let sent_at = super::message_record::record(&f, "early").await.accepted_at;
+        let target = if named { "early" } else { "made-up" };
+        // Pressed twice, and once more for the message that is over by then.
+        let said = stop(&f, "stop", target, now + 2).await;
+        assert_eq!(said["noCurrentRun"], false, "{case}: it was stopped");
+        assert_eq!(
+            stop(&f, "stop", target, now + 2).await["noCurrentRun"],
+            false
+        );
+        let late = stop(&f, "stop-late", "early", now + 2).await;
+        assert_eq!(late["noCurrentRun"], true, "{case}: it is over");
+        ended_by_the_stop(&f, "early", &case).await;
+        // A first read has it, in its place and with its text.
+        let page = f
+            .control
+            .message_records(
+                WS,
+                &access(),
+                SESSION,
+                &serde_json::from_value(json!({})).unwrap(),
+            )
+            .await
+            .unwrap();
+        let kept = page
+            .records
+            .iter()
+            .find(|record| record.message_id == "early")
+            .unwrap_or_else(|| panic!("{case}: it is gone"));
+        assert_eq!(kept.input.text, "Say early", "{case}");
+        assert_eq!(kept.accepted_at, sent_at, "{case}");
+        // Its command reaches no computer.
+        now += 60_000;
+        drained(&f, now).await;
+        for given in ["stop", "stop-late"] {
+            let leased = lease(&f, now).await.remove(0);
+            assert_eq!(leased.command.command_id, given, "{case}");
+            confirms(&f, leased, now).await;
+            for (revision, state) in [(1, E::Starting), (2, E::Completed)] {
+                progress(&f, given, revision, state, None, now)
+                    .await
+                    .unwrap();
+            }
+        }
+        assert!(lease(&f, now).await.is_empty(), "{case}");
+        ended_by_the_stop(&f, "early", &case).await;
+        if waits {
+            progress(&f, "send:before", 4, E::Completed, None, now)
+                .await
+                .unwrap();
+        }
+        submit(&f, "typed", "run", fixed(), now).await;
+        assert_eq!(runs_dry(&f, now).await, ["typed"], "{case}");
+        now += 60_000;
+        act(&f, "early", "retry", now).await;
+        // A released computer is given an id of its own for each attempt.
+        let given = if lifecycle { "early" } else { "early:2" };
+        assert_eq!(runs_dry(&f, now).await, [given], "{case}: once");
+        let record = super::message_record::record(&f, "early").await;
+        assert_eq!((record.state, record.attempt), (S::Finished, 2), "{case}");
+        f.close().await;
+    }
+}
+
+/// A message a person removed is not one they stopped: it stays gone, and a
+/// Stop for it changes nothing.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_removed_message_stays_gone_whatever_is_stopped() {
+    let f = idle().await;
+    let now = f.now;
+    submit(&f, "sealed", "run", fixed(), now).await;
+    submit(&f, "waits", AFTER, fixed(), now).await;
+    for id in ["waits", "sealed", "never-came"] {
+        assert_eq!(act(&f, id, "cancel", now + 1).await, S::Cancelled, "{id}");
+        let said = stop(&f, &format!("stop-{id}"), id, now + 2).await;
+        assert_eq!(said["noCurrentRun"], true, "{id}");
+        assert_eq!(act(&f, id, "cancel", now + 2).await, S::Cancelled, "{id}");
+    }
+    for id in ["waits", "sealed"] {
+        assert_eq!(shown(&f, id).await.0, S::Cancelled, "{id}");
+    }
+    drained(&f, now + 3).await;
+    let given = lease(&f, now + 3).await;
+    assert!(
+        given
+            .iter()
+            .all(|given| given.command.command_id.starts_with("stop-"))
+    );
+    f.close().await;
+}
+
 /// MSG-41: a Stop that names its message never takes another. `a` is over,
 /// `b` is sealed, taken or runs, and `c` waits.
 #[tokio::test]
@@ -1016,14 +1129,15 @@ async fn a_stop_ends_the_message_it_names_and_no_other() {
     submit(&f, "c", JOIN, fixed(), now + 1).await;
     assert_eq!(act(&f, "c", JOIN, now + 1).await, S::Accepted);
     let said = stop(&f, "stop", "b", now + 2).await;
-    assert!(said["interruptCommandId"].is_null());
+    assert!(said["interruptCommandId"].is_null(), "what runs goes on");
+    assert_eq!(said["noCurrentRun"], false, "it was stopped");
     assert_eq!(
         attempt(&f, &command(&f, "c").await).await["state"],
         "queued",
         "sent, and goes on"
     );
     assert_eq!(said["queuePaused"], true);
-    assert_eq!(shown(&f, "b").await.0, S::Cancelled);
+    ended_by_the_stop(&f, "b", "it waited").await;
     assert_eq!(attempt(&f, "send:a").await["state"], "running");
     f.close().await;
 
@@ -1033,7 +1147,8 @@ async fn a_stop_ends_the_message_it_names_and_no_other() {
     submit(&f, "a", "run", fixed(), now).await;
     let said = stop(&f, "stop", "a", now + 1).await;
     assert_eq!(said["cancelledBeforeDispatch"], true);
-    assert_eq!(shown(&f, "a").await.0, S::Cancelled);
+    assert_eq!(said["noCurrentRun"], false);
+    ended_by_the_stop(&f, "a", "no computer had it").await;
     f.close().await;
 
     // Taken, and running: the computer is told which.

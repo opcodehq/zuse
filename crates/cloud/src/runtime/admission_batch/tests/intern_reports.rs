@@ -363,11 +363,12 @@ async fn an_intern_hears_how_its_threads_turn_ended_whoever_ended_it() {
             Some("delivery-outcome-unknown"),
         ),
         (
-            "stopped",
+            "removed",
             COMMAND,
             "cancelled",
             Some("cancelled-before-dispatch"),
         ),
+        ("stopped", COMMAND, "outcome-unknown", Some("stopped")),
         ("deleted", COMMAND, "cancelled", Some("computer-deleted")),
         ("runs again", "work:2", "completed", None),
     ] {
@@ -376,7 +377,7 @@ async fn an_intern_hears_how_its_threads_turn_ended_whoever_ended_it() {
         let work = Some(settings("codex", "fixture"));
         assert_eq!(submit(&f, "work", "run", work, now).await.held_reason, None);
         match case {
-            "refused" | "delivery unknown" | "stopped" => {}
+            "refused" | "delivery unknown" | "removed" | "stopped" => {}
             // Its computer took it and never started it.
             "runs again" => starts(&f, COMMAND, now).await,
             _ => runs(&f, COMMAND, now + 1).await,
@@ -403,10 +404,16 @@ async fn an_intern_hears_how_its_threads_turn_ended_whoever_ended_it() {
             "delivery unknown" => {
                 acknowledge(&f, COMMAND, "outcome-unknown", now + 2).await;
             }
-            "stopped" => {
-                let stop = serde_json::from_value(json!({"verb":"cancel"})).unwrap();
+            "removed" => {
+                let cancel = serde_json::from_value(json!({"verb":"cancel"})).unwrap();
                 f.control
-                    .message_act(WS, &access(), SESSION, "work", &stop, now + 2)
+                    .message_act(WS, &access(), SESSION, "work", &cancel, now + 2)
+                    .await
+                    .unwrap();
+            }
+            "stopped" => {
+                let stop = serde_json::from_value(json!({"commandId":"stop","sessionId":SESSION,"action":{"type":"submit","messageId":"work","payload":{"kind":"interrupt"}}})).unwrap();
+                super::message_record::send(&f, stop, now + 2)
                     .await
                     .unwrap();
             }
@@ -445,6 +452,21 @@ async fn an_intern_hears_how_its_threads_turn_ended_whoever_ended_it() {
             if told != expected {
                 wrong.push((case, told));
             }
+        }
+        if case == "stopped" {
+            // In the words of any other Stop: nothing tells the Intern to
+            // send again what a person stopped.
+            sweep(&f, now + 10).await;
+            let told = told_on(&f, WS).await;
+            assert_eq!(told.len(), 1, "{told:?}");
+            assert!(
+                told[0].contains("Status: cancelled (stopped)\n"),
+                "{told:?}"
+            );
+            assert!(
+                told[0].contains("The thread's turn was stopped."),
+                "{told:?}"
+            );
         }
         f.close().await;
     }

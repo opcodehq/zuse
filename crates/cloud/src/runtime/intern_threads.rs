@@ -446,6 +446,12 @@ impl RuntimeControl {
         } else {
             (state, error, reply)
         };
+        // Stopped before it started: to the Intern a Stop is a Stop.
+        let state = if error.as_deref() == Some(FailureClass::Stopped.as_str()) {
+            "cancelled".to_owned()
+        } else {
+            state
+        };
         let reply = reply.map(|(reply, ..)| reply);
         let delivery: Option<String> = sqlx::query_scalar("SELECT a.command_id FROM zuse_rust_task_command_actions a JOIN zuse_rust_task_command_queue q ON q.workspace_id=a.workspace_id AND q.session_id=a.session_id AND q.queue_id=a.acceptance->>'id' WHERE q.workspace_id=$1 AND q.claimed_command_id=$2 ORDER BY a.created_at LIMIT 1")
             .bind(&child).bind(sent).fetch_optional(&self.pool).await?;

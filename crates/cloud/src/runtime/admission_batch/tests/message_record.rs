@@ -452,11 +452,11 @@ async fn each_way_an_attempt_ends_without_a_reply_has_its_own_state() {
         .unwrap();
     assert_eq!(gone, [("run:gone".to_owned(), SESSION.to_owned())]);
 
-    // Stopped before any computer had it, on both of its records.
+    // Removed before any computer had it, on both of its records.
     let mut tx = f.application.begin().await.unwrap();
     for (command, cancelled) in [("run:waiting", 1), ("run:gone", 0), ("run:waiting", 0)] {
         assert_eq!(
-            t::cancel_tx(&mut tx, WS, t::Unsent::Stopped { command }, f.now)
+            t::cancel_tx(&mut tx, WS, t::Unsent::Removed { command }, f.now)
                 .await
                 .unwrap()
                 .len(),

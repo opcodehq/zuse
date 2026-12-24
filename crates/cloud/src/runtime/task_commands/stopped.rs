@@ -1,12 +1,15 @@
-//! What becomes of the messages a computer had when a person stopped the turn,
-//! and had not started. A computer up to 0.29.4 drops them without a word, so
-//! the server ends them on what it is told: the Stop is done and the turn is
-//! over ([`transitions::DROPPED`]). No timer.
+//! A message that a person's Stop ends before its turn started is stopped,
+//! with Retry: always, also the one the Stop was pressed for, because no
+//! transcript has its text. One that no computer had ends at once.
+//!
+//! A computer up to 0.29.4 drops what it had and had not started without a
+//! word, so the server ends that on what it is told: the Stop is done and the
+//! turn is over ([`transitions::DROPPED`]). No timer.
 //!
 //! Such a computer still runs a message that reached its agent after the Stop
 //! had begun there, and says so only when it starts. That start counts.
 use super::*;
-use transitions::{AIMED, DROPPED, PRESSED_FOR, STOPPED};
+use transitions::{AIMED, DROPPED, STOPPED};
 
 /// Conversations looked at in one round.
 const BATCH: i64 = 64;
@@ -14,18 +17,51 @@ const BATCH: i64 = 64;
 /// This attempt was ended by [`RuntimeControl::settle_stopped_tx`], or as the
 /// computer's own word for the same.
 pub(super) fn ended_here(attempt: &Value) -> bool {
-    matches!(
-        attempt["state"].as_str(),
-        Some("outcome-unknown" | "cancelled")
-    ) && attempt["error_code"] == STOPPED
+    attempt["state"] == "outcome-unknown"
+        && attempt["error_code"] == STOPPED
         && attempt["started_at"].is_null()
 }
 
 impl RuntimeControl {
+    /// A Stop pressed for a message that still waits ends it where it stands.
+    /// False for any other message.
+    pub(super) async fn stop_waiting_tx(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        row: &Value,
+        session: &str,
+        message: &str,
+        now: i64,
+    ) -> Result<bool, ApiError> {
+        let id = required(row, "workspace_id")?;
+        // A released app may be editing it. The Stop wins: that app's finish
+        // is refused by the lease it no longer has.
+        let waits: Option<Value> = sqlx::query_scalar("UPDATE zuse_rust_task_command_queue q SET edit_lease_hash=NULL,edit_actor_id=NULL,edit_device_id=NULL,edit_instance_id=NULL,edit_expires_at=NULL WHERE workspace_id=$1 AND session_id=$2 AND message_id=$3 AND state='queued' RETURNING to_jsonb(q)")
+            .bind(id).bind(session).bind(message).fetch_optional(&mut **tx).await?;
+        let Some(waits) = waits else {
+            return Ok(false);
+        };
+        let command = self.never_sent_tx(tx, row, session, &waits, now).await?;
+        self.stop_unsent_tx(tx, row, &command, now).await?;
+        Ok(true)
+    }
+    /// The same for one sealed as `command` that no computer has leased.
+    pub(super) async fn stop_unsent_tx(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        row: &Value,
+        command: &str,
+        now: i64,
+    ) -> Result<(), ApiError> {
+        let id = required(row, "workspace_id")?;
+        if !transitions::stopped_unsent_tx(tx, id, command, now).await? {
+            return Err(error("cloud_task_interrupt_target_changed"));
+        }
+        self.ended_tx(tx, row, &[command.to_owned()], now).await
+    }
     /// What a reported end is. A computer may say itself, as `Cancelled`, that
     /// a Stop ended a message before it started. That reads the same whoever
-    /// says it first: interrupted, with Retry, unless the Stop was pressed for
-    /// that very message.
+    /// says it first.
     pub(super) async fn settled_tx(
         &self,
         tx: &mut Transaction<'_, Postgres>,
@@ -39,7 +75,7 @@ impl RuntimeControl {
         {
             return Ok((state, code));
         }
-        let stopped: bool = sqlx::query_scalar(&format!("SELECT NOT {PRESSED_FOR} AND EXISTS(SELECT 1 FROM zuse_rust_mailbox_commands s WHERE s.workspace_id=e.workspace_id AND s.lane='task-control:'||e.session_id AND s.accepted_at>=e.created_at AND {AIMED}) FROM zuse_rust_task_command_execution e WHERE e.workspace_id=$1 AND e.command_id=$2"))
+        let stopped: bool = sqlx::query_scalar(&format!("SELECT EXISTS(SELECT 1 FROM zuse_rust_mailbox_commands s WHERE s.workspace_id=e.workspace_id AND s.lane='task-control:'||e.session_id AND s.accepted_at>=e.created_at AND {AIMED}) FROM zuse_rust_task_command_execution e WHERE e.workspace_id=$1 AND e.command_id=$2"))
             .bind(required(attempt, "workspace_id")?).bind(required(attempt, "command_id")?).fetch_one(&mut **tx).await?;
         Ok(if stopped {
             (wire::ExecutionState::OutcomeUnknown, Some(STOPPED.into()))

@@ -17,7 +17,7 @@ pub(super) enum Stops {
     This(BoundInterrupt),
     /// Nothing runs: the queue is paused all the same.
     Nothing,
-    /// A message that waited is cancelled, and the queue is paused. What runs
+    /// A message that waited is stopped, and the queue is paused. What runs
     /// goes on, with what was sent into it.
     Waiting,
     /// The message it names is over: it changes nothing.
@@ -28,7 +28,6 @@ impl RuntimeControl {
         &self,
         tx: &mut Transaction<'_, Postgres>,
         row: &Value,
-        access: &Access,
         session: &str,
         named: Option<&str>,
         based_on: Option<&zuse_protocol::session_commands::CommandBasedOn>,
@@ -36,9 +35,7 @@ impl RuntimeControl {
     ) -> Result<Stops, ApiError> {
         let id = required(row, "workspace_id")?;
         if let Some(message) = named
-            && self
-                .cancel_waiting_tx(tx, row, access, session, message, now)
-                .await?
+            && self.stop_waiting_tx(tx, row, session, message, now).await?
         {
             return Ok(Stops::Waiting);
         }
@@ -79,12 +76,7 @@ impl RuntimeControl {
         if prelease {
             // The workspace lock excludes the real runtime lease transaction;
             // both receipts are compared as a final proof that effects never began.
-            let stopped = transitions::Unsent::Stopped { command: &command };
-            let ended = transitions::cancel_tx(tx, id, stopped, now).await?;
-            if ended.is_empty() {
-                return Err(error("cloud_task_interrupt_target_changed"));
-            }
-            self.ended_tx(tx, row, &ended, now).await?;
+            self.stop_unsent_tx(tx, row, &command, now).await?;
         }
         Ok(Stops::This(BoundInterrupt {
             command_id: command,
