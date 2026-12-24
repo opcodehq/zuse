@@ -354,6 +354,94 @@ fn cloud_watches_wait_for_reconnect_and_reopen_after_sleep(cx: &mut TestAppConte
     assert_frames(&state, cx, "woken", true);
 }
 
+/// Staging, 2026-12-24: an Intern's computer woke, and a thread it started
+/// had no "Open" and no Background work row until another Intern was opened.
+/// Its list still asked the connection that had ended.
+#[gpui::test]
+fn an_interns_list_follows_the_connection(cx: &mut TestAppContext) {
+    fn asked(rpc: &mut ScriptedRpc) -> Vec<ClientFrame> {
+        let mut requests = rpc.requests();
+        requests.retain(|request| {
+            guest_method(request)
+                .is_some_and(|(method, _)| method == zuse_protocol::control::WATCH_INTERNS)
+        });
+        requests
+    }
+    fn list(rpc: &ScriptedRpc, request: &ClientFrame, threads: &[&str]) {
+        let workers: Vec<Value> = threads
+            .iter()
+            .map(|id| {
+                json!({"chatId":id, "deviceId":"dev", "spaceId":"", "objective":"Work",
+                    "followups":0})
+            })
+            .collect();
+        let item = json!([{
+            "id":"seo", "revision":1 + threads.len(),
+            "config":{"name":"seo agent", "purpose":"", "homeDeviceId":"dev", "workerDeviceId":"dev",
+                "repositories":[], "coordinatorModel":{"harness":"codex", "model":null},
+                "maxConcurrentWorkers":4, "maxFollowups":3},
+            "status":"active", "coordinatorChatId":"intern-seo-0",
+            "previousCoordinatorChats":[], "workers":workers, "decisions":[], "issues":[]
+        }]);
+        let frame = if request.method.as_deref() == Some(methods::CLOUD_RPC) {
+            json!({"id":request.params["requestId"],"item":item})
+        } else {
+            item
+        };
+        rpc.item(request.id, frame);
+    }
+    let runtime = runtime();
+    let _entered = runtime.enter();
+    let interns = |mut engine: EngineHandle| {
+        let capability = zuse_protocol::interns::CAPABILITY.to_owned();
+        engine.engine_info.capabilities.push(capability);
+        engine
+    };
+    let state = cx.new(|_| AppState::new());
+    let threads = |cx: &mut TestAppContext| {
+        state.read_with(cx, |state, _| {
+            let workers = state.interns.iter().flat_map(|intern| &intern.workers);
+            workers.map(|w| w.chat_id.clone()).collect::<Vec<_>>()
+        })
+    };
+
+    let (mut rpc, handle, backend, status) = remote();
+    state.update(cx, |state, cx| state.attach_engine(interns(handle), cx));
+    pump(&runtime, cx);
+    let first = asked(&mut rpc);
+    assert_eq!(first.len(), 1);
+    list(&rpc, &first[0], &[]);
+    pump(&runtime, cx);
+
+    // The same computer over a new connection.
+    status.send_replace(Status::Reconnecting);
+    backend.revision.store(2, Ordering::SeqCst);
+    status.send_replace(Status::Ready);
+    pump(&runtime, cx);
+    let second = asked(&mut rpc);
+    assert_eq!(second.len(), 1, "asked once, on the new connection");
+    list(&rpc, &second[0], &["one"]);
+    pump(&runtime, cx);
+    assert_eq!(threads(cx), ["one"]);
+
+    // It slept and woke: another attachment, with nothing detached before.
+    let (mut woken, handle, _, _status) = remote();
+    state.update(cx, |state, cx| state.attach_engine(interns(handle), cx));
+    pump(&runtime, cx);
+    let third = asked(&mut woken);
+    assert_eq!(third.len(), 1, "asked once, of the computer that woke");
+    list(&woken, &third[0], &["one", "two"]);
+    pump(&runtime, cx);
+    assert_eq!(threads(cx), ["one", "two"]);
+    cx.background_executor
+        .advance_clock(Duration::from_secs(30));
+    pump(&runtime, cx);
+    assert!(
+        asked(&mut rpc).is_empty(),
+        "nobody asks the ended connection"
+    );
+}
+
 #[gpui::test]
 fn queue_watch_backs_off_across_rejections_and_empty_streams(cx: &mut TestAppContext) {
     let runtime = runtime();

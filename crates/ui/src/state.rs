@@ -6569,7 +6569,6 @@ impl AppState {
         }
         self.cloud_watches = None;
         self.start_cloud_watches(cx);
-        self.reconcile_intern_watches(cx);
         // EngineInfo is part of the attachment boundary: views must know which
         // data profile they reached before they are allowed to render Ready.
         self.connection = ConnectionStatus::Ready;
@@ -6582,6 +6581,8 @@ impl AppState {
     /// Replace lease-bound subscriptions together so their opening frames
     /// use the new connection and retired subscriptions can't apply updates.
     fn rebuild_connection_watches(&mut self, handle: EngineHandle, cx: &mut Context<Self>) {
+        self.intern_watches.clear();
+        self.reconcile_intern_watches(cx);
         self.watch_tasks = vec![
             spawn_watch(
                 cx,
