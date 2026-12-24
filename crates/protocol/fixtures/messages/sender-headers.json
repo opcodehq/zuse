@@ -57,6 +57,33 @@
     "text": "[Message from Zuse chat Release. Reply to it with the Zuse `send_message` tool, chat .]\n\nHi",
     "shown": null
   },
+  "from-a-cloud-agent": {
+    "text": "[Message from cloud workspace w-1, session c-9.]\n\nIs it out?\n\nThen report.",
+    "shown": {
+      "name": "Intern",
+      "text": "Is it out?\n\nThen report."
+    }
+  },
+  "from-a-cloud-agent-without-a-session": {
+    "text": "[Message from cloud workspace w-1.]\n\nHi",
+    "shown": null
+  },
+  "from-a-cloud-agent-with-an-empty-session": {
+    "text": "[Message from cloud workspace w-1, session .]\n\nHi",
+    "shown": null
+  },
+  "from-a-cloud-agent-with-an-empty-workspace": {
+    "text": "[Message from cloud workspace , session c-9.]\n\nHi",
+    "shown": null
+  },
+  "from-a-cloud-agent-without-a-full-stop": {
+    "text": "[Message from cloud workspace w-1, session c-9]\n\nHi",
+    "shown": null
+  },
+  "from-a-cloud-agent-without-a-blank-line": {
+    "text": "[Message from cloud workspace w-1, session c-9.] Hi",
+    "shown": null
+  },
   "no-name": {
     "text": "[Message from Zapper {\"zapperId\":\"i-1\",\"chatId\":\"c-1\",\"name\":\" \"}]\n\nHi",
     "shown": null
