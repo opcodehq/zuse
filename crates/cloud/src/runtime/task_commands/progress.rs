@@ -257,28 +257,18 @@ impl RuntimeControl {
         } else {
             vec![]
         };
-        let retried = reported.terminal()
-            && !self
-                .retry_lost_tx(&mut tx, &row, std::slice::from_ref(&report.command_id), now)
-                .await?
-                .is_empty();
+        let command = std::slice::from_ref(&report.command_id);
+        if reported.terminal() {
+            self.ended_tx(&mut tx, &row, command, now).await?;
+        } else if reported == wire::ExecutionState::WaitingInput {
+            self.queue_intern_reports_tx(&mut tx, id, command, now)
+                .await?;
+        }
         if reported.terminal() {
             let session = required(&existing, "session_id")?;
             super::super::mailbox::lane_freed_tx(&mut tx, id, session).await?;
             self.enqueue_task_drain_tx(&mut tx, &row, session, now)
                 .await?;
-        }
-        // An Intern hears how its thread ended, not that it runs again.
-        if !retried {
-            self.queue_intern_report_tx(
-                &mut tx,
-                id,
-                &report.command_id,
-                reported,
-                error_code.as_deref(),
-                now,
-            )
-            .await?;
         }
         tx.commit().await?;
         self.wrote("report")?;

@@ -217,7 +217,7 @@ impl RuntimeControl {
         else {
             return Ok(false);
         };
-        self.retry_lost_tx(&mut tx, &row, &lost, now).await?;
+        self.ended_tx(&mut tx, &row, &lost, now).await?;
         // What it was working on, and what waited behind that, starts a fresh
         // runtime, not this one: the drain asks the wake rule for each
         // conversation that waits (`messages/wake.rs`), which counts the wakes

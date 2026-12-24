@@ -214,17 +214,13 @@ impl RuntimeControl {
             Verb::Cancel => {
                 // Sealed, and no computer has taken it: it never starts. One
                 // a computer has is the computer's; its record stands.
-                if let Some(sealed) = stored["claimed_command_id"].as_str()
-                    && transitions::cancel_tx(
-                        tx,
-                        id,
-                        transitions::Unsent::Stopped { command: sealed },
-                        now,
-                    )
-                    .await?
-                        == 1
-                {
-                    self.settle_command_assets_tx(tx, id, sealed, now).await?;
+                if let Some(sealed) = stored["claimed_command_id"].as_str() {
+                    let stopped = transitions::Unsent::Stopped { command: sealed };
+                    let ended = transitions::cancel_tx(tx, id, stopped, now).await?;
+                    if !ended.is_empty() {
+                        self.settle_command_assets_tx(tx, id, sealed, now).await?;
+                    }
+                    self.ended_tx(tx, row, &ended, now).await?;
                 }
                 None
             }

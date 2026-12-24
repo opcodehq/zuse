@@ -274,6 +274,7 @@ impl RuntimeControl {
         if gone {
             transitions::unsendable_tx(tx, id, &command, retry::FILES_GONE, now).await?;
             tracing::warn!(workspace = %id, "Message failed: its files expired while it waited");
+            self.ended_tx(tx, workspace, &[command], now).await?;
             self.enqueue_task_drain_tx(tx, workspace, session, now)
                 .await?;
             return Ok(true);

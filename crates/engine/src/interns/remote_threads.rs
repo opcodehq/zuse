@@ -123,6 +123,8 @@ struct Report<'a> {
     delivery: Option<&'a str>,
     /// The turn's assistant message.
     reply: Option<&'a str>,
+    /// What happened, in the server's words: the line after the fields.
+    said: Option<&'a str>,
 }
 
 impl<'a> Report<'a> {
@@ -149,6 +151,12 @@ impl<'a> Report<'a> {
             turn: field("Turn: "),
             delivery: field("Delivery: "),
             reply: field("Reply: "),
+            said: body
+                .lines()
+                .skip_while(|line| !line.starts_with("Reply:"))
+                .nth(1)
+                .map(str::trim)
+                .filter(|v| !v.is_empty()),
         }
     }
     /// The event kind, or `None` when the report is not about a turn. A
@@ -175,6 +183,14 @@ impl<'a> Report<'a> {
             "Outcome: {outcome}{}",
             self.error.map(|e| format!(" ({e})")).unwrap_or_default()
         );
+        // A turn that ended any other way: what became of the work, and
+        // whether the thread goes on.
+        if let Some(said) = self.said
+            && !matches!(self.status, "completed" | "waiting-input")
+        {
+            summary.push('\n');
+            summary.push_str(said);
+        }
         let reply = match self.reply {
             Some(turn) => transcript.reply(turn),
             None => None,
@@ -1002,6 +1018,82 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    /// The server tells of a turn that its computer could not: it was lost,
+    /// refused the message or went silent. The Intern reads plainly what
+    /// happened, and the thread's place is free for the work again.
+    #[test]
+    fn a_turn_its_computer_never_reported_frees_the_place_and_says_what_happened() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Interns::open(dir.path(), "local").unwrap();
+        store.set_remote_threads(Arc::new(MemoryThreads::default()));
+        create(&store, "release");
+        let mut thread = worker();
+        thread.objective = "Fix the login redirect".into();
+        let adopt = InternAction::AdoptWorker {
+            worker: thread.clone(),
+        };
+        store
+            .command(command("release", "delegate", adopt))
+            .unwrap();
+        let intern = store.get("release").unwrap();
+        let remote = store.remote_threads().unwrap().clone();
+        let delegate = InternAction::Delegate {
+            issue_id: None,
+            worker: thread.clone(),
+            model: intern.config.coordinator_model.clone(),
+            base: "main".into(),
+        };
+        store
+            .deliver_remote(remote.as_ref(), &intern, "d0", &thread.chat_id, &delegate)
+            .unwrap();
+        let sender = zuse_protocol::presentation::intern_message::InternSender {
+            intern_id: "release".into(),
+            chat_id: thread.chat_id.clone(),
+            name: "Fix the login redirect".into(),
+            avatar: None,
+            person: None,
+            activity: true,
+        };
+        for (delivery, status, said) in [
+            (
+                "d1",
+                "outcome-unknown (runtime-process-lost)",
+                "The thread's computer was lost during the turn.",
+            ),
+            (
+                "d2",
+                "failed (command-admission-rejected)",
+                "The thread never started on this message, so nothing was done.",
+            ),
+            (
+                "d3",
+                "failed (stalled)",
+                "The thread stopped showing progress.",
+            ),
+            ("d4", "cancelled", "The thread's turn was stopped."),
+        ] {
+            store.inner.db.lock().unwrap().execute("INSERT INTO intern_outbox(id,intern,chat,action,phase) VALUES(?1,'release',?2,'{}','sent')", params![delivery, thread.chat_id]).unwrap();
+            assert_eq!(store.active_dispatches("release").unwrap(), 1, "{delivery}");
+            let body = format!(
+                "Status: {status}\nTurn: t-{delivery}\nDelivery: {delivery}\nReply: \n{said}"
+            );
+            let told = store
+                .take_remote_report(&intern, &sender, &body)
+                .unwrap()
+                .unwrap();
+            assert!(told.contains(said), "{told}");
+            assert_eq!(store.active_dispatches("release").unwrap(), 0, "{delivery}");
+            // The same report again (its turn was cut off): the Intern reads
+            // it again, and there is still one event.
+            let again = store
+                .take_remote_report(&intern, &sender, &body)
+                .unwrap()
+                .unwrap();
+            assert_eq!(again, told);
+        }
+        assert_eq!(store.events("release").unwrap().len(), 4);
     }
 
     #[test]

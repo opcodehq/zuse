@@ -458,7 +458,8 @@ async fn each_way_an_attempt_ends_without_a_reply_has_its_own_state() {
         assert_eq!(
             t::cancel_tx(&mut tx, WS, t::Unsent::Stopped { command }, f.now)
                 .await
-                .unwrap(),
+                .unwrap()
+                .len(),
             cancelled,
             "{command}"
         );

@@ -185,7 +185,7 @@ async fn settle_setup_for_archive(
     tx: &mut Transaction<'_, Postgres>,
     row: &Value,
     now: i64,
-) -> Result<(), ApiError> {
+) -> Result<Vec<String>, ApiError> {
     let id = required(row, "workspace_id")?;
     sqlx::query("UPDATE zuse_rust_jobs SET state='failed',last_error_code='cloud_allocation_superseded_by_archive',lease_token=NULL,lease_expires_at=NULL,updated_at=$3 WHERE kind=$2 AND resource_id=$1 AND state IN ('pending','running')")
         .bind(id).bind(super::allocation::JOB_KIND).bind(now).execute(&mut **tx).await?;
@@ -195,8 +195,7 @@ async fn settle_setup_for_archive(
         crate::runtime::messages::transitions::Lost::ProcessGone,
         now,
     )
-    .await?;
-    Ok(())
+    .await
 }
 /// Archive is for chats; an Intern's computer goes with its Intern instead.
 fn archive_refused(row: &Value) -> bool {
@@ -558,7 +557,9 @@ impl RuntimeControl {
             require_resume_capacity(self.staging_candidate.as_deref(), &mut tx, &row, now).await?;
         }
         if action == Action::Archive && row["state"] == "setup" {
-            settle_setup_for_archive(&mut tx, &row, now).await?;
+            let ended = settle_setup_for_archive(&mut tx, &row, now).await?;
+            self.queue_intern_reports_tx(&mut tx, id, &ended, now)
+                .await?;
         }
         let operation = uuid::Uuid::new_v4().to_string();
         let mut config = config.clone();

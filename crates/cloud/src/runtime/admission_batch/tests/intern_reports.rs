@@ -269,3 +269,118 @@ async fn a_worker_report_finds_the_reply_of_a_computer_that_is_gone() {
     assert!(text.contains("\nStatus: completed\n"), "{text}");
     f.close().await;
 }
+
+/// A thread's turn is over, whoever ended it: its computer, or the server
+/// because that computer was replaced, was put to sleep, went silent or
+/// refused the message. The Intern hears each once, and never of a turn that
+/// runs again by itself. Unheard, the thread also keeps one of the Intern's
+/// places, and takes no other message from it.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn an_intern_hears_how_its_threads_turn_ended_whoever_ended_it() {
+    use super::message_record::{awake, lease, progress, restarted};
+    use zuse_protocol::cloud_commands::{AcknowledgmentState, RuntimeAcknowledgment};
+    const WINDOW: i64 = 600_000;
+    let setup = concat!(
+        include_str!("../../../../migrations/0094_zapper_threads.sql"),
+        include_str!("../../../../migrations/0098_drive_cleanup_and_thread_delivery.sql")
+    );
+    let mut unheard = vec![];
+    for (case, state, code) in [
+        ("reported", "outcome-unknown", "runtime-process-lost"),
+        ("replaced", "outcome-unknown", "runtime-execution-replaced"),
+        ("put to sleep", "outcome-unknown", "runtime-process-lost"),
+        ("silent", "failed", "stalled"),
+        ("refused", "failed", "command-admission-rejected"),
+        ("runs again", "", ""),
+    ] {
+        let mut f = fixture_as(&[], &access(), json!({}), setup).await;
+        std::sync::Arc::get_mut(&mut f.control)
+            .unwrap()
+            .creation_accounts = vec!["user-test".to_owned()].into();
+        super::asset_release::execute(
+            &f.control,
+            &super::message_record::launch(),
+            &[E::Starting, E::Completed],
+            f.now,
+        )
+        .await;
+        paid(&f).await;
+        restarted(&f, 1, true).await;
+        awake(&f).await;
+        sqlx::query("UPDATE api_cloud_workspaces SET request_config=jsonb_set(request_config,'{runtimeBootstrapReceipt,capabilities}',$2) WHERE workspace_id=$1")
+            .bind(WS).bind(json!([w::MESSAGE_LIFECYCLE_CAPABILITY, w::LIVENESS_CAPABILITY])).execute(&f.pool).await.unwrap();
+        sqlx::query("INSERT INTO zuse_rust_zapper_threads(child_workspace,parent_workspace,coordinator_chat,zapper_id,worker_chat,name,initial_delivery,created_at) VALUES($1,$1,$2,'release','zapper-worker-1','Fix login','delegate-1',0)")
+            .bind(WS).bind(SESSION).execute(&f.pool).await.unwrap();
+        let now = f.now + 10;
+        let work = Some(settings("codex", "fixture"));
+        assert_eq!(submit(&f, "work", "run", work, now).await.held_reason, None);
+        match case {
+            "refused" => {}
+            // Its computer took it and never started it.
+            "runs again" => {
+                super::asset_release::execute(&f.control, COMMAND, &[E::Starting], now).await
+            }
+            _ => runs(&f, COMMAND, now + 1).await,
+        }
+        match case {
+            "reported" => {
+                let gone = Some("runtime-process-lost");
+                progress(&f, COMMAND, 9, E::OutcomeUnknown, gone, now + 2)
+                    .await
+                    .unwrap();
+            }
+            "replaced" | "runs again" => {
+                restarted(&f, 2, false).await;
+                lease(&f, now + 2).await;
+            }
+            "put to sleep" => {
+                let late = now + 3_600_000 + 600_000;
+                assert!(f.control.backstop_sleep_once(late).await.unwrap());
+            }
+            "silent" => {
+                let late = now + WINDOW + 10;
+                assert_eq!(f.control.stall_silent_turns(late, WINDOW).await.unwrap(), 1);
+            }
+            _ => {
+                let refusal = RuntimeAcknowledgment {
+                    command_id: COMMAND.into(),
+                    lease_token: String::new(),
+                    fingerprint: attempt(&f, COMMAND).await["fingerprint"]
+                        .as_str()
+                        .unwrap()
+                        .into(),
+                    state: AcknowledgmentState::Rejected,
+                    category: None,
+                    result_iv: None,
+                    result_ciphertext: None,
+                };
+                let mut tx = f.application.begin().await.unwrap();
+                f.control
+                    .task_delivery_fact_tx(&mut tx, WS, &refusal, now + 2)
+                    .await
+                    .unwrap();
+                tx.commit().await.unwrap();
+            }
+        }
+        let ended = attempt(&f, COMMAND).await;
+        if case != "runs again" {
+            assert_eq!(
+                (&ended["state"], &ended["error_code"]),
+                (&json!(state), &json!(code)),
+                "{case}: the turn is over"
+            );
+        }
+        let reports: Vec<(String, Option<String>)> = sqlx::query_as("SELECT state,error_code FROM zuse_rust_zapper_thread_reports WHERE child_workspace=$1 AND command_id LIKE $2||':%'")
+            .bind(WS).bind(COMMAND).fetch_all(&f.application).await.unwrap();
+        let expected = match case {
+            "runs again" => vec![],
+            _ => vec![(state.to_owned(), Some(code.to_owned()))],
+        };
+        if reports != expected {
+            unheard.push((case, reports));
+        }
+        f.close().await;
+    }
+    assert!(unheard.is_empty(), "the Intern was not told: {unheard:?}");
+}
