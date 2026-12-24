@@ -139,7 +139,7 @@ fn encode(workspace: &WorkspaceKey, snapshot: &Snapshot) -> Option<Vec<u8>> {
 }
 
 impl AppState {
-    fn workspace_key(&self) -> Option<WorkspaceKey> {
+    pub(super) fn workspace_key(&self) -> Option<WorkspaceKey> {
         Some(WorkspaceKey {
             user: self.cloud_user_id()?.to_owned(),
             organization: self.cloud_organization_id().map(str::to_owned),

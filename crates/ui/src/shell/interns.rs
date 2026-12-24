@@ -651,6 +651,10 @@ impl Shell {
         if let Some(front) = self.front_chat(cx)
             && self.front_source(cx).read(cx).is_intern_chat(&front.chat)
         {
+            // A cloud Intern's computer has no new-chat page of its own.
+            if front.computer.starts_with(crate::computers::CLOUD_PREFIX) {
+                self.front_computer(crate::computers::LOCAL, cx);
+            }
             self.show_front(super::front_conversation::Front::Canvas, cx);
         }
     }
@@ -4056,7 +4060,9 @@ impl Shell {
             return;
         }
         let state = self.state.read(cx);
-        if state.cloud_user_id().is_none() {
+        // Until Interns are known to be on here, its chat would be refused
+        // and its computer left in front with no chat.
+        if state.cloud_user_id().is_none() || !state.interns_enabled(cx) {
             return;
         }
         // The Intern's own computer holds its coordinator; a thread's
@@ -4084,6 +4090,18 @@ impl Shell {
         };
         self.computers.saved.front = None;
         self.open_cloud_intern_chat(&chat, cx);
+    }
+
+    /// The chat saved in front is a cloud Intern's, and who is signed in
+    /// here has not arrived yet: no other chat is opened in its place.
+    pub(super) fn awaits_cloud_intern_front(&self, cx: &App) -> bool {
+        self.computers
+            .saved
+            .front
+            .as_ref()
+            .is_some_and(|front| front.computer.starts_with(crate::computers::CLOUD_PREFIX))
+            && zuse_viewport::cloud_gate::enabled()
+            && !self.state.read(cx).sign_in_known()
     }
 
     /// The cloud computer `target` names, as another computer in

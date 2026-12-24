@@ -1354,7 +1354,7 @@ pub struct AppState {
     /// are never chats: the cloud sidebar never lists them.
     pub(crate) cloud_intern_computers: HashMap<String, serde_json::Value>,
     cloud_intern_watch: Option<Task<()>>,
-    cloud_intern_scope: Option<(String, Option<String>)>,
+    cloud_intern_scope: Option<foreground::WorkspaceKey>,
     /// The account's cloud Intern computers have been listed for the current
     /// scope at least once; until then the account may have cloud Interns
     /// this app has not seen yet.
@@ -2603,6 +2603,15 @@ impl AppState {
             .map(|id| format!("device:{id}"))
     }
 
+    /// Whether this computer's engine said who uses it and which account is
+    /// signed in (or that none is).
+    pub(crate) fn sign_in_known(&self) -> bool {
+        self.auth.is_some()
+            && self
+                .cloud_account()
+                .is_some_and(|status| status.get("user").is_some())
+    }
+
     pub fn interns_enabled(&self, cx: &gpui::App) -> bool {
         // A cloud conversation's state has no account of its own (and may
         // know its computer's device): the experiment is the signed-in
@@ -3021,9 +3030,7 @@ impl AppState {
     /// The cloud Interns shown belong to the open workspace; those of
     /// another one go. Everything that lists them goes through here.
     fn align_cloud_intern_scope(&mut self) -> bool {
-        let scope = self
-            .experiment_scope()
-            .map(|account| (account, self.cloud_organization_id().map(str::to_owned)));
+        let scope = self.workspace_key();
         if self.cloud_intern_scope == scope {
             return false;
         }
@@ -3066,10 +3073,7 @@ impl AppState {
             self.cloud_intern_watch = Some(cx.spawn(async move |this, cx| {
                 loop {
                     let Ok((scope, enabled)) = this.update(cx, |state, cx| {
-                        let scope = (
-                            state.experiment_scope(),
-                            state.cloud_organization_id().map(str::to_owned),
-                        );
+                        let scope = state.workspace_key();
                         if state.align_cloud_intern_scope() {
                             cx.notify();
                         }
@@ -3120,10 +3124,7 @@ impl AppState {
                             }
                         }
                         let _ = this.update(cx, |state, cx| {
-                            if (
-                                state.experiment_scope(),
-                                state.cloud_organization_id().map(str::to_owned),
-                            ) != scope
+                            if state.workspace_key() != scope
                                 || listed["accountId"].as_str() != state.cloud_user_id()
                                 || !state.interns_enabled(cx)
                             {
