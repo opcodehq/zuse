@@ -61,6 +61,7 @@ FLOWS = {
     21: "flow_21_connection_drops_mid_turn",
     22: "flow_22_runtime_killed_as_chat_starts",
     23: "flow_23_click_a_questions_option",
+    24: "flow_24_intern_threads_on_two_models",
 }
 # A flow number followed by this runs it on computers that sleep without their
 # memory: asleep, they are off, and wake from their disk.

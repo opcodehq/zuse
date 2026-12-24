@@ -703,6 +703,11 @@ fn reconcile_with_pending(
     } else {
         vec![]
     };
+    // Oldest first, so each thread keeps its newest request.
+    let newest: std::collections::HashMap<String, String> = outbox
+        .iter()
+        .map(|(id, _, chat, ..)| (chat.clone(), id.clone()))
+        .collect();
     for (id, intern_id, chat, action, phase) in outbox {
         let Some(intern) = all.iter().find(|z| z.id == intern_id) else {
             continue;
@@ -813,6 +818,7 @@ fn reconcile_with_pending(
                 InternAction::Delegate {
                     worker,
                     model,
+                    reasoning,
                     base,
                     ..
                 } => {
@@ -827,7 +833,10 @@ fn reconcile_with_pending(
                         &chat,
                         Some(&worker.space_id),
                         Some(&worker.device_id),
-                        Some(config(model, Some(SandboxLevel::Auto))?),
+                        Some(ChatConfig {
+                            reasoning: *reasoning,
+                            ..config(model, Some(SandboxLevel::Auto))?
+                        }),
                         None,
                         None,
                     )?;
@@ -875,11 +884,23 @@ fn reconcile_with_pending(
     let Some(remote) = interns.remote_threads() else {
         return Ok(wakes);
     };
+    let waits = || {
+        let waits = interns.inner.creation_waits.lock();
+        waits.map_err(|_| anyhow::anyhow!("Intern storage unavailable"))
+    };
+    waits()?.keep(&newest);
     for (intern, id, chat, action, stopping) in remote_sends {
         if !interns.outbox_sending(&id)? {
             continue;
         }
+        let creates = matches!(action, InternAction::Delegate { .. });
+        if creates && !waits()?.due(&chat, &newest[&chat]) {
+            continue;
+        }
         let sent = interns.deliver_remote(remote.as_ref(), &intern, &id, &chat, &action);
+        if creates {
+            waits()?.tried(&chat, &newest[&chat], &sent);
+        }
         let _admission = interns.admission()?;
         if interns.outbox_sending(&id)? {
             settle_delivery(interns, &intern, &id, chat, stopping, sent)?;
@@ -974,6 +995,21 @@ fn settle_delivery(
 ) -> Result<()> {
     match sent {
         Ok(()) => interns.outbox_phase(id, if stopping { "settled" } else { "sent" }, None),
+        Err(error)
+            if error
+                .downcast_ref::<remote_threads::ThreadRefused>()
+                .is_some() =>
+        {
+            interns.outbox_phase(id, "cancelled", Some(&error.to_string()))?;
+            interns.record_event(&InternEvent {
+                id: event_id(&[id, "refused"]),
+                intern_id: intern.id.clone(),
+                worker_chat_id: chat,
+                kind: "failed".into(),
+                summary: error.to_string(),
+                acknowledged: false,
+            })
+        }
         Err(error) => {
             interns.outbox_phase(id, "sending", Some(&error.to_string()))?;
             interns.record_event(&InternEvent {

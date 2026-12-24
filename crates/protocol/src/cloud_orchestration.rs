@@ -40,6 +40,13 @@ pub enum Action {
             alias = "intern"
         )]
         intern: Option<InternThread>,
+        /// What the Intern chose for the thread: launched exactly so, or
+        /// refused. Computers on software from before 2026-12-24 send none
+        /// and the thread takes the coordinator's own selection.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<crate::interns::InternModel>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reasoning: Option<crate::ReasoningLevel>,
     },
     #[serde(rename_all = "camelCase")]
     ArchiveThread {
@@ -90,6 +97,34 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    /// The Intern's choice travels with the request; a request without one
+    /// (every computer before 2026-12-24) still reads.
+    #[test]
+    fn a_thread_creation_carries_the_interns_choice() {
+        let wire = json!({"type":"create-thread","requestId":"r","prompt":"p","branch":null,
+            "model":{"harness":"zuse","model":"managed/claude-opus-5.5","modelOptions":{"speed":"fast"}},
+            "reasoning":"high"});
+        let action: Action = serde_json::from_value(wire.clone()).unwrap();
+        let Action::CreateThread {
+            model, reasoning, ..
+        } = &action
+        else {
+            panic!("not a thread creation");
+        };
+        assert_eq!(model.as_ref().unwrap().harness, "zuse");
+        assert_eq!(*reasoning, Some(crate::ReasoningLevel::High));
+        assert_eq!(serde_json::to_value(&action).unwrap(), wire);
+        let old = json!({"type":"create-thread","requestId":"r","prompt":"p","branch":null});
+        assert!(matches!(
+            serde_json::from_value(old).unwrap(),
+            Action::CreateThread {
+                model: None,
+                reasoning: None,
+                ..
+            }
+        ));
+    }
+
     /// Servers, runtimes and desktops from before Zappers were renamed
     /// Interns read only the pre-rename names (and the server refuses unknown
     /// fields), so these go out under them; either name reads.
@@ -106,10 +141,15 @@ mod tests {
             prompt: "p".into(),
             branch: None,
             intern: Some(link.clone()),
+            model: None,
+            reasoning: None,
         })
         .unwrap();
         assert_eq!(action["zapper"]["zapperId"], "seo");
         assert!(action.get("intern").is_none());
+        // A server that refuses unknown fields still takes a thread creation
+        // that names no model.
+        assert!(action.get("model").is_none() && action.get("reasoning").is_none());
         let mut current = action.clone();
         let mut thread = current.as_object_mut().unwrap().remove("zapper").unwrap();
         let id = thread.as_object_mut().unwrap().remove("zapperId").unwrap();

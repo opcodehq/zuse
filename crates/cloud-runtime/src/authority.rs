@@ -591,6 +591,13 @@ impl Authority {
                 .iter()
                 .chain(DRIVE_REJECTIONS)
                 .chain(ORCHESTRATION_REJECTIONS)
+                // Elsewhere a refused sign-in fences this runtime's own use.
+                .chain(
+                    zuse_protocol::thread_launch::REFUSALS
+                        .iter()
+                        .chain([&zuse_protocol::thread_launch::UNREAD])
+                        .filter(|_| suffix.last() == Some(&"orchestration")),
+                )
                 .copied()
                 .find(|code| body["error"].as_str() == Some(*code))
                 .unwrap_or(if [401, 403, 409].contains(&status.as_u16()) {

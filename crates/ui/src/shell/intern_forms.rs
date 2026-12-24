@@ -1075,6 +1075,7 @@ impl Shell {
                         queue_position: None,
                     },
                     model: self.intern_thread_model(intern, cx),
+                    reasoning: None,
                     base: if base.is_empty() {
                         "HEAD".into()
                     } else {

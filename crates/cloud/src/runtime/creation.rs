@@ -1,6 +1,7 @@
 //! Authenticated initial creation. Existing identities, billing rows and ciphertext remain authoritative.
 use super::task_commands::agents;
 use super::*;
+use crate::inference::LaunchCredits;
 use crate::{access::Access, store::Workspace};
 use zuse_protocol::cloud::CloudRuntimeMode;
 
@@ -457,7 +458,7 @@ impl RuntimeControl {
         if body.agent_connection_id.is_none() && !credits {
             return Err(ApiError::conflict("agent_connection_required"));
         }
-        let digest = self.master.digest_api(
+        let body_digest = self.master.digest_api(
             &if slack.is_some() {
                 format!("rust-slack-workspace-create:{owner}")
             } else if access.membership.is_some() {
@@ -471,6 +472,11 @@ impl RuntimeControl {
             &serde_json::to_string(&body)
                 .map_err(|_| ApiError::bad_request("invalid_cloud_workspace_request"))?,
         );
+        // An agent's thread is the request it asked for. What the server
+        // derived from its source may differ by the time it is retried.
+        let digest = source_fence
+            .as_ref()
+            .map_or_else(|| body_digest.clone(), |fence| fence.request_digest.clone());
         let intern_thread = source_fence
             .as_ref()
             .and_then(|fence| fence.intern_thread)
@@ -509,7 +515,10 @@ impl RuntimeControl {
         }
         let prior = facts.optional("prior");
         if let Some(row) = prior {
-            if row["request_config"]["rustCreateRequestDigest"] != digest
+            // Threads created before 2026-12-24 recorded the derived body;
+            // remove `body_digest` here once no retry of one can still come.
+            let recorded = &row["request_config"]["rustCreateRequestDigest"];
+            if (*recorded != digest && *recorded != body_digest)
                 || (access.membership.is_some()
                     && row["request_config"]["rustActorId"].as_str()
                         != Some(access.actor.account_id.as_str()))
@@ -726,13 +735,16 @@ impl RuntimeControl {
                 "cloud_task_command_admission_unavailable",
             ));
         }
-        let inference_catalog = if build["settings"]["rustManagedInferenceVersion"] == 1 {
+        let LaunchCredits {
+            catalog: inference_catalog,
+            unread: credits_unread,
+        } = if build["settings"]["rustManagedInferenceVersion"] == 1 {
             match self.inference.get() {
                 Some(inference) => inference.launch_catalog(&mut tx, owner).await?,
-                None => None,
+                None => Default::default(),
             }
         } else {
-            None
+            Default::default()
         };
         if credits
             && inference_catalog
@@ -740,7 +752,11 @@ impl RuntimeControl {
                 .and_then(|catalog| catalog.resolve_model(&body.model))
                 .is_none()
         {
-            return Err(ApiError::forbidden("managed_inference_not_enabled"));
+            return Err(if credits_unread {
+                ApiError::unavailable(zuse_protocol::thread_launch::UNREAD)
+            } else {
+                ApiError::forbidden("managed_inference_not_enabled")
+            });
         }
         if access.membership.is_some() && build["settings"]["rustOrganizationExecutionVersion"] != 1
         {
@@ -1397,7 +1413,7 @@ fn launch_title(first_message: Option<&str>, branch: &str) -> String {
         Some(line) => line,
     }
 }
-fn create_response(row: Value) -> Value {
+pub(super) fn create_response(row: Value) -> Value {
     let v2 =
         row["request_config"]["commandDeliveryMode"] == zuse_protocol::cloud_task_commands::MODE;
     let mut response = json!({"workspace":Workspace{row}.public()});

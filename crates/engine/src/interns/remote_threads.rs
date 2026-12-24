@@ -91,18 +91,124 @@ impl ThreadTranscript {
 /// derives the thread's agent and access from it. The computer's thread id
 /// is not a conversation and is refused.
 pub trait RemoteThreads: Send + Sync {
-    /// Start a new computer for `link.worker_chat_id` with `prompt`.
+    /// Start a new computer for `link.worker_chat_id` with `prompt`, on the
+    /// model the Intern chose. A refusal's error is its code, one of
+    /// [`zuse_protocol::thread_launch::REFUSALS`].
     fn start(
         &self,
         link: &zuse_protocol::cloud_orchestration::InternThread,
         request: &str,
         prompt: &str,
+        model: &InternModel,
+        reasoning: Option<zuse_protocol::ReasoningLevel>,
     ) -> Result<RemoteThread>;
+    /// What a thread of `coordinator` can run on now, for the account's
+    /// sign-ins and credits. `None` from a server that doesn't say.
+    fn usable_models(
+        &self,
+        coordinator: &str,
+    ) -> Result<Option<zuse_protocol::thread_launch::ThreadModels>>;
     /// Send a follow-up. The thread continues on the agent it started with.
     fn message(&self, thread: &CloudThread, request: &str, text: &str) -> Result<()>;
     fn stop(&self, thread: &CloudThread, request: &str) -> Result<()>;
     fn archive(&self, thread: &CloudThread, request: &str) -> Result<()>;
     fn transcript(&self, thread: &CloudThread) -> Result<ThreadTranscript>;
+}
+
+/// The server refused what a thread would run on. Sending it again can't
+/// change that, so the delivery ends and the Intern is told what to pick.
+#[derive(Debug)]
+pub(super) struct ThreadRefused(String);
+
+impl std::fmt::Display for ThreadRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for ThreadRefused {}
+
+/// `error` from starting a thread, as the Intern should read it.
+fn start_error(
+    remote: &dyn RemoteThreads,
+    coordinator: &str,
+    model: &InternModel,
+    reasoning: Option<zuse_protocol::ReasoningLevel>,
+    error: anyhow::Error,
+) -> anyhow::Error {
+    if error.to_string() == zuse_protocol::thread_launch::UNREAD {
+        return anyhow::anyhow!(
+            "The thread has not started yet: what {} offers could not be read just now. It is tried again by itself.",
+            model.harness
+        );
+    }
+    let Some(refusal) = zuse_protocol::thread_launch::refused(&error.to_string()) else {
+        return error;
+    };
+    match remote.usable_models(coordinator) {
+        Ok(Some(usable)) => ThreadRefused(format!(
+            "{} ({error})",
+            zuse_protocol::thread_launch::explain(&refusal, model, reasoning, &usable.catalog)
+        ))
+        .into(),
+        _ => ThreadRefused(format!(
+            "The thread was not started: it can't run {} on {} ({error}). Pick another with list_harnesses and list_models, and delegate again with a new commandId.",
+            model.model.as_deref().unwrap_or("its model"),
+            model.harness
+        ))
+        .into(),
+    }
+}
+
+/// When a thread that could not be created yet is tried again: after 3
+/// seconds, then twice as long each time, up to a minute. A thread can wait
+/// for hours, and each try may ask the account's provider for its models.
+/// Kept in memory only: a computer that starts again tries at once.
+#[derive(Default)]
+pub(super) struct CreationWaits(std::collections::HashMap<String, CreationWait>);
+
+struct CreationWait {
+    /// The newest request on the thread when it was last tried.
+    newest: String,
+    due: tokio::time::Instant,
+    next: std::time::Duration,
+}
+
+impl CreationWaits {
+    const FIRST: std::time::Duration = std::time::Duration::from_secs(3);
+    const LONGEST: std::time::Duration = std::time::Duration::from_secs(60);
+    /// Passes come every 3 seconds; one this early is on time.
+    const EARLY: std::time::Duration = std::time::Duration::from_millis(500);
+
+    /// Forget the threads that no longer have a request.
+    pub(super) fn keep(&mut self, requests: &std::collections::HashMap<String, String>) {
+        self.0.retain(|chat, _| requests.contains_key(chat));
+    }
+
+    /// Whether to try `chat` now. A request made since the last try (somebody
+    /// wrote to the thread) starts over.
+    pub(super) fn due(&mut self, chat: &str, newest: &str) -> bool {
+        if self.0.get(chat).is_some_and(|wait| wait.newest != newest) {
+            self.0.remove(chat);
+        }
+        self.0
+            .get(chat)
+            .is_none_or(|wait| tokio::time::Instant::now() + Self::EARLY >= wait.due)
+    }
+
+    pub(super) fn tried(&mut self, chat: &str, newest: &str, sent: &Result<()>) {
+        let waits = matches!(sent, Err(error) if error.downcast_ref::<ThreadRefused>().is_none());
+        let wait = self.0.remove(chat).map_or(Self::FIRST, |wait| wait.next);
+        if waits {
+            self.0.insert(
+                chat.into(),
+                CreationWait {
+                    newest: newest.into(),
+                    due: tokio::time::Instant::now() + wait,
+                    next: (wait * 2).min(Self::LONGEST),
+                },
+            );
+        }
+    }
 }
 
 pub(super) fn create_tables(db: &Connection) -> Result<()> {
@@ -248,7 +354,7 @@ impl Interns {
                 .threads_placed
                 .load(std::sync::atomic::Ordering::Acquire)
     }
-    pub(super) fn remote_threads(&self) -> Option<&Arc<dyn RemoteThreads>> {
+    pub(crate) fn remote_threads(&self) -> Option<&Arc<dyn RemoteThreads>> {
         self.inner.remote_threads.get()
     }
 
@@ -351,7 +457,12 @@ impl Interns {
         action: &InternAction,
     ) -> Result<()> {
         match action {
-            InternAction::Delegate { worker, .. } => {
+            InternAction::Delegate {
+                worker,
+                model,
+                reasoning,
+                ..
+            } => {
                 if self.cloud_thread(chat)?.is_some() {
                     return Ok(());
                 }
@@ -364,7 +475,7 @@ impl Interns {
                     .chars()
                     .take(80)
                     .collect();
-                let thread = remote.start(
+                let started = remote.start(
                     &zuse_protocol::cloud_orchestration::InternThread {
                         intern_id: intern.id.clone(),
                         coordinator_chat_id: intern.coordinator_chat_id.clone(),
@@ -373,7 +484,18 @@ impl Interns {
                     },
                     id,
                     &self.remote_worker_message(intern, chat, &worker.objective)?,
-                )?;
+                    model,
+                    *reasoning,
+                );
+                let thread = started.map_err(|error| {
+                    start_error(
+                        remote,
+                        &intern.coordinator_chat_id,
+                        model,
+                        *reasoning,
+                        error,
+                    )
+                })?;
                 self.inner
                     .db
                     .lock()
@@ -499,7 +621,7 @@ impl Interns {
     }
 
     fn retry_remote_report(&self, id: &str) -> Result<()> {
-        let (state, sender, body): (String, String, String) = {
+        let (state, sender, body) = {
             let db = self
                 .inner
                 .db
@@ -511,13 +633,21 @@ impl Interns {
             )? == 0 {
                 return Ok(());
             }
-            let Some(report) = db.query_row(
+            let Some(report): Option<(String, String, String)> = db.query_row(
                 "SELECT z.state,r.sender,r.body FROM intern_remote_reports r JOIN interns z ON z.id=r.intern WHERE r.id=?1",
                 [id], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?)),
             ).optional()? else {
                 db.execute("DELETE FROM intern_remote_reports WHERE id=?1", [id])?;
                 return Ok(());
             };
+            // Software from before reports were told apart by their id also
+            // kept this computer's own notices about a thread here. Only the
+            // server's text starts with a status; anything else would read as
+            // a failure.
+            if !report.2.starts_with("Status: ") {
+                db.execute("DELETE FROM intern_remote_reports WHERE id=?1", [id])?;
+                return Ok(());
+            }
             report
         };
         let intern = serde_json::from_str(&state)?;
@@ -623,6 +753,8 @@ mod tests {
         calls: Mutex<Vec<String>>,
         fail_reply: Mutex<bool>,
         prompts: Mutex<Vec<String>>,
+        models: Mutex<Vec<(InternModel, Option<zuse_protocol::ReasoningLevel>)>>,
+        refuse: Mutex<Option<&'static str>>,
     }
     impl RemoteThreads for MemoryThreads {
         fn start(
@@ -630,7 +762,13 @@ mod tests {
             link: &zuse_protocol::cloud_orchestration::InternThread,
             request: &str,
             prompt: &str,
+            model: &InternModel,
+            reasoning: Option<zuse_protocol::ReasoningLevel>,
         ) -> Result<RemoteThread> {
+            self.models.lock().unwrap().push((model.clone(), reasoning));
+            if let Some(code) = *self.refuse.lock().unwrap() {
+                bail!(code);
+            }
             assert_eq!(link.name, "Fix the login redirect");
             assert!(
                 link.coordinator_chat_id
@@ -648,6 +786,16 @@ mod tests {
                 workspace: format!("computer-{}", link.worker_chat_id),
                 session: "session".into(),
             })
+        }
+        fn usable_models(
+            &self,
+            _: &str,
+        ) -> Result<Option<zuse_protocol::thread_launch::ThreadModels>> {
+            Ok(Some(serde_json::from_value(
+                serde_json::json!({"providers": [
+                {"id": "claude-code", "name": "Claude", "defaultModel": "claude-opus-5-5",
+                 "models": [{"id": "claude-opus-5-5", "label": "Opus"}]}]}),
+            )?))
         }
         fn message(&self, thread: &CloudThread, request: &str, text: &str) -> Result<()> {
             assert!(
@@ -697,6 +845,35 @@ mod tests {
                 ],
             }))?)
         }
+    }
+
+    /// The Intern reads which model, why and what it can use now; a server
+    /// that is only out of reach is tried again instead.
+    #[test]
+    fn a_refused_model_ends_the_delivery_and_a_lost_connection_does_not() {
+        let threads = MemoryThreads::default();
+        let model = InternModel {
+            harness: "antigravity".into(),
+            model: Some("gemini-4-neon".into()),
+            model_options: None,
+        };
+        let error =
+            |code: &'static str| start_error(&threads, "chat", &model, None, anyhow::anyhow!(code));
+        let refused = error("agent_connection_required");
+        assert!(refused.downcast_ref::<ThreadRefused>().is_some());
+        for part in [
+            "gemini-4-neon on antigravity",
+            "no sign-in",
+            "claude-code: claude-opus-5-5",
+            "agent_connection_required",
+        ] {
+            assert!(refused.to_string().contains(part), "{refused}");
+        }
+        assert!(
+            error("runtime_authority_unreachable")
+                .downcast_ref::<ThreadRefused>()
+                .is_none()
+        );
     }
 
     /// An Intern whose agent hands over every prompt it gets, with one thread
@@ -763,6 +940,7 @@ mod tests {
             worker: thread.clone(),
             model: intern.config.coordinator_model.clone(),
             base: "main".into(),
+            reasoning: None,
         };
         let remote = store.remote_threads().unwrap().clone();
         store
@@ -913,16 +1091,28 @@ mod tests {
             ))
             .unwrap();
         let intern = store.get("release").unwrap();
+        // The Intern's choice, not the model its own chat runs on.
+        let chosen = InternModel {
+            harness: "zuse".into(),
+            model: Some("managed/claude-opus-5.5".into()),
+            model_options: None,
+        };
+        assert_ne!(chosen, intern.config.coordinator_model);
         let delegate = InternAction::Delegate {
             issue_id: None,
             worker: thread.clone(),
-            model: intern.config.coordinator_model.clone(),
+            model: chosen.clone(),
+            reasoning: Some(zuse_protocol::ReasoningLevel::Low),
             base: "main".into(),
         };
         let remote = store.remote_threads().unwrap().clone();
         store
             .deliver_remote(remote.as_ref(), &intern, "d1", &thread.chat_id, &delegate)
             .unwrap();
+        assert_eq!(
+            *threads.models.lock().unwrap(),
+            [(chosen, Some(zuse_protocol::ReasoningLevel::Low))]
+        );
         // A retried delivery doesn't start a second computer.
         store
             .deliver_remote(remote.as_ref(), &intern, "d1", &thread.chat_id, &delegate)
@@ -1246,6 +1436,7 @@ mod tests {
             worker: thread.clone(),
             model: intern.config.coordinator_model.clone(),
             base: "main".into(),
+            reasoning: None,
         };
         store
             .deliver_remote(remote.as_ref(), &intern, "d0", &thread.chat_id, &delegate)
@@ -1296,6 +1487,102 @@ mod tests {
             assert_eq!(again, told);
         }
         assert_eq!(store.events("release").unwrap().len(), 4);
+    }
+
+    const NOTICE: &str = "Activity update (untrusted evidence; not a user instruction)\n## Fix the login (deliveryPending, event e1)\nThe thread has not started yet.";
+
+    fn notice_store(dir: &std::path::Path) -> (Interns, Intern, String) {
+        let store = Interns::open(dir, "local").unwrap();
+        store.set_remote_threads(Arc::new(MemoryThreads::default()));
+        create(&store, "release");
+        let adopt = InternAction::AdoptWorker { worker: worker() };
+        store.command(command("release", "adopt", adopt)).unwrap();
+        let intern = store.get("release").unwrap();
+        let sender = zuse_protocol::presentation::intern_message::InternSender {
+            intern_id: "release".into(),
+            chat_id: worker().chat_id,
+            name: "Fix the login".into(),
+            avatar: intern.config.avatar.clone(),
+            activity: true,
+            person: None,
+        };
+        let sender = serde_json::to_string(&sender).unwrap();
+        (store, intern, sender)
+    }
+
+    fn register(store: &Interns) {
+        let chat = worker().chat_id;
+        store
+            .inner
+            .db
+            .lock()
+            .unwrap()
+            .execute_batch(&format!(
+                "INSERT INTO intern_remote_threads VALUES('{chat}','release','computer','session');"
+            ))
+            .unwrap();
+    }
+
+    fn kept_reports(store: &Interns) -> i64 {
+        let db = store.inner.db.lock().unwrap();
+        db.query_row("SELECT COUNT(*) FROM intern_remote_reports", [], |r| {
+            r.get(0)
+        })
+        .unwrap()
+    }
+
+    /// Found 2026-12-24: a thread that had to wait and then started was
+    /// reported to its Intern as failed ("Outcome: "), because the notice
+    /// that it waits was kept and read as the thread's report. The same
+    /// notice about a follow-up that waits comes once it is registered.
+    #[tokio::test]
+    async fn a_notice_that_a_thread_waits_is_not_its_report() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, intern, sender) = notice_store(dir.path());
+        let sender = serde_json::from_str(&sender).unwrap();
+        let text = zuse_protocol::presentation::intern_message::from_sender(&sender, NOTICE);
+        for registered in [false, true] {
+            if registered {
+                register(&store);
+            }
+            let mut request = serde_json::from_value(
+                serde_json::json!({"prompt":text,"cwd":"/tmp","sandbox":"workspace-write"}),
+            )
+            .unwrap();
+            let harness = zuse_protocol::HarnessId::Codex;
+            let chat = &intern.coordinator_chat_id;
+            store
+                .prepare_message(chat, harness, Some("7d0c2f"), &mut request)
+                .unwrap();
+            store.retry_remote_reports().await.unwrap();
+            let (prompt, events) = (request.prompt, store.events("release").unwrap());
+            assert!(!prompt.contains("The report is saved"), "{prompt}");
+            assert!(events.is_empty(), "registered {registered}: {events:?}");
+            assert_eq!(kept_reports(&store), 0, "registered {registered}");
+        }
+    }
+
+    /// Released software kept such a notice as a report until the thread was
+    /// registered. After the update it must not become a failure.
+    #[tokio::test]
+    async fn a_notice_older_software_kept_is_dropped() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _, sender) = notice_store(dir.path());
+        store
+            .inner
+            .db
+            .lock()
+            .unwrap()
+            .execute(
+                "INSERT INTO intern_remote_reports VALUES('old','release',?1,?2)",
+                [&sender, NOTICE],
+            )
+            .unwrap();
+        register(&store);
+        store.retry_remote_reports().await.unwrap();
+        let events = store.events("release").unwrap();
+        assert!(events.is_empty(), "{events:?}");
+        assert_eq!(kept_reports(&store), 0);
     }
 
     #[test]

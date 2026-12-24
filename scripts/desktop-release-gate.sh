@@ -132,7 +132,7 @@ infra=0
 for flow in "${flows[@]}"; do
   test=${names[$flow]:-}
   if [ -z "$test" ]; then
-    echo "Unknown flow $flow (flows are 1-17; 18-23 need the local stack, scripts/fast-flows.sh)"
+    echo "Unknown flow $flow (flows are 1-17; 18-24 need the local stack, scripts/fast-flows.sh)"
     exit 2
   fi
   result=failed

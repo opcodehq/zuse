@@ -361,6 +361,9 @@ async fn run_organization_fixture(candidate_mode: bool) {
         .unwrap();
     assert_eq!(catalog["boxd"].providers.len(), 1);
     assert!(catalog["boat"].providers.is_empty());
+    // This sign-in's own list can't be read: said, not taken for its answer.
+    let launch = store.launch_offers_for(OWNER, &connected).await.unwrap();
+    assert_eq!(launch.unread, [zuse_protocol::HarnessId::Codex]);
     let chunk = |key: &str| zuse_protocol::cloud_assets::Chunk {
         idempotency_key: key.into(),
         upload_id: "upload".into(),

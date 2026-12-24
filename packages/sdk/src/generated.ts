@@ -2,6 +2,7 @@
 // Do not edit by hand.
 export type InternRepository = { deviceId: string, spaceId: string, };
 export type InternAvatar = { mascot: string, color: string, };
+export type ReasoningLevel = "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | "ultracode" | "ultrathink" | "persistent";
 export type InternModel = { harness: string, model: string | null, modelOptions?: { [key in string]?: JsonValue }, };
 export type InternConfig = {
 /**
@@ -121,7 +122,16 @@ export type InternAction = { "type": "create", config: InternConfig, } | { "type
 /**
  * Atomically link the new thread and mark this issue in progress.
  */
-issueId?: string, worker: InternWorker, model: InternModel, base: string, } | { "type": "messageWorker", chatId: string, text: string, automatic: boolean, } | { "type": "stopWorker", chatId: string, } | { "type": "archiveWorker", chatId: string, } | { "type": "releaseWorker", chatId: string, } | { "type": "decide", decision: InternDecision, } | { "type": "writeFile", path: string, content: string, expectedVersion: number, } | { "type": "restoreFile", path: string, version: number, expectedVersion: number, } | { "type": "deleteFile", path: string, expectedVersion: number, } | { "type": "moveFile", path: string, to: string, expectedVersion: number, } | { "type": "createFolder", path: string, } | { "type": "moveFolder", path: string, to: string, files: Array<InternFileVersion>, } | { "type": "deleteFolder", path: string, files: Array<InternFileVersion>, } | { "type": "consult", peer: string, sourceId: string, text: string, } | { "type": "trackWork", requestId: string, outcomes: Array<string>, } | { "type": "recordDecision", key: string, scope: string, decision: string, rationale: string, requestId?: string, expectedVersion: number, } | { "type": "createIssue", issueId: string, details: InternIssueDetails, } | { "type": "editIssue", issueId: string, details: InternIssueDetails, } | { "type": "linkIssueThread", issueId: string, chatId: string, } | { "type": "linkIssuePullRequest", issueId: string, url: string, title: string, } | { "type": "unlinkIssueThread", issueId: string, chatId: string, } | { "type": "unlinkIssuePullRequest", issueId: string, url: string, } | { "type": "commentIssue", issueId: string, text: string,
+issueId?: string, worker: InternWorker,
+/**
+ * What the thread runs on: exactly this agent and model, or the
+ * command is refused.
+ */
+model: InternModel,
+/**
+ * Left out, the Intern's own chat's level where the model has it.
+ */
+reasoning?: ReasoningLevel, base: string, } | { "type": "messageWorker", chatId: string, text: string, automatic: boolean, } | { "type": "stopWorker", chatId: string, } | { "type": "archiveWorker", chatId: string, } | { "type": "releaseWorker", chatId: string, } | { "type": "decide", decision: InternDecision, } | { "type": "writeFile", path: string, content: string, expectedVersion: number, } | { "type": "restoreFile", path: string, version: number, expectedVersion: number, } | { "type": "deleteFile", path: string, expectedVersion: number, } | { "type": "moveFile", path: string, to: string, expectedVersion: number, } | { "type": "createFolder", path: string, } | { "type": "moveFolder", path: string, to: string, files: Array<InternFileVersion>, } | { "type": "deleteFolder", path: string, files: Array<InternFileVersion>, } | { "type": "consult", peer: string, sourceId: string, text: string, } | { "type": "trackWork", requestId: string, outcomes: Array<string>, } | { "type": "recordDecision", key: string, scope: string, decision: string, rationale: string, requestId?: string, expectedVersion: number, } | { "type": "createIssue", issueId: string, details: InternIssueDetails, } | { "type": "editIssue", issueId: string, details: InternIssueDetails, } | { "type": "linkIssueThread", issueId: string, chatId: string, } | { "type": "linkIssuePullRequest", issueId: string, url: string, title: string, } | { "type": "unlinkIssueThread", issueId: string, chatId: string, } | { "type": "unlinkIssuePullRequest", issueId: string, url: string, } | { "type": "commentIssue", issueId: string, text: string,
 /**
  * Activity entry this comment answers; shown nested under it.
  */
