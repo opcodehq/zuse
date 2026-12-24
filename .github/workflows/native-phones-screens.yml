@@ -72,7 +72,8 @@ jobs:
 
   staging:
     needs: standin
-    if: always()
+    # Only when the commit message asks for it.
+    if: ${{ always() && contains(github.event.head_commit.message, '[staging]') }}
     # The release gate signs in as the same account, and restarts the staging server.
     concurrency:
       group: desktop-release-gate

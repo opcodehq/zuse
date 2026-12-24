@@ -14,7 +14,7 @@ def chat(title, name):
     p.open()
     p.wait("Never ran", 40)
     if not p.find(title):
-        p.tap("Show 1 more")
+        p.tap("Show ")
     p.tap(title)
     time.sleep(4)
     p.shot(name)
@@ -28,6 +28,11 @@ def write(text, name, send=True):
         p.tap("Send message", exact=True, last=True)
         time.sleep(1)
         p.shot(name + "-just-sent")
+        # The exact word: "Don't allow" holds it too.
+        if p.find("Allow", True):
+            p.tap("Allow", exact=True)
+            time.sleep(1)
+            p.shot(name + "-allowed")
 
 
 def step(what):
@@ -47,9 +52,6 @@ def home():
 def normal():
     chat("Fix the login redirect", "chat")
     write("Please also check the sign-up page.", "asleep")
-    if p.find("Continue") or p.find("Allow"):
-        p.shot("consent")
-        p.tap("Allow" if p.find("Allow") else "Continue")
     time.sleep(6)
     p.shot("asleep-after-6s")
 
@@ -69,7 +71,9 @@ def neverran():
 def kept():
     chat("Model not offered", "kept")
     p.tap("<field>", exact=True, last=True)
-    p.tap("Opus 5", last=True)
+    time.sleep(4)  # the keyboard moves the button while it opens
+    p.tap("Opus 5", exact=True, last=True)
+    time.sleep(2)
     p.shot("kept-picker")
     p.tap("Haiku 5", last=True)
     time.sleep(1)
