@@ -135,8 +135,8 @@ After a release reaches `stable`, add it to the top of
 
 The `old-runtime` job in `.github/workflows/cloud.yml` then downloads each
 listed runtime (checking signature and digest) and runs the current server
-suite against it through `ZUSE_CLOUD_TEST_GUEST_BIN`. It is `continue-on-error`
-until the list is populated and green; make it blocking after that.
+suite against it through `ZUSE_CLOUD_TEST_GUEST_BIN`. It fails
+the run when a listed runtime breaks, or when it cannot be downloaded.
 
 ## Roll back
 
