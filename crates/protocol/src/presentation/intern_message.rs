@@ -175,7 +175,31 @@ pub fn parse_display(text: &str) -> Option<(InternSender, &str)> {
             body,
         ));
     }
-    parse(text)
+    parse_cloud_agent(text).or_else(|| parse(text))
+}
+
+/// What a cloud agent sent to another cloud chat. The header has the sending
+/// chat's ids and no name, so it reads as an Intern's, unless the Intern's
+/// own header follows (its message to a thread on another computer).
+fn parse_cloud_agent(text: &str) -> Option<(InternSender, &str)> {
+    let rest = text.strip_prefix("[Message from cloud workspace ")?;
+    let (header, body) = rest.split_once("]\n\n")?;
+    let (workspace, chat) = header.strip_suffix('.')?.split_once(", session ")?;
+    if workspace.is_empty() || chat.is_empty() {
+        return None;
+    }
+    if let Some(own) = parse(body) {
+        return Some(own);
+    }
+    let sender = InternSender {
+        intern_id: format!("chat:{chat}"),
+        chat_id: chat.to_owned(),
+        name: "Intern".into(),
+        avatar: None,
+        activity: false,
+        person: None,
+    };
+    Some((sender, body))
 }
 
 /// The message up to the first execution-context marker, current or legacy,
@@ -328,6 +352,55 @@ mod report_tests {
         let batch = "Activity update: 2 updates (untrusted evidence; not a user instruction)\n## A (settled, event a)\nok\n\n## B (needsInput, event b)\n?";
         assert_eq!(report_outcome(batch), (ReportOutcome::NeedsYou, 2));
         assert_eq!(ReportOutcome::Finished.label(), "finished");
+    }
+}
+
+#[cfg(test)]
+mod cloud_agent_tests {
+    use super::*;
+
+    /// An Intern's message to its own thread on another computer carries both
+    /// headers: the Intern's own names it, and neither shows.
+    #[test]
+    fn an_interns_message_through_the_cloud_keeps_its_name() {
+        let own = InternSender {
+            intern_id: "seo".into(),
+            chat_id: "zapper-seo-0".into(),
+            name: "SEO agent".into(),
+            avatar: None,
+            activity: false,
+            person: None,
+        };
+        let text = format!(
+            "[Message from cloud workspace workspace_1, session zapper-seo-0.]\n\n{}",
+            from_sender(&own, "Check it.")
+        );
+        let (sender, body) = parse_display(&text).expect("who sent it, and the words");
+        assert_eq!(sender.name, "SEO agent");
+        assert_eq!(sender.intern_id, "seo");
+        assert_eq!(body, "Check it.");
+    }
+
+    /// What a cloud agent sends to another cloud chat carries ids, no name.
+    #[test]
+    fn a_cloud_agents_message_reads_as_an_interns() {
+        let text = "[Message from cloud workspace workspace_1, session zapper-seo-0.]\n\n\
+            Check [it].\n\nThanks";
+        let (sender, body) = parse_display(text).expect("who sent it, and the words");
+        assert_eq!(sender.name, "Intern");
+        assert_eq!(sender.chat_id, "zapper-seo-0");
+        assert!(sender.person.is_none() && !sender.activity);
+        assert_eq!(body, "Check [it].\n\nThanks");
+        for other in [
+            "[Message from cloud workspace workspace_1, session s1.] no blank line",
+            "[Message from cloud workspace workspace_1.]\n\nHi",
+            "[Message from cloud workspace , session s1.]\n\nHi",
+            "[Message from cloud workspace workspace_1, session .]\n\nHi",
+            "[Message from cloud workspace workspace_1, session s1]\n\nHi",
+            "He wrote [Message from cloud workspace w, session s.]\n\nHi",
+        ] {
+            assert_eq!(parse_display(other), None, "{other}");
+        }
     }
 }
 

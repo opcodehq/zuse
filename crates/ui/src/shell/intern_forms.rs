@@ -138,6 +138,8 @@ pub(super) struct Form {
     collaborators: Vec<String>,
     /// The starter template currently applied to a New Intern draft, if any.
     template_id: Option<&'static str>,
+    /// Why Create was refused, until it is pressed again.
+    refused: Option<SharedString>,
     focus_pending: bool,
     _subscriptions: Vec<Subscription>,
 }
@@ -640,6 +642,7 @@ impl Shell {
             max_workers,
             max_followups,
             template_id: None,
+            refused: None,
             focus_pending: true,
             _subscriptions: subscriptions,
         }
@@ -1310,6 +1313,9 @@ impl Shell {
             .cloud_organization_id()
             .map(str::to_owned);
         self.intern_ui.pending = true;
+        if let Some(page) = self.intern_ui.page.as_mut() {
+            page.refused = None;
+        }
         cx.spawn(async move |this, cx| {
             let result = engine
                 .client()
@@ -1390,6 +1396,15 @@ impl Shell {
                                 format!("This file changed while you were editing. Your draft is kept; saving again replaces version {current}."),
                                 cx,
                             )
+                        } else if let Some(page) = this
+                            .intern_ui
+                            .page
+                            .as_mut()
+                            .filter(|_| matches!(after, InternAfter::Created))
+                        {
+                            // The dialog says it and stays: a toast is gone
+                            // before anyone who waited looks up.
+                            page.refused = Some(error.into());
                         } else {
                             this.show_notice(crate::toast::ToastKind::Error, error, cx)
                         }
@@ -3062,6 +3077,7 @@ impl Shell {
         let theme = Theme::of(cx).for_popup();
         let saving = self.intern_ui.pending;
         let page_scroll = self.intern_ui.page.as_ref().map(|f| f.page_scroll.clone());
+        let refused = self.intern_ui.page.as_ref().and_then(|f| f.refused.clone());
         let fields = self.intern_form_fields(false, window, cx);
         let (face, character_open) = self
             .intern_ui
@@ -3172,6 +3188,15 @@ impl Shell {
                     .when_some(page_scroll, |d, scroll| d.track_scroll(&scroll))
                     .child(fields),
             )
+            .children(refused.map(|why| {
+                div()
+                    .id("intern-create-refused")
+                    .debug_selector(|| "intern-create-refused".into())
+                    .role(gpui::Role::Alert)
+                    .text_size(crate::typography::ui_rems(12.0))
+                    .text_color(theme.danger)
+                    .child(why)
+            }))
             .child(submit)
             .into_any_element();
         popover::modal_glass("new-intern-dialog", viewport, card, 14.0)
@@ -3449,6 +3474,37 @@ impl Shell {
     }
 }
 
+#[cfg(test)]
+impl Shell {
+    /// New Intern filled in to run on Cloud, on an agent this workspace has.
+    pub(super) fn fill_cloud_intern_for_test(&mut self, name: &str, cx: &mut Context<Self>) {
+        self.open_new_intern(cx);
+        let page = self.intern_ui.page.as_mut().expect("the New Intern page");
+        page.cloud = true;
+        page.cloud_project = Some(serde_json::json!({"projectId": "p", "canCreate": true}));
+        page.inputs[0].update(cx, |input, cx| input.set_text(name, cx));
+        crate::settings::update(crate::settings::SavePolicy::Debounced, cx, |settings| {
+            settings.default_model = Some(zuse_protocol::presentation::DefaultModelSelection {
+                provider: zuse_protocol::HarnessId::Codex,
+                model: "gpt-6.1-sol".into(),
+                label: "gpt-6.1-sol".into(),
+                model_options: Default::default(),
+            });
+        });
+        let pickers = self.chat(cx).composer().read(cx).pickers().clone();
+        pickers.update(cx, |pickers, cx| {
+            // Read for this account first, so nothing replaces the offers.
+            pickers.prepare_cloud_intern(cx);
+            pickers.seed_cloud_offers_for_test(serde_json::json!([{
+                "id": "codex:c1", "agent": "codex", "name": "Codex",
+                "payer": {"kind": "connection", "connectionId": "c1", "owner": "personal"},
+                "models": [{"id": "gpt-6.1-sol", "label": "GPT-6.1 Sol"}],
+                "defaultModel": "gpt-6.1-sol"
+            }]));
+        });
+    }
+}
+
 /// The New Intern page driven the way a person fills it in, for the
 /// desktop release gate (`super::release_gate`).
 #[cfg(all(test, feature = "release-gate"))]
@@ -3511,6 +3567,10 @@ impl Shell {
                 "idle"
             },
         )
+    }
+    /// Why the server refused Create, as the dialog says it.
+    pub(super) fn gate_intern_refused(&self) -> Option<SharedString> {
+        self.intern_ui.page.as_ref()?.refused.clone()
     }
     /// Whether an Intern command is in flight.
     pub(super) fn gate_intern_pending(&self) -> bool {

@@ -36,6 +36,10 @@ pub(super) struct InternUi {
         std::collections::HashMap<String, (u32, u64, std::sync::Arc<crate::markdown::BlockTree>)>,
     documents_tick: u64,
     pub(super) issues: Option<Entity<zuse_viewport::intern_issues::IssuePanel>>,
+    /// Retry of a computer's failed set-up: the computer, its request's id
+    /// (kept until the server answers, so pressing again asks for the same
+    /// restart) and whether it is on its way.
+    setup_retry: Option<(String, String, bool)>,
     /// The issue surface's selection when it last notified. Only a change
     /// in it is the surface opening an issue; its other notifications (a
     /// hover, a sync, the click that opened a pull request) leave the active
@@ -651,6 +655,10 @@ impl Shell {
         if let Some(front) = self.front_chat(cx)
             && self.front_source(cx).read(cx).is_intern_chat(&front.chat)
         {
+            // A cloud Intern's computer has no new-chat page of its own.
+            if front.computer.starts_with(crate::computers::CLOUD_PREFIX) {
+                self.front_computer(crate::computers::LOCAL, cx);
+            }
             self.show_front(super::front_conversation::Front::Canvas, cx);
         }
     }
@@ -2430,6 +2438,7 @@ impl Shell {
                         .child(line),
                 )
             })
+            .children(self.intern_setup_issue(intern, computer, theme, cx))
             .when(!intern.config.purpose.trim().is_empty(), |d| {
                 d.child(
                     div()
@@ -2446,6 +2455,123 @@ impl Shell {
         // Issues and decisions waiting on the user are the Needs you section
         // of the shared issue surface below.
         view.into_any_element()
+    }
+
+    /// Why the Intern's computer couldn't be set up, in the computer menu's
+    /// words, with Retry for the Intern's owner while the server takes one.
+    fn intern_setup_issue(
+        &self,
+        intern: &Intern,
+        computer: Option<zuse_protocol::interns::ComputerStatus>,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if computer != Some(zuse_protocol::interns::ComputerStatus::Failed) {
+            return None;
+        }
+        let state = self.state.read(cx);
+        let row = state.cloud_intern_computers.get(&intern.id)?;
+        let (title, detail) = super::cloud_conversation::computer_issue(row)?;
+        let retry = state.owns_intern(&intern.id)
+            && super::cloud_conversation::setup_retry(serde_json::json!({}), "", row).is_some();
+        let sending = self
+            .intern_ui
+            .setup_retry
+            .as_ref()
+            .is_some_and(|(computer, _, sending)| *sending && row["workspaceId"] == **computer);
+        let id = intern.id.clone();
+        Some(
+            div()
+                .debug_selector(|| "intern-setup-issue".into())
+                .mt(px(10.))
+                .max_w(px(300.))
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(6.))
+                .text_center()
+                .text_size(crate::typography::ui_rems(12.5))
+                .line_height(crate::typography::ui_rems(18.0))
+                .child(div().text_color(theme.danger).child(title))
+                .child(div().text_color(theme.text_muted).child(detail))
+                .when(retry, |d| {
+                    d.child(
+                        crate::card::pill_button("intern-setup-retry", theme)
+                            .debug_selector(|| "intern-setup-retry".into())
+                            .when(sending, |button| button.opacity(0.5))
+                            .child("Retry")
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| this.retry_intern_setup(&id, cx)),
+                            ),
+                    )
+                })
+                .into_any_element(),
+        )
+    }
+
+    /// Set Intern `id`'s computer up again: the runtime restart its chat's
+    /// computer menu offers.
+    fn retry_intern_setup(&mut self, id: &str, cx: &mut Context<Self>) {
+        let state = self.state.read(cx);
+        let Some(row) = state.cloud_intern_computers.get(id) else {
+            return;
+        };
+        let Some(workspace) = row["workspaceId"].as_str().map(str::to_owned) else {
+            return;
+        };
+        let key = match &self.intern_ui.setup_retry {
+            Some((_, _, true)) => return,
+            Some((computer, key, false)) if *computer == workspace => key.clone(),
+            _ => uuid::Uuid::new_v4().to_string(),
+        };
+        let (subject, organization) = (
+            state.cloud_user_id().map(str::to_owned),
+            state.cloud_organization_id().map(str::to_owned),
+        );
+        let scope = serde_json::json!({"workspaceId": workspace,
+            "expectedAccountId": subject, "expectedOrganizationId": organization});
+        let (Some(engine), Some(params)) = (
+            state.engine().cloned(),
+            super::cloud_conversation::setup_retry(scope, &key, row),
+        ) else {
+            return;
+        };
+        self.intern_ui.setup_retry = Some((workspace.clone(), key.clone(), true));
+        let id = id.to_owned();
+        cx.spawn(async move |this, cx| {
+            let result = engine
+                .client()
+                .call(zuse_protocol::methods::CLOUD_RUNTIME_REPAIR, params)
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(value) => {
+                        this.intern_ui.setup_retry = None;
+                        // Shown at once; the next read of the list has it too.
+                        this.state.update(cx, |state, cx| {
+                            if state.cloud_user_id() == subject.as_deref()
+                                && let Some(row) = state.cloud_intern_computers.get_mut(&id)
+                                && row["workspaceId"] == *workspace
+                            {
+                                row["runtimeRepair"] = value["runtimeRepair"].clone();
+                                cx.notify();
+                            }
+                        });
+                    }
+                    Err(error) => {
+                        this.intern_ui.setup_retry = Some((workspace, key, false));
+                        this.show_notice(
+                            crate::toast::ToastKind::Error,
+                            format!("Couldn't restart the computer's setup. {error}"),
+                            cx,
+                        );
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
     }
 
     /// The repositories this Intern works in, as a quiet line of chips.
@@ -3841,6 +3967,11 @@ impl Shell {
         }
         self.set_route(Route::Chat, cx);
         self.with_chat(cx, |surface, cx| surface.open_chat(session, cx));
+        // Its saved copy shows now, not once its computer first answers,
+        // which without a network it never does.
+        if let Some(state) = self.computers.client_of(&key) {
+            AppState::show_saved_history_if_wanted(state, cx);
+        }
         true
     }
 
@@ -4056,7 +4187,9 @@ impl Shell {
             return;
         }
         let state = self.state.read(cx);
-        if state.cloud_user_id().is_none() {
+        // Until Interns are known to be on here, its chat would be refused
+        // and its computer left in front with no chat.
+        if state.cloud_user_id().is_none() || !state.interns_enabled(cx) {
             return;
         }
         // The Intern's own computer holds its coordinator; a thread's
@@ -4084,6 +4217,18 @@ impl Shell {
         };
         self.computers.saved.front = None;
         self.open_cloud_intern_chat(&chat, cx);
+    }
+
+    /// The chat saved in front is a cloud Intern's, and who is signed in
+    /// here has not arrived yet: no other chat is opened in its place.
+    pub(super) fn awaits_cloud_intern_front(&self, cx: &App) -> bool {
+        self.computers
+            .saved
+            .front
+            .as_ref()
+            .is_some_and(|front| front.computer.starts_with(crate::computers::CLOUD_PREFIX))
+            && zuse_viewport::cloud_gate::enabled()
+            && !self.state.read(cx).sign_in_known()
     }
 
     /// The cloud computer `target` names, as another computer in

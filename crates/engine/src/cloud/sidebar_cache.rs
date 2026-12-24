@@ -34,6 +34,7 @@ const WORKSPACE_FIELDS: &[&str] = &[
     "providerId",
     "updatedAt",
     "createdAt",
+    "lastMessageAt",
     "lastTeammateMessageAt",
     "rpcProtocol",
     "statusCode",
@@ -297,11 +298,12 @@ mod tests {
         );
         let v = snapshot_without(
             LIST,
-            &json!({"workspaces":[{"workspaceId":"w","state":"paused","agent":"codex","lastTeammateMessageAt":123,"agentConnectionId":"connection-secret","bootstrap":{"secret":"hidden"},"messages":["private text"]}]}),
+            &json!({"workspaces":[{"workspaceId":"w","state":"paused","agent":"codex","lastMessageAt":122,"lastTeammateMessageAt":123,"agentConnectionId":"connection-secret","bootstrap":{"secret":"hidden"},"messages":["private text"]}]}),
             &|_| false,
         );
         assert_eq!(v["workspaces"][0]["state"], "paused");
         assert_eq!(v["workspaces"][0]["agent"], "codex");
+        assert_eq!(v["workspaces"][0]["lastMessageAt"], 122);
         assert_eq!(v["workspaces"][0]["lastTeammateMessageAt"], 123);
         assert!(!v.to_string().contains("private text"));
         assert!(!v.to_string().contains("connection-secret"));

@@ -100,32 +100,41 @@ pub(super) fn create_in(gate: &mut Gate, purpose: &str, project: &str) -> Result
     shell.update(gate.cx, |shell, cx| shell.gate_create_intern(cx));
     gate.tick();
     let created = gate.wait("Create Intern finishes", Duration::from_secs(180), |gate| {
-        let (pending, page) = gate.cx.update(|_, cx| {
+        let (pending, page, open, refused) = gate.cx.update(|_, cx| {
             let shell = shell.read(cx);
-            (shell.gate_intern_pending(), shell.gate_intern_page(cx))
+            (
+                shell.gate_intern_pending(),
+                shell.gate_intern_page(cx),
+                shell.gate_intern_draft_id().is_some(),
+                shell.gate_intern_refused(),
+            )
         });
         let exists = gate.cx.update(|_, cx| {
             let state = state.read(cx);
             state.interns.iter().any(|z| z.id == id)
                 && state.cloud_intern_workspaces.contains_key(&id)
         });
-        if exists {
+        if exists && !open {
             return Ok(true);
         }
-        if !pending && gate.toasts.len() > toasts_before {
+        if !pending && (refused.is_some() || gate.toasts.len() > toasts_before) {
             return Ok(false);
         }
         Err(format!("New Intern: {page}"))
     })?;
-    // A refused Create leaves the form open with an error toast (today:
-    // "bad params: Select a cloud computer").
+    // A refused Create leaves the form open with the reason in it, or in a
+    // toast when it was refused before it was sent.
     if created {
         return Ok(id);
     }
     let page = gate.cx.update(|_, cx| shell.read(cx).gate_intern_page(cx));
+    let refused = gate.cx.update(|_, cx| shell.read(cx).gate_intern_refused());
     let failure = gate.failure(
         "Create makes the cloud Intern",
-        &format!("error toast {:?}; New Intern: {page}", gate.toasts.last()),
+        &format!(
+            "refused {refused:?}; error toast {:?}; New Intern: {page}",
+            gate.toasts.last()
+        ),
     );
     // The computer may exist even though Create failed: remove it.
     let mut params = gate.scope();

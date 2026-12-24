@@ -1483,6 +1483,77 @@ fn a_message_that_ended_without_running_stays_where_it_was_sent_with_its_reason(
     }
 }
 
+/// What Interns, their threads and computers send by themselves is no row, no
+/// failure and nothing Stop takes back; the server still counts it in line.
+#[gpui::test]
+fn a_message_nobody_wrote_is_not_shown_as_this_persons(cx: &mut gpui::TestAppContext) {
+    let from = |mut row: Value, origin: &str| {
+        row["origin"] = json!(origin);
+        row
+    };
+    for origin in ["report", "own-thread", "self-started"] {
+        let mut f = fixture(cx);
+        working(&f, cx, true);
+        let mut first = from(queued("hidden1", 5, 0), origin);
+        first["heldReason"] = json!("computer-asleep");
+        let ended = |id: &str, more: Value| from(record(id, "failed", 3, more), origin);
+        let rows = || {
+            vec![
+                ended("unrun", json!({"noticeOpen":true,"canRetry":true})),
+                ended("ran", json!({"noticeOpen":true,"startedAt":3})),
+                first.clone(),
+                queued("q1", 7, 1),
+                from(queued("hidden2", 8, 2), origin),
+                from(queued("q2", 9, 3), "a-later-origin"),
+            ]
+        };
+        f.window
+            .update(cx, |view, _, cx| view.read_cloud_messages(cx))
+            .unwrap();
+        f.read(cx, 9, rows());
+        let row = f
+            .window
+            .update(cx, |view, _, _| {
+                let ids: Vec<_> = view.queue.iter().map(|row| row["id"].clone()).collect();
+                assert_eq!(ids, ["q1", "q2"], "{origin}");
+                // The first in line says why they all wait.
+                assert_eq!(view.queue[0]["heldReason"], "computer-asleep");
+                assert!(view.cloud_unrun("unrun").is_none(), "{origin}");
+                assert!(!view.messages.iter().any(|it| it.id == "unrun"));
+                assert!(view.cloud_ended_badly().is_none(), "{origin}");
+                view.queue[0].clone()
+            })
+            .unwrap();
+        f.window
+            .update(cx, |view, _, cx| {
+                view.queue_action(QueueAction::Move, &row, Some(1), cx)
+            })
+            .unwrap();
+        assert_eq!(
+            f.act(cx, 9, rows())["act"],
+            json!({"verb":"move","toIndex":3,"revision":7})
+        );
+    }
+}
+
+/// Stop never cancels a report that is about to run, nor makes it a draft.
+#[gpui::test]
+fn stop_takes_back_only_what_this_person_sent(cx: &mut gpui::TestAppContext) {
+    for (origin, taken) in [("app", true), ("report", false)] {
+        let mut f = fixture(cx);
+        f.window
+            .update(cx, |view, _, cx| view.read_cloud_messages(cx))
+            .unwrap();
+        let waits = json!({"heldReason":"computer-asleep","intent":"run","origin":origin});
+        f.read(cx, 9, vec![record("next", "held", 9, waits)]);
+        f.window
+            .update(cx, |view, _, _| {
+                assert_eq!(view.cloud_can_take_back(), taken, "{origin}")
+            })
+            .unwrap();
+    }
+}
+
 #[gpui::test]
 fn a_message_being_edited_elsewhere_takes_every_act(cx: &mut gpui::TestAppContext) {
     let mut f = fixture(cx);

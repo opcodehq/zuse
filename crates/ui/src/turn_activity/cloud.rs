@@ -63,6 +63,57 @@ pub(crate) struct Report {
     pub since: Option<i64>,
 }
 
+/// The turn of `record`'s message ended without finishing.
+fn ended_early(record: &MessageRecord) -> bool {
+    use MessageState::{Cancelled, Failed, Interrupted};
+    matches!(record.state, Cancelled | Failed | Interrupted)
+}
+
+/// Whether the message `id` waits for no turn anymore: its record says that
+/// its turn ended early.
+pub(crate) fn given_up(records: &[MessageRecord], id: &str) -> bool {
+    let mut records = records.iter();
+    records.any(|record| record.message_id == id && ended_early(record))
+}
+
+/// `local` while its computer is cut off: its live session is what the
+/// computer said last, and stays "working" when a sleep ended the turn. The
+/// server's record of the message says that the turn is over. A turn that
+/// `Finished` can go on by itself in the background, so that one is over
+/// once the transcript shows its end.
+pub(crate) fn cut_off(
+    mut local: Local,
+    records: &[MessageRecord],
+    transcript: &[SessionMessageEntry],
+) -> Local {
+    let newest = records
+        .iter()
+        .filter(|record| !queued(record))
+        .max_by_key(|record| record.accepted_at);
+    let early = newest.is_some_and(ended_early);
+    let finished = newest.is_some_and(|record| {
+        record.state == MessageState::Finished
+            && turn_ended(transcript, &record.message_id, Some(&record.input.text))
+    });
+    // A send of this device in flight is its own fact, not the session's.
+    let running = matches!(
+        local.indicator,
+        Indicator::Working | Indicator::AwaitingInput
+    );
+    if (early || finished) && command(records, transcript).is_none() && local.send_started.is_none()
+    {
+        if running {
+            local.indicator = Indicator::None;
+        }
+        local.turn_started = None;
+        local.notice = None;
+        if early {
+            local.subagents = 0;
+        }
+    }
+    local
+}
+
 /// What a cloud chat's sources say right now.
 pub(crate) struct Facts<'a> {
     /// The computer's live session (and any send the app state holds), read
@@ -311,6 +362,33 @@ mod tests {
     }
     fn said(records: &[MessageRecord]) -> Option<(String, bool)> {
         command(records, &[]).map(|report| (report.label, report.busy))
+    }
+
+    /// A computer that is cut off said "working" last. A turn that finished
+    /// is over once its end is here, and one that went on by itself in the
+    /// background keeps its line and timer through a short drop.
+    #[test]
+    fn a_cut_off_computers_last_word_ends_with_its_turn() {
+        let live = Local {
+            indicator: Indicator::Working,
+            turn_started: chrono::DateTime::from_timestamp(5, 0),
+            ..Local::default()
+        };
+        let records = [record("m1", "Go", MessageState::Finished, 1)];
+        let mut rows = vec![message("m1", MessageRole::User, "Go", None)];
+        let read = |rows: &[SessionMessageEntry]| cut_off(live.clone(), &records, rows);
+        assert_eq!(read(&rows), live, "its end is not here yet");
+        let done = Some(MessageStatus::Complete);
+        rows.push(message("a", MessageRole::Assistant, "Done", done));
+        assert_eq!(read(&rows), Local::default());
+        let going = Some(MessageStatus::Streaming);
+        rows.push(message("b", MessageRole::Assistant, "More", going));
+        assert_eq!(read(&rows), live, "it went on by itself");
+        let next = [
+            records[0].clone(),
+            record("m2", "And this", MessageState::Started, 2),
+        ];
+        assert_eq!(cut_off(live.clone(), &next, &rows), live, "a newer turn");
     }
 
     /// The owner's "you are stuck?" report (#415): a message still on its way

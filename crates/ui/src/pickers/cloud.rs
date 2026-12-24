@@ -389,8 +389,24 @@ impl Pickers {
     /// The offers of the workspace a new launch would run in, as read.
     #[cfg(test)]
     pub(crate) fn seed_cloud_offers_for_test(&mut self, offers: Value) {
+        self.cloud.task = None;
         self.cloud.loaded = true;
-        self.cloud.context = json!({"taskWorkspaceId":"w","taskOffers":{"offers":offers}});
+        self.cloud.context = json!({
+            "taskWorkspaceId": "w", "taskOffers": {"offers": offers},
+            "commandAdmissionVersion": 2,
+            "computerCapabilities": {"providers": [{
+                "id": "boxd", "configured": true, "managedBaseReady": true,
+                "commandAdmissionVersion": 2, "preservesDisk": true, "preservesMemory": true,
+                "supportsSnapshots": true, "supportsDocker": false,
+                "sizes": [{"id": "default", "label": "Standard", "vcpus": 2,
+                    "memoryMib": 2048, "diskGib": 8}],
+                "unavailableReason": null,
+            }]},
+            "providerAgentCatalogs": {"boxd": {"providers": [{
+                "id": "codex", "name": "Codex", "defaultModel": "gpt-6.1-sol",
+                "models": [{"id": "gpt-6.1-sol", "label": "GPT-6.1 Sol"}],
+            }]}},
+        });
     }
     #[cfg(test)]
     pub(crate) fn seed_cloud_source_for_test(

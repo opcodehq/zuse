@@ -12,6 +12,22 @@ use crate::{
 use gpui::{Context, Entity, EventEmitter, Render, Task, div, prelude::*, px};
 pub(crate) use shared::{open_project, open_setup};
 
+/// Starts the part id of a message shown from the server's record of it.
+const RECORD_PART: &str = "record:";
+
+/// `rows` as the computer wrote them, without the messages that
+/// [`CloudHistory::record_rows`] shows from the server's records.
+pub(crate) fn computer_rows(
+    rows: &[zuse_model::SessionMessageEntry],
+) -> Vec<zuse_model::SessionMessageEntry> {
+    let from_record = |row: &zuse_model::SessionMessageEntry| {
+        let part = row.parts.first();
+        part.is_some_and(|part| part.id().starts_with(RECORD_PART))
+    };
+    let own = rows.iter().filter(|row| !from_record(row));
+    own.cloned().collect()
+}
+
 /// Whether a `CloudHistory` read found only that nothing is saved yet: a new
 /// conversation (a cloud Intern's coordinator while its computer starts).
 /// A live conversation shows that as starting, never as an error.
@@ -220,7 +236,11 @@ impl CloudHistory {
             | MessageState::Held
             | MessageState::Delivered
             | MessageState::Started => !crate::turn_activity::cloud::queued(record),
-            MessageState::Interrupted => record.notice_open,
+            // One that never ran stands where it was sent instead
+            // (`AppState::unrun`).
+            MessageState::Interrupted => {
+                record.notice_open && record.started_at.is_some() && !record.internal()
+            }
             _ => false,
         };
         // Every sent message still claims its transcript copy, oldest first,
@@ -258,7 +278,7 @@ impl CloudHistory {
                 id: id.into(),
                 role: zuse_model::MessageRole::User,
                 parts: vec![zuse_model::MessagePart::Text {
-                    id: format!("record:{id}"),
+                    id: format!("{RECORD_PART}{id}"),
                     text: zuse_protocol::message_attachments::with_attachments(text, &refs),
                 }],
                 created_at: sent_at,
@@ -280,6 +300,8 @@ impl CloudHistory {
         let rows = Self::record_rows(&self.page_head, &self.records, self.page_rows.clone());
         self._state.update(cx, |state, cx| {
             state.apply_transcript(rows);
+            let chat = &self.page_head.session_id;
+            crate::composer::cloud::show_unrun(state, chat, &self.records);
             cx.notify();
         });
     }

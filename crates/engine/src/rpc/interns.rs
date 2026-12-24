@@ -5,9 +5,10 @@ use zuse_protocol::interns::InternAction;
 type Introduction = (String, zuse_doc::SessionCommandEntry);
 
 impl EngineRpc {
-    /// Provision through the account authority, then call the computer's
-    /// engine through the server's relay. Stable create and command
-    /// identities let retries repair a partial launch.
+    /// A new Intern is asked of the account authority, which answers at once:
+    /// its computer creates the Intern and its first turn when it starts, and
+    /// the Intern's page shows that start or its failure. Every other call
+    /// goes to the computer's engine through the server's relay.
     pub(super) async fn cloud_intern(
         &self,
         method: &str,
@@ -52,7 +53,7 @@ impl EngineRpc {
             .as_object_mut()
             .ok_or_else(|| RpcError::Failed("This Intern request is invalid.".into()))?;
         object.remove("targetDeviceId");
-        let (workspace, computer) = match target {
+        let workspace = match target {
             CloudInternTarget::Create(create) => {
                 if method != zuse_protocol::control::INTERN_COMMAND {
                     return Err(RpcError::Failed(
@@ -63,16 +64,13 @@ impl EngineRpc {
                 let result = crate::cloud::handle(&auth, methods::CLOUD_CREATE, create)
                     .await
                     .map_err(failed)?;
-                let (workspace, computer) = created_intern_computer(&result)?;
-                params["cloudInitialize"] = true.into();
-                (workspace, Some(computer))
+                return RpcReply::value(&accepted_intern(&params, &result)?);
             }
-            CloudInternTarget::Computer(workspace) => (workspace, None),
+            CloudInternTarget::Computer(workspace) => workspace,
         };
         // A cloud Intern lives on its own computer: deleting the Intern
         // deletes that computer, without waking it first.
-        if computer.is_none()
-            && method == zuse_protocol::control::INTERN_COMMAND
+        if method == zuse_protocol::control::INTERN_COMMAND
             && let Some(command) = zuse_protocol::interns::parse_command(params.clone())
                 .ok()
                 .filter(|command| matches!(command.action, InternAction::Delete))
@@ -112,9 +110,6 @@ impl EngineRpc {
         .map_err(failed)?;
         if value.is_object() {
             value["cloudWorkspaceId"] = serde_json::json!(workspace);
-            if let Some(computer) = computer {
-                value["cloudComputer"] = computer;
-            }
         }
         RpcReply::value(&value)
     }
@@ -960,21 +955,7 @@ impl EngineRpc {
 
 /// The Intern computer's launch, carrying the Intern itself: the server
 /// seals the command and the computer creates the Intern when it starts.
-/// `command` becomes that sealed command, so the request sent to the computer
-/// once it is up is the same one and returns the same Intern.
-/// The computer `cloud.create` made for a new Intern: its id and row.
-fn created_intern_computer(
-    reply: &serde_json::Value,
-) -> Result<(String, serde_json::Value), RpcError> {
-    let row = zuse_protocol::interns::created_computer(reply).ok_or_else(|| {
-        RpcError::Failed("The cloud computer for this Intern didn't start. Try again.".into())
-    })?;
-    Ok((
-        row["workspaceId"].as_str().unwrap_or_default().to_owned(),
-        row.clone(),
-    ))
-}
-
+/// `command` becomes that sealed command.
 fn cloud_create_request(
     command: &mut serde_json::Value,
     mut create: serde_json::Value,
@@ -1033,6 +1014,21 @@ fn cloud_create_request(
     create["pendingAttachments"] = serde_json::json!([]);
     create["idempotencyKey"] = serde_json::json!(key);
     Ok(create)
+}
+
+/// The answer for a new Intern the server accepted: the Intern `command` (the
+/// sealed one) makes, and the computer it makes it on.
+fn accepted_intern(
+    command: &serde_json::Value,
+    reply: &serde_json::Value,
+) -> Result<serde_json::Value, RpcError> {
+    let failed =
+        || RpcError::Failed("The cloud computer for this Intern didn't start. Try again.".into());
+    let row = zuse_protocol::interns::created_computer(reply).ok_or_else(failed)?;
+    let intern = zuse_protocol::interns::launch_placeholder(command).ok_or_else(failed)?;
+    let mut value = serde_json::to_value(intern).map_err(|e| RpcError::Failed(e.to_string()))?;
+    value["cloudWorkspaceId"] = row["workspaceId"].clone();
+    Ok(value)
 }
 
 fn sealed_id(sealed: &serde_json::Value) -> String {
@@ -1113,6 +1109,100 @@ mod tests {
         let mut delete = command.clone();
         delete["action"] = serde_json::json!({"type":"delete"});
         assert!(cloud_create_request(&mut delete, launch).is_err());
+    }
+
+    /// Create answers once the server has accepted the Intern, with the
+    /// Intern its computer will make, and never waits for that computer: one
+    /// that can't start held New Intern on "Creating…" for three minutes.
+    /// The same draft sent again asks for the same computer.
+    #[tokio::test]
+    async fn a_new_cloud_intern_is_answered_before_its_computer_starts() {
+        use axum::{Json, Router, routing::post};
+        type Seen = std::sync::Arc<std::sync::Mutex<Vec<serde_json::Value>>>;
+        let creates = Seen::default();
+        let seen = creates.clone();
+        // The computer never answers a call: only the create is served.
+        let app = Router::new().route(
+            "/v1/cloud/workspaces",
+            post(move |Json(body): Json<serde_json::Value>| {
+                seen.lock().unwrap().push(body);
+                async {
+                    Json(
+                        serde_json::json!({"workspace": {"workspaceId": "computer-1",
+                        "state": "provisioning", "desiredState": "ready"}}),
+                    )
+                }
+            }),
+        );
+        let app = app.fallback(|| std::future::pending::<()>());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        // SAFETY: each test runs in its own process, and nothing reads the
+        // environment at the same time.
+        unsafe {
+            std::env::set_var("ZUSE_CLOUD_API_URL", &origin);
+            std::env::set_var("ZUSE_ALLOW_LOOPBACK_ACCOUNT_HTTP", "1");
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let core = EngineCore::assemble_with_profile(
+            EngineProfile::local(dir.path()).unwrap(),
+            std::sync::Arc::new(HarnessRegistry::new()),
+            HarnessId::Mock,
+            None,
+        )
+        .unwrap();
+        let account = crate::account::Account::ephemeral_fixture(
+            "https://a.test",
+            "https://a.test",
+            "public",
+        )
+        .unwrap();
+        account.fixture_install("owner");
+        let mut rpc = (*core.rpc_service()).clone();
+        rpc.auth = Some(crate::auth::Auth::new(crate::auth::AuthConfig::new(
+            origin.as_str(),
+            dir.path(),
+        )));
+        rpc.account = Some(account);
+        let command = crate::interns::tests::command(
+            "captain",
+            "attempt",
+            InternAction::Create {
+                config: crate::interns::tests::config(),
+            },
+        );
+        let target = CloudInternTarget::create(serde_json::json!({"projectId": "repo",
+            "providerId": "boxd", "baseRef": "main", "agent": "codex", "model": "gpt-6.1-sol",
+            "idempotencyKey": "draft", "expectedAccountId": "owner",
+            "expectedOrganizationId": null}))
+        .unwrap();
+        for attempt in ["attempt-one", "attempt-two"] {
+            let mut params = serde_json::to_value(&command).unwrap();
+            params["commandId"] = attempt.into();
+            params["introduce"] = true.into();
+            target.clone().attach(&mut params, Some("owner"), None);
+            let reply = tokio::time::timeout(
+                std::time::Duration::from_secs(10),
+                rpc.cloud_intern(zuse_protocol::control::INTERN_COMMAND, params),
+            )
+            .await
+            .expect("Create waits for the computer")
+            .unwrap();
+            let RpcReply::Value(value) = reply else {
+                panic!("expected the Intern")
+            };
+            assert_eq!(value["cloudWorkspaceId"], "computer-1");
+            let intern: Intern = serde_json::from_value(value).unwrap();
+            assert_eq!(intern.id, "captain");
+            assert_eq!(
+                intern.coordinator_chat_id,
+                first_coordinator_chat("captain")
+            );
+        }
+        let creates = creates.lock().unwrap();
+        assert_eq!(creates.len(), 2);
+        assert_eq!(creates[0], creates[1], "one computer, however often sent");
     }
 
     #[tokio::test]

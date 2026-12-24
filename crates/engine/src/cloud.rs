@@ -43,18 +43,6 @@ use std::{
 };
 use zuse_model::cloud::{Head, Workspace};
 
-/// A catalog row adds activity relative to the signed-in workspace member.
-#[derive(serde::Deserialize, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-struct CatalogWorkspace {
-    #[serde(flatten)]
-    workspace: Workspace,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    last_teammate_message_at: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    agent_connection_id: Option<String>,
-}
-
 /// Keep HTTP status private until an authoritative route can give it domain meaning.
 /// A refusal from the cloud service: its HTTP status and the `error` code from its JSON
 /// body, when it gave one. A conflict keeps the server's error code: "busy" is only right
@@ -2847,37 +2835,37 @@ impl CloudApi {
                         &["v1", "cloud", "workspaces"],
                     )
                     .await?;
-                // One row this build can't read never hides the others.
-                let mut rows: Vec<CatalogWorkspace> = value["workspaces"]
+                // Each row goes on as the server sent it, so the app has every
+                // field of it; the engine reads only what it acts on.
+                let rows = value["workspaces"]
                     .as_array()
-                    .ok_or_else(|| anyhow::anyhow!("Invalid cloud workspace list."))?
-                    .iter()
-                    .filter_map(|row| match serde_json::from_value(row.clone()) {
-                        Ok(row) => Some(row),
+                    .ok_or_else(|| anyhow::anyhow!("Invalid cloud workspace list."))?;
+                let mut listed = Vec::with_capacity(rows.len());
+                for row in rows {
+                    // One row this build can't read never hides the others.
+                    let mut workspace: Workspace = match serde_json::from_value(row.clone()) {
+                        Ok(workspace) => workspace,
                         Err(error) => {
                             tracing::warn!(%error, "skipping an unreadable cloud workspace row");
-                            None
+                            continue;
                         }
-                    })
-                    .collect();
-                for row in &mut rows {
+                    };
+                    let mut row = row.clone();
                     if organization.is_none() {
-                        self.local_cleanup(&account, &mut row.workspace, false);
+                        self.local_cleanup(&account, &mut workspace, false);
+                        if let Some(cleanup) = &workspace.local_mirror_cleanup {
+                            row["localMirrorCleanup"] = serde_json::to_value(cleanup)?;
+                        }
+                    }
+                    // An Intern's computer is its Intern's, never a chat, even
+                    // from a server that ignores the chats-only ask.
+                    if workspace.rpc_protocol.as_deref() == Some("zuse-rpc-v1")
+                        && !zuse_protocol::interns::is_computer_row(&row)
+                    {
+                        listed.push(row);
                     }
                 }
-                // An Intern's computer is its Intern's, never a chat, even
-                // from a server that ignores the chats-only ask.
-                rows.retain(|row| {
-                    row.workspace.rpc_protocol.as_deref() == Some("zuse-rpc-v1")
-                        && !matches!(
-                            row.workspace.computer_purpose.as_deref(),
-                            Some(
-                                zuse_protocol::interns::COMPUTER_PURPOSE
-                                    | zuse_protocol::interns::legacy::COMPUTER_PURPOSE
-                            )
-                        )
-                });
-                json!({"accountId":account,"organizationId":organization,"apiOrigin":self.origin.as_str(),"workspaces":rows})
+                json!({"accountId":account,"organizationId":organization,"apiOrigin":self.origin.as_str(),"workspaces":listed})
             }
             zuse_protocol::methods::CLOUD_COMPUTER_RECREATION => {
                 self.computer_recreation(&token, &account, organization.as_deref(), &params)
@@ -5049,6 +5037,62 @@ mod etag_cache_tests {
             .unwrap();
         let after = client.call(LIST, saved).await.unwrap();
         assert_eq!(after["workspaces"][0]["title"], "Refreshed detail");
+        task.abort();
+    }
+
+    /// The app gets each listed row as the server sent it: a thread's bar
+    /// reads `turn`, and a field this build has no name for is there too.
+    #[tokio::test]
+    async fn a_listed_row_reaches_the_app_as_the_server_sent_it() {
+        let thread = json!({
+            "workspaceId": "thread", "chatId": "session", "initialSessionId": "session",
+            "branch": "feature", "state": "ready", "desiredState": "ready",
+            "statusCode": "ready", "revision": 7, "rpcProtocol": "zuse-rpc-v1",
+            "computerPurpose": "zapper-thread",
+            "zapperThread": {"zapperId": "seo", "coordinatorChatId": "seo-0",
+                "workerChatId": "worker-1", "name": "Audit"},
+            "turn": "running", "lastMessageAt": 1798105901004i64,
+            "agent": "claude", "model": "sonnet", "runtimeState": "online",
+            "addedByALaterServer": {"kept": [1, 2]}
+        });
+        let mut intern = thread.clone();
+        intern["workspaceId"] = json!("intern");
+        intern["computerPurpose"] = json!("zapper");
+        let mut old = thread.clone();
+        old["rpcProtocol"] = json!("another-protocol");
+        let rows = json!([thread, intern, old, {"workspaceId": "unreadable"}]);
+        let app = Router::new().route(
+            "/v1/cloud/workspaces",
+            get(move || {
+                let rows = rows.clone();
+                async move { axum::Json(json!({"workspaces": rows})) }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        // Each start of the app reads the list anew.
+        for _ in 0..2 {
+            let directory = tempfile::tempdir().unwrap();
+            let account = crate::account::Account::fixture_signed_in(
+                directory.path(),
+                crate::account::API_URL.into(),
+                "owner",
+            )
+            .for_workspace("team".into(), "member".into());
+            let auth = Auth::new(crate::auth::AuthConfig::new(&origin, directory.path()))
+                .with_account(Some(account));
+            let api = CloudApi::hosted(&origin).unwrap();
+            let client = zuse_rpc::memory_client(Arc::new(Controller(Arc::new(api), auth)));
+            let listed = client
+                .call(
+                    LIST,
+                    json!({"expectedAccountId":"owner","expectedOrganizationId":"team"}),
+                )
+                .await
+                .unwrap();
+            assert_eq!(listed["workspaces"], json!([thread]));
+        }
         task.abort();
     }
 

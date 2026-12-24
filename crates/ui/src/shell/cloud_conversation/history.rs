@@ -1,6 +1,6 @@
 //! Scoped saved pages never become the execution watch's delta baseline.
 use super::*;
-use zuse_model::{TranscriptBaseline, TranscriptFrame, cloud::Head};
+use zuse_model::{SessionMessageEntry, TranscriptBaseline, TranscriptFrame, cloud::Head};
 
 /// Capability failures are stable across RPC transports. Keep the original
 /// fixed 401/403 display errors compatible with controllers predating typed errors.
@@ -33,6 +33,27 @@ impl Projection {
         }
     }
 }
+/// A saved copy the chat takes in.
+pub(super) struct Accepted {
+    pub head: Head,
+    /// Its computer was replaced: what is on screen is another history.
+    pub replaced: bool,
+    /// It was saved before what is on screen, which stays; `head` holds it.
+    pub behind: bool,
+}
+/// `head` with the transcript `shown`.
+fn holding(head: &Head, shown: &[SessionMessageEntry]) -> Head {
+    let mut held = head.clone();
+    let same_start = matches!(&head.transcript.frame, TranscriptFrame::Reset { reset }
+        if reset.first().map(|row| &row.id) == shown.first().map(|row| &row.id));
+    if !same_start {
+        // A live transcript, which reaches back to the first message.
+        held.older_message_sequence = None;
+    }
+    held.transcript.replay_baseline = Some(TranscriptBaseline::capture(shown));
+    held.transcript.frame = TranscriptFrame::reset(shown);
+    held
+}
 #[derive(Default)]
 pub(super) struct State {
     pub head: Option<Head>,
@@ -52,49 +73,44 @@ impl State {
                     && head.cursor.version < old.cursor.version)
         })
     }
-    pub fn latest(&mut self, mut head: Head) -> Option<(Head, bool)> {
+    /// Take the server's saved copy `head`, unless a newer one was read
+    /// before. `shown` is the computer's transcript on screen, live or
+    /// saved: this is the one place that decides which of the two is newer.
+    pub fn latest(&mut self, mut head: Head, shown: &[SessionMessageEntry]) -> Option<Accepted> {
         if head.runtime_generation <= 0
             || head.cursor.epoch.is_empty()
             || head.cursor.version < 0
             || head.older_message_sequence.is_some_and(|n| n <= 0)
+            || self.stale(&head)
         {
             return None;
         }
-        if self
-            .head
-            .as_ref()
-            .is_some_and(|old| head.runtime_generation < old.runtime_generation)
-        {
-            return None;
-        }
-        let changed = self
+        let replaced = self
             .head
             .as_ref()
             .is_some_and(|old| Projection::of(old) != Projection::of(&head));
-        if let Some(old) = &self.head {
-            if !changed && head.cursor.version < old.cursor.version {
-                return None;
-            }
-            if !changed && self.retains_complete_live() && head.cursor.version == old.cursor.version
-            {
-                // The last acknowledged API cursor may predate a live stream.
-                // An equal-version replay cannot replace that retained snapshot.
-                head.transcript = old.transcript.clone();
-                head.older_message_sequence = old.older_message_sequence;
-            } else if !changed {
-                let contiguous = zuse_model::cloud::merge_loaded_prefix(old, &mut head);
-                if !contiguous {
-                    self.retained_live = None;
-                }
-            }
-        }
-        if changed {
+        let mut behind = false;
+        if replaced {
             self.older_read = None;
             self.live_floor = None;
             self.retained_live = None;
+        } else if let Some(old) = &self.head {
+            let held = holding(old, shown);
+            behind = matches!(&head.transcript.frame,
+                TranscriptFrame::Reset { reset } if zuse_model::cloud::precedes_shown(reset, shown));
+            if behind {
+                head.transcript = held.transcript;
+                head.older_message_sequence = held.older_message_sequence;
+            } else if !zuse_model::cloud::merge_loaded_prefix(&held, &mut head) {
+                self.retained_live = None;
+            }
         }
         self.head = Some(head.clone());
-        Some((head, changed))
+        Some(Accepted {
+            head,
+            replaced,
+            behind,
+        })
     }
     pub fn start_live(&mut self, revision: u64) {
         self.live_floor = Some(revision);
@@ -107,17 +123,6 @@ impl State {
                 .is_some_and(|floor| state.transcript_revision > floor)
         {
             self.retained_live = self.head.as_ref().map(Projection::of);
-        }
-    }
-    pub fn materialize_live(&mut self, state: &AppState) {
-        if !self.retains_complete_live() {
-            return;
-        }
-        if let Some(head) = &mut self.head {
-            let rows = state.transcript.clone();
-            head.transcript.replay_baseline = Some(TranscriptBaseline::capture(&rows));
-            head.transcript.frame = TranscriptFrame::Reset { reset: rows.into() };
-            head.older_message_sequence = None;
         }
     }
     pub fn retains_complete_live(&self) -> bool {
@@ -250,7 +255,7 @@ impl CloudConversation {
                 if !matches!(&head.transcript.frame, TranscriptFrame::Reset { .. }) {
                     return;
                 }
-                let Some((head, _)) = this.history.latest(head) else {
+                let Some(Accepted { head, .. }) = this.history.latest(head, &[]) else {
                     return;
                 };
                 this.history.provisional_painted = true;
@@ -320,7 +325,7 @@ impl CloudConversation {
                         && value["organizationId"].as_str() == target.organization.as_deref() => {
                         let accepted = serde_json::from_value::<Head>(value["head"].clone()).ok()
                             .and_then(|page| this.history.older(&expected,page).ok());
-                        if let Some(head) = accepted { this.project_saved_history(&head,cx); }
+                        if let Some(head) = accepted { this.project_saved_history(&head, false, cx); }
                         else { this.error = Some("Earlier history changed. Refresh this conversation before trying again.".into()); }
                     }
                     Ok(_) => this.revoke(cx),
@@ -331,7 +336,14 @@ impl CloudConversation {
         }));
         cx.notify();
     }
-    pub(super) fn project_saved_history(&mut self, head: &Head, cx: &mut Context<Self>) {
+    /// Show saved history. One `behind` what is on screen changes nothing
+    /// there but the messages the server's records add.
+    pub(super) fn project_saved_history(
+        &mut self,
+        head: &Head,
+        behind: bool,
+        cx: &mut Context<Self>,
+    ) {
         // Only a flowing live transcript outranks saved history. An attached
         // connection that is reconnecting (after a sleep, a lost network)
         // delivers nothing, and holding saved history back left finished
@@ -344,21 +356,24 @@ impl CloudConversation {
         // saved history's.
         let records = self.composer.read(cx).cloud_records().to_vec();
         self.state.update(cx, |state, cx| {
-            state.chats = head.conversations.clone();
-            if !state.chats.iter().any(|chat| chat.id == head.chat.id) {
-                state.chats.push(head.chat.clone());
+            if !behind {
+                state.chats = head.conversations.clone();
+                if !state.chats.iter().any(|chat| chat.id == head.chat.id) {
+                    state.chats.push(head.chat.clone());
+                }
+                state.selected_chat = Some(head.session_id.clone());
+                let _ = state.receive_transcript_update(head.transcript.clone(), cx);
             }
-            state.selected_chat = Some(head.session_id.clone());
-            let _ = state.receive_transcript_update(head.transcript.clone(), cx);
-            // This head already includes any verified retained live prefix.
-            // Higher API cursors update its tail; equal stale snapshots cannot.
-            // A message the server took that it lacks still gets an echo.
+            // A message the server took that the transcript lacks still
+            // shows, from its record.
             let rows = crate::cloud_history::CloudHistory::record_rows(
                 head,
                 &records,
-                state.transcript.clone(),
+                crate::cloud_history::computer_rows(&state.transcript),
             );
-            state.apply_transcript(rows);
+            if rows != state.transcript {
+                state.apply_transcript(rows);
+            }
             cx.notify();
         });
     }
@@ -525,7 +540,7 @@ mod tests {
     fn loading_the_earlier_page_shows_each_message_once() {
         let mut state = State::default();
         let first = chat(17..49, Some(16));
-        state.latest(first.clone()).unwrap();
+        state.latest(first.clone(), &[]).unwrap();
         let merged = state.older(&first, chat(1..17, None)).unwrap();
         let records = sent(1..49);
         let shown =
@@ -548,13 +563,43 @@ mod tests {
         // shows. One that is dealt with does not.
         let mut lost = record("lost", "is it up?", Interrupted, 70_000_000);
         lost.notice_open = true;
-        records.push(lost);
+        lost.started_at = Some(70_000_000);
+        // One that never ran stands where it was sent, not here
+        // (`AppState::unrun`), and nobody is asked about a report.
+        let mut unrun = lost.clone();
+        unrun.message_id = "unrun".into();
+        unrun.started_at = None;
+        let mut report = lost.clone();
+        report.message_id = "report".into();
+        report.origin = Some("report".into());
+        records.extend([lost, unrun, report]);
         records.push(record("dismissed", "never mind", Interrupted, 80_000_000));
         let shown = crate::cloud_history::CloudHistory::record_rows(&page, &records, rows(&page));
         let loaded = rows(&page);
         let mut expected = ids(&loaded);
         expected.extend(["running-now", "sent-later", "lost"]);
         assert_eq!(ids(&shown), expected);
+    }
+    /// A saved conversation that can only be read shows what never ran where
+    /// it was sent and why, with nothing to click, and no report of a thread.
+    #[test]
+    fn a_read_only_conversation_shows_what_never_ran() {
+        let page = chat(17..49, Some(16));
+        let mut state = crate::state::AppState::new();
+        state.selected_chat = Some("session".into());
+        state.apply_transcript(rows(&page));
+        let mut unrun = record("unrun", "is it up?", Interrupted, 30_000_000);
+        unrun.can_retry = true;
+        let mut report = unrun.clone();
+        report.message_id = "report".into();
+        report.origin = Some("report".into());
+        crate::composer::cloud::show_unrun(&mut state, "session", &[unrun, report]);
+        let shown: Vec<_> = state.unrun(true).iter().map(|it| it.id.clone()).collect();
+        assert_eq!(shown, ["unrun"]);
+        assert_eq!(state.message_notes.len(), 1);
+        let note = state.message_notes["unrun"].failed.clone().unwrap();
+        assert!(note.said.contains("Reference: "), "{}", note.said);
+        assert!(!note.can_retry && !note.open);
     }
     #[test]
     fn older_page_requires_same_projection_cursor_and_contiguous_unique_range() {
@@ -572,7 +617,7 @@ mod tests {
             "overlap",
         ] {
             let mut state = State::default();
-            state.latest(current.clone()).unwrap();
+            state.latest(current.clone(), &[]).unwrap();
             let mut bad = page.clone();
             let mut expected = current.clone();
             match mutation {
@@ -594,7 +639,7 @@ mod tests {
             assert_eq!(state.head.unwrap().older_message_sequence, Some(2));
         }
         let mut state = State::default();
-        state.latest(current.clone()).unwrap();
+        state.latest(current.clone(), &[]).unwrap();
         let merged = state.older(&current, page).unwrap();
         assert!(merged.older_message_sequence.is_none());
         let TranscriptFrame::Reset { reset } = merged.transcript.frame else {
@@ -610,18 +655,18 @@ mod tests {
         let mut state = State::default();
         let mut current = head(&["tail"], Some(2));
         current.runtime_generation = 2;
-        state.latest(current.clone()).unwrap();
+        state.latest(current.clone(), &[]).unwrap();
         let mut stale = current.clone();
         stale.runtime_generation = 1;
-        assert!(state.latest(stale).is_none());
+        assert!(state.latest(stale, &[]).is_none());
         let mut stale = current.clone();
         stale.cursor.version = 1;
-        assert!(state.latest(stale).is_none());
+        assert!(state.latest(stale, &[]).is_none());
         state.retained_live = Some(Projection::of(&current));
         let mut reset = current;
         reset.cursor.epoch = "new-epoch".into();
         reset.cursor.version = 0;
-        assert!(state.latest(reset).unwrap().1);
+        assert!(state.latest(reset, &[]).unwrap().replaced);
         assert!(!state.retains_complete_live());
     }
 }

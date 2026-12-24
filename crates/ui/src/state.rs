@@ -1354,7 +1354,7 @@ pub struct AppState {
     /// are never chats: the cloud sidebar never lists them.
     pub(crate) cloud_intern_computers: HashMap<String, serde_json::Value>,
     cloud_intern_watch: Option<Task<()>>,
-    cloud_intern_scope: Option<(String, Option<String>)>,
+    cloud_intern_scope: Option<foreground::WorkspaceKey>,
     /// The account's cloud Intern computers have been listed for the current
     /// scope at least once; until then the account may have cloud Interns
     /// this app has not seen yet.
@@ -1525,6 +1525,9 @@ pub struct AppState {
     /// records of its waiting messages); [`Self::queue`] adds the messages
     /// this app sent that it doesn't list yet.
     host_queue: Vec<zuse_doc::QueuedMessage>,
+    /// Those of its rows nobody wrote: delivered like the others, never
+    /// listed as this person's.
+    internal_queued: HashSet<String>,
     /// Cloud messages queued from this app, per chat, until the server's
     /// records know them (see [`OptimisticQueued`]).
     optimistic_queue: HashMap<String, Vec<OptimisticQueued>>,
@@ -1783,6 +1786,7 @@ impl AppState {
             transcript: Vec::new(),
             queue: Vec::new(),
             host_queue: Vec::new(),
+            internal_queued: HashSet::new(),
             optimistic_queue: HashMap::new(),
             message_notes: HashMap::new(),
             removed_queued: HashMap::new(),
@@ -2599,6 +2603,15 @@ impl AppState {
             .map(|id| format!("device:{id}"))
     }
 
+    /// Whether this computer's engine said who uses it and which account is
+    /// signed in (or that none is).
+    pub(crate) fn sign_in_known(&self) -> bool {
+        self.auth.is_some()
+            && self
+                .cloud_account()
+                .is_some_and(|status| status.get("user").is_some())
+    }
+
     pub fn interns_enabled(&self, cx: &gpui::App) -> bool {
         // A cloud conversation's state has no account of its own (and may
         // know its computer's device): the experiment is the signed-in
@@ -3017,9 +3030,7 @@ impl AppState {
     /// The cloud Interns shown belong to the open workspace; those of
     /// another one go. Everything that lists them goes through here.
     fn align_cloud_intern_scope(&mut self) -> bool {
-        let scope = self
-            .experiment_scope()
-            .map(|account| (account, self.cloud_organization_id().map(str::to_owned)));
+        let scope = self.workspace_key();
         if self.cloud_intern_scope == scope {
             return false;
         }
@@ -3062,10 +3073,7 @@ impl AppState {
             self.cloud_intern_watch = Some(cx.spawn(async move |this, cx| {
                 loop {
                     let Ok((scope, enabled)) = this.update(cx, |state, cx| {
-                        let scope = (
-                            state.experiment_scope(),
-                            state.cloud_organization_id().map(str::to_owned),
-                        );
+                        let scope = state.workspace_key();
                         if state.align_cloud_intern_scope() {
                             cx.notify();
                         }
@@ -3116,10 +3124,7 @@ impl AppState {
                             }
                         }
                         let _ = this.update(cx, |state, cx| {
-                            if (
-                                state.experiment_scope(),
-                                state.cloud_organization_id().map(str::to_owned),
-                            ) != scope
+                            if state.workspace_key() != scope
                                 || listed["accountId"].as_str() != state.cloud_user_id()
                                 || !state.interns_enabled(cx)
                             {
@@ -4297,14 +4302,18 @@ impl AppState {
     /// A send the host held for the next turn shows as its queue row, not
     /// as an echo: drop echoes (and the pending-send overlay) for queued ids.
     pub fn apply_queue(&mut self, items: Vec<zuse_doc::QueuedMessage>) {
-        self.host_queue_read(items, HashMap::new());
+        // A device's queue has no origins: the id and the header tell.
+        let internal = items.iter().filter(|row| is_internal_queued(row));
+        let internal = internal.map(|row| row.id.clone()).collect();
+        self.host_queue_read(items, HashMap::new(), internal);
     }
 
     /// [`Self::apply_queue`] for cloud chat `chat`, whose waiting messages
     /// are the server's records, in the order they will be sent.
     /// `message_ids` names the transcript message each row sends, by queue
     /// id: a row whose message is already in the transcript was sent and
-    /// isn't shown, whichever of the two arrives first. `recorded` says
+    /// isn't shown, whichever of the two arrives first. `internal` are the
+    /// rows whose record says nobody wrote them. `recorded` says
     /// whether the records know a message: one queued from this app then
     /// shows from its record alone. Nothing happens while another chat is
     /// selected.
@@ -4313,6 +4322,7 @@ impl AppState {
         chat: &str,
         items: Vec<zuse_doc::QueuedMessage>,
         message_ids: HashMap<String, String>,
+        internal: HashSet<String>,
         recorded: impl Fn(&str) -> bool,
     ) {
         if self.selected_chat.as_deref() != Some(chat) {
@@ -4321,15 +4331,37 @@ impl AppState {
         if let Some(rows) = self.optimistic_queue.get_mut(chat) {
             rows.retain(|row| !recorded(&row.message_id));
         }
-        self.host_queue_read(items, message_ids);
+        self.host_queue_read(items, message_ids, internal);
+    }
+
+    /// The messages of `released` that the queue of `chat` shows leave it for
+    /// the chat, in the queue's order, where each stands until the transcript
+    /// has it.
+    pub(crate) fn leave_queue_for_chat(&mut self, chat: &str, released: HashMap<String, String>) {
+        if self.selected_chat.as_deref() != Some(chat) {
+            return;
+        }
+        let rows = self.queue.iter().map(|row| row.id.clone());
+        let leaving: Vec<_> = rows
+            .filter(|id| !self.transcript.iter().any(|entry| entry.id == *id))
+            .filter_map(|id| Some((released.get(&id)?.clone(), id)))
+            .collect();
+        // Echoes that come back are sorted by their time, so each gets its own.
+        let now = chrono::Utc::now().timestamp_millis();
+        for (at, (text, id)) in (now..).zip(leaving) {
+            let echo = self.user_echo(&id, format!("text:{id}"), text, at);
+            self.push_echo(chat, echo);
+        }
     }
 
     fn host_queue_read(
         &mut self,
         items: Vec<zuse_doc::QueuedMessage>,
         message_ids: HashMap<String, String>,
+        internal: HashSet<String>,
     ) {
         self.queued_message_ids = message_ids;
+        self.internal_queued = internal;
         if let Some(chat_id) = self.selected_chat.as_deref() {
             if let Some(echoes) = self.echoes.get_mut(chat_id) {
                 let before = echoes.len();
@@ -4376,7 +4408,7 @@ impl AppState {
         // they are delivered as usual and never listed as the user's.
         let mut queue: Vec<_> = host
             .iter()
-            .filter(|row| !hidden(&row.id) && !is_internal_queued(row))
+            .filter(|row| !hidden(&row.id) && !self.internal_queued.contains(&row.id))
             .cloned()
             .collect();
         if let Some(chat) = self.selected_chat.as_deref()
@@ -4876,10 +4908,13 @@ impl AppState {
 
     /// The turn in `chat` completed (`last_completed_turn_at`, set only for
     /// a turn that finished, never for Stop or a failure) under
-    /// [`REPLY_LANDING_MS`] ago, and the chat in front shows no reply to its
-    /// newest message yet. Its working line stays until the reply is drawn
+    /// [`REPLY_LANDING_MS`] ago, and the chat in front does not have all of
+    /// its reply (`last_completed_turn` is the reply's id) nor any answer to
+    /// the newest message. Its working line stays until the reply is drawn
     /// (ZAP-48): a relayed computer's session row settles before its
     /// transcript frame lands, and the line used to vanish for seconds.
+    /// A turn whose reply is here says nothing about a message sent after
+    /// it: one that was stopped or cut off is not on its way.
     pub(crate) fn reply_landing(&self, chat: &str, now: DateTime<Utc>) -> bool {
         if self.selected_chat.as_deref() != Some(chat) {
             return false;
@@ -4893,17 +4928,23 @@ impl AppState {
         let Some(completed) = session.last_completed_turn_at else {
             return false;
         };
+        let here = self.transcript.iter().rev().any(|entry| {
+            session.last_completed_turn.as_deref() == Some(entry.id.as_str())
+                && entry.status != Some(zuse_model::MessageStatus::Streaming)
+        });
         // A host clock ahead of this one counts as just now.
         let age = now
             .signed_duration_since(completed)
             .num_milliseconds()
             .max(0);
-        age < REPLY_LANDING_MS && !reply_drawn(&self.transcript)
+        age < REPLY_LANDING_MS && !here && !reply_drawn(&self.transcript)
     }
 
     /// The newest message in `chat` (the chat in front) was sent under
     /// [`REPLY_AWAIT_MS`] ago and its host has not reported anything since:
-    /// no turn yet, none completed, no Stop, no failure. A turn is about to
+    /// no turn yet, none completed, no Stop, no failure, and no message of
+    /// the agent that ended (an error is no reply, but it is the end). A
+    /// turn is about to
     /// run for it, so the working line and Stop show from the moment it is
     /// sent until the session takes over, never an empty pane (ZAP-48,
     /// 2026-12-21: a team cloud Intern showed only the bubble for seconds).
@@ -4911,9 +4952,13 @@ impl AppState {
         if self.selected_chat.as_deref() != Some(chat) {
             return false;
         }
-        let Some(asked) = self.newest_unanswered_at() else {
+        let Some(newest) = self.newest_unanswered() else {
             return false;
         };
+        if crate::turn_activity::cloud::turn_ended(&self.transcript, &newest.id, None) {
+            return false;
+        }
+        let asked = newest.created_at;
         let age = now.timestamp_millis() - asked;
         if !(0..REPLY_AWAIT_MS).contains(&age.max(0)) || asked <= 0 {
             return false;
@@ -4927,16 +4972,15 @@ impl AppState {
         })
     }
 
-    /// When the chat in front's newest message with no reply drawn was sent:
+    /// The chat in front's newest message with no reply drawn:
     /// a message shown before its host confirmed it (an echo), else the
     /// transcript's newest user message when nothing answers it yet.
-    fn newest_unanswered_at(&self) -> Option<i64> {
+    pub(crate) fn newest_unanswered(&self) -> Option<&SessionMessageEntry> {
         let echo = self
             .pending_echoes()
             .iter()
             .filter(|entry| entry.role == zuse_model::MessageRole::User)
-            .map(|entry| entry.created_at)
-            .max();
+            .max_by_key(|entry| entry.created_at);
         echo.or_else(|| {
             if reply_drawn(&self.transcript) {
                 return None;
@@ -4945,7 +4989,6 @@ impl AppState {
                 .iter()
                 .rev()
                 .find(|entry| entry.role == zuse_model::MessageRole::User)
-                .map(|entry| entry.created_at)
         })
     }
 
@@ -5036,8 +5079,8 @@ impl AppState {
                 .map(|at| at + chrono::TimeDelta::milliseconds(REPLY_LANDING_MS))
         });
         let awaited = self
-            .newest_unanswered_at()
-            .and_then(|at| DateTime::<Utc>::from_timestamp_millis(at + REPLY_AWAIT_MS));
+            .newest_unanswered()
+            .and_then(|it| DateTime::from_timestamp_millis(it.created_at + REPLY_AWAIT_MS));
         stale
             .chain(offline)
             .chain(grace)
@@ -7870,8 +7913,9 @@ fn watches_queue(handle: &EngineHandle) -> bool {
             .supports(zuse_protocol::capabilities::MESSAGE_QUEUE_V1)
 }
 
-/// A queued row an Intern delivers by itself, such as a worker thread's report
-/// or a coordinator wake, rather than one a person typed.
+/// A row of a device's own queue an Intern delivers by itself, such as a
+/// worker thread's report or a coordinator wake, rather than one a person
+/// typed. A cloud chat's records say it themselves (`MessageRecord::internal`).
 fn is_internal_queued(row: &zuse_doc::QueuedMessage) -> bool {
     zuse_protocol::presentation::intern_message::is_internal_delivery(&row.id, &row.text)
 }
@@ -9043,6 +9087,53 @@ mod tests {
         assert!(!state.reply_landing("c", now), "drawn");
     }
 
+    /// Release gate flow 25: an answered turn, then a message stopped before
+    /// the agent said anything. The line goes when the stop arrives; the
+    /// answer before it says nothing about the newer message.
+    #[test]
+    fn a_stopped_message_is_not_the_turn_completed_before_it() {
+        let now = Utc::now();
+        let mut state = AppState::new();
+        state.selected_chat = Some("c".into());
+        let mut answer = user_entry("answer");
+        answer.role = zuse_doc::MessageRole::Assistant;
+        answer.status = Some(zuse_doc::MessageStatus::Complete);
+        answer.parts = vec![zuse_model::MessagePart::Text {
+            id: "t0".into(),
+            text: "Here it is.".into(),
+        }];
+        state.transcript = vec![user_entry("asked"), answer, user_entry("stopped")];
+        let session = |completed: &str| zuse_protocol::Session {
+            last_completed_turn_automatic: false,
+            last_completed_turn_at: Some(now),
+            last_urgent_at: None,
+            last_completed_turn: Some(completed.into()),
+            running_subagents: 0,
+            awaiting_input: None,
+            background_tasks: Vec::new(),
+            notice: None,
+            prompt_suggestion: None,
+            chat_id: "c".into(),
+            device_id: "dev".into(),
+            status: zuse_protocol::SessionStatus::Idle,
+            started_at: None,
+            updated_at: now,
+        };
+        state.sessions = vec![session("answer")];
+        assert!(!state.reply_landing("c", now), "stopped");
+        // The newer message's own turn completed and its reply is still on
+        // its way: no gap (ZAP-48), also once an empty start of it is here.
+        state.sessions = vec![session("reply")];
+        assert!(state.reply_landing("c", now), "on its way");
+        let mut reply = user_entry("reply");
+        reply.role = zuse_doc::MessageRole::Assistant;
+        reply.status = Some(zuse_doc::MessageStatus::Streaming);
+        state.transcript.push(reply);
+        assert!(state.reply_landing("c", now), "only its start is here");
+        state.transcript[3].status = Some(zuse_doc::MessageStatus::Complete);
+        assert!(!state.reply_landing("c", now), "all of it is here");
+    }
+
     fn user_entry(id: &str) -> SessionMessageEntry {
         SessionMessageEntry {
             id: id.into(),
@@ -9480,7 +9571,7 @@ mod tests {
         state.push_optimistic_queued("session", optimistic("first", "first"));
         assert_eq!(queue_ids(&state), vec!["first"]);
         // A read of the records from before it was accepted keeps it.
-        state.apply_cloud_queue("session", vec![], HashMap::new(), nothing);
+        state.apply_cloud_queue("session", vec![], HashMap::new(), HashSet::new(), nothing);
         assert_eq!(queue_ids(&state), vec!["first"]);
         let waiting =
             |ids: &[&str]| -> Vec<_> { ids.iter().map(|id| queued_row(id, id)).collect() };
@@ -9488,6 +9579,7 @@ mod tests {
             "session",
             waiting(&["first", "yo"]),
             message_ids(&["first", "yo"]),
+            HashSet::new(),
             |message| ["message-first", "message-yo"].contains(&message),
         );
         assert_eq!(queue_ids(&state), vec!["first", "yo"]);
@@ -9500,6 +9592,7 @@ mod tests {
             "session",
             waiting(&["yo"]),
             message_ids(&["yo"]),
+            HashSet::new(),
             |message| ["message-first", "message-yo"].contains(&message),
         );
         assert_eq!(queue_ids(&state), vec!["yo", "third"]);
@@ -9509,11 +9602,12 @@ mod tests {
             "session",
             waiting(&["yo"]),
             message_ids(&["yo"]),
+            HashSet::new(),
             |message| ["message-yo", "message-third"].contains(&message),
         );
         assert_eq!(queue_ids(&state), vec!["yo"]);
         // Another chat's records never touch this queue.
-        state.apply_cloud_queue("other", vec![], HashMap::new(), nothing);
+        state.apply_cloud_queue("other", vec![], HashMap::new(), HashSet::new(), nothing);
         assert_eq!(queue_ids(&state), vec!["yo"]);
     }
 
@@ -9570,6 +9664,7 @@ mod tests {
             "zapper-ded8f0df-0",
             rows(),
             message_ids(&["mine", "wake", "zapper-report-4f2a", "teammate"]),
+            ["wake", "zapper-report-4f2a"].map(String::from).into(),
             |_| true,
         );
         assert_eq!(queue_ids(&state), vec!["mine", "teammate"]);
@@ -9591,11 +9686,18 @@ mod tests {
         // The read that no longer lists it first, then the chat.
         let mut state = AppState::new();
         state.selected_chat = Some("session".into());
-        state.apply_cloud_queue("session", rows(), message_ids(&["a", "b", "c"]), |_| true);
+        state.apply_cloud_queue(
+            "session",
+            rows(),
+            message_ids(&["a", "b", "c"]),
+            HashSet::new(),
+            |_| true,
+        );
         state.apply_cloud_queue(
             "session",
             rows()[1..].to_vec(),
             message_ids(&["b", "c"]),
+            HashSet::new(),
             |_| true,
         );
         assert_eq!(queue_ids(&state), vec!["b", "c"]);
@@ -9604,16 +9706,29 @@ mod tests {
         // The chat first, then the read.
         let mut state = AppState::new();
         state.selected_chat = Some("session".into());
-        state.apply_cloud_queue("session", rows(), message_ids(&["a", "b", "c"]), |_| true);
+        state.apply_cloud_queue(
+            "session",
+            rows(),
+            message_ids(&["a", "b", "c"]),
+            HashSet::new(),
+            |_| true,
+        );
         state.apply_transcript(vec![user_entry("message-a")]);
         assert_eq!(queue_ids(&state), vec!["b", "c"]);
         // Records read before the message ran still list it: it stays out.
-        state.apply_cloud_queue("session", rows(), message_ids(&["a", "b", "c"]), |_| true);
+        state.apply_cloud_queue(
+            "session",
+            rows(),
+            message_ids(&["a", "b", "c"]),
+            HashSet::new(),
+            |_| true,
+        );
         assert_eq!(queue_ids(&state), vec!["b", "c"]);
         state.apply_cloud_queue(
             "session",
             rows()[1..].to_vec(),
             message_ids(&["b", "c"]),
+            HashSet::new(),
             |_| true,
         );
         assert_eq!(queue_ids(&state), vec!["b", "c"]);
@@ -9632,6 +9747,7 @@ mod tests {
             "one",
             vec![queued_row("one-a", "a")],
             message_ids(&["one-a"]),
+            HashSet::new(),
             |_| true,
         );
         state.apply_transcript(vec![user_entry("message-one-a")]);
@@ -9644,6 +9760,7 @@ mod tests {
             "two",
             vec![queued_row("two-a", "a")],
             message_ids(&["two-a"]),
+            HashSet::new(),
             |message| message == "message-two-a",
         );
         assert_eq!(queue_ids(&state), vec!["two-a"]);

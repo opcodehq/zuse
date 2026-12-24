@@ -241,6 +241,7 @@ fn ended_badly(record: &MessageRecord) -> bool {
         record.state,
         MessageState::Failed | MessageState::Interrupted
     ) && !record.settled()
+        && !record.internal()
 }
 /// Why it ended, in the desktop's words. Retry is only named where the
 /// server takes one.
@@ -305,6 +306,13 @@ fn turn_ended(messages: &[SessionMessageEntry], message: &str) -> bool {
 /// while it waits for its computer, and is never a queue row.
 fn queued(record: &MessageRecord) -> bool {
     record.state == MessageState::Held && record.intent == Intent::Queue
+}
+/// The queue in the order it is sent, as the server counts it: also what
+/// nobody wrote ([`MessageRecord::internal`]), which is never listed.
+fn waiting(records: &[MessageRecord]) -> Vec<&MessageRecord> {
+    let mut waiting: Vec<_> = records.iter().filter(|record| queued(record)).collect();
+    waiting.sort_by_key(|record| (record.position.unwrap_or(i64::MAX), record.accepted_at));
+    waiting
 }
 /// Whether a held message goes on without anybody doing anything about it:
 /// the reasons the shared code table classes as waiting, and the two the
@@ -786,6 +794,7 @@ impl WorkspaceView {
             let waiting = self.cloud_records_of_selection().iter().filter(|record| {
                 matches!(record.state, MessageState::Accepted | MessageState::Held)
                     && !queued(record)
+                    && !record.internal()
             });
             let record = waiting.max_by_key(|record| record.accepted_at)?;
             (!self.cloud_acting(&session)).then(|| (record.message_id.clone(), false))
@@ -908,10 +917,16 @@ impl WorkspaceView {
         }
         let verb = match action {
             QueueAction::Move => {
-                let Some(to_index) = position else {
+                let Some(position) = position else {
                     return;
                 };
-                Verb::Move { to_index }
+                // The server's place of the row that is listed there.
+                let shown = &self.queue[position]["id"];
+                let line = waiting(self.cloud_records_of_selection());
+                let place = line.iter().position(|it| *shown == *it.message_id);
+                Verb::Move {
+                    to_index: place.unwrap_or(position),
+                }
             }
             // Remove: a cancel whose draft is not kept.
             QueueAction::Remove => Verb::Cancel,
@@ -1131,14 +1146,16 @@ impl WorkspaceView {
             return;
         };
         if self.cloud.messages.session.as_deref() == Some(session.as_str()) {
-            let records = self.cloud.messages.records.iter();
-            let mut waiting = records.filter(|record| queued(record)).collect::<Vec<_>>();
-            waiting.sort_by_key(|record| (record.position.unwrap_or(i64::MAX), record.accepted_at));
-            self.queue = waiting
-                .into_iter()
-                .map(|record| {
+            let waiting = waiting(&self.cloud.messages.records);
+            // The first in line says why they all wait, listed or not.
+            let first = waiting.first().and_then(|it| it.held_reason.as_deref());
+            let listed = waiting.iter().filter(|record| !record.internal());
+            self.queue = listed
+                .enumerate()
+                .map(|(place, record)| {
                     let mut row = json!({"id":record.message_id,"text":record.input.text,"revision":record.revision,"attachments":file_paths(record)});
-                    if let Some(reason) = record.held_reason.as_deref() {
+                    let own = record.held_reason.as_deref();
+                    if let Some(reason) = if place == 0 { first } else { own } {
                         // An act wins over the edit an older app holds it
                         // for, so no gate blocks a row here.
                         row["heldReason"] = json!(reason);

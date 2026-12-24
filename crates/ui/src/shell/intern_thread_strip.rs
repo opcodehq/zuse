@@ -96,11 +96,27 @@ pub(super) fn intern_thread_entries(
             return (ThreadMark::NotStarted, None);
         };
         let activity = local.cloud_chat_activity(&row.workspace, cx);
-        (
-            thread_mark(false, Some(row.status(&activity)), true),
-            row.title.clone(),
-        )
+        let mark = match thread_mark(false, Some(row.status(&activity)), true) {
+            // Its last turn is over, but not finished.
+            ThreadMark::Done
+                if matches!(
+                    row.raw["lastTurn"]["state"].as_str(),
+                    Some("failed" | "interrupted")
+                ) =>
+            {
+                ThreadMark::Failed
+            }
+            mark => mark,
+        };
+        (mark, row.title.clone())
     })
+}
+
+/// The threads of `entries` whose turn is going, one that waits for an
+/// answer included: what the Background work row lists.
+fn working(mut entries: Vec<ThreadEntry>) -> Vec<ThreadEntry> {
+    entries.retain(|entry| matches!(entry.mark, ThreadMark::Working | ThreadMark::NeedsYou));
+    entries
 }
 
 impl ChatSurface {
@@ -113,7 +129,7 @@ impl ChatSurface {
         )
     }
 
-    /// The Intern's threads that are working right now, while its
+    /// The Intern's threads whose turn is going right now, while its
     /// coordinator is in front: what the composer's Background work row
     /// lists with its agents (see `Composer::background_work_pill`). A
     /// finished thread leaves it; the Threads tab and the sidebar keep
@@ -131,16 +147,13 @@ impl ChatSurface {
         else {
             return Vec::new();
         };
-        intern_thread_entries(
+        working(intern_thread_entries(
             intern,
             chats,
             self.local_state.read(cx),
             |chat| chats.chat_is_archived(chat),
             cx,
-        )
-        .into_iter()
-        .filter(|entry| entry.mark == ThreadMark::Working)
-        .collect()
+        ))
     }
 
     /// The Background work row asked to open a working thread: beside the
@@ -155,6 +168,24 @@ impl ChatSurface {
         self.defer_root(cx, move |shell, cx| {
             shell.open_intern_thread_beside(&thread, title, cx)
         });
+    }
+
+    /// The Intern's threads as its Threads tab lists them.
+    #[cfg(test)]
+    pub(super) fn gate_threads_tab(&self, cx: &App) -> Vec<(String, ThreadMark)> {
+        let conversation = self.conversation_state(cx);
+        let chats = conversation.read(cx);
+        chats
+            .selected_chat
+            .as_deref()
+            .and_then(|chat| chats.coordinator_for_chat(chat))
+            .map(|intern| {
+                intern_thread_entries(intern, chats, self.local_state.read(cx), |_| false, cx)
+            })
+            .unwrap_or_default()
+            .into_iter()
+            .map(|entry| (entry.chat_id, entry.mark))
+            .collect()
     }
 
     /// The threads above the composer right now, as `(thread chat, mark)`:
@@ -223,5 +254,64 @@ mod tests {
             ]
         );
         assert!(entries[0].name.contains("Fix sitemap") || entries[0].name.contains("Sitemap"));
+    }
+
+    /// A cloud Intern's thread, as the account lists its computer: ready
+    /// from the first seconds, with its turn. The bar above the composer has
+    /// it until the turn is over, waiting for an answer included, and the
+    /// Threads tab says the same. A turn that ended without finishing never
+    /// reads done.
+    #[gpui::test]
+    fn a_cloud_thread_is_at_work_until_its_listed_turn_ends(cx: &mut gpui::TestAppContext) {
+        let z = intern(serde_json::json!([{"chatId": "worker-1", "deviceId": "",
+            "spaceId": "", "objective": "Audit titles", "followups": 0}]));
+        let state = cx.new(|_| {
+            let mut state = AppState::new();
+            state.apply_cloud_account(serde_json::json!({"user":{"id":"owner"},"orgId":null}));
+            state
+                .cloud_intern_workspaces
+                .insert(z.id.clone(), "home".into());
+            state.interns = vec![z.clone()];
+            state
+        });
+        for (turn, last, mark, at_work) in [
+            (Some("running"), None, ThreadMark::Working, true),
+            (Some("waiting-input"), None, ThreadMark::NeedsYou, true),
+            (None, None, ThreadMark::Done, false),
+            (None, Some("finished"), ThreadMark::Done, false),
+            (None, Some("cancelled"), ThreadMark::Done, false),
+            (None, Some("another-word"), ThreadMark::Done, false),
+            (None, Some("failed"), ThreadMark::Failed, false),
+            (None, Some("interrupted"), ThreadMark::Failed, false),
+            // The last one ended so; the next one runs.
+            (Some("running"), Some("failed"), ThreadMark::Working, true),
+        ] {
+            let mut row = serde_json::json!({"workspaceId":"w1","projectId":"p","state":"ready",
+                "desiredState":"ready","createdAt":1,"updatedAt":2,
+                "computerPurpose":"zapper-thread",
+                "zapperThread":{"zapperId":"seo","coordinatorChatId":"intern-seo-0",
+                    "workerChatId":"worker-1","name":"Audit titles"}});
+            if let Some(turn) = turn {
+                row["turn"] = serde_json::json!(turn);
+            }
+            if let Some(last) = last {
+                row["lastTurn"] = serde_json::json!({"state": last});
+            }
+            state.update(cx, |state, cx| {
+                assert!(state.apply_cloud_sidebar_catalog(
+                    &serde_json::json!({"accountId":"owner","organizationId":null,
+                        "ownerId":"owner","projects":[]}),
+                    &serde_json::json!({"accountId":"owner","organizationId":null,
+                        "workspaces":[row]}),
+                    cx,
+                ));
+            });
+            state.read_with(cx, |state, cx| {
+                let entries = intern_thread_entries(&z, state, state, |_| false, cx);
+                assert_eq!(entries.len(), 1);
+                assert_eq!(entries[0].mark, mark, "{turn:?} {last:?}");
+                assert_eq!(!working(entries).is_empty(), at_work, "{turn:?} {last:?}");
+            });
+        }
     }
 }

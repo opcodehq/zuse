@@ -4251,8 +4251,9 @@ impl Shell {
             }
         }
         // Boot landing: the most recent session once the first chats frame
-        // syncs (manual selection wins).
-        if !self.workspace_switch_landing {
+        // syncs (manual selection wins, and so does a cloud Intern saved in
+        // front).
+        if !self.workspace_switch_landing && !self.awaits_cloud_intern_front(cx) {
             self.boot_select_chat(cx);
         }
         // Heal a dangling sidebar filter (space deleted, possibly elsewhere):
@@ -14874,11 +14875,17 @@ impl ChatSurface {
         let intern_coordinator = self.front_is_intern_coordinator(cx);
         // The same answer the transcript's bottom clearance reads.
         let show_composer = self.shows_session_composer(cx);
+        // A chat never names its computer's sleep. Only a window opened on a
+        // cloud computer itself, with nothing of it loaded, offers Wake.
         let sleeping_without_composer = (!show_composer)
             .then(|| {
-                let client = self.source().client(cx);
-                crate::composer::tray::saved_history_failed_row(&client, cx)
-                    .or_else(|| crate::composer::tray::sleeping_computer_row(&client, cx))
+                let source = self.source();
+                let client = source.client(cx);
+                crate::composer::tray::saved_history_failed_row(&client, cx).or_else(|| {
+                    (source.remote().is_none() && !has_selection)
+                        .then(|| crate::composer::tray::sleeping_computer_row(&client, cx))
+                        .flatten()
+                })
             })
             .flatten();
         let transcript_geometry_ready = bottom_stack_measurement_matches(

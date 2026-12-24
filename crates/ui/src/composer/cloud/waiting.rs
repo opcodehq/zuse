@@ -13,16 +13,29 @@
 //!
 //! A record placed to run (intent `run`) is never a row, also while it waits
 //! for its computer: it shows as the chat's working line alone.
+use super::sending::with_file_names;
 use super::*;
 use crate::turn_activity::cloud::queued;
 use zuse_doc::QueuedMessage;
-use zuse_protocol::messages::{MessageRecord, held};
+use zuse_protocol::messages::{MessageRecord, MessageState, held};
 
 /// The records that wait in the queue, in the order they will be sent.
 pub(in crate::composer) fn waiting(records: &[MessageRecord]) -> Vec<&MessageRecord> {
     let mut waiting: Vec<_> = records.iter().filter(|record| queued(record)).collect();
     waiting.sort_by_key(|record| (record.position, record.accepted_at));
     waiting
+}
+
+/// Whether a message that waited belongs in the chat now: the server took it
+/// out of the queue to run it. One that ended without running has its row
+/// from [`AppState::set_unrun`].
+fn released(record: &MessageRecord) -> bool {
+    use MessageState::{Accepted, Delivered, Finished, Held, Started};
+    let runs = matches!(
+        record.state,
+        Accepted | Held | Delivered | Started | Finished
+    );
+    !queued(record) && !record.internal() && (runs || record.started_at.is_some())
 }
 
 /// A waiting record as the queue's row.
@@ -91,6 +104,13 @@ impl Composer {
             .iter()
             .map(|record| (record.message_id.clone(), record.message_id.clone()))
             .collect();
+        let internal = waiting.iter().filter(|record| record.internal());
+        let internal = internal.map(|record| record.message_id.clone()).collect();
+        let released = records
+            .iter()
+            .filter(|record| released(record))
+            .map(|record| (record.message_id.clone(), with_file_names(record)))
+            .collect();
         let paused = self.cloud.sending.paused();
         let recorded: HashSet<&str> = records
             .iter()
@@ -99,7 +119,9 @@ impl Composer {
         self.state.update(cx, |state, cx| {
             let before = (state.queue.clone(), state.selected_queue_paused());
             state.set_queue_paused(chat, paused);
-            state.apply_cloud_queue(chat, rows, sends, |message| recorded.contains(message));
+            state.leave_queue_for_chat(chat, released);
+            let known = |message: &str| recorded.contains(message);
+            state.apply_cloud_queue(chat, rows, sends, internal, known);
             if before != (state.queue.clone(), state.selected_queue_paused()) {
                 cx.notify();
             }
@@ -110,7 +132,6 @@ impl Composer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use zuse_protocol::messages::MessageState;
 
     fn record(id: &str, state: MessageState) -> MessageRecord {
         serde_json::from_value(json!({
@@ -255,6 +276,134 @@ mod tests {
         }
     }
 
+    /// From Enter until its row in the chat, a queued message is on screen
+    /// once: in the queue, or in the chat before the transcript has it.
+    #[gpui::test]
+    fn a_queued_message_is_shown_once_in_every_state(cx: &mut gpui::TestAppContext) {
+        let shown = |chat: &Chat, id: &str, cx: &mut gpui::TestAppContext| {
+            chat.state.read_with(cx, |state, _| {
+                let queued = state.queue.iter().filter(|row| row.id == id).count();
+                let in_chat = state.transcript.iter().chain(state.pending_echoes());
+                let in_chat = in_chat.chain(state.unrun(false));
+                (queued, in_chat.filter(|entry| entry.id == id).count())
+            })
+        };
+        let earlier = |chat: &Chat, cx: &mut gpui::TestAppContext| {
+            chat.state.read_with(cx, |s, _| {
+                s.user_echo("earlier", "p".into(), "Hi".into(), 1)
+            })
+        };
+        // Its first read says it waits, or that it already left the queue.
+        for (waits, never_ran) in [(true, false), (false, false), (true, true)] {
+            let mut chat = Chat::new(cx);
+            let before = earlier(&chat, cx);
+            chat.state
+                .update(cx, |state, _| state.apply_transcript(vec![before.clone()]));
+            chat.queue("and this", cx);
+            let (request, message) = chat.handed_over(cx);
+            let id = message.submit.message_id;
+            assert_eq!(shown(&chat, &id, cx), (1, 0), "sent");
+            chat.take(&request, cx);
+            assert_eq!(shown(&chat, &id, cx), (1, 0), "taken");
+            if waits {
+                chat.records = vec![sent(&id, "held", Some(1), 3)];
+                chat.say(cx);
+                assert_eq!(shown(&chat, &id, cx), (1, 0), "waiting");
+            }
+            for (state, revision) in [("accepted", 4), ("held", 5), ("delivered", 6)] {
+                chat.records = vec![sent(&id, state, None, revision)];
+                chat.say(cx);
+                assert_eq!(shown(&chat, &id, cx), (0, 1), "{state}, {waits}");
+            }
+            if never_ran {
+                chat.records = vec![sent(&id, "failed", None, 7)];
+                chat.say(cx);
+                assert_eq!(shown(&chat, &id, cx), (0, 1), "failed");
+                continue;
+            }
+            chat.records = vec![sent(&id, "started", None, 7)];
+            chat.say(cx);
+            assert_eq!(shown(&chat, &id, cx), (0, 1), "started");
+            chat.state.update(cx, |state, _| {
+                let row = state.user_echo(&id, "p".into(), "and this".into(), 2);
+                state.apply_transcript(vec![before, row]);
+            });
+            assert_eq!(shown(&chat, &id, cx), (0, 1), "in the transcript");
+            chat.records = vec![sent(&id, "finished", None, 8)];
+            chat.say(cx);
+            assert_eq!(shown(&chat, &id, cx), (0, 1), "finished");
+        }
+    }
+
+    /// Messages that leave the queue in one update stand in the chat in the
+    /// queue's order, each once, and keep that order while the transcript
+    /// brings them one by one or a copy of it has none of them again.
+    #[gpui::test]
+    fn messages_released_together_keep_their_order_in_the_chat(cx: &mut gpui::TestAppContext) {
+        let shown = |chat: &Chat, cx: &mut gpui::TestAppContext| {
+            chat.state.read_with(cx, |state, _| {
+                assert!(state.queue.is_empty(), "nothing waits any more");
+                let entries = state.transcript.iter().chain(state.pending_echoes());
+                let entries = entries.map(|entry| entry.id.clone());
+                entries.collect::<Vec<_>>()
+            })
+        };
+        let mut chat = Chat::new(cx);
+        let entry = |chat: &Chat, id: &str, at: i64, cx: &mut gpui::TestAppContext| {
+            chat.state
+                .read_with(cx, |s, _| s.user_echo(id, "p".into(), "Hi".into(), at))
+        };
+        let earlier = entry(&chat, "earlier", 1, cx);
+        let first = entry(&chat, "first", 2, cx);
+        let second = entry(&chat, "second", 3, cx);
+        let show = |chat: &Chat, entries: Vec<_>, cx: &mut gpui::TestAppContext| {
+            chat.state
+                .update(cx, |state, _| state.apply_transcript(entries));
+        };
+        show(&chat, vec![earlier.clone()], cx);
+        // Written second, moved up to go first.
+        chat.records = vec![
+            sent("second", "held", Some(2), 1),
+            sent("first", "held", Some(1), 2),
+        ];
+        chat.say(cx);
+        let queued = chat.state.read_with(cx, |state, _| {
+            state
+                .queue
+                .iter()
+                .map(|row| row.id.clone())
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(queued, ["first", "second"]);
+        // Both go in one update; `second` joins the turn `first` starts.
+        chat.records = vec![
+            sent("second", "delivered", None, 3),
+            sent("first", "started", None, 4),
+        ];
+        chat.say(cx);
+        assert_eq!(shown(&chat, cx), ["earlier", "first", "second"], "released");
+        show(&chat, vec![earlier.clone(), first.clone()], cx);
+        assert_eq!(shown(&chat, cx), ["earlier", "first", "second"], "one came");
+        show(&chat, vec![earlier.clone()], cx);
+        assert_eq!(
+            shown(&chat, cx),
+            ["earlier", "first", "second"],
+            "older copy"
+        );
+        show(&chat, vec![earlier, first, second], cx);
+        assert_eq!(
+            shown(&chat, cx),
+            ["earlier", "first", "second"],
+            "both came"
+        );
+        chat.say(cx);
+        assert_eq!(
+            shown(&chat, cx),
+            ["earlier", "first", "second"],
+            "read again"
+        );
+    }
+
     /// Send next, Move and Edit name the revision of the record the row was
     /// read from: the newest one, never one kept from an earlier read.
     #[gpui::test]
@@ -320,6 +469,74 @@ mod tests {
         assert_eq!(act["params"]["act"]["verb"], "edit");
         assert_eq!(act["params"]["act"]["revision"], 12);
         assert_eq!(act["params"]["act"]["content"]["text"], "first, edited");
+    }
+
+    /// The queue leaves out what nobody wrote, by its origin alone: neither
+    /// its id nor its words decide.
+    #[gpui::test]
+    fn the_queue_leaves_out_what_nobody_wrote(cx: &mut gpui::TestAppContext) {
+        use zuse_protocol::messages::origin;
+        let header =
+            "[Message from Intern {\"internId\":\"i\",\"chatId\":\"c\",\"name\":\"Audit\"}]\n\n";
+        let mut chat = Chat::new(cx);
+        let waits = |id: &str, place: i64, origin: Option<&str>, text: &str| {
+            let mut record = sent(id, "held", Some(place), place);
+            record["input"]["text"] = json!(text);
+            if let Some(origin) = origin {
+                record["origin"] = json!(origin);
+            }
+            record
+        };
+        chat.records = vec![
+            waits("a", 1, Some(origin::REPORT), "a report"),
+            waits("b", 2, Some(origin::OWN_THREAD), "a follow-up"),
+            waits("c", 3, Some(origin::SELF_STARTED), "a check-in"),
+            waits("d", 4, Some(origin::APP), "typed"),
+            waits(
+                "e",
+                5,
+                Some(origin::THREAD),
+                &format!("{header}another agent"),
+            ),
+            waits("f", 6, Some("a-later-origin"), "unknown"),
+            waits("g", 7, None, "from an older server"),
+        ];
+        chat.say(cx);
+        let ids = chat.state.read_with(cx, |state, _| {
+            let ids = state.queue.iter().map(|row| row.id.clone());
+            ids.collect::<Vec<_>>()
+        });
+        assert_eq!(ids, ["d", "e", "f", "g"]);
+    }
+
+    /// The server counts a hidden report too: a move names its place for the
+    /// row that is shown there. The first in line says why they all wait, also
+    /// when it is not listed.
+    #[gpui::test]
+    fn a_hidden_report_keeps_its_place_in_the_line(cx: &mut gpui::TestAppContext) {
+        let mut chat = Chat::new(cx);
+        open(&chat, cx);
+        let mut first = sent("zapper-report-1", "held", Some(1), 1);
+        let mut between = sent("zapper-report-2", "held", Some(3), 3);
+        for report in [&mut first, &mut between] {
+            report["origin"] = json!("report");
+        }
+        first["heldReason"] = json!(held::COMPUTER_ASLEEP);
+        chat.records = vec![
+            first,
+            sent("one", "held", Some(2), 2),
+            between,
+            sent("two", "held", Some(4), 4),
+        ];
+        chat.say(cx);
+        assert_eq!(chat.queued(cx), ["one", "two"]);
+        let hold = chat.composer.read_with(cx, |c, _| c.cloud_queue_hold());
+        assert_eq!(hold, Some("Waiting: sends when the computer wakes"));
+        while chat.next(cx).is_some() {}
+        chat.composer.update(cx, |c, cx| c.move_queued(0, 1, cx));
+        let act = chat.asked(methods::ACT_ON_MESSAGE, cx);
+        assert_eq!(act["params"]["messageId"], "one");
+        assert_eq!(act["params"]["act"]["toIndex"], 3);
     }
 
     /// Send the one waiting message now, held for `reason`: the acts asked.

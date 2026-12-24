@@ -742,7 +742,8 @@ pub(crate) fn tray_quiet_action(
         .child(label)
 }
 
-/// Shared by the composer tray and a cloud window that has no composer yet.
+/// A window opened on a sleeping cloud computer, before anything of it is
+/// loaded. Never shown for a chat.
 pub(crate) fn sleeping_computer_row(
     state: &Entity<crate::state::AppState>,
     cx: &App,
@@ -1030,7 +1031,8 @@ pub(super) fn send_failure_detail(mut message: &str) -> &str {
     while let Some(detail) = message.strip_prefix("Couldn't send:") {
         message = detail.trim_start();
     }
-    message
+    // What went wrong underneath is for the open row and its copy button.
+    message.lines().next().unwrap_or_default()
 }
 
 impl Composer {

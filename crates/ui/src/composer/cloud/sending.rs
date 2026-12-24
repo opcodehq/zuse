@@ -551,9 +551,8 @@ impl Composer {
         let folder = draft_disk::folder_of(take);
         let handed = match (route, route.outbox_send(message), &folder) {
             (Route::Cloud(target), Some(send), Some(folder)) => {
-                let into = folder.clone();
-                let written = executor
-                    .spawn(async move { draft_disk::becomes_message(&into, send) })
+                let written = cx
+                    .update(|cx| draft_disk::becomes_message(folder, send, cx))
                     .await;
                 match written {
                     Ok(send) => crate::submit::hand_to_outbox(&target.controller, &executor, &send)
@@ -561,7 +560,7 @@ impl Composer {
                         .map(|()| Taken::default()),
                     Err(error) => {
                         tracing::error!(message_id = %message.id, %error, "a message could not be written before sending");
-                        Err("This message couldn't be saved on this device. Free up disk space, then send it again.".to_owned())
+                        Err(zuse_protocol::methods::outbox::unsaved(&error))
                     }
                 }
             }
@@ -575,9 +574,7 @@ impl Composer {
             }
             Err(reason) => {
                 if let Some(folder) = folder.filter(|_| route.is_cloud()) {
-                    executor
-                        .spawn(async move { draft_disk::stays_draft(&folder) })
-                        .await;
+                    cx.update(|cx| draft_disk::stays_draft(folder, cx)).await;
                 }
                 if this.upgrade().is_none() {
                     cx.update(|cx| draft_disk::left(take, cx));
@@ -887,7 +884,7 @@ impl Composer {
         let mut open: Vec<&MessageRecord> = sending
             .records
             .iter()
-            .filter(|record| record.notice_open)
+            .filter(|record| record.notice_open && !record.internal())
             .filter(|record| {
                 !sending
                     .settled
@@ -918,7 +915,7 @@ impl Composer {
         }
         let sent = sending.records.iter();
         let newest = sent
-            .filter(|record| !crate::turn_activity::cloud::queued(record))
+            .filter(|record| !crate::turn_activity::cloud::queued(record) && !record.internal())
             .max_by_key(|record| record.accepted_at)?;
         let open = self.cloud_notices().into_iter();
         open.rev()
@@ -945,21 +942,15 @@ impl Composer {
             let act = (id.clone(), record.attempt);
             let retried = self.cloud.sending.settled.get(&act) == Some(&true);
             let open = open.iter().any(|it| it.message_id == *id);
-            let never_ran = ended_unrun(record) && !retried;
+            let never_ran = asked_unrun(record) && !retried;
             if never_ran {
                 chat = Some(record.session_id.as_str());
                 unrun.push(record);
             } else if !open || Some(id) == over_composer {
                 continue;
             }
-            let title = notice_wording(record).title;
-            notes.entry(id.clone()).or_default().failed = Some(FailedNote {
-                said: format!("{title}.{}", outcome_tail(record)),
-                can_retry: open && record.can_retry,
-                open,
-            });
+            notes.entry(id.clone()).or_default().failed = Some(failed_note(record, open));
         }
-        unrun.sort_by_key(|record| record.accepted_at);
         let records = &self.cloud.sending.records;
         let again = |id: &str| {
             let mut records = records.iter();
@@ -970,12 +961,7 @@ impl Composer {
             state.message_notes = notes;
             let front = state.selected_chat.clone().unwrap_or_default();
             if chat.is_none_or(|chat| chat == front) {
-                let unrun = unrun.into_iter().map(|record| {
-                    let id = &record.message_id;
-                    let part = format!("text:{id}");
-                    state.user_echo(id, part, with_file_names(record), record.accepted_at)
-                });
-                let unrun = unrun.collect();
+                let unrun = unrun_rows(state, unrun);
                 changed |= state.set_unrun(&front, unrun, again);
             }
             if changed {
@@ -1264,9 +1250,58 @@ fn ended_unrun(record: &MessageRecord) -> bool {
     ) && record.started_at.is_none()
 }
 
+/// [`ended_unrun`], and a person is told so.
+fn asked_unrun(record: &MessageRecord) -> bool {
+    ended_unrun(record) && !record.internal()
+}
+
+/// What stands under a message that ended badly. `open` when it can still be
+/// retried or dismissed.
+fn failed_note(record: &MessageRecord, open: bool) -> FailedNote {
+    let title = notice_wording(record).title;
+    FailedNote {
+        said: format!("{title}.{}", outcome_tail(record)),
+        can_retry: open && record.can_retry,
+        open,
+    }
+}
+
+/// The messages that never ran as rows of the chat, in the order sent.
+fn unrun_rows(
+    state: &AppState,
+    mut unrun: Vec<&MessageRecord>,
+) -> Vec<zuse_model::SessionMessageEntry> {
+    unrun.sort_by_key(|record| record.accepted_at);
+    let rows = unrun.into_iter().map(|record| {
+        let id = &record.message_id;
+        let part = format!("text:{id}");
+        state.user_echo(id, part, with_file_names(record), record.accepted_at)
+    });
+    rows.collect()
+}
+
+/// A saved conversation that can only be read: its messages that never ran,
+/// each with why, and nothing to click.
+pub(crate) fn show_unrun(state: &mut AppState, chat: &str, records: &[MessageRecord]) {
+    let unrun: Vec<_> = records.iter().filter(|it| asked_unrun(it)).collect();
+    state.message_notes = unrun
+        .iter()
+        .map(|record| {
+            let failed = Some(failed_note(record, false));
+            let note = MessageNote {
+                failed,
+                ..MessageNote::default()
+            };
+            (record.message_id.clone(), note)
+        })
+        .collect();
+    let rows = unrun_rows(state, unrun);
+    state.set_unrun(chat, rows, |_| false);
+}
+
 /// What the person wrote, with the names of its files: their contents may be
 /// gone with the message.
-fn with_file_names(record: &MessageRecord) -> String {
+pub(super) fn with_file_names(record: &MessageRecord) -> String {
     let assets = record.input.attachments.iter();
     let on_computer = record.input.computer_files.iter();
     let on_computer = on_computer.filter_map(|path| path.rsplit('/').next());
