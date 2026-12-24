@@ -798,6 +798,48 @@ async fn a_stop_while_the_start_waits_for_the_server_ends_the_wait_and_launches_
     rig.close().await;
 }
 
+/// INVARIANT SILENT-13. What a Stop ends goes by the order in which the server
+/// took it and the message, whichever the computer is handed first.
+#[tokio::test]
+async fn a_stop_ends_by_the_servers_order_what_the_computer_gets_after_it() {
+    let rig = start_rig(start_taken).await;
+    rig.take_start.add_permits(8);
+    let cancel = CancellationToken::new();
+    let mailbox = tokio::spawn({
+        let (mailbox, authority, updates, cancel) = (
+            rig.mailbox.clone(),
+            rig.authority.clone(),
+            rig.updates.clone(),
+            cancel.clone(),
+        );
+        async move { mailbox.run(authority, updates, cancel).await }
+    });
+    let run = |id: &str, prompt: &str| json!({"commandId":id,"sessionId":"session","runtimeBinding":{"version":2,"policyRevision":1,"cwdRelative":".","attempt":1},"payload":{"kind":"run","messageId":format!("{id}-message"),"request":{"prompt":prompt,"harness":"codex","model":"fixture","cwd":".","sandbox":"workspace-write"}}});
+    rig.lease(run("first", "wait for exact stop"), 1);
+    rig.until("the first turn runs", |rig| rig.launches() == 1)
+        .await;
+    rig.lease(json!({"commandId":"stop","sessionId":"session","runtimeBinding":{"version":2,"policyRevision":1,"cwdRelative":".","interruptCommandId":"first","interruptMessageId":"first-message"},"payload":{"kind":"interrupt"}}), 3);
+    rig.until("the stop is taken", |rig| rig.acked("stop", "applied"))
+        .await;
+    for (id, prompt, place, end) in [
+        ("before", "sent before the stop", 2, "cancelled"),
+        ("after", "sent after the stop", 4, "completed"),
+    ] {
+        rig.lease(run(id, prompt), place);
+        rig.until("the message is over", |rig| {
+            rig.acked(id, "applied") && ["cancelled", "completed"].contains(&rig.held(id).as_str())
+        })
+        .await;
+        assert_eq!(rig.held(id), end, "{prompt}");
+    }
+    let asked: Vec<_> = rig.harness.requests.lock().unwrap().clone();
+    assert_eq!(asked.len(), 2, "ran the stopped message");
+    assert!(asked[1].prompt.ends_with("sent after the stop"));
+    cancel.cancel();
+    mailbox.await.unwrap().unwrap();
+    rig.close().await;
+}
+
 /// "Stopped" is only said when it is certain that the agent never got the
 /// message. One that entered the conversation's queue may have reached it:
 /// nothing is claimed, and its turn reports its own end.

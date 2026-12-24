@@ -111,6 +111,9 @@ impl crate::mailbox::Executor for EngineExecutor {
             fingerprint,
         )?)
     }
+    async fn place(&self, session: &str, command: &str, place: i64) -> Result<()> {
+        Ok(self.core.chat_runtime.place(session, command, place)?)
+    }
     async fn admit_native(
         &self,
         payload: &zuse_protocol::cloud_commands::CloudSessionCommand,

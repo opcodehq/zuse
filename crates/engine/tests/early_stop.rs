@@ -325,7 +325,10 @@ impl Rig {
         })
         .await
         .expect("the turn got that far");
-        let stop = self.core.sessions.stop_admitted_message(CHAT, message);
+        let stop = self
+            .core
+            .sessions
+            .stop_admitted_message(CHAT, message, None);
         stop.await.unwrap();
     }
     /// How the turn of `message` ended, once it has.
@@ -368,7 +371,7 @@ async fn a_stop_between_the_last_look_and_the_run_ends_the_turn() {
         .unwrap();
     rig.core
         .sessions
-        .stop_admitted_message(CHAT, "message-1")
+        .stop_admitted_message(CHAT, "message-1", None)
         .await
         .unwrap();
     release.send(()).unwrap();
@@ -415,7 +418,7 @@ async fn a_stop_never_hits_a_later_attempt_at_its_message() {
             .unwrap();
         rig.core
             .sessions
-            .stop_admitted_message(CHAT, "message-1")
+            .stop_admitted_message(CHAT, "message-1", None)
             .await
             .unwrap();
     }
@@ -438,7 +441,7 @@ async fn a_follow_up_a_stop_dropped_runs_when_it_is_sent_again() {
     runtime
         .bind_interrupt(CHAT, "stop", Some(("run-message-1", "message-1")))
         .unwrap();
-    let stop = rig.core.sessions.stop_admitted_message(CHAT, "message-1");
+    let stop = rig.core.sessions.stop_admitted_message(CHAT, "message-1", None);
     stop.await.unwrap();
     assert_eq!(rig.ended("message-1").await, State::Cancelled);
     assert_eq!(rig.ended("message-2").await, State::Cancelled);
@@ -538,7 +541,10 @@ async fn a_stop_while_a_running_agent_is_given_the_message_ends_it() {
     tokio::task::spawn_blocking(move || held.recv_timeout(Duration::from_secs(10)).unwrap())
         .await
         .unwrap();
-    let stop = rig.core.sessions.stop_admitted_message(CHAT, "message-2");
+    let stop = rig
+        .core
+        .sessions
+        .stop_admitted_message(CHAT, "message-2", None);
     stop.await.unwrap();
     release.send(()).unwrap();
     assert_eq!(rig.ended("message-2").await, State::Cancelled);
@@ -569,7 +575,9 @@ async fn a_late_stop_never_hits_the_next_message() {
     rig.send("message-2", SILENT).await;
     let sessions = &rig.core.sessions;
     for _ in 0..2 {
-        let stopped = sessions.stop_admitted_message(CHAT, "message-1").await;
+        let stopped = sessions
+            .stop_admitted_message(CHAT, "message-1", None)
+            .await;
         assert!(!stopped.unwrap());
     }
     assert_eq!(rig.told(), 0);

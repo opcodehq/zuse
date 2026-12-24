@@ -163,6 +163,11 @@ pub trait Executor: Send + Sync {
         fingerprint: &str,
         created_at: i64,
     ) -> Result<()>;
+    /// The place the server gave a command among this computer's, before it is
+    /// admitted.
+    async fn place(&self, _session: &str, _command: &str, _place: i64) -> Result<()> {
+        Ok(())
+    }
     /// Must durably admit to the canonical engine queue, retaining the command ID.
     async fn admit(&self, payload: &MessageSend, fingerprint: &str, created_at: i64) -> Result<()>;
     /// Run an Intern call the server relayed (see `intern_call`) and return
@@ -630,6 +635,13 @@ impl Mailbox {
                     return Ok(None);
                 }
                 let identity = execution_identity(&lease.command, self.organization.as_deref())?;
+                self.executor
+                    .place(
+                        &lease.command.session_id,
+                        &lease.command.command_id,
+                        lease.workspace_sequence,
+                    )
+                    .await?;
                 let admission =
                     self.admit_until_open(&payload, &identity, lease.command.created_at, lease);
                 let result = if self.canonical || !live {
