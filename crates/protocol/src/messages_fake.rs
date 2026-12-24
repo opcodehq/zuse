@@ -412,15 +412,6 @@ impl State {
             .and_then(|limit| limit.parse::<usize>().ok())
             .unwrap_or(MAX_READ)
             .clamp(1, MAX_READ);
-        fn finished(record: &MessageRecord) -> bool {
-            matches!(
-                record.state,
-                MessageState::Finished | MessageState::Cancelled
-            ) || (matches!(
-                record.state,
-                MessageState::Failed | MessageState::Interrupted
-            ) && !record.notice_open)
-        }
         let mut records: Vec<&MessageRecord> = self
             .messages
             .iter()
@@ -445,10 +436,10 @@ impl State {
                 revision = records.last().map_or(now, |record| record.revision);
             }
         } else if ids.is_none() {
-            let old = records.iter().filter(|record| finished(record)).count();
+            let old = records.iter().filter(|record| record.settled()).count();
             let mut skip = old.saturating_sub(RECENT_FINISHED);
             records.retain(|record| {
-                let dropped = finished(record) && skip > 0;
+                let dropped = record.settled() && skip > 0;
                 if dropped {
                     skip -= 1;
                 }
