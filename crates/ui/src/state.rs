@@ -4887,10 +4887,13 @@ impl AppState {
 
     /// The turn in `chat` completed (`last_completed_turn_at`, set only for
     /// a turn that finished, never for Stop or a failure) under
-    /// [`REPLY_LANDING_MS`] ago, and the chat in front shows no reply to its
-    /// newest message yet. Its working line stays until the reply is drawn
+    /// [`REPLY_LANDING_MS`] ago, and the chat in front does not have all of
+    /// its reply (`last_completed_turn` is the reply's id) nor any answer to
+    /// the newest message. Its working line stays until the reply is drawn
     /// (ZAP-48): a relayed computer's session row settles before its
     /// transcript frame lands, and the line used to vanish for seconds.
+    /// A turn whose reply is here says nothing about a message sent after
+    /// it: one that was stopped or cut off is not on its way.
     pub(crate) fn reply_landing(&self, chat: &str, now: DateTime<Utc>) -> bool {
         if self.selected_chat.as_deref() != Some(chat) {
             return false;
@@ -4904,17 +4907,23 @@ impl AppState {
         let Some(completed) = session.last_completed_turn_at else {
             return false;
         };
+        let here = self.transcript.iter().rev().any(|entry| {
+            session.last_completed_turn.as_deref() == Some(entry.id.as_str())
+                && entry.status != Some(zuse_model::MessageStatus::Streaming)
+        });
         // A host clock ahead of this one counts as just now.
         let age = now
             .signed_duration_since(completed)
             .num_milliseconds()
             .max(0);
-        age < REPLY_LANDING_MS && !reply_drawn(&self.transcript)
+        age < REPLY_LANDING_MS && !here && !reply_drawn(&self.transcript)
     }
 
     /// The newest message in `chat` (the chat in front) was sent under
     /// [`REPLY_AWAIT_MS`] ago and its host has not reported anything since:
-    /// no turn yet, none completed, no Stop, no failure. A turn is about to
+    /// no turn yet, none completed, no Stop, no failure, and no message of
+    /// the agent that ended (an error is no reply, but it is the end). A
+    /// turn is about to
     /// run for it, so the working line and Stop show from the moment it is
     /// sent until the session takes over, never an empty pane (ZAP-48,
     /// 2026-12-21: a team cloud Intern showed only the bubble for seconds).
@@ -4922,9 +4931,13 @@ impl AppState {
         if self.selected_chat.as_deref() != Some(chat) {
             return false;
         }
-        let Some(asked) = self.newest_unanswered_at() else {
+        let Some(newest) = self.newest_unanswered() else {
             return false;
         };
+        if crate::turn_activity::cloud::turn_ended(&self.transcript, &newest.id, None) {
+            return false;
+        }
+        let asked = newest.created_at;
         let age = now.timestamp_millis() - asked;
         if !(0..REPLY_AWAIT_MS).contains(&age.max(0)) || asked <= 0 {
             return false;
@@ -4938,16 +4951,15 @@ impl AppState {
         })
     }
 
-    /// When the chat in front's newest message with no reply drawn was sent:
+    /// The chat in front's newest message with no reply drawn:
     /// a message shown before its host confirmed it (an echo), else the
     /// transcript's newest user message when nothing answers it yet.
-    fn newest_unanswered_at(&self) -> Option<i64> {
+    pub(crate) fn newest_unanswered(&self) -> Option<&SessionMessageEntry> {
         let echo = self
             .pending_echoes()
             .iter()
             .filter(|entry| entry.role == zuse_model::MessageRole::User)
-            .map(|entry| entry.created_at)
-            .max();
+            .max_by_key(|entry| entry.created_at);
         echo.or_else(|| {
             if reply_drawn(&self.transcript) {
                 return None;
@@ -4956,7 +4968,6 @@ impl AppState {
                 .iter()
                 .rev()
                 .find(|entry| entry.role == zuse_model::MessageRole::User)
-                .map(|entry| entry.created_at)
         })
     }
 
@@ -5047,8 +5058,8 @@ impl AppState {
                 .map(|at| at + chrono::TimeDelta::milliseconds(REPLY_LANDING_MS))
         });
         let awaited = self
-            .newest_unanswered_at()
-            .and_then(|at| DateTime::<Utc>::from_timestamp_millis(at + REPLY_AWAIT_MS));
+            .newest_unanswered()
+            .and_then(|it| DateTime::from_timestamp_millis(it.created_at + REPLY_AWAIT_MS));
         stale
             .chain(offline)
             .chain(grace)
@@ -9053,6 +9064,53 @@ mod tests {
         }];
         state.transcript.push(answer);
         assert!(!state.reply_landing("c", now), "drawn");
+    }
+
+    /// Release gate flow 25: an answered turn, then a message stopped before
+    /// the agent said anything. The line goes when the stop arrives; the
+    /// answer before it says nothing about the newer message.
+    #[test]
+    fn a_stopped_message_is_not_the_turn_completed_before_it() {
+        let now = Utc::now();
+        let mut state = AppState::new();
+        state.selected_chat = Some("c".into());
+        let mut answer = user_entry("answer");
+        answer.role = zuse_doc::MessageRole::Assistant;
+        answer.status = Some(zuse_doc::MessageStatus::Complete);
+        answer.parts = vec![zuse_model::MessagePart::Text {
+            id: "t0".into(),
+            text: "Here it is.".into(),
+        }];
+        state.transcript = vec![user_entry("asked"), answer, user_entry("stopped")];
+        let session = |completed: &str| zuse_protocol::Session {
+            last_completed_turn_automatic: false,
+            last_completed_turn_at: Some(now),
+            last_urgent_at: None,
+            last_completed_turn: Some(completed.into()),
+            running_subagents: 0,
+            awaiting_input: None,
+            background_tasks: Vec::new(),
+            notice: None,
+            prompt_suggestion: None,
+            chat_id: "c".into(),
+            device_id: "dev".into(),
+            status: zuse_protocol::SessionStatus::Idle,
+            started_at: None,
+            updated_at: now,
+        };
+        state.sessions = vec![session("answer")];
+        assert!(!state.reply_landing("c", now), "stopped");
+        // The newer message's own turn completed and its reply is still on
+        // its way: no gap (ZAP-48), also once an empty start of it is here.
+        state.sessions = vec![session("reply")];
+        assert!(state.reply_landing("c", now), "on its way");
+        let mut reply = user_entry("reply");
+        reply.role = zuse_doc::MessageRole::Assistant;
+        reply.status = Some(zuse_doc::MessageStatus::Streaming);
+        state.transcript.push(reply);
+        assert!(state.reply_landing("c", now), "only its start is here");
+        state.transcript[3].status = Some(zuse_doc::MessageStatus::Complete);
+        assert!(!state.reply_landing("c", now), "all of it is here");
     }
 
     fn user_entry(id: &str) -> SessionMessageEntry {
