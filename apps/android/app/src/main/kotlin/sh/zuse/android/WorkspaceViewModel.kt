@@ -2154,12 +2154,24 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
     val pagerChat: Session?
         get() {
             val open = selectedSession ?: return null
+            openCloudChat?.let { return cloudPagerChat(it, open) }
             val thread = open.threadId ?: return open
             return threadChat?.takeIf { it.id == thread }
                 ?: sessions.firstOrNull { it.id == thread }
                 ?: computerInboxes.values.firstNotNullOfOrNull { inbox -> inbox.chats.firstOrNull { it.id == thread } }
                 ?: open
         }
+
+    /**
+     * A cloud computer has one chat, whose first page is the chat's own conversation; the others are
+     * pages beside it. The computer also lists the thread all of them are in, which is no chat to
+     * show. An Intern's conversation is a chat of its own.
+     */
+    private fun cloudPagerChat(chat: CloudChat, open: Session): Session =
+        if (open.id == chat.sessionId || interns.keepsChat(open.id) || InternProtocol.coordinatorPrefixes.any(open.id::startsWith)) open
+        else
+            threadChat?.takeIf { it.id == chat.sessionId }
+                ?: Session(chat.sessionId, open.projectId, chat.title, open.providerId, open.model)
 
     /** The sessions added to a chat, oldest first. */
     fun addedSessions(chat: Session): List<Session> {
@@ -2233,7 +2245,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         get() = rpc?.takeIf { it.canonical && connected }
 
     fun selectSession(chosen: Session) {
-        if (chosen.threadId == null) threadChat = chosen
+        if (chosen.threadId == null || chosen.id == openCloudChat?.sessionId) threadChat = chosen
         selectedSession?.let { leaving ->
             if (leaving.id != chosen.id && messages.isNotEmpty()) {
                 if (sessionPages.size > 8) sessionPages.clear()
