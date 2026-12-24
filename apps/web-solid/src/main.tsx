@@ -1,7 +1,7 @@
 import { MultiComputerShell } from "@/features/connection/multi/MultiComputerShell";
 import { installComputerBridge } from "@/features/connection/multi/bridge";
 import { hostedBrowser, takeHostedCallback, takePluginReturn } from "@/core/auth";
-import { onConnected, rpc, start } from "@/core/connection";
+import { beforeReading, rpc, start } from "@/core/connection";
 import { M } from "@/core/methods";
 import { setState, state } from "@/core/store";
 import "@/core/chat";
@@ -19,15 +19,21 @@ import { render } from "@solidjs/web";
 import { createEffect, createRoot } from "solid-js";
 
 const callback = takeHostedCallback();
-if (callback) {
-  const stop = onConnected(() => {
-    stop();
-    if (!hostedBrowser()) return;
-    void rpc.call(M.CLOUD_ACCOUNT_SIGN_IN, callback).catch(error => {
-      setState(draft => { draft.account = { error: error instanceof Error ? error.message : "Sign-in failed. Try again." }; });
+// Someone signed in already may be back with a new session: finished first, so nothing is read with the old one.
+if (callback) beforeReading(async () => {
+  if (!hostedBrowser()) return;
+  await rpc.call(M.CLOUD_ACCOUNT_SIGN_IN, callback).catch(error => {
+    const message = error instanceof Error ? error.message : "Sign-in failed. Try again.";
+    createRoot(dispose => {
+      // Shown beside the account the server reports, which stays signed in.
+      createEffect(() => state.connection.kind === "connected" && state.accountEpoch === state.epoch, known => {
+        if (!known) return;
+        queueMicrotask(dispose);
+        setState(draft => { draft.account = { ...draft.account, error: message }; });
+      });
     });
   });
-}
+});
 
 const pluginReturn = takePluginReturn();
 if (pluginReturn) createRoot(dispose => {

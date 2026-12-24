@@ -19,7 +19,7 @@ export function Avatar(props: { seed: string; name: string; shape?: "workspace" 
 export function RoleMenu(props: { name: string; role: string; actor: string | null; disabled?: boolean; onRole: (role: string) => void; onRemove: () => void }) {
   return (
     <DropdownMenu placement="bottom-end" gutter={4} modal={false}>
-      <DropdownMenu.Trigger class="ws-select" aria-label={`Role of ${props.name}: ${roleLabel(props.role)}`} disabled={props.disabled}>
+      <DropdownMenu.Trigger class="ws-picker" aria-label={`Role of ${props.name}: ${roleLabel(props.role)}`} disabled={props.disabled}>
         <span>{roleLabel(props.role)}</span><Icon name="alt-arrow-down" size={12} />
       </DropdownMenu.Trigger>
       <DropdownMenu.Portal>
@@ -45,7 +45,7 @@ export function Choice(props: { label: string; value: string; items: { value: st
   const current = () => props.items.find(item => item.value === props.value)?.label ?? props.items[0]?.label ?? "";
   return (
     <DropdownMenu placement="bottom-start" gutter={4} modal={false}>
-      <DropdownMenu.Trigger class="ws-select" aria-label={`${props.label}: ${current()}`} disabled={props.disabled}>
+      <DropdownMenu.Trigger class="ws-picker" aria-label={`${props.label}: ${current()}`} disabled={props.disabled}>
         <span>{current()}</span><Icon name="alt-arrow-down" size={12} />
       </DropdownMenu.Trigger>
       <DropdownMenu.Portal>

@@ -60,6 +60,12 @@ export function onConnected(watch: Watch): () => void {
   return () => watches.delete(watch);
 }
 
+let first: (() => Promise<unknown>) | null = null;
+/** Work the next connection finishes before anything reads from it. It runs once. */
+export function beforeReading(work: () => Promise<unknown>) {
+  first = work;
+}
+
 const delays = [250, 500, 1000, 2000, 4000, 8000];
 let started = false;
 
@@ -97,7 +103,11 @@ async function loop() {
       rpc.attach(transport);
       try {
         await Promise.race([
-          rpc.bindWorkspaceProfile(),
+          rpc.bindWorkspaceProfile().then(() => {
+            const work = first;
+            first = null;
+            return work?.();
+          }),
           lost.then(reason => { throw new Error(reason); }),
         ]);
       } catch (error) {

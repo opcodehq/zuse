@@ -3,13 +3,13 @@ import { M } from "@/core/methods";
 import { owner, ownerKey } from "@/features/plugins-cloud/account";
 import { saveBlob } from "@/features/export/save";
 import { createEffect, createRoot, createStore } from "solid-js";
-import { auditQuery, type AuditEntry, type AuditFilter, type AuditPage } from "./security-model";
+import { auditQuery, DEFAULT_DAYS, type AuditEntry, type AuditFilter, type AuditPage } from "./security-model";
 import { call, currentWorkspaceName } from "./state";
 
 const initial = () => ({
-  entries: [] as AuditEntry[], next: null as string | null, groups: [] as { id: string; label: string }[], retentionDays: 365,
+  entries: [] as AuditEntry[], next: null as string | null, groups: [] as { id: string; label: string }[],
   loaded: false, loading: false, exporting: false, error: null as string | null,
-  filter: { actor: "", action: "", days: 30 } as AuditFilter,
+  filter: { actor: "", action: "", days: DEFAULT_DAYS } as AuditFilter,
 });
 const [audit, setAudit] = createStore(initial());
 export { audit };
@@ -17,7 +17,7 @@ export { audit };
 let asked = 0;
 
 createRoot(() => {
-  createEffect(() => ownerKey(owner()), () => { asked++; setAudit(draft => { Object.assign(draft, initial()); }); });
+  createEffect(() => ownerKey(owner()), (key, before) => { if (key === before) return; asked++; setAudit(draft => { Object.assign(draft, initial()); }); });
 });
 
 export async function loadAudit(more = false) {
@@ -34,7 +34,7 @@ export async function loadAudit(more = false) {
     const page = result.value;
     Object.assign(draft, {
       loaded: true, entries: more ? [...draft.entries, ...page.events] : page.events, next: page.nextCursor,
-      groups: page.groups ?? draft.groups, retentionDays: page.retentionDays ?? draft.retentionDays,
+      groups: page.groups ?? draft.groups,
     });
   });
 }

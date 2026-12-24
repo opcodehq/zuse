@@ -37,8 +37,8 @@ const server = {
   deletion: null as Row | null, price: 1250,
   security: { domains: [] as Row[], connection: null as Row | null, required: false as unknown, autoJoin: false as unknown, defaultRole: "member" as unknown, revision: 0, signedInWithSso: true },
   log: [
-    { id: 2, summary: "Changed Ada Lovelace from member to developer", action: "workspace.member.role", createdAt: Date.now() - 60_000, actorId: "account", actorName: "Grace Hopper", ip: "203.0.113.9", client: "Zuse/0.29.4" },
-    { id: 1, summary: "Couldn't sign in with a password", action: "signin.failed", createdAt: Date.now() - 7_200_000, actorId: "", actorEmail: "katherine@example.invalid", ip: "198.51.100.4", client: "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_5) Chrome/140.0.0.0 Safari/537.36" },
+    { id: 2, summary: "Changed Ada Lovelace from Member to Developer", action: "workspace.member.role", createdAt: Date.now() - 60_000, actorId: "account", actorName: "Grace Hopper", ip: "203.0.113.9", client: "Zuse 0.29.4" },
+    { id: 1, summary: "Couldn't sign in with a password", action: "signin.failed", createdAt: Date.now() - 7_200_000, actorId: "", actorEmail: "katherine@example.invalid", ip: "198.51.100.4", client: "Chrome on macOS" },
   ] as Row[],
 };
 const admin = () => ["owner", "admin"].includes(server.role);
@@ -73,7 +73,7 @@ function answer(method: string, params: Row): unknown {
     }
     case M.CLOUD_WORKSPACE_DOMAIN_ADD: server.security.domains.push({ id: `d${server.security.domains.length + 1}`, domain: params.domain, state: "pending", record: { type: "TXT", name: params.domain, value: "workos-verification=q8Jw2vX0sTn4" } }); return server.security;
     case M.CLOUD_WORKSPACE_DOMAIN_VERIFY: server.security.domains.find(row => row.id === params.domainId)!.state = "verified"; return server.security;
-    case M.CLOUD_WORKSPACE_AUDIT: return { events: server.log, nextCursor: null, groups: [{ id: "signin", label: "Sign-ins" }, { id: "sso", label: "Single sign-on" }], retentionDays: 365 };
+    case M.CLOUD_WORKSPACE_AUDIT: return { events: server.log, nextCursor: null, groups: [{ id: "signin", label: "Sign-ins" }, { id: "sso", label: "Single sign-on" }] };
     case M.CLOUD_WORKSPACE_AUDIT_EXPORT: return { csv: "time,person\n", nextCursor: null };
     case M.CLOUD_WORKSPACE_DELETION: return { deletion: server.deletion };
     case M.CLOUD_WORKSPACE_DELETION_REQUEST:

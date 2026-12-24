@@ -67,7 +67,7 @@ function ModelPicker() {
       modal={false} open={open()} placement="bottom-end" gutter={4}
       onOpenChange={value => { setOpen(value); if (value) { setQuery(""); if (models.catalogError) void loadCatalog(); } }}
     >
-      <Popover.Trigger class="ws-select ws-models-trigger" aria-label={`Allowed models: ${allowedSummary(all(), models.allowed)}`} disabled={models.policyBusy}>
+      <Popover.Trigger class="ws-picker ws-models-trigger" aria-label={`Allowed models: ${allowedSummary(all(), models.allowed)}`} disabled={models.policyBusy}>
         <span>{allowedSummary(all(), models.allowed)}</span><Icon name="alt-arrow-down" size={12} />
       </Popover.Trigger>
       <Popover.Portal>

@@ -5,7 +5,7 @@ import { createSignal, For, Show } from "solid-js";
 import { audit, exportAudit, filterAudit, loadAudit } from "./audit-state";
 import { memberName } from "./changes";
 import { Avatar, Blank, Choice } from "./parts";
-import { auditActor, auditOrigin, RANGES, type AuditEntry } from "./security-model";
+import { auditActor, auditOrigin, isFiltered, RANGES, type AuditEntry } from "./security-model";
 import { team } from "./state";
 import "./workspace.css";
 
@@ -18,7 +18,7 @@ export function AuditLog(props: { onBack: () => void }) {
   queueMicrotask(() => void loadAudit());
   const people = () => [{ value: "", label: "Everyone" }, ...(team.team?.members ?? []).map(row => ({ value: row.userId ?? "", label: memberName(row) })).filter(row => row.value)];
   const groups = () => [{ value: "", label: "All activity" }, ...audit.groups.map(row => ({ value: row.id, label: row.label }))];
-  const filtered = () => !!(audit.filter.actor || audit.filter.action || audit.filter.days);
+  const filtered = () => isFiltered(audit.filter);
   const save = async () => { if (await exportAudit()) { setSaved(true); setTimeout(() => setSaved(false), 2500); } };
   return (
     <div class="pc-page">
@@ -27,14 +27,15 @@ export function AuditLog(props: { onBack: () => void }) {
         <span aria-hidden="true">/</span>
         <span aria-current="page">Audit log</span>
       </nav>
-      <PageTitle title="Audit log" subtitle={`Who signed in and what they changed. Entries are kept for ${audit.retentionDays} days.`} />
+      <PageTitle title="Audit log" subtitle="Who signed in and what they changed. Entries are kept for a year.">
+        <Action class="ws-audit-export" busy={audit.exporting} disabled={!audit.entries.length} onClick={() => void save()}>{saved() ? "Exported" : "Export CSV"}</Action>
+      </PageTitle>
       <div class="pc-stack">
         <Show when={audit.error}>{error => <ErrorStrip>{error()} <button type="button" class="pc-link-button" onClick={() => void loadAudit()}>Try again</button></ErrorStrip>}</Show>
         <div class="ws-audit-filters">
           <Choice label="Person" value={audit.filter.actor} items={people()} onChange={actor => void filterAudit({ actor })} />
           <Choice label="Activity" value={audit.filter.action} items={groups()} onChange={action => void filterAudit({ action })} />
           <Choice label="Time" value={String(audit.filter.days)} items={RANGES.map(row => ({ value: String(row.days), label: row.label }))} onChange={days => void filterAudit({ days: Number(days) })} />
-          <Action busy={audit.exporting} disabled={!audit.entries.length} onClick={() => void save()}>{saved() ? "Exported" : "Export CSV"}</Action>
         </div>
         <div class="pc-card" aria-busy={audit.loading ? "true" : "false"}>
           <For each={audit.entries} keyed={row => row.id}>{row => <Entry entry={row()} />}</For>
@@ -58,7 +59,7 @@ function Entry(props: { entry: AuditEntry }) {
       action={
         <span class="ws-audit-when">
           <time datetime={new Date(props.entry.createdAt).toISOString()} title={EXACT.format(props.entry.createdAt)}>{TIME.format(props.entry.createdAt)}</time>
-          <small title={props.entry.client ?? undefined}>{auditOrigin(props.entry)}</small>
+          <small>{auditOrigin(props.entry)}</small>
         </span>
       }
     />

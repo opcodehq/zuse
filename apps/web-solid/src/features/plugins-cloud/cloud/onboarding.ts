@@ -62,8 +62,9 @@ createRoot(() => {
     // and land directly in their workspace; only brand-new accounts go through it.
     setState(draft => { draft.started = true; draft.elsewhere = now.hasWorkspace; });
   });
-  // Steps the account already did are walked past as their answers arrive.
-  createEffect(() => [state.started, snapshot(state.flow), facts()] as const, ([started, current, now]) => {
+  // Steps the account already did are walked past as their answers arrive. An account set up elsewhere has no
+  // progress to keep: saved, it would open setup on the next page load, such as the return from single sign-on.
+  createEffect(() => [state.started && !state.elsewhere, snapshot(state.flow), facts()] as const, ([started, current, now]) => {
     if (!started || current.finished || !now.signedIn) return;
     const next = rules.sync(current, now);
     if (next !== current) apply(next);

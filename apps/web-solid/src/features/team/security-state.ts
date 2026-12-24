@@ -5,15 +5,15 @@ import { M } from "@/core/methods";
 import { errorText, openExternal, owner, ownerKey } from "@/features/plugins-cloud/account";
 import { createEffect, createRoot, createStore } from "solid-js";
 import type { Security } from "./security-model";
-import { call } from "./state";
+import { call, loadWorkspaceList } from "./state";
 
-type Busy = "domain" | "verify" | "remove" | "setup" | "save" | null;
+type Busy = "domain" | "verify" | "remove" | "setup" | "save" | "sign-in" | null;
 const initial = () => ({ data: null as Security | null, error: null as string | null, busy: null as Busy, target: null as string | null });
 const [security, setSecurity] = createStore(initial());
 export { security };
 
 createRoot(() => {
-  createEffect(() => ownerKey(owner()), () => { setSecurity(draft => { Object.assign(draft, initial()); }); });
+  createEffect(() => ownerKey(owner()), (key, before) => { if (key !== before) setSecurity(draft => { Object.assign(draft, initial()); }); });
 });
 
 export const clearSecurityError = () => setSecurity(draft => { draft.error = null; });
@@ -41,7 +41,7 @@ export async function loadSecurity(quiet = false) {
   const result = await call<Security>(M.CLOUD_WORKSPACE_SECURITY, {}, who);
   if (!result || security.busy) return;
   setSecurity(draft => {
-    if ("value" in result) draft.data = result.value;
+    if ("value" in result) { if (!quiet || !draft.data) draft.error = null; draft.data = result.value; }
     else if (!quiet || !draft.data) draft.error = result.error;
   });
 }
@@ -53,7 +53,10 @@ export async function saveSecurity(change: Partial<Pick<Security, "required" | "
   const now = security.data;
   if (!now) return false;
   const next = { required: now.required, autoJoin: now.autoJoin, defaultRole: now.defaultRole, ...change };
-  return !!(await run("save", M.CLOUD_WORKSPACE_SECURITY_UPDATE, { ...next, expectedRevision: now.revision }));
+  const saved = !!(await run("save", M.CLOUD_WORKSPACE_SECURITY_UPDATE, { ...next, expectedRevision: now.revision }));
+  // The list says whether this session meets the requirement.
+  if (saved && "required" in change) void loadWorkspaceList();
+  return saved;
 }
 
 /** Opens the identity provider's setup pages. The link works for a few minutes, so each click asks for a new one. */
@@ -88,4 +91,13 @@ export async function signInWithSso(organizationId: string): Promise<string | nu
     tab?.close();
     return errorText(error, "Couldn't start single sign-on. Try again.");
   }
+}
+
+/** The same from the Security group, which shows the error itself. */
+export async function continueWithSso() {
+  const organization = owner()?.organizationId;
+  if (!organization || security.busy) return;
+  setSecurity(draft => { Object.assign(draft, { busy: "sign-in", error: null }); });
+  const error = await signInWithSso(organization);
+  setSecurity(draft => { Object.assign(draft, { busy: null, error }); });
 }

@@ -1,12 +1,14 @@
 // Settings → Workspace → Security (owners and admins): domains, the identity provider and what is required of members.
+import { hostedBrowser } from "@/core/auth";
 import { writeClipboard } from "@/ui/clipboard";
 import { Action, Group, Note, Row } from "@/features/plugins-cloud/ui";
+import { state } from "@/core/store";
 import { user } from "@/features/plugins-cloud/account";
-import { Dialog, IconButton, Menu, Toggle } from "@/ui/primitives";
+import { Dialog, IconButton, Toggle } from "@/ui/primitives";
 import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
-import { connectionStatus, domainStatus, requireBlocked, verifiedDomains, type Security, type SecurityDomain } from "./security-model";
-import { addDomain, clearSecurityError, loadSecurity, openSetup, removeDomain, saveSecurity, security, signInWithSso, verifyDomain } from "./security-state";
-import { currentWorkspaceName, loadWorkspaceList, role, selectedId } from "./state";
+import { connected, connectionStatus, domainStatus, requireBlocked, requireDetails, requireStatus, verifiedDomains, type Security, type SecurityDomain } from "./security-model";
+import { addDomain, clearSecurityError, continueWithSso, loadSecurity, openSetup, removeDomain, saveSecurity, security, signInWithSso, verifyDomain } from "./security-state";
+import { currentWorkspaceName, loadWorkspaceList, selectedId, selectedRow } from "./state";
 import { Avatar, Choice } from "./parts";
 import "./workspace.css";
 
@@ -16,11 +18,14 @@ export function SecuritySection(props: { onAudit: () => void }) {
   const [open, setOpen] = createSignal<Open>(null);
   // Setup and DNS happen in other tabs: read again when this one is looked at.
   const back = () => { if (document.visibilityState === "visible") void loadSecurity(true); };
-  void loadSecurity();
+  // And after a reconnect, which drops an answer that was on its way.
+  createEffect(() => state.epoch, () => { void loadSecurity(!!security.data); });
   window.addEventListener("focus", back);
   onCleanup(() => window.removeEventListener("focus", back));
   const close = () => { clearSecurityError(); setOpen(null); };
+  // Nothing to show until the first answer, so rows never appear above ones already there.
   return (
+    <Show when={security.data || security.error}>
     <Group title="Security">
       <Show when={security.data}>
         {data => (
@@ -36,32 +41,40 @@ export function SecuritySection(props: { onAudit: () => void }) {
             <Row
               title="Identity provider"
               description={connectionStatus(data())}
-              action={<Action busy={security.busy === "setup"} disabled={!!security.busy || (!data().connection && !verifiedDomains(data()).length)} onClick={() => void openSetup()}>{data().connection ? "Manage" : "Configure"}</Action>}
+              action={
+                <>
+                  <Show when={connected(data()) && !data().signedInWithSso}><Action busy={security.busy === "sign-in"} disabled={!!security.busy} onClick={() => void continueWithSso()}>Continue with single sign-on</Action></Show>
+                  <Action busy={security.busy === "setup"} disabled={!!security.busy || (!data().connection && !verifiedDomains(data()).length)} onClick={() => void openSetup()}>{data().connection ? "Manage" : "Configure"}</Action>
+                </>
+              }
             />
             <Row
               title="Require single sign-on"
-              description={requireBlocked(data()) ?? (data().required ? "Members on your domains sign in through your identity provider. Owners can always open these settings." : "Members on your domains must sign in through your identity provider.")}
+              description={requireStatus(data(), selectedRow()?.ssoRequired === true)}
               action={<Toggle label="Require single sign-on" checked={data().required} disabled={!!security.busy || !!requireBlocked(data())} onChange={on => (on ? setOpen({ kind: "require" }) : void saveSecurity({ required: false }))} />}
             />
             <Row
               title="Let people on your domains join"
-              description="Someone new becomes a member the first time they use single sign-on, without an invitation."
-              action={
-                <>
-                  <Show when={data().autoJoin}><Choice label="Role for people who join" value={data().defaultRole} items={[{ value: "member", label: "Member" }, { value: "developer", label: "Developer" }]} disabled={!!security.busy} onChange={defaultRole => void saveSecurity({ defaultRole })} /></Show>
-                  <Toggle label="Let people on your domains join" checked={data().autoJoin} disabled={!!security.busy || (!data().autoJoin && !verifiedDomains(data()).length)} onChange={autoJoin => void saveSecurity({ autoJoin })} />
-                </>
-              }
+              description={data().autoJoin || verifiedDomains(data()).length ? "Someone new becomes a member the first time they use single sign-on, without an invitation." : "Needs a verified domain."}
+              action={<Toggle label="Let people on your domains join" checked={data().autoJoin} disabled={!!security.busy || (!data().autoJoin && !verifiedDomains(data()).length)} onChange={autoJoin => void saveSecurity({ autoJoin })} />}
             />
+            <Show when={data().autoJoin}>
+              <Row
+                title="New people join as"
+                description="You can change anyone's role later under Members."
+                action={<Choice label="New people join as" value={data().defaultRole} items={[{ value: "member", label: "Member" }, { value: "developer", label: "Developer" }]} disabled={!!security.busy} onChange={defaultRole => void saveSecurity({ defaultRole })} />}
+              />
+            </Show>
           </>
         )}
       </Show>
       <Row title="Audit log" description="Who signed in and what they changed, kept for a year." action={<Action onClick={() => props.onAudit()}>View</Action>} />
-      <Show when={!open() && security.error}>{error => <Note error>{error()}</Note>}</Show>
+      <Show when={!open() && security.error}>{error => <Note error>{error()} <Show when={!security.data}><button type="button" class="pc-link-button" onClick={() => void loadSecurity()}>Try again</button></Show></Note>}</Show>
       <Show when={open()?.kind === "domain"}><AddDomain onClose={close} /></Show>
       <Show when={open()?.kind === "require" ? security.data : null}>{data => <Require data={data()} onClose={close} />}</Show>
       <Show when={open()?.kind === "remove" ? (open() as { domain: SecurityDomain }).domain : null}>{domain => <Remove domain={domain()} onClose={close} />}</Show>
     </Group>
+    </Show>
   );
 }
 
@@ -75,7 +88,7 @@ function Domain(props: { row: SecurityDomain; onRemove: () => void }) {
       action={
         <>
           <Show when={!verified()}><Action busy={security.busy === "verify" && security.target === props.row.id} disabled={!!security.busy} onClick={() => void verifyDomain(props.row.id)}>Verify</Action></Show>
-          <Menu placement="bottom-end" trigger={attrs => <IconButton {...attrs} icon="more-horizontal" label={`Options for ${props.row.domain}`} disabled={!!security.busy} />} items={[{ label: "Remove…", icon: "trash-bin-minimalistic", danger: true, onSelect: () => props.onRemove() }]} />
+          <Action aria-label={`Remove ${props.row.domain}`} disabled={!!security.busy} onClick={() => props.onRemove()}>Remove…</Action>
         </>
       }
     >
@@ -132,33 +145,20 @@ function AddDomain(props: { onClose: () => void }) {
 /** Turning the requirement on can shut people out, so it says exactly who and what still works. */
 function Require(props: { data: Security; onClose: () => void }) {
   const submit = async () => { if (await saveSecurity({ required: true })) props.onClose(); };
-  const lines = () => [
-    `Everyone with an address on ${verifiedDomains(props.data).join(" or ")} must sign in through your identity provider. Until they do, they can't open this workspace.`,
-    "People on other domains keep signing in as they do now.",
-    "Owners can always open workspace settings, so you can turn this off if your identity provider breaks.",
-    "Chats and agents on members' own computers keep working.",
-  ];
   return (
     <Dialog
       open
       onOpenChange={open => { if (!open) props.onClose(); }}
       title="Require single sign-on?"
+      description="Members have to sign in again before they can go on."
       footer={<><Action class="ws-dialog-cancel" disabled={!!security.busy} onClick={() => props.onClose()}>Cancel</Action><Action primary class="ws-dialog-submit" busy={security.busy === "save"} onClick={() => void submit()}>Require single sign-on</Action></>}
     >
       <div class="pc-form ws-dialog-body">
-        <ul class="ws-details"><For each={lines()}>{line => <li>{line}</li>}</For></ul>
-        <Show when={!props.data.signedInWithSso}>
-          <p class="ws-hint">You're not signed in with single sign-on yourself. {role() === "owner" ? "Try it first to check that it works:" : "You'll have to do it next. Try it first:"} <SsoLink /></p>
-        </Show>
+        <ul class="ws-details"><For each={requireDetails(props.data)}>{line => <li>{line}</li>}</For></ul>
         <Failure />
       </div>
     </Dialog>
   );
-}
-
-function SsoLink() {
-  const [error, setError] = createSignal<string | null>(null);
-  return <><button type="button" class="pc-link-button" onClick={() => void signInWithSso(selectedId() ?? "").then(setError)}>sign in with single sign-on</button>.<Show when={error()}> {error()}</Show></>;
 }
 
 function Remove(props: { domain: SecurityDomain; onClose: () => void }) {
@@ -187,7 +187,7 @@ export function SsoRequired() {
       <div class="ws-blank">
         <Avatar seed={selectedId() ?? ""} name={currentWorkspaceName()} large />
         <strong>{currentWorkspaceName()} requires single sign-on</strong>
-        <span>Sign in with your company's identity provider to open its cloud chats and settings. {user()?.email ? `You're signed in as ${user()!.email}.` : ""} Chats on this computer keep working.</span>
+        <span>Sign in with your company's identity provider to open its cloud chats and settings. {user()?.email ? `You're signed in as ${user()!.email}.` : ""} {hostedBrowser() ? "" : "Chats on this computer keep working."}</span>
         <Action primary busy={busy()} onClick={() => void start()}>Continue with single sign-on</Action>
         <Show when={error()}>{text => <span role="alert" class="pc-form-error">{text()}</span>}</Show>
       </div>

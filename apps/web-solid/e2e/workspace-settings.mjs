@@ -168,7 +168,7 @@ try {
   assert.deepEqual(await sent(page, "CloudWorkspaceSecurityUpdate"), [{ required: true, autoJoin: false, defaultRole: "member", expectedRevision: 0 }]);
   await shot(page, "security-required");
   await button(page, "View", security).click();
-  await page.getByText("Changed Ada Lovelace from member to developer").waitFor();
+  await page.getByText("Changed Ada Lovelace from Member to Developer").waitFor();
   await shot(page, "audit-log");
   await page.getByRole("button", { name: /^Activity/ }).click();
   await page.getByRole("menuitem", { name: "Single sign-on" }).click();

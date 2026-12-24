@@ -50,7 +50,9 @@ function remembered(account: string) { try { return localStorage.getItem(remembe
 function remember(account: string, id: string) { try { localStorage.setItem(rememberKey(account), id); } catch { /* The next session picks the first workspace. */ } }
 
 createRoot(() => {
-  createEffect(() => ownerKey(owner()), () => {
+  createEffect(() => ownerKey(owner()), (key, before) => {
+    // Other news about the account can run this again: the replies on their way still count.
+    if (key === before) return;
     generation++;
     const who = owner();
     if (!who) { autoSelected = null; setTeam(draft => { Object.assign(draft, initial()); }); return; }

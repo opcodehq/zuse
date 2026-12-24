@@ -30,7 +30,12 @@ export function WorkspaceSettings() {
   const [log, setLog] = createSignal(false);
   useSsoReturn(() => !!account()?.login);
   // Other people join, leave and accept while this page is open.
-  const timer = setInterval(() => { if (!team.busy && !document.hidden) void loadTeam(true); }, REFRESH);
+  const timer = setInterval(() => {
+    if (team.busy || document.hidden) return;
+    // Only the list says when a single sign-on counts.
+    if (blocked()) void loadWorkspaceList();
+    else void loadTeam(true);
+  }, REFRESH);
   onCleanup(() => clearInterval(timer));
   createEffect(() => team.notice, notice => {
     if (!notice) return;
