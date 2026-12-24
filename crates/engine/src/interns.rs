@@ -97,6 +97,27 @@ struct Inner {
     /// (see `autonomy`).
     thread_computer: std::sync::OnceLock<zuse_protocol::cloud_orchestration::InternThread>,
 }
+/// What an agent still has of a chat when its next message is prepared.
+/// Looked up before the Interns locks: finding a session can read the whole
+/// journal of a chat.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AgentConversation {
+    /// Nothing: it starts fresh.
+    None,
+    /// A run that takes the message.
+    Live,
+    /// A session to resume, only in this folder.
+    Resumable { cwd: String },
+}
+impl AgentConversation {
+    fn continues_in(&self, cwd: &str) -> bool {
+        match self {
+            Self::None => false,
+            Self::Live => true,
+            Self::Resumable { cwd: session } => crate::sessions::same_session_folder(session, cwd),
+        }
+    }
+}
 
 impl Interns {
     /// This engine is a cloud computer: Intern chats join `thread`.
@@ -849,18 +870,18 @@ impl Interns {
         message_id: Option<&str>,
         request: &mut zuse_protocol::RunRequest,
     ) -> Result<()> {
-        self.prepare_message_for(chat, harness, message_id, request, &|_, _| true)
+        self.prepare_message_for(chat, harness, message_id, request, &AgentConversation::Live)
     }
     /// Adds what an Intern chat runs with to its message. `harness` is the one
-    /// the run would use when the request names none. `continues` says whether
-    /// that agent, in that folder, still has this chat's conversation.
+    /// the run would use when the request names none, and `conversation` what
+    /// that agent still has of this chat.
     pub fn prepare_message_for(
         &self,
         chat: &str,
         harness: zuse_protocol::HarnessId,
         message_id: Option<&str>,
         request: &mut zuse_protocol::RunRequest,
-        continues: &dyn Fn(&str, zuse_protocol::HarnessId) -> bool,
+        conversation: &AgentConversation,
     ) -> Result<()> {
         let attributed = zuse_protocol::presentation::intern_message::parse(&request.prompt)
             .map(|(sender, body)| (sender, body.to_owned()));
@@ -926,7 +947,7 @@ impl Interns {
                     harness,
                     request,
                     attributed.is_none(),
-                    continues,
+                    conversation,
                 )?;
             } else if intern
                 .previous_coordinator_chats

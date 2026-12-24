@@ -568,7 +568,14 @@ impl Interns {
         request: &mut zuse_protocol::RunRequest,
         owner: bool,
     ) -> Result<()> {
-        self.prepare_coordinator_turn_for(intern, chat, harness, request, owner, &|_, _| true)
+        self.prepare_coordinator_turn_for(
+            intern,
+            chat,
+            harness,
+            request,
+            owner,
+            &AgentConversation::Live,
+        )
     }
 
     /// Wraps a coordinator's message as its turn and stamps the system
@@ -581,7 +588,7 @@ impl Interns {
         harness: HarnessId,
         request: &mut zuse_protocol::RunRequest,
         owner: bool,
-        continues: &dyn Fn(&str, HarnessId) -> bool,
+        conversation: &AgentConversation,
     ) -> Result<()> {
         // The files come first, with no lock held: on a cloud computer they
         // are on the Drive, and nothing may wait for this turn's admission
@@ -665,7 +672,7 @@ impl Interns {
         {
             request.cwd = workdir.to_string_lossy().into_owned();
         }
-        let previous: Option<Ledger> = previous.filter(|_| continues(&request.cwd, harness));
+        let previous: Option<Ledger> = previous.filter(|_| conversation.continues_in(&request.cwd));
         let mut turn = compose(
             &intern,
             &self.projects_section(&intern),
