@@ -831,9 +831,13 @@ impl EngineRpc {
             .ok()
             .filter(|models| !models.is_empty())?;
             // Hidden in the pickers is still the Intern's to name.
-            let (mut shown, hidden) = self.registry.split_model_prefs(harness, models);
-            shown.extend(hidden);
-            shown
+            let mut named = self.registry.apply_model_prefs(harness, models.clone());
+            for model in models {
+                if !named.iter().any(|shown| shown.id == model.id) {
+                    named.push(model);
+                }
+            }
+            named
         };
         let row = |agent: &crate::registry::HarnessDescriptor, models| CloudAgentModels {
             id: agent.id,
