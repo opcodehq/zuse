@@ -3049,11 +3049,12 @@ mod tests {
             sleeping_cloud_intern(cx, Some("Started"));
         let _entered = runtime.enter();
         let connections = controller.connections.load(SeqCst);
-        *controller.history.lock().unwrap() = Some(saved_intern_history(
-            &coordinator,
-            "paused",
-            "Report posted",
-        ));
+        let started = saved_intern_history(&coordinator, "paused", "Started");
+        let mut later = saved_intern_history(&coordinator, "paused", "Report posted");
+        let turn = started["head"]["transcript"]["reset"][2].clone();
+        let rows = later["head"]["transcript"]["reset"].as_array_mut();
+        rows.unwrap().insert(2, turn);
+        *controller.history.lock().unwrap() = Some(later);
         state.update(cx, |_, cx| {
             cx.emit(crate::state::CloudComputersChanged::Named(vec![
                 "seo-computer".into(),
@@ -3071,7 +3072,7 @@ mod tests {
         assert_eq!(reads[1]["incremental"], true);
         client.read_with(cx, |client, _| {
             let ids: Vec<&str> = client.transcript.iter().map(|m| m.id.as_str()).collect();
-            assert_eq!(ids, ["hello", "from discord", "Report posted"]);
+            assert_eq!(ids, ["hello", "from discord", "Started", "Report posted"]);
             let row = client.chats.iter().find(|chat| chat.id == coordinator);
             assert_eq!(
                 row.and_then(|chat| chat.last_message_preview.as_deref()),
@@ -3100,6 +3101,17 @@ mod tests {
         });
         pump_cloud(&runtime, cx);
         assert_eq!(controller.history_reads.lock().unwrap().len(), 2);
+        // A copy from before the report never takes it off the screen.
+        *controller.history.lock().unwrap() = Some(started);
+        state.update(cx, |_, cx| {
+            cx.emit(crate::state::CloudComputersChanged::All)
+        });
+        pump_cloud(&runtime, cx);
+        assert_eq!(controller.history_reads.lock().unwrap().len(), 3);
+        client.read_with(cx, |client, _| {
+            let last = client.transcript.last().map(|row| row.id.as_str());
+            assert_eq!(last, Some("Report posted"));
+        });
     }
 
     /// The server woke the Intern's computer and it stays up: its
