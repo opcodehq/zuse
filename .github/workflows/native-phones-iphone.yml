@@ -2,97 +2,69 @@ name: iPhone screens
 on:
   push:
     branches: [swarajbachu/phones-iphone-scratch]
-    # Starts only when this file changes; it does not exist until the Mac may be used.
-    # The commit message says how far: nothing special compiles the app and runs the two Mac tests;
-    # "[walk]" also looks at the screens, which is the only part that uses staging and the lock.
+    # Starts only when this file changes.
     paths: [apps/ios/screens/go.txt]
 permissions:
   contents: read
-  actions: read
 jobs:
-  ask:
-    if: contains(github.event.head_commit.message, '[walk]')
-    runs-on: ubuntu-24.04
-    timeout-minutes: 350
-    env:
-      GH_TOKEN: ${{ github.token }}
-    steps:
-      - uses: actions/checkout@v4
-      - run: bash apps/ios/screens/lock.sh ask
-
-  lock:
-    needs: ask
-    # The release gate signs in as the same account, and restarts the staging server.
-    concurrency:
-      group: desktop-release-gate
-      cancel-in-progress: false
-    runs-on: ubuntu-24.04
-    timeout-minutes: 130
-    env:
-      GH_TOKEN: ${{ github.token }}
-    steps:
-      - uses: actions/checkout@v4
-      - run: bash apps/ios/screens/lock.sh hold
-      # A cancelled run still cleans up on the Mac; the lock stays until that is done.
-      - if: cancelled()
-        run: bash apps/ios/screens/lock.sh hold
-
   iphone:
-    # The Intel one was too slow to drive a simulated iPhone: one tap took five minutes.
+    # GitHub's own Apple silicon Mac. Uses no secrets and no account: a made-up test computer answers.
     runs-on: macos-26
     timeout-minutes: 75
     env:
-      # The code under test, without anything of this branch.
-      CODE: 7e81690dbc913eb00bd59eadd85be23f0790d3de
-      PRIVATE: ${{ github.workspace }}/private
+      DESTINATION: platform=iOS Simulator,name=iPhone 17 Pro
     steps:
       - uses: actions/checkout@v4
         with:
+          # The code under test, without anything of this branch.
           ref: 7e81690dbc913eb00bd59eadd85be23f0790d3de
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: native-client-apple
-          save-if: false
+      - uses: oven-sh/setup-bun@v2
       - name: Build the encrypted pairing bridge
         run: python3 apps/ios/scripts/build-pairing-apple.py
-      - name: Compile the iPhone app
-        id: compile
-        run: >-
-          xcodebuild -quiet -project apps/ios/Zuse.xcodeproj -scheme Zuse
-          -sdk iphonesimulator -destination 'generic/platform=iOS Simulator'
-          -derivedDataPath apps/ios/DerivedData ONLY_ACTIVE_ARCH=NO ARCHS=arm64 CODE_SIGNING_ALLOWED=NO build
-      - uses: oven-sh/setup-bun@v2
-        if: ${{ !cancelled() && steps.compile.outcome == 'success' }}
-      - name: The screen tests as committed
-        id: screens
-        if: ${{ !cancelled() && steps.compile.outcome == 'success' }}
+      - name: Add the tests of this branch
         run: |
-          mkdir -p results
+          mkdir -p results "$RUNNER_TEMP/scratch"
+          for f in two_chats.py typing_first.py one.sh; do
+            curl -fsS "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$GITHUB_SHA/apps/ios/screens/$f" -o "$RUNNER_TEMP/scratch/$f"
+          done
+          python3 "$RUNNER_TEMP/scratch/typing_first.py"
+          sed 's/CODE_SIGNING_ALLOWED=YES test/"-only-testing:ZuseUITests\/NativeChatTests\/$ONLY" CODE_SIGNING_ALLOWED=YES "$ACTION"/' apps/ios/scripts/test-simulator.sh > apps/ios/scripts/test-simulator-one.sh
+          grep -q 'only-testing.*"$ACTION"' apps/ios/scripts/test-simulator-one.sh
           xcrun simctl boot "iPhone 17 Pro" || true
-          xcrun simctl bootstatus "iPhone 17 Pro"
-          sed 's/CODE_SIGNING_ALLOWED=YES test/"-only-testing:ZuseUITests\/NativeChatTests\/$ONLY" CODE_SIGNING_ALLOWED=YES test/' apps/ios/scripts/test-simulator.sh > apps/ios/scripts/test-simulator-one.sh
-          grep -q only-testing apps/ios/scripts/test-simulator-one.sh
-          ONLY=testSendingWhileScrolledBackShowsTheMessage bash apps/ios/scripts/test-simulator-one.sh "platform=iOS Simulator,name=iPhone 17 Pro" "$PWD/results/committed.xcresult" > results/committed.log 2>&1 || bad=1
-          grep -E "Test Case .*(passed|failed|skipped)|error: |Executed " results/committed.log | cut -c1-300 | sort -u | head -60
-          [ -z "$bad" ] && grep -q "testSendingWhileScrolledBackShowsTheMessage.* passed" results/committed.log
-      - name: Switching between two chats after a send
-        if: ${{ !cancelled() && steps.compile.outcome == 'success' }}
+          xcrun simctl bootstatus "iPhone 17 Pro" > /dev/null
+      - name: Compile
+        timeout-minutes: 35
+        run: ACTION=build-for-testing bash "$RUNNER_TEMP/scratch/one.sh" compile testTheMacCanTypeIntoTheApp
+      - name: This Mac can type into the app
+        id: types
+        timeout-minutes: 10
         run: |
-          git fetch -q --depth 1 origin "$GITHUB_SHA"
-          git show "$GITHUB_SHA:apps/ios/screens/two_chats.py" > "$RUNNER_TEMP/two_chats.py"
-          python3 "$RUNNER_TEMP/two_chats.py"
-          ONLY=testSwitchingChatsAfterASendJumpsNowhere bash apps/ios/scripts/test-simulator-one.sh "platform=iOS Simulator,name=iPhone 17 Pro" "$PWD/results/switching.xcresult" > results/switching.log 2>&1 || bad=1
-          grep -E "Test Case .*(passed|failed|skipped)|error: |Executed " results/switching.log | cut -c1-300 | sort -u | head -40
-          [ -z "$bad" ] && grep -q "testSwitchingChatsAfterASendJumpsNowhere.* passed" results/switching.log
-      - name: The send test is red on the app without the fix
-        if: ${{ !cancelled() && steps.screens.outcome == 'success' }}
+          bash "$RUNNER_TEMP/scratch/one.sh" typing testTheMacCanTypeIntoTheApp || {
+            echo "::error::STOPPED: this Mac cannot type into the app in time. That is the Mac, not a red test."
+            exit 1
+          }
+      - name: Sending while scrolled back
+        id: send
+        timeout-minutes: 12
+        run: bash "$RUNNER_TEMP/scratch/one.sh" send testSendingWhileScrolledBackShowsTheMessage
+      - name: Switching between two chats after a send
+        if: ${{ !cancelled() && steps.types.outcome == 'success' }}
+        timeout-minutes: 18
+        run: |
+          python3 "$RUNNER_TEMP/scratch/two_chats.py"
+          bash "$RUNNER_TEMP/scratch/one.sh" switching testSwitchingChatsAfterASendJumpsNowhere
+      - name: Sending while scrolled back is red without the fix, for that reason
+        if: ${{ !cancelled() && steps.send.outcome == 'success' }}
+        timeout-minutes: 20
         run: |
           git fetch -q --depth 1 origin d315d38109a01407b1f5dedbd6b0cba2ba1344e2
           git checkout -q FETCH_HEAD -- apps/ios/App
-          ONLY=testSendingWhileScrolledBackShowsTheMessage bash apps/ios/scripts/test-simulator-one.sh "platform=iOS Simulator,name=iPhone 17 Pro" "$PWD/results/without.xcresult" > results/without.log 2>&1 || true
-          grep -E "Test Case .*(passed|failed|skipped)|error: |Executed " results/without.log | cut -c1-300 | sort -u | head -20
-          grep -q "testSendingWhileScrolledBackShowsTheMessage.* failed" results/without.log
+          if bash "$RUNNER_TEMP/scratch/one.sh" without testSendingWhileScrolledBackShowsTheMessage; then echo "green without the fix"; exit 1; fi
+          grep -q "Type 'Sent from further up'" results/without.log
+          grep -q "testSendingWhileScrolledBackShowsTheMessage.*XCTAssertTrue failed" results/without.log
+          echo "red without the fix, after the message was sent"
       - name: Take the pictures out
         if: ${{ !cancelled() }}
         run: |
@@ -106,240 +78,5 @@ jobs:
         with:
           name: iphone-test-pictures
           path: results
-          if-no-files-found: ignore
-          retention-days: 1
-      - name: Add the walk and build it
-        id: walk
-        if: ${{ !cancelled() && steps.compile.outcome == 'success' && contains(github.event.head_commit.message, '[walk]') }}
-        run: |
-          git fetch -q --depth 1 origin "$GITHUB_SHA"
-          git checkout -q "$GITHUB_SHA"
-          phone=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; print(next(d["udid"] for r in json.load(sys.stdin)["devices"].values() for d in r if d["name"]=="iPhone 17 Pro"))')
-          echo "PHONE=$phone" >> "$GITHUB_ENV"
-          xcrun simctl boot "$phone"
-          xcodebuild -quiet -project apps/ios/Zuse.xcodeproj -scheme Zuse -destination "id=$phone" \
-            -derivedDataPath apps/ios/DerivedData CODE_SIGNING_ALLOWED=YES build-for-testing
-          xcrun simctl bootstatus "$phone"
-      - name: A certificate for this machine only
-        id: ready
-        if: ${{ !cancelled() && steps.walk.outcome == 'success' }}
-        run: |
-          umask 077
-          mkdir -p "$RUNNER_TEMP/tls" "$PRIVATE/screens" standin/screens
-          cd "$RUNNER_TEMP/tls"
-          printf '[req]\ndistinguished_name=n\nx509_extensions=e\nprompt=no\n[n]\nCN=localhost\n[e]\nsubjectAltName=DNS:localhost\nbasicConstraints=critical,CA:TRUE\nkeyUsage=digitalSignature,keyCertSign\nextendedKeyUsage=serverAuth\n' > c.cnf
-          openssl req -x509 -newkey rsa:2048 -nodes -days 2 -config c.cnf -keyout key.pem -out cert.pem 2> /dev/null
-          xcrun simctl keychain "$PHONE" add-root-cert cert.pem
-      - name: "Stand-in: every state"
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
-        env:
-          SCREENS: ${{ github.workspace }}/standin/screens
-        run: |
-          python3 apps/ios/screens/standin.py 28444 "$RUNNER_TEMP/tls/cert.pem" "$RUNNER_TEMP/tls/key.pem" > standin/requests.log 2>&1 &
-          server=$!
-          sleep 2
-          bad=0
-          python3 apps/ios/screens/walk.py testStandin || bad=1
-          python3 apps/ios/screens/walk.py testStandinDeleted || bad=1
-          kill "$server"
-          exit "$bad"
-      - uses: actions/upload-artifact@v4
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
-        with:
-          name: iphone-standin-screens
-          path: standin
-          retention-days: 1
-      - name: Wait for the release-gate lock
-        id: locked
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: bash apps/ios/screens/lock.sh wait
-      - name: Stand between the phone and staging
-        id: between
-        if: ${{ !cancelled() && steps.locked.outcome == 'success' }}
-        run: |
-          staging=$(sed -n 's/^staging=//p' scripts/desktop-release-gate.sh)
-          curl -fsS "$staging/healthz" > "$PRIVATE/health.txt" 2> /dev/null
-          nohup python3 apps/ios/screens/proxy.py 28443 "$RUNNER_TEMP/tls/cert.pem" "$RUNNER_TEMP/tls/key.pem" > /dev/null 2>&1 &
-          sleep 2
-      - name: Token for testStaging01New
-        if: ${{ !cancelled() && steps.between.outcome == 'success' }}
-        env:
-          GATE_KEY: ${{ secrets.DESKTOP_GATE_SSH_KEY }}
-        run: bash apps/ios/screens/token.sh
-      - name: "Staging: testStaging01New"
-        if: ${{ !cancelled() && steps.between.outcome == 'success' }}
-        env:
-          SCREENS: ${{ github.workspace }}/private/screens
-          PART_SECONDS: '165'
-          GH_TOKEN: ${{ github.token }}
-        run: bash apps/ios/screens/lock.sh held && python3 apps/ios/screens/walk.py testStaging01New
-      - name: Token for testStaging02First
-        if: ${{ !cancelled() && steps.between.outcome == 'success' }}
-        env:
-          GATE_KEY: ${{ secrets.DESKTOP_GATE_SSH_KEY }}
-        run: bash apps/ios/screens/token.sh
-      - name: "Staging: testStaging02First"
-        if: ${{ !cancelled() && steps.between.outcome == 'success' }}
-        env:
-          SCREENS: ${{ github.workspace }}/private/screens
-          PART_SECONDS: '165'
-          GH_TOKEN: ${{ github.token }}
-        run: bash apps/ios/screens/lock.sh held && python3 apps/ios/screens/walk.py testStaging02First
-      - name: Token for testStaging03Second
-        if: ${{ !cancelled() && steps.between.outcome == 'success' }}
-        env:
-          GATE_KEY: ${{ secrets.DESKTOP_GATE_SSH_KEY }}
-        run: bash apps/ios/screens/token.sh
-      - name: "Staging: testStaging03Second"
-        if: ${{ !cancelled() && steps.between.outcome == 'success' }}
-        env:
-          SCREENS: ${{ github.workspace }}/private/screens
-          PART_SECONDS: '165'
-          GH_TOKEN: ${{ github.token }}
-        run: bash apps/ios/screens/lock.sh held && python3 apps/ios/screens/walk.py testStaging03Second
-      - name: Token for testStaging04WhileRunning
-        if: ${{ !cancelled() && steps.between.outcome == 'success' }}
-        env:
-          GATE_KEY: ${{ secrets.DESKTOP_GATE_SSH_KEY }}
-        run: bash apps/ios/screens/token.sh
-      - name: "Staging: testStaging04WhileRunning"
-        if: ${{ !cancelled() && steps.between.outcome == 'success' }}
-        env:
-          SCREENS: ${{ github.workspace }}/private/screens
-          PART_SECONDS: '165'
-          GH_TOKEN: ${{ github.token }}
-        run: bash apps/ios/screens/lock.sh held && python3 apps/ios/screens/walk.py testStaging04WhileRunning
-      - name: Token for testStaging05FollowUp
-        if: ${{ !cancelled() && steps.between.outcome == 'success' }}
-        env:
-          GATE_KEY: ${{ secrets.DESKTOP_GATE_SSH_KEY }}
-        run: bash apps/ios/screens/token.sh
-      - name: "Staging: testStaging05FollowUp"
-        if: ${{ !cancelled() && steps.between.outcome == 'success' }}
-        env:
-          SCREENS: ${{ github.workspace }}/private/screens
-          PART_SECONDS: '165'
-          GH_TOKEN: ${{ github.token }}
-        run: bash apps/ios/screens/lock.sh held && python3 apps/ios/screens/walk.py testStaging05FollowUp
-      - name: Token for testStaging06Model
-        if: ${{ !cancelled() && steps.between.outcome == 'success' }}
-        env:
-          GATE_KEY: ${{ secrets.DESKTOP_GATE_SSH_KEY }}
-        run: bash apps/ios/screens/token.sh
-      - name: "Staging: testStaging06Model"
-        if: ${{ !cancelled() && steps.between.outcome == 'success' }}
-        env:
-          SCREENS: ${{ github.workspace }}/private/screens
-          PART_SECONDS: '165'
-          GH_TOKEN: ${{ github.token }}
-        run: bash apps/ios/screens/lock.sh held && python3 apps/ios/screens/walk.py testStaging06Model
-      - name: Token for testStaging07Question
-        if: ${{ !cancelled() && steps.between.outcome == 'success' }}
-        env:
-          GATE_KEY: ${{ secrets.DESKTOP_GATE_SSH_KEY }}
-        run: bash apps/ios/screens/token.sh
-      - name: "Staging: testStaging07Question"
-        if: ${{ !cancelled() && steps.between.outcome == 'success' }}
-        env:
-          SCREENS: ${{ github.workspace }}/private/screens
-          PART_SECONDS: '165'
-          GH_TOKEN: ${{ github.token }}
-        run: bash apps/ios/screens/lock.sh held && python3 apps/ios/screens/walk.py testStaging07Question
-      - name: Token for testStaging08TypedAnswer
-        if: ${{ !cancelled() && steps.between.outcome == 'success' }}
-        env:
-          GATE_KEY: ${{ secrets.DESKTOP_GATE_SSH_KEY }}
-        run: bash apps/ios/screens/token.sh
-      - name: "Staging: testStaging08TypedAnswer"
-        if: ${{ !cancelled() && steps.between.outcome == 'success' }}
-        env:
-          SCREENS: ${{ github.workspace }}/private/screens
-          PART_SECONDS: '165'
-          GH_TOKEN: ${{ github.token }}
-        run: bash apps/ios/screens/lock.sh held && python3 apps/ios/screens/walk.py testStaging08TypedAnswer
-      - name: Token for testStaging09Reopen
-        if: ${{ !cancelled() && steps.between.outcome == 'success' }}
-        env:
-          GATE_KEY: ${{ secrets.DESKTOP_GATE_SSH_KEY }}
-        run: bash apps/ios/screens/token.sh
-      - name: "Staging: testStaging09Reopen"
-        if: ${{ !cancelled() && steps.between.outcome == 'success' }}
-        env:
-          SCREENS: ${{ github.workspace }}/private/screens
-          PART_SECONDS: '165'
-          GH_TOKEN: ${{ github.token }}
-        run: bash apps/ios/screens/lock.sh held && python3 apps/ios/screens/walk.py testStaging09Reopen
-      - name: Token for testStaging10Sleep
-        if: ${{ !cancelled() && steps.between.outcome == 'success' }}
-        env:
-          GATE_KEY: ${{ secrets.DESKTOP_GATE_SSH_KEY }}
-        run: bash apps/ios/screens/token.sh
-      - name: "Staging: testStaging10Sleep"
-        if: ${{ !cancelled() && steps.between.outcome == 'success' }}
-        env:
-          SCREENS: ${{ github.workspace }}/private/screens
-          PART_SECONDS: '165'
-          GH_TOKEN: ${{ github.token }}
-        run: bash apps/ios/screens/lock.sh held && python3 apps/ios/screens/walk.py testStaging10Sleep
-      - name: Token for testStaging11Woken
-        if: ${{ !cancelled() && steps.between.outcome == 'success' }}
-        env:
-          GATE_KEY: ${{ secrets.DESKTOP_GATE_SSH_KEY }}
-        run: bash apps/ios/screens/token.sh
-      - name: "Staging: testStaging11Woken"
-        if: ${{ !cancelled() && steps.between.outcome == 'success' }}
-        env:
-          SCREENS: ${{ github.workspace }}/private/screens
-          PART_SECONDS: '165'
-          GH_TOKEN: ${{ github.token }}
-        run: bash apps/ios/screens/lock.sh held && python3 apps/ios/screens/walk.py testStaging11Woken
-      - name: Token for testStaging12Intern
-        if: ${{ !cancelled() && steps.between.outcome == 'success' }}
-        env:
-          GATE_KEY: ${{ secrets.DESKTOP_GATE_SSH_KEY }}
-        run: bash apps/ios/screens/token.sh
-      - name: "Staging: testStaging12Intern"
-        if: ${{ !cancelled() && steps.between.outcome == 'success' }}
-        env:
-          SCREENS: ${{ github.workspace }}/private/screens
-          PART_SECONDS: '165'
-          GH_TOKEN: ${{ github.token }}
-        run: bash apps/ios/screens/lock.sh held && python3 apps/ios/screens/walk.py testStaging12Intern
-      - name: Token for testStaging13SignOut
-        if: ${{ !cancelled() && steps.between.outcome == 'success' }}
-        env:
-          GATE_KEY: ${{ secrets.DESKTOP_GATE_SSH_KEY }}
-        run: bash apps/ios/screens/token.sh
-      - name: "Staging: testStaging13SignOut"
-        if: ${{ !cancelled() && steps.between.outcome == 'success' }}
-        env:
-          SCREENS: ${{ github.workspace }}/private/screens
-          PART_SECONDS: '165'
-          GH_TOKEN: ${{ github.token }}
-        run: bash apps/ios/screens/lock.sh held && python3 apps/ios/screens/walk.py testStaging13SignOut
-      - name: Token to clean up
-        if: ${{ always() && steps.between.outcome == 'success' }}
-        env:
-          GATE_KEY: ${{ secrets.DESKTOP_GATE_SSH_KEY }}
-        run: bash apps/ios/screens/token.sh
-      - name: Delete what this run made
-        if: ${{ always() && steps.between.outcome == 'success' }}
-        run: python3 apps/ios/screens/proxy.py clean-up
-      - name: Encrypt the pictures
-        if: always()
-        run: |
-          rm -rf "$RUNNER_TEMP/tls"
-          [ -d "$PRIVATE" ] || exit 0
-          rm -f "$PRIVATE/token" "$PRIVATE"/k.*
-          # A key of its own for the pack, and that key for the certificate: any openssl can do this.
-          tar -czf - -C "$PRIVATE" . | openssl smime -encrypt -aes256 -binary -outform DER -out iphone-screens.cms apps/ios/screens/screens.crt
-          rm -rf "$PRIVATE"
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: iphone-staging-screens
-          path: iphone-screens.cms
           if-no-files-found: ignore
           retention-days: 1

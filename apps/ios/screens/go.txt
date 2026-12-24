@@ -1,1 +1,1 @@
-compile 7e81690db, model test, screen tests, two chats
+7e81690db on Apple silicon: typing, send, switching, send without the fix
