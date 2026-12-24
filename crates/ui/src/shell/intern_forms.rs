@@ -3491,7 +3491,9 @@ impl Shell {
             });
         });
         let pickers = self.chat(cx).composer().read(cx).pickers().clone();
-        pickers.update(cx, |pickers, _| {
+        pickers.update(cx, |pickers, cx| {
+            // Read for this account first, so nothing replaces the offers.
+            pickers.prepare_cloud_intern(cx);
             pickers.seed_cloud_offers_for_test(serde_json::json!([{
                 "id": "codex:c1", "agent": "codex", "name": "Codex",
                 "payer": {"kind": "connection", "connectionId": "c1", "owner": "personal"},

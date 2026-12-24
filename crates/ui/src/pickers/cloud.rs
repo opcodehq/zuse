@@ -389,6 +389,7 @@ impl Pickers {
     /// The offers of the workspace a new launch would run in, as read.
     #[cfg(test)]
     pub(crate) fn seed_cloud_offers_for_test(&mut self, offers: Value) {
+        self.cloud.task = None;
         self.cloud.loaded = true;
         self.cloud.context = json!({"taskWorkspaceId":"w","taskOffers":{"offers":offers}});
     }

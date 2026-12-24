@@ -2684,6 +2684,9 @@ mod tests {
             )
         };
         let seen = create(Err("This account has no computers left.".into()), cx);
+        let sent = controller.intern_commands.lock().unwrap().len();
+        let notice = root.read_with(cx, |shell, _| shell.sidebar_notice.clone());
+        assert_eq!(sent, 1, "asked of the server, {notice:?}");
         assert_eq!(seen, (true, true), "refused: the dialog stays, with why");
         let id = controller.intern_commands.lock().unwrap()[0]["internId"].clone();
         let mut accepted = serde_json::to_value(seo_intern()).unwrap();

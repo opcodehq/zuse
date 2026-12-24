@@ -992,7 +992,10 @@ mod tests {
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         // SAFETY: each test runs in its own process, and nothing reads the
         // environment at the same time.
-        unsafe { std::env::set_var("ZUSE_CLOUD_API_URL", &origin) };
+        unsafe {
+            std::env::set_var("ZUSE_CLOUD_API_URL", &origin);
+            std::env::set_var("ZUSE_ALLOW_LOOPBACK_ACCOUNT_HTTP", "1");
+        }
         let dir = tempfile::tempdir().unwrap();
         let core = EngineCore::assemble_with_profile(
             EngineProfile::local(dir.path()).unwrap(),
