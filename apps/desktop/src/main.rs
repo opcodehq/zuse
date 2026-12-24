@@ -52,7 +52,43 @@ struct AppArgs {
 #[global_allocator]
 static ALLOC: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
+/// This build only ever talks to the staging cloud and keeps everything it
+/// saves in its own folder, beside an installed Zuse. It never updates itself.
+fn use_preview_profile() {
+    const STAGING: &str = "https://api-rust-stag.zuse.sh";
+    let Some(home) = std::env::var_os("HOME").filter(|home| !home.is_empty()) else {
+        eprintln!("HOME is not set");
+        std::process::exit(1);
+    };
+    let profile = std::path::PathBuf::from(home).join(".zuse-preview");
+    // SAFETY: called first in main, before any other thread exists.
+    unsafe {
+        for name in [
+            "ZUSE_EDGE_URL",
+            "ZUSE_EDGE_TOKEN",
+            "ZUSE_ORG_ID",
+            "ZUSE_WORKOS_CLIENT_ID",
+            "ZUSE_WORKOS_API_BASE",
+            "ZUSE_CLOUD_HISTORY_CACHE_ROOT",
+            "ZUSE_CLOUD_BETA",
+        ] {
+            std::env::remove_var(name);
+        }
+        std::env::set_var("ZUSE_API_URL", STAGING);
+        std::env::set_var("ZUSE_CLOUD_API_URL", STAGING);
+        std::env::set_var("ZUSE_DATA_DIR", &profile);
+        std::env::set_var("ZUSE_SECURE_CACHE_DIR", profile.join("cache/keys"));
+        std::env::set_var("ZUSE_CLOUD_MIRROR_ROOT", profile.join("cloud"));
+        std::env::set_var("ZUSE_IPC_PORT", "27675");
+        std::env::set_var("ZUSE_CALLBACK_PORT", "27676");
+        std::env::set_var("ZUSE_AUTO_UPDATE", "0");
+        // Nothing listens here: the app can never be offered a release.
+        std::env::set_var("ZUSE_RELEASES_URL", "http://127.0.0.1:9");
+    }
+}
+
 fn main() -> anyhow::Result<()> {
+    use_preview_profile();
     if zuse_engine::command_host::requested() {
         zuse_engine::command_host::run_blocking()?;
         return Ok(());
