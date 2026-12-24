@@ -678,8 +678,12 @@ fn six_in_order(gate: &mut Gate) -> Result<(), String> {
             .as_array()
             .into_iter()
             .flatten()
-            .map(|line| {
-                (1..=6).find(|at| line.as_str().is_some_and(|line| line.contains(&tag(*at))))
+            .map(|text| {
+                // An Intern's turn also lists the owner's recent messages; the
+                // one it is given stands last.
+                let text = text.as_str()?;
+                let last = (1..=6).filter_map(|at| Some((text.rfind(&tag(at))?, at))).max();
+                last.map(|(_, at)| at)
             })
             .collect();
         gate.expect(
