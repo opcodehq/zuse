@@ -24,6 +24,9 @@ const BATCH: i64 = 64;
 pub(in crate::runtime) const GIVES_UP_MS: i64 = 10 * 60_000;
 /// The message `q` waits, and nothing is going to look at it.
 const FORGOTTEN: &str = "q.state='queued' AND NOT EXISTS(SELECT 1 FROM zuse_rust_task_command_drains d WHERE d.workspace_id=q.workspace_id AND d.session_id=q.session_id)";
+/// A person holds the message `q` back: they paused the queue, or have the
+/// message open to edit it. It waits for them, however long that takes.
+pub(in crate::runtime) const PERSON_HOLDS: &str = "(q.edit_lease_hash IS NOT NULL OR EXISTS(SELECT 1 FROM zuse_rust_task_command_sessions s WHERE s.workspace_id=q.workspace_id AND s.session_id=q.session_id AND s.queue_paused))";
 /// The attempt `e` carries no message this server took.
 pub(in crate::runtime) const OLD_ATTEMPT: &str = "NOT EXISTS(SELECT 1 FROM zuse_rust_task_command_queue m WHERE m.workspace_id=e.workspace_id AND m.session_id=e.session_id AND m.message_id=e.message_id AND m.origin IS NOT NULL)";
 /// The message `q` waits, and this server did not take it.
@@ -81,18 +84,18 @@ impl RuntimeControl {
     }
 
     /// The conversation's messages that wait with no job: the ones written
-    /// within [`GIVES_UP_MS`] get one, the others end, and their Intern hears
-    /// of it. Returns how many there were.
+    /// within [`GIVES_UP_MS`] and those a person holds back get one, the
+    /// others end, and their Intern hears of it. Returns how many there were.
     async fn look_again(&self, id: &str, session: &str, now: i64) -> Result<usize, ApiError> {
         let mut tx = self.pool.begin().await?;
         let (row, _, _) = locked_workspace_with(&mut tx, id, WorkspaceLock::Command).await?;
-        let waiting: Vec<Value> = sqlx::query_scalar(&format!("SELECT to_jsonb(q) FROM zuse_rust_task_command_queue q WHERE q.workspace_id=$1 AND q.session_id=$2 AND {FORGOTTEN} ORDER BY q.position,q.queue_id FOR UPDATE OF q"))
+        let waiting: Vec<(Value, bool)> = sqlx::query_as(&format!("SELECT to_jsonb(q),{PERSON_HOLDS} FROM zuse_rust_task_command_queue q WHERE q.workspace_id=$1 AND q.session_id=$2 AND {FORGOTTEN} ORDER BY q.position,q.queue_id FOR UPDATE OF q"))
             .bind(id).bind(session).fetch_all(&mut *tx).await?;
         if waiting.is_empty() {
             return Ok(0);
         }
-        for message in &waiting {
-            if message["updated_at"].as_i64().unwrap_or(0) <= now - GIVES_UP_MS {
+        for (message, person_holds) in &waiting {
+            if !person_holds && message["updated_at"].as_i64().unwrap_or(0) <= now - GIVES_UP_MS {
                 self.gives_up_tx(&mut tx, &row, session, message, now)
                     .await?;
             }
