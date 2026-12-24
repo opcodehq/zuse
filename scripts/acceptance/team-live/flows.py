@@ -398,7 +398,6 @@ def worker_runs():
 
 # The flows in which a message joins a running turn, and nobody presses Stop.
 JOINS = ("11", "14", "17")
-EVENT = re.compile(r'message event event="?(\w+)"? .*?\bref=(\w+) .*?\bcode="?([\w-]*)"?')
 
 
 def server_log():
@@ -412,11 +411,16 @@ def unfinished(since):
     ends as their turn does; the screen looks right either way."""
     with (STATE / "api.log").open("rb") as log:
         log.seek(since)
-        text = re.sub(r"\x1b\[[0-9;]*m", "", log.read().decode(errors="replace"))
+        lines = log.read().decode(errors="replace").splitlines()
     events = {}
-    for event, ref, code in EVENT.findall(text):
-        events.setdefault(ref, []).append(f"{event} {code}".strip())
-    return {ref: seen for ref, seen in events.items() if "started" in seen and "finished" not in seen}
+    for line in lines:
+        if '"message event"' in line:
+            fields = json.loads(line)["fields"]
+            events.setdefault(fields["ref"], []).append(f"{fields['event']} {fields['code']}".strip())
+    started = {ref: seen for ref, seen in events.items() if "started" in seen}
+    if not started:
+        return "no message started in the server's log"
+    return {ref: seen for ref, seen in started.items() if "finished" not in seen}
 
 
 def test_of(flow):
