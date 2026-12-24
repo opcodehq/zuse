@@ -621,6 +621,9 @@ fn answer_while_asleep(gate: &mut Gate, id: &str) -> Result<(), String> {
     let shell = gate.shell.clone();
     let state = gate.state.clone();
     everyday::ask(gate)?;
+    // The Intern speaks while its project is still being fetched. Until that
+    // is done its computer is being set up, and cannot go to sleep yet.
+    intern::computer_comes_up(gate, id)?;
     let (workspace, coordinator, key) = gate.cx.update(|_, cx| {
         let state = state.read(cx);
         (
