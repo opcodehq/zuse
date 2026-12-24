@@ -7,7 +7,7 @@ import { rpc } from "@/core/connection";
 import { M } from "@/core/methods";
 import { RpcError } from "@/core/rpc";
 import { state } from "@/core/store";
-import { createStore, reconcile } from "solid-js";
+import { createStore, flush, reconcile } from "solid-js";
 import { errorText, openPanel } from "../store";
 import type { WorkspaceDirectoryPage, WorkspaceEntry, WorkspaceFileChanges, WorkspaceFileText, WriteOutcome } from "../types";
 
@@ -45,6 +45,8 @@ interface ChatFiles {
   selected: string | null;
   checkoutId: string | null;
   open: OpenFile | null;
+  /** The folder this was listed from. */
+  cwd?: string | null;
 }
 
 const [files, setFiles] = createStore<Record<string, ChatFiles>>({});
@@ -76,8 +78,8 @@ function target(chatId: string) {
   return { chatId, targetDeviceId: state.chats[chatId]?.deviceId ?? null };
 }
 
-/** Folders being listed, and whether each changed again meanwhile. */
-const listings = new Map<string, boolean>();
+/** Folders being listed, and what was asked of each meanwhile: read it again, load its next page. */
+const listings = new Map<string, { again: boolean; more: boolean }>();
 
 /**
  * List one directory, replacing its entries, or appending the next page. A folder that is already listed reloads
@@ -86,11 +88,13 @@ const listings = new Map<string, boolean>();
 export function loadDirectory(chatId: string, directory: string, more = false) {
   const current = chatFiles(chatId).dirs[directory];
   const key = `${chatId}\n${directory}`;
-  if (listings.has(key)) {
-    if (!more) listings.set(key, true);
+  const running = listings.get(key);
+  if (running) {
+    running[more ? "more" : "again"] = true;
     return;
   }
-  listings.set(key, false);
+  const listing = { again: false, more: false };
+  listings.set(key, listing);
   const reload = !!current && !current.error && !more;
   const shown = current?.entries.length ?? 0;
   if (!reload) setFiles(draft => { draft[chatId]!["dirs"]![directory] = ((prev) => ({ entries: prev?.entries ?? [], nextCursor: prev?.nextCursor ?? null, truncated: prev?.truncated ?? false, loading: true, error: null }))(draft[chatId]!["dirs"]![directory]); });
@@ -113,10 +117,13 @@ export function loadDirectory(chatId: string, directory: string, more = false) {
       return new Promise((resolve) => setTimeout(resolve, wait)).then(() => attempt(rest));
     });
   const settle = (update: () => void) => {
-    const again = listings.get(key);
+    // The chat moved to another folder meanwhile.
+    if (listings.get(key) !== listing) return;
     listings.delete(key);
     update();
-    if (again) loadDirectory(chatId, directory);
+    flush();
+    if (listing.again) loadDirectory(chatId, directory);
+    if (listing.more && files[chatId]?.dirs[directory]?.nextCursor) loadDirectory(chatId, directory, true);
   };
   attempt(reload ? [250, 500, 1000] : []).then(
     ({ page, entries }) =>
@@ -124,7 +131,11 @@ export function loadDirectory(chatId: string, directory: string, more = false) {
         if (page.checkoutId) setFiles(draft => { draft[chatId]!["checkoutId"] = page.checkoutId!; });
         setFiles(draft => { { const next = { entries: sortEntries(entries), loading: false, error: null, nextCursor: page.nextCursor ?? null, truncated: page.truncated }; if (draft[chatId]!["dirs"]![directory] == null) draft[chatId]!["dirs"]![directory] = next; else reconcile(next, "path")(draft[chatId]!["dirs"]![directory]); } });
       }),
-    (error) => settle(() => setFiles(draft => { draft[chatId]!["dirs"]![directory] = ((prev) => ({ ...prev!, loading: false, error: errorText(error, "Couldn't list this folder.") }))(draft[chatId]!["dirs"]![directory]); })),
+    (error) => settle(() => {
+      // The folder changed under this cursor. The reload brings a new one, and the page after it.
+      if (more && listing.again) listing.more = true;
+      else setFiles(draft => { draft[chatId]!["dirs"]![directory] = ((prev) => ({ ...prev!, loading: false, error: errorText(error, "Couldn't list this folder.") }))(draft[chatId]!["dirs"]![directory]); });
+    }),
   );
 }
 
@@ -388,6 +399,15 @@ export function refreshBaseline(chatId: string): Promise<WorkspaceFileText | nul
   );
 }
 
-export function resetChatFiles(chatId: string) {
-  setFiles(draft => { { const next = { dirs: {}, expanded: {}, selected: null, checkoutId: null, open: files[chatId]?.open ?? null }; if (draft[chatId] == null) draft[chatId] = next; else reconcile(next)(draft[chatId]); } });
+/** Forget what was listed when the chat's folder changes, as when its worktree is ready. The open file stays. */
+export function followFolder(chatId: string, cwd: string | null) {
+  const current = chatFiles(chatId);
+  const moved = current.cwd !== undefined && current.cwd !== cwd;
+  if (moved) for (const key of listings.keys()) if (key.startsWith(`${chatId}\n`)) listings.delete(key);
+  setFiles(draft => {
+    const chat = draft[chatId]!;
+    if (moved) Object.assign(chat, { dirs: {}, expanded: {}, selected: null, checkoutId: null });
+    chat.cwd = cwd;
+  });
+  return moved;
 }

@@ -2,7 +2,7 @@
 import type { RpcClient, RpcError, Subscription } from "./rpc";
 
 const FIRST_RETRY = 250;
-const LAST_RETRY = 30_000;
+const LAST_RETRY = 5_000;
 /** A stream that ends sooner than this never settled, so the backoff continues. */
 const SETTLED = 10_000;
 
@@ -14,7 +14,7 @@ const systemClock = {
 
 /**
  * Subscribe and reopen whenever the stream ends, with or without an error, until cancelled. Waits grow from a
- * quarter of a second to 30 seconds. While disconnected it stops: callers subscribe again per connection.
+ * quarter of a second to 5 seconds. While disconnected it stops: callers subscribe again per connection.
  */
 export function keepSubscribed<T>(
   client: Pick<RpcClient, "connected" | "subscribe">,

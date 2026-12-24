@@ -42,8 +42,8 @@ describe("keepSubscribed", () => {
   test("a stream that ends at once is retried ever more slowly, until one settles", () => {
     const { client, clock, streams, waits, wait } = setup();
     keepSubscribed(client, "Watch", {}, () => {}, undefined, clock);
-    for (let i = 0; i < 9; i++) { streams.at(-1)!.end(); wait(30_000); }
-    assert.deepEqual(waits, [250, 500, 1000, 2000, 4000, 8000, 16_000, 30_000, 30_000]);
+    for (let i = 0; i < 7; i++) { streams.at(-1)!.end(); wait(5_000); }
+    assert.deepEqual(waits, [250, 500, 1000, 2000, 4000, 5000, 5000]);
     wait(10_000);
     streams.at(-1)!.end();
     assert.equal(waits.at(-1), 250);

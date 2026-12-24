@@ -10,11 +10,11 @@ import { Button, Dialog, IconButton, Spinner } from "@/ui/primitives";
 import { createVirtualizer } from "@/ui/virtualizer";
 import { createEffect, createMemo, createSignal, For, Match, onCleanup, onSettled, Show, Switch } from "solid-js";
 import { Banner, Empty, FileIcon } from "../parts";
-import { keyedWatch, liveSubscribe, readErrorText, type Target } from "../store";
+import { keyedWatch, liveSubscribe, readErrorText, targetForChat, type Target } from "../store";
 import type { CheckoutGitStatus, GitFileState, WorkspaceEntry, WorkspaceFileChanges, WorkspaceFileSearchMatch, WorkspaceFileText } from "../types";
 import { basename, copyText, decodeBase64Bytes, dirname } from "../util";
 import { createEditor, type EditorHandle } from "./editor";
-import { applyFileChanges, canSave, closeFile, files, loadDirectory, pending, readFile, refreshBaseline, reveal, saveFile, selectPath, setFileDraft, takePending, toggleDirectory, verifyOpenFile, } from "./model";
+import { applyFileChanges, canSave, closeFile, files, followFolder, loadDirectory, pending, readFile, refreshBaseline, reveal, saveFile, selectPath, setFileDraft, takePending, toggleDirectory, verifyOpenFile, } from "./model";
 
 import { FileDownload } from "./FileDownload";
 import { PdfPreview } from "./PdfPreview";
@@ -71,39 +71,49 @@ export function Files(props: { target: Target }) {
   const connected = () => state.connection.kind === "connected";
   const isDirty = () => dirty();
 
-  // Root listing, and a fresh listing after every reconnect.
+  // A new thread points at the repository until its worktree is ready. Read by chat: the panel's target can already be the next one.
+  const folder = () => targetForChat(chatId)?.cwd ?? null;
+  const checkout = () => state.chats[chatId]?.checkoutId ?? null;
+
+  // Root listing, and a fresh listing after every reconnect or move.
   keyedWatch(
-    () => [state.epoch, connected()] as const,
-    ([, live]) => {
+    () => [state.epoch, connected(), folder(), checkout()] as const,
+    ([, live, cwd]) => {
+      const moved = !!state.chats[chatId] && followFolder(chatId, cwd);
       if (!live) return;
       const listed = Object.keys(files[chatId]?.dirs ?? {});
-      if (!listed.length) loadDirectory(chatId, "");
+      if (moved || !listed.length) loadDirectory(chatId, "");
       else for (const dir of listed) loadDirectory(chatId, dir);
       const open = files[chatId]?.open;
-      if (open?.file) verifyOpenFile(chatId, isDirty);
+      if (open?.file) verifyOpenFile(chatId, isDirty, moved ? "external" : "reconnect");
       else if (open && !open.file) readFile(chatId, open.path);
     },
   );
 
   keyedWatch(
-    () => [state.epoch, connected()] as const,
+    () => [state.epoch, connected(), folder(), checkout()] as const,
     ([, live]) =>
       live ? liveSubscribe<WorkspaceFileChanges>(M.WATCH_WORKSPACE_FILES, { chatId, targetDeviceId: props.target.deviceId }, (frame) => applyFileChanges(chatId, frame, isDirty)) : undefined,
   );
 
-  // Colours stay through a quick reconnect, and clear when Git status stays away.
+  // Colours stay through a quick reconnect or an unfinished status, and clear when Git status stays away.
   let gitLost: ReturnType<typeof setTimeout> | undefined;
   const gitBack = () => { clearTimeout(gitLost); gitLost = undefined; };
+  const gitGone = () => { gitLost ??= setTimeout(() => setGit(null), 10_000); };
   onCleanup(gitBack);
   keyedWatch(
-    () => [state.epoch, connected()] as const,
+    () => [state.epoch, connected(), folder(), checkout()] as const,
     ([, live]) =>
       live
         ? liveSubscribe<{ status: CheckoutGitStatus | null }>(
             M.WATCH_WORKSPACE_GIT_STATUS,
             { chatId, targetDeviceId: props.target.deviceId },
-            (frame) => { gitBack(); setGit(frame?.status ?? null); },
-            () => { gitLost ??= setTimeout(() => setGit(null), 10_000); },
+            (frame) => {
+              if (!frame?.status?.complete) return gitGone();
+              gitBack();
+              setGit(frame.status);
+            },
+            gitGone,
           )
         : undefined,
   );

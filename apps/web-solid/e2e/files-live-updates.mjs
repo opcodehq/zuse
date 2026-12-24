@@ -28,6 +28,9 @@ for (let i = 0; i < 620; i++) write(`big/f${String(i).padStart(3, "0")}.txt`, "x
 git("add", "-A");
 git("commit", "-qm", "Initial commit");
 mkdirSync(join(scratch, "plain"));
+// Where the thread moves later, as a new thread does once its worktree is ready.
+const worktree = join(scratch, "alpha-worktree");
+git("worktree", "add", "-q", "-b", "topic", worktree);
 
 const shots = process.env.FILES_SHOTS;
 if (shots) mkdirSync(shots, { recursive: true });
@@ -50,10 +53,15 @@ try {
   await page.call("Page.addScriptToEvaluateOnNewDocument", { source: `(${function () {
     localStorage.setItem("zuse.web.preferences.v1", JSON.stringify({ theme: window.name || "dark", sidebarView: "threads", rightPanelWidth: 860, rightPanelSized: true }));
     sessionStorage.setItem("zuse.web.tab.v1", JSON.stringify({ selectedChatId: "watched", draftProjectPath: null, rightPanel: "files" }));
-    const probe = (window.__probe = { opens: 0, ends: 0, items: 0, ids: new Set(), samples: [], on: false });
+    const probe = (window.__probe = { opens: 0, ends: 0, items: 0, ids: new Set(), samples: [], on: false, listings: [], hold: false, held: [] });
+    probe.release = () => { probe.hold = false; for (const deliver of probe.held.splice(0)) deliver(); };
     const send = WebSocket.prototype.send;
     WebSocket.prototype.send = function (data) {
       if (typeof data === "string" && data.includes('"WatchWorkspaceFiles"')) { probe.ids.add(JSON.parse(data).id); probe.opens++; }
+      if (typeof data === "string" && data.includes('"ListWorkspaceDirectory"')) {
+        probe.listings.push(JSON.parse(data).params);
+        if (probe.hold) return void probe.held.push(() => send.call(this, data));
+      }
       return send.call(this, data);
     };
     const parse = JSON.parse;
@@ -161,14 +169,43 @@ try {
     text: await seen(`window.__editor(".cm-line")?.textContent === "// Changed on disk"`),
   };
   if (shots) await page.screenshot(join(shots, "03-new-folder-and-edited-file.png"));
+  // A next page asked for while its folder keeps reloading still comes.
+  await page.eval(`(document.querySelector(".ws-tree").scrollTop = 0, true)`);
+  for (let i = 0; i < 620; i++) write(`more/f${String(i).padStart(3, "0")}.txt`, "x\n");
+  await page.click(row("big"));
+  await page.waitFor(`!!document.querySelector('${row("more")}')`);
+  await page.click(row("more"));
+  await page.waitFor(`${height} > 27 * 500`);
+  const listed = (path) => `(window.__probe.listings.filter((p) => p.directory === ${JSON.stringify(path)}).length)`;
+  const loadMore = `[...document.querySelectorAll(".ws-tree-row")].find((r) => /more…/i.test(r.textContent))`;
+  await page.eval(`(document.querySelector(".ws-tree").scrollTop = 27 * 500, true)`);
+  await page.waitFor(`!!${loadMore}`);
+  const before = await page.eval(`(${listed("more")})`);
+  await page.eval(`(window.__probe.hold = true)`);
+  write("more/f000.txt", "changed\n");
+  await page.waitFor(`${listed("more")} > ${before}`);
+  await page.eval(`(${loadMore}.click(), window.__probe.release(), true)`);
+  const more = await seen(`${height} > 27 * 630`);
+  await page.eval(`(document.querySelector(".ws-tree").scrollTop = 0, true)`);
   const stream = await page.eval(`({ opens: window.__probe.opens, ends: window.__probe.ends, items: window.__probe.items })`);
   const beforeArchive = { ...viewer };
+
+  // The thread moves to its worktree: the tab follows it, with the open file.
+  await engine.rpc("Mutate", { op: "setChatCwd", chatId: "watched", cwd: worktree });
+  const moved = { text: await seen(`window.__editor(".cm-line")?.textContent === "export const value0 = 0;"`) };
+  await page.waitFor(`!!document.querySelector('${row("src")}')`);
+  moved.leftBehind = await page.eval(`!!document.querySelector('${row("aaa")}')`);
+  writeFileSync(join(worktree, "from-worktree.txt"), "new\n");
+  moved.updates = await seen(`!!document.querySelector('${row("from-worktree.txt")}')`);
+  if (shots) await page.screenshot(join(shots, "04-after-the-thread-moves-to-its-worktree.png"));
+  await sleep(2500);
+  Object.assign(beforeArchive, viewer);
 
   // Archiving this chat does change what its viewers may do, so they are told.
   await engine.rpc("Mutate", { op: "setChatArchived", chatId: "watched", archived: true });
   await sleep(3500);
   const afterArchive = { frames: viewer.frames - beforeArchive.frames, ends: viewer.ends - beforeArchive.ends };
-  console.log(JSON.stringify({ still, shows, webStream: stream, desktopStream: beforeArchive, archivedOwnChat: afterArchive }, null, 2));
+  console.log(JSON.stringify({ still, shows, more, moved, webStream: stream, desktopStream: beforeArchive, archivedOwnChat: afterArchive }, null, 2));
 
   assert.deepEqual({ opens: stream.opens, ends: stream.ends }, { opens: 1, ends: 0 }, "the web stream stays open");
   assert.equal(beforeArchive.ends, 0, "the engine never ends another viewer's stream");
@@ -180,6 +217,8 @@ try {
   assert.equal(still.spinners, 0, "no loading indicator over the open file");
   assert.deepEqual(still.editorScroll, [400], "the open file keeps its place");
   assert.deepEqual(shows, { folder: true, text: true }, "real changes show");
+  assert(more, "the next page loads after the reload");
+  assert.deepEqual(moved, { text: true, leftBehind: false, updates: true }, "the tab follows the thread to its worktree");
   assert(afterArchive.frames >= 1, "viewers of the archived chat resync");
   assert.deepEqual(page.errors, []);
   console.log("files live updates: ok");
