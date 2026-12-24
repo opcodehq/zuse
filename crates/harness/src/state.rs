@@ -287,6 +287,22 @@ impl Checkpoint {
         self.consumed_notifications.remove(id);
         self.notifications.remove(id);
     }
+    /// Take back those of these messages no agent has read. `false` if there
+    /// was none.
+    pub fn withdraw_unread(&mut self, ids: &[String]) -> bool {
+        let mut withdrawn = false;
+        for agent in &mut self.agents {
+            agent.mailbox.retain(|mail| {
+                let taken = ids.contains(&mail.id);
+                if taken {
+                    withdrawn = true;
+                    self.notifications.remove(&mail.id);
+                }
+                !taken
+            });
+        }
+        withdrawn
+    }
     /// Trusted recovery control only. This mutates no runtime and starts no work.
     pub fn resolve_unknown(
         &mut self,

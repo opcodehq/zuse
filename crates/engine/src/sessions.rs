@@ -4975,6 +4975,34 @@ fn note_fork_history_session(doc: &SessionDoc, carried: bool, session_id: &str) 
 }
 
 impl Inner {
+    /// The server's messages in this chat except `current`. Each attempt at one
+    /// ends with its process: the server or a person sends it again, so no
+    /// other message's turn may read it. INVARIANT MSG-56. A turn this computer
+    /// started itself is not among them, and on a person's own computer nothing
+    /// is: nobody would send those again.
+    fn sent_again(&self, doc: &SessionDoc, current: &str) -> Vec<String> {
+        if !self
+            .managed_recovery
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
+            return Vec::new();
+        }
+        let commands = doc.read_commands().unwrap_or_else(|error| {
+            tracing::warn!(%error, "the chat's messages could not be read");
+            Vec::new()
+        });
+        commands
+            .into_iter()
+            .filter(|entry| entry.issued_by.starts_with("cloud-mailbox:"))
+            .filter_map(|entry| match entry.payload {
+                zuse_doc::SessionCommandPayload::Run { message_id, .. } => Some(message_id),
+                zuse_doc::SessionCommandPayload::Steer { message_id, .. } => message_id,
+                _ => None,
+            })
+            .filter(|message| message != current)
+            .collect()
+    }
+
     /// The answers the run of `message` goes on with; none for any other.
     fn answers_for(&self, chat_id: &str, message: &str) -> Vec<UserInputAnswer> {
         let mut resumed = lock(&self.resumed_answers);
@@ -6075,7 +6103,7 @@ async fn drive_run(
                         message_id: resume_state.user_message_id.clone(),
                         answers: inner.answers_for(&chat_id, &resume_state.user_message_id),
                         resumed: continuing || resume_state.startup_retry,
-                        sent_again: vec![],
+                        sent_again: inner.sent_again(&doc, &resume_state.user_message_id),
                     };
                     zuse_providers::start(
                         stop,
