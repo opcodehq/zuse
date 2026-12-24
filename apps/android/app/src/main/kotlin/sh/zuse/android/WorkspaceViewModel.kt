@@ -106,6 +106,10 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
             return outboxRows.filter { it.refusal == null && it.body.isNotEmpty() && it.messageId !in shown && conversation?.has(it.messageId) != true }
         }
 
+    /** How many messages were sent from the composer: the chat shows its end for each. */
+    var sends by mutableStateOf(0)
+        private set
+
     /** What the server refused: back in the composer, with why. */
     val refusedMessages: List<OutboxRow>
         get() = outboxRows.filter { it.refusal != null }
@@ -2624,7 +2628,10 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         } finally {
             if (current == sessionGeneration) sending = false
         }
-        if (current == sessionGeneration) flushOutbox()
+        if (current == sessionGeneration) {
+            sends++
+            flushOutbox()
+        }
     }
 
     /**
