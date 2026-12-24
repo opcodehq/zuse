@@ -331,7 +331,8 @@ impl<'a> Report<'a> {
         }
         match reply.map(str::trim) {
             Some("") if self.status != "waiting-input" => {
-                summary.push_str("\nThe worker wrote no reply this turn.")
+                summary.push('\n');
+                summary.push_str(supervision::NO_REPLY);
             }
             Some("") => {}
             Some(reply) => {
