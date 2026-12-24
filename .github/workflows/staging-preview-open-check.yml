@@ -15,7 +15,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, macos-15]
+        os: [macos-15]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     env:
@@ -33,7 +33,7 @@ jobs:
           [ "$head" = "$BUILD_COMMIT" ]
       - uses: actions/download-artifact@v4
         with:
-          name: zuse-macos-aarch64
+          name: Zuse-0.29.5-preview.1-for-Mac
           path: download
           run-id: ${{ env.BUILD_RUN }}
           github-token: ${{ github.token }}
@@ -60,6 +60,7 @@ jobs:
           mkdir -p evidence
           sw_vers; uname -m
           dmg=$(ls download/*.dmg); ls -l download; shasum -a 256 "$dmg"
+          [ "$(shasum -a 256 "$dmg" | cut -d" " -f1)" = ecc68ac3882aea30fcf549564cb69401aa30e169c9ac3a2c0478efa0525a591c ]
           flag="0081;$(printf %x "$(date +%s)");Safari;$(uuidgen)"
           xattr -w com.apple.quarantine "$flag" "$dmg"
           hdiutil verify -quiet "$dmg"
