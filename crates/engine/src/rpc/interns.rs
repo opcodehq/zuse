@@ -1583,7 +1583,7 @@ mod tests {
             act(&core, "c2", false, to_thread(true)).await,
             "the Intern's page",
         );
-        act(&core, "c3", true, serde_json::json!({"type": "createIssue", "issueId": "issue", "details": {"title": "Login", "description": "", "status": "backlog", "priority": "medium", "labels": []}})).await.unwrap();
+        act(&core, "c3", true, serde_json::json!({"type": "createIssue", "issueId": "issue", "details": {"title": "Login", "description": "", "status": "backlog", "priority": "normal", "labels": []}})).await.unwrap();
         held(
             act(&core, "c4", false, to_thread(true)).await,
             "an edit is no message",
@@ -1731,13 +1731,9 @@ mod tests {
         };
         let person = serde_json::json!([{"id": "their-stop", "at": now}]);
 
-        *server.0.lock().unwrap() = transcript(person.clone(), None);
-        let error = act(&core, "a1", false, message("Go on")).await.unwrap_err();
-        assert!(error.contains("a person stopped this thread"), "{error}");
-
         // The server is out of reach: taken here, told once it is known.
         *server.0.lock().unwrap() = None;
-        act(&core, "a2", false, message("Go on")).await.unwrap();
+        act(&core, "a1", false, message("Go on")).await.unwrap();
         *server.0.lock().unwrap() = transcript(person.clone(), None);
         until("the Intern being told", || {
             let events = core.interns.events("captain").unwrap();
@@ -1748,6 +1744,9 @@ mod tests {
         .await;
         assert!(core.interns.outbox().unwrap().is_empty());
         assert!(server.1.lock().unwrap().is_empty());
+
+        let error = act(&core, "a2", false, message("Go on")).await.unwrap_err();
+        assert!(error.contains("a person stopped this thread"), "{error}");
 
         *server.0.lock().unwrap() = transcript(person, Some(now + 1));
         act(&core, "a3", false, message("Go on")).await.unwrap();
