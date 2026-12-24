@@ -280,7 +280,7 @@ impl Interns {
                 .threads_placed
                 .load(std::sync::atomic::Ordering::Acquire)
     }
-    pub(super) fn remote_threads(&self) -> Option<&Arc<dyn RemoteThreads>> {
+    pub(crate) fn remote_threads(&self) -> Option<&Arc<dyn RemoteThreads>> {
         self.inner.remote_threads.get()
     }
 
