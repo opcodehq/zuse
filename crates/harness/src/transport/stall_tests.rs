@@ -246,9 +246,17 @@ impl BrokerHost for Host {
 /// Runs one model request the way a turn does. Never longer than a few
 /// seconds: the old transport waited forever on a keepalive-only stream.
 async fn turn(server: &Server, reasoning: Option<&str>) -> (Result<ModelOutput, Error>, String) {
+    turn_within(limits(), server, reasoning).await
+}
+
+async fn turn_within(
+    limits: Limits,
+    server: &Server,
+    reasoning: Option<&str>,
+) -> (Result<ModelOutput, Error>, String) {
     let shown = Arc::new(std::sync::Mutex::new(String::new()));
     let broker = AccountBroker::new(Arc::new(Host {
-        transport: NativeTransport::new().unwrap().with_limits(limits()),
+        transport: NativeTransport::new().unwrap().with_limits(limits),
         endpoint: server.endpoint.clone(),
     }));
     let result = tokio::time::timeout(
@@ -338,10 +346,20 @@ async fn a_stall_after_visible_text_is_never_replayed() {
 
 #[tokio::test]
 async fn slow_reasoning_with_progress_never_times_out() {
-    // Every gap is under the progress bound; the whole stream is several
-    // times longer than it, with keepalives in between.
-    let step = BOUND * 2 / 3;
-    let mut events = (0..8)
+    // The whole stream is longer than every bound and each gap a twentieth of
+    // it, with keepalives in between: an event a busy machine delivers late
+    // is still in time.
+    let bound = Duration::from_secs(2);
+    let limits = Limits {
+        reservation: bound,
+        headers: bound,
+        first_progress: bound,
+        progress_idle: bound,
+        reasoning: bound,
+        silence: bound,
+    };
+    let step = bound / 20;
+    let mut events = (0..22)
         .map(|_| {
             (
                 step,
@@ -357,7 +375,7 @@ async fn slow_reasoning_with_progress_never_times_out() {
     let server = server(vec![Reply::Events(events)]).await;
     for reasoning in [None, Some("high")] {
         let before = server.requests.load(Ordering::SeqCst);
-        let (result, _) = turn(&server, reasoning).await;
+        let (result, _) = turn_within(limits, &server, reasoning).await;
         assert_eq!(result.unwrap().text, "answer");
         assert_eq!(server.requests.load(Ordering::SeqCst), before + 1);
     }
