@@ -1,4 +1,5 @@
-//! Flows 18-22: what a person sees when something under the chat breaks. Each
+//! Flows 18-22: what a person sees when something under the chat breaks, and
+//! 23, a question of the built-in agent, whose model is scripted here. Each
 //! breaks it through the target's fault switches ([`Gate::fault`]), so they run
 //! on the local stack; the other two breakages are everyday flows: a computer
 //! asleep under a waiting question (15) and a server restart (3 and 9).
@@ -33,6 +34,17 @@ impl Gate<'_> {
     fn copies(&mut self, text: &str) -> usize {
         let sent = self.sent();
         sent.iter().filter(|sent| sent.text.contains(text)).count()
+    }
+
+    /// Click what is painted as `target`.
+    fn click(&mut self, target: &'static str) -> Result<(), String> {
+        let Some(bounds) = self.cx.debug_bounds(target) else {
+            return Err(self.failure("it is on screen to click", target));
+        };
+        self.cx
+            .simulate_click(bounds.center(), gpui::Modifiers::default());
+        self.note(format!("clicked {target}"));
+        Ok(())
     }
 
     /// The failed turn in front and whether its Retry is painted.
@@ -282,12 +294,7 @@ fn stopped_and_retried(gate: &mut Gate, mode: &str) -> Result<(), String> {
         format!("{requests} requests"),
     )?;
     gate.fault("model", &["ok"])?;
-    let Some(retry) = gate.cx.debug_bounds("tray-error-retry") else {
-        return Err(gate.failure("Retry stays on screen", "it is gone"));
-    };
-    gate.cx
-        .simulate_click(retry.center(), gpui::Modifiers::default());
-    gate.note("clicked Retry");
+    gate.click("tray-error-retry")?;
     gate.said("back", &before, "Retry gets the reply")
 }
 
@@ -303,6 +310,48 @@ pub(super) fn image_on_text_only_model(gate: &mut Gate) -> Result<(), String> {
             "the message after the image went once, without the image the model cannot view",
             requests == 1 && images == 0,
             format!("{requests} requests, {images} images"),
+        )
+    })
+}
+
+/// Flow 23: the built-in agent asks a question with options and a person
+/// clicks one. The model is given that option, and with nothing picked or
+/// typed there is nothing to send.
+pub(super) fn click_a_questions_option(gate: &mut Gate) -> Result<(), String> {
+    on_chat(gate, Some(TEXT_ONLY_MODEL), |gate, _| {
+        let tag = format!("asks{}", team_intern::nonce());
+        let how = gate.send(&format!(
+            "{tag}: use the question tool to ask where to start"
+        ))?;
+        gate.note(format!("asked for a question: {how}"));
+        let options = gate.wait_clean(
+            "the agent's question shows with its options",
+            Duration::from_secs(180),
+            |gate| match gate.screen() {
+                screen if screen.question.is_some() => Ok(screen.question.unwrap().1),
+                screen => Err(screen.brief()),
+            },
+        )?;
+        let Some(picked) = options.get(1).cloned() else {
+            return Err(gate.failure("the question has two options", &format!("{options:?}")));
+        };
+        let before = gate.screen().assistant.join("\n");
+        gate.click("question-send")?;
+        let until = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < until {
+            gate.tick();
+        }
+        let screen = gate.screen();
+        gate.expect(
+            "Submit with nothing picked or typed sends nothing",
+            screen.question.is_some(),
+            screen.brief(),
+        )?;
+        gate.click("question-option-1")?;
+        gate.said(
+            &format!("You answered: {picked}"),
+            &before,
+            "the model is given the option that was clicked",
         )
     })
 }
