@@ -116,6 +116,50 @@ async fn a_message_leaves_a_row_for_each_step_of_its_life() {
     f.close().await;
 }
 
+/// 2026-12-24: a chat deleted a second after its message was sent told the
+/// operator again and again that the message had not started. Deleting a
+/// computer ends its messages (MSG-32): each one's timeline says so, and none
+/// looks stuck from then on.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn deleting_a_computer_ends_its_messages() {
+    let f = idle().await;
+    submit(&f, message("over", "run"), f.now).await.unwrap();
+    let states = [E::Starting, E::Running, E::Completed];
+    execute(&f.control, "send:over", &states, f.now + 1).await;
+    submit(&f, message("taken", "run"), f.now + 2)
+        .await
+        .unwrap();
+    execute(&f.control, "send:taken", &[E::Starting], f.now + 3).await;
+    submit(&f, message("waits", "queue"), f.now + 4)
+        .await
+        .unwrap();
+    for at in [5, 6] {
+        f.control
+            .delete_workspace(WS, &access(), Some("delete"), f.now + at)
+            .await
+            .unwrap();
+    }
+    for id in ["taken", "waits"] {
+        let rows = timeline(&f, id).await;
+        let ended: Vec<_> = events(&rows)
+            .into_iter()
+            .filter(|(event, _)| *event == "cancelled")
+            .collect();
+        assert_eq!(ended, [("cancelled", Some("computer-deleted"))], "{id}");
+        assert_eq!(rows.last().unwrap().event, "cancelled", "{id}");
+    }
+    let over = timeline(&f, "over").await;
+    assert!(!events(&over).iter().any(|(event, _)| *event == "cancelled"));
+    let open: i64 = sqlx::query_scalar("SELECT (SELECT count(*) FROM zuse_rust_task_command_execution WHERE workspace_id=$1 AND state IN ('queued','starting','running','waiting-input'))+(SELECT count(*) FROM zuse_rust_task_command_queue WHERE workspace_id=$1 AND state='queued')")
+        .bind(WS).fetch_one(&f.application).await.unwrap();
+    assert_eq!(open, 0);
+    let limits = store::Limits::default();
+    let stuck = store::stuck(&f.application, f.now + 3_600_000, &limits, 100);
+    assert_eq!(stuck.await.unwrap(), []);
+    f.close().await;
+}
+
 /// A refused message has no record, but it has a row: its refusal carries
 /// the reference that finds it, and the row says why.
 #[tokio::test]

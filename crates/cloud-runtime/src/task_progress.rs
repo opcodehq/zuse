@@ -2335,7 +2335,10 @@ mod tests {
             confirmed_then_drained(&core, &progress, answer).await;
             assert_eq!(progress_state(&progress), "outcome-unknown");
             let doc = core.chat_runtime.reopen("session").unwrap();
-            assert!(doc.doc().read_entries().unwrap().is_empty(), "it never ran");
+            // It never ran, and it is still the person's message.
+            let entries = doc.doc().read_entries().unwrap();
+            assert_eq!(entries.len(), 1, "the message, and no reply");
+            assert_eq!(entries[0].role, zuse_doc::MessageRole::User);
             assert!(
                 progress.next().unwrap().is_none(),
                 "nothing holds up the reports after it"

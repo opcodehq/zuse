@@ -116,7 +116,7 @@ async fn lost(f: &Fixture, now: i64) {
 #[ignore = "requires explicit isolated localhost PostgreSQL"]
 async fn a_message_that_never_ran_keeps_its_text_and_files_as_long_as_the_chat() {
     let f = idle().await;
-    let file: w::Asset =
+    let file: zuse_protocol::cloud_assets::Asset =
         serde_json::from_value(upload(&f.control, "asset-1", f.now).await).unwrap();
     // Each way a message ends without running. The computer that is lost with
     // one it took, twice, after which the server does not run it again.

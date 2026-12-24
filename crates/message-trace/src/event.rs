@@ -67,7 +67,7 @@ events! {
     Held = "held", Server, true, "The message waits; the code says for what.";
     Released = "released", Server, false, "The reason it waited ended.";
     Refused = "refused", Server, true, "The server refused the message; the code says why.";
-    Cancelled = "cancelled", Server, true, "A person took the message back.";
+    Cancelled = "cancelled", Server, true, "A person took the message back, stopped it or deleted its chat; the code says which.";
     WakeAsked = "wake_asked", Server, false, "The server asked for the computer to be started for this message.";
     WakeStarted = "wake_started", Server, false, "The computer is starting.";
     WakeFailed = "wake_failed", Server, false, "A start of the computer failed; another may follow.";

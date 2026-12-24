@@ -386,6 +386,7 @@ fn pool_options(budget: &Budget, max: u32, kind: Kind) -> PgPoolOptions {
                 Ok(true)
             })
         })
+        .after_release(|connection, _| Box::pin(not_in_transaction(connection)))
         .after_connect(move |connection, _| {
             Box::pin(async move {
                 if read_only {
@@ -404,6 +405,28 @@ fn pool_options(budget: &Budget, max: u32, kind: Kind) -> PgPoolOptions {
                 Ok(())
             })
         })
+}
+
+/// Whether a connection that comes back may be used again: not with a
+/// transaction still open on it. A request dropped while its `BEGIN` is on the
+/// way leaves one that the driver does not know of and so never rolls back.
+/// What the next user of the connection wrote by itself would then be saved
+/// only if somebody after it commits a transaction there, and its locks stay
+/// until then. Closing the connection rolls it back.
+///
+/// Outside a transaction a simple query is its own, and began when the query
+/// came in; `now()` is when the transaction began. It costs one round trip
+/// after the user is done with the connection, never before a query.
+async fn not_in_transaction(connection: &mut sqlx::PgConnection) -> Result<bool, sqlx::Error> {
+    use sqlx::{Executor, Row};
+    let open: bool = connection
+        .fetch_one(sqlx::raw_sql("SELECT now() <> statement_timestamp()"))
+        .await?
+        .try_get(0)?;
+    if open {
+        tracing::warn!("Database connection closed: it came back with a transaction open");
+    }
+    Ok(!open)
 }
 
 /// Backoff for a loop whose last database round failed (for example an
@@ -447,5 +470,59 @@ mod tests {
         // Only `serve` takes these locks.
         let worker = budget(Role::Worker, &[("ZUSE_SLACK_ENABLED", "true")]);
         assert_eq!(worker.session_lock, 0);
+    }
+
+    /// 2026-12-24, `sqlstate 25001` on staging and in production: a client
+    /// that disconnected while its request's `BEGIN` was on the way left the
+    /// transaction open on the pooled connection. The next request's write
+    /// was then not saved.
+    #[tokio::test]
+    #[ignore = "requires isolated localhost PostgreSQL"]
+    async fn a_request_dropped_during_begin_leaves_no_transaction_open() {
+        let url = std::env::var("ZUSE_CLOUD_TEST_DATABASE_URL").unwrap();
+        let budget = budget(Role::Serve, &[]);
+        let connect = async || {
+            pool_options(&budget, 1, Kind::Shared)
+                .connect(&url)
+                .await
+                .unwrap()
+        };
+        let (pool, other) = (connect().await, connect().await);
+        let table = format!("dropped_begin_{}", uuid::Uuid::new_v4().simple());
+        sqlx::raw_sql(&format!("CREATE TABLE {table}(n integer)"))
+            .execute(&other)
+            .await
+            .unwrap();
+        for n in 1..=20i32 {
+            let mut begin = Box::pin(pool.begin());
+            // Sent, and not answered yet.
+            for _ in 0..n % 3 + 1 {
+                if futures::poll!(&mut begin).is_ready() {
+                    break;
+                }
+            }
+            drop(begin);
+            sqlx::query(&format!("INSERT INTO {table} VALUES($1)"))
+                .bind(n)
+                .execute(&pool)
+                .await
+                .unwrap();
+            let saved: i64 = sqlx::query_scalar(&format!("SELECT count(*) FROM {table}"))
+                .fetch_one(&other)
+                .await
+                .unwrap();
+            assert_eq!(saved, i64::from(n), "the write is saved at once");
+            // As the reads of a conversation begin.
+            let mut tx = pool.begin().await.unwrap();
+            sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            tx.rollback().await.unwrap();
+        }
+        sqlx::raw_sql(&format!("DROP TABLE {table}"))
+            .execute(&other)
+            .await
+            .unwrap();
     }
 }
