@@ -50,7 +50,7 @@ def workspace(chat):
     gone = chat == "deleted" and STATE["gone"]
     return {"workspaceId": "w-" + chat, "projectId": "p", "chatId": "c-" + chat, "initialSessionId": "s-" + chat,
             "title": CHATS[chat], "repositoryDisplayName": "acme/web", "state": "deleted" if gone else "paused",
-            "desiredState": "deleted" if gone else "ready", "runtimeState": "paused", "lastActivityAt": NOW, "branch": "fix-login", "sharing": None}
+            "desiredState": "deleted" if gone else "paused", "runtimeState": "paused", "lastActivityAt": NOW, "branch": "fix-login", "sharing": None}
 
 
 STATE = {"gone": False}

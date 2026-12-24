@@ -12,7 +12,10 @@ seed({"account": {"access_token": f"e30.{b64({'sub': 'user_test', 'email': 'ada@
 def chat(title, name):
     p.close()
     p.open()
-    p.tap(title, 30)
+    p.wait("Never ran", 40)
+    if not p.find(title):
+        p.tap("Show 1 more")
+    p.tap(title)
     time.sleep(4)
     p.shot(name)
 
@@ -22,7 +25,7 @@ def write(text, name, send=True):
     p.type(text)
     p.shot(name + "-typed")
     if send:
-        p.tap("Send", exact=True, last=True)
+        p.tap("Send message", exact=True, last=True)
         time.sleep(1)
         p.shot(name + "-just-sent")
 
@@ -65,6 +68,7 @@ def neverran():
 
 def kept():
     chat("Model not offered", "kept")
+    p.tap("<field>", exact=True, last=True)
     p.tap("Opus 5", last=True)
     p.shot("kept-picker")
     p.tap("Haiku 5", last=True)
@@ -83,12 +87,10 @@ def credits():
 
 def queue():
     chat("Waiting messages", "queue")
+    p.tap("Queued messages")
+    p.shot("queue-tapped")
     p.tap("Queued: ")
     p.shot("queue-row-tapped")
-    if p.find("Edit"):
-        p.tap("Edit")
-        time.sleep(2)
-        p.shot("queue-taken-back")
 
 
 def outage():
