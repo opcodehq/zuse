@@ -3452,7 +3452,15 @@ async fn an_intern_with_nothing_to_add_ends_its_turns_well() {
             .await;
         let end = chat.ended("ask-2", 1).await;
         assert!(matches!(end, State::Failed(_)), "{end:?}");
-        assert!(chat.shown_in(&home).contains("empty_model_response"));
+        // The row is written after the state is told.
+        let row = async {
+            while !chat.shown_in(&home).contains("empty_model_response") {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(10), row)
+            .await
+            .expect("the chat shows why");
         chat.core.shutdown().await;
     }
 }
