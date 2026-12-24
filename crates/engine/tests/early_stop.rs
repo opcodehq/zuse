@@ -2,7 +2,8 @@
 //! message is by then: on its way to the agent, between the last look for a
 //! Stop and the run being there to stop, with an agent that is starting, or
 //! handed to one still running from the last turn that hasn't taken it up.
-//! It never hits another turn or a later attempt.
+//! It never hits another turn or a later attempt. A computer going to sleep
+//! ends its turns the same way, but nobody stopped them.
 
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -14,8 +15,8 @@ use futures::StreamExt;
 use futures::stream::BoxStream;
 
 use zuse_doc::{SessionCommandEntry, SessionCommandPayload, SessionCommandStatus};
-use zuse_engine::execution_progress::State;
-use zuse_engine::{EngineCore, EngineProfile, HarnessRegistry};
+use zuse_engine::execution_progress::{FailureClass, State};
+use zuse_engine::{EngineCore, EngineProfile, HarnessRegistry, SteerOutcome};
 use zuse_protocol::{
     AgentEvent, DoneStatus, HarnessId, Model, ReasoningLevel, RunRequest, SandboxLevel,
     SteeringMode, ToolCall,
@@ -42,6 +43,8 @@ const SILENT: &str = "say nothing";
 /// Completes its turn and stays running for the next message.
 const STAYS: &str = "stay";
 const TALKS_ON: &str = "talk on after a Stop";
+/// Ends its program when only its turn is to end.
+const GIVES_UP: &str = "give up when the turn is stopped";
 struct Hold {
     reached: mpsc::Sender<()>,
     go_on: mpsc::Receiver<()>,
@@ -89,6 +92,9 @@ impl Harness for Agent {
     fn steering_mode(&self) -> SteeringMode {
         SteeringMode::StepBoundary
     }
+    fn stops_turn_in_place(&self) -> bool {
+        true
+    }
     fn reasoning_levels(&self) -> &[ReasoningLevel] {
         &[]
     }
@@ -115,6 +121,7 @@ impl Harness for Agent {
         let (events, stream) = tokio::sync::mpsc::unbounded_channel();
         let say = move |event| drop(events.send(Ok(event)));
         let stop = controls.interrupt.clone();
+        let turn = controls.turn.clone();
         let mut steering = controls.steering;
         let (prompts, told) = (self.prompts.clone(), self.told.clone());
         say(AgentEvent::SessionStarted {
@@ -127,7 +134,7 @@ impl Harness for Agent {
         });
         tokio::spawn(async move {
             match request.prompt.as_str() {
-                SILENT => {}
+                SILENT | GIVES_UP => {}
                 TALKS_ON => say(text("the start")),
                 STAYS => {
                     say(text("the whole answer"));
@@ -142,8 +149,21 @@ impl Harness for Agent {
                 let message = tokio::select! {
                     biased;
                     _ = stop.cancelled() => break,
+                    _ = turn.stop_requested() => {
+                        if request.prompt == GIVES_UP {
+                            return;
+                        }
+                        say(interrupted());
+                        continue;
+                    }
                     Some(message) = steering.recv() => message,
                 };
+                // As every agent's driver does.
+                let id = message.message_id.as_deref().unwrap();
+                if turn.steer_cancelled(id) {
+                    turn.forget_steer(id);
+                    continue;
+                }
                 prompts.lock().unwrap().push(message.prompt.clone());
                 if !message.prompt.contains(SILENT) {
                     say(AgentEvent::Steered {
@@ -543,5 +563,79 @@ async fn nothing_more_of_the_answer_appears_after_a_stop() {
     assert!(!shown.contains("the rest"), "{shown}");
     assert_eq!(rig.told(), 1);
     assert!(shown.contains("touch a-file"), "{shown}");
+    rig.over().await;
+}
+
+/// How a message ends that a computer going to sleep took with it unread:
+/// lost with its computer, which the server sends again. Never "stopped", and
+/// never without a word.
+const LOST: State = State::OutcomeUnknown(FailureClass::RuntimeLost);
+
+impl Rig {
+    /// `message` is given to the agent, which doesn't take it up.
+    async fn unread(&self, message: &str) {
+        let had = self.prompts().len();
+        let sessions = &self.core.sessions;
+        let given = sessions.steer(CHAT, SILENT, Some(message.into())).await;
+        assert_eq!(given.unwrap(), SteerOutcome::Accepted);
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while self.prompts().len() == had {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the agent has it");
+    }
+}
+
+/// Sleep can come while a turn works: a person asks for it, or the credits
+/// run out. The follow-up the agent hasn't read is reported before the
+/// computer sleeps, and runs in the same agent once it is sent again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_unread_when_the_computer_sleeps_is_reported_and_runs_later() {
+    let rig = rig(None).await;
+    let runtime = &rig.core.chat_runtime;
+    runtime.require_canonical_commands();
+    rig.send("message-1", TALKS_ON).await;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !rig.transcript().contains("the start") {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the turn works");
+    rig.unread("message-2").await;
+    let parked = runtime.park().await.unwrap();
+    // What isn't reported by now is not heard of until the computer wakes.
+    let facts = std::mem::take(&mut *rig.facts.lock().unwrap());
+    let of = |message: &str| {
+        let of = facts.iter().filter(|(id, _)| id == message);
+        of.map(|(_, state)| *state).collect::<Vec<_>>()
+    };
+    assert_eq!(of("message-1"), [State::Running, State::Cancelled]);
+    assert_eq!(of("message-2"), [LOST]);
+
+    runtime.resume(parked).unwrap();
+    rig.admit("message-2:2", "message-2", "again").await;
+    runtime.drain(CHAT).await.unwrap();
+    assert_eq!(rig.ended("message-2").await, State::Completed);
+    assert_eq!(rig.prompts(), [TALKS_ON, SILENT, "again"]);
+    rig.over().await;
+}
+
+/// The same when the agent's program ends instead of its turn: a computer
+/// about to sleep starts no other for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_unread_when_its_agent_ends_with_the_sleep_is_reported() {
+    let rig = rig(None).await;
+    let runtime = &rig.core.chat_runtime;
+    runtime.require_canonical_commands();
+    rig.send("message-1", GIVES_UP).await;
+    rig.unread("message-2").await;
+    let _parked = runtime.park().await.unwrap();
+    let facts = rig.facts.lock().unwrap().clone();
+    let ends = facts.iter().filter(|(id, _)| id == "message-2");
+    let ends: Vec<_> = ends.map(|(_, state)| *state).collect();
+    assert_eq!(ends, [LOST], "{facts:?}");
     rig.over().await;
 }
