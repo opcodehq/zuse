@@ -360,7 +360,10 @@ async fn a_stop_between_the_last_look_and_the_run_ends_the_turn() {
     rig.admit("run-2", "message-2", "next").await;
     rig.core.chat_runtime.drain(CHAT).await.unwrap();
     assert_eq!(rig.ended("message-2").await, State::Completed);
-    assert_eq!(rig.prompts(), ["next"]);
+    // Its agent never heard of the conversation, so it is told what was said.
+    let prompts = rig.prompts();
+    assert_eq!(prompts.len(), 1, "{prompts:?}");
+    assert!(prompts[0].contains("next"), "{prompts:?}");
     rig.over().await;
 }
 

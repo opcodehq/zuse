@@ -769,7 +769,11 @@ async fn a_stop_admitted_while_preparing_cancels_the_first_message() {
         "the stopped message reached the agent"
     );
     assert!(!runtime.turn_in_flight(CHAT));
-    assert!(rig.entries().iter().all(|entry| entry.id != "message-1"));
+    // It stays in the chat as the person wrote it: once the message is over,
+    // the apps read its text from there.
+    let entries = rig.entries();
+    let kept: Vec<_> = entries.iter().map(|entry| entry.id.as_str()).collect();
+    assert_eq!(kept, ["message-1"]);
     rig.core.shutdown().await;
 }
 

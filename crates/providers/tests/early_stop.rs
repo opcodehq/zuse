@@ -119,6 +119,17 @@ fn request(cwd: &Path) -> RunRequest {
     }
 }
 
+/// Whatever a failed check left of an agent ends with the test.
+struct Leftovers(PathBuf);
+impl Drop for Leftovers {
+    fn drop(&mut self) {
+        let _ = std::process::Command::new("pkill")
+            .args(["-9", "-f"])
+            .arg(&self.0)
+            .status();
+    }
+}
+
 fn alive(pid: &str) -> bool {
     std::process::Command::new("kill")
         .args(["-0", pid])
@@ -135,6 +146,7 @@ async fn stopped(before_start: bool) -> Vec<String> {
     for at in 0.. {
         let dir = tempfile::tempdir().unwrap();
         let exe = silent_agent(dir.path());
+        let _leftovers = Leftovers(exe.clone());
         let Some((name, agent)) = agents(&exe, dir.path()).into_iter().nth(at) else {
             break;
         };
@@ -270,6 +282,7 @@ for line in sys.stdin:
     )
     .unwrap();
     std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let _leftovers = Leftovers(agent.clone());
     let stop = CancellationToken::new();
     let (_steer, steering) = mpsc::channel(8);
     let controls = RunControls {
