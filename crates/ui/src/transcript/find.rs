@@ -18,6 +18,8 @@ pub(super) struct FindBar {
     active: Option<usize>,
     /// Frames left to find where the active match was painted and move it into view.
     settle: u8,
+    /// The chat a search result opened the bar in. It closes with that chat.
+    opened_in: Option<String>,
     /// Per-row match counts for `needle`, keyed by the row's content
     /// identity so streaming and remounts only rescan what changed.
     counts: HashMap<SharedString, (usize, usize)>,
@@ -106,6 +108,7 @@ impl Transcript {
             matches: Vec::new(),
             active: None,
             settle: 0,
+            opened_in: None,
             counts: HashMap::new(),
             _subscriptions: subscriptions,
         });
@@ -128,6 +131,7 @@ impl Transcript {
             find.counts.clear();
             find.matches.clear();
             find.active = None;
+            find.opened_in = Some(target.chat_id.clone());
             find.input.update(cx, |input, cx| {
                 input.set_value(target.find.clone().into(), cx)
             });
@@ -232,12 +236,14 @@ impl Transcript {
         }
     }
 
-    /// Forget a search result whose chat was left before it could be shown.
-    pub(super) fn drop_landing_elsewhere(&mut self) {
-        if (self.landing.as_ref())
-            .is_some_and(|landing| self.chat_id.as_ref() != Some(&landing.target.chat_id))
+    /// A search result and the bar it opened stay with their chat: leaving it,
+    /// even before the message could be shown, closes both.
+    pub(super) fn leave_search_result(&mut self, cx: &mut Context<Self>) {
+        if (self.find.as_ref())
+            .and_then(|find| find.opened_in.as_ref())
+            .is_some_and(|chat| self.chat_id.as_ref() != Some(chat))
         {
-            self.landing = None;
+            self.close_find(cx);
         }
     }
 
