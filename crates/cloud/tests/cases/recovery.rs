@@ -170,18 +170,17 @@ impl RecoveryProvider for RecoveryMachine {
         let mut config: Value = serde_json::from_str(&plan.config).unwrap();
         config["home"] = json!(self.home);
         config["repositoriesPath"] = json!(self.repository);
-        let child =
-            tokio::process::Command::new(std::env::var_os("ZUSE_CLOUD_TEST_GUEST_BIN").unwrap())
-                .arg("--data-dir")
-                .arg(&self.data)
-                .arg("recover")
-                .env("ZUSE_ARCHIVE_CONFIG", config.to_string())
-                .env_remove("ZUSE_WORKSPACE_RUNTIME_LOCK_FD")
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .kill_on_drop(true)
-                .spawn()
-                .unwrap();
+        let child = guest_program()
+            .arg("--data-dir")
+            .arg(&self.data)
+            .arg("recover")
+            .env("ZUSE_ARCHIVE_CONFIG", config.to_string())
+            .env_remove("ZUSE_WORKSPACE_RUNTIME_LOCK_FD")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
         *helper = Some(child);
         Ok(())
     }
@@ -281,36 +280,35 @@ impl zuse_cloud::runtime::allocation::AllocationProvider for RecoveryMachine {
         }
         let boot = self.source.join("fresh-boot");
         std::fs::write(&boot, launch.boot_token.as_bytes()).unwrap();
-        let child =
-            tokio::process::Command::new(std::env::var_os("ZUSE_CLOUD_TEST_GUEST_BIN").unwrap())
-                .args([
-                    "--workspace-id",
-                    &launch.workspace_id,
-                    "--api-url",
-                    &launch.api_url,
-                    "--generation",
-                    &launch.generation.to_string(),
-                    "--storage-incarnation-id",
-                    &launch.incarnation,
-                    "--ipc-port",
-                    "0",
-                ])
-                .env("CLAUDE_CODE_EXECUTABLE", stand_in_agent(&self.data))
-                .env("ANTHROPIC_API_KEY", "fixture-agent-key")
-                .arg("--data-dir")
-                .arg(&self.data)
-                .arg("--workspace-root")
-                .arg(&self.repository)
-                .arg("--boot-token-file")
-                .arg(boot)
-                .env_remove("ZUSE_WORKSPACE_RUNTIME_LOCK_FD")
-                .env_remove("ZUSE_RUNTIME_BOOT_TOKEN")
-                .env_remove("ZUSE_RUNTIME_BOOT_TOKEN_FILE")
-                .stdout(std::process::Stdio::null())
-                .stderr(std::fs::File::create(self.source.join("replacement.log")).unwrap())
-                .kill_on_drop(true)
-                .spawn()
-                .unwrap();
+        let child = guest_program()
+            .args([
+                "--workspace-id",
+                &launch.workspace_id,
+                "--api-url",
+                &launch.api_url,
+                "--generation",
+                &launch.generation.to_string(),
+                "--storage-incarnation-id",
+                &launch.incarnation,
+                "--ipc-port",
+                "0",
+            ])
+            .env("CLAUDE_CODE_EXECUTABLE", stand_in_agent(&self.data))
+            .env("ANTHROPIC_API_KEY", "fixture-agent-key")
+            .arg("--data-dir")
+            .arg(&self.data)
+            .arg("--workspace-root")
+            .arg(&self.repository)
+            .arg("--boot-token-file")
+            .arg(boot)
+            .env_remove("ZUSE_WORKSPACE_RUNTIME_LOCK_FD")
+            .env_remove("ZUSE_RUNTIME_BOOT_TOKEN")
+            .env_remove("ZUSE_RUNTIME_BOOT_TOKEN_FILE")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::fs::File::create(self.source.join("replacement.log")).unwrap())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
         *runtime = Some(child);
         if self.uncertain_launch.swap(false, Ordering::SeqCst) {
             return Err(ProviderError::OutcomeUnknown);

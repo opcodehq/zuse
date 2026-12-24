@@ -2495,7 +2495,7 @@ mod runtime_engine {
         let wrapper = root.join("test-runtime");
         // Python exec passes the executable path as data, independent of shell quoting.
         let wrapper_text = format!(
-            "#!/usr/bin/env python3\nimport os,sys\nos.environ.pop('ZUSE_API_URL',None)\nos.execv({}, [{}, '--test-harness', '--ipc-port', '0', *sys.argv[1:]])\n",
+            "#!/usr/bin/env python3\nimport os,sys\nos.environ.pop('ZUSE_API_URL',None)\nos.environ['ZUSE_NO_AGENT_SCOPES']='1' # see guest_program\nos.execv({}, [{}, '--test-harness', '--ipc-port', '0', *sys.argv[1:]])\n",
             serde_json::to_string(&binary.to_string_lossy()).unwrap(),
             serde_json::to_string(&binary.to_string_lossy()).unwrap()
         );
@@ -2828,9 +2828,8 @@ for line in sys.stdin:
         let boot = temporary.path().join("boot");
         std::fs::write(&boot, "packaged-guest-boot").unwrap();
         let log = temporary.path().join("guest.log");
-        let binary = std::env::var_os("ZUSE_CLOUD_TEST_GUEST_BIN").unwrap();
         let spawn = |with_boot: bool| {
-            let mut command = tokio::process::Command::new(&binary);
+            let mut command = guest_program();
             command
                 .args([
                     "--workspace-id",
@@ -3751,6 +3750,19 @@ for line in sys.stdin:
             .filter(|line| line.contains(text))
             .count()
     }
+    /// The runtime under test. Every test starts it like this; the wrapper of
+    /// `AllocatorFixture` sets the same variable itself.
+    ///
+    /// A runtime keeps its agents in one slice of the host's system manager,
+    /// and as it starts it stops what is still in there. These tests run side
+    /// by side on one host, so each start ended the agents of the others.
+    fn guest_program() -> tokio::process::Command {
+        let binary = std::env::var_os("ZUSE_CLOUD_TEST_GUEST_BIN")
+            .expect("Set ZUSE_CLOUD_TEST_GUEST_BIN to the built zuse-cloud-runtime executable");
+        let mut command = tokio::process::Command::new(binary);
+        command.env("ZUSE_NO_AGENT_SCOPES", "1");
+        command
+    }
     fn guest_command(
         api: &GuestApi,
         directory: &std::path::Path,
@@ -3758,9 +3770,7 @@ for line in sys.stdin:
         boot: Option<&std::path::Path>,
         log: &std::path::Path,
     ) -> tokio::process::Command {
-        let binary = std::env::var_os("ZUSE_CLOUD_TEST_GUEST_BIN")
-            .expect("Set ZUSE_CLOUD_TEST_GUEST_BIN to the built zuse-cloud-runtime executable");
-        let mut command = tokio::process::Command::new(binary);
+        let mut command = guest_program();
         command
             .env("CLAUDE_CODE_EXECUTABLE", stand_in_agent(directory))
             .env("ANTHROPIC_API_KEY", "fixture-agent-key")
