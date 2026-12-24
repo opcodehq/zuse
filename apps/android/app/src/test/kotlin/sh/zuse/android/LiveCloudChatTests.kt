@@ -148,7 +148,7 @@ class LiveCloudChatTests {
     /** The connection breaks and comes back, and at no moment is the chat gone from its page. */
     private fun drop(stays: String) {
         val before = sockets.size
-        sockets.last().cancel()
+        sockets.last().close(1012, "service restarting")
         val same = { assertEquals(stays, onScreen()) }
         until("notices", same) { !model.connected }
         until("is live again", same) { sockets.size > before && model.connected && model.synced }
