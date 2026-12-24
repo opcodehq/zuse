@@ -110,7 +110,9 @@ async fn fixture() -> (PgPool, PgPool, String) {
         .await
         .unwrap();
     let schema_copy = schema.clone();
-    let pool = PgPoolOptions::new()
+    // Tests that kill a computer drop its requests, also while their `BEGIN` is
+    // on the way.
+    let pool = zuse_cloud::db::clean_on_release(PgPoolOptions::new())
         .max_connections(5)
         .after_connect(move |connection, _| {
             let schema = schema_copy.clone();
@@ -3182,6 +3184,7 @@ for line in sys.stdin:
             for query in [
                 "SELECT coalesce(jsonb_agg(jsonb_build_object('command',command_id,'state',state,'category',category)),'[]') FROM zuse_rust_mailbox_commands",
                 "SELECT coalesce(jsonb_agg(to_jsonb(d)),'[]') FROM zuse_rust_task_command_drains d",
+                "SELECT coalesce(jsonb_agg(to_jsonb(q)-'ciphertext'),'[]') FROM zuse_rust_task_command_queue q",
                 "SELECT coalesce(jsonb_agg(to_jsonb(e)-'presentation_ciphertext'-'fingerprint'),'[]') FROM zuse_rust_task_command_execution e",
             ] {
                 let rows: Value = sqlx::query_scalar(query)
@@ -3807,8 +3810,8 @@ for line in sys.stdin:
         assert!(status.success());
     }
     /// The command the server made of the message `message`, once it has one.
-    async fn message_command(api: &GuestApi, message: &str) -> String {
-        tokio::time::timeout(Duration::from_secs(20), async {
+    async fn message_command(api: &GuestApi, message: &str, log: &std::path::Path) -> String {
+        let command = tokio::time::timeout(Duration::from_secs(20), async {
             loop {
                 let command: Option<String> = sqlx::query_scalar("SELECT command_id FROM zuse_rust_task_command_execution WHERE workspace_id='ws-bob' AND message_id=$1")
                     .bind(message)
@@ -3821,11 +3824,19 @@ for line in sys.stdin:
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
         })
-        .await
-        .unwrap()
+        .await;
+        match command {
+            Ok(command) => command,
+            Err(_) => panic!("no command for {message}: {}", api.message_state(log).await),
+        }
     }
-    async fn wait_message_command(api: &GuestApi, message: &str, state: &str) {
-        let command = message_command(api, message).await;
+    async fn wait_message_command(
+        api: &GuestApi,
+        message: &str,
+        state: &str,
+        log: &std::path::Path,
+    ) {
+        let command = message_command(api, message, log).await;
         wait_command_state(api, &command, state).await;
     }
     async fn wait_command_state(api: &GuestApi, id: &str, state: &str) {
@@ -3889,7 +3900,7 @@ for line in sys.stdin:
         let mut child = guest_command(&api, &directory, &checkout, None, &log)
             .spawn()
             .unwrap();
-        wait_message_command(&api, "mailbox-second", "applied").await;
+        wait_message_command(&api, "mailbox-second", "applied", &log).await;
         let connection = api.client().await;
         let mut messages = connection
             .client
@@ -3932,6 +3943,8 @@ for line in sys.stdin:
         drop(messages);
         connection.closed.cancel();
         drop(connection);
+        // The message before it is over, or its own end would be what fails.
+        api.becomes("mailbox-second", "finished", 1, &log).await;
         // Fail every step of the message's turn and its receipt: this runtime
         // dies having recorded neither a start nor an end of it.
         let db = rusqlite_for_acceptance(&db_path);
@@ -3951,8 +3964,8 @@ for line in sys.stdin:
             !status.success(),
             "A failed durable receipt must stop its consumer"
         );
-        let gap = message_command(&api, "mailbox-receipt-gap").await;
-        let second = message_command(&api, "mailbox-second").await;
+        let gap = message_command(&api, "mailbox-receipt-gap", &log).await;
+        let second = message_command(&api, "mailbox-second", &log).await;
         let db = rusqlite_for_acceptance(&db_path);
         let unfinished:i64=db.query_row("SELECT COUNT(*) FROM zuse_cloud_command_receipts WHERE command_id=?1 AND acknowledgment IS NULL",[&gap],|row|row.get(0)).unwrap();
         assert_eq!(unfinished, 1);
