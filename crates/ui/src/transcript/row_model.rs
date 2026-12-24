@@ -51,14 +51,35 @@ fn fold_progress(rows: &mut Vec<Row>) {
             (bytes <= PROGRESS_MAX).then_some((run, note))
         })
         .collect();
+    // Never past a question: what was said after it stays after it.
+    let mut stretches: Vec<Vec<_>> = vec![];
+    for (run, note) in folded {
+        let card = |row: &Row| matches!(row.kind, RowKind::InputChip { .. });
+        match stretches.last_mut() {
+            Some(stretch) if !rows[last_end(stretch)..run.start].iter().any(card) => {
+                stretch.push((run, note));
+            }
+            _ => stretches.push(vec![(run, note)]),
+        }
+    }
+    for stretch in stretches.into_iter().rev() {
+        fold_messages(rows, stretch);
+    }
+}
+
+fn last_end(stretch: &[(Range<usize>, ToolItem)]) -> usize {
+    stretch.last().map_or(0, |(run, _)| run.end)
+}
+
+fn fold_messages(rows: &mut Vec<Row>, stretch: Vec<(Range<usize>, ToolItem)>) {
     // One folded message would take as much room as it saves.
-    if folded.len() < 2 {
+    if stretch.len() < 2 {
         return;
     }
-    let (runs, tools): (Vec<_>, Vec<_>) = folded.into_iter().unzip();
+    let (runs, tools): (Vec<_>, Vec<_>) = stretch.into_iter().unzip();
     let at = runs[0].start;
     let mut group = rows[at].clone();
-    group.id = format!("{}#notes", group.entry_id).into();
+    group.id = format!("{}-notes", part_prefix(&group.id)).into();
     group.version = tool_fingerprint(&tools, false);
     group.timestamp = None;
     group.copy_text = None;
@@ -220,10 +241,10 @@ pub(crate) struct CachedRows {
     rows: Arc<Vec<Row>>,
 }
 
-/// Compact mode is part of every key: the row split differs by mode.
+/// Whether the entry's work folds is part of every key: the row split differs.
 #[derive(Clone, PartialEq)]
 struct RowKey {
-    compact: bool,
+    folds: bool,
     basis: Basis,
 }
 
@@ -261,6 +282,15 @@ pub(crate) struct RowCache {
     tree_cache: HashMap<String, (usize, Arc<BlockTree>)>,
 }
 
+/// `part`'s text as the preparation parsed it: another split of the same
+/// content parses nothing again on the UI thread.
+fn parsed_in(rows: &[Row], part: &str) -> Option<Arc<BlockTree>> {
+    rows.iter().find_map(|row| match &row.kind {
+        RowKind::Markdown { tree, .. } if part_prefix(&row.id) == part => Some(tree.clone()),
+        _ => None,
+    })
+}
+
 impl RowCache {
     fn rows(&mut self, entry: &SessionMessageEntry, pending: bool, key: RowKey) -> Arc<Vec<Row>> {
         if let Some(cached) = self.entries.get(&entry.id)
@@ -275,8 +305,16 @@ impl RowCache {
         let rows = Arc::new(rows_for_entry(
             entry,
             pending,
-            folds_turn(entry, key.compact),
-            &mut |part, text| parse_for_row(streaming, part, text, live_parsers, tree_cache).0,
+            key.folds,
+            &mut |part, text| {
+                let parsed = match &key.basis {
+                    Basis::Prepared(rows) if !streaming => parsed_in(rows, part),
+                    _ => None,
+                };
+                parsed.unwrap_or_else(|| {
+                    parse_for_row(streaming, part, text, live_parsers, tree_cache).0
+                })
+            },
         ));
         self.entries.insert(
             entry.id.clone(),
@@ -290,9 +328,9 @@ impl RowCache {
 
     /// Rows for the prefix of an entry the baseline covered. A fresh full
     /// parse: the live parsers belong to the entry's current text.
-    fn historical(&mut self, prefix: &SessionMessageEntry, compact: bool) -> CachedRows {
+    fn historical(&mut self, prefix: &SessionMessageEntry, folds: bool) -> CachedRows {
         let key = RowKey {
-            compact,
+            folds,
             basis: Basis::Content(entry_fingerprint(prefix, false)),
         };
         if let Some(cached) = self.historical.get(&prefix.id)
@@ -302,12 +340,9 @@ impl RowCache {
         }
         let cached = CachedRows {
             key,
-            rows: Arc::new(rows_for_entry(
-                prefix,
-                false,
-                folds_turn(prefix, compact),
-                &mut |_, text| Arc::new(parse_full(text)),
-            )),
+            rows: Arc::new(rows_for_entry(prefix, false, folds, &mut |_, text| {
+                Arc::new(parse_full(text))
+            })),
         };
         self.historical.insert(prefix.id.clone(), cached.clone());
         cached
@@ -372,16 +407,15 @@ impl TranscriptPreparation {
     ) -> Self {
         let mut cache = RowCache::default();
         if let Some(prepared) = &prepared {
-            cache.entries = prepared
-                .rows
+            cache.entries = entries
                 .iter()
-                .map(|(id, rows)| {
+                .filter_map(|entry| {
                     let key = RowKey {
-                        compact: false,
+                        folds: folds_turn(entry, false),
                         basis: Basis::Frame,
                     };
-                    let rows = rows.clone();
-                    (id.clone(), CachedRows { key, rows })
+                    let rows = prepared.rows.get(&entry.id)?.clone();
+                    Some((entry.id.clone(), CachedRows { key, rows }))
                 })
                 .collect();
             cache.historical = prepared.historical.clone();
@@ -402,21 +436,22 @@ impl TranscriptPreparation {
         if let Some(baseline) = &update.replay_baseline {
             self.baseline = Some(baseline.clone());
         }
-        let key = RowKey {
-            compact: false,
-            basis: Basis::Frame,
-        };
         let mut rows = HashMap::new();
         let mut historical = HashMap::new();
         let mut fully_historical = HashSet::new();
         let mut bytes = 0;
         for entry in &self.entries {
-            rows.insert(entry.id.clone(), self.cache.rows(entry, false, key.clone()));
+            let key = RowKey {
+                folds: folds_turn(entry, false),
+                basis: Basis::Frame,
+            };
+            rows.insert(entry.id.clone(), self.cache.rows(entry, false, key));
             if let Some(baseline) = &self.baseline {
                 if baseline.covers(entry) {
                     fully_historical.insert(entry.id.clone());
                 } else if let Some(prefix) = baseline.historical_entry(entry) {
-                    historical.insert(entry.id.clone(), self.cache.historical(&prefix, false));
+                    let folds = folds_turn(&prefix, false);
+                    historical.insert(entry.id.clone(), self.cache.historical(&prefix, folds));
                 }
             }
             bytes += std::mem::size_of::<SessionMessageEntry>()
@@ -479,6 +514,15 @@ pub(super) struct RowSource<'a> {
     /// Whether a work fold shows its body rows.
     pub(super) fold_open: &'a dyn Fn(&SharedString) -> bool,
     pub(super) now: Instant,
+}
+
+impl RowSource<'_> {
+    /// Whether `entry`'s work folds under one header. An Intern's chat has no
+    /// such header: its messages, cards and handoffs stay where they happened,
+    /// once the turn has ended too.
+    fn folds(&self, entry: &SessionMessageEntry) -> bool {
+        !self.coordinator && folds_turn(entry, self.compact)
+    }
 }
 
 /// What one update changed.
@@ -611,8 +655,9 @@ impl RowModel {
                 let Some(prefix) = baseline.historical_entry(entry) else {
                     continue;
                 };
+                let folds = source.folds(&prefix);
                 let key = RowKey {
-                    compact: source.compact,
+                    folds,
                     basis: Basis::Content(entry_fingerprint(&prefix, false)),
                 };
                 let built = match source
@@ -621,7 +666,7 @@ impl RowModel {
                     .filter(|cached| cached.key == key)
                 {
                     Some(cached) => cached.rows.clone(),
-                    None => self.cache.historical(&prefix, source.compact).rows,
+                    None => self.cache.historical(&prefix, folds).rows,
                 };
                 historical_rows.extend(built.iter().cloned());
             }
@@ -825,13 +870,14 @@ impl RowModel {
                 .prepared
                 .filter(|_| !pending)
                 .and_then(|p| p.rows.get(&entry.id));
+            let folds = source.folds(entry);
             let built = match prepared {
-                Some(prepared) if !source.compact => prepared.clone(),
+                Some(prepared) if folds == folds_turn(entry, false) => prepared.clone(),
                 Some(prepared) => self.cache.rows(
                     entry,
                     false,
                     RowKey {
-                        compact: true,
+                        folds,
                         basis: Basis::Prepared(prepared.clone()),
                     },
                 ),
@@ -839,7 +885,7 @@ impl RowModel {
                     entry,
                     pending,
                     RowKey {
-                        compact: source.compact,
+                        folds,
                         basis: Basis::Content(entry_fingerprint(entry, pending)),
                     },
                 ),
@@ -864,19 +910,6 @@ impl RowModel {
                 }
             }
             if source.coordinator {
-                // The prepared fold body already contains the original assistant
-                // text in order. Drop the duplicate header and let coordinator_rows
-                // filter the individual calls, keeping visible progress messages.
-                entry_rows.retain_mut(|row| {
-                    row.compact_fold = None;
-                    !matches!(
-                        row.kind,
-                        RowKind::ToolGroup {
-                            compact_shell: true,
-                            ..
-                        }
-                    )
-                });
                 coordinator_rows(&mut entry_rows);
                 if attach_agent_reaction(rows.last_mut(), entry, &entry_rows) {
                     continue;
@@ -1390,6 +1423,135 @@ mod tests {
             .map(|n| text_part(&format!("a{n}"), "Part of the answer."))
             .collect();
         assert_eq!(folded(&show(&answer)), 0);
+    }
+
+    /// What an Intern's chat shows of `parts`, top to bottom, in every way it
+    /// is built: as one view follows the turn to its end, and in a view
+    /// opened later, from the rows the worker prepared or without them.
+    fn intern_lines(parts: &[MessagePart]) -> Vec<Vec<String>> {
+        let line = |row: &Row| match &row.kind {
+            RowKind::Markdown { .. } | RowKind::LiveMarkdown { .. } => {
+                part_prefix(&row.id).rsplit('#').next().unwrap().to_owned()
+            }
+            RowKind::InputChip { .. } => "card".to_owned(),
+            RowKind::InternOutcome { label, .. } => label.to_string(),
+            RowKind::ToolGroup { tools, .. } if is_folded_progress(tools) => {
+                format!("{} folded", tools.len())
+            }
+            _ => panic!("unexpected row {}", row.id),
+        };
+        let mut lines = vec![];
+        for compact in [false, true] {
+            let mut show = |model: &mut RowModel, status, prepared: bool| {
+                let entries = [assistant("turn", status, parts.to_vec())];
+                let worker = prepared.then(|| {
+                    let reset = TranscriptFrame::reset(&entries);
+                    prepare(&mut TranscriptPreparation::default(), reset, None)
+                });
+                model.update(RowSource {
+                    entries: &entries,
+                    unrun: &[],
+                    echoes: &[],
+                    prepared: worker.as_deref(),
+                    baseline: None,
+                    compact,
+                    coordinator: true,
+                    open_question_in_composer: true,
+                    answer_in_flight: None,
+                    authoritative_empty: false,
+                    last_elapsed: &HashMap::new(),
+                    fold_open: &|_| false,
+                    now: Instant::now(),
+                });
+                lines.push(model.rows().iter().map(line).collect());
+            };
+            for prepared in [false, true] {
+                let mut followed = RowModel::default();
+                show(&mut followed, MessageStatus::Streaming, prepared);
+                show(&mut followed, MessageStatus::Complete, prepared);
+                show(&mut RowModel::default(), MessageStatus::Complete, prepared);
+            }
+        }
+        lines
+    }
+    fn asked(id: &str) -> MessagePart {
+        let mut card = question_part(true, vec![]);
+        if let MessagePart::Input {
+            id: part,
+            request_id,
+            ..
+        } = &mut card
+        {
+            *part = format!("in-{id}");
+            *request_id = id.to_owned();
+        }
+        card
+    }
+    fn intern_action(id: &str, action: &str) -> MessagePart {
+        let mut part = tool_part(id, "pwd");
+        if let MessagePart::Tool { call, .. } = &mut part {
+            *call = ToolCall::Mcp {
+                server: "zuse".into(),
+                tool: "intern_command".into(),
+                input: Some(serde_json::json!({"action":{"type":action}})),
+            };
+        }
+        part
+    }
+
+    /// Once the turn ended, what an Intern wrote between its questions stood
+    /// above all of them (2026-12-24: one, two, both cards, three).
+    #[test]
+    fn an_interns_turn_keeps_its_order_when_it_ends() {
+        let said = |id: &str| text_part(id, id);
+        let plain = [
+            said("one"),
+            asked("tea"),
+            said("two"),
+            asked("milk"),
+            said("three"),
+        ];
+        for lines in intern_lines(&plain) {
+            assert_eq!(lines, ["one", "card", "two", "card", "three"]);
+        }
+        // Its handoffs too, each where it happened; other calls stay out.
+        let worked = [
+            tool_part("read", "ls"),
+            said("one"),
+            intern_action("issue", "createIssue"),
+            asked("tea"),
+            tool_part("look", "pwd"),
+            intern_action("thread", "delegate"),
+            said("two"),
+        ];
+        for lines in intern_lines(&worked) {
+            let expected = [
+                "one",
+                "Created an issue",
+                "card",
+                "Delegated to a thread",
+                "two",
+            ];
+            assert_eq!(lines, expected);
+        }
+    }
+
+    /// The short messages that fold together do so on their side of a card.
+    #[test]
+    fn intern_progress_never_folds_past_a_question() {
+        let mut parts = vec![];
+        for n in 1..=9 {
+            parts.push(text_part(&format!("t{n}"), &format!("Step {n}.")));
+            parts.push(tool_part(&format!("c{n}"), "pwd"));
+            if n == 6 {
+                parts.push(asked("go-on"));
+            }
+        }
+        parts.push(text_part("end", "Done."));
+        for lines in intern_lines(&parts) {
+            let expected = ["t1", "t2", "t3", "3 folded", "card", "3 folded", "end"];
+            assert_eq!(lines, expected);
+        }
     }
 
     #[test]
