@@ -168,6 +168,11 @@ class Cli:
         self.replays = "--replay-user-messages" in sys.argv
         self.tools = argument("--tools") != ""   # a title run launches with none
         self.started = False
+        # What the model is sent of messages without a complete answer, as
+        # (role, text): the real program keeps a message a newer one cut off,
+        # with the half-written answer if there is one.
+        self.open = []
+        self.written = ""          # what the model has said of its answer so far
         self.requests = 0
         threading.Thread(target=self.read, daemon=True).start()
 
@@ -222,13 +227,17 @@ class Cli:
         while not done():
             if self.interrupted or self.closed:
                 raise Stopped
-            if any(message.get("priority") == "now" for message in self.waiting):
+            if self.replaced():
                 raise Stopped
             left = None if until is None else until - time.monotonic()
             if left is not None and left <= 0:
                 return False
             self.pump(left)
         return True
+
+    def replaced(self):
+        """A message asks to be read now, in place of the turn in flight."""
+        return any(message.get("priority") == "now" for message in self.waiting)
 
     def ask(self, tool, tool_input):
         """A permission or question request to the host; returns its answer."""
@@ -240,8 +249,18 @@ class Cli:
         return self.answers.pop(request_id)
 
     def say(self, text):
-        emit("stream_event", event={"type": "content_block_delta",
-                                    "delta": {"type": "text_delta", "text": text}})
+        self.written = ""
+        for part in re.findall(r"\S*\s*", text)[:-1]:
+            self.pump(0)
+            if self.interrupted or self.replaced():
+                raise Stopped
+            self.written += part
+            emit("stream_event", event={"type": "content_block_delta",
+                                        "delta": {"type": "text_delta", "text": part}})
+        self.whole(text)
+        self.written = ""
+
+    def whole(self, text):
         emit("assistant", message={"role": "assistant", "model": self.model,
                                    "content": [{"type": "text", "text": text}]})
 
@@ -263,6 +282,14 @@ class Cli:
             emit("user", uuid=message["uuid"], isReplay=True, parent_tool_use_id=None,
                  message=message["message"])
 
+    def read_by_model(self, text):
+        """The model is sent `text` after what it has not fully answered."""
+        if self.open and self.open[-1][0] == "user":
+            text = f"{self.open.pop()[1]}\n{text}"
+        self.open.append(("user", text))
+        if len(self.open) > 1 or "\n" in text:
+            note("=", {"type": "sent", "result": self.open})
+
     def end(self, reply=None, error=None):
         fields = {"session_id": self.session, "usage": {"input_tokens": 1, "output_tokens": 1}}
         if error is None:
@@ -279,13 +306,25 @@ class Cli:
                 continue
             message = self.waiting.pop(0)
             self.interrupted = False
+            self.written = ""
             taken = [message]
             try:
                 self.turn(message, taken)
                 state = "completed"
+                self.open.clear()
             except Stopped:
-                self.end(error="[ede_diagnostic] turn aborted by the host")
                 state = "cancelled"
+                if self.interrupted or not self.replaced():
+                    self.open.clear()
+                    self.end(error="[ede_diagnostic] turn aborted by the host")
+                elif self.written:
+                    # Cut while writing: the half answer stays as it is.
+                    self.open.append(("assistant", self.written))
+                    self.whole(self.written)
+                    self.end(self.written)
+                else:
+                    # Cut before the first byte: the next message joins it.
+                    self.end(error="[ede_diagnostic] turn aborted by a newer message")
             for each in taken:
                 self.lifecycle(each, state)
 
@@ -298,6 +337,7 @@ class Cli:
         content = message["message"]["content"]
         blocks = content if isinstance(content, list) else [{"type": "text", "text": content}]
         text = "\n".join(block.get("text", "") for block in blocks if block.get("type") == "text")
+        self.read_by_model(text)
         images = sum(block.get("type") == "image" for block in blocks)
         tool = next((word for word in text.split() if word.startswith("mcp__")), None)
         answer = request(text, tool, self.model, images, self.tools)
@@ -351,11 +391,12 @@ class Cli:
             steered, output = self.shell(command.group(1), taken)
             if "report the output" in said:
                 reply = f"Status: done. The output is: {output}"
-        words = re.findall(r"single word: (\w+)", text)
+        # Everything without a complete answer is answered, the oldest first.
+        words = [word for role, said_before in self.open if role == "user"
+                 for word in re.findall(r"single word: (\w+)", said_before)]
         if self.tools:   # an answer that comes as a message, after a sleep
             words += re.findall(r"code word (\w+)", said)
         for each in steered:
-            words += re.findall(r"single word: (\w+)", each)
             words += re.findall(r"code word (\w+)", each)
         if words:
             reply = f"{' '.join(dict.fromkeys(words))} (answered by {self.model})"
@@ -434,6 +475,7 @@ class Cli:
             content = message["message"]["content"]
             steered.append(content if isinstance(content, str) else "\n".join(
                 block.get("text", "") for block in content if block.get("type") == "text"))
+            self.read_by_model(steered[-1])
             request(steered[-1], None, self.model, 0)   # what the model read is on record
         if steered:
             # The step that reads a steered message takes a model a moment.
