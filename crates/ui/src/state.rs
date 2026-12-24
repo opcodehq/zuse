@@ -8357,6 +8357,28 @@ mod tests {
         assert_eq!(state.interns.len(), 1);
     }
 
+    /// An Intern's chat opens before its computer has made it: the computer's
+    /// first lists, without it, don't close it. Once listed, a list without
+    /// it means it is gone, as for any chat.
+    #[test]
+    fn a_chat_its_computer_has_not_made_yet_stays_open() {
+        let chat = |id: &str| -> Chat {
+            serde_json::from_value(serde_json::json!({"id": id, "deviceId": "cloud",
+                "archived": false, "createdAt": "2026-12-01T00:00:00Z"}))
+            .unwrap()
+        };
+        let mut state = AppState::new();
+        state.initial_cloud_chat = Some("intern".into());
+        state.selected_chat = Some("intern".into());
+        state.apply_chats(vec![]);
+        state.apply_chats(vec![chat("first")]);
+        assert_eq!(state.selected_chat.as_deref(), Some("intern"));
+        state.apply_chats(vec![chat("first"), chat("intern")]);
+        state.initial_cloud_chat = None;
+        state.apply_chats(vec![chat("first")]);
+        assert_eq!(state.selected_chat, None);
+    }
+
     /// Cloud Interns come from their own computers: one still starting shows
     /// from its launch, the published Intern replaces it, the computer's
     /// state is the Intern's computer status, and when the computer is gone
