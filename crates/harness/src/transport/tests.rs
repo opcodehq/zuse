@@ -432,6 +432,31 @@ async fn incomplete_streams_and_capability_mismatches_fail_closed() {
     ));
 }
 
+/// The standing instructions go with every request, whatever the protocol.
+#[test]
+fn every_protocol_sends_the_standing_instructions() {
+    let mut request = input();
+    let rule = Message::text(Role::System, "the standing rule");
+    Arc::make_mut(&mut request.messages)[0] = rule;
+    for protocol in [
+        Protocol::Responses,
+        Protocol::Messages,
+        Protocol::ChatCompletions,
+        Protocol::GenerateContent,
+    ] {
+        let mut route = Route::subscription("chatgpt").unwrap();
+        route.protocol = protocol;
+        let credential = Credential {
+            connection_id: "account".into(),
+            access_token: "unused".into(),
+            authorization_generation: 0,
+            route,
+        };
+        let body = request::body(&request, &credential).unwrap().to_string();
+        assert_eq!(body.matches("the standing rule").count(), 1, "{body}");
+    }
+}
+
 /// SILENT-15: a response that ends properly without text or a call is no
 /// error, on any protocol. It is counted, and leaves no message a provider
 /// could refuse later. One that breaks its own promise of a call, or never
