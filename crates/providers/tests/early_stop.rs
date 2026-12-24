@@ -17,13 +17,13 @@ const GRACE: Duration = Duration::from_millis(200);
 
 /// An agent that starts and then never says a word, while a command of its
 /// own keeps writing to a file. It answers only for its version, and writes
-/// its process id beside itself.
+/// its process id beside itself. A look at its models runs no command.
 fn silent_agent(dir: &Path) -> PathBuf {
     use std::os::unix::fs::PermissionsExt;
     let (source, agent) = (dir.join("source"), dir.join("agent"));
     std::fs::write(
         &source,
-        "#!/bin/sh\ncase \"$*\" in *version*) echo 99.0.0; exit 0;; esac\n(while :; do echo x >> \"$0.work\"; sleep 0.02; done) </dev/null >/dev/null 2>&1 &\necho $$ > \"$0.pid\"\nexec sleep 600\n",
+        "#!/bin/sh\ncase \"$*\" in *version*) echo 99.0.0; exit 0;; esac\n[ \"$*\" = models ] || (while :; do echo x >> \"$0.work\"; sleep 0.02; done) </dev/null >/dev/null 2>&1 &\necho $$ > \"$0.pid\"\nexec sleep 600\n",
     )
     .unwrap();
     // Copied by a child, so no fork of this process holds it open for writing
@@ -245,4 +245,75 @@ async fn a_stop_while_an_agent_starts_ends_its_turn() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_stop_before_an_agent_starts_ends_its_turn() {
     assert_eq!(stopped(true).await, Vec::<String>::new());
+}
+
+/// Codex has the prompt and has not answered that it started on it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_before_codex_takes_the_turn_ends_its_program() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let agent = dir.path().join("agent");
+    std::fs::write(
+        &agent,
+        r#"#!/usr/bin/env python3
+import json, os, sys
+if any("version" in arg for arg in sys.argv):
+    print("codex-cli 99.0.0"); sys.exit()
+for line in sys.stdin:
+    ask = json.loads(line)
+    if ask.get("method") == "turn/start":
+        open(sys.argv[0] + ".pid", "w").write(f"{os.getpid()}\n")
+    elif "id" in ask and "method" in ask:
+        thread = {"thread": {"id": "thread"}} if ask["method"] == "thread/start" else {}
+        print(json.dumps({"id": ask["id"], "result": thread}), flush=True)
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let stop = CancellationToken::new();
+    let (_steer, steering) = mpsc::channel(8);
+    let controls = RunControls {
+        realtime: None,
+        execution_lease: None,
+        steering,
+        interrupt: stop.clone(),
+        request_input: Box::new(|_| oneshot::channel().1),
+        turn: Default::default(),
+    };
+    let codex = CodexHarness::new()
+        .with_executable(&agent)
+        .with_graces(GRACE, GRACE);
+    let mut events = codex.run(request(dir.path()), controls).await.unwrap();
+    let pid = dir.path().join("agent.pid");
+    let taken = async {
+        loop {
+            match std::fs::read_to_string(&pid) {
+                Ok(pid) if pid.ends_with('\n') => return pid,
+                _ => tokio::time::sleep(Duration::from_millis(5)).await,
+            }
+        }
+    };
+    let pid = tokio::time::timeout(Duration::from_secs(10), taken)
+        .await
+        .expect("codex got the prompt");
+    stop.cancel();
+    let ended = async {
+        loop {
+            match events.next().await {
+                Some(Ok(AgentEvent::Done { status, .. })) => return status,
+                Some(_) => {}
+                None => panic!("the turn has no end"),
+            }
+        }
+    };
+    let ended = tokio::time::timeout(Duration::from_secs(5), ended).await;
+    assert_eq!(ended.expect("the Stop is heard"), DoneStatus::Interrupted);
+    let gone = async {
+        while alive(pid.trim()) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(5), gone)
+        .await
+        .expect("its program is gone");
 }
