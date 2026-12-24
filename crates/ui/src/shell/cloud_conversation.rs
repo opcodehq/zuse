@@ -1503,10 +1503,16 @@ impl CloudConversation {
             self.revoke(cx);
             return;
         }
-        let Some((head, projection_changed)) = self.history.latest(head) else {
+        let shown = crate::cloud_history::computer_rows(&self.state.read(cx).transcript);
+        let Some(history::Accepted {
+            head,
+            replaced,
+            behind,
+        }) = self.history.latest(head, &shown)
+        else {
             return;
         };
-        if projection_changed {
+        if replaced {
             // The conversation itself carries over to the new runtime: a row
             // its computer has not listed yet stays held.
             let session = self.target.initial_session.clone();
@@ -1553,7 +1559,7 @@ impl CloudConversation {
             });
         }
         // Never inject saved pages into the live watch's delta baseline.
-        self.project_saved_history(&head, cx);
+        self.project_saved_history(&head, behind, cx);
         self.composer.update(cx, |composer, cx| {
             composer.set_cloud_task(self.target.clone(), self.config.clone(), cx);
             composer.seed_cloud_settings(head.chat.config.clone(), cx);
@@ -1564,7 +1570,6 @@ impl CloudConversation {
     }
     fn detach_execution(&mut self, cx: &mut Context<Self>) {
         self.history.observe_live(self.state.read(cx));
-        self.history.materialize_live(self.state.read(cx));
         self.execution = None;
         self.state.update(cx, |state, cx| {
             state.detach_cloud_conversation_execution(cx)
@@ -1919,9 +1924,9 @@ impl CloudConversation {
                 self.live_down_since = Some(std::time::Instant::now());
                 let executor = cx.background_executor().clone();
                 self.live_down_poll = Some(cx.spawn(async move |this, cx| {
-                    // The computer publishes its saved transcript within ~2 s,
-                    // so the first read is already at least as new as the
-                    // last live frame; an immediate one could step back.
+                    // Most drops end within these seconds. A read that finds
+                    // a copy from before what is on screen changes nothing
+                    // (`history::State::latest`).
                     let mut reads = 0;
                     loop {
                         reconnect::wait(executor.clone(), saved_read_delay(reads)).await;
@@ -3801,7 +3806,10 @@ mod tests {
             "parts":[{"id":"saved-text","kind":"text","text":"Earlier saved work"}]})
     }
     fn answered() -> Vec<Value> {
-        vec![asked(), said("answer", "assistant", "KIWI 58", Some("complete"))]
+        vec![
+            asked(),
+            said("answer", "assistant", "KIWI 58", Some("complete")),
+        ]
     }
     /// The server's saved copy at `version`, of a computer that runs.
     fn saved(version: i64, rows: Vec<Value>) -> Value {

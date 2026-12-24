@@ -39,6 +39,23 @@ fn tabular() -> gpui::FontFeatures {
     gpui::FontFeatures(std::sync::Arc::new(vec![("tnum".into(), 1)]))
 }
 
+/// Whether two reports' params ask about the same chat (or Intern). The
+/// rest of the params only says when to ask again.
+fn same_subject(a: &Value, b: &Value) -> bool {
+    [
+        "machineId",
+        "threadId",
+        "internId",
+        "targetDeviceId",
+        "expectedAccountId",
+        "expectedOrganizationId",
+        "viewer",
+        "organization",
+    ]
+    .iter()
+    .all(|key| a[key] == b[key])
+}
+
 struct Line {
     label: String,
     cost: Option<f64>,
@@ -305,11 +322,12 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         self.agent_usage.loading.insert(scope);
+        // What it cost so far stays until a newer amount is there.
         let previous = self
             .agent_usage
             .reports
             .get(scope)
-            .filter(|(key, _)| key == &params)
+            .filter(|(key, _)| same_subject(key, &params))
             .and_then(|(_, report)| report.clone());
         self.agent_usage
             .reports
@@ -333,7 +351,9 @@ impl Shell {
                     return;
                 };
                 if key == &params {
-                    *entry = report;
+                    if report.is_some() {
+                        *entry = report;
+                    }
                     this.agent_usage.loading.remove(scope);
                     cx.notify();
                 }
