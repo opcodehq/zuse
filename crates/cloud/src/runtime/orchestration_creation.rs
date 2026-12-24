@@ -2,7 +2,9 @@
 //! Creation still owns billing, authorization, image readiness and idempotency.
 use super::*;
 use crate::access::Access;
-use zuse_protocol::{ChatConfig, SandboxLevel, cloud::CloudWorkspaceCreateRequest};
+use zuse_protocol::{
+    ChatConfig, SandboxLevel, cloud::CloudWorkspaceCreateRequest, cloud_catalog::CloudAgentCatalog,
+};
 
 pub(super) struct SourceFence<'a> {
     pub snapshot: &'a Value,
@@ -14,40 +16,65 @@ pub(super) struct SourceFence<'a> {
     /// The Intern the new computer runs a thread for. Stamped into the
     /// computer's row when it is created, so it is never listed as a chat.
     pub intern_thread: Option<&'a zuse_protocol::cloud_orchestration::InternThread>,
+    /// Identifies the request as it was asked; see [`ThreadRequest`].
+    pub request_digest: String,
 }
 
-/// The agent and model a thread launches on: what its source conversation runs
-/// on now, with the payer read by the rule admission uses. The computer's own
-/// launch choice names the model only for a conversation on that same harness
-/// that has picked none.
-fn launch_selection(
+/// A thread as the computer asked for it.
+pub(crate) struct ThreadRequest<'a> {
+    pub request_id: &'a str,
+    pub prompt: &'a str,
+    pub branch: Option<String>,
+    pub intern_thread: Option<&'a zuse_protocol::cloud_orchestration::InternThread>,
+    /// The Intern's choice. Software from before 2026-12-24 sends none and
+    /// the thread runs on the coordinator's own model; once no computer runs
+    /// it, a thread without a named model can be refused here instead.
+    pub model: Option<&'a zuse_protocol::interns::InternModel>,
+    pub reasoning: Option<zuse_protocol::ReasoningLevel>,
+}
+
+/// What the thread launches on: the Intern's choice with the coordinator's
+/// own values for what it left out, or the refusal
+/// ([`zuse_protocol::thread_launch::choose`]).
+fn launch_config(
     policy: &task_commands::Policy,
     source: &ChatConfig,
-) -> Result<(&'static str, String), ApiError> {
-    let model = match &source.model {
-        Some(model) => model.clone(),
-        None if policy.catalog.id == source.harness => policy.initial_model.clone(),
-        None => {
-            return Err(ApiError::forbidden(
-                "cloud_orchestration_source_config_missing",
-            ));
-        }
-    };
-    let agent = zuse_protocol::cloud_launch::Billing::of(source.harness, &model)
-        .and_then(task_commands::agents::payer_agent)
-        .ok_or_else(|| ApiError::conflict("cloud_task_agent_not_installed"))?;
-    Ok((agent, model))
+    request: &ThreadRequest<'_>,
+    usable: &CloudAgentCatalog,
+) -> Result<ChatConfig, ApiError> {
+    let mut own = source.clone();
+    if own.model.is_none() && policy.catalog.id == own.harness {
+        own.model = Some(policy.initial_model.clone());
+    }
+    if request.model.is_none() && own.model.is_none() {
+        return Err(ApiError::forbidden(
+            "cloud_orchestration_source_config_missing",
+        ));
+    }
+    zuse_protocol::thread_launch::choose(request.model, request.reasoning, &own, usable)
+        .map_err(|refusal| ApiError::conflict(refusal.code()))
 }
 
+fn thread_idempotency(row: &Value, request_id: &str) -> Result<String, ApiError> {
+    Ok(format!(
+        "agent-thread:{}",
+        super::hash(&format!(
+            "{}\n{}",
+            required(row, "workspace_id")?,
+            request_id
+        ))
+    ))
+}
+
+/// The computer to create: `launch` on the source's project, size and access.
 fn inherited_request(
     row: &Value,
-    policy: &task_commands::Policy,
-    source: &ChatConfig,
+    launch: &ChatConfig,
     request_id: &str,
     prompt: &str,
     branch: Option<String>,
 ) -> Result<CloudWorkspaceCreateRequest, ApiError> {
-    if source.plan {
+    if launch.plan {
         return Err(ApiError::forbidden("cloud_orchestration_plan_mode"));
     }
     if request_id.is_empty()
@@ -60,19 +87,16 @@ fn inherited_request(
     if config_permissions_unsupported(&row["request_config"]) {
         return Err(ApiError::conflict("runtime_permission_import_required"));
     }
-    // A child cannot select another project, resource size or access mode. A
-    // subsequent explicit run can select another installed agent through
-    // canonical command admission.
-    let (agent, model) = launch_selection(policy, source)?;
+    // A child cannot select another project, resource size or access mode.
+    let model = launch
+        .model
+        .clone()
+        .ok_or_else(|| ApiError::forbidden("cloud_orchestration_source_config_missing"))?;
+    let agent = zuse_protocol::cloud_launch::Billing::of(launch.harness, &model)
+        .and_then(task_commands::agents::payer_agent)
+        .ok_or_else(|| ApiError::conflict("cloud_task_agent_not_installed"))?;
     let config = &row["request_config"];
-    let idempotency = format!(
-        "agent-thread:{}",
-        super::hash(&format!(
-            "{}\n{}",
-            required(row, "workspace_id")?,
-            request_id
-        ))
-    );
+    let idempotency = thread_idempotency(row, request_id)?;
     Ok(CloudWorkspaceCreateRequest {
         // The caller binds it; see `thread_connection_tx`.
         agent_connection_id: None,
@@ -84,8 +108,8 @@ fn inherited_request(
         base_ref: required(row, "base_ref")?.into(),
         agent: agent.into(),
         model,
-        reasoning: source.reasoning,
-        model_options: source.model_options.clone().into_iter().collect(),
+        reasoning: launch.reasoning,
+        model_options: launch.model_options.clone().into_iter().collect(),
         idempotency_key: idempotency.clone(),
         branch: Some(
             branch.unwrap_or_else(|| format!("zuse/agent-{}", &super::hash(&idempotency)[..12])),
@@ -96,7 +120,7 @@ fn inherited_request(
                 .unwrap_or("default")
                 .into(),
         ),
-        runtime_mode: Some(match source.sandbox {
+        runtime_mode: Some(match launch.sandbox {
             SandboxLevel::DangerFullAccess => zuse_protocol::cloud::CloudRuntimeMode::FullAccess,
             SandboxLevel::Auto => zuse_protocol::cloud::CloudRuntimeMode::Auto,
             _ => zuse_protocol::cloud::CloudRuntimeMode::ApprovalRequired,
@@ -128,7 +152,8 @@ fn config_permissions_unsupported(config: &Value) -> bool {
 
 impl RuntimeControl {
     /// The connection a thread launches with: the one its source
-    /// conversation's own turns use. None for credits.
+    /// conversation's own turns use for `agent`, else the account's own under
+    /// the same access rules. None for credits.
     async fn thread_connection_tx(
         &self,
         tx: &mut Transaction<'_, Postgres>,
@@ -140,7 +165,7 @@ impl RuntimeControl {
             return Ok(None);
         }
         let binding = self
-            .bind_task_agent_tx(tx, row, agent)
+            .thread_agent_connection_tx(tx, row, agent)
             .await?
             .ok_or_else(|| ApiError::conflict("agent_connection_required"))?;
         // This agent refuses a model its sign-in does not advertise, so the
@@ -226,6 +251,108 @@ impl RuntimeControl {
         Ok(())
     }
 
+    /// The request as the computer asked for it, before anything is derived
+    /// from the coordinator: a retry is the same request even when the
+    /// Intern's model or sign-in changed in between.
+    fn thread_request_digest(
+        &self,
+        owner: &str,
+        session: &str,
+        request: &ThreadRequest<'_>,
+    ) -> String {
+        self.master.digest_api(
+            &format!("agent-thread-request:{owner}"),
+            &json!({
+                "session": session,
+                "prompt": request.prompt,
+                "branch": request.branch,
+                "model": request.model,
+                "reasoning": request.reasoning,
+            })
+            .to_string(),
+        )
+    }
+
+    /// The thread this very request already created. Looked up before its
+    /// model or sign-in is decided, so a retry never fails on either.
+    pub(crate) async fn orchestration_prior_thread(
+        &self,
+        owner: &str,
+        row: &Value,
+        session: &str,
+        request: &ThreadRequest<'_>,
+    ) -> Result<Option<Value>, ApiError> {
+        let prior: Option<Value> = sqlx::query_scalar(
+            "SELECT to_jsonb(w) FROM api_cloud_workspaces w WHERE account_id=$1 AND idempotency_key=$2",
+        )
+        .bind(owner)
+        .bind(thread_idempotency(row, request.request_id)?)
+        .fetch_optional(&self.pool)
+        .await?;
+        let digest = self.thread_request_digest(owner, session, request);
+        Ok(prior
+            .filter(|prior| prior["request_config"]["rustCreateRequestDigest"] == digest)
+            .map(creation::create_response))
+    }
+
+    /// What a thread started from `row`'s chat can run on now: a new
+    /// computer's offers for this member (`launch`).
+    pub(crate) async fn orchestration_thread_models(
+        &self,
+        row: &Value,
+        launch: &crate::managed_bases::LaunchCatalogs,
+    ) -> Result<CloudAgentCatalog, ApiError> {
+        let mut tx = self.pool.begin().await?;
+        let (policy, _) = self.task_policy_tx(&mut tx, row).await?;
+        tx.commit().await?;
+        let provider = required(row, "provider")?;
+        let none = Default::default();
+        Ok(crate::managed_bases::offers::for_thread(
+            launch.offers.get(provider).unwrap_or(&none),
+            launch.catalogs.get(provider),
+            policy.catalogs.values().chain([&policy.catalog]),
+        ))
+    }
+
+    /// Decide everything a thread launches on, before any computer exists.
+    async fn thread_launch_tx(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        row: &Value,
+        policy: &task_commands::Policy,
+        source: &ChatConfig,
+        session: &str,
+        request: &ThreadRequest<'_>,
+        usable: &CloudAgentCatalog,
+    ) -> Result<CloudWorkspaceCreateRequest, ApiError> {
+        if request.prompt.trim().is_empty() || request.prompt.len() > 128 * 1024 {
+            return Err(ApiError::bad_request("cloud_orchestration_create_invalid"));
+        }
+        let launch = launch_config(policy, source, request, usable)?;
+        let attributed_prompt = zuse_protocol::presentation::intern_threads::delegated_prompt(
+            required(row, "workspace_id")?,
+            session,
+            request.prompt,
+        );
+        let mut body = inherited_request(
+            row,
+            &launch,
+            request.request_id,
+            &attributed_prompt,
+            request.branch.clone(),
+        )?;
+        body.agent_connection_id = self
+            .thread_connection_tx(tx, row, &body.agent, &body.model)
+            .await?;
+        // An Intern's thread runs on its Intern's access ("Approve for me"),
+        // also when the Intern's computer was created asking for everything.
+        if request.intern_thread.is_some() {
+            body.runtime_mode = Some(zuse_protocol::cloud::CloudRuntimeMode::Auto);
+        }
+        Ok(body)
+    }
+
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn orchestration_create_thread(
         &self,
         access: &Access,
@@ -233,10 +360,8 @@ impl RuntimeControl {
         source: &ChatConfig,
         session: &str,
         credential: &str,
-        request_id: &str,
-        prompt: &str,
-        branch: Option<String>,
-        intern_thread: Option<&zuse_protocol::cloud_orchestration::InternThread>,
+        request: &ThreadRequest<'_>,
+        usable: &CloudAgentCatalog,
         now: i64,
     ) -> Result<(Value, bool), ApiError> {
         self.require_workspace_plan(&access.owner_id, now).await?;
@@ -250,25 +375,10 @@ impl RuntimeControl {
         let access = fresh_access.as_ref().map_or(access, |(access, _)| access);
         let mut tx = self.pool.begin().await?;
         let (policy, _) = self.task_policy_tx(&mut tx, row).await?;
-        if prompt.trim().is_empty() || prompt.len() > 128 * 1024 {
-            return Err(ApiError::bad_request("cloud_orchestration_create_invalid"));
-        }
-        let attributed_prompt = zuse_protocol::presentation::intern_threads::delegated_prompt(
-            required(row, "workspace_id")?,
-            session,
-            prompt,
-        );
-        let mut body =
-            inherited_request(row, &policy, source, request_id, &attributed_prompt, branch)?;
-        body.agent_connection_id = self
-            .thread_connection_tx(&mut tx, row, &body.agent, &body.model)
+        let body = self
+            .thread_launch_tx(&mut tx, row, &policy, source, session, request, usable)
             .await?;
         tx.commit().await?;
-        // An Intern's thread runs on its Intern's access ("Approve for me"),
-        // also when the Intern's computer was created asking for everything.
-        if intern_thread.is_some() {
-            body.runtime_mode = Some(zuse_protocol::cloud::CloudRuntimeMode::Auto);
-        }
         let fence = SourceFence {
             snapshot: row,
             session,
@@ -276,7 +386,8 @@ impl RuntimeControl {
             credential,
             policy: &policy,
             sharing_policy: fresh_access.as_ref().map(|(_, policy)| policy.clone()),
-            intern_thread,
+            intern_thread: request.intern_thread,
+            request_digest: self.thread_request_digest(&access.owner_id, session, request),
         };
         self.create_workspace_for_orchestration(access, body, now, fence)
             .await
@@ -297,16 +408,9 @@ mod tests {
     }
     #[test]
     fn child_inherits_restricted_source_instead_of_workspace_full_access() {
-        let (row, policy, source) = fixtures();
-        let request = inherited_request(
-            &row,
-            &policy,
-            &source,
-            "stable-request",
-            "Inspect code",
-            None,
-        )
-        .unwrap();
+        let (row, _, source) = fixtures();
+        let request =
+            inherited_request(&row, &source, "stable-request", "Inspect code", None).unwrap();
         assert!(matches!(
             request.runtime_mode,
             Some(zuse_protocol::cloud::CloudRuntimeMode::ApprovalRequired)
@@ -327,78 +431,86 @@ mod tests {
         );
         assert!(request.fork_source.is_none());
         assert!(request.purpose.is_none());
-        let retry = inherited_request(
-            &row,
-            &policy,
-            &source,
-            "stable-request",
-            "Inspect code",
-            None,
-        )
-        .unwrap();
+        let retry =
+            inherited_request(&row, &source, "stable-request", "Inspect code", None).unwrap();
         assert_eq!(request.idempotency_key, retry.idempotency_key);
-        let other = inherited_request(
-            &row,
-            &policy,
-            &source,
-            "another-request",
-            "Inspect code",
-            None,
-        )
-        .unwrap();
+        let other =
+            inherited_request(&row, &source, "another-request", "Inspect code", None).unwrap();
         assert_ne!(request.idempotency_key, other.idempotency_key);
         let mut other_row = row.clone();
         other_row["workspace_id"] = json!("another-workspace");
         assert_ne!(
             request.idempotency_key,
-            inherited_request(
-                &other_row,
-                &policy,
-                &source,
-                "stable-request",
-                "Inspect code",
-                None
-            )
-            .unwrap()
-            .idempotency_key
+            inherited_request(&other_row, &source, "stable-request", "Inspect code", None)
+                .unwrap()
+                .idempotency_key
         );
+    }
+    fn usable() -> CloudAgentCatalog {
+        serde_json::from_value(json!({"providers":[
+            {"id":"claude-code","name":"Claude","defaultModel":"claude-opus-5-5","models":[
+                {"id":"claude-opus-5-5","label":"Opus","reasoningLevels":["low","high"],"options":[
+                    {"id":"contextWindow","label":"Context","defaultChoice":"200k","choices":[{"id":"200k","label":"200k"},{"id":"1m","label":"1M"}]}]},
+                {"id":"claude-haiku-4-5","label":"Haiku"}]},
+            {"id":"zuse","name":"Zuse","defaultModel":"","models":[
+                {"id":"managed/claude-opus-5.5","label":"Opus","reasoningLevels":["low","high"]}]},
+            {"id":"antigravity","name":"Antigravity","defaultModel":"gemini-4-neon","models":[
+                {"id":"gemini-4-neon","label":"Neon"}]}]}))
+        .unwrap()
+    }
+    fn model(harness: &str, model: &str) -> zuse_protocol::interns::InternModel {
+        serde_json::from_value(json!({"harness":harness,"model":model})).unwrap()
+    }
+    fn asks(asked: Option<&zuse_protocol::interns::InternModel>) -> ThreadRequest<'_> {
+        ThreadRequest {
+            request_id: "request",
+            prompt: "Inspect code",
+            branch: None,
+            intern_thread: None,
+            model: asked,
+            reasoning: None,
+        }
     }
     /// 2026-12-23: every thread of an Intern failed at start, because it was
     /// launched on the Intern computer's launch choice.
-    fn launched(policy: Value, source: Value) -> Result<CloudWorkspaceCreateRequest, ApiError> {
+    fn launched(
+        policy: Value,
+        source: Value,
+        request: ThreadRequest<'_>,
+    ) -> Result<CloudWorkspaceCreateRequest, ApiError> {
         let (row, base, _) = fixtures();
         let mut sealed = serde_json::to_value(base).unwrap();
         for (key, value) in policy.as_object().unwrap() {
             sealed[key] = value.clone();
         }
-        inherited_request(
-            &row,
+        let launch = launch_config(
             &serde_json::from_value(sealed).unwrap(),
             &serde_json::from_value(source).unwrap(),
-            "request",
-            "Inspect code",
-            None,
-        )
+            &request,
+            &usable(),
+        )?;
+        inherited_request(&row, &launch, "request", "Inspect code", None)
     }
     fn antigravity_computer() -> Value {
         json!({"agent":"antigravity","initialModel":"gemini-3.7-flash","reasoning":"high","catalog":{"id":"antigravity","name":"Agent","defaultModel":"gemini-3.7-flash","models":[{"id":"gemini-3.7-flash","label":"Model"}]}})
     }
+    fn on_claude() -> Value {
+        json!({"harness":"claude-code","model":"claude-opus-5-5","reasoning":"low","modelOptions":{"contextWindow":"1m"},"sandbox":"auto","plan":false})
+    }
     #[test]
     fn a_thread_launches_on_what_its_coordinator_runs_on_not_the_computers_launch_choice() {
-        let request = launched(
-            antigravity_computer(),
-            json!({"harness":"claude-code","model":"claude-opus-5-5","reasoning":"low","sandbox":"auto","plan":false}),
-        )
-        .unwrap();
+        let request = launched(antigravity_computer(), on_claude(), asks(None)).unwrap();
         assert_eq!(request.agent, "claude");
         assert_eq!(request.model, "claude-opus-5-5");
         assert_eq!(request.reasoning, Some(zuse_protocol::ReasoningLevel::Low));
+        assert_eq!(request.model_options["contextWindow"], "1m");
     }
     #[test]
     fn a_thread_of_a_coordinator_on_credits_keeps_its_credit_model() {
         let request = launched(
             json!({"agent":"zuse","connectionId":null,"connectionOwnerId":null,"initialModel":"managed/first","catalog":{"id":"zuse","name":"Zuse","defaultModel":"","models":[{"id":"managed/first","label":"First"},{"id":"managed/claude-opus-5.5","label":"Picked"}]}}),
             json!({"harness":"zuse","model":"managed/claude-opus-5.5","sandbox":"auto","plan":false}),
+            asks(None),
         )
         .unwrap();
         assert_eq!(request.agent, "zuse");
@@ -409,14 +521,74 @@ mod tests {
         let error = launched(
             antigravity_computer(),
             json!({"harness":"claude-code","sandbox":"auto","plan":false}),
+            asks(None),
         )
         .err()
         .unwrap();
         assert_eq!(error.code, "cloud_orchestration_source_config_missing");
     }
-    #[tokio::test]
-    #[ignore = "requires explicit isolated localhost PostgreSQL"]
-    async fn a_thread_launches_with_its_coordinators_connection_or_is_refused() {
+    /// Owner, 2026-12-24: the Intern decides which model a thread uses, not
+    /// its own chat and not the model its computer was created with.
+    #[test]
+    fn a_thread_launches_on_the_model_its_intern_named() {
+        for (harness, name, agent) in [
+            ("zuse", "managed/claude-opus-5.5", "zuse"),
+            ("antigravity", "gemini-4-neon", "antigravity"),
+            ("claude-code", "claude-haiku-4-5", "claude"),
+        ] {
+            let choice = model(harness, name);
+            let request = launched(antigravity_computer(), on_claude(), asks(Some(&choice)));
+            let request = request.unwrap();
+            assert_eq!(
+                (request.agent.as_str(), request.model.as_str()),
+                (agent, name)
+            );
+            // The coordinator's level and options are not this model's.
+            if harness != "zuse" {
+                assert_eq!(request.reasoning, None);
+            }
+            assert!(request.model_options.is_empty());
+        }
+    }
+    #[test]
+    fn a_choice_that_cannot_run_is_refused_instead_of_replaced() {
+        for (harness, name, code) in [
+            ("claude-code", "claude-opus-9", "launch_model_unavailable"),
+            ("zuse", "managed/retired", "launch_model_unavailable"),
+            ("codex", "gpt-6", "launch_agent_not_connected"),
+            ("from-the-future", "model", "launch_model_unavailable"),
+        ] {
+            let choice = model(harness, name);
+            let error = launched(antigravity_computer(), on_claude(), asks(Some(&choice)));
+            assert_eq!(error.err().unwrap().code, code, "{harness} {name}");
+        }
+        // The default is held to the same rule: a retired model of the
+        // coordinator starts no computer.
+        let mut retired = on_claude();
+        retired["model"] = json!("claude-opus-4");
+        let error = launched(antigravity_computer(), retired, asks(None));
+        assert_eq!(error.err().unwrap().code, "launch_model_unavailable");
+    }
+    struct Fixture {
+        admin: PgPool,
+        schema: String,
+        pool: PgPool,
+        control: RuntimeControl,
+        /// An Intern computer created on Antigravity, with Claude and Codex
+        /// installed; the account is also signed in to Claude and Grok.
+        row: Value,
+    }
+    impl Fixture {
+        async fn drop(self) {
+            self.pool.close().await;
+            sqlx::query(&format!("DROP SCHEMA {} CASCADE", self.schema))
+                .execute(&self.admin)
+                .await
+                .unwrap();
+            self.admin.close().await;
+        }
+    }
+    async fn intern_computer() -> Fixture {
         use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD as B64};
         let url = std::env::var("ZUSE_CLOUD_TEST_DATABASE_URL").unwrap();
         assert!(matches!(
@@ -444,7 +616,7 @@ mod tests {
             .connect(&url)
             .await
             .unwrap();
-        sqlx::raw_sql("CREATE TABLE api_cloud_workspaces(workspace_id text PRIMARY KEY,account_id text,request_config jsonb);CREATE TABLE cloud_agent_connections(connection_id text PRIMARY KEY,owner_id text,agent text,state text,credential_ciphertext text,method text,member_id text,authority_epoch bigint,advertised_models jsonb,advertised_models_epoch bigint);CREATE TABLE zuse_rust_task_command_policies(workspace_id text,owner_id text,policy_revision bigint,ciphertext text)").execute(&pool).await.unwrap();
+        sqlx::raw_sql("CREATE TABLE api_cloud_workspaces(workspace_id text PRIMARY KEY,account_id text,idempotency_key text,request_config jsonb);CREATE TABLE cloud_agent_connections(connection_id text PRIMARY KEY,owner_id text,agent text,state text,credential_ciphertext text,method text,member_id text,authority_epoch bigint,advertised_models jsonb,advertised_models_epoch bigint);CREATE TABLE zuse_rust_task_command_policies(workspace_id text,owner_id text,policy_revision bigint,ciphertext text)").execute(&pool).await.unwrap();
         let signing = ed25519_dalek::SigningKey::from_bytes(&[84; 32]);
         let jwk = json!({"kty":"OKP","crv":"Ed25519","d":B64.encode([84;32]),"x":B64.encode(signing.verifying_key().as_bytes())});
         let control = RuntimeControl::from_pool(
@@ -468,16 +640,35 @@ mod tests {
             .await
             .unwrap();
         // The sign-in no longer lists the model the computer was created on.
-        sqlx::query("INSERT INTO cloud_agent_connections VALUES('agy','owner','antigravity','connected','synthetic','subscription','owner',1,$1,1),('claude','owner','claude','connected','synthetic','subscription','owner',1,NULL,NULL)")
+        sqlx::query("INSERT INTO cloud_agent_connections VALUES('agy','owner','antigravity','connected','synthetic','subscription','owner',1,$1,1),('claude','owner','claude','connected','synthetic','subscription','owner',1,NULL,NULL),('grok','owner','grok','connected','synthetic','subscription','owner',1,NULL,NULL)")
             .bind(json!([{"id":"gemini-4-neon","label":"Gemini 4 Neon"}]))
             .execute(&pool)
             .await
             .unwrap();
-        let row: Value = sqlx::query_scalar("INSERT INTO api_cloud_workspaces VALUES('source','owner',$1) RETURNING to_jsonb(api_cloud_workspaces)")
+        let row: Value = sqlx::query_scalar("INSERT INTO api_cloud_workspaces VALUES('source','owner','source-key',$1) RETURNING to_jsonb(api_cloud_workspaces)")
             .bind(json!({"agent":"antigravity","agentConnectionId":"agy","agentConnectionOwnerId":"owner","rustActorId":"owner"}))
             .fetch_one(&pool)
             .await
             .unwrap();
+        let mut row = row;
+        for (key, value) in fixtures().0.as_object().unwrap() {
+            if key != "request_config" {
+                row[key] = value.clone();
+            }
+        }
+        Fixture {
+            admin,
+            schema,
+            pool,
+            control,
+            row,
+        }
+    }
+    #[tokio::test]
+    #[ignore = "requires explicit isolated localhost PostgreSQL"]
+    async fn a_thread_launches_with_its_coordinators_connection_or_is_refused() {
+        let fixture = intern_computer().await;
+        let (pool, control, row) = (&fixture.pool, &fixture.control, &fixture.row);
         let mut results = Vec::new();
         for (agent, model) in [
             ("claude", "claude-opus-5-5"),
@@ -485,21 +676,28 @@ mod tests {
             ("antigravity", "gemini-4-neon"),
             ("antigravity", "gemini-3.7-flash"),
             ("codex", "model"),
+            // Not installed on the Intern's computer: its thread's has it.
+            ("grok", "grok-5"),
         ] {
             let mut tx = pool.begin().await.unwrap();
             results.push(
                 control
-                    .thread_connection_tx(&mut tx, &row, agent, model)
+                    .thread_connection_tx(&mut tx, row, agent, model)
                     .await
                     .map_err(|error| error.code.to_string()),
             );
         }
-        pool.close().await;
-        sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
-            .execute(&admin)
-            .await
-            .unwrap();
-        admin.close().await;
+        let bound: Value = sqlx::query_scalar(
+            "SELECT request_config->'agentConnectionBindings' FROM api_cloud_workspaces",
+        )
+        .fetch_optional(pool)
+        .await
+        .unwrap()
+        .flatten()
+        .unwrap_or_default();
+        fixture.drop().await;
+        // A thread never decides what the Intern's own computer is bound to.
+        assert_eq!(bound, Value::Null);
         assert_eq!(
             results,
             [
@@ -508,17 +706,124 @@ mod tests {
                 Ok(Some("agy".into())),
                 Err("launch_model_unavailable".into()),
                 Err("agent_connection_required".into()),
+                Ok(Some("grok".into())),
             ]
         );
     }
+    /// The owner's case, 2026-12-24: one Intern, four threads at once, each
+    /// on the model the Intern named, with that agent's own sign-in.
+    #[tokio::test]
+    #[ignore = "requires explicit isolated localhost PostgreSQL"]
+    async fn four_threads_at_once_each_launch_on_their_own_model() {
+        let fixture = intern_computer().await;
+        let (pool, control, row) = (&fixture.pool, &fixture.control, &fixture.row);
+        let source: ChatConfig = serde_json::from_value(
+            json!({"harness":"antigravity","model":"gemini-4-neon","sandbox":"auto","plan":false}),
+        )
+        .unwrap();
+        let usable = usable();
+        let choices = [
+            model("claude-code", "claude-opus-5-5"),
+            model("claude-code", "claude-opus-5-5"),
+            model("zuse", "managed/claude-opus-5.5"),
+            model("antigravity", "gemini-4-neon"),
+        ];
+        let start = |index: usize| {
+            let (source, usable, choice) = (&source, &usable, &choices[index]);
+            async move {
+                let id = format!("request-{index}");
+                let request = ThreadRequest {
+                    request_id: &id,
+                    ..asks(Some(choice))
+                };
+                let mut tx = pool.begin().await.unwrap();
+                let (policy, _) = control.task_policy_tx(&mut tx, row).await.unwrap();
+                let body = control
+                    .thread_launch_tx(&mut tx, row, &policy, source, "chat", &request, usable)
+                    .await
+                    .map_err(|error| error.code)
+                    .unwrap();
+                tx.commit().await.unwrap();
+                body
+            }
+        };
+        let (a, b, c, d) = tokio::join!(start(0), start(1), start(2), start(3));
+        fixture.drop().await;
+        let launched = [a, b, c, d];
+        let keys: std::collections::HashSet<_> =
+            launched.iter().map(|t| t.idempotency_key.clone()).collect();
+        assert_eq!(keys.len(), 4);
+        let launched = launched.map(|t| (t.agent, t.model, t.agent_connection_id));
+        let on = |agent: &str, model: &str, connection: Option<&str>| {
+            (
+                agent.to_owned(),
+                model.to_owned(),
+                connection.map(str::to_owned),
+            )
+        };
+        assert_eq!(
+            launched,
+            [
+                on("claude", "claude-opus-5-5", Some("claude")),
+                on("claude", "claude-opus-5-5", Some("claude")),
+                on("zuse", "managed/claude-opus-5.5", None),
+                on("antigravity", "gemini-4-neon", Some("agy")),
+            ]
+        );
+    }
+    /// A retry is the request as it was asked. The Intern's own model may
+    /// have changed and the sign-in may be gone: it is still that thread.
+    #[tokio::test]
+    #[ignore = "requires explicit isolated localhost PostgreSQL"]
+    async fn a_retried_thread_is_the_same_thread_whatever_changed_since() {
+        let fixture = intern_computer().await;
+        let (pool, control, row) = (&fixture.pool, &fixture.control, &fixture.row);
+        let opus = model("claude-code", "claude-opus-5-5");
+        let haiku = model("claude-code", "claude-haiku-4-5");
+        let found = |request: ThreadRequest<'static>| async move {
+            control
+                .orchestration_prior_thread("owner", row, "chat", &request)
+                .await
+                .unwrap()
+                .map(|thread| thread["workspace"]["workspaceId"].clone())
+        };
+        let (opus, haiku): (&'static _, &'static _) =
+            (Box::leak(Box::new(opus)), Box::leak(Box::new(haiku)));
+        let before = found(asks(Some(opus))).await;
+        let digest = control.thread_request_digest("owner", "chat", &asks(Some(opus)));
+        sqlx::query("INSERT INTO api_cloud_workspaces VALUES('thread','owner',$1,$2)")
+            .bind(thread_idempotency(row, "request").unwrap())
+            .bind(json!({"rustCreateRequestDigest":digest,"rustActorId":"owner"}))
+            .execute(pool)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM cloud_agent_connections")
+            .execute(pool)
+            .await
+            .unwrap();
+        let retried = found(asks(Some(opus))).await;
+        let changed = found(asks(Some(haiku))).await;
+        let another = found(ThreadRequest {
+            request_id: "another",
+            ..asks(Some(opus))
+        })
+        .await;
+        fixture.drop().await;
+        assert_eq!(before, None);
+        assert_eq!(retried, Some(json!("thread")));
+        // The same id asking for something else is not that request; the
+        // admission refuses it as a conflict.
+        assert_eq!(changed, None);
+        assert_eq!(another, None);
+    }
     #[test]
     fn planning_cannot_spawn_an_executing_child_and_bad_prompts_fail_before_creation() {
-        let (row, policy, mut source) = fixtures();
+        let (row, _, mut source) = fixtures();
         source.plan = true;
-        assert!(inherited_request(&row, &policy, &source, "request", "Inspect", None).is_err());
+        assert!(inherited_request(&row, &source, "request", "Inspect", None).is_err());
         source.plan = false;
         for (request, prompt) in [("", "Inspect"), ("request", "  ")] {
-            assert!(inherited_request(&row, &policy, &source, request, prompt, None).is_err());
+            assert!(inherited_request(&row, &source, request, prompt, None).is_err());
         }
     }
     #[tokio::test]
@@ -609,6 +914,7 @@ mod tests {
             policy: &policy,
             sharing_policy: None,
             intern_thread: None,
+            request_digest: String::new(),
         };
         let mut tx = pool.begin().await.unwrap();
         control

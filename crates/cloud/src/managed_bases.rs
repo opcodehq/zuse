@@ -345,20 +345,26 @@ impl crate::store::Store {
                 )
             });
             let mut seen = std::collections::HashSet::new();
-            for connection in selected {
+            selected.retain(|connection| {
                 let agent = connection.agent.as_str();
-                if !matches!(agent, "codex" | "grok" | "claude" | "antigravity")
-                    || !seen.insert(agent)
-                {
-                    continue;
-                }
-                if let Ok(Ok(models)) = tokio::time::timeout(
+                matches!(agent, "codex" | "grok" | "claude" | "antigravity") && seen.insert(agent)
+            });
+            // Asked together: a caller waits for the slowest, never the sum.
+            let answers = futures::future::join_all(selected.iter().map(|connection| {
+                tokio::time::timeout(
                     std::time::Duration::from_secs(3),
-                    control.live_models(owner, &connection.connection_id, agent),
+                    control.live_models(
+                        owner,
+                        &connection.connection_id,
+                        connection.agent.as_str(),
+                    ),
                 )
-                .await
-                {
-                    live.insert(connection.agent.as_str(), models.clone());
+            }))
+            .await;
+            for (connection, answer) in selected.into_iter().zip(answers) {
+                let agent = connection.agent.as_str();
+                if let Ok(Ok(models)) = answer {
+                    live.insert(agent, models.clone());
                     for catalog in catalogs.values_mut() {
                         for provider in &mut catalog.providers {
                             if matches!(

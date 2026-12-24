@@ -472,7 +472,7 @@ impl RuntimeControl {
         if self.authority.is_some() && body.agent_connection_id.is_none() && !credits {
             return Err(ApiError::conflict("agent_connection_required"));
         }
-        let digest = self.master.digest_api(
+        let body_digest = self.master.digest_api(
             &if slack.is_some() {
                 format!("rust-slack-workspace-create:{owner}")
             } else if access.membership.is_some() {
@@ -486,6 +486,11 @@ impl RuntimeControl {
             &serde_json::to_string(&body)
                 .map_err(|_| ApiError::bad_request("invalid_cloud_workspace_request"))?,
         );
+        // An agent's thread is the request it asked for. What the server
+        // derived from its source may differ by the time it is retried.
+        let digest = source_fence
+            .as_ref()
+            .map_or_else(|| body_digest.clone(), |fence| fence.request_digest.clone());
         let intern_thread = source_fence
             .as_ref()
             .and_then(|fence| fence.intern_thread)
@@ -551,7 +556,10 @@ impl RuntimeControl {
             prior
         };
         if let Some(row) = prior {
-            if row["request_config"]["rustCreateRequestDigest"] != digest
+            // Threads created before 2026-12-24 recorded the derived body;
+            // remove `body_digest` here once no retry of one can still come.
+            let recorded = &row["request_config"]["rustCreateRequestDigest"];
+            if (*recorded != digest && *recorded != body_digest)
                 || (access.membership.is_some()
                     && row["request_config"]["rustActorId"].as_str()
                         != Some(access.actor.account_id.as_str()))
@@ -1658,7 +1666,7 @@ fn launch_title(first_message: Option<&str>, branch: &str) -> String {
         Some(line) => line,
     }
 }
-fn create_response(row: Value) -> Value {
+pub(super) fn create_response(row: Value) -> Value {
     let mailbox = row["request_config"]["rustCommandMailboxEnabled"] == true;
     let v2 =
         row["request_config"]["commandDeliveryMode"] == zuse_protocol::cloud_task_commands::MODE;

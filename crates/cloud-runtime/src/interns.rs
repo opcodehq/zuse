@@ -1397,6 +1397,8 @@ impl zuse_engine::interns::RemoteThreads for OrchestrationThreads {
                 prompt: prompt.into(),
                 branch: None,
                 intern: Some(link.clone()),
+                model: None,
+                reasoning: None,
             },
         )?;
         let workspace = created["workspace"]["workspaceId"].as_str();
