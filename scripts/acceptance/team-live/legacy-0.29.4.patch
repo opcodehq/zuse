@@ -1,0 +1,135 @@
+diff --git a/crates/ui/src/shell/release_gate/team_intern.rs b/crates/ui/src/shell/release_gate/team_intern.rs
+index 62260864..4b380341 100644
+--- a/crates/ui/src/shell/release_gate/team_intern.rs
++++ b/crates/ui/src/shell/release_gate/team_intern.rs
+@@ -393,44 +393,41 @@ pub(super) fn queue_and_send_next(gate: &mut Gate) -> Result<String, String> {
+         },
+     )?;
+     let nonce = nonce();
++    let before = gate.screen().assistant.join("\n");
+     let how = gate.send(&format!(
+         "Queued {nonce}: when you read this, reply with the single word: queued"
+     ))?;
+     gate.note(format!("sent a message while it works: {how}"));
+-    let row = gate.wait_clean(
+-        "the message waits in the queue with its send action",
+-        Duration::from_secs(60),
+-        |gate| {
+-            let (rows, held) = gate.queue();
+-            rows.iter()
+-                .find(|row| row.text.contains(&nonce) && row.action != "waiting")
+-                .cloned()
+-                .ok_or_else(|| {
+-                    format!(
+-                        "queue rows {rows:?}, header {held:?}; {}",
+-                        gate.screen().brief()
+-                    )
+-                })
+-        },
+-    )?;
+-    gate.note(format!("queued row {} shows {:?}", row.id, row.action));
+-    let before = gate.screen().assistant.join("\n");
+-    let shell = gate.shell.clone();
+-    let composer = gate
+-        .cx
+-        .update(|_, cx| shell.read(cx).conversation_composer(cx));
+-    let pressed = composer.update(gate.cx, |composer, cx| {
+-        composer.gate_press_queued(&row.id, cx)
+-    });
+-    let pressed = match pressed {
+-        Ok(pressed) => pressed,
+-        Err(seen) => return Err(gate.failure("the queued row's send action is enabled", &seen)),
+-    };
+-    gate.note(format!("pressed {pressed:?} on the queued row"));
++    let delay = std::env::var("ZUSE_GATE_LOOK_DELAY_MS")
++        .ok()
++        .and_then(|ms| ms.parse().ok())
++        .unwrap_or(0u64);
++    let look = Instant::now() + Duration::from_millis(delay);
++    while Instant::now() < look {
++        gate.tick();
++    }
++    match gate.queue().0.into_iter().find(|row| row.text.contains(&nonce)) {
++        Some(row) => {
++            let shell = gate.shell.clone();
++            let composer = gate
++                .cx
++                .update(|_, cx| shell.read(cx).conversation_composer(cx));
++            let pressed = composer.update(gate.cx, |composer, cx| {
++                composer.gate_press_queued(&row.id, cx)
++            });
++            match pressed {
++                Ok(pressed) => gate.note(format!("PATH pressed: the row was there, pressed {pressed:?}")),
++                Err(seen) => {
++                    return Err(gate.failure("the queued row's send action is enabled", &seen));
++                }
++            }
++        }
++        None => gate.note("PATH by itself: no queue row, the app steered it"),
++    }
+     gate.tick();
+     gate.wait_clean(
+-        &format!("{pressed} delivers it: it leaves the queue and shows in the conversation"),
+-        Duration::from_secs(150),
++        "the message leaves the queue and shows in the conversation",
++        Duration::from_secs(60),
+         |gate| {
+             let (rows, held) = gate.queue();
+             let queued = rows.iter().any(|row| row.text.contains(&nonce));
+@@ -438,9 +435,7 @@ pub(super) fn queue_and_send_next(gate: &mut Gate) -> Result<String, String> {
+             if !queued && shown {
+                 Ok(())
+             } else {
+-                Err(format!(
+-                    "still queued {queued}, in the conversation {shown}; queue {rows:?}, header {held:?}"
+-                ))
++                Err(format!("still queued {queued}, in the conversation {shown}; queue {rows:?}, header {held:?}"))
+             }
+         },
+     )?;
+@@ -449,6 +444,45 @@ pub(super) fn queue_and_send_next(gate: &mut Gate) -> Result<String, String> {
+         "reply after the queued message: {:?}",
+         reply.chars().take(120).collect::<String>()
+     ));
++    // A second copy shows shortly after.
++    let (mut least, mut most, mut left) = (usize::MAX, 0, 0);
++    let until = Instant::now() + Duration::from_secs(8);
++    while Instant::now() < until {
++        gate.tick();
++        let copies = gate.sent().iter().filter(|sent| sent.text.contains(&nonce)).count();
++        least = least.min(copies);
++        most = most.max(copies);
++        left = left.max(gate.queue().0.iter().filter(|row| row.text.contains(&nonce)).count());
++    }
++    gate.expect(
++        "one copy on screen and no row left in the queue",
++        (least, most, left) == (1, 1, 0),
++        format!("{least} to {most} copies, {left} rows left"),
++    )?;
++    let log = std::env::var("ZUSE_TEAM_LIVE_STATE")
++        .map_err(|error| error.to_string())
++        .and_then(|state| {
++            std::fs::read_to_string(format!("{state}/model-wire.log")).map_err(|error| error.to_string())
++        })
++        .map_err(|error| gate.failure("the scripted model's log is readable", &error))?;
++    let lines: Vec<&str> = log.lines().collect();
++    let taken: Vec<usize> = (0..lines.len())
++        .filter(|&at| lines[at].contains(" < user ") && lines[at].contains(&nonce))
++        .collect();
++    gate.expect(
++        "the model took the message exactly once",
++        taken.len() == 1,
++        format!("taken {} times", taken.len()),
++    )?;
++    let started = (0..taken[0])
++        .rev()
++        .find(|&at| lines[at].contains("tool_use") && lines[at].contains("sleep 90"));
++    let ended = started.map(|start| lines[start..taken[0]].iter().filter(|line| line.contains(" > result ")).count());
++    gate.expect(
++        "the message joined the running turn",
++        ended == Some(0),
++        format!("results between the running call and the message: {ended:?}"),
++    )?;
+     Ok(nonce)
+ }
+ 
