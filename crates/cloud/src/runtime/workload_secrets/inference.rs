@@ -8,6 +8,9 @@ pub(crate) struct InferenceGrant {
     generation: i64,
     gateway_epoch: i64,
     recipient_thumbprint: String,
+    /// Written for a server older than INF-16, which compares it. Not compared
+    /// here: a sleep and a wake each set a new one, and the computer that
+    /// comes back is the same, with this grant still in its memory.
     lifecycle_operation: Option<String>,
     member: Option<String>,
     pub(crate) exp: i64,
@@ -88,7 +91,9 @@ impl RuntimeControl {
             generation,
             gateway_epoch: epoch,
             recipient_thumbprint: required(config, "runtimeCredentialKeyThumbprint")?.into(),
-            lifecycle_operation: lifecycle_operation(config).map(str::to_owned),
+            lifecycle_operation: config["rustLifecycleOperation"]["id"]
+                .as_str()
+                .map(str::to_owned),
             member: creator_membership(config).map(str::to_owned),
             exp: expires / 1000,
         };
@@ -138,10 +143,6 @@ impl RuntimeControl {
     }
 }
 
-fn lifecycle_operation(config: &Value) -> Option<&str> {
-    config["rustLifecycleOperation"]["id"].as_str()
-}
-
 impl InferenceGrant {
     /// The computer creator's workspace membership, for per-member limits.
     pub(crate) fn member(&self) -> Option<&str> {
@@ -166,10 +167,6 @@ impl InferenceGrant {
                 "key_replaced",
             ),
             (row["account_id"] != self.owner, "owner_changed"),
-            (
-                self.lifecycle_operation.as_deref() != lifecycle_operation(config),
-                "lifecycle_changed",
-            ),
             (
                 self.member.as_deref() != creator_membership(config),
                 "member_changed",
