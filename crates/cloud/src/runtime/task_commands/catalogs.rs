@@ -207,7 +207,7 @@ impl RuntimeControl {
                         control.live_models(&owner, &connection, &provider),
                     )
                     .await;
-                    if let Ok(Ok(models)) = result {
+                    if let Ok(Ok(Some(models))) = result {
                         discovered.push((provider.to_owned(), models));
                     }
                 }

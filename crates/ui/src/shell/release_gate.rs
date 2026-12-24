@@ -1000,3 +1000,12 @@ fn flow_23_click_a_questions_option(cx: &mut TestAppContext) {
         faults::click_a_questions_option,
     );
 }
+
+#[gpui::test]
+fn flow_24_intern_threads_on_two_models(cx: &mut TestAppContext) {
+    run(
+        "24 Intern threads on two models",
+        cx,
+        everyday::intern_threads_on_two_models,
+    );
+}

@@ -681,6 +681,7 @@ impl WorkspaceView {
                             model: None,
                             model_options: Default::default(),
                         }),
+                    reasoning: None,
                     base: {
                         let base = get("Base branch");
                         if base.trim().is_empty() {

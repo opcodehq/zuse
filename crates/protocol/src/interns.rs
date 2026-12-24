@@ -841,7 +841,13 @@ pub enum InternAction {
         #[ts(optional)]
         issue_id: Option<String>,
         worker: InternWorker,
+        /// What the thread runs on: exactly this agent and model, or the
+        /// command is refused.
         model: InternModel,
+        /// Left out, the Intern's own chat's level where the model has it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        reasoning: Option<crate::ReasoningLevel>,
         base: String,
     },
     MessageWorker {

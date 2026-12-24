@@ -89,6 +89,8 @@ struct Inner {
     discord: Mutex<Option<Arc<dyn RemoteDiscord>>>,
     /// On a cloud computer, starts each worker thread on its own computer.
     remote_threads: std::sync::OnceLock<Arc<dyn remote_threads::RemoteThreads>>,
+    /// Threads whose creation is tried again, by worker chat.
+    creation_waits: Mutex<remote_threads::CreationWaits>,
     /// A cloud computer said where its worker threads run.
     threads_placed: std::sync::atomic::AtomicBool,
     /// On a computer running one of an Intern's threads, its Intern link
@@ -528,6 +530,7 @@ impl Interns {
                 slack: Mutex::new(None),
                 discord: Mutex::new(None),
                 remote_threads: std::sync::OnceLock::new(),
+                creation_waits: Default::default(),
                 threads_placed: std::sync::atomic::AtomicBool::new(false),
                 thread_computer: std::sync::OnceLock::new(),
             }),
@@ -1953,6 +1956,28 @@ impl Interns {
         })
         .collect()
     }
+    /// Every delegation ever stored, with its phase, in order.
+    #[cfg(test)]
+    pub(crate) fn delegations(
+        &self,
+    ) -> Vec<(String, InternModel, Option<zuse_protocol::ReasoningLevel>)> {
+        let db = self.inner.db.lock().unwrap();
+        let mut stmt = db
+            .prepare("SELECT phase,action FROM intern_outbox ORDER BY rowid")
+            .unwrap();
+        stmt.query_map([], |r| Ok((r.get(0)?, r.get::<_, String>(1)?)))
+            .unwrap()
+            .filter_map(|row| {
+                let (phase, action) = row.unwrap();
+                match serde_json::from_str(&action).unwrap() {
+                    InternAction::Delegate {
+                        model, reasoning, ..
+                    } => Some((phase, model, reasoning)),
+                    _ => None,
+                }
+            })
+            .collect()
+    }
     pub fn outbox_phase(&self, id: &str, phase: &str, error: Option<&str>) -> Result<()> {
         self.inner
             .db
@@ -2974,6 +2999,7 @@ pub(crate) mod tests {
                     issue_id: None,
                     worker: misplaced,
                     model: config().coordinator_model,
+                    reasoning: None,
                     base: "main".into(),
                 },
             ))
@@ -3003,6 +3029,7 @@ pub(crate) mod tests {
                     issue_id: None,
                     worker: worker(),
                     model: config().coordinator_model,
+                    reasoning: None,
                     base: "main".into(),
                 },
             ))
