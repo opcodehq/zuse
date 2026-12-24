@@ -37,7 +37,7 @@ use sqlx::{
     PgPool,
     postgres::{PgConnectOptions, PgPoolOptions},
 };
-use std::{str::FromStr, time::Duration};
+use std::{str::FromStr, task::Poll, time::Duration};
 
 pub mod schema;
 #[cfg(test)]
@@ -386,7 +386,7 @@ fn pool_options(budget: &Budget, max: u32, kind: Kind) -> PgPoolOptions {
                 Ok(true)
             })
         })
-        .after_release(|connection, _| Box::pin(not_in_transaction(connection)))
+        .after_release(|connection, _| Box::pin(end_unknown_transaction(connection)))
         .after_connect(move |connection, _| {
             Box::pin(async move {
                 if read_only {
@@ -407,26 +407,29 @@ fn pool_options(budget: &Budget, max: u32, kind: Kind) -> PgPoolOptions {
         })
 }
 
-/// Whether a connection that comes back may be used again: not with a
-/// transaction still open on it. A request dropped while its `BEGIN` is on the
-/// way leaves one that the driver does not know of and so never rolls back.
+/// End a transaction the driver does not know of before a connection is used
+/// again. A request dropped while its `BEGIN` is on the way leaves one open.
 /// What the next user of the connection wrote by itself would then be saved
 /// only if somebody after it commits a transaction there, and its locks stay
-/// until then. Closing the connection rolls it back.
+/// until then.
 ///
-/// Outside a transaction a simple query is its own, and began when the query
-/// came in; `now()` is when the transaction began. It costs one round trip
-/// after the user is done with the connection, never before a query.
-async fn not_in_transaction(connection: &mut sqlx::PgConnection) -> Result<bool, sqlx::Error> {
-    use sqlx::{Executor, Row};
-    let open: bool = connection
-        .fetch_one(sqlx::raw_sql("SELECT now() <> statement_timestamp()"))
-        .await?
-        .try_get(0)?;
-    if open {
-        tracing::warn!("Database connection closed: it came back with a transaction open");
+/// The driver reads one answer from every connection that comes back, before
+/// anybody else gets it. This is sent ahead of that and answered with it, so
+/// it costs no round trip of its own: awaiting it here would hold each
+/// connection for one more. Sent with nothing open it does nothing. In an
+/// open transaction its `ROLLBACK` ends that one, and in a failed one it is
+/// refused, which makes the driver close the connection.
+async fn end_unknown_transaction(connection: &mut sqlx::PgConnection) -> Result<bool, sqlx::Error> {
+    use sqlx::Connection;
+    if connection.is_in_transaction() {
+        return Ok(false);
     }
-    Ok(!open)
+    // The first poll queues it, behind whatever is still unanswered.
+    match futures::poll!(connection.begin_with("BEGIN; ROLLBACK")) {
+        // No transaction is open after it, as wanted.
+        Poll::Pending | Poll::Ready(Ok(_) | Err(sqlx::Error::BeginFailed)) => Ok(true),
+        Poll::Ready(Err(error)) => Err(error),
+    }
 }
 
 /// Backoff for a loop whose last database round failed (for example an
