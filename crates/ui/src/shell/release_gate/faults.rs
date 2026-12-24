@@ -38,25 +38,7 @@ impl Gate<'_> {
 
     /// How often the conversation shows a message of the user holding `text`.
     fn copies(&mut self, text: &str) -> usize {
-        let sent = self.sent();
-        let shown = sent.iter().filter(|sent| sent.text.contains(text)).count();
-        let shell = self.shell.clone();
-        let waiting = self.cx.update(|_, cx| {
-            let state = shell.read(cx).conversation_state(cx);
-            let state = state.read(cx);
-            let echoes = state.pending_echoes().iter();
-            let echoes =
-                echoes.filter(|echo| !state.transcript.iter().any(|row| row.id == echo.id));
-            echoes
-                .filter(|echo| {
-                    echo.parts.iter().any(|part| match part {
-                        zuse_model::MessagePart::Text { text: it, .. } => it.contains(text),
-                        _ => false,
-                    })
-                })
-                .count()
-        });
-        shown + waiting
+        self.on_screen(text).len()
     }
 
     /// The message holding `tag` never ran: it is painted in the conversation,

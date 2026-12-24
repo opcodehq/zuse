@@ -899,45 +899,47 @@ fn image_while_asleep(
         },
     )?;
     composer.update(gate.cx, |composer, cx| composer.submit_for_test(cx));
+    // From the first frame to the reply, as a person sees it: in the
+    // conversation once, with its image, out of the draft and not held. The
+    // copy this app shows may be gone in the first frame already, when the
+    // computer answered that fast; the conversation has the message then.
+    let to = format!("Asleep {nonce}");
+    let (mut frames, mut wrong) = (0, None);
     gate.tick();
-    let (held, draft, attached, shown) = gate.cx.update(|_, cx| {
-        let composer = composer.read(cx);
-        let computer = composer.state_entity();
-        let shown = computer
-            .read(cx)
-            .pending_echoes()
-            .iter()
-            .any(|echo| format!("{:?}", echo.parts).contains(&nonce));
-        (
-            composer
-                .pending_held_send(cx)
-                .or(composer.held_send.clone()),
-            composer.input.read(cx).text().to_owned(),
-            composer.gate_attached(),
-            shown,
-        )
-    });
-    let taken = held.is_none()
-        && shown
-        && draft.is_empty()
-        && attached.as_ref().is_some_and(|files| files.is_empty());
-    let seen = format!(
-        "held {held:?}; in the conversation {shown}; draft {draft:?} with files {attached:?}; {:?}; {}",
-        gate.notices(),
-        gate.screen().brief()
-    );
-    gate.expect(
-        "sent to the sleeping computer, the message with an image is in the conversation at once and out of the draft, never held for the computer",
-        taken,
-        seen,
-    )?;
-    let reply = gate.replied(
+    let reply = gate.wait_clean(
         "the computer wakes and the Intern answers the message with the image",
-        super::Reply {
-            to: &format!("Asleep {nonce}"),
-            says: "",
+        Duration::from_secs(420),
+        |gate| {
+            frames += 1;
+            let shown = gate.on_screen(&nonce);
+            let (held, draft, attached) = gate.cx.update(|_, cx| {
+                let composer = composer.read(cx);
+                let held = composer.pending_held_send(cx);
+                (
+                    held.or(composer.held_send.clone()),
+                    composer.input.read(cx).text().to_owned(),
+                    composer.gate_attached(),
+                )
+            });
+            let once = matches!(&shown[..], [sent] if sent.image || sent.text.contains("asleep-image"));
+            let out = draft.is_empty() && attached.as_ref().is_some_and(|files| files.is_empty());
+            if !once || !out || held.is_some() {
+                wrong = Some(format!(
+                    "frame {frames} after Send: on screen {shown:?}; held {held:?}; draft {draft:?} with files {attached:?}; {:?}; {}",
+                    gate.notices(),
+                    gate.screen().brief()
+                ));
+                return Ok(String::new());
+            }
+            gate.reply_to(super::Reply { to: &to, says: "" })
         },
     )?;
+    gate.expect(
+        "sent to the sleeping computer, the message with an image is on screen once in every frame until its reply, out of the draft, never held for the computer",
+        wrong.is_none(),
+        wrong.unwrap_or_default(),
+    )?;
+    gate.note(format!("watched {frames} frames"));
     gate.delivered("the message with an image sent while the computer slept")?;
     gate.wait("the Intern's computer is awake again", WAKE_LIMIT, |gate| {
         gate.cx.update(

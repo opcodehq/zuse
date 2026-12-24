@@ -42,6 +42,35 @@ pub(super) struct Sent {
     pub(super) image: bool,
 }
 
+impl Sent {
+    /// `entry`, if the user wrote it.
+    fn read(entry: &zuse_model::SessionMessageEntry) -> Option<Self> {
+        (entry.role == zuse_model::MessageRole::User).then(|| Self {
+            text: entry
+                .parts
+                .iter()
+                .filter_map(|part| match part {
+                    zuse_model::MessagePart::Text { text, .. } => Some(text.as_str()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+                .join(" "),
+            // The bubble shows a sent image from the message's attachment refs
+            // (`parse_user_message_images`), the way every user message
+            // carries it; an image part counts too.
+            image: entry.parts.iter().any(|part| match part {
+                zuse_model::MessagePart::Image { .. } => true,
+                zuse_model::MessagePart::Text { text, .. } => {
+                    !crate::attachments::parse_user_message_images(text)
+                        .attachments
+                        .is_empty()
+                }
+                _ => false,
+            }),
+        })
+    }
+}
+
 impl Gate<'_> {
     /// Every notice the conversation in front shows: the composer tray's
     /// send notice, the queue's header and not-sent rows, the connection,
@@ -151,32 +180,28 @@ impl Gate<'_> {
                 .transcript
                 .iter()
                 .chain(unrun)
-                .filter(|entry| entry.role == zuse_model::MessageRole::User)
-                .map(|entry| Sent {
-                    text: entry
-                        .parts
-                        .iter()
-                        .filter_map(|part| match part {
-                            zuse_model::MessagePart::Text { text, .. } => Some(text.as_str()),
-                            _ => None,
-                        })
-                        .collect::<Vec<_>>()
-                        .join(" "),
-                    // The bubble shows a sent image from the message's
-                    // attachment refs (`parse_user_message_images`), the way
-                    // every user message carries it; an image part counts too.
-                    image: entry.parts.iter().any(|part| match part {
-                        zuse_model::MessagePart::Image { .. } => true,
-                        zuse_model::MessagePart::Text { text, .. } => {
-                            !crate::attachments::parse_user_message_images(text)
-                                .attachments
-                                .is_empty()
-                        }
-                        _ => false,
-                    }),
-                })
+                .filter_map(Sent::read)
                 .collect()
         })
+    }
+
+    /// The messages of the user holding `text` as a person sees them: in the
+    /// conversation, or under it while they are on their way there.
+    pub(super) fn on_screen(&mut self, text: &str) -> Vec<Sent> {
+        let mut shown = self.sent();
+        let shell = self.shell.clone();
+        shown.extend(self.cx.update(|_, cx| {
+            let state = shell.read(cx).conversation_state(cx);
+            let state = state.read(cx);
+            state
+                .pending_echoes()
+                .iter()
+                .filter(|echo| !state.transcript.iter().any(|row| row.id == echo.id))
+                .filter_map(Sent::read)
+                .collect::<Vec<_>>()
+        }));
+        shown.retain(|sent| sent.text.contains(text));
+        shown
     }
 
     /// The finished reply to the user's latest message holding `wanted.to`:
