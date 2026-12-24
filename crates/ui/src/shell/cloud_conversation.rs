@@ -3818,6 +3818,15 @@ mod tests {
         value["head"]["transcript"]["reset"] = json!(rows);
         value
     }
+    /// The computer's live session while a turn runs.
+    fn working(since: chrono::DateTime<chrono::Utc>) -> zuse_protocol::Session {
+        serde_json::from_value(json!({
+            "chatId":"session","deviceId":"cloud:task","status":"working",
+            "startedAt":since,"updatedAt":since,
+            "lastCompletedTurn":"answer","lastCompletedTurnAt":since,
+        }))
+        .unwrap()
+    }
     impl AccessFixture {
         /// The live connection is up and showed `rows`; the turn has just
         /// completed.
@@ -3843,6 +3852,31 @@ mod tests {
                 });
             });
             self.pump(cx);
+        }
+        fn sessions(&self, cx: &mut TestAppContext, sessions: Vec<zuse_protocol::Session>) {
+            self.view.update(cx, |view, cx| {
+                view.state
+                    .update(cx, |state, _| state.apply_sessions(sessions));
+            });
+        }
+        /// The server's record of the message "second" says `state`: what
+        /// the chat reads then.
+        fn recorded(
+            &self,
+            cx: &mut TestAppContext,
+            text: &str,
+            state: &str,
+        ) -> crate::turn_activity::TurnActivity {
+            let records = serde_json::from_value(json!([{
+                "messageId":"second","sessionId":"session","state":state,"attempt":1,
+                "revision":1,"acceptedAt":2,"startedAt":2,"input":{"text":text},
+            }]))
+            .unwrap();
+            self.view.update(cx, |view, cx| {
+                view.composer
+                    .update(cx, |composer, _| composer.set_cloud_records(records));
+                view.turn_activity(cx)
+            })
         }
         /// The computer's connection drops (an update, a server deploy, a
         /// lost network): the attachment stays and waits for the next one.
@@ -3980,6 +4014,42 @@ mod tests {
         );
     }
 
+    /// Staging, 2026-12-24: a turn failed, and its computer updated itself
+    /// before it was read. The restarted computer lists no session, and for
+    /// 30 s after it was sent the message read as waiting for its turn,
+    /// with Stop, under the error on screen.
+    #[gpui::test]
+    fn a_turn_that_failed_before_a_drop_does_not_read_as_working_after_it(cx: &mut TestAppContext) {
+        let (fixture, _status, events) = access_fixture(cx, owner_status());
+        let _entered = fixture.runtime.enter();
+        fixture.server_saved(cx, &events, saved(2, answered()));
+        let now = chrono::Utc::now();
+        let mut rows = answered();
+        let mut second = said("second", "user", "What happened?", None);
+        second["createdAt"] = json!(now.timestamp_millis());
+        rows.push(second);
+        fixture.live(cx, rows.clone());
+        fixture.sessions(cx, vec![working(now)]);
+        let record =
+            |cx: &mut TestAppContext, state: &str| fixture.recorded(cx, "What happened?", state);
+        assert!(record(cx, "started").running(), "live");
+        fixture.cut(cx);
+        // It is back, and restarted.
+        fixture.live(cx, rows.clone());
+        fixture.sessions(cx, Vec::new());
+        assert!(record(cx, "started").running(), "still its turn");
+        assert_eq!(record(cx, "failed"), Default::default(), "its record");
+        assert_eq!(record(cx, "cancelled"), Default::default(), "stopped");
+        // The error is in the transcript before the record was read.
+        rows.push(
+            json!({"id":"failed","role":"assistant","createdAt":2,"status":"complete",
+            "deviceId":"cloud:task","parts":[{"id":"e0","kind":"error","message":"It broke."}]}),
+        );
+        fixture.live(cx, rows);
+        fixture.sessions(cx, Vec::new());
+        assert_eq!(record(cx, "started"), Default::default(), "its error");
+    }
+
     /// The computer went to sleep in the middle of a turn: its last live
     /// word was "working", and the server's record says the turn is over.
     /// While it is cut off that record decides, for a turn the server still
@@ -3993,29 +4063,9 @@ mod tests {
         fixture.server_saved(cx, &events, saved(2, answered()));
         fixture.live(cx, rows.clone());
         let now = chrono::Utc::now();
-        fixture.view.update(cx, |view, cx| {
-            view.state.update(cx, |state, _| {
-                let session = serde_json::from_value(json!({
-                    "chatId":"session","deviceId":"cloud:task","status":"working",
-                    "startedAt":now,"updatedAt":now,
-                    "lastCompletedTurn":"answer","lastCompletedTurnAt":now,
-                }))
-                .unwrap();
-                state.apply_sessions(vec![session]);
-            });
-        });
-        let record = |cx: &mut TestAppContext, state: &str| {
-            let records = serde_json::from_value(json!([{
-                "messageId":"second","sessionId":"session","state":state,"attempt":1,
-                "revision":1,"acceptedAt":2,"startedAt":2,"input":{"text":"Now sleep"},
-            }]))
-            .unwrap();
-            fixture.view.update(cx, |view, cx| {
-                view.composer
-                    .update(cx, |composer, _| composer.set_cloud_records(records));
-                view.turn_activity(cx)
-            })
-        };
+        fixture.sessions(cx, vec![working(now)]);
+        let record =
+            |cx: &mut TestAppContext, state: &str| fixture.recorded(cx, "Now sleep", state);
         assert!(record(cx, "started").running(), "live");
         fixture.cut(cx);
         assert!(record(cx, "started").running(), "a short drop");
