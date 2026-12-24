@@ -487,6 +487,9 @@ pub(super) async fn start(
         let mut ticker = tokio::time::interval(std::time::Duration::from_millis(100));
         let mut steering_open = true;
         let mut ahead: Option<SummaryAhead> = None;
+        // A failed turn ends the runtime, which says so as its last word: what
+        // it still held is the host's again by then, and its journal free.
+        let mut failed = vec![];
         loop {
             controls.turn.set_background(
                 engine
@@ -540,6 +543,10 @@ pub(super) async fn start(
                     if let Event::MailConsumed { delivery_id, .. } = &event { controls.turn.forget_steer(delivery_id); }
                     let translated = mapper.translate(event, &route, stopped);
                     if ended { controls.turn.set_background(engine.background_count() + native.processes.list(&root).iter().filter(|p| p.status == ProcessStatus::Running).count()); }
+                    if ended && matches!(translated.last(), Some(AgentEvent::Done { status: DoneStatus::Errored, .. })) {
+                        failed = translated;
+                        break;
+                    }
                     for event in translated { if !emit(&tx, Ok(event), &stop).await { stop.cancel(); break; } }
                     if ended { stopped = false; }
                     if answered && app.coordinator()
@@ -586,6 +593,7 @@ pub(super) async fn start(
                 _=ticker.tick()=>{},
             }
         }
+        let ended_itself = !stop.is_cancelled() && !tx.is_closed();
         stop.cancel();
         admission.cancel();
         if let Some(ahead) = ahead {
@@ -604,12 +612,35 @@ pub(super) async fn start(
         if let Err(error) = engine.cancel_deliveries(&cancelled).await {
             let _ = tx.try_send(Err(failure(error)));
         }
+        // The host sends again what a runtime that ended by itself never read.
+        // Kept here, the next turn would read all of it at once.
+        if ended_itself {
+            let steers = mapper.steers.iter().cloned().collect::<Vec<_>>();
+            if let Err(error) = engine.withdraw_deliveries(&steers).await {
+                tracing::warn!(%error, "unread messages stay in the journal of a failed turn");
+            }
+        }
         let _ = engine.close().await;
         if let Some(task) = task {
             let _ = task.await;
         }
+        // One that began to read a message just then has it: it is the turn's.
+        while let Ok(event) = events.try_recv() {
+            if let Event::MailConsumed { agent_id, .. } = &event
+                && *agent_id == root
+                && let Ok(route) = engine.route(&root).await
+            {
+                for event in mapper.translate(event, &route, stopped) {
+                    let _ = tx.try_send(Ok(event));
+                }
+            }
+        }
+        drop(engine);
         controls.turn.set_background(0);
         harness.models.remove_root(&root);
+        for event in failed {
+            let _ = tx.send(Ok(event)).await;
+        }
         let overflow = app.overflow.load(std::sync::atomic::Ordering::Acquire);
         if !tx.is_closed() && (working || overflow) {
             let _ = tx.try_send(Ok(AgentEvent::Done { status: if overflow { DoneStatus::Errored } else { DoneStatus::Interrupted }, result: None,

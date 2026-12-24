@@ -326,6 +326,26 @@ struct RoutedSteer {
     request: Option<Box<RunRequest>>,
 }
 
+/// A message handed to a run that ended before the agent read it.
+struct Unread {
+    harness: HarnessId,
+    steer: RoutedSteer,
+    /// The run's own message, for its one more attempt after a crash.
+    retry: bool,
+}
+
+/// The messages of a chat no agent has read, oldest first, while
+/// [`deliver_unread`] hands them over one at a time. Any other message sent
+/// meanwhile waits behind them. INVARIANT SILENT-12.
+#[derive(Default)]
+struct UnreadMessages {
+    waiting: std::collections::VecDeque<Unread>,
+    /// The message being handed over.
+    delivering: Option<String>,
+    /// So many of the first were sent before the one being handed over.
+    older: usize,
+}
+
 /// A turn stop settles before another message reaches any persistent driver.
 /// Acceptance shares the ledger lock with Stop and update admission, including
 /// when a sender was already waiting for mailbox capacity at the boundary.
@@ -475,6 +495,9 @@ struct Inner {
     carried_inputs: Mutex<Vec<PendingInput>>,
     /// Chats whose running turn took in another message (see [`TurnSoFar`]).
     turns: Mutex<HashMap<String, TurnSoFar>>,
+    /// Chats with messages no agent has read (see [`UnreadMessages`]). Lock
+    /// order: `runs`, then this.
+    unread: Mutex<HashMap<String, UnreadMessages>>,
     /// This computer is about to be replaced: its shutdown keeps no question
     /// (see [`SessionsEngine::end_questions_for_replacement`]).
     questions_end: std::sync::atomic::AtomicBool,
@@ -724,6 +747,7 @@ impl SessionsEngine {
                 generated_images: OnceLock::new(),
                 carried_inputs: Mutex::new(Vec::new()),
                 turns: Mutex::new(HashMap::new()),
+                unread: Mutex::new(HashMap::new()),
                 questions_end: std::sync::atomic::AtomicBool::new(false),
                 scratch_root: OnceLock::new(),
                 turn_listener: OnceLock::new(),
@@ -2122,22 +2146,30 @@ impl SessionsEngine {
         // cross-harness delivery before recording or routing the user turn.
         zuse_protocol::invocation::validate_harness_invocations(&request.prompt, harness_id)
             .map_err(EngineError::Other)?;
-        let routed = lock(&self.inner.runs).get(chat_id).map(|h| {
-            (
-                h.run_id.clone(),
-                h.steerable && !h.retiring.load(std::sync::atomic::Ordering::Acquire),
-                h.runtime_config.route(harness_id, &request),
+        // Older messages go first, also into a run that is there already.
+        let behind = !idle
+            && message_id
+                .as_deref()
+                .is_some_and(|id| self.inner.waits_behind_unread(chat_id, id));
+        let routed = lock(&self.inner.runs)
+            .get(chat_id)
+            .filter(|_| !behind)
+            .map(|h| {
                 (
-                    h.runtime_config.harness_id,
-                    h.runtime_config.request.model.clone(),
-                ),
-                h.steer_tx.clone(),
-                h.routed_steers.clone(),
-                h.fork_history_sent.clone(),
-                h.retiring.clone(),
-                h.turn.clone(),
-            )
-        });
+                    h.run_id.clone(),
+                    h.steerable && !h.retiring.load(std::sync::atomic::Ordering::Acquire),
+                    h.runtime_config.route(harness_id, &request),
+                    (
+                        h.runtime_config.harness_id,
+                        h.runtime_config.request.model.clone(),
+                    ),
+                    h.steer_tx.clone(),
+                    h.routed_steers.clone(),
+                    h.fork_history_sent.clone(),
+                    h.retiring.clone(),
+                    h.turn.clone(),
+                )
+            });
         if let Some((
             run_id,
             steerable,
@@ -2345,6 +2377,27 @@ impl SessionsEngine {
                         message_id: user_id.clone(),
                     },
                 );
+            }
+            if behind || self.inner.waits_behind_unread(chat_id, &user_id) {
+                self.inner.note_message(chat_id, &request.prompt);
+                let steer = RoutedSteer {
+                    turn_protection,
+                    epoch: 0,
+                    prompt: request.prompt.clone(),
+                    message_id: user_id,
+                    fork_history: false,
+                    after_stop: false,
+                    request: Some(Box::new(request)),
+                };
+                self.inner.wait_behind_unread(
+                    chat_id,
+                    Unread {
+                        harness: harness_id,
+                        steer,
+                        retry: startup_retry,
+                    },
+                );
+                return Ok(new_id());
             }
         }
 
@@ -3783,6 +3836,119 @@ impl Inner {
             turn.began = turn.segments.len();
         }
     }
+    /// The agent says it has `message`, and shows no place in its reply where
+    /// that began: it is part of the running turn, and ends with it. With no
+    /// turn running nobody knows what became of it.
+    fn turn_took(&self, chat: &str, message: &str, assistant: &str, running: bool) {
+        use crate::execution_progress::{FailureClass, State};
+        if !running {
+            let state = State::OutcomeUnknown(FailureClass::Unknown);
+            self.observe_execution(chat, message, None, state);
+            return;
+        }
+        {
+            let mut turns = lock(&self.turns);
+            let turn = turns.entry(chat.to_owned()).or_default();
+            turn.earlier.push((message.to_owned(), turn.segments.len()));
+        }
+        self.observe_execution(chat, message, Some(assistant.to_owned()), State::Running);
+    }
+    /// `message` has a place of its own in the reply after all.
+    fn turn_places(&self, chat: &str, message: &str) {
+        if let Some(turn) = lock(&self.turns).get_mut(chat) {
+            turn.earlier.retain(|(id, _)| id != message);
+        }
+    }
+    /// Whether messages sent before `message` still wait for an agent.
+    fn waits_behind_unread(&self, chat: &str, message: &str) -> bool {
+        lock(&self.unread)
+            .get(chat)
+            .is_some_and(|unread| unread.older > 0 || unread.delivering.as_deref() != Some(message))
+    }
+    /// Put a message behind those that were sent before it.
+    fn wait_behind_unread(self: &Arc<Self>, chat: &str, message: Unread) {
+        let mut chats = lock(&self.unread);
+        let deliver = !chats.contains_key(chat);
+        let unread = chats.entry(chat.to_owned()).or_default();
+        let id = &message.steer.message_id;
+        if unread.delivering.as_ref() == Some(id) {
+            let at = std::mem::take(&mut unread.older);
+            unread.delivering = None;
+            unread.waiting.insert(at, message);
+        } else if unread.waiting.iter().all(|row| &row.steer.message_id != id) {
+            unread.waiting.push_back(message);
+        }
+        drop(chats);
+        if deliver {
+            tokio::spawn(deliver_unread(self.clone(), chat.to_owned()));
+        }
+    }
+    /// The one way a run leaves its chat. What it was handed and no agent read
+    /// runs next, before anything sent later: after `retry`, the run's own
+    /// message if that has one more attempt. Only a Stop, a sleep and the
+    /// engine's own shutdown start nothing; the first two say so.
+    /// Returns whether [`deliver_unread`] is to be started, once the end of
+    /// this run is published. INVARIANT SILENT-12.
+    fn end_run(
+        &self,
+        doc: &SessionDoc,
+        chat: &str,
+        run_id: &str,
+        harness: HarnessId,
+        interrupted: bool,
+        retry: Option<Unread>,
+    ) -> bool {
+        use std::sync::atomic::Ordering::Acquire;
+        let mut runs = lock(&self.runs);
+        // Read together with the run's end, because a Stop may come, or a
+        // message be handed over, just then.
+        let (mut next, retiring) = runs
+            .get(chat)
+            .filter(|run| run.run_id == run_id)
+            .map(|run| {
+                let steers = std::mem::take(&mut *lock(&run.routed_steers));
+                (Vec::from(steers), run.retiring.load(Acquire))
+            })
+            .unwrap_or_default();
+        let (mut stopped, mut asleep) = (vec![], vec![]);
+        if self.shutting_down.load(Acquire) {
+            next.clear();
+        } else if interrupted || retiring {
+            // A Stop cancels the messages it found waiting; one accepted after
+            // it began is still the user's next message and must run.
+            (next, stopped) = next.into_iter().partition(|steer| steer.after_stop);
+        }
+        if self.execution.enter().is_err() {
+            asleep = std::mem::take(&mut next);
+        }
+        let next = next.into_iter().map(|steer| Unread {
+            harness,
+            steer,
+            retry: false,
+        });
+        let next: Vec<_> = retry.into_iter().chain(next).collect();
+        let mut deliver = false;
+        if !next.is_empty() {
+            let mut chats = lock(&self.unread);
+            deliver = !chats.contains_key(chat);
+            let unread = chats.entry(chat.to_owned()).or_default();
+            unread.older += next.len();
+            for message in next.into_iter().rev() {
+                unread.waiting.push_front(message);
+            }
+        }
+        self.remove_run_locked(&mut runs, chat, run_id);
+        drop(runs);
+        for steer in stopped {
+            // The run never took it up, so its own end didn't report it.
+            let (message, status) = (&steer.message_id, DoneStatus::Interrupted);
+            self.record_turn_results(doc, chat, message, &[], status);
+            let state = crate::execution_progress::State::Cancelled;
+            self.observe_execution(chat, message, None, state);
+        }
+        self.lost_to_sleep(chat, asleep);
+        deliver
+    }
     /// A turn kept across a restart goes on, or ends, with `joined` in it.
     fn turn_resumed(&self, chat: &str, joined: &[String]) {
         let earlier = joined.iter().map(|message| (message.clone(), 0)).collect();
@@ -4521,8 +4687,12 @@ impl Inner {
         done_id.map(|id| (id, String::new()))
     }
 
-    fn remove_run(&self, chat_id: &str, run_id: &str) {
-        let mut runs = lock(&self.runs);
+    fn remove_run_locked(
+        &self,
+        runs: &mut HashMap<String, RunHandle>,
+        chat_id: &str,
+        run_id: &str,
+    ) {
         if runs.get(chat_id).is_some_and(|h| h.run_id == run_id) {
             if let Some(handle) = runs.remove(chat_id) {
                 handle.website_turn.cancel();
@@ -5753,8 +5923,12 @@ async fn drive_run(
                 DoneStatus::Errored,
             );
             inner.turn_over(&chat_id);
-            inner.remove_run(&chat_id, &run_id);
+            let stopped = *cancel_rx.borrow();
+            let deliver = inner.end_run(&doc, &chat_id, &run_id, harness_id, stopped, None);
             inner.set_status(&chat_id, SessionStatus::Errored, false);
+            if deliver {
+                tokio::spawn(deliver_unread(inner, chat_id));
+            }
             return;
         }
     };
@@ -6358,6 +6532,8 @@ async fn drive_run(
             if let Some(confirmed) = confirmed {
                 if !boundary_messages.remove(message_id) {
                     receipts_before_boundary.insert(message_id.clone(), confirmed.clone());
+                    let running = execution_message.is_some();
+                    inner.turn_took(&chat_id, message_id, &entry_id, running);
                 }
                 turn.forget_steer(message_id);
                 if confirmed.fork_history
@@ -6909,39 +7085,33 @@ async fn drive_run(
                 resume_injected = resume_state.resume_injected,
                 "run died before session start; retrying once"
             );
-            inner.remove_run(&chat_id, &run_id);
+            let retry = Unread {
+                harness: harness_id,
+                steer: RoutedSteer {
+                    turn_protection: turn_protection.clone(),
+                    epoch: 0,
+                    prompt: retry.prompt.clone(),
+                    message_id: resume_state.user_message_id.clone(),
+                    fork_history: false,
+                    after_stop: false,
+                    request: Some(Box::new(retry)),
+                },
+                retry: true,
+            };
+            let deliver = inner.end_run(
+                &doc,
+                &chat_id,
+                &run_id,
+                harness_id,
+                interrupted,
+                Some(retry),
+            );
             if continuing {
                 lock(&inner.continuing_turns).insert(chat_id.clone());
             }
-            let engine = SessionsEngine {
-                inner: inner.clone(),
-            };
-            let chat = chat_id.clone();
-            let message_id = resume_state.user_message_id.clone();
-            let retry_protection = turn_protection.clone();
-            tokio::spawn(async move {
-                // The user entry write inside dispatch is idempotent by
-                // message id; `startup_retry` makes this attempt final.
-                if let Err(err) = engine
-                    .dispatch_with(
-                        &chat,
-                        harness_id,
-                        retry,
-                        Some(message_id),
-                        true,
-                        retry_protection,
-                    )
-                    .await
-                {
-                    tracing::error!(chat = %chat, error = %err, "startup-crash retry dispatch failed");
-                    engine.inner.turn_over(&chat);
-                    // No run is coming: leaving the row Working would spin
-                    // the session forever with nothing behind it.
-                    engine
-                        .inner
-                        .set_status(&chat, SessionStatus::Errored, false);
-                }
-            });
+            if deliver {
+                tokio::spawn(deliver_unread(inner, chat_id));
+            }
             return;
         }
 
@@ -7077,37 +7247,27 @@ async fn drive_run(
                             message: Some(notice),
                         },
                     );
-                    inner.remove_run(&chat_id, &run_id);
+                    let retry = Unread {
+                        harness: harness_id,
+                        steer: RoutedSteer {
+                            turn_protection: turn_protection.clone(),
+                            epoch: 0,
+                            prompt: resume_req.prompt.clone(),
+                            message_id: source_message_id.clone(),
+                            fork_history: false,
+                            after_stop: false,
+                            request: Some(Box::new(resume_req)),
+                        },
+                        retry: true,
+                    };
+                    let deliver =
+                        inner.end_run(&doc, &chat_id, &run_id, harness_id, false, Some(retry));
                     if continuing {
                         lock(&inner.continuing_turns).insert(chat_id.clone());
                     }
-                    let chat = chat_id.clone();
-                    let message_id = source_message_id.clone();
-                    let retry_protection = turn_protection.clone();
-                    tokio::spawn(async move {
-                        if let Err(err) = engine
-                            .dispatch_with(
-                                &chat,
-                                harness_id,
-                                resume_req,
-                                Some(message_id),
-                                true,
-                                retry_protection,
-                            )
-                            .await
-                        {
-                            tracing::error!(
-                                chat = %chat,
-                                error = %err,
-                                "mid-turn crash auto-resume dispatch failed"
-                            );
-                            engine.inner.turn_over(&chat);
-                            engine.inner.set_notice(&chat, None);
-                            engine
-                                .inner
-                                .set_status(&chat, SessionStatus::Errored, false);
-                        }
-                    });
+                    if deliver {
+                        tokio::spawn(deliver_unread(inner.clone(), chat_id.clone()));
+                    }
                     return;
                 }
             }
@@ -7166,7 +7326,11 @@ async fn drive_run(
                             if pending.is_some() {
                                 boundary_messages.insert(id.clone());
                             }
-                            pending.or_else(|| receipts_before_boundary.remove(id))
+                            pending.or_else(|| {
+                                let taken = receipts_before_boundary.remove(id)?;
+                                inner.turn_places(&chat_id, id);
+                                Some(taken)
+                            })
                         })
                     } else {
                         take_confirmed_steer(&mut lock(&h.routed_steers), message_id.as_deref())
@@ -7654,21 +7818,6 @@ async fn drive_run(
     // The runtime's background work ended with it.
     inner.set_background_tasks(&chat_id, Vec::new());
 
-    // Claim any accepted-but-unconfirmed steers BEFORE the handle goes away:
-    // a routed send that raced this exit either finds its entry gone (we own
-    // it — re-dispatched below) or reclaims it and starts a fresh run itself.
-    // Read together with it, because a Stop may come just as the run ends.
-    let (orphans, retiring): (Vec<RoutedSteer>, bool) = lock(&inner.runs)
-        .get(&chat_id)
-        .filter(|h| h.run_id == run_id)
-        .map(|h| {
-            let mut ledger = lock(&h.routed_steers);
-            (
-                std::mem::take(&mut *ledger).into(),
-                h.retiring.load(std::sync::atomic::Ordering::Acquire),
-            )
-        })
-        .unwrap_or_default();
     if final_status == SessionStatus::Errored && usage_blocked && !interrupted {
         let engine = SessionsEngine {
             inner: inner.clone(),
@@ -7691,94 +7840,111 @@ async fn drive_run(
             }
         }
     }
-    // A Stop cancels the messages it found waiting; one accepted after it
-    // began is still the user's next message and must run.
-    let orphans: Vec<RoutedSteer> = if inner
-        .shutting_down
-        .load(std::sync::atomic::Ordering::Acquire)
-    {
-        Vec::new()
-    } else if interrupted || retiring {
-        let (next, stopped): (Vec<_>, Vec<_>) = orphans.into_iter().partition(|s| s.after_stop);
-        for steer in stopped {
-            // The run never took it up, so its own end didn't report it.
-            inner.record_turn_results(
-                &doc,
-                &chat_id,
-                &steer.message_id,
-                &[],
-                DoneStatus::Interrupted,
-            );
-            inner.observe_execution(
-                &chat_id,
-                &steer.message_id,
-                None,
-                crate::execution_progress::State::Cancelled,
-            );
-        }
-        next
-    } else {
-        orphans
+    // What this run accepted and never confirmed (an idle runtime reaped just
+    // then, a failed turn, a parked child's death) is already in the
+    // transcript: a message that shows as sent must never silently not run.
+    let deliver = inner.end_run(&doc, &chat_id, &run_id, harness_id, interrupted, None);
+    // A message handed over just now may run already: its status stands.
+    if final_completed_turn.is_some() || !lock(&inner.runs).contains_key(&chat_id) {
+        inner.set_status_with_completion(&chat_id, final_status, false, final_completed_turn);
+    }
+    if deliver {
+        tokio::spawn(deliver_unread(inner, chat_id));
+    }
+}
+
+/// Hand over the messages of `chat` no agent has read, in order, each as a
+/// turn of its own or into the one that then runs (`write_user_message`
+/// dedupes by id; resume is engine-injected). One that can't be handed over is
+/// reported as not run, and the next has its go.
+async fn deliver_unread(inner: Arc<Inner>, chat: String) {
+    use crate::execution_progress::State;
+    let engine = SessionsEngine {
+        inner: inner.clone(),
     };
-    // A computer going to sleep starts nothing more.
-    let orphans = if inner.execution.enter().is_ok() {
-        orphans
-    } else {
-        inner.lost_to_sleep(&chat_id, orphans);
-        Vec::new()
-    };
-    inner.remove_run(&chat_id, &run_id);
-    inner.set_status_with_completion(&chat_id, final_status, false, final_completed_turn);
-    if !orphans.is_empty() {
-        // The dying run accepted these into its mailbox but never confirmed a
-        // Steered boundary (idle-reaper race, a mid-turn error discarding
-        // queued boundary steers, a parked child death). Their user entries
-        // are already in the transcript — a message that shows as sent must
-        // never silently not run. Re-dispatch each as a fresh turn
-        // (write_user_message dedupes by id; resume is engine-injected).
-        let engine = SessionsEngine {
-            inner: inner.clone(),
+    loop {
+        let message = {
+            let mut chats = lock(&inner.unread);
+            let Some(unread) = chats.get_mut(&chat) else {
+                return;
+            };
+            let Some(message) = unread.waiting.pop_front() else {
+                chats.remove(&chat);
+                return;
+            };
+            unread.delivering = Some(message.steer.message_id.clone());
+            unread.older = 0;
+            message
         };
-        let chat = chat_id.clone();
-        tokio::spawn(async move {
-            for steer in orphans {
-                let Some(mut request) = steer
-                    .request
-                    .map(|request| *request)
-                    .or_else(|| engine.last_request(&chat))
-                else {
-                    tracing::warn!(chat = %chat, "orphaned steer lost: no run config to re-dispatch");
-                    break;
-                };
+        let Unread {
+            harness,
+            steer,
+            retry,
+        } = message;
+        let id = steer.message_id.clone();
+        let request = steer.request.clone().map(|request| *request);
+        let request = request.or_else(|| engine.last_request(&chat));
+        let protection = steer.turn_protection.clone();
+        tracing::info!(chat = %chat, retry, "handing over a message its run did not read");
+        let dispatched = match (request, inner.doc_host()) {
+            // This attempt is final: `startup_retry`.
+            (Some(request), _) if retry => {
+                engine
+                    .dispatch_with(&chat, harness, request, Some(id.clone()), true, protection)
+                    .await
+            }
+            (Some(mut request), Some(host)) => {
                 request.prompt = steer.prompt.clone();
                 request.resume = None;
-                tracing::info!(chat = %chat, "re-dispatching steer orphaned by a dying run");
-                let Some(host) = engine.inner.doc_host() else {
-                    tracing::warn!(chat = %chat, "orphaned steer lost: doc host unavailable");
-                    break;
-                };
-                match host
-                    .dispatch_with_source_context_and_protection(
-                        &engine,
-                        &chat,
-                        harness_id,
-                        request,
-                        Some(steer.message_id.clone()),
-                        steer.turn_protection,
-                    )
-                    .await
-                {
-                    Ok(run) => engine.report_if_stopped(&chat, &steer.message_id, &run),
-                    Err(err) => {
-                        tracing::warn!(chat = %chat, error = %err, "orphaned steer re-dispatch failed");
-                        engine
-                            .inner
-                            .set_status(&chat, SessionStatus::Errored, false);
-                        break;
-                    }
-                }
+                host.dispatch_with_source_context_and_protection(
+                    &engine,
+                    &chat,
+                    harness,
+                    request,
+                    Some(id.clone()),
+                    protection,
+                )
+                .await
             }
-        });
+            _ => Err(EngineError::Other(
+                "The message has no run configuration.".into(),
+            )),
+        };
+        let error = match dispatched {
+            Ok(run) => {
+                engine.report_if_stopped(&chat, &id, &run);
+                continue;
+            }
+            Err(error) => error.to_string(),
+        };
+        if inner
+            .shutting_down
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
+            lock(&inner.unread).remove(&chat);
+            return;
+        }
+        if inner.execution.enter().is_err() {
+            // A computer going to sleep starts nothing more.
+            let rest = lock(&inner.unread).remove(&chat).unwrap_or_default();
+            let rest = rest.waiting.into_iter().map(|message| message.steer);
+            inner.lost_to_sleep(&chat, std::iter::once(steer).chain(rest));
+            return;
+        }
+        tracing::error!(chat = %chat, retry, %error, "a message its run did not read cannot run");
+        if let Ok(handle) = engine.doc_handle(&chat) {
+            inner.record_turn_results(handle.doc(), &chat, &id, &[], DoneStatus::Errored);
+        }
+        let state = start_failure_state(true, &error);
+        if retry {
+            inner.observe_turn(&chat, &id, None, |_| state);
+            inner.turn_over(&chat);
+            inner.set_notice(&chat, None);
+        } else {
+            inner.observe_execution(&chat, &id, None, state);
+        }
+        // Without a run the row would stay Working with nothing behind it.
+        inner.set_status(&chat, SessionStatus::Errored, false);
     }
 }
 
@@ -8548,6 +8714,9 @@ pub(crate) mod tests {
                         message = controls.steering.recv() => message?,
                     };
                     seen.send(format!("steer: {}", message.prompt)).unwrap();
+                    let taken = AgentEvent::DeliveryAcknowledged {
+                        message_id: message.message_id.unwrap(),
+                    };
                     if message.prompt == "wrap up" {
                         let done = AgentEvent::Done {
                             status: DoneStatus::Completed,
@@ -8555,14 +8724,11 @@ pub(crate) mod tests {
                             error: None,
                             session_id: None,
                         };
-                        return Some((Ok(done), None));
+                        return Some((vec![Ok(taken), Ok(done)], None));
                     }
-                    let taken = AgentEvent::DeliveryAcknowledged {
-                        message_id: message.message_id.unwrap(),
-                    };
-                    Some((Ok(taken), Some((controls, seen))))
+                    Some((vec![Ok(taken)], Some((controls, seen))))
                 });
-            Ok(start.chain(updates).boxed())
+            Ok(start.chain(updates.flat_map(futures::stream::iter)).boxed())
         }
     }
 
