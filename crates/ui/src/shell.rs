@@ -6081,8 +6081,12 @@ impl ChatSurface {
         cx: &mut Context<Self>,
     ) {
         match event {
-            TranscriptEvent::StageContext(context) => {
-                self.stage_transcript_context(&transcript, context.clone(), cx);
+            TranscriptEvent::StageContext(_)
+            | TranscriptEvent::FocusRefusedDraft
+            | TranscriptEvent::RetryMessage(_)
+            | TranscriptEvent::DismissMessage(_)
+            | TranscriptEvent::DiagnoseMessage(_) => {
+                self.composer_answers(&transcript, event, cx);
             }
             TranscriptEvent::OpenSubagent {
                 chat_id,
@@ -6148,13 +6152,8 @@ impl ChatSurface {
             TranscriptEvent::UiBlockPlugin(action) => {
                 self.run_ui_block_plugin_action(action.clone(), cx)
             }
-            // Only a cloud conversation has records that offer it, and it
-            // answers these itself.
-            TranscriptEvent::LoadEarlierHistory
-            | TranscriptEvent::FocusRefusedDraft
-            | TranscriptEvent::RetryMessage(_)
-            | TranscriptEvent::DismissMessage(_)
-            | TranscriptEvent::DiagnoseMessage(_) => {}
+            // Only a cloud conversation offers it, and it answers this itself.
+            TranscriptEvent::LoadEarlierHistory => {}
         }
     }
 

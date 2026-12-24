@@ -19,6 +19,7 @@ use crate::composer::draft_disk;
 use crate::composer::tray::{TrayPill, TrayTone, tray_text_action};
 use crate::state::{FailedNote, MessageNote};
 use crate::submit::{Message, Settings, Taken, refusal_text};
+use crate::transcript::TranscriptEvent;
 use crate::turn_activity::cloud::held_needs_notice;
 use gpui::{AsyncApp, WeakEntity};
 use std::sync::{LazyLock, Mutex, PoisonError};
@@ -56,8 +57,8 @@ pub(in crate::composer) struct State {
     refusal: Option<zuse_protocol::messages::Refusal>,
     /// Refused or cancelled rows another window is returning to its draft.
     elsewhere: HashSet<String>,
-    /// Retry or Dismiss on its way.
-    acting: bool,
+    /// The message whose Retry or Dismiss is on its way.
+    acting: Option<String>,
     /// Notices retried or dismissed here, by message and attempt: an older
     /// read can't bring them back, and the next failure of the message is
     /// news. With whether it was retried.
@@ -74,7 +75,7 @@ impl State {
                 .rows
                 .iter()
                 .any(|row| row.state == RowState::Sending && row.submit.intent != Intent::Queue)
-            || self.acting
+            || self.acting.is_some()
     }
     pub(super) fn records(&self) -> &[MessageRecord] {
         &self.records
@@ -872,12 +873,6 @@ impl Composer {
         .detach();
     }
 
-    /// Clicking the chat's note: the draft it points to takes focus.
-    pub(crate) fn focus_cloud_draft(&mut self, cx: &mut Context<Self>) {
-        self.focus_pending = true;
-        cx.notify();
-    }
-
     /// Every message that ended badly and nobody acted on, oldest first. A
     /// newer message never hides one: see [`Self::cloud_notice`].
     fn cloud_notices(&self) -> Vec<&MessageRecord> {
@@ -970,19 +965,24 @@ impl Composer {
             }
         });
     }
-    /// Retry under an older message that ended badly.
-    pub(crate) fn retry_message(&mut self, id: &str, cx: &mut Context<Self>) {
-        self.act_on_outcome(id, Verb::Retry, cx);
-    }
-    /// Dismiss there.
-    pub(crate) fn dismiss_message(&mut self, id: &str, cx: &mut Context<Self>) {
-        self.act_on_outcome(id, Verb::Dismiss, cx);
-    }
-    /// Copy diagnostics there.
-    pub(crate) fn diagnose_message(&self, id: &str, cx: &mut Context<Self>) {
-        let watch = self.cloud.sending.watch.as_ref();
-        let about = watch.map(|(of, _)| (of.workspace_id.clone(), id.to_owned()));
-        crate::diagnostics::copy(about, cx);
+    /// A press in this composer's transcript that is about a message. The one
+    /// answer to it, whichever view shows the chat.
+    pub(crate) fn on_transcript_event(&mut self, event: &TranscriptEvent, cx: &mut Context<Self>) {
+        match event {
+            TranscriptEvent::StageContext(context) => self.stage_context(context.clone(), cx),
+            TranscriptEvent::FocusRefusedDraft => {
+                self.focus_pending = true;
+                cx.notify();
+            }
+            TranscriptEvent::RetryMessage(id) => self.act_on_outcome(id, Verb::Retry, cx),
+            TranscriptEvent::DismissMessage(id) => self.act_on_outcome(id, Verb::Dismiss, cx),
+            TranscriptEvent::DiagnoseMessage(id) => {
+                let watch = self.cloud.sending.watch.as_ref();
+                let about = watch.map(|(of, _)| (of.workspace_id.clone(), id.clone()));
+                crate::diagnostics::copy(about, cx);
+            }
+            _ => {}
+        }
     }
     /// The newest message, when it failed or its computer lost it part way
     /// and nothing will retry it by itself: why, with Retry and Dismiss. It
@@ -992,7 +992,7 @@ impl Composer {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Option<TrayPill> {
-        if self.cloud.sending.acting
+        if self.cloud.sending.acting.is_some()
             || self.run_live(cx)
             || super::super::tray::latest_transcript_error(&self.state.read(cx).transcript)
                 .is_some()
@@ -1164,16 +1164,26 @@ impl Composer {
         verb: Verb,
         cx: &mut Context<Self>,
     ) {
+        let retry = verb == Verb::Retry;
+        let action = if retry { "retry" } else { "dismiss" };
         let notices = self.cloud_notices();
         let record = notices.into_iter().find(|record| record.message_id == id);
-        let (Some(record), Some(route)) = (record.cloned(), self.route(cx)) else {
-            return;
+        let ready = match (record.cloned(), self.route(cx), &self.cloud.sending.acting) {
+            // Pressed twice: it is on its way.
+            (_, _, Some(acting)) if acting == id => return,
+            (_, _, Some(_)) => Err("Another one is still on its way. Try again in a moment."),
+            (None, ..) => Err("It has changed since."),
+            (_, None, _) => Err("Zuse isn't connected yet. Try again in a moment."),
+            (Some(record), Some(route), None) => Ok((record, route)),
         };
-        if std::mem::replace(&mut self.cloud.sending.acting, true) {
-            return;
-        }
+        let (record, route) = match ready {
+            Ok(ready) => ready,
+            Err(why) => {
+                return self.show_error(format!("Couldn't {action} the message: {why}"), cx);
+            }
+        };
+        self.cloud.sending.acting = Some(id.to_owned());
         self.failure = None;
-        let retry = verb == Verb::Retry;
         cx.spawn(async move |this, cx| {
             let executor = cx.background_executor().clone();
             let act = Act {
@@ -1184,7 +1194,7 @@ impl Composer {
             let result = route.act(&executor, chat, id, act).await;
             let _ = this.update(cx, |this, cx| {
                 let sending = &mut this.cloud.sending;
-                sending.acting = false;
+                sending.acting = None;
                 match result {
                     Ok(_) => {
                         sending.settled.insert((id.clone(), record.attempt), retry);
@@ -1192,7 +1202,7 @@ impl Composer {
                         cx.emit(ComposerEvent::CloudLaunchChanged);
                     }
                     Err(error) => {
-                        let action = if retry { "retry" } else { "dismiss" };
+                        tracing::warn!(message = %id, %error, "couldn't {action} a message");
                         this.failure =
                             Some(format!("Couldn't {action} the message: {error}").into());
                         this.failure_key = None;

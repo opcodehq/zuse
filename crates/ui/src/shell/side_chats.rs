@@ -53,10 +53,11 @@ impl ChatSurface {
         }
     }
 
-    pub(super) fn stage_transcript_context(
+    /// The composer of `transcript`'s chat answers `event`.
+    pub(super) fn composer_answers(
         &mut self,
         transcript: &Entity<Transcript>,
-        context: crate::context_items::ContextItem,
+        event: &TranscriptEvent,
         cx: &mut Context<Self>,
     ) {
         let composer = self
@@ -66,7 +67,7 @@ impl ChatSurface {
             .find(|side| side.transcript == *transcript)
             .map(|side| side.composer.clone())
             .unwrap_or_else(|| self.chat.composer().clone());
-        composer.update(cx, |composer, cx| composer.stage_context(context, cx));
+        composer.update(cx, |composer, cx| composer.on_transcript_event(event, cx));
     }
 
     /// Send `text` through the composer that belongs to `transcript`, leaving

@@ -420,28 +420,9 @@ impl CloudConversation {
             }),
             cx.subscribe(&transcript, |this: &mut Self, _, event, cx| match event {
                 crate::transcript::TranscriptEvent::LoadEarlierHistory => this.load_older(cx),
-                crate::transcript::TranscriptEvent::StageContext(context) => {
-                    this.composer.update(cx, |composer, cx| {
-                        composer.stage_context(context.clone(), cx)
-                    });
-                }
-                crate::transcript::TranscriptEvent::FocusRefusedDraft => {
-                    this.composer
-                        .update(cx, |composer, cx| composer.focus_cloud_draft(cx));
-                }
-                crate::transcript::TranscriptEvent::RetryMessage(id) => {
-                    this.composer
-                        .update(cx, |composer, cx| composer.retry_message(id, cx));
-                }
-                crate::transcript::TranscriptEvent::DismissMessage(id) => {
-                    this.composer
-                        .update(cx, |composer, cx| composer.dismiss_message(id, cx));
-                }
-                crate::transcript::TranscriptEvent::DiagnoseMessage(id) => {
-                    this.composer
-                        .update(cx, |composer, cx| composer.diagnose_message(id, cx));
-                }
-                _ => {}
+                event => this
+                    .composer
+                    .update(cx, |composer, cx| composer.on_transcript_event(event, cx)),
             }),
             cx.observe(&composer, |_: &mut Self, _, cx| cx.notify()),
             cx.observe(&state, |this: &mut Self, state, cx| {

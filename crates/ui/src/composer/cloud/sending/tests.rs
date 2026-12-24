@@ -126,6 +126,33 @@ fn retry_is_the_same_message(cx: &mut gpui::TestAppContext) {
         .update(cx, |c, _| assert_eq!(c.cloud_notices()[0].attempt, 2));
 }
 
+/// A press that can't be carried out says so.
+#[gpui::test]
+fn a_press_that_cannot_act_says_why(cx: &mut gpui::TestAppContext) {
+    let mut chat = Chat::new(cx);
+    chat.composer
+        .update(cx, |c, cx| c.act_on_outcome("gone", Verb::Retry, cx));
+    let said = chat.failure(cx).expect("why");
+    assert!(said.starts_with("Couldn't retry the message"), "{said}");
+    // Pressed twice, it is asked for once; another one waits for it.
+    let mut second = failed("m2", 1);
+    second["acceptedAt"] = json!(2);
+    chat.records = vec![failed("m1", 1), second];
+    chat.say(cx);
+    for id in ["m1", "m1"] {
+        chat.composer
+            .update(cx, |c, cx| c.act_on_outcome(id, Verb::Retry, cx));
+        assert_eq!(chat.failure(cx), None);
+    }
+    chat.composer
+        .update(cx, |c, cx| c.act_on_outcome("m2", Verb::Dismiss, cx));
+    let said = chat.failure(cx).expect("why");
+    assert!(said.starts_with("Couldn't dismiss the message"), "{said}");
+    let acts = std::iter::from_fn(|| chat.next(cx));
+    let acts = acts.filter(|request| request["method"] == methods::ACT_ON_MESSAGE);
+    assert_eq!(acts.count(), 1);
+}
+
 /// A message its computer lost keeps its row with Retry when a newer message
 /// came after it: Retry there runs that message, not the newest.
 #[gpui::test]
@@ -200,7 +227,8 @@ fn a_failure_goes_under_its_message_once_a_newer_one_was_sent(cx: &mut gpui::Tes
     assert_eq!(bar(&chat, cx), None);
     assert_eq!(under(&chat, cx), below);
     // Retried there, the note is gone at once.
-    chat.composer.update(cx, |c, cx| c.retry_message("m1", cx));
+    chat.composer
+        .update(cx, |c, cx| c.act_on_outcome("m1", Verb::Retry, cx));
     let act = chat.asked(methods::ACT_ON_MESSAGE, cx);
     assert_eq!(act["params"]["messageId"], "m1");
     let receipt = json!({"messageId":"m1","state":"accepted","attempt":2,"revision":7});
