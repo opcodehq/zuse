@@ -50,8 +50,14 @@ class Between(BaseHTTPRequestHandler):
         except Exception as error:
             status, headers, reply = 502, [], b"{}"
             path += " " + type(error).__name__
+        asked = ""
+        if self.command == "POST" and path.endswith("/messages"):
+            try:
+                asked = " model=" + str((json.loads(body).get("settings") or {}).get("model"))
+            except Exception:
+                asked = " model=?"
         with open(LOG, "a") as out:
-            out.write(f"{time.strftime('%H:%M:%S')} {self.command} {path} {status} {time.time() - began:.1f}s {len(reply)}\n")
+            out.write(f"{time.strftime('%H:%M:%S')} {self.command} {path} {status} {time.time() - began:.1f}s {len(reply)}{asked}\n")
         self.send_response(status)
         for key, value in headers:
             if key.lower() not in ("transfer-encoding", "connection", "content-length"):

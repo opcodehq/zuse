@@ -1,6 +1,6 @@
 """The app used on staging as a person would, one short part per token. The log gets only this file's own
 words: everything read from the screen goes into the encrypted pictures."""
-import os, re, sys, time
+import json, os, re, sys, time, urllib.request
 from phone import Phone, seed, b64, shell
 
 NAME = "zz phone one"
@@ -17,6 +17,75 @@ def result(what, good, since=None):
     print(f"RESULT {what}: {'yes' if good else 'NO'}" + (f" after {time.time() - since:.0f}s" if since else ""), flush=True)
 
 
+PRIVATE = os.environ["PRIVATE"]
+STOP = PRIVATE + "/stop"
+
+
+def give_up(why):
+    """Nothing after this could mean anything: the later parts say so and fail."""
+    open(STOP, "w").write(why)
+    result(why, False)
+    raise SystemExit(1)
+
+
+def asked(pattern):
+    """What the phone asked the server for and got, as the proxy wrote it down."""
+    try:
+        return re.findall(rf"^\S+ {pattern} 2\d\d .*$", open(PRIVATE + "/requests.log").read(), re.M)
+    except FileNotFoundError:
+        return []
+
+
+def reached(pattern, before, seconds):
+    end = time.time() + seconds
+    while time.time() < end and len(asked(pattern)) <= before:
+        time.sleep(1)
+    return len(asked(pattern)) > before
+
+
+def made():
+    try:
+        return open(PRIVATE + "/made").read().split()
+    except FileNotFoundError:
+        return []
+
+
+def state():
+    """The server's own word for whether this run's computer is awake."""
+    value = json.load(urllib.request.urlopen(f"http://127.0.0.1:28700/v1/cloud/workspaces/{made()[0]}", timeout=30))
+    return (value.get("workspace") or value).get("state")
+
+
+MODEL = r"Opus|Sonnet|Haiku|Fable|GPT|gpt-"
+
+
+def model_button():
+    """The label of the composer's model button: the lowest on screen that names a model."""
+    rows = [r for r in p.seen() if re.search(MODEL, r[0])]
+    return max(rows, key=lambda r: r[1][3])[0] if rows else None
+
+
+def choose_other(now):
+    """In the open picker: a small model that isn't the one in use, of another agent if need be."""
+    def row():
+        return next((r[0] for w in ("Haiku", "Sonnet") for r in p.find(w) if r[0] != now), None)
+    if not row():
+        for agent in ("Claude", "Codex"):
+            if p.find(agent):
+                p.tap(agent)
+                time.sleep(1.5)
+                p.shot("picker-" + agent)
+                if row():
+                    break
+    if row():
+        p.tap(row(), exact=True)
+        time.sleep(1.5)
+    p.shot("picked")
+    if p.find("Close models"):
+        p.tap("Close models")
+        time.sleep(1)
+
+
 def consent():
     if p.find("Allow", True):
         p.shot("consent")
@@ -27,14 +96,20 @@ def write(text, name, label="Send message"):
     p.tap("<field>", exact=True, last=True)
     p.type(text)
     p.shot(name + "-typed")
-    sent = p.tap(label, exact=True, last=True)
+    new = label != "Send message"
+    pattern = "POST /v1/cloud/workspaces" if new else r"POST \S+/messages"
+    before = len(asked(pattern))
+    p.tap(label, exact=True, last=True)
     p.shot(name + "-just-sent")
     consent()
-    return sent
+    good = reached(pattern, before, 45 if new else 20)
+    result(name + ": it reached the server", good)
+    return good
 
 
-def reply(word, name, seconds=150):
-    """Waits for a word nobody typed, with a picture now and then of what the wait looks like."""
+def reply(word, name, seconds=150, later=False):
+    """Waits for a word nobody typed, with a picture now and then of what the wait looks like.
+    With `later` the next part goes on waiting, and that one must see it."""
     since, shown = time.time(), 0
     while time.time() - since < seconds and p.left() > 8:
         if p.find(word, True) or [r for r in p.seen() if re.search(rf"\b{word}\b", r[0])]:
@@ -46,7 +121,10 @@ def reply(word, name, seconds=150):
             p.shot(f"{name}-waiting")
         time.sleep(1.5)
     p.shot(name + "-no-reply-yet")
-    result(name + " in this part", False, since)
+    if later:
+        print(f"{name}: not in this part, the next one waits on", flush=True)
+    else:
+        result(name, False, since)
     return False
 
 
@@ -67,7 +145,8 @@ def signin():
     claims = {"sub": "user_01M0HA239JJ7P73AA1X5M8KDHF", "email": "phone@zuse.invalid", "exp": 4102444800}
     seed({"account": {"access_token": f"e30.{b64(claims)}.test", "refresh_token": "test", "user": {"first_name": "Phone"}}})
     p.open()
-    result("the chat list opens", p.wait("New chat", 40))
+    if not p.wait("New chat", 40):
+        give_up("the chat list opens")
     time.sleep(6)
     p.shot("home")
 
@@ -82,24 +161,17 @@ def newchat():
         p.tap("Repository: ")
         p.shot("new-chat-repositories")
         p.tap("/zuse")
-    models = [r for r in p.seen() if re.search(r"Opus|Sonnet|Haiku|Fable|GPT|Choose model", r[0])]
-    if models:
-        p.tap(models[-1][0], exact=True, last=True)
-        p.shot("new-chat-models")
-        if p.find("Claude", True):
-            p.tap("Claude", exact=True)
-            time.sleep(1)
-            p.shot("new-chat-models-claude")
-        p.tap("Close models")
-    write("zz phone one. Reply with only the word zebra spelled backwards.", "first-message", "Start cloud chat")
+    if not write("zz phone one. Reply with only the word zebra spelled backwards.", "first-message", "Start cloud chat") or not made():
+        give_up("a cloud chat is created")
     time.sleep(3)
     p.shot("first-message-3s")
-    reply("arbez", "first message", 100)
+    reply("arbez", "the first message's reply", 90, later=True)
 
 
 def firstreply():
     into_chat()
-    reply("arbez", "first message, later part", 150)
+    if not reply("arbez", "the first message's reply", 150):
+        give_up("the first message is answered")
 
 
 def rename():
@@ -113,8 +185,9 @@ def rename():
         p.type(NAME)
         p.shot("rename")
         p.tap("Save", exact=True)
-        time.sleep(2)
+        time.sleep(3)
         p.shot("renamed")
+        result("the chat has its new name", p.find(NAME, True))
 
 
 def second():
@@ -142,12 +215,17 @@ def whilerunning():
         result("it left the queue", not p.find("Queued: This one"))
         p.tap("<field>", exact=True, last=True)
         shell("input keyevent KEYCODE_MOVE_END; for i in $(seq 1 30); do input keyevent KEYCODE_DEL; done")
-    reply("lemac", "long turn", 70)
+    else:
+        result("the second follow-up waits in the queue", False)
+    if reply("lemac", "the long turn's reply", 60, later=True):
+        open(PRIVATE + "/lemac", "w").close()
 
 
 def followup():
     into_chat()
-    reply("retto", "the queued follow-up", 120)
+    if not os.path.exists(PRIVATE + "/lemac"):
+        reply("lemac", "the long turn's reply", 80)
+    reply("retto", "the queued follow-up's reply", 70)
     settled()
     p.shot("after-follow-up")
 
@@ -156,22 +234,19 @@ def model():
     into_chat()
     settled()
     p.tap("<field>", exact=True, last=True)
-    names = [r for r in p.seen() if re.search(r"Opus|Sonnet|Haiku|Fable|GPT", r[0])]
+    now = model_button()
     p.shot("model-before")
-    if not names:
+    if not now:
         return result("the model button is there", False)
-    p.tap(names[-1][0], exact=True, last=True)
+    p.tap(now, exact=True, last=True)
     p.shot("model-picker")
-    for other in ("Haiku", "Sonnet", "Opus"):
-        rows = [r for r in p.find(other) if r[0] != names[-1][0] and r[0].split(" ·")[0] not in names[-1][0]]
-        if rows:
-            p.tap(rows[0][0], exact=True)
-            break
-    p.shot("model-picked")
-    if p.find("Close models"):
-        p.tap("Close models")
+    result("awake: one tap opens the picker with models", p.find("Close models") and len({r[0] for r in p.seen() if re.search(MODEL, r[0])}) > 1)
+    choose_other(now)
+    result("the button names another model", model_button() not in (None, now))
     write("Reply with only the word panda spelled backwards.", "new-model")
-    reply("adnap", "message on the other model", 90)
+    models = [line.split("model=")[1] for line in asked(r"POST \S+/messages")]
+    result("the message asks for another model", len(models) > 1 and models[-1] != "None" and models[-1] != models[-2])
+    reply("adnap", "the reply on the other model", 90)
     p.shot("model-after")
 
 
@@ -225,18 +300,32 @@ def sleep():
     p.tap("Pause", exact=True)
     p.shot("pause-confirm")
     p.tap("Pause", exact=True, last=True)
-    time.sleep(45)
+    end = time.time() + 50
+    while time.time() < end and state() != "paused":
+        time.sleep(3)
+    result("the computer is asleep", state() == "paused")
     p.shot("paused")
     p.tap("zz phone")
     time.sleep(4)
     p.shot("asleep-chat")
+    p.tap("<field>", exact=True, last=True)
+    print("asleep before the picker:", state() == "paused", flush=True)
+    now = model_button()
+    if now:
+        p.tap(now, exact=True, last=True)
+        p.shot("asleep-picker")
+    result("just opened: one tap opens the picker with models", now and p.find("Close models") and len({r[0] for r in p.seen() if re.search(MODEL, r[0])}) > 1)
+    if p.find("Close models"):
+        p.tap("Close models")
+        time.sleep(1)
     write("Reply with only the word lemon spelled backwards.", "to-sleeping")
-    reply("nomel", "message to a sleeping computer", 60)
+    reply("nomel", "the reply of the woken computer", 25, later=True)
 
 
 def woken():
     into_chat()
-    reply("nomel", "message to a sleeping computer, later part", 140)
+    reply("nomel", "the reply of the woken computer", 140)
+    result("the computer is awake", state() == "ready")
 
 
 def intern():
@@ -264,6 +353,8 @@ def intern():
     while time.time() < end and p.left() > 15 and not p.find("Submit answers"):
         time.sleep(4)
     p.shot("intern-chat")
+    result("the new Intern is there", p.find("zz phone intern"))
+    result("it asks its first question by itself", p.find("Submit answers"))
 
 
 def internreply():
@@ -287,7 +378,7 @@ def signout():
     p.tap("Settings", exact=True)
     p.shot("settings")
     if not p.find("Sign out"):
-        for label in ("Account", "Zuse account", "Zuse Cloud"):
+        for label in ("phone@zuse.invalid", "Account", "Zuse account"):
             if p.find(label):
                 p.tap(label)
                 break
@@ -300,6 +391,9 @@ def signout():
     result("signed out", p.find("Sign in"))
 
 
+if os.path.exists(STOP) and PART != "signout":
+    print("NOT COVERED:", PART, "- stopped earlier, at:", open(STOP).read())
+    sys.exit(1)
 try:
     globals()[PART]()
 except Exception as error:
