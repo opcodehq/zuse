@@ -53,7 +53,7 @@ pub(super) async fn history(f: &Fixture) -> Value {
         .await
         .unwrap()
 }
-async fn record(f: &Fixture, message: &str) -> MessageRecord {
+pub(super) async fn record(f: &Fixture, message: &str) -> MessageRecord {
     let page = history(f).await;
     let records: Vec<MessageRecord> = serde_json::from_value(page["messages"].clone()).unwrap();
     let mut found = records.into_iter().filter(|r| r.message_id == message);
@@ -458,7 +458,8 @@ async fn each_way_an_attempt_ends_without_a_reply_has_its_own_state() {
         assert_eq!(
             t::cancel_tx(&mut tx, WS, t::Unsent::Stopped { command }, f.now)
                 .await
-                .unwrap(),
+                .unwrap()
+                .len(),
             cancelled,
             "{command}"
         );
@@ -881,7 +882,7 @@ pub(super) async fn lease(
     asked(f, now).await.unwrap()
 }
 /// The computer asks for what waits for it; the server may refuse.
-async fn asked(
+pub(super) async fn asked(
     f: &Fixture,
     now: i64,
 ) -> Result<Vec<zuse_protocol::cloud_commands::RuntimeLease>, ApiError> {
@@ -911,7 +912,7 @@ pub(super) async fn progress(
 }
 /// A report from a runtime that says whether the attempt has acted
 /// (`None`: one from before it said).
-async fn says(
+pub(super) async fn says(
     f: &Fixture,
     command: &str,
     revision: i64,
@@ -966,7 +967,7 @@ pub(super) async fn in_turn(
         .unwrap();
 }
 /// Leased and taken by its computer, which has not started its turn.
-async fn starts(f: &Fixture, command: &str, now: i64) {
+pub(super) async fn starts(f: &Fixture, command: &str, now: i64) {
     execute(&f.control, command, &[], now).await;
     says(f, command, 1, E::Starting, None, Some(false), now)
         .await

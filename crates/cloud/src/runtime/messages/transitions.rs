@@ -254,14 +254,14 @@ pub(in crate::runtime) enum Unsent<'a> {
     /// They waited for this control, which was not carried out.
     Behind { control: &'a str },
 }
-/// Cancel attempts no computer ever leased, on both of their records. An
-/// attempt a computer may have seen is left to its report.
+/// Cancel attempts no computer ever leased, on both of their records, and
+/// name them. An attempt a computer may have seen is left to its report.
 pub(in crate::runtime) async fn cancel_tx(
     tx: &mut Transaction<'_, Postgres>,
     workspace: &str,
     which: Unsent<'_>,
     now: i64,
-) -> Result<usize, ApiError> {
+) -> Result<Vec<String>, ApiError> {
     let (column, value, code, mailbox) = match which {
         Unsent::Stopped { command } => (
             "command_id",
@@ -283,7 +283,7 @@ pub(in crate::runtime) async fn cancel_tx(
         let of = trace::Of::Command(command);
         trace::note_tx(&mut **tx, workspace, of, Event::Cancelled, Some(code), now).await;
     }
-    Ok(cancelled.len())
+    Ok(cancelled)
 }
 
 /// A message sealed as `command` that nobody can run any more: it failed
@@ -505,7 +505,7 @@ pub(in crate::runtime) async fn deleted_tx(
     conn: &mut sqlx::PgConnection,
     workspace: &str,
     now: i64,
-) -> Result<(), ApiError> {
+) -> Result<Vec<String>, ApiError> {
     let commands: Vec<String> = sqlx::query_scalar(&format!("UPDATE zuse_rust_task_command_execution SET state='cancelled',error_code=$3,finished_at=$2,updated_at=$2 WHERE workspace_id=$1 AND state IN {OPEN} RETURNING command_id"))
         .bind(workspace).bind(now).bind(DELETED).fetch_all(&mut *conn).await?;
     let waiting: Vec<(String, String)> = sqlx::query_as("UPDATE zuse_rust_task_command_queue SET state='deleted',cancelled_at=$2,held_reason=NULL,revision=revision+1,updated_at=$2 WHERE workspace_id=$1 AND state='queued' RETURNING session_id,queue_id")
@@ -519,7 +519,7 @@ pub(in crate::runtime) async fn deleted_tx(
     for of in ended {
         trace::note_tx(conn, workspace, of, Event::Cancelled, Some(DELETED), now).await;
     }
-    Ok(())
+    Ok(commands)
 }
 
 /// Someone dismissed a failed or interrupted message. Repeating it, or

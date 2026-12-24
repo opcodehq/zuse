@@ -343,10 +343,12 @@ pub struct MessageRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retry_cause: Option<String>,
     /// It ended failed or interrupted, and nobody has retried or dismissed it:
-    /// show why. An automatic retry that is due keeps it false.
+    /// show why. An automatic retry that is due keeps it false, and nobody is
+    /// asked about a message nobody wrote ([`MessageRecord::internal`]).
     #[serde(default)]
     pub notice_open: bool,
-    /// The server takes [`Verb::Retry`] for it now.
+    /// The server takes [`Verb::Retry`] for it now. Never for a message nobody
+    /// wrote ([`MessageRecord::internal`]).
     #[serde(default)]
     pub can_retry: bool,
     /// The computer's record revision at this record's last change.
@@ -395,15 +397,24 @@ impl MessageRecord {
     /// It is over, nobody is asked anything about it, and the conversation's
     /// history has its text (or its sender took it back). A message that
     /// failed or was lost before it started never is: only its record has
-    /// what the person wrote.
+    /// what the person wrote. One nobody wrote ([`MessageRecord::internal`])
+    /// is settled as soon as it is over.
     pub fn settled(&self) -> bool {
         match self.state {
             MessageState::Finished | MessageState::Cancelled => true,
             MessageState::Failed | MessageState::Interrupted => {
-                !self.notice_open && self.started_at.is_some()
+                self.internal() || (!self.notice_open && self.started_at.is_some())
             }
             _ => false,
         }
+    }
+
+    /// An Intern, its worker threads or a computer sent it by itself. Nobody
+    /// wrote it, so no app lists it as a waiting message of a person or asks
+    /// anybody about how it ended. Every other origin is shown, also one this
+    /// reader does not know and none.
+    pub fn internal(&self) -> bool {
+        self.origin.as_deref().is_some_and(origin::internal)
     }
 }
 
@@ -426,6 +437,11 @@ pub mod origin {
     pub const PULL_REQUEST: &str = "pull-request";
     /// A turn its computer started itself.
     pub const SELF_STARTED: &str = "self-started";
+    /// What nobody wrote ([`super::MessageRecord::internal`]).
+    pub const INTERNAL: [&str; 3] = [REPORT, OWN_THREAD, SELF_STARTED];
+    pub fn internal(origin: &str) -> bool {
+        INTERNAL.contains(&origin)
+    }
     pub const ALL: [&str; 9] = [
         APP,
         CHAT,
@@ -547,4 +563,35 @@ pub struct SettingsView {
     /// an Intern.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fixed: Vec<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A message a person wrote stays until they have dealt with it. One
+    /// nobody wrote has nobody to ask: it is settled once it is over.
+    #[test]
+    fn a_message_nobody_wrote_is_settled_once_it_is_over() {
+        for origin in origin::ALL {
+            let nobody = ["report", "own-thread", "self-started"].contains(&origin);
+            assert_eq!(origin::internal(origin), nobody, "{origin}");
+            for (state, started, over) in [
+                ("failed", None, nobody),
+                ("interrupted", Some(5), nobody),
+                ("finished", Some(5), true),
+                ("started", Some(5), false),
+                ("held", None, false),
+            ] {
+                let record: MessageRecord = serde_json::from_value(serde_json::json!({
+                    "messageId": "m", "sessionId": "s", "revision": 1, "state": state,
+                    "attempt": 1, "acceptedAt": 1, "startedAt": started, "origin": origin,
+                    "noticeOpen": true, "text": "", "input": {"text": ""},
+                }))
+                .unwrap();
+                assert_eq!(record.internal(), nobody, "{origin}");
+                assert_eq!(record.settled(), over, "{origin} {state}");
+            }
+        }
+    }
 }

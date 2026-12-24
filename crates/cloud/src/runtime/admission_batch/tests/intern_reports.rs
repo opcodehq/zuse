@@ -269,3 +269,321 @@ async fn a_worker_report_finds_the_reply_of_a_computer_that_is_gone() {
     assert!(text.contains("\nStatus: completed\n"), "{text}");
     f.close().await;
 }
+
+/// The computer refuses `command`: no turn of it ever runs.
+async fn refuse(f: &Fixture, command: &str, now: i64) {
+    acknowledge(f, command, "rejected", now).await;
+}
+/// Its computer asks for `command` and answers for it with `state`.
+async fn acknowledge(f: &Fixture, command: &str, state: &str, now: i64) {
+    let given = super::message_record::lease(f, now).await;
+    assert_eq!(given.len(), 1, "{command} is handed out");
+    assert_eq!(given[0].command.command_id, command);
+    let answer = serde_json::from_value(json!({
+        "commandId": command, "leaseToken": given[0].lease_token,
+        "fingerprint": given[0].command.fingerprint, "state": state
+    }))
+    .unwrap();
+    f.control
+        .command_ack(WS, "runtime-fixture", &answer, now)
+        .await
+        .unwrap();
+}
+/// What waits to be told to the Intern: the ended command, how, and why.
+async fn reports(f: &Fixture) -> Vec<(String, Option<String>)> {
+    sqlx::query_as("SELECT command_id,error_code FROM zuse_rust_zapper_thread_reports WHERE child_workspace=$1 ORDER BY command_id")
+        .bind(WS).fetch_all(&f.application).await.unwrap()
+}
+/// A thread that works for an Intern, awake, with its first turn long over.
+async fn a_thread() -> Fixture {
+    let setup = concat!(
+        include_str!("../../../../migrations/0094_zapper_threads.sql"),
+        include_str!("../../../../migrations/0098_drive_cleanup_and_thread_delivery.sql")
+    );
+    let mut f = fixture_as(&[], &access(), json!({}), setup).await;
+    std::sync::Arc::get_mut(&mut f.control)
+        .unwrap()
+        .creation_accounts = vec!["user-test".to_owned()].into();
+    super::asset_release::execute(
+        &f.control,
+        &super::message_record::launch(),
+        &[E::Starting, E::Completed],
+        f.now,
+    )
+    .await;
+    paid(&f).await;
+    super::message_record::restarted(&f, 1, true).await;
+    super::message_record::awake(&f).await;
+    sqlx::query("UPDATE api_cloud_workspaces SET request_config=jsonb_set(request_config,'{runtimeBootstrapReceipt,capabilities}',$2) WHERE workspace_id=$1")
+        .bind(WS).bind(json!([w::MESSAGE_LIFECYCLE_CAPABILITY, w::LIVENESS_CAPABILITY])).execute(&f.pool).await.unwrap();
+    sqlx::query("INSERT INTO zuse_rust_zapper_threads(child_workspace,parent_workspace,coordinator_chat,zapper_id,worker_chat,name,initial_delivery,created_at) VALUES($1,$1,$2,'release','zapper-worker-1','Fix login','delegate-1',0)")
+        .bind(WS).bind(SESSION).execute(&f.pool).await.unwrap();
+    f
+}
+
+/// A thread's turn is over, whoever ended it: its computer, or the server
+/// because that computer was lost, replaced, put to sleep, silent, refused the
+/// message or was deleted, or because a person stopped it or its files are
+/// gone. The Intern hears each once, also when both ends of it are told, and
+/// of a turn that runs again by itself only once it is over. Unheard, the
+/// thread also keeps one of the Intern's places, and takes no other message.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn an_intern_hears_how_its_threads_turn_ended_whoever_ended_it() {
+    use super::message_record::{asked, drain, lease, progress, restarted};
+    const WINDOW: i64 = 600_000;
+    let gone = Some("runtime-process-lost");
+    let mut wrong = vec![];
+    for (case, command, state, code) in [
+        ("reported", COMMAND, "outcome-unknown", gone),
+        (
+            "replaced",
+            COMMAND,
+            "outcome-unknown",
+            Some("runtime-execution-replaced"),
+        ),
+        ("put to sleep", COMMAND, "outcome-unknown", gone),
+        ("silent", COMMAND, "failed", Some("stalled")),
+        (
+            "refused",
+            COMMAND,
+            "failed",
+            Some("command-admission-rejected"),
+        ),
+        (
+            "delivery unknown",
+            COMMAND,
+            "outcome-unknown",
+            Some("delivery-outcome-unknown"),
+        ),
+        (
+            "stopped",
+            COMMAND,
+            "cancelled",
+            Some("cancelled-before-dispatch"),
+        ),
+        ("deleted", COMMAND, "cancelled", Some("computer-deleted")),
+        ("runs again", "work:2", "completed", None),
+    ] {
+        let f = a_thread().await;
+        let mut now = f.now + 10;
+        let work = Some(settings("codex", "fixture"));
+        assert_eq!(submit(&f, "work", "run", work, now).await.held_reason, None);
+        match case {
+            "refused" | "delivery unknown" | "stopped" => {}
+            // Its computer took it and never started it.
+            "runs again" => {
+                super::asset_release::execute(&f.control, COMMAND, &[E::Starting], now).await
+            }
+            _ => runs(&f, COMMAND, now + 1).await,
+        }
+        match case {
+            "reported" => {
+                progress(&f, COMMAND, 9, E::OutcomeUnknown, gone, now + 2)
+                    .await
+                    .unwrap();
+            }
+            "replaced" | "runs again" => {
+                restarted(&f, 2, false).await;
+                lease(&f, now + 2).await;
+            }
+            "put to sleep" => {
+                now += 3_600_000 + 600_000;
+                assert!(f.control.backstop_sleep_once(now).await.unwrap());
+            }
+            "silent" => {
+                now += WINDOW + 10;
+                assert_eq!(f.control.stall_silent_turns(now, WINDOW).await.unwrap(), 1);
+            }
+            "refused" => refuse(&f, COMMAND, now + 2).await,
+            "delivery unknown" => {
+                acknowledge(&f, COMMAND, "outcome-unknown", now + 2).await;
+            }
+            "stopped" => {
+                let stop = serde_json::from_value(json!({"verb":"cancel"})).unwrap();
+                f.control
+                    .message_act(WS, &access(), SESSION, "work", &stop, now + 2)
+                    .await
+                    .unwrap();
+            }
+            _ => {
+                f.control
+                    .delete_workspace(WS, &access(), Some("delete"), now + 2)
+                    .await
+                    .unwrap();
+            }
+        }
+        if case == "runs again" {
+            assert_eq!(reports(&f).await, [], "it goes on by itself");
+            drain(&f, now + 3).await;
+            super::asset_release::execute(
+                &f.control,
+                command,
+                &[E::Starting, E::Running, E::Completed],
+                now + 4,
+            )
+            .await;
+        }
+        let ended = attempt(&f, command).await;
+        assert_eq!(ended["state"], state, "{case}: the turn is over");
+        let expected = vec![(format!("{command}:{state}"), code.map(str::to_owned))];
+        let told = reports(&f).await;
+        if told != expected {
+            wrong.push((case, told));
+        }
+        // Both ends of it are told: the computer's own report of an end the
+        // server wrote comes late, or its computer is replaced after it.
+        if case != "deleted" {
+            let _ = progress(&f, command, 20, E::OutcomeUnknown, gone, now + 5).await;
+            restarted(&f, 3, false).await;
+            let _ = asked(&f, now + 6).await;
+            let told = reports(&f).await;
+            if told != expected {
+                wrong.push((case, told));
+            }
+        }
+        f.close().await;
+    }
+    assert!(wrong.is_empty(), "what the Intern was told: {wrong:?}");
+}
+
+/// A thread's message whose files are gone ends before any computer has it,
+/// and its Intern hears of that too.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn an_intern_hears_of_a_message_whose_files_are_gone() {
+    use super::message_record::{drain, queue, send};
+    let f = a_thread().await;
+    let file = super::asset_release::upload(&f.control, "waited", f.now).await;
+    let mut waiting = queue("waited", "Read it");
+    if let w::Action::Queue { input, .. } = &mut waiting.action {
+        input.attachments = vec![serde_json::from_value(file).unwrap()];
+    }
+    send(&f, waiting, f.now + 1).await.unwrap();
+    sqlx::query("UPDATE zuse_rust_launch_assets SET state='released',release_reason='expired',released_at=1 WHERE workspace_id=$1 AND state='ready'")
+        .bind(WS).execute(&f.pool).await.unwrap();
+    drain(&f, f.now + 2).await;
+    let told = reports(&f).await;
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0].0.ends_with(":failed"), "{told:?}");
+    f.close().await;
+}
+
+/// A report that ended before its Intern could hear it runs again, though its
+/// turn may have acted: nobody is there to be asked about it. It waits while a
+/// person has the queue paused, and gives up after the third time, without a
+/// notice and without holding up what the person sends next.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_report_that_ended_unheard_runs_again() {
+    use super::message_record::{drain, queue, record, says, send, starts, stored};
+    use zuse_protocol::messages::held::PAUSED_BY_PERSON;
+    let gone = Some("runtime-process-lost");
+    let f = a_thread().await;
+    let command = |id: &'static str| {
+        let f = &f;
+        async move {
+            stored(f, id).await["claimed_command_id"]
+                .as_str()
+                .unwrap_or_else(|| panic!("{id} is not sealed"))
+                .to_owned()
+        }
+    };
+    let pause = |paused: bool, now: i64| {
+        let mut request = queue(&format!("pause-{paused}"), "");
+        request.action = w::Action::PauseQueue { paused };
+        send(&f, request, now)
+    };
+    let mut now = f.now;
+    for (id, how) in [
+        ("lost-early", "starting"),
+        ("lost-late", "acted"),
+        ("refused", "refused"),
+        ("paused", "acted"),
+        ("too-often", "acted"),
+    ] {
+        now += 100;
+        let report = crate::runtime::messages::NewMessage {
+            session: SESSION.into(),
+            command: format!("{id}-command"),
+            id: id.into(),
+            input: w::Input::text("Status: completed".into()),
+            origin: crate::runtime::messages::Origin::Report,
+        };
+        f.control
+            .accept_message(WS, &access(), report, now)
+            .await
+            .unwrap();
+        let times = if id == "too-often" { 4 } else { 1 };
+        for time in 1..=times {
+            now += 10;
+            drain(&f, now).await;
+            let command = command(id).await;
+            if id == "paused" {
+                pause(true, now + 1).await.unwrap();
+            }
+            if how == "refused" {
+                refuse(&f, &command, now + 1).await;
+            } else {
+                starts(&f, &command, now + 1).await;
+                let mut revision = 2;
+                if how == "acted" {
+                    says(&f, &command, 2, E::Running, None, Some(true), now + 1)
+                        .await
+                        .unwrap();
+                    revision = 3;
+                }
+                let acted = Some(how == "acted");
+                says(
+                    &f,
+                    &command,
+                    revision,
+                    E::OutcomeUnknown,
+                    gone,
+                    acted,
+                    now + 2,
+                )
+                .await
+                .unwrap();
+            }
+            let left = record(&f, id).await;
+            assert!(!left.notice_open && !left.can_retry, "{id} {time}");
+            if time < 4 {
+                assert_eq!(left.attempt, time + 1, "{id} runs again");
+                assert!(!left.settled(), "{id} {time}");
+            }
+        }
+        now += 10;
+        if id == "too-often" {
+            let left = record(&f, id).await;
+            assert_eq!(
+                (left.state, left.attempt),
+                (w::MessageState::Interrupted, 4)
+            );
+            assert!(left.settled(), "nobody is asked about it");
+            send(&f, queue("next", "And this"), now).await.unwrap();
+            drain(&f, now + 1).await;
+            assert_eq!(record(&f, "next").await.state, w::MessageState::Accepted);
+            break;
+        }
+        if id == "paused" {
+            drain(&f, now).await;
+            let waits = record(&f, id).await;
+            assert_eq!(waits.state, w::MessageState::Held);
+            assert_eq!(waits.held_reason.as_deref(), Some(PAUSED_BY_PERSON));
+            pause(false, now + 1).await.unwrap();
+            now += 10;
+        }
+        drain(&f, now).await;
+        super::asset_release::execute(
+            &f.control,
+            &command(id).await,
+            &[E::Starting, E::Running, E::Completed],
+            now + 1,
+        )
+        .await;
+        let heard = record(&f, id).await;
+        assert_eq!((heard.state, heard.attempt), (w::MessageState::Finished, 2));
+    }
+    f.close().await;
+}

@@ -40,7 +40,7 @@ impl RuntimeControl {
             sqlx::query("UPDATE zuse_rust_mailbox_commands SET state='outcome-unknown',category='runtime-execution-replaced',lease_token=NULL,lease_deadline=NULL,updated_at=$3 WHERE workspace_id=$1 AND command_id=$2 AND state NOT IN ('applied','rejected','expired','cancelled','outcome-unknown')").bind(id).bind(command).bind(now).execute(&mut **tx).await?;
         }
         let commands: Vec<String> = lost.into_iter().map(|(command, _)| command).collect();
-        self.retry_lost_tx(tx, row, &commands, now).await?;
+        self.ended_tx(tx, row, &commands, now).await?;
         if !commands.is_empty() {
             // Nothing waits for the interrupted message: what was queued
             // behind it goes next.
@@ -61,23 +61,18 @@ impl RuntimeControl {
         }
         // Only never-dispatched dependent Runs are proven not executed. A
         // failed Interrupt never fabricates a terminal outcome for its target.
-        transitions::cancel_tx(
-            tx,
-            id,
-            transitions::Unsent::Behind {
-                control: &ack.command_id,
-            },
-            now,
-        )
-        .await?;
+        let behind = transitions::Unsent::Behind {
+            control: &ack.command_id,
+        };
+        let mut ended = transitions::cancel_tx(tx, id, behind, now).await?;
+        ended.push(ack.command_id.clone());
         let workspace: Value = sqlx::query_scalar(
             "SELECT to_jsonb(w) FROM api_cloud_workspaces w WHERE workspace_id=$1",
         )
         .bind(id)
         .fetch_one(&mut **tx)
         .await?;
-        self.retry_lost_tx(tx, &workspace, std::slice::from_ref(&ack.command_id), now)
-            .await?;
+        self.ended_tx(tx, &workspace, &ended, now).await?;
         let session:Option<String>=sqlx::query_scalar("SELECT session_id FROM zuse_rust_task_command_execution WHERE workspace_id=$1 AND command_id=$2").bind(id).bind(&ack.command_id).fetch_optional(&mut **tx).await?;
         if let Some(session) = session {
             super::super::mailbox::lane_freed_tx(tx, id, &session).await?;

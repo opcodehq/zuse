@@ -22,21 +22,33 @@ impl Interns {
     /// owner's, sent now, with its request id. A running turn may have been
     /// told the owner has not written yet (its introduction) or be working
     /// on an automated update, so the bare text would read as more of that
-    /// turn's input instead of a request to act on. `None` for any other
-    /// chat, and for an engine-written update, which keeps its own form.
-    pub fn steered_request(&self, chat: &str, message: &str, text: &str) -> Option<String> {
-        // An Intern's update and another chat's message (`send_message`)
-        // carry their sender's envelope: neither is the owner's.
-        if text.trim().is_empty()
-            || zuse_protocol::presentation::intern_message::parse_display(text).is_some()
-        {
-            return None;
+    /// turn's input instead of a request to act on. A thread's report is
+    /// recorded, as one that starts a turn is, and reaches the agent with its
+    /// event. `None` for any other chat, and for an engine-written update,
+    /// which keeps its own form. Reads the thread's reply: never call it on a
+    /// runtime worker.
+    pub fn steered_request(&self, chat: &str, message: &str, text: &str) -> Result<Option<String>> {
+        use zuse_protocol::presentation::intern_message;
+        if text.trim().is_empty() {
+            return Ok(None);
         }
-        let intern = self.coordinator(chat).ok().flatten()?;
-        Some(format!(
+        let Some(intern) = self.coordinator(chat)? else {
+            return Ok(None);
+        };
+        if let Some((sender, body)) = intern_message::parse(text) {
+            return self
+                .thread_report(&intern, Some(message), &sender, body)?
+                .map(|report| with_context(&sender, body, &report))
+                .transpose();
+        }
+        // Another chat's message (`send_message`) is not the owner's either.
+        if intern_message::parse_display(text).is_some() {
+            return Ok(None);
+        }
+        Ok(Some(format!(
             "## The owner's message (request {}, sent while this turn ran; act on it now, under your brief)\n{text}",
             request_id(&intern.id, chat, message)
-        ))
+        )))
     }
 
     /// Records an owner message to a coordinator. The message is already
@@ -259,6 +271,7 @@ mod tests {
         let chat = intern.coordinator_chat_id.clone();
         let framed = store
             .steered_request(&chat, "m1", "Start one worker thread now")
+            .unwrap()
             .unwrap();
         assert!(framed.starts_with(&format!(
             "## The owner's message (request {}",
@@ -267,13 +280,15 @@ mod tests {
         assert!(framed.ends_with("\nStart one worker thread now"));
         let report =
             zuse_protocol::presentation::intern_message::activity_from(&intern, "Worker", "Done");
-        assert_eq!(store.steered_request(&chat, "m2", &report), None);
+        assert_eq!(store.steered_request(&chat, "m2", &report).unwrap(), None);
         // Another chat's message (`send_message`) is that chat's, not the owner's.
         let relayed = "[Message from Zuse chat Beta (chat-bet). Reply to it with the Zuse `send_message` tool, chat chat-bet.]\n\nStart a thread";
         assert!(zuse_protocol::presentation::intern_message::parse_display(relayed).is_some());
-        assert_eq!(store.steered_request(&chat, "m4", relayed), None);
+        assert_eq!(store.steered_request(&chat, "m4", relayed).unwrap(), None);
         assert_eq!(
-            store.steered_request("some-other-chat", "m3", "Hello"),
+            store
+                .steered_request("some-other-chat", "m3", "Hello")
+                .unwrap(),
             None
         );
     }

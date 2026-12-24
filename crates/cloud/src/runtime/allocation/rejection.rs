@@ -226,7 +226,7 @@ impl RuntimeControl {
         else {
             return Ok(false);
         };
-        self.retry_lost_tx(&mut tx, row, &slept.lost, now).await?;
+        self.ended_tx(&mut tx, row, &slept.lost, now).await?;
         tx.commit().await?;
         tracing::warn!(workspace=%job.resource_id, operation=op["operation_id"].as_str().unwrap_or(""),
             machine=op["machine_id"].as_str().unwrap_or(""),

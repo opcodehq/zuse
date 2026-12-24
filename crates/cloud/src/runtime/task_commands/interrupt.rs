@@ -38,17 +38,12 @@ impl RuntimeControl {
         if prelease {
             // The workspace lock excludes the real runtime lease transaction;
             // both receipts are compared as a final proof that effects never began.
-            if transitions::cancel_tx(
-                tx,
-                id,
-                transitions::Unsent::Stopped { command: &command },
-                now,
-            )
-            .await?
-                != 1
-            {
+            let stopped = transitions::Unsent::Stopped { command: &command };
+            let ended = transitions::cancel_tx(tx, id, stopped, now).await?;
+            if ended.is_empty() {
                 return Err(error("cloud_task_interrupt_target_changed"));
             }
+            self.ended_tx(tx, row, &ended, now).await?;
         }
         Ok(Some(BoundInterrupt {
             command_id: command,
