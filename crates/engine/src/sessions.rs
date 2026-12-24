@@ -236,6 +236,9 @@ struct RunHandle {
     /// is unambiguously before the stop (cancelled with it) or after it
     /// (re-dispatched to a fresh runtime — never lost).
     retiring: Arc<std::sync::atomic::AtomicBool>,
+    /// The engine puts another runtime in its place for the next message.
+    /// Nobody stopped it: what it was handed and did not read still runs.
+    replaced: std::sync::atomic::AtomicBool,
     /// The shutdown carries this run's open question: the run ends without
     /// settling its turn, so the question stays open (see
     /// [`SessionsEngine::end_carried_run`]).
@@ -2335,7 +2338,7 @@ impl SessionsEngine {
             // Mailbox closed (runtime mid-teardown / non-steering harness) or
             // the routed run died with the message reclaimed, or the launch
             // configuration changed: replace the runtime.
-            self.terminate(chat_id).await?;
+            self.end_runtime(chat_id, None, true).await?;
         }
 
         // A Stop sent after this message cancelled it while it was on its
@@ -2609,6 +2612,7 @@ impl SessionsEngine {
                 routed_steers: Arc::new(Mutex::new(std::collections::VecDeque::new())),
                 fork_history_sent: fork_history_sent.clone(),
                 retiring: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                replaced: std::sync::atomic::AtomicBool::new(false),
                 carried: carried.clone(),
                 alive_at: Arc::new(std::sync::atomic::AtomicI64::new(now_ms())),
                 parked_seq: parked_seq.clone(),
@@ -2935,7 +2939,7 @@ impl SessionsEngine {
     /// falls between them.
     fn stop_if_cancelled(&self, chat_id: &str, message: &str) {
         if self.take_cancelled_message(chat_id, message)
-            && self.signal_stop(chat_id, Some(message)).is_none()
+            && self.signal_stop(chat_id, Some(message), false).is_none()
         {
             // That run is gone already: the message is on its way again.
             self.cancel_sent_messages(chat_id, vec![message.to_owned()]);
@@ -3063,7 +3067,7 @@ impl SessionsEngine {
     /// streaming entry stamped `aborted`; this waits (bounded) for that
     /// settlement. Background work the runtime held dies with it.
     pub async fn terminate(&self, chat_id: &str) -> Result<bool, EngineError> {
-        self.terminate_matching(chat_id, None).await
+        self.end_runtime(chat_id, None, false).await
     }
 
     /// An authority-bound Stop cannot migrate onto a newer turn while waiting
@@ -3074,7 +3078,7 @@ impl SessionsEngine {
         message: &str,
     ) -> Result<bool, EngineError> {
         self.cancel_sent_messages(chat_id, vec![message.to_owned()]);
-        let stopped = self.terminate_matching(chat_id, Some(message)).await?;
+        let stopped = self.end_runtime(chat_id, Some(message), false).await?;
         let stopped = self.end_carried_question(chat_id, |kept| kept.is_of(message))? || stopped;
         if stopped {
             // Its turn is over: nothing is on its way any more.
@@ -3083,10 +3087,11 @@ impl SessionsEngine {
         Ok(stopped)
     }
 
-    async fn terminate_matching(
+    async fn end_runtime(
         &self,
         chat_id: &str,
         message: Option<&str>,
+        replace: bool,
     ) -> Result<bool, EngineError> {
         // Only the update's own shutdown keeps a turn resumable; anything
         // else ending it, like the user pressing Stop, is final.
@@ -3097,7 +3102,7 @@ impl SessionsEngine {
         {
             self.inner.journal.clear_update_restart(chat_id);
         }
-        let Some(cancel) = self.signal_stop(chat_id, message) else {
+        let Some(cancel) = self.signal_stop(chat_id, message, replace) else {
             return Ok(false);
         };
         // The run task appends Done + stamps `aborted`.
@@ -3106,8 +3111,14 @@ impl SessionsEngine {
     }
 
     /// Tell the chat's live run to stop, if it is `message`'s (any, without
-    /// one). Returns what [`run_ended`] waits on.
-    fn signal_stop(&self, chat_id: &str, message: Option<&str>) -> Option<watch::Sender<bool>> {
+    /// one). Returns what [`run_ended`] waits on. `replace`: only to put another
+    /// runtime in its place, which a Stop before or after overrules.
+    fn signal_stop(
+        &self,
+        chat_id: &str,
+        message: Option<&str>,
+        replace: bool,
+    ) -> Option<watch::Sender<bool>> {
         let (token, cancel, pending) = {
             let runs = lock(&self.inner.runs);
             runs.get(chat_id)
@@ -3128,9 +3139,14 @@ impl SessionsEngine {
                 })
                 .map(|h| {
                     let _order = lock(&h.routed_steers);
-                    h.retiring.store(true, std::sync::atomic::Ordering::Release);
+                    use std::sync::atomic::Ordering::{AcqRel, Acquire, Release};
+                    let ending = h.retiring.swap(true, AcqRel);
+                    let replaced = replace && (!ending || h.replaced.load(Acquire));
+                    h.replaced.store(replaced, Release);
                     h.website_turn.cancel();
-                    h.turn.cancel_steers();
+                    if !replaced {
+                        h.turn.cancel_steers();
+                    }
                     (
                         h.interrupt_token.clone(),
                         h.cancel.clone(),
@@ -3902,18 +3918,20 @@ impl Inner {
         let mut runs = lock(&self.runs);
         // Read together with the run's end, because a Stop may come, or a
         // message be handed over, just then.
-        let (mut next, retiring) = runs
+        let (mut next, by_stop) = runs
             .get(chat)
             .filter(|run| run.run_id == run_id)
             .map(|run| {
                 let steers = std::mem::take(&mut *lock(&run.routed_steers));
-                (Vec::from(steers), run.retiring.load(Acquire))
+                let stopped =
+                    (interrupted || run.retiring.load(Acquire)) && !run.replaced.load(Acquire);
+                (Vec::from(steers), stopped)
             })
             .unwrap_or_default();
         let (mut stopped, mut asleep) = (vec![], vec![]);
         if self.shutting_down.load(Acquire) {
             next.clear();
-        } else if interrupted || retiring {
+        } else if by_stop {
             // A Stop cancels the messages it found waiting; one accepted after
             // it began is still the user's next message and must run.
             (next, stopped) = next.into_iter().partition(|steer| steer.after_stop);

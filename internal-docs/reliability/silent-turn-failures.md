@@ -65,8 +65,9 @@ waits behind a turn that will never end.
 8. **"I have it" was taken for an end.** The engine forgot a message on the
    agent's receipt, though only a boundary or a turn's end says what became
    of it. Three other ways out of a run (no start, and the two retries after a
-   crash) dropped the messages waiting in it, and two hand-overs at once could
-   swap their order.
+   crash) dropped the messages waiting in it, two hand-overs at once could
+   swap their order, and a run the engine replaced counted as stopped by a
+   person, so what it had not read was cancelled.
 
 ## Fixes that worked / fixes that didn't
 
@@ -94,7 +95,7 @@ None yet. Fix shape (owned by a separate PR, not #1046):
 | SILENT-9 | When an agent answers a setup step and exits, its answer is what the user sees, not that it exited. | `crates/providers/src/acp/mod.rs` `a_setup_reply_is_read_though_the_agent_already_exited` | ADDED |
 | SILENT-10 | A chat says it works before the agent gets the message, so the question the agent asks next, or the end of its turn, is never hidden behind "working". | `crates/engine/tests/chat_runtime.rs` `a_chat_says_it_works_before_the_agent_gets_the_message` | ADDED |
 | SILENT-11 | A tool call cut off by a Stop, a shutdown or a crash never holds a chat: the next message runs, the agent reads exactly one result saying the outcome is unknown, and the call is not run again by itself. | `crates/engine/src/native_harness/tests.rs` `a_stop_during_a_wait_leaves_the_chat_usable` (and the same for a command, a file edit, a shutdown and a crash), `a_stop_on_an_open_question_leaves_a_chat_usable`, `a_stop_on_an_open_question_leaves_an_intern_usable`; `crates/harness/tests/runtime.rs` `a_message_after_a_stop_runs_and_the_cut_off_call_never_does_again`, `every_call_behind_a_cut_off_one_is_answered_in_order_and_none_runs`, `a_child_with_a_cut_off_call_goes_on_and_its_parent_answers`, `a_conversation_a_released_version_left_stuck_goes_on_with_the_next_message` | ADDED |
-| SILENT-12 | A message that waits when a turn fails runs next, in the order it was sent, and is given to the model once, or it is reported as not run. It never stays taken with nobody working on it. Only a Stop, a sleep and the engine's own shutdown start nothing; the first two say so. | `crates/engine/src/native_harness/tests.rs` `messages_waiting_when_a_turn_fails_run_next`, `messages_waiting_when_two_turns_fail_run_next`; `crates/engine/tests/failed_turn_waiting.rs` `messages_waiting_when_a_program_fails_run_next`, `messages_waiting_when_a_program_does_not_start_run_next`, `messages_waiting_when_a_program_crashes_run_after_its_second_attempt`, `a_message_an_agent_took_before_its_turn_failed_is_reported` | ADDED |
+| SILENT-12 | A message that waits when a turn fails runs next, in the order it was sent, and is given to the model once, or it is reported as not run. It never stays taken with nobody working on it. Only a Stop, a sleep and the engine's own shutdown start nothing; the first two say so. | `crates/engine/src/native_harness/tests.rs` `messages_waiting_when_a_turn_fails_run_next`, `messages_waiting_when_two_turns_fail_run_next`; `crates/engine/tests/failed_turn_waiting.rs` `messages_waiting_when_a_program_fails_run_next`, `messages_waiting_when_a_program_does_not_start_run_next`, `messages_waiting_when_a_program_crashes_run_after_its_second_attempt`, `a_message_an_agent_took_before_its_turn_failed_is_reported`, `a_message_a_replaced_program_did_not_read_runs_next` | ADDED |
 
 ## Before you touch turn start, harness model lookup or cloud admission, read this
 

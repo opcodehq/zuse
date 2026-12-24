@@ -52,6 +52,9 @@ enum End {
     NotStarted,
     /// Its process died before it said a word; the engine tries once more.
     Crashed,
+    /// It answered, was handed the second message, and stopped listening: the
+    /// engine puts another run in its place for the third.
+    Deaf,
 }
 /// An agent whose first run fails. The next answer each message.
 struct Failing {
@@ -120,8 +123,14 @@ impl Harness for Failing {
                 session_id: "session".into(),
                 assistant_message_id: "reply".into(),
             });
-            if !first {
+            if !first || end == End::Deaf {
                 say(done(DoneStatus::Completed, None));
+            }
+            if first && end == End::Deaf {
+                controls.steering.recv().await;
+                drop(controls.steering);
+                release.notify_one();
+                return controls.interrupt.cancelled().await;
             }
             loop {
                 tokio::select! {
@@ -320,6 +329,9 @@ async fn fail_first(end: End) -> (Vec<Vec<State>>, Vec<String>) {
             rig.until("asked", || !asked.lock().unwrap().is_empty())
                 .await;
         }
+        if message == "2" && end == End::Deaf {
+            release.notified().await;
+        }
     }
     tokio::time::sleep(Duration::from_millis(200)).await;
     release.notify_one();
@@ -354,4 +366,11 @@ async fn messages_waiting_when_a_program_crashes_run_after_its_second_attempt() 
     let (ends, asked) = fail_first(End::Crashed).await;
     assert_eq!(ends, [[State::Completed]; 3]);
     assert_eq!(asked, ["1", "1", "2", "3"]);
+}
+/// Replacing a run is no Stop: nobody cancelled what it was handed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_a_replaced_program_did_not_read_runs_next() {
+    let (ends, asked) = fail_first(End::Deaf).await;
+    assert_eq!(ends, [[State::Completed]; 3]);
+    assert_eq!(asked, ["1", "2", "3"]);
 }
