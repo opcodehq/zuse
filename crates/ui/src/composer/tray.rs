@@ -742,7 +742,8 @@ pub(crate) fn tray_quiet_action(
         .child(label)
 }
 
-/// Shared by the composer tray and a cloud window that has no composer yet.
+/// A window opened on a sleeping cloud computer, before anything of it is
+/// loaded. Never shown for a chat.
 pub(crate) fn sleeping_computer_row(
     state: &Entity<crate::state::AppState>,
     cx: &App,
