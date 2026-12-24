@@ -3073,6 +3073,9 @@ for line in sys.stdin:
         sender: Option<tokio::task::JoinHandle<()>>,
         /// While set, the runtime gets no answer to an acknowledgement.
         withheld_acks: Arc<std::sync::atomic::AtomicBool>,
+        /// While set, the server hears nothing of how messages go.
+        progress_refused: Arc<std::sync::atomic::AtomicBool>,
+        refusals: Arc<AtomicUsize>,
     }
     impl GuestApi {
         /// Send a message the way an app does: the server accepts it.
@@ -3430,7 +3433,11 @@ for line in sys.stdin:
             let withheld_acks = fail_first.clone();
             let projection_lost_ack = Arc::new(std::sync::atomic::AtomicBool::new(projections));
             let quiesced_lost_ack = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let progress_refused = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let refusals = Arc::new(AtomicUsize::new(0));
             let app = app.layer(axum::middleware::from_fn({
+                let progress_refused = progress_refused.clone();
+                let refusals = refusals.clone();
                 let release = lost_ack_release.clone();
                 let quiesced_lost_ack = quiesced_lost_ack.clone();
                 move |request: Request<Body>, next: axum::middleware::Next| {
@@ -3438,7 +3445,16 @@ for line in sys.stdin:
                     let fail = fail_first.clone();
                     let projection_lost_ack = projection_lost_ack.clone();
                     let quiesced_lost_ack = quiesced_lost_ack.clone();
+                    let progress_refused = progress_refused.clone();
+                    let refusals = refusals.clone();
                     async move {
+                        if request.uri().path().ends_with("/runtime/commands/progress")
+                            && progress_refused.load(Ordering::SeqCst)
+                        {
+                            use axum::response::IntoResponse;
+                            refusals.fetch_add(1, Ordering::SeqCst);
+                            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+                        }
                         if let Some(path) = std::env::var_os("ZUSE_CLOUD_TEST_HTTP_TRACE") {
                             use std::io::Write;
                             if request.uri().path().starts_with("/v1/cloud/workspaces/") {
@@ -3543,6 +3559,8 @@ for line in sys.stdin:
                 quiesced_lost_ack,
                 sender,
                 withheld_acks,
+                progress_refused,
+                refusals,
             }
         }
         async fn finish(self) {
@@ -3692,7 +3710,8 @@ for line in sys.stdin:
         api.finish().await;
     }
     /// Answers every message with the reply the runtime's own test agent gives,
-    /// and writes down what it was asked ([`asked_of_agent`]).
+    /// and writes down what it was asked ([`asked_of_agent`]). The first time
+    /// it is asked something with "never answered" in it, it works on.
     const STAND_IN_AGENT: &str = r#"#!/usr/bin/env python3
 import json,sys
 if '--version' in sys.argv:
@@ -3702,7 +3721,10 @@ for line in sys.stdin:
  if m.get('type')=='control_request':
   print(json.dumps({'type':'control_response','response':{'subtype':'success','request_id':m['request_id'],'response':{'models':[{'value':'fixture','displayName':'Fixture'}],'commands':[]}}}),flush=True)
  elif m.get('type')=='user':
-  with open(sys.argv[0]+'.asked','a') as f: f.write(json.dumps(m)+'\n')
+  with open(sys.argv[0]+'.asked','a+') as f:
+   f.seek(0); again='never answered' in f.read(); f.write(json.dumps(m)+'\n')
+  if 'never answered' in line and not again:
+   sys.stdin.read(); sys.exit(0)
   reply='Cloud runtime fixture reply'
   print(json.dumps({'type':'stream_event','event':{'type':'content_block_delta','delta':{'type':'text_delta','text':reply}}}),flush=True)
   print(json.dumps({'type':'result','subtype':'success','result':reply,'usage':{'input_tokens':1,'output_tokens':1},'session_id':'fixture-agent-session'}),flush=True)
@@ -4039,6 +4061,77 @@ for line in sys.stdin:
             );
         }
         drop(db);
+        api.finish().await;
+    }
+    /// The agent works on a message when its computer's program dies, and the
+    /// server never heard that the turn started. The agent is not asked again
+    /// by itself: a person's work would be done twice.
+    #[tokio::test]
+    #[ignore = "requires isolated PostgreSQL and ZUSE_CLOUD_TEST_GUEST_BIN"]
+    async fn rust_cloud_turn_lost_before_the_server_heard_of_it_is_asked_once() {
+        const TEXT: &str = "A turn that is never answered";
+        let api = GuestApi::start_with_projections().await;
+        let temporary = tempfile::tempdir().unwrap();
+        let directory = temporary.path().join("runtime");
+        let checkout = temporary.path().join("checkout");
+        std::fs::create_dir(&checkout).unwrap();
+        let boot = temporary.path().join("boot");
+        std::fs::write(&boot, "packaged-guest-boot").unwrap();
+        let log = temporary.path().join("guest.log");
+        let mut child = guest_command(&api, &directory, &checkout, Some(&boot), &log)
+            .spawn()
+            .unwrap();
+        api.first_message_done(&log).await;
+        // A runtime that says so asks its agent only once the server took the
+        // start. The released ones before it ask at once.
+        let waits: bool = sqlx::query_scalar("SELECT COALESCE(request_config#>'{runtimeBootstrapReceipt,capabilities}' ? $1,false) FROM api_cloud_workspaces WHERE workspace_id='ws-bob'")
+            .bind(zuse_protocol::cloud_task_commands::MESSAGE_LIFECYCLE_CAPABILITY)
+            .fetch_one(&api.pool)
+            .await
+            .unwrap();
+        let already = usize::from(!waits);
+        api.progress_refused.store(true, Ordering::SeqCst);
+        api.send("session-bob", "never-heard-of", TEXT).await;
+        let given = tokio::time::timeout(Duration::from_secs(20), async {
+            while api.refusals.load(Ordering::SeqCst) == 0
+                || asked_of_agent(&directory, TEXT) < already
+            {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await;
+        assert!(given.is_ok(), "{}", api.message_state(&log).await);
+        child.start_kill().unwrap();
+        child.wait().await.unwrap();
+        assert_eq!(asked_of_agent(&directory, TEXT), already);
+        api.progress_refused.store(false, Ordering::SeqCst);
+
+        let mut child = guest_command(&api, &directory, &checkout, None, &log)
+            .spawn()
+            .unwrap();
+        let mut record = Value::Null;
+        let over = tokio::time::timeout(Duration::from_secs(30), async {
+            while !["finished", "interrupted", "failed"]
+                .contains(&record["state"].as_str().unwrap_or_default())
+            {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                record = api.record("never-heard-of").await;
+            }
+        })
+        .await;
+        assert!(over.is_ok(), "{}", api.message_state(&log).await);
+        assert_eq!(asked_of_agent(&directory, TEXT), 1, "{record}");
+        assert_eq!(record["attempt"], 1, "{record}");
+        if waits {
+            assert_eq!(record["state"], "finished", "{record}");
+        } else {
+            assert_eq!(record["state"], "interrupted", "{record}");
+            assert_eq!(record["canRetry"], true, "{record}");
+            api.retry("never-heard-of").await;
+            api.becomes("never-heard-of", "finished", 2, &log).await;
+            assert_eq!(asked_of_agent(&directory, TEXT), 2);
+        }
+        stop_guest(&mut child).await;
         api.finish().await;
     }
     fn rusqlite_for_acceptance(path: &std::path::Path) -> rusqlite::Connection {
