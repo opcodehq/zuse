@@ -1262,7 +1262,7 @@ mod control_tests {
             assert_eq!(replies.recv().await.unwrap().data, b"ok");
             drop(replies);
 
-            // INF-15: a reader that goes away in the middle of its reply (a
+            // INF-24: a reader that goes away in the middle of its reply (a
             // Stop) is told to the server, by the request's id. The one above
             // had its whole reply, so nothing is said about it.
             let mut replies = crate::cloud_inference::request(workspace, zuse_protocol::cloud_gateway::InferenceRequest {
