@@ -289,8 +289,15 @@ class SenderSuiteTests(private val name: String, private val killAfter: Int) {
                     ?: log().array("requests").firstOrNull { it.text("route") == "submit" && "\"text\":\"$text\"" in it.text("body").orEmpty() }?.text("messageId")
             id != null
         }
-        sent[step.text("label")!!] = Sent(id!!, workspace, session, text, files)
-        assertEquals("", model.draft)
+        val message = Sent(id!!, workspace, session, text, files)
+        sent[step.text("label")!!] = message
+        // Its text left the composer, or is back there because the server has already refused it.
+        if (model.draft.isNotEmpty()) {
+            assertEquals(text, model.draft)
+            until("is a draft because it was refused") { row(message).let { it == null || it.refusal != null } }
+            assertTrue("${step.text("label")} is a draft and at the server", log().array("accepted").none { it.text("messageId") == id })
+            assertTrue("${step.text("label")} is a draft and nothing refused it", requests("submit") > 0)
+        }
     }
 
     /** The draft a message became is changed and sent: a new message with the files the draft has, none uploaded again. */
