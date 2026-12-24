@@ -120,6 +120,31 @@ impl RuntimeControl {
             .await
     }
 
+    /// Those apps are refused the steer of a waiting message with files,
+    /// whether or not a turn runs: they then offer to send it now.
+    pub(super) async fn steer_with_files_tx(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        row: &Value,
+        request: &wire::Request,
+    ) -> Result<(), ApiError> {
+        let wire::Action::SteerNow {
+            queue_id, revision, ..
+        } = &request.action
+        else {
+            return Ok(());
+        };
+        let waiting: Option<Value> = sqlx::query_scalar("SELECT to_jsonb(q) FROM zuse_rust_task_command_queue q WHERE workspace_id=$1 AND session_id=$2 AND queue_id=$3 AND state='queued' AND revision=$4")
+            .bind(required(row, "workspace_id")?).bind(&request.session_id).bind(queue_id).bind(revision).fetch_optional(&mut **tx).await?;
+        if let Some(waiting) = waiting {
+            let input = self.open_queue_input(row, &request.session_id, &waiting)?;
+            if !input.attachments.is_empty() || !input.computer_files.is_empty() {
+                return Err(error(super::super::task_commands::STEER_WITH_FILES));
+            }
+        }
+        Ok(())
+    }
+
     /// Those apps review a lost message before they send past it: the notice
     /// closes, as a dismissal does.
     pub(in crate::runtime) async fn review_unknown_tx(

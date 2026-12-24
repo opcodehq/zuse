@@ -508,7 +508,7 @@ impl RuntimeControl {
                     .await?
             }
             wire::Action::SendNow { .. } | wire::Action::SteerNow { .. } => {
-                self.send_waiting_tx(tx, row, access, request, origin, now)
+                self.send_waiting_tx(tx, row, access, request, origin, named, now)
                     .await?
             }
             wire::Action::Retry { .. } => self.retry_message_tx(tx, row, request, now).await?,

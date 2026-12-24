@@ -207,7 +207,7 @@ impl RuntimeControl {
         let changed = || error("cloud_task_queue_changed");
         let action = match &act.verb {
             Verb::Cancel if waiting => Some(wire::Action::Delete {
-                queue_id,
+                queue_id: queue_id.clone(),
                 revision,
                 lease_id: None,
             }),
@@ -243,7 +243,7 @@ impl RuntimeControl {
                     return Err(changed());
                 }
                 Some(wire::Action::Edit {
-                    queue_id,
+                    queue_id: queue_id.clone(),
                     revision,
                     // It keeps the settings it was sent with.
                     input: (**content).clone().into_input(None),
@@ -252,14 +252,14 @@ impl RuntimeControl {
             }
             Verb::Move { .. } if waiting && !seen => return Err(changed()),
             Verb::Move { to_index } if waiting => Some(wire::Action::Move {
-                queue_id,
+                queue_id: queue_id.clone(),
                 revision,
                 to_index: *to_index,
             }),
-            Verb::SendNow if waiting => Some(wire::Action::SendNow { queue_id, revision }),
-            Verb::JoinTurn if waiting => Some(wire::Action::SteerNow {
+            // Neither ever stops the running turn.
+            Verb::SendNow | Verb::JoinTurn if waiting => Some(wire::Action::SteerNow {
                 explicit: true,
-                queue_id,
+                queue_id: queue_id.clone(),
                 revision,
                 based_on: None,
             }),
@@ -272,15 +272,15 @@ impl RuntimeControl {
                 action,
                 wake: wire::WakePolicy::PreserveSleep,
             };
-            // A savepoint: a message that can't join the turn stays the next
-            // one, with nothing of the try left behind.
-            let mut attempt = sqlx::Acquire::begin(&mut **tx).await?;
             if stored["edit_lease_hash"].is_string() {
                 // A released app is editing it. The act wins: that app's
                 // finish is refused by the lease it no longer has.
                 sqlx::query("UPDATE zuse_rust_task_command_queue SET edit_lease_hash=NULL,edit_actor_id=NULL,edit_device_id=NULL,edit_instance_id=NULL,edit_expires_at=NULL WHERE workspace_id=$1 AND session_id=$2 AND message_id=$3")
-                    .bind(id).bind(session).bind(message).execute(&mut *attempt).await?;
+                    .bind(id).bind(session).bind(message).execute(&mut **tx).await?;
             }
+            // A savepoint: a message that can't join the turn leaves nothing
+            // of the try behind.
+            let mut attempt = sqlx::Acquire::begin(&mut **tx).await?;
             match self
                 .task_command_submit_tx(
                     &mut attempt,
@@ -295,10 +295,13 @@ impl RuntimeControl {
             {
                 Ok(_) => attempt.commit().await?,
                 Err(refused)
-                    if act.verb == Verb::JoinTurn
+                    if matches!(act.verb, Verb::SendNow | Verb::JoinTurn)
                         && refused.code.starts_with("cloud_task_steer_") =>
                 {
                     attempt.rollback().await?;
+                    // The act is not kept as done: sent again, it tries again.
+                    self.send_next_tx(tx, row, sender, session, &queue_id, now)
+                        .await?;
                 }
                 Err(refused) => return Err(refused),
             }
