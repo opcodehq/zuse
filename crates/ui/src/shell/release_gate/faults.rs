@@ -231,6 +231,105 @@ pub(super) fn told(record: &Option<MessageRecord>) -> String {
     }
 }
 
+/// Flow 26: a message is sent while the agent is busy with one long step, and
+/// Stop is pressed before the agent has read it. That message ends as stopped,
+/// with Retry; the two sent after the Stop run, in order; nothing runs twice.
+pub(super) fn stop_with_a_message_waiting(gate: &mut Gate) -> Result<(), String> {
+    on_chat(gate, None, |gate, _| {
+        let nonce = team_intern::nonce();
+        let [first, waits, next, last] =
+            ["long", "waits", "next", "last"].map(|name| format!("{name}{nonce}"));
+        const COMMAND: &str = "sleep 120";
+        gate.send(&format!(
+            "{first}: Run the shell command `{COMMAND}`, and read no message before it ends."
+        ))?;
+        gate.running(COMMAND)?;
+        gate.watch(7);
+        gate.send(&format!("{waits}: reply with the single word: early"))?;
+        gate.watch(4);
+        let (record, queue) = (gate.record(&waits), gate.queue());
+        gate.note(format!(
+            "before Stop, the waiting message: {}; queue {queue:?}",
+            told(&record)
+        ));
+        let (read_early, _) = gate.prompts(&waits)?;
+        gate.expect(
+            "the agent had not read the waiting message before Stop",
+            read_early == 0,
+            format!("{read_early} requests"),
+        )?;
+        let shell = gate.shell.clone();
+        gate.cx.update(|_, cx| {
+            let composer = shell.read(cx).conversation_composer(cx);
+            composer.update(cx, |composer, cx| composer.interrupt_selected(cx));
+        });
+        gate.note("pressed Stop");
+        gate.watch(2);
+        gate.send(&format!("{next}: reply with the single word: onwards"))?;
+        gate.watch(3);
+        gate.send(&format!("{last}: reply with the single word: again"))?;
+        gate.note("sent two more messages");
+        for (tag, word) in [(&next, "onwards"), (&last, "again")] {
+            let answered = gate.wait_beside_outcome(
+                "both messages sent after Stop are answered",
+                Duration::from_secs(90),
+                |gate| {
+                    gate.reply_to(Reply {
+                        to: tag,
+                        says: word,
+                    })
+                    .map(drop)
+                },
+            );
+            if let Err(failure) = answered {
+                for tag in [&first, &waits, &next, &last] {
+                    let record = gate.record(tag);
+                    gate.note(format!("{tag}: {}", told(&record)));
+                }
+                return Err(failure);
+            }
+        }
+        gate.wait_beside_outcome(
+            "the waiting message ended as stopped, with Retry",
+            Duration::from_secs(30),
+            |gate| match gate.record(&waits) {
+                Some(record)
+                    if record.can_retry
+                        && matches!(
+                            record.state,
+                            MessageState::Cancelled | MessageState::Interrupted
+                        ) =>
+                {
+                    Ok(())
+                }
+                seen => Err(told(&seen)),
+            },
+        )?;
+        gate.watch(10);
+        let ran = [&first, &waits, &next, &last].map(|tag| gate.prompts(tag).map(|seen| seen.0));
+        gate.expect(
+            "the stopped answer, and each message sent after Stop, went to the model once, and the waiting one never",
+            ran == [Ok(1), Ok(0), Ok(1), Ok(1)],
+            format!("{ran:?}"),
+        )?;
+        let shown: Vec<usize> = gate
+            .sent()
+            .iter()
+            .filter_map(|sent| {
+                [&next, &last]
+                    .iter()
+                    .position(|tag| sent.text.contains(*tag))
+            })
+            .collect();
+        gate.expect(
+            "the first message after Stop ran first, and each shows once",
+            shown == [0, 1],
+            format!("{shown:?}"),
+        )?;
+        gate.clean("the messages after Stop")
+    })
+}
+
 /// Run `body` with a new cloud chat in front (on `model`, or the automatic
 /// pick) and its computer, then delete the computer, keeping the body's
 /// failure first.

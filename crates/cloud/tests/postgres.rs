@@ -4078,6 +4078,8 @@ for line in sys.stdin:
             include_str!("../migrations/0026_task_command_admission.sql"),
             include_str!("../migrations/0034_runtime_releases.sql"),
             include_str!("../migrations/0036_harness_bundles.sql"),
+            zuse_cloud::runtime::messages::MIGRATION,
+            include_str!("../migrations/0118_message_events.sql"),
         ] {
             sqlx::raw_sql(migration).execute(&api.pool).await.unwrap();
         }
@@ -4136,6 +4138,11 @@ for line in sys.stdin:
         for (id, payload) in [
             ("run", run),
             ("steer", steer),
+            // Nobody asked this; a runtime that can read the answer still takes it.
+            (
+                "answer",
+                json!({"kind":"respondInput","requestId":"nobody-asked","answers":[{"questionId":"place","labels":["Here"]}]}),
+            ),
             ("interrupt", json!({"kind":"interrupt"})),
         ] {
             let request = json!({"commandId":id,"sessionId":"session-bob","action":{"type":"submit","messageId":format!("message-{id}"),"payload":payload}});
@@ -4170,6 +4177,7 @@ for line in sys.stdin:
                     Some("cloud_command_agent_not_installed".to_owned())
                 ),
                 ("steer", "applied".to_owned(), None),
+                ("answer", "applied".to_owned(), None),
                 ("interrupt", "applied".to_owned(), None),
             ],
             "{}",

@@ -26,6 +26,8 @@ is decided here from the message alone, first match wins:
   NAP_SECONDS, then runs Y. Any other command runs for real, after the owner
   allows it when the run asks before acting; a request to "report the output"
   is answered with it;
+- "run the shell command `sleep N`, and read no message before it ends": as
+  above, but a message that arrives waits the whole time;
 - "single word: X": the reply is X, followed by the model that answered and
   any "code word" the message or a steered one asked for;
 - anything else: the fixture's reply.
@@ -388,7 +390,7 @@ class Cli:
         elif update and (token := re.search(r"gate-worker-[0-9a-f]+", said)):
             reply = f"The thread reported: {token.group()}"
         elif self.tools and not update and (command := re.search(r"[Rr]un the shell command `([^`]+)`", said)):
-            steered, output = self.shell(command.group(1), taken)
+            steered, output = self.shell(command.group(1), taken, "read no message" not in said)
             if "report the output" in said:
                 reply = f"Status: done. The output is: {output}"
         # Everything without a complete answer is answered, the oldest first.
@@ -448,7 +450,7 @@ class Cli:
         why = " ".join(block.get("text", "") for block in result.get("content", []))
         return f"That could not be done. {why}"
 
-    def shell(self, command, taken):
+    def shell(self, command, taken, looks_up=True):
         """Run `command` as the shell tool; returns the messages steered in
         while it ran, and its output."""
         tool_input = {"command": command, "description": "Scripted shell call"}
@@ -462,7 +464,7 @@ class Cli:
         output = ""
         if nap:
             seconds, command = float(nap.group(1)), nap.group(2)
-            self.wait(lambda: bool(self.waiting), min(seconds, NAP_SECONDS) if command else seconds)
+            self.wait(lambda: looks_up and bool(self.waiting), min(seconds, NAP_SECONDS) if command else seconds)
         if command:
             ran = subprocess.run(command, shell=True, capture_output=True, text=True, timeout=120)
             output = (ran.stdout + ran.stderr).strip()
