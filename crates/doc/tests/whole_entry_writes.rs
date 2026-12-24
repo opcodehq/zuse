@@ -93,6 +93,105 @@ fn a_concurrent_reader_only_meets_whole_messages() {
     assert_eq!(seen, ROUNDS * 2);
 }
 
+/// A review round's row changes after it was written. Doing so while another
+/// thread writes a message must not publish that message's first half.
+#[test]
+fn updating_a_review_round_leaves_another_threads_message_whole() {
+    let doc = Arc::new(SessionDoc::init("chat").unwrap());
+    let row = |id: &str, part: MessagePart| SessionMessageEntry {
+        id: id.into(),
+        role: MessageRole::System,
+        parts: vec![part],
+        created_at: 1,
+        device_id: "device".into(),
+        status: Some(MessageStatus::Complete),
+        continuation_of: None,
+        duration_ms: None,
+    };
+    let round = |round: u32| zuse_protocol::review_loop::ReviewRound {
+        round,
+        max_rounds: 5,
+        reviewer: zuse_protocol::review_loop::Reviewer {
+            harness: zuse_protocol::HarnessId::Codex,
+            model: None,
+            reasoning: None,
+        },
+        reviewer_chat_id: "reviewer".into(),
+        state: zuse_protocol::review_loop::ReviewState::Reviewing,
+        findings: round,
+        notes: 0,
+        detail: None,
+    };
+    doc.push_message(&row(
+        "review",
+        MessagePart::Review {
+            id: "r0".into(),
+            review: round(0),
+        },
+    ))
+    .unwrap();
+
+    // What subscribers, the database and sync are given, applied as they would.
+    let published = Arc::new(Mutex::new(Vec::new()));
+    let updates = published.clone();
+    let _subscription = doc.doc().subscribe_local_update(Box::new(move |update| {
+        updates.lock().unwrap().push(update.clone());
+        true
+    }));
+    let before = doc.export_snapshot().unwrap();
+    let writers: Vec<std::thread::JoinHandle<()>> = vec![
+        {
+            let doc = doc.clone();
+            std::thread::spawn(move || {
+                for n in 0..ROUNDS {
+                    doc.push_message(&SessionMessageEntry {
+                        id: format!("whole-{n}"),
+                        role: MessageRole::User,
+                        parts: vec![text("t0", "first line"), text("t1", "second line")],
+                        created_at: 1,
+                        device_id: "device".into(),
+                        status: Some(MessageStatus::Complete),
+                        continuation_of: None,
+                        duration_ms: None,
+                    })
+                    .unwrap();
+                }
+            })
+        },
+        {
+            let doc = doc.clone();
+            std::thread::spawn(move || {
+                for n in 1..=ROUNDS as u32 {
+                    assert!(doc.update_review("review", &round(n)).unwrap());
+                }
+            })
+        },
+    ];
+    let whole = |entries: Vec<SessionMessageEntry>| {
+        for entry in entries {
+            assert!(entry.status.is_some(), "{} has no status", entry.id);
+            if entry.id.starts_with("whole-") {
+                assert_eq!(entry.parts.len(), 2, "{} lost parts", entry.id);
+            }
+        }
+    };
+    while !writers.iter().all(|writer| writer.is_finished()) {
+        whole(doc.read_entries().unwrap());
+    }
+    for writer in writers {
+        writer.join().unwrap();
+    }
+    whole(doc.read_entries().unwrap());
+    let copy = SessionDoc::from_doc(loro::LoroDoc::new());
+    copy.doc().import(&before).unwrap();
+    let published = published.lock().unwrap();
+    assert_eq!(published.len(), ROUNDS * 2, "one update for each write");
+    for update in published.iter() {
+        copy.doc().import(update).unwrap();
+        whole(copy.read_entries().unwrap());
+    }
+}
+
 /// A change callback stores the change in a database. The transcript upload
 /// reads the document inside a transaction on that same database, so a reader
 /// that waits for a callback leaves each waiting for the other, and the store

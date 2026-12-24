@@ -961,6 +961,7 @@ impl SessionDoc {
         review: &zuse_protocol::review_loop::ReviewRound,
     ) -> Result<bool, DocError> {
         use loro::{Container, ValueOrContainer};
+        let writing = self.writing();
         let messages = self.doc.get_list("messages");
         for i in (0..messages.len()).rev() {
             let Some(ValueOrContainer::Container(Container::Map(entry))) = messages.get(i) else {
@@ -983,7 +984,7 @@ impl SessionDoc {
                 "review",
                 loro_value_from_json(&serde_json::to_value(review)?),
             )?;
-            self.doc.commit();
+            self.commit(writing);
             return Ok(true);
         }
         Ok(false)
