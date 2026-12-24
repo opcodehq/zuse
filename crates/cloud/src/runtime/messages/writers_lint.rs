@@ -166,12 +166,17 @@ fn each_message_transition_has_exactly_one_writer() {
         (
             "queue",
             "queued",
-            &["carried_back_tx", "retry_tx", "waiting_tx"],
+            &["carried_back_tx", "retry_tx", "taken_back_tx", "waiting_tx"],
         ),
         (
             "queue",
             "claimed",
-            &["self_started_tx", "sent_at_once_tx", "sent_tx"],
+            &[
+                "self_started_tx",
+                "sent_at_once_tx",
+                "sent_tx",
+                "started_after_all_tx",
+            ],
         ),
         ("queue", "carried", &["carry_tx"]),
         (
@@ -180,13 +185,23 @@ fn each_message_transition_has_exactly_one_writer() {
             &["carried_away_tx", "deleted_tx", "remove_tx", "tombstone_tx"],
         ),
         ("execution", "queued", &["attempt_tx"]),
-        ("execution", "cancelled", &["cancel_tx", "deleted_tx"]),
-        // The computer's answer and its reports carry the state they name; a
+        (
+            "execution",
+            "cancelled",
+            &[
+                "cancel_tx",
+                "deleted_tx",
+                "started_after_all_tx",
+                "taken_back_tx",
+            ],
+        ),
+        // The computer's answer and its reports carry the state they name, what a
+        // Stop ended depends on whether it was pressed for it, and a
         // turn it started itself begins where it says it is.
         (
             "execution",
             "?",
-            &["delivered_tx", "report_tx", "self_started_tx"],
+            &["delivered_tx", "dropped_tx", "report_tx", "self_started_tx"],
         ),
         ("execution", "outcome-unknown", &["INTERRUPTED"]),
         ("execution", "failed", &["lost_tx", "unsendable_tx"]),
@@ -229,7 +244,8 @@ fn the_check_sees_writes_and_ignores_reads() {
 /// leaves an Intern waiting for good for a thread that is over.
 #[test]
 fn whoever_ends_an_attempt_tells_its_intern() {
-    const ENDS: [&str; 6] = [
+    const ENDS: [&str; 7] = [
+        "dropped_tx(",
         "lost_tx(",
         "unsendable_tx(",
         "cancel_tx(",

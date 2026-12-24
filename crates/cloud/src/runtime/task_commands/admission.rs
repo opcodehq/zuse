@@ -961,11 +961,21 @@ impl RuntimeControl {
             interrupt::Stops::Over
         };
         let pause_queue = pause_queue_on_interrupt && !matches!(stops, interrupt::Stops::Over);
+        let taken_back = pause_queue && !matches!(stops, interrupt::Stops::Waiting);
         let interrupt = match stops {
             interrupt::Stops::This(bound) => Some(bound),
             _ => None,
         };
         if pause_queue {
+            // A moving conversation took along what waited; nothing is left
+            // to wait here.
+            if taken_back
+                && crate::runtime::handoff::fence_tx(tx, id, session, now)
+                    .await?
+                    .is_none()
+            {
+                transitions::taken_back_tx(tx, id, session, now).await?;
+            }
             let changed=sqlx::query("UPDATE zuse_rust_task_command_sessions SET queue_paused=true WHERE workspace_id=$1 AND session_id=$2 AND NOT queue_paused").bind(id).bind(session).execute(&mut **tx).await?;
             if changed.rows_affected() > 0 {
                 sqlx::query("INSERT INTO zuse_rust_account_event_outbox(owner_id,kind,resource_id,workspace_id,payload,created_at) VALUES($1,'task-command-queue',$2,$3,'{\"commandAdmissionVersion\":2,\"paused\":true}'::jsonb,$4)").bind(owner).bind(session).bind(id).bind(now).execute(&mut **tx).await?;

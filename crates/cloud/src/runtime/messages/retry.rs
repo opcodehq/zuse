@@ -28,10 +28,19 @@ const KEEPS: &str = "messageRedeliveryGeneration";
 /// Whether an attempt that ended with this code may have done part of its work.
 fn cut_off(cause: Option<&str>) -> bool {
     use FailureClass::*;
+    if cause == Some(transitions::UNSENT) {
+        return false;
+    }
     !matches!(
         FailureClass::from_error_code(cause),
-        Some(NotStarted | ModelCapacity | CliModelUnsupported | AuthFailed | UnsupportedInput)
-            | None
+        Some(
+            NotStarted
+                | ModelCapacity
+                | CliModelUnsupported
+                | AuthFailed
+                | UnsupportedInput
+                | Stopped
+        ) | None
     )
 }
 
@@ -138,7 +147,10 @@ impl RuntimeControl {
     ) -> Result<SentAs, ApiError> {
         let id = required(message, "message_id")?;
         let attempt = message["attempt"].as_i64().unwrap_or(1);
-        let known = attempt <= 1 || self.retries_messages(workspace);
+        // One a Stop took back no computer has seen: it keeps its id.
+        let known = attempt <= 1
+            || self.retries_messages(workspace)
+            || message["retry_cause"] == transitions::UNSENT;
         Ok(SentAs {
             message_id: if known {
                 id.to_owned()
@@ -300,6 +312,8 @@ mod tests {
             Some("not_started"),
             Some("auth_failed"),
             Some("model_capacity"),
+            Some(transitions::STOPPED),
+            Some(transitions::UNSENT),
             None,
         ] {
             assert!(!cut_off(cause), "{cause:?}");

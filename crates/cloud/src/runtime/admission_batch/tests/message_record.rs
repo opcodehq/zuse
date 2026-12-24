@@ -1107,7 +1107,9 @@ async fn a_message_another_one_joined_ends_with_their_turn() {
             assert!(!record.notice_open, "{message}");
             assert_eq!(record.turn_id.as_deref(), Some("reply-3"));
         }
-        assert_eq!(waiting(&f).await, Vec::<String>::new());
+        // No computer had the third yet: the Stop took it back.
+        let left: &[&str] = if stopped { &["third"] } else { &[] };
+        assert_eq!(waiting(&f).await, left);
         f.close().await;
     }
 }

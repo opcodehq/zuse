@@ -223,6 +223,10 @@ impl RuntimeControl {
                     .await?)
             && !(matches!(payload, Payload::Run { .. })
                 && self.joining_tx(tx, row, &request.session_id).await?)
+            && !(matches!(payload, Payload::Steer { .. })
+                && self
+                    .turn_stops_tx(tx, required(row, "workspace_id")?, &request.session_id)
+                    .await?)
         {
             // A savepoint: a computer that can't take it, or can't wake,
             // leaves nothing behind but the waiting message below.

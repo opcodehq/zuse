@@ -17,6 +17,9 @@ pub(super) enum Stops {
     This(BoundInterrupt),
     /// Nothing runs: the queue is paused all the same.
     Nothing,
+    /// A message that waited is cancelled, and the queue is paused. What runs
+    /// goes on, with what was sent into it.
+    Waiting,
     /// The message it names is over: it changes nothing.
     Over,
 }
@@ -37,7 +40,7 @@ impl RuntimeControl {
                 .cancel_waiting_tx(tx, row, access, session, message, now)
                 .await?
         {
-            return Ok(Stops::Nothing);
+            return Ok(Stops::Waiting);
         }
         // Its latest attempt; none for one that never got that far.
         let named: Option<Option<String>> = match named {

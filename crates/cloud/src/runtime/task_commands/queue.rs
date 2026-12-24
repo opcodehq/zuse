@@ -609,6 +609,11 @@ impl RuntimeControl {
                             return Err(error("cloud_task_steer_turn_required"));
                         }
                     }
+                    if current.is_some() && self.turn_stops_tx(tx, id, session).await? {
+                        // Whatever joins a turn that is being stopped is lost
+                        // with it: this one is the next turn.
+                        return Err(error("cloud_task_steer_turn_changed"));
+                    }
                     if let Some(turn) = current {
                         // A steer is only its text.
                         if !input.attachments.is_empty() || !input.computer_files.is_empty() {

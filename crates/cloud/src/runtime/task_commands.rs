@@ -19,6 +19,7 @@ mod queue;
 pub(in crate::runtime) use queue::STEER_WITH_FILES;
 mod read;
 mod sessions;
+mod stopped;
 pub(in crate::runtime) use sessions::{launch_config, launch_sandbox, session_config};
 mod usage_resume;
 pub(in crate::runtime) mod validation;

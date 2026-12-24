@@ -35,7 +35,7 @@ pub(super) static FRONT: std::sync::LazyLock<String> = std::sync::LazyLock::new(
 /// The command a waiting message's attempt is sealed as. A pass repeated over
 /// the same attempt names the same command, a retry the next one. An id too
 /// long to carry the attempt is shortened to its digest.
-pub(super) fn attempt_id(message: &str, attempt: i64) -> String {
+pub(in crate::runtime) fn attempt_id(message: &str, attempt: i64) -> String {
     let id = format!("{message}:{attempt}");
     if id.len() <= 512 {
         id
