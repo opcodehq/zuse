@@ -163,7 +163,7 @@ final class PhoneWalk: XCTestCase {
   private var folder: URL { URL(fileURLWithPath: environment["SCREENS"] ?? "/tmp") }
   @MainActor private lazy var app = XCUIApplication()
 
-  @MainActor private func open(fresh: Bool = false) throws {
+  @MainActor private func start() throws {
     guard let account = environment["ACCOUNT"], let api = environment["API"] else {
       throw XCTSkip("Only the scratch workflow runs this.")
     }
@@ -187,7 +187,7 @@ final class PhoneWalk: XCTestCase {
     try? (before + line).write(to: file, atomically: true, encoding: .utf8)
   }
   private func pause(_ seconds: Double) { Thread.sleep(forTimeInterval: seconds) }
-  @MainActor private func any(_ words: String) -> XCUIElement {
+  @MainActor private func text(_ words: String) -> XCUIElement {
     app.descendants(matching: .any).matching(
       NSPredicate(format: "label CONTAINS[c] %@ OR value CONTAINS[c] %@", words, words)
     ).firstMatch
@@ -224,7 +224,7 @@ final class PhoneWalk: XCTestCase {
     let end = Date().addingTimeInterval(seconds)
     var pictures = 0
     while Date() < end {
-      if any(word).exists {
+      if self.text(word).exists {
         shot(name + "-replied")
         return result(name + " is answered", true)
       }
@@ -247,28 +247,28 @@ final class PhoneWalk: XCTestCase {
   }
   @MainActor private func chat(_ title: String, _ name: String) {
     let found = row(title)
-    let text = app.staticTexts[title].firstMatch
-    tap(found.waitForExistence(timeout: 25) ? found : text, "the chat")
+    let label = app.staticTexts[title].firstMatch
+    tap(found.waitForExistence(timeout: 25) ? found : label, "the chat")
     pause(4)
     shot(name)
   }
   /// The chat this run made, by the title the server gives it now.
   @MainActor private func mine() throws {
-    try open()
+    try start()
     chat(environment["CHAT"] ?? "zz phone", "chat")
   }
 
   // MARK: Against the stand-in: one chat for each state
 
   @MainActor func testStandin() throws {
-    try open()
+    try start()
     _ = row("Never ran").waitForExistence(timeout: 30)
     shot("home")
     chat("Fix the login redirect", "chat")
     write("Please also check the sign-up page.", "asleep")
     pause(6)
     shot("asleep-after-6s")
-    try open()
+    try start()
     chat("Never ran", "never-ran")
     app.swipeUp()
     shot("never-ran-end")
@@ -278,17 +278,17 @@ final class PhoneWalk: XCTestCase {
     tap(app.buttons["Retry"].firstMatch, "Retry")
     pause(3)
     shot("never-ran-retried")
-    try open()
+    try start()
     chat("Needs credits", "credits")
     result("nothing thinks under it", !app.staticTexts["Thinking…"].exists)
-    try open()
+    try start()
     chat("Audit the sitemap", "intern-headers")
-    result("no header is shown", !any("[Message from").exists)
-    try open()
+    result("no header is shown", !self.text("[Message from").exists)
+    try start()
     chat("Waiting messages", "queue")
     tap(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Queued: '")).firstMatch, "a queued message")
     shot("queue-row-tapped")
-    try open()
+    try start()
     chat("Model not offered", "kept")
     tap(app.textViews["chat-composer"].firstMatch, "the composer")
     tap(app.buttons["model-picker"].firstMatch, "the model button")
@@ -298,14 +298,14 @@ final class PhoneWalk: XCTestCase {
     write("Use the smaller model for this one.", "kept")
     pause(5)
     shot("kept-note")
-    try open()
+    try start()
     chat("Cloud out of order", "outage")
     write("Does this get through?", "outage")
     pause(12)
     shot("outage-after-12s")
   }
   @MainActor func testStandinDeleted() throws {
-    try open()
+    try start()
     chat("Computer deleted", "deleted-before")
     // The workflow takes the computer away 20 seconds after this file appears.
     try Data().write(to: folder.appendingPathComponent("take-away"))
@@ -320,7 +320,7 @@ final class PhoneWalk: XCTestCase {
   // MARK: Staging
 
   @MainActor func testStaging01New() throws {
-    try open()
+    try start()
     let ask = app.buttons["ask-anything"].firstMatch
     result("the chat list opens", ask.waitForExistence(timeout: 40))
     pause(5)
@@ -452,10 +452,10 @@ final class PhoneWalk: XCTestCase {
   @MainActor func testStaging09Reopen() throws {
     app.terminate()
     try mine()
-    result("the chat still has its last reply", any("esroh").exists || any("neerg").exists)
+    result("the chat still has its last reply", self.text("esroh").exists || self.text("neerg").exists)
   }
   @MainActor func testStaging10Sleep() throws {
-    try open()
+    try start()
     let title = environment["CHAT"] ?? "zz phone"
     let mine = row(title)
     guard mine.waitForExistence(timeout: 30) else { return result("the chat is in the list", false) }
@@ -492,14 +492,14 @@ final class PhoneWalk: XCTestCase {
     tap(app.buttons["create-intern"].firstMatch, "create")
     pause(25)
     shot("intern-created")
-    let made = any("zz phone intern two")
+    let made = self.text("zz phone intern two")
     if made.exists, made.isHittable { made.tap() }
     let card = app.buttons["Answer agent questions"].firstMatch
     result("the Intern asks its first question", card.waitForExistence(timeout: 60))
     shot("intern-chat")
   }
   @MainActor func testStaging13SignOut() throws {
-    try open()
+    try start()
     tap(app.tabBars.buttons["More"].firstMatch, "More")
     tap(app.descendants(matching: .any)["more-account"].firstMatch, "the account")
     app.swipeUp()
