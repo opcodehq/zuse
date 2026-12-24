@@ -4,18 +4,21 @@ mod review;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
+    collections::HashMap,
     ffi::{OsStr, OsString},
     io::{Read, Write},
     path::{Component, Path, PathBuf},
     process::Stdio,
+    sync::{Arc, LazyLock, Mutex, PoisonError, Weak},
     time::Duration,
 };
+use tokio::sync::watch;
 
 #[derive(Clone)]
 pub struct Archives {
     root: PathBuf,
     managed: PathBuf,
-    changes: std::sync::Arc<tokio::sync::watch::Sender<u64>>,
+    changes: Arc<watch::Sender<u64>>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -297,6 +300,20 @@ fn verify_tree(source: &Path, saved: &Path) -> Result<(), EngineError> {
     }
     Ok(())
 }
+/// Every `Archives` of one data directory announces on the same channel. Services
+/// are built per request, so an archive and the streams watching it rarely share one.
+fn shared_changes(data_dir: &Path) -> Arc<watch::Sender<u64>> {
+    static OPEN: LazyLock<Mutex<HashMap<PathBuf, Weak<watch::Sender<u64>>>>> =
+        LazyLock::new(Default::default);
+    let mut open = OPEN.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(changes) = open.get(data_dir).and_then(Weak::upgrade) {
+        return changes;
+    }
+    open.retain(|_, changes| changes.strong_count() > 0);
+    let changes = Arc::new(watch::channel(0).0);
+    open.insert(data_dir.to_path_buf(), Arc::downgrade(&changes));
+    changes
+}
 impl Archives {
     pub fn new(data_dir: &Path) -> Self {
         let data_dir = std::fs::canonicalize(data_dir).unwrap_or_else(|_| {
@@ -309,9 +326,9 @@ impl Archives {
             }
         });
         Self {
+            changes: shared_changes(&data_dir),
             root: data_dir.join("archives"),
             managed: data_dir.join("managed-worktrees"),
-            changes: std::sync::Arc::new(tokio::sync::watch::channel(0).0),
         }
     }
     fn record_path(&self, checkout: &Path) -> PathBuf {

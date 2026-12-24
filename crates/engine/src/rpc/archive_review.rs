@@ -26,6 +26,32 @@ impl EngineRpc {
             .map(|record| (chat, record)))
     }
 
+    /// Resolves once this target itself is archived, restored or gone, so its file
+    /// viewers reopen against the right copy. Other chats' archives don't count.
+    pub(super) fn archive_state_changed(
+        &self,
+        target: &zuse_protocol::WorkspaceTarget,
+    ) -> Result<impl Future<Output = ()> + Send + 'static, RpcError> {
+        // Held by the future: the channel lives as long as somebody watches it.
+        let archives = self.archives.clone();
+        let files = self.workspace_files.clone();
+        let target = target.clone();
+        let mut changes = archives.watch_changes();
+        let opened = files.archive_state(&target).map_err(RpcError::from)?;
+        Ok(async move {
+            let _archives = archives;
+            while changes.changed().await.is_ok() {
+                if !files
+                    .archive_state(&target)
+                    .is_ok_and(|state| state == opened)
+                {
+                    return;
+                }
+            }
+            futures::future::pending().await
+        })
+    }
+
     /// One interested archive per viewer, with immutable snapshots cached for
     /// this subscription. No filesystem watchers or checkout rehydration.
     pub(super) fn watch_archive_review(&self, chat_id: String) -> RpcReply {

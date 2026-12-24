@@ -1,6 +1,6 @@
 //! Lazy, read-only workspace views over a saved checkpoint and retained context.
 use super::*;
-use crate::archives::{Archives, CheckoutArchive};
+use crate::archives::{Archives, CheckoutArchive, Phase};
 use zuse_protocol::Chat;
 
 pub(crate) struct ArchivedWorkspace {
@@ -27,6 +27,17 @@ impl WorkspaceFiles {
                     .map_err(archive_error)
             })
             .unwrap_or(Ok(false))
+    }
+    /// What a viewer of `target` sees change when its chat is archived or restored:
+    /// whether it is read-only, and the saved copy it reads instead of the checkout.
+    pub(crate) fn archive_state(
+        &self,
+        target: &WorkspaceTarget,
+    ) -> Result<(bool, Option<(String, Phase)>), WorkspaceFilesError> {
+        let saved = self
+            .archived_target(target)?
+            .map(|archive| (archive.record.checkpoint, archive.record.phase));
+        Ok((self.target_is_archived(target)?, saved))
     }
     pub(super) fn require_active_target(
         &self,

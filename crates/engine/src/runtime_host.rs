@@ -1091,6 +1091,127 @@ mod tests {
         drop(feed);
         host.shutdown().await;
     }
+    #[tokio::test]
+    async fn a_file_watch_through_the_host_ends_only_when_its_own_chat_is_archived() {
+        use std::time::Duration;
+        /// Whether a matching frame arrives before the watch ends.
+        async fn sees(
+            frames: &mut zuse_rpc::RpcSubscription,
+            what: impl Fn(&serde_json::Value) -> bool,
+        ) -> bool {
+            tokio::time::timeout(Duration::from_secs(10), async {
+                while let Some(frame) = frames.recv().await {
+                    if what(&frame) {
+                        return true;
+                    }
+                }
+                false
+            })
+            .await
+            .expect("a matching frame or an end")
+        }
+        /// Write until reported: the first writes can precede the system's own watch.
+        async fn reports(frames: &mut zuse_rpc::RpcSubscription, file: &std::path::Path) -> bool {
+            let name = file.file_name().unwrap().to_str().unwrap();
+            let write = async {
+                for text in 0.. {
+                    std::fs::write(file, format!("{text}")).unwrap();
+                    tokio::time::sleep(Duration::from_millis(300)).await;
+                }
+            };
+            let seen = sees(frames, |frame| {
+                frame["changes"]
+                    .as_array()
+                    .is_some_and(|changes| changes.iter().any(|change| change["path"] == name))
+            });
+            tokio::select! {
+                seen = seen => seen,
+                () = write => unreachable!(),
+            }
+        }
+        let baseline = |frame: &serde_json::Value| frame["resyncRequired"] == true;
+
+        let root = tempfile::tempdir().unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let account = Account::shared(root.path()).unwrap();
+        account.fixture_install("alice");
+        let config = EngineConfig {
+            data_dir: root.path().into(),
+            edge_url: "http://127.0.0.1:1".into(),
+            edge_token: None,
+            ipc_port: 0,
+            default_harness: HarnessId::Mock,
+            org_id: None,
+            workos_client_id: Some(String::new()),
+        };
+        let auth = Engine::build_auth(&config).await;
+        let core = EngineCore::assemble_with_profile(
+            crate::EngineProfile::local(root.path()).unwrap(),
+            Arc::new(HarnessRegistry::new()),
+            HarnessId::Mock,
+            None,
+        )
+        .unwrap();
+        let runtime = EngineRuntime {
+            core,
+            host_relay: std::sync::Mutex::new(None),
+        };
+        let host = NativeRuntimeHost::new(config, auth, runtime).await.unwrap();
+        let (current, _) = host.current().await.unwrap();
+        for (chat, name) in [("watched", "watched"), ("other", "other")] {
+            let cwd = folder.path().join(name);
+            std::fs::create_dir(&cwd).unwrap();
+            current
+                .core
+                .workspace
+                .create_chat(
+                    chat,
+                    None,
+                    Some(&current.core.device_id),
+                    None,
+                    Some(cwd.to_string_lossy().into_owned()),
+                )
+                .unwrap();
+        }
+        // The host serves every request, archives included, from a new service.
+        let client = zuse_rpc::memory_client(host.clone());
+        let watch = async || {
+            client
+                .subscribe_checked(
+                    methods::WATCH_WORKSPACE_FILES,
+                    serde_json::json!({ "chatId": "watched" }),
+                )
+                .await
+                .unwrap()
+        };
+        let archive = async |chat: &str, archived: bool| {
+            client
+                .call(
+                    methods::MUTATE,
+                    serde_json::json!({ "op": "setChatArchived", "chatId": chat, "archived": archived }),
+                )
+                .await
+                .unwrap()
+        };
+
+        let mut frames = watch().await;
+        assert!(sees(&mut frames, baseline).await);
+        assert!(reports(&mut frames, &folder.path().join("watched/one.txt")).await);
+
+        archive("other", true).await;
+        archive("other", false).await;
+        assert!(reports(&mut frames, &folder.path().join("watched/two.txt")).await);
+
+        // Its own archive makes the files read-only, so the viewer reopens.
+        for archived in [true, false] {
+            archive("watched", archived).await;
+            assert!(!sees(&mut frames, |_| false).await, "the watch ends");
+            frames = watch().await;
+            assert!(sees(&mut frames, baseline).await);
+        }
+        drop(frames);
+        host.shutdown().await;
+    }
     async fn serve_profile_for_test(core: EngineCore) -> Profile {
         NativeRuntimeHost::serve_profile(EngineRuntime {
             core,

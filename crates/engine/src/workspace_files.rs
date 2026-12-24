@@ -1123,6 +1123,15 @@ fn normalize_watch_events(
         }
     }
     let mut changes: Vec<_> = changes.into_values().collect();
+    for change in &mut changes {
+        // Some systems merge a quick remove and create into one event that reads as a
+        // removal. The file on disk settles it.
+        if change.kind == WorkspaceFileChangeKind::Removed
+            && root.join(&change.path).symlink_metadata().is_ok()
+        {
+            change.kind = WorkspaceFileChangeKind::Created;
+        }
+    }
     changes.sort_by(|left, right| left.path.cmp(&right.path));
     (resync_required, changes)
 }
@@ -2778,6 +2787,36 @@ mod tests {
 
     fn no_cancel() -> AtomicBool {
         AtomicBool::new(false)
+    }
+
+    #[test]
+    fn a_removal_is_reported_only_when_the_file_is_gone() {
+        use notify::event::{CreateKind, EventKind, RemoveKind};
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("back.txt"), "rewritten").unwrap();
+        // One merged record can list the creation before the removal it followed.
+        let events = ["back.txt", "gone.txt"]
+            .into_iter()
+            .flat_map(|name| {
+                [
+                    EventKind::Create(CreateKind::File),
+                    EventKind::Remove(RemoveKind::File),
+                ]
+                .map(|kind| Ok(notify::Event::new(kind).add_path(root.path().join(name))))
+            })
+            .collect();
+        let (resync, changes) = normalize_watch_events(root.path(), events);
+        assert!(!resync);
+        assert_eq!(
+            changes
+                .iter()
+                .map(|change| (change.path.as_str(), change.kind))
+                .collect::<Vec<_>>(),
+            [
+                ("back.txt", WorkspaceFileChangeKind::Created),
+                ("gone.txt", WorkspaceFileChangeKind::Removed),
+            ]
+        );
     }
 
     #[cfg(unix)]

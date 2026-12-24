@@ -14,6 +14,7 @@
 ### Fixed
 
 - Pull requests in a GitHub stack can be merged from Zuse. If others below it are still open, Zuse names them instead of merging them too.
+- The Files tab keeps still and up to date while an agent works. Its change stream closed as soon as it opened, so the desktop app flashed "File updates interrupted" every two seconds and the web app never saw new files.
 
 ## 0.29.4 - 2026-12-23
 

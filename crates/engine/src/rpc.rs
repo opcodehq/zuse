@@ -6982,7 +6982,7 @@ impl EngineRpc {
             }
             methods::WATCH_WORKSPACE_FILES => {
                 let request: zuse_protocol::WatchWorkspaceFilesRequest = parse_params(params)?;
-                let mut phases = self.archives.watch_changes();
+                let archive_changed = self.archive_state_changed(&request.target)?;
                 if self
                     .workspace_files
                     .archived_target(&request.target)
@@ -6997,9 +6997,7 @@ impl EngineRpc {
                     .unwrap();
                     let stream = futures::stream::once(async move { initial })
                         .chain(futures::stream::pending())
-                        .take_until(async move {
-                            let _ = phases.changed().await;
-                        });
+                        .take_until(archive_changed);
                     return Ok(RpcReply::Stream(stream.boxed()));
                 }
                 let subscription = self
@@ -7012,9 +7010,7 @@ impl EngineRpc {
                     let value = serde_json::to_value(changes).ok()?;
                     Some((value, subscription))
                 })
-                .take_until(async move {
-                    let _ = phases.changed().await;
-                });
+                .take_until(archive_changed);
                 Ok(RpcReply::Stream(stream.boxed()))
             }
             methods::CREATE_WORKTREE => {
