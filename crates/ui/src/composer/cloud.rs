@@ -511,11 +511,19 @@ impl Composer {
             .as_deref()
             .map(|chat| turn_activity::Local::read(state, chat, chrono::Utc::now()))
             .unwrap_or_default();
+        let records = self.cloud_records();
+        let connected =
+            state.engine().is_some() && state.connection == crate::state::ConnectionStatus::Ready;
+        let local = if connected {
+            local
+        } else {
+            turn_activity::cloud::cut_off(local, records, &state.transcript)
+        };
         Some(turn_activity::cloud::Facts {
             local,
             outbox: self.cloud_activity(),
             refused: false,
-            records: self.cloud_records(),
+            records,
             transcript: &state.transcript,
         })
     }

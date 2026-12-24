@@ -12,73 +12,104 @@ fn root(row: &SessionMessageEntry) -> &str {
     row.continuation_of.as_deref().unwrap_or(&row.id)
 }
 
-/// Whether `saved` has `shown` as it is or further along: text only grows,
-/// and an answered question or a finished tool stays so.
-fn carries(saved: &MessagePart, shown: &MessagePart) -> bool {
+/// Whether `copy` has `part` as it is or further along: text only grows, and
+/// an answered question or a finished tool stays so.
+fn carries(copy: &MessagePart, part: &MessagePart) -> bool {
     use MessagePart::{Input, Reasoning, Text, Tool};
-    match (saved, shown) {
-        (Text { text: saved, .. }, Text { text: shown, .. })
-        | (Reasoning { text: saved, .. }, Reasoning { text: shown, .. }) => {
-            saved.starts_with(shown.as_str())
+    copy.id() == part.id()
+        && match (copy, part) {
+            (Text { text: copy, .. }, Text { text, .. })
+            | (Reasoning { text: copy, .. }, Reasoning { text, .. }) => {
+                copy.starts_with(text.as_str())
+            }
+            (Tool { resolved, .. }, Tool { resolved: true, .. })
+            | (Input { resolved, .. }, Input { resolved: true, .. }) => *resolved,
+            _ => true,
         }
-        (Tool { resolved, .. }, Tool { resolved: true, .. })
-        | (Input { resolved, .. }, Input { resolved: true, .. }) => *resolved,
-        _ => true,
-    }
 }
 
-/// Whether `saved`, a copy of the same conversation, is from before `shown`.
-/// A computer only ever adds to a conversation: messages, parts, text at a
-/// part's end. So a later copy holds everything an earlier one does, by id,
-/// and one that lacks something shown is older. `saved` may be a page of the
-/// latest messages: what `shown` has before the page's start says nothing.
-pub fn precedes_shown(saved: &[SessionMessageEntry], shown: &[SessionMessageEntry]) -> bool {
-    let Some(first) = saved.first() else {
-        return !shown.is_empty();
-    };
-    let mut held: HashMap<&str, (&SessionMessageEntry, HashMap<&str, &MessagePart>)> =
-        HashMap::new();
-    for row in saved {
-        let (_, parts) = held.entry(root(row)).or_insert((row, HashMap::new()));
-        parts.extend(row.parts.iter().map(|part| (part.id(), part)));
+/// One turn of a copy, its segments joined.
+struct Turn<'a> {
+    root: &'a str,
+    parts: Vec<&'a MessagePart>,
+    streaming: bool,
+    /// The copy starts inside this turn: earlier parts of it are not there.
+    cut: bool,
+}
+
+fn turns(rows: &[SessionMessageEntry]) -> Vec<Turn<'_>> {
+    let mut turns: Vec<Turn<'_>> = Vec::new();
+    let mut known: HashMap<&str, usize> = HashMap::new();
+    for row in rows {
+        let root = root(row);
+        let at = *known.entry(root).or_insert_with(|| {
+            turns.push(Turn {
+                root,
+                parts: Vec::new(),
+                streaming: row.status == Some(MessageStatus::Streaming),
+                cut: row.continuation_of.is_some(),
+            });
+            turns.len() - 1
+        });
+        turns[at].parts.extend(&row.parts);
     }
-    let from = match shown.iter().position(|row| root(row) == root(first)) {
-        Some(from) => from,
-        // The page starts before everything shown.
-        None if shown
-            .first()
-            .is_some_and(|row| held.contains_key(root(row))) =>
-        {
-            0
-        }
-        // Nothing in common: the conversation went on past what is shown.
-        None => return false,
-    };
-    // A page can start in the middle of a turn: that turn's earlier parts
-    // are on the page before.
-    let mid_turn = first.continuation_of.is_some();
-    shown[from..].iter().enumerate().any(|(index, row)| {
-        let Some((saved, parts)) = held.get(root(row)) else {
+    turns
+}
+
+/// Whether `other` has something `copy` lacks: a message, a part, the rest
+/// of a text, or the end of a turn.
+fn lacks(copy: &[Turn], other: &[Turn]) -> bool {
+    let known: HashMap<&str, &Turn> = copy.iter().map(|turn| (turn.root, turn)).collect();
+    other.iter().any(|turn| {
+        let Some(own) = known.get(turn.root) else {
             return true;
         };
-        let streaming = |row: &SessionMessageEntry| row.status == Some(MessageStatus::Streaming);
-        if streaming(saved) && !streaming(row) {
+        if own.streaming && !turn.streaming {
             return true;
         }
-        let skip = if index == 0 && mid_turn {
-            row.parts
-                .iter()
-                .position(|part| parts.contains_key(part.id()))
-                .unwrap_or(row.parts.len())
-        } else {
-            0
-        };
-        row.parts[skip..].iter().any(|part| {
-            parts
-                .get(part.id())
-                .is_none_or(|saved| !carries(saved, part))
-        })
+        // Every segment names its parts from the start again ("t0", "r1"),
+        // so each part is looked for before the one found last, from the
+        // end: that is where a copy that starts inside the turn has it all.
+        let mut left = own.parts.as_slice();
+        turn.parts.iter().rev().any(
+            |part| match left.iter().rposition(|own| carries(own, part)) {
+                Some(found) => {
+                    left = &left[..found];
+                    false
+                }
+                None => !(own.cut && left.is_empty()),
+            },
+        )
     })
+}
+
+/// Whether `saved`, a copy of the same conversation, is from before `shown`:
+/// it lacks something shown and has nothing that is not shown. A computer
+/// only ever adds to a conversation, so that is what an earlier copy looks
+/// like. Copies that differ in any other way are not older: the server's
+/// wins, and nothing it has that is new is ever held back.
+///
+/// `saved` may be a page of the latest messages, and so may `shown`: what
+/// one has from before the other's start says nothing.
+pub fn precedes_shown(saved: &[SessionMessageEntry], shown: &[SessionMessageEntry]) -> bool {
+    // Nothing saved yet, or a page whose newest message was too big for it.
+    if saved.is_empty() {
+        return !shown.is_empty();
+    }
+    let (saved, shown) = (turns(saved), turns(shown));
+    let start = |of: &[Turn], page: &[Turn]| {
+        let first = page.first()?.root;
+        of.iter().position(|turn| turn.root == first)
+    };
+    let (saved, shown) = if let Some(from) = start(&shown, &saved) {
+        (&saved[..], &shown[from..])
+    } else if let Some(from) = start(&saved, &shown) {
+        (&saved[from..], &shown[..])
+    } else {
+        // Nothing in common: the conversation went on past what is shown.
+        return false;
+    };
+    lacks(saved, shown) && !lacks(shown, saved)
 }
 
 pub fn merge_loaded_prefix(prior: &Head, next: &mut Head) -> bool {
@@ -197,7 +228,7 @@ mod tests {
         // Each has something the other lacks: the server's copy wins.
         let masked = [shown[0].clone(), row("b", "***", "complete")];
         assert!(!precedes_shown(&masked, &shown), "another text");
-        let other = [row("x", "x", "complete"), shown[0].clone()];
+        let other = [shown[0].clone(), row("x", "x", "complete")];
         assert!(!precedes_shown(&other, &shown), "another message");
         let mut longer = [shown[0].clone(), row("b", "tw", "complete")];
         longer[1].parts.extend(row("z", "more", "complete").parts);

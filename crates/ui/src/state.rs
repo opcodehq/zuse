@@ -4887,10 +4887,13 @@ impl AppState {
 
     /// The turn in `chat` completed (`last_completed_turn_at`, set only for
     /// a turn that finished, never for Stop or a failure) under
-    /// [`REPLY_LANDING_MS`] ago, and the chat in front shows no reply to its
-    /// newest message yet. Its working line stays until the reply is drawn
+    /// [`REPLY_LANDING_MS`] ago, and the chat in front does not have all of
+    /// its reply (`last_completed_turn` is the reply's id) nor any answer to
+    /// the newest message. Its working line stays until the reply is drawn
     /// (ZAP-48): a relayed computer's session row settles before its
     /// transcript frame lands, and the line used to vanish for seconds.
+    /// A turn whose reply is here says nothing about a message sent after
+    /// it: one that was stopped or cut off is not on its way.
     pub(crate) fn reply_landing(&self, chat: &str, now: DateTime<Utc>) -> bool {
         if self.selected_chat.as_deref() != Some(chat) {
             return false;
@@ -4904,12 +4907,16 @@ impl AppState {
         let Some(completed) = session.last_completed_turn_at else {
             return false;
         };
+        let here = self.transcript.iter().rev().any(|entry| {
+            session.last_completed_turn.as_deref() == Some(entry.id.as_str())
+                && entry.status != Some(zuse_model::MessageStatus::Streaming)
+        });
         // A host clock ahead of this one counts as just now.
         let age = now
             .signed_duration_since(completed)
             .num_milliseconds()
             .max(0);
-        age < REPLY_LANDING_MS && !reply_drawn(&self.transcript)
+        age < REPLY_LANDING_MS && !here && !reply_drawn(&self.transcript)
     }
 
     /// The newest message in `chat` (the chat in front) was sent under
