@@ -46,7 +46,6 @@ do, waits with nobody to move it, or runs twice. The delivery half of
 | 2026-12-24 | staging, message model on the branch; also in 0.29.1 to 0.29.4 | A message that joined a running turn ended the record of the message before it as `cancelled / turn-interrupted` about a second later, while its work went on. The screen looked right. Slack read it as a restarted computer and, up to this change, sent the request again. | The engine ended the first message where the agent took the second one up. A message now ends with its turn, as the turn ended (MSG-30, SLACK-27). Fast flows 11, 14 and 17 fail when a started message does not finish. |
 | 2026-12-24 | code review, before merge | A message whose computer was lost before it ran showed no text on the web and the phones, and after 64 newer messages the server's first read left it out. | The first read always has it (MSG-31); the apps show it. |
 | 2026-12-24 | staging | A chat deleted a second after its message was sent raised "message not started" 15 times. The rows of the message went with the computer; its timeline had no end. | The deletion ends the messages first (MSG-32). |
-| 2026-12-24 | CI | A question asked right after a message joined was lost when the computer shut down: the sender said "working" only after the agent had asked, so the chat no longer waited for an answer. | It is said before the agent gets the message (MSG-33). |
 
 ## Root causes
 
@@ -102,7 +101,6 @@ do, waits with nobody to move it, or runs twice. The delivery half of
 | MSG-30 | A message whose turn takes in another one ends when that turn ends, with that turn's outcome. It is cancelled only when a person stopped the turn; a Stop, a question kept across a restart and a further message work whichever of the turn's messages they name. | `crates/engine/tests/chat_runtime.rs` `a_message_another_one_joins_ends_with_their_turn`, `a_joined_turn_that_fails_fails_for_each_of_its_messages`, `a_stop_that_names_either_message_of_a_joined_turn_stops_it`, `a_question_of_a_joined_turn_is_kept_for_each_of_its_messages`; `message_record.rs` `a_message_another_one_joined_ends_with_their_turn`; the message model `steer_with_other_settings_joins_the_running_turn`; fast flows 11, 14 and 17 | ADDED |
 | MSG-31 | A message that ended without running is in no history, so its record keeps its text and the names of its files for as long as the chat exists, in every read, also when its computer is gone (`MessageRecord::settled`). | `routes.rs` `a_message_that_never_ran_keeps_its_text_and_files_as_long_as_the_chat` | ADDED |
 | MSG-32 | Deleting a computer ends its messages in the same transaction: waiting ones are removed, running ones cancelled (`computer-deleted`). None is stuck afterwards. | `timeline.rs` `deleting_a_computer_ends_its_messages` | ADDED |
-| MSG-33 | A chat says it works before the agent can take a message that joins, so the question the agent asks next, or the end of its turn, is never hidden behind it: the question stays on the row, and a restart keeps it. | `crates/engine/tests/chat_runtime.rs` `a_question_of_a_joined_turn_is_kept_for_each_of_its_messages` | ADDED |
 
 ## Before you touch X, read this
 
