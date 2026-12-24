@@ -52,6 +52,8 @@ interface Chat { records: Map<string, MessageRecord>; revision: number | null; s
 export class Outbox {
   private chats = new Map<string, Chat>();
   private lanes = new Set<string>();
+  /** Ends the wait for an answer to a message that is no longer being sent, so the next one goes at once. */
+  private over = new Map<string, () => void>();
 
   constructor(private readonly port: Port, private readonly timing = TIMING) {
     for (const row of port.load()) if (row.back !== undefined) this.handBack(row); else void this.lane(row.conversation);
@@ -72,6 +74,7 @@ export class Outbox {
   private edit(messageId: string, change: Partial<Row> | null): Row | null {
     let found: Row | null = null;
     this.port.save(this.port.load().flatMap(row => (row.messageId !== messageId ? [row] : change ? [found = { ...row, ...change }] : [])));
+    if (!change || change.back !== undefined) this.over.get(messageId)?.();
     return found;
   }
 
@@ -93,6 +96,10 @@ export class Outbox {
     } finally { this.lanes.delete(conversation); }
   }
   private async deliver(row: Row) {
+    const over = new Promise<null>(resolve => this.over.set(row.messageId, () => resolve(null)));
+    try { await Promise.race([this.attempt(row), over]); } finally { this.over.delete(row.messageId); }
+  }
+  private async attempt(row: Row) {
     const here = () => this.rows(row.conversation).some(item => item.messageId === row.messageId);
     if (!row.bytes) {
       const files = row.files.length ? await this.upload(row, here) : [];

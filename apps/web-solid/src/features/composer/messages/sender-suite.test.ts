@@ -48,6 +48,7 @@ async function run(scenario: Scenario, killAfter: number | null) {
   await post("/__fake/script", { rules: scenario.server });
   const saved = { rows: [] as Row[], drafts: new Map<string, Row>(), files: new Map<string, { name: string; bytes: number }[]>() };
   const ids = new Map<string, { id: string; conversation: string }>();
+  const slow = [...scenario.server, ...scenario.client.flatMap(step => step.server ?? [])].some(rule => (rule as { do: string }).do === "delay");
   let online = true;
   let back: (() => void)[] = [];
   let page = open("ws-1");
@@ -82,7 +83,9 @@ async function run(scenario: Scenario, killAfter: number | null) {
           return (await reply.json()) as Record<string, unknown>;
         }));
       },
-      wait: ms => (here.alive ? sleep(ms).then(() => (here.alive ? undefined : HANG)) : HANG),
+      // Only a script that makes the server slow lets an attempt run out. Anywhere else the server answers every
+      // request, and a clock would take a machine that stands still for a lost answer.
+      wait: ms => (here.alive && (slow || ms !== scenario.timing.attemptMs) ? sleep(ms).then(() => (here.alive ? undefined : HANG)) : HANG),
       load: () => structuredClone(saved.rows),
       save: rows => { if (here.alive) saved.rows = structuredClone(rows); },
       here: row => row.conversation.startsWith(`${workspace}/`),
@@ -130,6 +133,8 @@ async function run(scenario: Scenario, killAfter: number | null) {
         break;
       }
       case "kill": kill(); break;
+      // The machine stands still, as a busy host makes a virtual one do.
+      case "freeze": fake!.kill("SIGSTOP"); setTimeout(() => fake!.kill("SIGCONT"), step.count); break;
       case "restart": page = open(page.workspace); break;
       case "open-workspace": kill(); page = open(step.workspace!); break;
       case "offline": online = false; break;
@@ -187,3 +192,6 @@ else for (const scenario of scenarios) {
     if (scenario.killAtEachStep) for (let index = 0; index < scenario.client.length; index++) await run(scenario, index);
   });
 }
+if (binary) test("a machine that stands still for a moment is no lost answer, so the suite's exact counts hold", async () => {
+  await run({ name: "standstill", killAtEachStep: false, timing: { attemptMs: 400, backoffMs: [20, 40, 80] }, server: [], client: [{ step: "freeze", count: 1300 }, { step: "send", label: "a", text: "Message a" }, { step: "settle" }], expect: { accepted: ["a"], client: { a: "record" }, requestsExactly: { submit: 1 } } }, null);
+});

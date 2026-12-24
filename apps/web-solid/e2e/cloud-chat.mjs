@@ -448,9 +448,7 @@ try {
     await shot("21-report-opens");
     assert.equal(await page.eval("document.querySelector('button.t-report').innerText"), "Audit every page title finished · Open");
     await page.eval("document.querySelector('button.t-report').click()");
-    const selected = "import('/src/core/view.ts').then(({ view }) => view.selectedChatId)";
-    await new Promise(done => setTimeout(done, 200));
-    assert.equal(await page.eval(selected), "w1");
+    await page.waitFor("import('/src/core/view.ts').then(({ view }) => view.selectedChatId === 'w1')");
     await listed(false);
     await page.eval("import('/src/core/view.ts').then(({ openChat }) => openChat('chat1'))");
     await page.waitFor("document.querySelector('.cmp-input')");
