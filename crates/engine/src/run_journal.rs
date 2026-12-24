@@ -42,6 +42,9 @@ pub(crate) struct CarriedQuestion {
     /// The answers given so far, as the resumed turn's prompt says them.
     #[serde(default)]
     pub answered: Vec<String>,
+    /// The same answers as given, for an agent that takes them as such.
+    #[serde(default)]
+    pub answers: Vec<zuse_protocol::UserInputAnswer>,
     pub saved_at: i64,
 }
 
@@ -164,6 +167,7 @@ impl RunJournal {
         chat_id: &str,
         request_id: &str,
         answer: String,
+        answers: &[zuse_protocol::UserInputAnswer],
     ) -> Result<Option<CarriedQuestion>, JournalError> {
         let _one_at_a_time = self.lock();
         let Some(mut carried) = self.carried_question(chat_id) else {
@@ -175,6 +179,7 @@ impl RunJournal {
             return Ok(None);
         }
         carried.answered.push(answer);
+        carried.answers.extend_from_slice(answers);
         if carried.request_ids.is_empty() {
             std::fs::remove_file(self.carried_question_path(chat_id))?;
         } else {

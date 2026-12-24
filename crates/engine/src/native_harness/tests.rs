@@ -12,7 +12,7 @@ use std::{
 };
 use tokio::sync::{Notify, mpsc, oneshot};
 use zuse_harness::{Call, Message, Role, Usage};
-use zuse_protocol::{DoneStatus, McpServer, SandboxLevel};
+use zuse_protocol::{DoneStatus, McpServer, SandboxLevel, SessionStatus, UserInputAnswer};
 use zuse_providers::{SteerMessage, TurnControl};
 #[derive(Clone)]
 struct Seen {
@@ -842,6 +842,7 @@ async fn initial_delivery_replay_finds_its_journal_without_a_saved_cursor_or_att
     let identity = RunIdentity {
         chat_id: "chat-a".into(),
         message_id: "first".into(),
+        answers: vec![],
     };
     let original = request(root.path());
     let (controls, _, _) = run_controls();
@@ -934,6 +935,7 @@ async fn initial_delivery_replay_finds_its_journal_without_a_saved_cursor_or_att
             RunIdentity {
                 chat_id: "chat-a".into(),
                 message_id: "next".into(),
+                answers: vec![],
             },
         )
         .await
@@ -955,6 +957,7 @@ async fn crashed_initial_model_request_continues_its_saved_history_without_dupli
     let identity = RunIdentity {
         chat_id: "chat".into(),
         message_id: "first".into(),
+        answers: vec![],
     };
     let original = request(root.path());
     let (controls, _, _) = run_controls();
@@ -1948,4 +1951,432 @@ async fn a_stop_on_an_open_question_leaves_a_chat_usable() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_stop_on_an_open_question_leaves_an_intern_usable() {
     a_stop_closes_an_open_question(intern_request).await;
+}
+
+/// How the process that asked ends before its question is answered.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Ending {
+    /// It doesn't.
+    Never,
+    /// An update carries the question.
+    Update,
+    /// An orderly stop, as before a sleep that loses memory.
+    Shutdown,
+    /// It dies. Only on a person's own device does its question stay open.
+    Death,
+}
+fn asking(
+    root: &std::path::Path,
+    fixture: &Arc<ModelFixture>,
+    ending: Ending,
+) -> crate::EngineCore {
+    let mut native = harness(root, fixture.clone());
+    let registry = Arc::new(crate::HarnessRegistry::new());
+    let data = root.join("data");
+    let device = ending == Ending::Death;
+    let core = crate::EngineCore::assemble_with_profile(
+        if device {
+            crate::EngineProfile::local(&data).unwrap()
+        } else {
+            crate::EngineProfile::legacy_personal(&data, "owner")
+                .with_durable_command_commits()
+                .with_managed_recovery()
+        },
+        registry.clone(),
+        HarnessId::Zuse,
+        None,
+    )
+    .unwrap();
+    native.device_id = core.device_id.clone();
+    registry.register(Arc::new(native));
+    if !device {
+        core.chat_runtime.require_canonical_commands();
+    }
+    core
+}
+fn process() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .thread_stack_size(crate::RUNTIME_STACK_SIZE)
+        .enable_all()
+        .build()
+        .unwrap()
+}
+async fn until(what: &str, mut done: impl FnMut() -> bool) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    while !done() {
+        assert!(tokio::time::Instant::now() < deadline, "no {what}");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+/// One step of three calls. Only the middle one asks.
+fn asks() -> ModelOutput {
+    output(
+        "Hello! Before I start:",
+        vec![
+            call("before", "list_directory", json!({"path":"files"})),
+            call(
+                "question",
+                "request_user_input",
+                json!({"question":"Where should we start?","options":["Left","Right"]}),
+            ),
+            call("after", "read_file", json!({"path":"files/note.txt"})),
+        ],
+    )
+}
+const ISSUED: i64 = 1_700_000_000_000;
+/// A chat whose agent asked, in the process that runs now.
+struct Asked {
+    core: crate::EngineCore,
+    chat: String,
+    root: std::path::PathBuf,
+    fixture: Arc<ModelFixture>,
+}
+impl Asked {
+    /// A chat, or a new Intern opening its own conversation, asks.
+    async fn first(root: &std::path::Path, ending: Ending, intern: bool) -> Self {
+        let fixture = ModelFixture::new(vec![asks()]);
+        let core = asking(root, &fixture, ending);
+        let files = |folder: std::path::PathBuf| {
+            std::fs::create_dir_all(folder.join("files")).unwrap();
+            std::fs::write(folder.join("files/note.txt"), "a note").unwrap();
+        };
+        let chat = if intern {
+            use zuse_rpc::RpcService;
+            let mut config = crate::interns::tests::config();
+            config.home_device_id = core.device_id.clone();
+            config.worker_device_id = core.device_id.clone();
+            config.repositories.clear();
+            config.coordinator_model.harness = "zuse".into();
+            config.coordinator_model.model = Some("chatgpt/fixture".into());
+            let action = zuse_protocol::interns::InternAction::Create { config };
+            let create = crate::interns::tests::command("seo", "create", action);
+            let mut create = serde_json::to_value(create).unwrap();
+            create["introduce"] = true.into();
+            // Its folder is there before its first turn can look into it.
+            files(core.interns.workspace("seo").unwrap());
+            let service = core.rpc_service();
+            service.handle("InternCommand", create).await.unwrap();
+            core.interns.get("seo").unwrap().coordinator_chat_id
+        } else {
+            files(root.into());
+            let cwd = Some(root.to_string_lossy().into_owned());
+            core.workspace
+                .create_chat("chat", None, Some(&core.device_id), None, cwd)
+                .unwrap();
+            "chat".into()
+        };
+        let asked = Self {
+            core,
+            chat,
+            root: root.into(),
+            fixture,
+        };
+        if !intern {
+            asked.message("ask", "Help me").await;
+        }
+        until("question", || {
+            asked.question().is_some() && asked.status() == SessionStatus::AwaitingInput
+        })
+        .await;
+        asked
+    }
+    fn status(&self) -> SessionStatus {
+        let status = self.core.sessions.session_status(&self.chat);
+        status.map_or(SessionStatus::Idle, |session| session.status)
+    }
+    /// The open question's request and its own id.
+    fn question(&self) -> Option<(String, String)> {
+        let chat = self.core.chat_runtime.reopen(&self.chat).unwrap();
+        let entries = chat.doc().read_entries().unwrap();
+        entries.iter().find_map(|entry| {
+            entry.parts.iter().find_map(|part| match part {
+                zuse_doc::MessagePart::Input {
+                    request_id,
+                    questions,
+                    resolved: false,
+                    ..
+                } => Some((request_id.clone(), questions[0].id.clone())),
+                _ => None,
+            })
+        })
+    }
+    /// A command as the server's mailbox delivers it, the same each time.
+    async fn deliver(&self, id: &str, payload: Value) {
+        let entry = serde_json::from_value(json!({
+            "id": id,
+            "issuedBy": "cloud-mailbox:hmac-sha256:fixture",
+            "issuedAt": ISSUED,
+            "expiresAt": 9_007_199_254_740_991i64,
+            "status": "pending",
+            "payload": payload,
+        }))
+        .unwrap();
+        let chats = &self.core.chat_runtime;
+        chats.admit(&self.chat, entry, None).await.unwrap();
+        chats.drain(&self.chat).await.unwrap();
+    }
+    async fn message(&self, id: &str, prompt: &str) {
+        let request = RunRequest {
+            prompt: prompt.into(),
+            ..request(&self.root)
+        };
+        self.deliver(id, json!({"kind":"run","messageId":id,"request":request}))
+            .await;
+    }
+    /// The person's answer, delivered twice as after a lost receipt.
+    async fn answer(&self, labels: &[&str]) {
+        let (request, question) = self.question().expect("the question is still open");
+        let answers = if labels.is_empty() {
+            json!([])
+        } else {
+            json!([{"questionId":question,"labels":labels}])
+        };
+        let payload = json!({"kind":"respondInput","requestId":request,"answers":answers});
+        self.deliver("answer", payload.clone()).await;
+        self.deliver("answer", payload).await;
+    }
+    /// What the model is given in its `turn`th request, once that turn ended.
+    async fn given(&self, turn: usize) -> Vec<Value> {
+        until("answer from the model", || {
+            lock(&self.fixture.seen).len() > turn
+                && !self.core.chat_runtime.turn_in_flight(&self.chat)
+        })
+        .await;
+        let asked = lock(&self.fixture.seen).len();
+        assert_eq!(asked, turn + 1, "the model was asked once per turn");
+        self.request(turn)
+    }
+    fn request(&self, turn: usize) -> Vec<Value> {
+        let seen = lock(&self.fixture.seen);
+        // Each case has a folder of its own.
+        let given = json!(seen[turn].messages).to_string();
+        let root = self.root.to_string_lossy();
+        serde_json::from_str(&given.replace(&*root, "/root")).unwrap()
+    }
+}
+/// An agent asks, its process ends, and `then` goes on in the next one.
+fn asked_then(ending: Ending, intern: bool, then: impl AsyncFnOnce(Asked)) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let first = process();
+    let asked = first.block_on(Asked::first(&root, ending, intern));
+    if ending == Ending::Never {
+        return first.block_on(then(asked));
+    }
+    let carried = first.block_on(async {
+        match ending {
+            Ending::Update => {
+                let mut carried = None;
+                until("update boundary", || {
+                    carried = asked.core.chat_runtime.try_park_for_update();
+                    carried.is_some()
+                })
+                .await;
+                return carried;
+            }
+            Ending::Shutdown => asked.core.shutdown().await,
+            Ending::Death => asked.core.doc_host.flush_all(),
+            Ending::Never => unreachable!(),
+        }
+        None
+    });
+    // Every task ends where it stands, as when the process is gone.
+    first.shutdown_timeout(Duration::from_secs(1));
+    let (chat, fixture) = (asked.chat.clone(), asked.fixture.clone());
+    drop((carried, asked));
+    process().block_on(async {
+        let core = asking(&root, &fixture, ending);
+        then(Asked {
+            core,
+            chat,
+            root: root.clone(),
+            fixture,
+        })
+        .await;
+    });
+}
+/// Every result the model is given for `call`.
+fn results(given: &[Value], call: &str) -> Vec<String> {
+    let results = given.iter().filter(|message| message["role"] == "tool");
+    results
+        .flat_map(|message| message["content"].as_array().unwrap())
+        .filter(|part| part["toolCallId"] == call)
+        .map(|part| part["output"]["value"].as_str().unwrap().to_owned())
+        .collect()
+}
+/// The rest of the turn as the model is given it after the answer, which must
+/// follow all it had before.
+fn answered(ending: Ending, intern: bool, labels: &[&str]) -> Vec<Value> {
+    let mut rest = vec![];
+    asked_then(ending, intern, async |asked| {
+        let before = asked.request(0);
+        asked.answer(labels).await;
+        let given = asked.given(1).await;
+        assert_eq!(given[..before.len()], before, "{ending:?}");
+        rest = given[before.len()..].to_vec();
+        assert_eq!(asked.question(), None);
+        asked.core.shutdown().await;
+    });
+    rest
+}
+/// INVARIANT ZAP-70: a question answered after its process ended goes on as
+/// one answered at once. The model has the same conversation, with the answer
+/// as the only result of the call that asked, and no message about it. The
+/// step's other calls run as they would have.
+fn an_answer_reaches_the_agent(ending: Ending) {
+    for intern in [false, true] {
+        for labels in [&["Left"], &["Neither: the blog, please"]] {
+            let expected = answered(Ending::Never, intern, labels);
+            assert_eq!(results(&expected, "question"), *labels);
+            assert_eq!(results(&expected, "before").len(), 1);
+            assert!(results(&expected, "after")[0].contains("a note"));
+            let rest = answered(ending, intern, labels);
+            assert_eq!(rest, expected, "{ending:?}, Intern: {intern}");
+        }
+    }
+}
+#[test]
+fn an_answer_after_an_update_reaches_the_agent() {
+    an_answer_reaches_the_agent(Ending::Update);
+}
+#[test]
+fn an_answer_after_a_shutdown_reaches_the_agent() {
+    an_answer_reaches_the_agent(Ending::Shutdown);
+}
+/// After a sudden death on a person's own device the start goes on by itself,
+/// so the call that asked is already cut off. Then the answer is a message.
+#[test]
+fn an_answer_after_a_sudden_death_is_a_message_of_its_own() {
+    asked_then(Ending::Death, false, async |asked| {
+        let given = asked.given(1).await;
+        let [result] = results(&given, "question").try_into().unwrap();
+        assert!(result.contains("was cut off"), "{result}");
+        asked.answer(&["Left"]).await;
+        let given = asked.given(2).await;
+        assert_eq!(results(&given, "question"), [result]);
+        let last = given.last().unwrap();
+        assert_eq!(last["role"], "user");
+        let last = last.to_string();
+        assert!(last.contains("Where should we start?"), "{last}");
+        assert!(last.contains("Left"), "{last}");
+        assert_eq!(asked.question(), None);
+        asked.core.shutdown().await;
+    });
+}
+/// Dismissed, or passed over by a new message, the question has one neutral
+/// result, and the new message is there once.
+#[test]
+fn a_question_nobody_answers_gives_way_to_the_next_message() {
+    for ending in [Ending::Update, Ending::Shutdown] {
+        for dismissed in [true, false] {
+            asked_then(ending, false, async |asked| {
+                if dismissed {
+                    asked.answer(&[]).await;
+                    assert_eq!(asked.question(), None);
+                }
+                asked.message("next", "Do this instead").await;
+                let given = asked.given(1).await;
+                let [result] = results(&given, "question").try_into().unwrap();
+                assert!(result.contains("was cut off"), "{result}");
+                let given = serde_json::to_string(&given).unwrap();
+                assert_eq!(given.matches("Do this instead").count(), 1);
+                asked.core.shutdown().await;
+            });
+        }
+    }
+}
+/// A Stop right after the answer ends the resumed turn. The answer stays in
+/// the conversation the next message goes on with.
+#[test]
+fn a_stop_after_the_answer_ends_the_resumed_turn() {
+    asked_then(Ending::Update, false, async |asked| {
+        asked.fixture.block_root.store(true, Ordering::Release);
+        asked.answer(&["Left"]).await;
+        let wait = Duration::from_secs(20);
+        tokio::time::timeout(wait, asked.fixture.blocked.notified())
+            .await
+            .expect("the turn goes on");
+        assert!(asked.core.sessions.stop_turn(&asked.chat).await.unwrap());
+        until("stopped turn", || {
+            !asked.core.chat_runtime.turn_in_flight(&asked.chat)
+        })
+        .await;
+        asked.fixture.block_root.store(false, Ordering::Release);
+        asked.message("next", "Go on").await;
+        let given = asked.given(2).await;
+        assert_eq!(results(&given, "question"), ["Left"]);
+        asked.core.shutdown().await;
+    });
+}
+/// Another model may take over between the question and its answer. The answer
+/// counts once, also when the finished turn is started again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_answer_counts_once_and_with_another_model() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::create_dir(root.path().join("files")).unwrap();
+    std::fs::write(root.path().join("files/note.txt"), "a note").unwrap();
+    let fixture = ModelFixture::new(vec![asks()]);
+    let harness = harness(root.path(), fixture.clone());
+    let mut request = request(root.path());
+    let mut identity = RunIdentity {
+        chat_id: "chat".into(),
+        message_id: "ask".into(),
+        answers: vec![],
+    };
+    let (mut controls, _steering, _) = run_controls();
+    let (asked, mut questions) = mpsc::unbounded_channel();
+    controls.request_input = Box::new(move |questions| {
+        let (reply, answer) = oneshot::channel();
+        asked.send((questions, reply)).unwrap();
+        answer
+    });
+    let mut stream = harness
+        .run_delivery(request.clone(), controls, identity.clone())
+        .await
+        .unwrap();
+    let Some(Ok(AgentEvent::SessionStarted { session_id, .. })) = stream.next().await else {
+        panic!("no session");
+    };
+    let (questions, _reply) = questions.recv().await.unwrap();
+    drop(stream);
+    retired(&fixture).await;
+
+    identity.answers = vec![UserInputAnswer {
+        question_id: questions[0].id.clone(),
+        labels: vec!["Left".into()],
+    }];
+    request.resume = Some(session_id);
+    request.model = Some("chatgpt/next".into());
+    request.prompt = "Answering your earlier question".into();
+    for status in [DoneStatus::Completed, DoneStatus::Interrupted] {
+        let (controls, _steering, _) = run_controls();
+        let mut stream = harness
+            .run_delivery(request.clone(), controls, identity.clone())
+            .await
+            .unwrap();
+        let events = turn(&mut stream).await;
+        assert!(
+            matches!(events.last(), Some(AgentEvent::Done { status: s, .. }) if *s == status),
+            "{events:?}"
+        );
+        drop(stream);
+        if status == DoneStatus::Completed {
+            retired(&fixture).await;
+        }
+    }
+    let seen = lock(&fixture.seen);
+    assert_eq!(seen.len(), 2, "the answer started one turn");
+    assert_eq!(seen[1].model, "chatgpt/next");
+    let given: Vec<Value> = seen[1]
+        .messages
+        .iter()
+        .map(|message| serde_json::to_value(message).unwrap())
+        .collect();
+    assert_eq!(results(&given, "question"), ["Left"]);
+    assert!(
+        !serde_json::to_string(&given)
+            .unwrap()
+            .contains("earlier question")
+    );
 }

@@ -14,12 +14,12 @@ use std::{
 };
 use tokio::{io::AsyncReadExt, sync::mpsc, task::JoinHandle};
 use zuse_harness::{
-    Engine, Error, Event, Host, Image, SendOutcome,
+    Checkpoint, Engine, Error, Event, Host, Image, RecoveryDecision, SendOutcome, ToolOutput,
     native::RootStore,
     native_tools::{NativeOptions, NativeTools},
     processes::{ProcessOptions, ProcessStatus},
 };
-use zuse_protocol::{AgentEvent, DoneStatus, HarnessId, RunRequest};
+use zuse_protocol::{AgentEvent, DoneStatus, HarnessId, RunRequest, UserInputAnswer};
 use zuse_providers::{HarnessError, RunControls, RunIdentity};
 
 fn session_id(
@@ -60,6 +60,40 @@ fn session_id(
             Ok(format!("zuse:{id}"))
         }
     }
+}
+/// Gives the answers to the calls that asked, in the saved conversation, so it
+/// goes on as if its process had never ended. A question's id names its call.
+/// `false` changes nothing: one of them is not a call left open here.
+fn answer_open_calls(state: &mut Checkpoint, answers: &[UserInputAnswer]) -> bool {
+    let mut open = vec![];
+    for answer in answers {
+        let given = answer.labels.join("\n");
+        // The same answer again, as when the start is tried a second time.
+        let taken = state.tools.get(&answer.question_id);
+        if taken
+            .and_then(|call| call.output.as_ref())
+            .is_some_and(|output| matches!(&**output, ToolOutput::Text(text) if *text == given))
+        {
+            continue;
+        }
+        let asked = state.agents.iter().find_map(|agent| {
+            let id = answer
+                .question_id
+                .strip_prefix(&agent.id)?
+                .strip_prefix(':')?;
+            let call = agent.pending_calls.iter().find(|call| call.id == id)?;
+            (call.name == "request_user_input").then(|| (agent.id.clone(), id.to_owned()))
+        });
+        let Some((agent, call)) = asked else {
+            return false;
+        };
+        open.push((agent, call, ToolOutput::Text(given)));
+    }
+    open.into_iter().all(|(agent, call, output)| {
+        state
+            .resolve_unknown(&agent, &call, RecoveryDecision::RecordOutcome { output })
+            .is_ok()
+    })
 }
 async fn checkout_manifest(directory: &Path, cwd: &Path, recovered: bool) -> Result<(), Error> {
     let manifest = directory.join("checkout.json");
@@ -251,7 +285,7 @@ pub(super) async fn start(
     request.cwd = cwd.to_string_lossy().into_owned();
     let stop = controls.interrupt.child_token();
     let store = RootStore::acquire(&harness.profile, &root).map_err(failure)?;
-    let saved = store.load().map_err(failure)?;
+    let mut saved = store.load().map_err(failure)?;
     if request.resume.is_some() && saved.is_none() {
         return Err(failure(
             "The saved Zuse conversation journal is missing. Restore it before resuming.",
@@ -264,23 +298,38 @@ pub(super) async fn start(
     )
     .await
     .map_err(failure)?;
+    let answers = identity
+        .as_ref()
+        .map(|identity| identity.answers.as_slice());
+    let answers = answers.unwrap_or_default();
+    let answered = !answers.is_empty()
+        && saved
+            .as_mut()
+            .is_some_and(|state| answer_open_calls(state, answers));
+    if answered && let Some(saved) = &saved {
+        store.save(saved).map_err(failure)?;
+    }
     // An interrupted model request can continue from its durable history.
     // A completed response or a deliberate Stop must never become a new turn.
+    // So does a turn whose question is answered now. Answers that no call
+    // takes are said by the prompt, as a message of their own.
     let resuming_request = identity.as_ref().is_some_and(|identity| {
         saved.as_ref().is_some_and(|state| {
-            state
-                .consumed_notifications
-                .contains_key(&identity.message_id)
-                && state.agent(&root).is_ok_and(|agent| {
-                    agent.status == zuse_harness::Status::Running
-                        && agent.history.last().is_some_and(|message| {
-                            message.role != zuse_harness::Role::Assistant
-                                || message.has_tool_calls()
-                        })
-                })
+            state.agent(&root).is_ok_and(|agent| {
+                if !answers.is_empty() {
+                    return answered && agent.status != zuse_harness::Status::Completed;
+                }
+                state
+                    .consumed_notifications
+                    .contains_key(&identity.message_id)
+                    && agent.status == zuse_harness::Status::Running
+                    && agent.history.last().is_some_and(|message| {
+                        message.role != zuse_harness::Role::Assistant || message.has_tool_calls()
+                    })
+            })
         })
     });
-    if let Some(identity) = &identity
+    if let Some(identity) = identity.as_ref().filter(|_| answers.is_empty() || answered)
         && let Some(saved) = &saved
         && ((saved
             .consumed_notifications
@@ -315,11 +364,12 @@ pub(super) async fn start(
             Ok(event)
         })));
     }
-    let pending = identity.as_ref().is_some_and(|identity| {
-        saved
-            .as_ref()
-            .is_some_and(|state| state.notifications.contains(&identity.message_id))
-    });
+    let pending = answers.is_empty()
+        && identity.as_ref().is_some_and(|identity| {
+            saved
+                .as_ref()
+                .is_some_and(|state| state.notifications.contains(&identity.message_id))
+        });
     if pending && let Some(saved) = &saved {
         request.model = Some(saved.model.clone());
         request.reasoning = saved.reasoning.as_ref().and_then(|value| {
@@ -452,6 +502,7 @@ pub(super) async fn start(
             .then(|| {
                 identity
                     .as_ref()
+                    .filter(|identity| identity.answers.is_empty())
                     .map(|identity| identity.message_id.clone())
             })
             .flatten();

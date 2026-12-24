@@ -450,6 +450,10 @@ struct Inner {
     /// Resolvers of questions carried across this engine's shutdown, held
     /// unanswered: dropping one reads as an empty answer to the agent.
     carried_inputs: Mutex<Vec<PendingInput>>,
+    /// Per chat, the message whose turn goes on with these answers (see
+    /// [`SessionsEngine::resume_with_answers`]). Kept for a retried start; a
+    /// run of any other message replaces it.
+    resumed_answers: Mutex<HashMap<String, (String, Vec<UserInputAnswer>)>>,
     /// This computer is about to be replaced: its shutdown keeps no question
     /// (see [`SessionsEngine::end_questions_for_replacement`]).
     questions_end: std::sync::atomic::AtomicBool,
@@ -705,6 +709,7 @@ impl SessionsEngine {
                 titles: OnceLock::new(),
                 generated_images: OnceLock::new(),
                 carried_inputs: Mutex::new(Vec::new()),
+                resumed_answers: Mutex::new(HashMap::new()),
                 questions_end: std::sync::atomic::AtomicBool::new(false),
                 scratch_root: OnceLock::new(),
                 turn_listener: OnceLock::new(),
@@ -1339,6 +1344,7 @@ impl SessionsEngine {
         chat_id: &str,
         request_id: &str,
         answer: String,
+        answers: &[UserInputAnswer],
     ) -> Result<Option<crate::run_journal::CarriedQuestion>, EngineError> {
         if lock(&self.inner.runs).contains_key(chat_id) {
             return Ok(None); // a live run owns its own questions
@@ -1346,7 +1352,18 @@ impl SessionsEngine {
         Ok(self
             .inner
             .journal
-            .answer_carried_question(chat_id, request_id, answer)?)
+            .answer_carried_question(chat_id, request_id, answer, answers)?)
+    }
+
+    /// The next run of `message` goes on with these answers to what its turn
+    /// asked before its process ended.
+    pub(crate) fn resume_with_answers(
+        &self,
+        chat_id: &str,
+        message: &str,
+        answers: Vec<UserInputAnswer>,
+    ) {
+        lock(&self.inner.resumed_answers).insert(chat_id.into(), (message.into(), answers));
     }
 
     /// End a carried question nobody will answer (Stop, Dismiss, a new turn,
@@ -1495,6 +1512,7 @@ impl SessionsEngine {
             request: self.last_request(chat_id).unwrap_or(launched),
             request_ids,
             answered: Vec::new(),
+            answers: Vec::new(),
             saved_at: now_ms(),
         }))
     }
@@ -1978,12 +1996,18 @@ impl SessionsEngine {
     ) -> Result<String, EngineError> {
         let admission = self.chat_admission(chat_id).await;
         self.require_unarchived(chat_id)?;
+        let mut goes_on = false;
         if !idle {
             // A new turn takes the chat from a kept question. Forgetting it
             // silently left its card open and its turn waiting on the server.
             self.end_carried_question(chat_id, |_| true)?;
             let user_id = message_id.get_or_insert_with(new_id);
-            if let Some(interns) = self.inner.interns.get() {
+            // The built-in agent gives the answer to the call that asked and
+            // goes on with the same turn: no message of its own to prepare.
+            goes_on = request.harness.unwrap_or(harness_id) == HarnessId::Zuse
+                && !self.inner.answers_for(chat_id, user_id).is_empty()
+                && !lock(&self.inner.runs).contains_key(chat_id);
+            if !goes_on && let Some(interns) = self.inner.interns.get() {
                 let masked = self.mask_secrets(&request.prompt);
                 interns
                     .capture_request(chat_id, user_id, &masked)
@@ -2006,12 +2030,13 @@ impl SessionsEngine {
                 })
             });
         let mut turn_source = None;
-        if let Some(context) = self.inner.prompt_context.get()
+        if !goes_on
+            && let Some(context) = self.inner.prompt_context.get()
             && let Some(text) = context(chat_id)
         {
             request.prompt = format!("{text}\n\n{}", request.prompt);
         }
-        if let Some(interns) = self.inner.interns.get() {
+        if !goes_on && let Some(interns) = self.inner.interns.get() {
             let original = request.prompt.clone();
             // Preparing takes the Interns locks and may read the Drive, so
             // it never runs on a runtime worker.
@@ -4359,6 +4384,18 @@ fn note_fork_history_session(doc: &SessionDoc, carried: bool, session_id: &str) 
 }
 
 impl Inner {
+    /// The answers the run of `message` goes on with; none for any other.
+    fn answers_for(&self, chat_id: &str, message: &str) -> Vec<UserInputAnswer> {
+        let mut resumed = lock(&self.resumed_answers);
+        match resumed.get(chat_id) {
+            Some((asked, answers)) if asked == message => answers.clone(),
+            _ => {
+                resumed.remove(chat_id);
+                Vec::new()
+            }
+        }
+    }
+
     /// Enforce the global parked-runtime LRU budget (`ZUSE_MAX_PARKED_RUNTIMES`,
     /// default 1). Notifies the oldest idle runtimes beyond the cap to re-check
     /// and cleanly retire from inside their own run loop. Never touches active
@@ -5449,6 +5486,7 @@ async fn drive_run(
                             zuse_providers::RunIdentity {
                                 chat_id: chat_id.clone(),
                                 message_id: resume_state.user_message_id.clone(),
+                                answers: inner.answers_for(&chat_id, &resume_state.user_message_id),
                             },
                         )
                         .await

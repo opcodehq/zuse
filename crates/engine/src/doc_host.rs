@@ -7140,7 +7140,8 @@ impl DocHost {
                 .then_some(Outcome::Applied));
         }
         let answer = respond_input_prompt(&questions, answers);
-        let Some(carried) = sessions.take_carried_question(chat_id, request_id, answer)? else {
+        let Some(carried) = sessions.take_carried_question(chat_id, request_id, answer, answers)?
+        else {
             return Ok(None);
         };
         let mut request = carried.request;
@@ -7159,6 +7160,7 @@ impl DocHost {
         }
         let harness = self.harness_for_request(chat_id, &request);
         let message = carried.message_id;
+        sessions.resume_with_answers(chat_id, &message, carried.answers);
         let started = self
             .dispatch_with_source_context(
                 sessions,
