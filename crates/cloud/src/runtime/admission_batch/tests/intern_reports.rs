@@ -489,13 +489,10 @@ async fn a_report_that_ended_unheard_runs_again() {
                 .to_owned()
         }
     };
-    let pause = |paused: bool| {
-        sqlx::query(
-            "UPDATE zuse_rust_task_command_sessions SET queue_paused=$2 WHERE workspace_id=$1",
-        )
-        .bind(WS)
-        .bind(paused)
-        .execute(&f.pool)
+    let pause = |paused: bool, now: i64| {
+        let mut request = queue(&format!("pause-{paused}"), "");
+        request.action = w::Action::PauseQueue { paused };
+        send(&f, request, now)
     };
     let mut now = f.now;
     for (id, how) in [
@@ -523,7 +520,7 @@ async fn a_report_that_ended_unheard_runs_again() {
             drain(&f, now).await;
             let command = command(id).await;
             if id == "paused" {
-                pause(true).await.unwrap();
+                pause(true, now + 1).await.unwrap();
             }
             if how == "refused" {
                 refuse(&f, &command, now + 1).await;
@@ -574,7 +571,7 @@ async fn a_report_that_ended_unheard_runs_again() {
             let waits = record(&f, id).await;
             assert_eq!(waits.state, w::MessageState::Held);
             assert_eq!(waits.held_reason.as_deref(), Some(PAUSED_BY_PERSON));
-            pause(false).await.unwrap();
+            pause(false, now + 1).await.unwrap();
             now += 10;
         }
         drain(&f, now).await;
