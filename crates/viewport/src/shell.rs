@@ -883,6 +883,9 @@ impl WorkspaceView {
                     zuse_model::MessagePart::MessageSource { source, .. } => Some(source),
                     _ => None,
                 });
+                let unrun = self.cloud_unrun(&entry.id);
+                // The contents of its files may be gone with its Retry.
+                let named_only = unrun.is_some();
                 column()
                     .id(SharedString::from(format!("message-{}", entry.id)))
                     .group("message")
@@ -922,7 +925,7 @@ impl WorkspaceView {
                                                     .child(parsed.text.clone())))
                                             .when(attribution.is_some(), |d| d.child(crate::intern_issues::sender_footer(parsed.text.clone(), entry.created_at)))
                                             .children(parsed.attachments.iter().map(|attachment| {
-                                                if zuse_protocol::attachment_mentions::is_image_path(&attachment.path) {
+                                                if !named_only && zuse_protocol::attachment_mentions::is_image_path(&attachment.path) {
                                                     self.image_preview(&attachment.path, &attachment.name, 384., cx)
                                                 } else {
                                                     row().gap_2().px_3().py_2().rounded_lg().bg(rgb(RAISED))
@@ -1003,6 +1006,7 @@ impl WorkspaceView {
                             _ => None,
                         }),
                     )
+                    .when_some(unrun, |d, unrun| d.child(self.unrun_reason(&entry.id, unrun, cx)))
                     .when_some(self.cloud_settings_kept(&entry.id), |d, said| {
                         d.child(row().justify_end().child(label(said).text_size(px(11.)).text_color(rgb(MUTED))))
                     })

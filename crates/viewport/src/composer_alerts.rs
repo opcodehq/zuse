@@ -107,6 +107,60 @@ impl WorkspaceView {
             || self.cloud_held_notice().is_some()
             || self.cloud_read_refused().is_some()
     }
+    /// Under a message that ended and that no transcript holds: why, its
+    /// reference, and what can still be done about it.
+    pub(super) fn unrun_reason(
+        &self,
+        message: &str,
+        unrun: crate::cloud::messages::Unrun,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let blocked = self.queue_action_blocked();
+        let acts = self.queue_acts();
+        let said = format!("{}. {}", unrun.title, unrun.next);
+        let button = |name: &str, text: &'static str| {
+            control(SharedString::from(format!("{name}-{message}")), text)
+        };
+        let (retry, dismiss) = (message.to_owned(), message.to_owned());
+        column()
+            .id(SharedString::from(format!("message-ended-{message}")))
+            .role(Role::Status)
+            .items_end()
+            .gap_1()
+            .child(label(said.clone()).text_size(px(11.)))
+            .child(
+                row()
+                    .gap_2()
+                    .when(unrun.can_retry && acts, |view| {
+                        view.child(
+                            button("cloud-message-retry", "Retry")
+                                .when(blocked, |view| view.opacity(0.35))
+                                .when(!blocked, |view| {
+                                    view.on_click(cx.listener(move |this, _, _, cx| {
+                                        this.retry_cloud_message(&retry, cx)
+                                    }))
+                                }),
+                        )
+                    })
+                    .when(unrun.can_dismiss && acts, |view| {
+                        view.child(
+                            button("cloud-message-dismiss", "Dismiss")
+                                .when(blocked, |view| view.opacity(0.35))
+                                .when(!blocked, |view| {
+                                    view.on_click(cx.listener(move |this, _, _, cx| {
+                                        this.dismiss_cloud_message(&dismiss, cx)
+                                    }))
+                                }),
+                        )
+                    })
+                    .child(
+                        button("cloud-message-copy", "Copy").on_click(move |_, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(said.clone()))
+                        }),
+                    ),
+            )
+            .into_any_element()
+    }
     pub(super) fn composer_notices(&self, cx: &mut Context<Self>) -> AnyElement {
         let alert = self
             .error

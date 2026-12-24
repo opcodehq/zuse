@@ -234,11 +234,45 @@ fn on_its_way(record: &MessageRecord) -> bool {
             | MessageState::Started
     )
 }
+/// It failed or was interrupted, and somebody is still asked about it or
+/// only its record has what the person wrote.
 fn ended_badly(record: &MessageRecord) -> bool {
     matches!(
         record.state,
         MessageState::Failed | MessageState::Interrupted
-    ) && record.notice_open
+    ) && !record.settled()
+}
+/// Why it ended, in the desktop's words. Retry is only named where the
+/// server takes one.
+fn ended_words(record: &MessageRecord) -> (&'static str, &'static str) {
+    let class = record.outcome_code.as_ref().and_then(|code| {
+        serde_json::from_value::<zuse_protocol::failure_class::FailureClass>(json!(code)).ok()
+    });
+    let (ran, retry) = (record.started_at.is_some(), record.can_retry);
+    match class.and_then(|class| class.wording()) {
+        Some(known) if retry || !known.next.contains("Retry") => (known.title, known.next),
+        Some(known) => (known.title, "Send it as a new message."),
+        None if ran && retry => (
+            "The turn failed",
+            "It started and then stopped. Retry to run it again.",
+        ),
+        None if ran => (
+            "The turn failed",
+            "It started and then stopped. Send it as a new message.",
+        ),
+        None if retry => (
+            "Message didn't go through",
+            "The computer couldn't run it. Retry to send it again.",
+        ),
+        None if record.state == MessageState::Interrupted => (
+            "Couldn't confirm this message",
+            "It may have run. Check its reply.",
+        ),
+        None => (
+            "Message didn't go through",
+            "The computer couldn't run it. Send it as a new message.",
+        ),
+    }
 }
 /// What is said under a message that ended and that only its record holds.
 pub(crate) struct Unrun {
@@ -481,12 +515,15 @@ impl WorkspaceView {
                     )
             })
     }
-    /// The message that ended badly and still says so: its id, whether it
-    /// was interrupted, and whether the server takes a retry.
+    /// The message of the transcript that ended badly and still says so: its
+    /// id, whether it was interrupted, and whether the server takes a retry.
+    /// One the transcript does not hold says so where it stands
+    /// ([`Self::cloud_unrun`]).
     pub(crate) fn cloud_ended_badly(&self) -> Option<(String, bool, bool)> {
         self.cloud_records_of_selection()
             .iter()
-            .filter(|record| ended_badly(record))
+            .filter(|record| ended_badly(record) && record.notice_open)
+            .filter(|record| !self.cloud.messages.overlay.contains(&record.message_id))
             .max_by_key(|record| record.accepted_at)
             .map(|record| {
                 (
@@ -498,8 +535,24 @@ impl WorkspaceView {
     }
     /// Why `message` ended, when the transcript has no row of it.
     pub(crate) fn cloud_unrun(&self, message: &str) -> Option<Unrun> {
-        let _ = message;
-        None
+        if !self.cloud.messages.overlay.contains(message) {
+            return None;
+        }
+        let mut records = self.cloud_records_of_selection().iter();
+        let record = records.find(|record| record.message_id == message && ended_badly(record))?;
+        let (title, next) = ended_words(record);
+        let state = match record.state {
+            MessageState::Failed => "failed",
+            _ => "interrupted",
+        };
+        let code = record.outcome_code.as_deref().unwrap_or(state);
+        let tail = zuse_message_trace::reference::suffix(code, message);
+        Some(Unrun {
+            title,
+            next: format!("{next}{tail}"),
+            can_retry: record.can_retry,
+            can_dismiss: record.notice_open,
+        })
     }
     /// Why a message about to run is held, when that needs a person.
     pub(crate) fn cloud_held_notice(&self) -> Option<String> {
@@ -1014,7 +1067,8 @@ impl WorkspaceView {
                 .retain(|known| known.message_id != record.message_id);
             messages.records.push(record);
         }
-        // Only what is on its way, waits or still says how it ended is shown.
+        // Only what is on its way, waits or still says how it ended is shown,
+        // and what only its record holds.
         messages
             .records
             .retain(|record| on_its_way(record) || ended_badly(record));
@@ -1129,12 +1183,25 @@ impl WorkspaceView {
                 duration_ms: None,
             };
         let device = self.device_id.clone().unwrap_or_default();
-        let mut shown = Vec::new();
+        // A message sent before the first loaded entry belongs to the earlier
+        // ones, and is shown with them.
+        let earlier = self.transcript_state.has_more || self.cloud.older_before.is_some();
+        let first = self.messages.first().filter(|_| earlier);
+        let first = first.map(|entry| entry.created_at);
+        let (mut shown, mut ended) = (Vec::new(), Vec::new());
         for record in self.cloud_records_of_selection() {
             if queued(record) || !seen.insert(record.message_id.clone()) {
                 continue;
             }
-            shown.push(entry(
+            let rows = if ended_badly(record) {
+                if first.is_some_and(|first| record.accepted_at < first) {
+                    continue;
+                }
+                &mut ended
+            } else {
+                &mut shown
+            };
+            rows.push(entry(
                 &record.message_id,
                 &record.input.text,
                 &file_paths(record),
@@ -1163,12 +1230,26 @@ impl WorkspaceView {
                 &device,
             ));
         }
-        shown.sort_by(|a, b| {
-            a.created_at
-                .cmp(&b.created_at)
-                .then_with(|| a.id.cmp(&b.id))
-        });
-        self.cloud.messages.overlay = shown.iter().map(|entry| entry.id.clone()).collect();
+        for rows in [&mut shown, &mut ended] {
+            rows.sort_by(|a, b| {
+                a.created_at
+                    .cmp(&b.created_at)
+                    .then_with(|| a.id.cmp(&b.id))
+            });
+        }
+        let ids = shown.iter().chain(&ended).map(|entry| entry.id.clone());
+        self.cloud.messages.overlay = ids.collect();
+        // One that ended stands after everything that was there when it was
+        // sent; what is on its way comes last.
+        for entry in ended {
+            let before = |known: &SessionMessageEntry| known.created_at <= entry.created_at;
+            let at = self
+                .messages
+                .iter()
+                .rposition(before)
+                .map_or(0, |at| at + 1);
+            self.messages.insert(at, entry);
+        }
         self.messages.extend(shown);
     }
 
