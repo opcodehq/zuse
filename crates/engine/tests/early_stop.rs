@@ -441,7 +441,10 @@ async fn a_follow_up_a_stop_dropped_runs_when_it_is_sent_again() {
     runtime
         .bind_interrupt(CHAT, "stop", Some(("run-message-1", "message-1")))
         .unwrap();
-    let stop = rig.core.sessions.stop_admitted_message(CHAT, "message-1", None);
+    let stop = rig
+        .core
+        .sessions
+        .stop_admitted_message(CHAT, "message-1", None);
     stop.await.unwrap();
     assert_eq!(rig.ended("message-1").await, State::Cancelled);
     assert_eq!(rig.ended("message-2").await, State::Cancelled);
