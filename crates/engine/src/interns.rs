@@ -829,12 +829,22 @@ impl Interns {
             .optional()?)
     }
 
-    /// Adds what an Intern chat runs with to its message. `harness` is the one
-    /// the run would use when the request names none.
+    #[cfg(test)]
     pub fn prepare_request(
         &self,
         chat: &str,
         harness: zuse_protocol::HarnessId,
+        request: &mut zuse_protocol::RunRequest,
+    ) -> Result<()> {
+        self.prepare_message(chat, harness, None, request)
+    }
+    /// Adds what an Intern chat runs with to its message. `harness` is the one
+    /// the run would use when the request names none.
+    pub fn prepare_message(
+        &self,
+        chat: &str,
+        harness: zuse_protocol::HarnessId,
+        message_id: Option<&str>,
         request: &mut zuse_protocol::RunRequest,
     ) -> Result<()> {
         let attributed = zuse_protocol::presentation::intern_message::parse(&request.prompt)
@@ -889,8 +899,12 @@ impl Interns {
                 request.cwd = self.workspace(&intern.id)?.to_string_lossy().into_owned();
                 request.worktree = None;
                 request.plan = false;
-                // A worker on its own computer reported back through the server.
-                if let Some((sender, body)) = &attributed
+                // A worker on its own computer reported back through the
+                // server, which gives a report its id. The text can't tell: a
+                // thread's words and this computer's own notices look alike.
+                if message_id
+                    .is_some_and(zuse_protocol::presentation::intern_message::is_thread_report)
+                    && let Some((sender, body)) = &attributed
                     && let Some(turn) = self.take_remote_report(&intern, sender, body)?
                 {
                     request.prompt = turn;
