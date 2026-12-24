@@ -1,5 +1,6 @@
 """Every state staging can't be made to show, one chat each, against standin.py."""
-import json, time, urllib.request
+import json, os, re, sys, time, urllib.request
+import xml.etree.ElementTree as ET
 from phone import Phone, seed, b64, shell
 from standin import CHATS, HISTORY, INTERN_HISTORY
 
@@ -9,22 +10,39 @@ seed({"account": {"access_token": f"e30.{b64({'sub': 'user_test', 'email': 'ada@
       "chats": {f"w-{c}|s-{c}": INTERN_HISTORY if c == "intern" else HISTORY for c in CHATS}})
 
 
+covered, missed = [], []
+
+
+def need(what, good):
+    """A state counts only when it was seen; one that was not makes the job fail."""
+    (covered if good else missed).append(what)
+    p.say(f"{'SEEN' if good else 'NOT SEEN'}: {what}")
+    return bool(good)
+
+
+def asked(end):
+    """How many requests ending so the app has made."""
+    return len(re.findall(rf"^POST \S*{end} ", open(os.environ["SCREENS"] + "/requests.log").read(), re.M))
+
+
 def chat(title, name):
     p.close()
     p.open()
-    p.wait("Never ran", 40)
+    p.wait("Needs credits", 40)
     if not p.find(title):
         p.tap("Show ")
     p.tap(title)
     time.sleep(4)
     p.shot(name)
+    need(name + ": the chat is open", p.find("Back to chats") and p.find(title, True))
 
 
-def write(text, name, send=True):
+def write(text, name, send=True, leaves=True):
     p.tap("<field>", exact=True, last=True)
     p.type(text)
     p.shot(name + "-typed")
     if send:
+        before = asked("/messages")
         p.tap("Send message", exact=True, last=True)
         time.sleep(1)
         p.shot(name + "-just-sent")
@@ -33,6 +51,9 @@ def write(text, name, send=True):
             p.tap("Allow", exact=True)
             time.sleep(1)
             p.shot(name + "-allowed")
+        time.sleep(2)
+        if leaves:
+            need(name + ": the message left the phone", asked("/messages") > before)
 
 
 def step(what):
@@ -40,13 +61,15 @@ def step(what):
         what()
     except Exception as error:
         p.say(f"STEP FAILED {what.__name__}: {error!r}")
+        missed.append(what.__name__ + " broke off")
         p.shot("failed-" + what.__name__)
 
 
 def home():
     p.open()
-    p.wait("Never ran", 40)
+    p.wait("Needs credits", 40)
     p.shot("chats")
+    need("the chat list", p.find("Needs credits"))
 
 
 def normal():
@@ -54,32 +77,70 @@ def normal():
     write("Please also check the sign-up page.", "asleep")
     time.sleep(6)
     p.shot("asleep-after-6s")
+    need("asleep: the sent message shows", p.find("Please also check the sign-up page."))
 
 
 def neverran():
     chat("Never ran", "never-ran")
     p.swipe()
     p.shot("never-ran-end")
+    need("never ran: Retry and Dismiss show", p.find("Retry") and p.find("Dismiss"))
     p.tap("Dismiss", last=True)
     time.sleep(3)
     p.shot("never-ran-dismissed")
+    need("never ran: one was dismissed", asked("/act") == 1)
     p.tap("Retry", last=True)
     time.sleep(3)
     p.shot("never-ran-retried")
+    need("never ran: the other was tried again", asked("/act") == 2)
+
+
+def button(label):
+    """Is the button that carries this label enabled? None when it is not there."""
+    hits = p.find(label, True)
+    if not hits:
+        return None
+    x, y = (hits[-1][1][0] + hits[-1][1][2]) // 2, (hits[-1][1][1] + hits[-1][1][3]) // 2
+    text = shell("cat /sdcard/v.xml")
+    around = []
+    for node in ET.fromstring(text[text.index("<?xml"):]).iter("node"):
+        l, top, right, low = [int(n) for n in re.findall(r"\d+", node.get("bounds"))]
+        if l <= x <= right and top <= y <= low and "Button" in node.get("class", "") + node.get("className", ""):
+            around.append(((right - l) * (low - top), node.get("enabled")))
+    return min(around)[1] if around else "no button around it"
+
+
+def keyboard():
+    return "mInputShown=true" in shell("dumpsys input_method")
+
+
+def picker():
+    chat("Model not offered", "picker")
+    p.tap("<field>", exact=True, last=True)
+    p.type("Which model?")
+    time.sleep(4)
+    for open_ in (True, False):
+        if not open_:
+            p.back()
+            time.sleep(3)
+        name = "keyboard-" + ("open" if open_ else "closed")
+        if not need(name + ": as wanted", keyboard() == open_):
+            continue
+        p.say(f"{name}: button enabled = {button('Opus 5')}")
+        p.shot("picker-before-" + name)
+        p.tap("Opus 5", exact=True, last=True)
+        time.sleep(2)
+        p.shot("picker-tapped-" + name)
+        if need(name + ": one tap opens the model picker", p.find("Haiku 5")):
+            p.tap("Close models")
+            time.sleep(2)
 
 
 def kept():
     chat("Model not offered", "kept")
-    p.tap("<field>", exact=True, last=True)
-    time.sleep(4)  # the keyboard moves the button while it opens
-    p.tap("Opus 5", exact=True, last=True)
-    time.sleep(2)
-    p.shot("kept-picker")
-    p.tap("Haiku 5", last=True)
-    time.sleep(1)
-    p.shot("kept-picked")
-    if not p.find("<field>", True):
-        p.back()
+    if p.find("Which model?"):
+        p.tap("<field>", exact=True, last=True)
+        shell("input keyevent KEYCODE_MOVE_END; for i in $(seq 1 14); do input keyevent KEYCODE_DEL; done")
     write("Use the smaller model for this one.", "kept")
     time.sleep(5)
     p.shot("kept-note")
@@ -87,18 +148,23 @@ def kept():
 
 def credits():
     chat("Needs credits", "credits")
+    need("credits: the reason shows and nothing thinks", p.find("credits are needed") and not p.find("Thinking"))
 
 
 def intern():
     chat("Audit the sitemap", "intern-headers")
+    need("intern: names and no header", p.find("Release lead") and p.find("Audit titles finished") and not p.find("[Message from"))
 
 
 def queue():
+    acts = asked("/act")
     chat("Waiting messages", "queue")
     p.tap("Queued messages")
     p.shot("queue-tapped")
+    need("queue: both messages wait", len(p.find("Queued: ")) >= 2)
     p.tap("Queued: ")
     p.shot("queue-row-tapped")
+    need("queue: one was taken back", asked("/act") > acts)
 
 
 def outage():
@@ -106,12 +172,14 @@ def outage():
     write("Does this get through?", "outage")
     time.sleep(12)
     p.shot("outage-after-12s")
+    need("outage: the message still shows", p.find("Does this get through?"))
     p.close()
     p.open()
     time.sleep(3)
     p.tap("Cloud out of order", 30)
     time.sleep(4)
     p.shot("outage-reopened")
+    need("outage: it is there after opening the app again", p.find("Does this get through?"))
 
 
 def deleted():
@@ -119,12 +187,16 @@ def deleted():
     urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:28700/standin", json.dumps({"gone": True}).encode(), method="POST"))
     time.sleep(18)
     p.shot("deleted-while-open")
-    write("Are you still there?", "deleted")
+    need("deleted: the open chat says so", p.find("no longer available"))
+    write("Are you still there?", "deleted", leaves=False)
     time.sleep(5)
     p.shot("deleted-after-5s")
+    need("deleted: the words are kept and the chat still says so", p.find("Are you still there?") and p.find("no longer available"))
 
 
 shell("settings put system font_scale 1.0")
-for part in (home, normal, neverran, kept, credits, intern, queue, outage, deleted):
+for part in (home, normal, neverran, picker, kept, credits, intern, queue, outage, deleted):
     step(part)
 print("could not find:", p.problems)
+print("covered:", len(covered), "- not covered:", missed or "none")
+sys.exit(1 if missed or p.problems else 0)

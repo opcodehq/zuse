@@ -121,7 +121,7 @@ class Api(BaseHTTPRequestHandler):
                     return self.reply(404, {"reason": "conversation-unavailable", "code": "cloud_workspace_not_found"})
                 id, text = body["messageId"], body["content"]["text"]
                 more = {}
-                if chat == "kept" and (body.get("settings") or {}).get("model") not in (None, OPUS["model"]):
+                if chat == "kept":  # as if the model asked for were not offered there
                     more = {"settingsKept": "model-not-offered"}
                 if id not in RECORDS[chat]:
                     add(chat, id, "accepted", text, int(time.time() * 1000), **more)

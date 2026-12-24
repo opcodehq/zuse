@@ -8,7 +8,12 @@ p = Phone()
 PART = sys.argv[1]
 
 
+failed = []
+
+
 def result(what, good, since=None):
+    if not good:
+        failed.append(what)
     print(f"RESULT {what}: {'yes' if good else 'NO'}" + (f" after {time.time() - since:.0f}s" if since else ""), flush=True)
 
 
@@ -299,8 +304,10 @@ try:
 except Exception as error:
     # Its text could name something of the account.
     print("PART FAILED", PART, type(error).__name__)
+    failed.append(PART)
     try:
         p.shot("failed-" + PART)
     except Exception:
         pass
 print("could not find:", [w for w in p.problems if re.search(r"zz phone|^[A-Z<]", w) and not re.search(r"Opus|Sonnet|Haiku|Fable|GPT", w)])
+sys.exit(1 if failed or p.problems else 0)
