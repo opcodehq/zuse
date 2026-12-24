@@ -301,14 +301,23 @@ impl Drop for Session {
 /// Copy an app's data for the next start of it. This process still holds the
 /// stopped engine's lock, so a second start in it needs its own folder.
 fn copy_data(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
-    for entry in std::fs::read_dir(from)? {
+    let named = |path: &std::path::Path, error: std::io::Error| {
+        std::io::Error::new(error.kind(), format!("{}: {error}", path.display()))
+    };
+    for entry in std::fs::read_dir(from).map_err(|error| named(from, error))? {
         let entry = entry?;
         let (kind, to) = (entry.file_type()?, to.join(entry.file_name()));
         if kind.is_dir() {
             std::fs::create_dir_all(&to)?;
             copy_data(&entry.path(), &to)?;
         } else if kind.is_file() && !entry.file_name().to_string_lossy().ends_with(".lock") {
-            std::fs::copy(entry.path(), &to)?;
+            match std::fs::copy(entry.path(), &to) {
+                // The old engine comes up again in this process and replaces
+                // its files while they are copied: a draft renamed since the
+                // folder was listed is no data of its own.
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                copied => drop(copied.map_err(|error| named(&entry.path(), error))?),
+            }
         }
     }
     Ok(())
@@ -663,7 +672,8 @@ impl Gate<'_> {
     }
 
     /// Quit the app and open it again on the data it left: nothing of the old
-    /// one's state is in memory.
+    /// one's state is in memory. It is open again whatever went wrong on the
+    /// way, so what the flow made can still be deleted, and the failure told.
     pub(super) fn restart_app(&mut self) -> Result<(), String> {
         let state = self.state.clone();
         let engine = self.cx.update(|_, cx| state.read(cx).engine().cloned());
@@ -675,23 +685,30 @@ impl Gate<'_> {
         // one event feed from the next.
         let account = std::path::Path::new("account");
         let login = account.join("session.json");
-        std::fs::create_dir_all(data.path().join(account))
+        let moved = std::fs::create_dir_all(data.path().join(account))
             .and_then(|()| std::fs::rename(self.data.path().join(&login), data.path().join(&login)))
-            .map_err(|error| format!("moving the sign-in: {error}"))?;
-        if let Some(engine) = engine {
+            .map_err(|error| format!("moving the sign-in: {error}"));
+        let stopped = engine.map_or(Ok(()), |engine| {
             self.runtime
                 .block_on(async {
                     tokio::time::timeout(Duration::from_secs(20), engine.shutdown()).await
                 })
-                .map_err(|_| "the engine did not stop within 20 s".to_owned())?;
-        }
-        copy_data(self.data.path(), data.path())
-            .map_err(|error| format!("copying the app's data: {error}"))?;
-        self.session = Session::open(target(), &self.runtime, data.path(), target().token()?)?;
+                .map(drop)
+                .map_err(|_| "the engine did not stop within 20 s".to_owned())
+        });
+        let copied = copy_data(self.data.path(), data.path())
+            .map_err(|error| format!("copying the app's data: {error}"));
+        let signed = target()
+            .token()
+            .and_then(|token| Session::open(target(), &self.runtime, data.path(), token))
+            .map(|session| self.session = session);
         let (state, shell, cx) = open_app(next, &self.runtime, data.path());
         self.data = data;
         (self.state, self.shell, self.cx) = (state, shell, cx);
         self.note("the app was quit and opened again");
+        if let Err(error) = moved.and(stopped).and(copied).and(signed) {
+            return Err(self.failure("the app is quit and opened again on its data", &error));
+        }
         self.signed_in()
     }
 
