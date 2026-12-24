@@ -2452,6 +2452,14 @@ mod tests {
 
     /// ZAP-47. A queue failure reads as our sentence then the engine's,
     /// never one nested in the other's parentheses (2026-12-21).
+    /// The header that tells the agent who sent a message is not for people.
+    #[test]
+    fn a_row_never_shows_another_senders_header() {
+        let text = "[Message from Intern {\"internId\":\"i\",\"chatId\":\"c\",\"name\":\"Audit\"}]\n\nCheck the footer";
+        assert_eq!(super::queue_row_text(text, &[]).0, "Check the footer");
+        assert_eq!(super::queue_row_text("Typed", &[]).0, "Typed");
+    }
+
     #[test]
     fn a_queue_failure_never_nests_parentheses() {
         let shown = queue_action_failure_message(

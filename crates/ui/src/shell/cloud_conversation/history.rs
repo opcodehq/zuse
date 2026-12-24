@@ -565,6 +565,27 @@ mod tests {
         expected.extend(["running-now", "sent-later", "lost"]);
         assert_eq!(ids(&shown), expected);
     }
+    /// A saved conversation that can only be read shows what never ran where
+    /// it was sent and why, with nothing to click, and no report of a thread.
+    #[test]
+    fn a_read_only_conversation_shows_what_never_ran() {
+        let page = chat(17..49, Some(16));
+        let mut state = crate::state::AppState::new();
+        state.selected_chat = Some("session".into());
+        state.apply_transcript(rows(&page));
+        let mut unrun = record("unrun", "is it up?", Interrupted, 30_000_000);
+        unrun.can_retry = true;
+        let mut report = unrun.clone();
+        report.message_id = "report".into();
+        report.origin = Some("report".into());
+        crate::composer::cloud::show_unrun(&mut state, "session", &[unrun, report]);
+        let shown: Vec<_> = state.unrun(true).iter().map(|it| it.id.clone()).collect();
+        assert_eq!(shown, ["unrun"]);
+        assert_eq!(state.message_notes.len(), 1);
+        let note = state.message_notes["unrun"].failed.clone().unwrap();
+        assert!(note.said.contains("Reference: "), "{}", note.said);
+        assert!(!note.can_retry && !note.open);
+    }
     #[test]
     fn older_page_requires_same_projection_cursor_and_contiguous_unique_range() {
         let current = head(&["tail"], Some(2));
