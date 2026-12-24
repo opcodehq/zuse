@@ -54,6 +54,17 @@ impl Composer {
         self.review_loop = Some(control);
     }
 
+    /// A new chat still following the default shows the current one.
+    pub(crate) fn refresh_review_default(&mut self, cx: &mut Context<Self>) {
+        if let Some(control) = &self.review_loop {
+            control.update(cx, |control, cx| {
+                if control.follows_default() {
+                    control.refresh(cx);
+                }
+            });
+        }
+    }
+
     /// Whether the add menu's item is checked, and whether it can be used.
     pub(super) fn review_loop_item(&self, cx: &App) -> (bool, bool) {
         self.review_loop.as_ref().map_or((false, false), |control| {

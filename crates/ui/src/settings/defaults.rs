@@ -14,6 +14,11 @@ pub struct DefaultsPage {
     scroll: widgets::PageScroll,
 }
 impl DefaultsPage {
+    /// Read again what another client may have changed.
+    pub(crate) fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.review.update(cx, |review, cx| review.refresh(cx));
+    }
+
     pub fn new(state: Entity<AppState>, cx: &mut Context<Self>) -> Self {
         let review = cx.new(|cx| ReviewLoopControl::new(state.clone(), Scope::Default, None, cx));
         cx.observe(&review, |_, _, cx| cx.notify()).detach();

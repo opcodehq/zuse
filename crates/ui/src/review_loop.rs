@@ -131,6 +131,19 @@ impl ReviewLoopControl {
         (self.scope == Scope::Draft && self.chosen).then(|| self.status.settings.clone())
     }
 
+    /// A new chat whose loop nobody has set yet.
+    pub(crate) fn follows_default(&self) -> bool {
+        self.scope == Scope::Draft && !self.chosen
+    }
+
+    /// Read the saved settings again, showing the known ones until then.
+    pub(crate) fn refresh(&mut self, cx: &mut Context<Self>) {
+        let loaded = self.loaded;
+        self.chosen = false;
+        self.connect(cx);
+        self.loaded = loaded;
+    }
+
     fn connect(&mut self, cx: &mut Context<Self>) {
         self.loaded = false;
         let Some(engine) = self.engine.clone() else {

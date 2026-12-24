@@ -7294,6 +7294,17 @@ impl Shell {
         if route == Route::Usage && self.route != Route::Usage {
             self.usage_pending = true;
         }
+        // The review loop's default can change in another client, and here.
+        let defaults = Route::Settings(SettingsSection::Defaults);
+        if route == defaults
+            && self.route != defaults
+            && let Some(page) = self.defaults_page.clone()
+        {
+            page.update(cx, |page, cx| page.refresh(cx));
+        } else if self.route == defaults && route != defaults {
+            self.conversation_composer(cx)
+                .update(cx, |composer, cx| composer.refresh_review_default(cx));
+        }
         self.route = route;
         if !was_pull_requests && will_show_pull_requests {
             if let Some(page) = self.pull_requests_page.as_ref().cloned() {
