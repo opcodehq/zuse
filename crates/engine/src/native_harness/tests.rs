@@ -2829,10 +2829,11 @@ const ASKING: &str = "ZUSE_TEST_ASKING";
 const ASKED: &str = "asked, and ready to end";
 /// An agent asks, its process ends, and `then` goes on in the next one.
 ///
-/// The process that asked is a real one, and is killed: all of it stops at
-/// once, as when an update replaces it. Tasks of a runtime that shuts down
-/// end one after another, so the turn could still see its agent go, record
-/// that it failed and close the question on disk.
+/// The process that asked is a real one. Told to stop, it shuts down and ends
+/// by itself. Otherwise it is killed: all of it stops at once, as when an
+/// update replaces it. Tasks of a runtime that is only dropped end one after
+/// another, so the turn could still see its agent go, record that it failed
+/// and close the question on disk.
 fn asked_then(ending: Ending, intern: bool, then: impl AsyncFnOnce(Asked)) {
     use std::io::BufRead;
     let dir = tempfile::tempdir().unwrap();
@@ -2854,9 +2855,19 @@ fn asked_then(ending: Ending, intern: bool, then: impl AsyncFnOnce(Asked)) {
         .unwrap();
     let mut said = std::io::BufReader::new(first.stdout.take().unwrap()).lines();
     let asked = said.any(|line| line.unwrap().ends_with(ASKED));
-    first.kill().unwrap();
-    first.wait().unwrap();
+    let told_to_stop = asked && ending == Ending::Shutdown;
+    if told_to_stop {
+        // SAFETY: a signal to a child that is not collected yet.
+        #[cfg(unix)]
+        unsafe {
+            libc::kill(first.id() as i32, libc::SIGTERM)
+        };
+    } else {
+        first.kill().unwrap();
+    }
+    let ended = first.wait().unwrap();
     assert!(asked, "the first process did not get to its question");
+    assert!(!told_to_stop || ended.success(), "{ended}");
     let left = std::fs::read(root.join("asked.json")).unwrap();
     let (chat, seen): (String, Vec<Seen>) = serde_json::from_slice(&left).unwrap();
     let fixture = ModelFixture::new(vec![]);
@@ -2872,7 +2883,7 @@ fn asked_then(ending: Ending, intern: bool, then: impl AsyncFnOnce(Asked)) {
         .await;
     });
 }
-/// The process that asks. Only [`asked_then`] starts it, and kills it.
+/// The process that asks. Only [`asked_then`] starts it, and ends it.
 #[test]
 fn the_process_that_asked() {
     let Ok(asking) = std::env::var(ASKING) else {
@@ -2894,14 +2905,24 @@ fn the_process_that_asked() {
                 })
                 .await;
             }
-            Ending::Shutdown => asked.core.shutdown().await,
             Ending::Death => asked.core.doc_host.flush_all(),
+            Ending::Shutdown => {}
             Ending::Never => unreachable!(),
         }
         let left = serde_json::to_vec(&(&asked.chat, &*lock(&asked.fixture.seen))).unwrap();
         std::fs::write(root.join("asked.json"), left).unwrap();
+        let mut told = std::pin::pin!(crate::shutdown_signal());
+        assert!(futures::poll!(&mut told).is_pending());
         println!("{ASKED}");
-        std::future::pending::<()>().await;
+        if ending != Ending::Shutdown {
+            return std::future::pending().await;
+        }
+        if cfg!(unix) {
+            told.await.unwrap();
+        }
+        asked.core.shutdown().await;
+        let left = asked.core.sessions.has_run(&asked.chat);
+        assert!(!left, "a turn is left to see this runtime end");
     });
 }
 /// Every result the model is given for `call`.
