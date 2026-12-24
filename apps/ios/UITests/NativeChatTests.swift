@@ -51,6 +51,29 @@ final class NativeChatTests: XCTestCase {
     XCTAssertTrue(reply.firstMatch.waitForExistence(timeout: 10))
   }
 
+  /// Scrolled back, a chat goes to its end for the message its reader sends.
+  @MainActor func testSendingWhileScrolledBackShowsTheMessage() throws {
+    let app = try connectedComposerApp()
+    let composer = app.textViews["chat-composer"]
+    func send(_ text: String) {
+      composer.tap()
+      composer.typeText(text)
+      app.buttons["Send message"].tap()
+      let reply = app.textViews.matching(NSPredicate(format: "value == %@", "Received: " + text))
+      XCTAssertTrue(reply.firstMatch.waitForExistence(timeout: 10))
+    }
+    for number in 1...8 { send("Filling the chat \(number)") }
+    let latest = app.buttons["scroll-to-latest"]
+    let chat = app.scrollViews["chat-transcript"].firstMatch
+    chat.swipeDown()
+    chat.swipeDown()
+    XCTAssertTrue(latest.waitForExistence(timeout: 5))
+    send("Sent from further up")
+    capture(app, "sent-from-further-up")
+    XCTAssertTrue(latest.waitForNonExistence(timeout: 5))
+    XCTAssertTrue(app.staticTexts["Sent from further up"].firstMatch.isHittable)
+  }
+
   /// Where a chat works, its permissions and its reasoning are each one tap from the composer.
   @MainActor func testNewChatSettingsAreBesideTheComposer() throws {
     guard let url = ProcessInfo.processInfo.environment["ZUSE_IOS_FIXTURE_URL"] else {

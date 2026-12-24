@@ -307,6 +307,7 @@ struct ChatBottomFade: View {
 
   private struct TranscriptScroll: View {
     @Environment(\.conversationAvatar) private var avatar
+    @Environment(\.ownSends) private var ownSends
     let sessionID: String
     let items: [TimelineItem]
     /// Replies to draw only the end of.
@@ -408,6 +409,8 @@ struct ChatBottomFade: View {
         showEarlierIfNear()
       }
       .onChange(of: following, initial: true) { keeper.following = following }
+      // What the reader sends is where they look next; nothing else moves them from what they read.
+      .onChange(of: ownSends) { jumpToLatest() }
       .onChange(of: following) {
         followingChanged(following)
         showEarlierIfNear()
