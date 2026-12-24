@@ -6,6 +6,7 @@ use gpui::{AppContext as _, TestAppContext};
 fn launch(root: &Path, cx: &mut TestAppContext) {
     cx.update(|cx| {
         gpui_base::init(cx);
+        crate::submit::started_again(cx);
         cx.set_global(crate::theme::Theme::dark());
         crate::settings::init(crate::settings::UiSettings::default(), root, cx);
         init(root, cx);

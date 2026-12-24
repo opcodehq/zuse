@@ -981,31 +981,6 @@ impl EngineHandle {
         }
     }
 
-    /// This test engine as the relayed one of cloud computer `target`.
-    #[cfg(test)]
-    pub(crate) fn on_test_computer(self, target: CloudTarget) -> Self {
-        struct Relayed(EngineHandle, CloudTarget);
-        #[async_trait]
-        impl EngineBackend for Relayed {
-            fn client(&self) -> &RpcClient {
-                self.0.client()
-            }
-            fn cloud_target(&self) -> Option<CloudTarget> {
-                Some(self.1.clone())
-            }
-            fn mode(&self) -> EngineMode {
-                EngineMode::Remote {
-                    url: "memory://test".into(),
-                }
-            }
-            async fn shutdown(&self) {}
-        }
-        Self {
-            inner: Arc::new(Relayed(self.clone(), target)),
-            ..self
-        }
-    }
-
     /// A test engine that reports `capabilities`.
     #[cfg(test)]
     pub(crate) fn with_test_capabilities(mut self, capabilities: &[&str]) -> Self {
@@ -8333,6 +8308,32 @@ pub(crate) fn intern_thread_owner_in(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    impl EngineHandle {
+        /// This test engine as the relayed one of cloud computer `target`.
+        pub(crate) fn on_test_computer(self, target: CloudTarget) -> Self {
+            struct Relayed(EngineHandle, CloudTarget);
+            #[async_trait]
+            impl EngineBackend for Relayed {
+                fn client(&self) -> &RpcClient {
+                    self.0.client()
+                }
+                fn cloud_target(&self) -> Option<CloudTarget> {
+                    Some(self.1.clone())
+                }
+                fn mode(&self) -> EngineMode {
+                    EngineMode::Remote {
+                        url: "memory://test".into(),
+                    }
+                }
+                async fn shutdown(&self) {}
+            }
+            Self {
+                inner: Arc::new(Relayed(self.clone(), target)),
+                ..self
+            }
+        }
+    }
 
     /// An Intern's chat opens while its computer starts, on the Intern its
     /// launch describes, which has no home yet. What the computer lists once

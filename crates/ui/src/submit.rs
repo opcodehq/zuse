@@ -145,6 +145,11 @@ pub(crate) static GATE_ACTS: std::sync::Mutex<Vec<(String, String)>> =
 #[derive(Default)]
 struct Lines(HashMap<outbox::Conversation, After>);
 impl gpui::Global for Lines {}
+/// The app was started again: nothing stands in line.
+#[cfg(test)]
+pub(crate) fn started_again(cx: &mut gpui::App) {
+    cx.set_global(Lines::default());
+}
 /// Ends when the message ahead leaves the line. One that leaves before its
 /// turn came says whom it was itself behind.
 struct After(oneshot::Receiver<Option<After>>);
