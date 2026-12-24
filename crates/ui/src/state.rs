@@ -2744,7 +2744,11 @@ impl AppState {
         listed: Vec<zuse_protocol::interns::Intern>,
     ) -> bool {
         let mut next = self.interns.clone();
-        next.retain(|z| z.config.home_device_id != device);
+        // One opened while its computer started is known from its launch,
+        // which names no home.
+        next.retain(|z| {
+            z.config.home_device_id != device && !listed.iter().any(|one| one.id == z.id)
+        });
         next.extend(listed);
         next.sort_by(|a, b| a.config.name.cmp(&b.config.name));
         self.apply_interns(next)

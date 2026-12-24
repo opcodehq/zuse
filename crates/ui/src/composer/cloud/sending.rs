@@ -20,7 +20,6 @@ use crate::composer::tray::{TrayPill, TrayTone, tray_text_action};
 use crate::state::{FailedNote, MessageNote};
 use crate::submit::{Message, Settings, Taken, refusal_text};
 use crate::turn_activity::cloud::held_needs_notice;
-use futures::channel::oneshot;
 use gpui::{AsyncApp, WeakEntity};
 use std::sync::{LazyLock, Mutex, PoisonError};
 use zuse_protocol::failure_class::{FailureClass, Wording};
@@ -43,8 +42,6 @@ fn returning() -> std::sync::MutexGuard<'static, HashMap<String, bool>> {
 
 #[derive(Default)]
 pub(in crate::composer) struct State {
-    /// Closes once the newest message is saved: the next one goes after it.
-    last: Option<oneshot::Receiver<()>>,
     /// Messages only this window has: the engine has not saved them yet.
     /// Each with whether it was queued.
     handing: Vec<(String, bool)>,
@@ -441,8 +438,8 @@ impl Composer {
             .handing
             .push((message.id.clone(), queued));
         self.note_messages(cx);
-        let (saved, next) = oneshot::channel::<()>();
-        let earlier = self.cloud.sending.last.replace(next);
+        let line = route.line_up(&message.chat, cx);
+        self.handing_over(&take);
         let origin = self.origin();
         self.watch_outbox(cx);
         if !queued {
@@ -452,8 +449,9 @@ impl Composer {
             });
         }
         cx.spawn(async move |this, cx| {
-            if let Some(earlier) = earlier {
-                let _ = earlier.await;
+            let mut line = line;
+            if let Some(line) = &mut line {
+                line.turn().await;
             }
             let mut take = take;
             let staged = take.files().to_vec();
@@ -482,7 +480,10 @@ impl Composer {
             cx.background_executor()
                 .spawn(async move { std::fs::remove_dir_all(folder) })
                 .detach();
-            drop(saved);
+            drop(line);
+            if result.is_err() && this.upgrade().is_none() {
+                cx.update(|cx| draft_disk::left(&take, cx));
+            }
             let _ = this.update(cx, |this, cx| {
                 let sending = if this.profile_epoch == origin.epoch
                     || this.profile_scope == origin.scope
@@ -542,9 +543,12 @@ impl Composer {
         take: &mut DraftTake,
         cx: &mut AsyncApp,
     ) -> Result<Taken, String> {
-        // Without its composer the message is back in the chat's draft.
-        this.update(cx, |this, _| this.handing_over(take))
-            .map_err(|_| "This chat closed before the message was sent.")?;
+        // To an engine, a message without its composer is back in the chat's
+        // draft. A cloud one goes on from the moment it was sent.
+        if !route.is_cloud() {
+            this.update(cx, |this, _| this.handing_over(take))
+                .map_err(|_| "This chat closed before the message was sent.")?;
+        }
         let executor = cx.background_executor().clone();
         // A cloud message whose draft is on disk: that draft becomes the
         // message in one write, so the two never both exist.
@@ -575,9 +579,6 @@ impl Composer {
             Err(reason) => {
                 if let Some(folder) = folder.filter(|_| route.is_cloud()) {
                     cx.update(|cx| draft_disk::stays_draft(folder, cx)).await;
-                }
-                if this.upgrade().is_none() {
-                    cx.update(|cx| draft_disk::left(take, cx));
                 }
                 Err(reason)
             }
