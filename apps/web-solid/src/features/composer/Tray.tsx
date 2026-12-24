@@ -17,7 +17,7 @@ import { beginQueueEdit, cancelQueueEdit, commitQueueEdit, queueEdit, queuedRows
 import { classifyError, providerErrorMessage, type ErrorKind } from "./failureClass";
 import { goalPill, queueHeader } from "./cloudSend";
 import { act, conversation, reference, resumeQueue, unrunRecords } from "./messages";
-import { codeWords, heldLabel, needsPerson, notice } from "./messages/contract";
+import { codeWords, heldLabel, needsPerson, notice, queuedRecords } from "./messages/contract";
 import { openCloud } from "./cloudCatalog";
 import { useUsageResume } from "./usageResume";
 import { draftKey, hasContent, lastPrompt, queueAction, retry, runLive } from "./send";
@@ -506,15 +506,17 @@ function QueuePanel() {
       </button>
     </>
   );
+  /** The first message says why they all wait, also one that is not listed. */
+  const first = () => (openCloud ? queuedRecords(conversation(chatId()).records)[0] : rows()[0]);
   /** Why the queue waits for a person, with the first message's reference. */
-  const held = () => (label => (label ? `${label}${reference(rows()[0]?.messageId)}` : undefined))(heldLabel(rows()[0]?.heldReason));
+  const held = () => (label => (label ? `${label}${reference(first()?.messageId)}` : undefined))(heldLabel(first()?.heldReason));
   return (
     <Show when={rows().length}>
       <div class="cmp-queue" role="region" aria-label="Queued messages">
         <div class="cmp-queue-head">
           <span>{held() ?? queueHeader({ degraded: (!openCloud && state.connection.kind !== "connected") || deliveryDegraded(), ...queueHold(chatId()!) })}</span>
           <CopyReference from={held()} />
-          <Show when={openCloud && (queueHold(chatId()!).paused || conversation(chatId()).paused || rows()[0]?.heldReason === "paused-by-person")}>
+          <Show when={openCloud && (queueHold(chatId()!).paused || conversation(chatId()).paused || first()?.heldReason === "paused-by-person")}>
             <button type="button" class="cmp-text-action" disabled={resuming()} onClick={() => void resume()}>Resume</button>
           </Show>
         </div>

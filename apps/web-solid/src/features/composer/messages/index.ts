@@ -13,7 +13,7 @@ import { deleteAttachments, loadAttachments } from "../attachmentStore";
 import { cloudParams, openCloud } from "../cloudTarget";
 import { digest, startProgress, uploadFiles } from "../cloudUpload";
 import type { QueuedMessage } from "../queueEdit";
-import { SETTINGS_KEPT, onItsWay, queuedRecords, referenceOf, type Content, type MessageRecord, type Reply, type SettingsPick, type Verb } from "./contract";
+import { SETTINGS_KEPT, listedRecords, onItsWay, referenceOf, type Content, type MessageRecord, type Reply, type SettingsPick, type Verb } from "./contract";
 import { Outbox, OUTBOX, type Port, type Row, type View } from "./outbox";
 import { settled, unrun } from "./unrun";
 
@@ -170,7 +170,7 @@ export const fileNames = (record: MessageRecord) => { const input = record.input
 export const settingsKept = (chatId: string, messageId: string) => (conversation(chatId).records.find(record => record.messageId === messageId)?.settingsKept ? SETTINGS_KEPT : null);
 /** The messages waiting for their turn or for a person. */
 export function queuedMessages(chatId: string): QueuedMessage[] {
-  return queuedRecords(conversation(chatId).records).map(record => {
+  return listedRecords(conversation(chatId).records).map(record => {
     const input = record.input as Content;
     return {
       id: record.queueId ?? record.messageId, messageId: record.messageId, text: record.input.text, revision: record.revision, heldReason: record.heldReason,

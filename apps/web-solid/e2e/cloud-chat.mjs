@@ -391,6 +391,9 @@ try {
     await page.eval("document.querySelector('[data-queue-id=\"mine too\"] .cmp-queue-handle').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', altKey: true, bubbles: true }))");
     await page.waitFor("chat.asked('ActOnMessage').at(-1)?.act.verb === 'move'");
     assert.deepEqual((({ messageId, toIndex }) => ({ messageId, toIndex }))((await acts()).at(-1)), { messageId: "mine too", toIndex: 1 });
+    // It is still the first in line, so its reason is why the listed ones wait.
+    await refresh(`${held("zapper-report-4f2a-message", 0, "Status", "report").replace("turn-running", "paused-by-person")}`);
+    await page.waitFor(button("Resume"));
     // It failed: nobody wrote it, so nobody is asked about it.
     await refresh("chat.settle(); chat.put('zapper-report-4f2a-message', { state: 'failed', outcomeCode: 'runtime_lost', noticeOpen: true, canRetry: true })");
     await page.waitFor("document.querySelectorAll('[data-queue-id]').length === 0");

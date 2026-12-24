@@ -2,7 +2,7 @@
 // Only its record has what the person wrote, so it is shown from there, in its place in the conversation.
 import type { SessionMessageEntry } from "@/core/protocol";
 import { failureClass, failureWording, type Wording } from "../failureClass";
-import type { MessageRecord } from "./contract";
+import { isInternal, type MessageRecord } from "./contract";
 
 const ended = (record: MessageRecord) => record.state === "failed" || record.state === "interrupted";
 
@@ -12,7 +12,7 @@ export const settled = (record: MessageRecord) =>
 
 /** The records that ended badly and are shown from here, unless the transcript has the message. */
 export const unrun = (records: MessageRecord[], shown: { has(messageId: string): boolean }) =>
-  records.filter(record => ended(record) && !settled(record) && !shown.has(record.messageId)).sort((a, b) => a.acceptedAt - b.acceptedAt);
+  records.filter(record => ended(record) && !isInternal(record) && !settled(record) && !shown.has(record.messageId)).sort((a, b) => a.acceptedAt - b.acceptedAt);
 
 /** Puts each entry after everything that was there when it was sent. */
 export function placed(entries: readonly SessionMessageEntry[], extra: SessionMessageEntry[]): readonly SessionMessageEntry[] {

@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { CODES } from "./codes";
 import { unrun } from "./unrun";
-import { listedRecords, queuePlace, actOf, applyPick, codeWords, clearsByItself, contentOf, heldLabel, needsPerson, notice, onItsWay, queuedRecords, readReceipt, readRecords, readRefusal, referenceOf, refusalWords, submitOf, type Verb } from "./contract";
+import { listedRecords, queuePlace, type MessageRecord, actOf, applyPick, codeWords, clearsByItself, contentOf, heldLabel, needsPerson, notice, onItsWay, queuedRecords, readReceipt, readRecords, readRefusal, referenceOf, refusalWords, submitOf, type Verb } from "./contract";
 
 // The same files the Rust contract is held to (crates/protocol/tests/message_contract.rs), so the two can't drift.
 const protocol = new URL("../../../../../../crates/protocol/", import.meta.url);
