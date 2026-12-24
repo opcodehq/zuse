@@ -2286,32 +2286,54 @@ fn a_question_nobody_answers_gives_way_to_the_next_message() {
         }
     }
 }
-/// A Stop right after the answer ends the resumed turn. The answer stays in
-/// the conversation the next message goes on with.
+/// A Stop right after the answer ends the resumed turn, and it reads as
+/// stopped, once. The answer stays in the conversation the next message goes
+/// on with.
 #[test]
 fn a_stop_after_the_answer_ends_the_resumed_turn() {
-    asked_then(Ending::Update, false, async |asked| {
-        asked.fixture.block_root.store(true, Ordering::Release);
-        asked.answer(&["Left"]).await;
-        let wait = Duration::from_secs(20);
-        tokio::time::timeout(wait, asked.fixture.blocked.notified())
-            .await
-            .expect("the turn goes on");
-        let stopped = asked
-            .core
-            .sessions
-            .stop_admitted_message(&asked.chat, "ask");
-        assert!(stopped.await.unwrap());
-        until("stopped turn", || {
-            !asked.core.chat_runtime.turn_in_flight(&asked.chat)
-        })
-        .await;
-        asked.fixture.block_root.store(false, Ordering::Release);
-        asked.message("next", "Go on").await;
-        let given = asked.given(2).await;
-        assert_eq!(results(&given, "question"), ["Left"]);
-        asked.core.shutdown().await;
-    });
+    use crate::execution_progress::State;
+    for by_message in [false, true] {
+        asked_then(Ending::Update, false, async |asked| {
+            let facts = Arc::new(Mutex::new(vec![]));
+            let observed = facts.clone();
+            let runtime = &asked.core.chat_runtime;
+            runtime
+                .set_execution_observer(Arc::new(move |fact| {
+                    lock(&observed).push((fact.message_id.clone(), fact.state));
+                    Ok(())
+                }))
+                .unwrap();
+            let ends = |message: &str| {
+                let facts = lock(&facts);
+                let of = facts.iter().filter(|(id, _)| id == message);
+                of.map(|(_, state)| *state)
+                    .filter(|state| !matches!(state, State::Running | State::WaitingInput))
+                    .collect::<Vec<_>>()
+            };
+            asked.fixture.block_root.store(true, Ordering::Release);
+            asked.answer(&["Left"]).await;
+            let wait = Duration::from_secs(20);
+            tokio::time::timeout(wait, asked.fixture.blocked.notified())
+                .await
+                .expect("the turn goes on");
+            let sessions = &asked.core.sessions;
+            if by_message {
+                let stop = sessions.stop_admitted_message(&asked.chat, "ask");
+                stop.await.unwrap();
+            } else {
+                assert!(sessions.interrupt(&asked.chat).await.unwrap());
+            }
+            until("stopped turn", || !ends("ask").is_empty()).await;
+            until("free chat", || !runtime.turn_in_flight(&asked.chat)).await;
+            asked.fixture.block_root.store(false, Ordering::Release);
+            asked.message("next", "Go on").await;
+            let given = asked.given(2).await;
+            assert_eq!(results(&given, "question"), ["Left"]);
+            asked.core.shutdown().await;
+            assert_eq!(ends("ask"), [State::Cancelled]);
+            assert_eq!(ends("next"), [State::Completed]);
+        });
+    }
 }
 /// Another model may take over between the question and its answer. The answer
 /// counts once, also when the finished turn is started again.
