@@ -72,7 +72,8 @@ def home():
     p.open()
     p.wait("Needs credits", 40)
     p.shot("chats")
-    need("the chat list", p.find("Computer awake"))
+    if not need("the chat list", p.find("Computer awake")):
+        sys.exit("the phone never showed the app")
 
 
 def normal():
