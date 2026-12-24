@@ -1154,8 +1154,8 @@ pub(crate) fn readable_title(chat: &mut Chat) {
 pub(crate) struct MessageNote {
     /// It ran on the chat's own settings, not the ones it named.
     pub settings_kept: bool,
-    /// It ended badly and a newer message came after it. The newest one is
-    /// the notice over the composer instead.
+    /// It ended badly: without running, or a newer message came after it.
+    /// The newest one that ran is the notice over the composer instead.
     pub failed: Option<FailedNote>,
 }
 
@@ -1163,6 +1163,8 @@ pub(crate) struct MessageNote {
 pub(crate) struct FailedNote {
     pub said: String,
     pub can_retry: bool,
+    /// Not dismissed yet: it can be.
+    pub open: bool,
 }
 
 /// A composer send whose doc command is queued but not yet executed by the
@@ -1558,6 +1560,9 @@ pub struct AppState {
     /// Changes whenever an input of [`Self::file_link_roots`] does — chat
     /// rows, projects, this device's id — so views can memoize the roots.
     pub(crate) link_roots_revision: u64,
+    /// Messages of the chat in front that ended without running: only the
+    /// server's records have them ([`Self::unrun`]).
+    unrun: Vec<SessionMessageEntry>,
     /// Optimistic user echoes per chat id, shown until the doc frame carrying
     /// the same message id arrives (client-minted ids make dedup exact).
     echoes: HashMap<String, Vec<SessionMessageEntry>>,
@@ -1793,6 +1798,7 @@ impl AppState {
             transcript_revision: 0,
             answer_in_flight: None,
             link_roots_revision: 0,
+            unrun: Vec::new(),
             echoes: HashMap::new(),
             confirmed_echoes: HashMap::new(),
             pending_sends: HashMap::new(),
@@ -3887,16 +3893,41 @@ impl AppState {
         self.transcript_revision = self.transcript_revision.wrapping_add(1);
     }
 
-    /// Whether the chat in front should show a message sent at `at` but has
-    /// no row for it: not when it may be on an older page.
-    pub(crate) fn misses_message(&self, chat_id: &str, id: &str, at: i64) -> bool {
-        self.selected_chat.as_deref() == Some(chat_id)
-            && self
-                .transcript
-                .first()
-                .is_some_and(|it| it.created_at <= at)
-            && !self.transcript.iter().any(|it| it.id == id)
-            && !self.pending_echoes().iter().any(|it| it.id == id)
+    /// The messages of the chat in front that ended without running. Each
+    /// leaves the echoes; one that is no longer listed because it runs again
+    /// (`again`) goes back to them until the transcript has it.
+    pub(crate) fn set_unrun(
+        &mut self,
+        chat: &str,
+        now: Vec<SessionMessageEntry>,
+        again: impl Fn(&str) -> bool,
+    ) -> bool {
+        for entry in &now {
+            self.remove_echo(chat, &entry.id);
+        }
+        if self.unrun == now {
+            return false;
+        }
+        for entry in std::mem::replace(&mut self.unrun, now) {
+            let listed = self.unrun.iter().any(|it| it.id == entry.id);
+            if !listed && again(&entry.id) && !self.transcript.iter().any(|it| it.id == entry.id) {
+                self.push_echo(chat, entry);
+            }
+        }
+        self.transcript_revision = self.transcript_revision.wrapping_add(1);
+        true
+    }
+
+    /// The messages that ended without running and that the transcript has no
+    /// row for, in the order they were sent. With `earlier` history not
+    /// loaded yet, those sent before the first row are part of it.
+    pub(crate) fn unrun(&self, earlier: bool) -> Vec<&SessionMessageEntry> {
+        let first = self.transcript.first().filter(|_| earlier);
+        self.unrun
+            .iter()
+            .filter(|it| first.is_none_or(|first| it.created_at >= first.created_at))
+            .filter(|it| !self.transcript.iter().any(|row| row.id == it.id))
+            .collect()
     }
 
     /// Drop an echo (send failed — the prompt returns to the draft).
@@ -5512,6 +5543,7 @@ impl AppState {
                 self.sub_watch_tasks.clear();
                 self.sub_transcripts.clear();
                 self.sub_history.clear();
+                self.unrun.clear();
                 self.echoes.clear();
                 self.pending_sends.clear();
                 self.context_usage = None;
@@ -5614,6 +5646,7 @@ impl AppState {
         self.sub_watch_tasks.clear();
         self.sub_transcripts.clear();
         self.sub_history.clear();
+        self.unrun.clear();
         self.echoes.clear();
         self.confirmed_echoes.clear();
         self.optimistic_queue.clear();

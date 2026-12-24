@@ -4392,6 +4392,8 @@ pub struct Transcript {
         u64,
         bool,
         Option<crate::question_card::AnswerInFlight>,
+        // Earlier history is not loaded: some unrun messages belong to it.
+        bool,
     )>,
     chat_id: Option<String>,
     /// The shell may retain this already-laid-out view briefly for its exit.
@@ -4774,6 +4776,10 @@ pub enum TranscriptEvent {
     FocusRefusedDraft,
     /// Retry under a sent message that ended badly: run it again.
     RetryMessage(String),
+    /// Dismiss there.
+    DismissMessage(String),
+    /// Copy diagnostics there.
+    DiagnoseMessage(String),
 }
 
 /// Where a reply's Fork menu sends the copy.
@@ -6740,6 +6746,7 @@ impl Transcript {
             self.state.read(cx).transcript_revision,
             coordinator,
             self.state.read(cx).answer_in_flight.clone(),
+            history.is_some(),
         );
         if self.last_source.as_ref() == Some(&source) {
             // Paging metadata can change without a transcript revision.
@@ -6880,8 +6887,14 @@ impl Transcript {
                         .toggled_at
                         .is_some_and(|at| at.elapsed() < FOLD_TWEEN_WINDOW)
             };
+            // A worker's transcript has no messages of this person.
+            let unrun = match &self.doc_override {
+                Some(_) => Vec::new(),
+                None => state.unrun(history.is_some()),
+            };
             let change = self.row_model.update(RowSource {
                 entries,
+                unrun: &unrun,
                 // A pinned subagent doc never sends, so it has no echoes.
                 echoes: match &self.doc_override {
                     Some(_) => &[],
@@ -9914,6 +9927,8 @@ impl Transcript {
         let gallery: Vec<crate::attachments::PreviewImage> = atts
             .iter()
             .filter(|att| crate::attachments::is_image_path(&att.path))
+            // Nothing is asked for a file that is only named.
+            .filter(|att| !att.path.starts_with(crate::attachments::ONLY_NAMED))
             .filter_map(
                 |att| match self.attachment_state(&device_ids, &att.path, None, cx) {
                     AttachmentSnapshot::Loaded(image) => Some(
@@ -9924,6 +9939,22 @@ impl Transcript {
             )
             .collect();
         for (aix, att) in atts.iter().enumerate() {
+            let only_named = att.path.starts_with(crate::attachments::ONLY_NAMED);
+            // Its contents may be gone: the name, unless it is a picture sent
+            // from here.
+            if only_named
+                && !matches!(
+                    self.attachment_state(&[], &att.path, None, cx),
+                    AttachmentSnapshot::Loaded(_)
+                )
+            {
+                strip = strip.child(user_file_pill(
+                    SharedString::from(format!("{row_id}#named{aix}")),
+                    &att.name,
+                    Theme::of(cx),
+                ));
+                continue;
+            }
             if !crate::attachments::is_image_path(&att.path) {
                 let (sending, progress) = self.upload_status(&att.path, cx);
                 let theme = Theme::of(cx).clone();
@@ -10353,7 +10384,34 @@ impl Transcript {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
-        let message = id.to_owned();
+        type Said = fn(String) -> TranscriptEvent;
+        let retry: (_, _, Said) = ("retry-message", "Retry", TranscriptEvent::RetryMessage);
+        let dismiss: (_, _, Said) = (
+            "dismiss-message",
+            "Dismiss",
+            TranscriptEvent::DismissMessage,
+        );
+        let diagnose: (_, _, Said) = (
+            "diagnose-message",
+            "Copy diagnostics",
+            TranscriptEvent::DiagnoseMessage,
+        );
+        let offered = failed.can_retry.then_some(retry);
+        let offered = offered.into_iter().chain(
+            failed
+                .open
+                .then_some([dismiss, diagnose])
+                .into_iter()
+                .flatten(),
+        );
+        let actions: Vec<_> = offered
+            .map(|(name, label, event)| {
+                let message = id.to_owned();
+                crate::composer::tray::tray_text_action(format!("{name}-{id}"), label, None, theme)
+                    .debug_selector(move || name.into())
+                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(event(message.clone()))))
+            })
+            .collect();
         div()
             .debug_selector({
                 let id = id.to_owned();
@@ -10369,20 +10427,7 @@ impl Transcript {
             .text_size(crate::typography::text_xs())
             .text_color(theme.text_muted)
             .child(div().min_w_0().child(failed.said.clone()))
-            .when(failed.can_retry, |line| {
-                line.child(
-                    crate::composer::tray::tray_text_action(
-                        format!("retry-message-{id}"),
-                        "Retry",
-                        None,
-                        theme,
-                    )
-                    .debug_selector(|| "retry-message".into())
-                    .on_click(cx.listener(move |_, _, _, cx| {
-                        cx.emit(TranscriptEvent::RetryMessage(message.clone()))
-                    })),
-                )
-            })
+            .children(actions)
     }
 
     /// The refused note ([`Line::Refused`]): one faint line at the chat's
@@ -16557,6 +16602,7 @@ mod tests {
                     failed: Some(crate::state::FailedNote {
                         said: "The turn failed.".into(),
                         can_retry: true,
+                        open: true,
                     }),
                 },
             );
@@ -16566,9 +16612,13 @@ mod tests {
         cx.update(|_, cx| {
             let retried = retried.clone();
             cx.subscribe(&view, move |_, event, _| {
-                if let TranscriptEvent::RetryMessage(id) = event {
-                    retried.borrow_mut().push(id.clone());
-                }
+                let (act, id) = match event {
+                    TranscriptEvent::RetryMessage(id) => ("retry", id),
+                    TranscriptEvent::DismissMessage(id) => ("dismiss", id),
+                    TranscriptEvent::DiagnoseMessage(id) => ("diagnose", id),
+                    _ => return,
+                };
+                retried.borrow_mut().push(format!("{act} {id}"));
             })
             .detach();
         });
@@ -16579,10 +16629,15 @@ mod tests {
         let second = cx.debug_bounds("user-message-second").expect("the second");
         assert!(note.top() >= first.bottom() && note.bottom() <= second.top());
         assert!(cx.debug_bounds("message-failed-second").is_none());
-        let retry = cx.debug_bounds("retry-message").expect("Retry");
-        cx.simulate_click(retry.center(), gpui::Modifiers::default());
-        cx.run_until_parked();
-        assert_eq!(*retried.borrow(), ["first".to_owned()]);
+        for button in ["retry-message", "dismiss-message", "diagnose-message"] {
+            let button = cx.debug_bounds(button).expect("the button");
+            cx.simulate_click(button.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+        }
+        assert_eq!(
+            *retried.borrow(),
+            ["retry first", "dismiss first", "diagnose first"]
+        );
     }
 
     #[gpui::test]

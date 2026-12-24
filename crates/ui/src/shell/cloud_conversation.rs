@@ -433,6 +433,14 @@ impl CloudConversation {
                     this.composer
                         .update(cx, |composer, cx| composer.retry_message(id, cx));
                 }
+                crate::transcript::TranscriptEvent::DismissMessage(id) => {
+                    this.composer
+                        .update(cx, |composer, cx| composer.dismiss_message(id, cx));
+                }
+                crate::transcript::TranscriptEvent::DiagnoseMessage(id) => {
+                    this.composer
+                        .update(cx, |composer, cx| composer.diagnose_message(id, cx));
+                }
                 _ => {}
             }),
             cx.observe(&composer, |_: &mut Self, _, cx| cx.notify()),
@@ -1206,6 +1214,7 @@ impl CloudConversation {
             if let Some(title) = state
                 .transcript
                 .iter()
+                .chain(state.unrun(false))
                 .chain(state.pending_echoes())
                 .filter(|entry| entry.role == zuse_model::MessageRole::User)
                 .flat_map(|entry| &entry.parts)

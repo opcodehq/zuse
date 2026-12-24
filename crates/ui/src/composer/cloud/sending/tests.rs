@@ -208,29 +208,125 @@ fn a_failure_goes_under_its_message_once_a_newer_one_was_sent(cx: &mut gpui::Tes
     assert_eq!(under(&chat, cx), []);
 }
 
-/// A message that never ran and that the computer did not write down still
-/// has its words in the chat, so its note has a place. One that may be on an
-/// older page is not shown again.
+/// A message that ended without running is in no transcript. It stands where
+/// it was sent, as this person's message, with what went wrong under it, also
+/// once dismissed. When a transcript has it, it shows once.
 #[gpui::test]
-fn a_failed_message_the_chat_does_not_have_is_shown(cx: &mut gpui::TestAppContext) {
-    for (oldest, shown) in [
-        (0, vec![("m1".to_owned(), "Run the tests".to_owned())]),
-        (5, vec![]),
-    ] {
-        let mut chat = Chat::new(cx);
-        chat.state.update(cx, |state, _| {
-            let mut entry = state.user_echo("m2", "text:m2".into(), "Later".into(), oldest);
+fn a_message_that_never_ran_keeps_its_place(cx: &mut gpui::TestAppContext) {
+    let (_dir, _) = crate::composer::tests::composer_focus_window(cx);
+    let mut chat = Chat::new(cx);
+    let row = |chat: &Chat, cx: &mut gpui::TestAppContext, id: &str, at: i64| {
+        chat.state.read_with(cx, |state, _| {
+            let mut entry = state.user_echo(id, format!("text:{id}"), id.into(), at);
             entry.status = Some(zuse_doc::MessageStatus::Complete);
-            state.apply_transcript(vec![entry]);
-        });
-        let mut done = failed("m2", 1);
-        done["state"] = json!("finished");
-        done["noticeOpen"] = json!(false);
-        done["acceptedAt"] = json!(9);
-        chat.records = vec![failed("m1", 1), done];
-        chat.say(cx);
-        assert_eq!(chat.echoed(cx), shown);
+            entry
+        })
+    };
+    let mut rows = vec![row(&chat, cx, "first", 1), row(&chat, cx, "last", 9)];
+    chat.state
+        .update(cx, |state, _| state.apply_transcript(rows.clone()));
+    let mut lost = failed("m1", 1);
+    lost["acceptedAt"] = json!(3);
+    lost["input"]["computerFiles"] = json!(["/data/up/plan.pdf", "/data/up/shot.png"]);
+    let mut second = failed("m2", 1);
+    second["acceptedAt"] = json!(4);
+    second["state"] = json!("interrupted");
+    let mut done = failed("last", 1);
+    done["state"] = json!("finished");
+    done["acceptedAt"] = json!(9);
+    done["noticeOpen"] = json!(false);
+    chat.records = vec![lost, second, done];
+    chat.say(cx);
+    let state = chat.state.clone();
+    let window = cx.add_window(|_, cx| crate::transcript::Transcript::new(state, cx));
+    let view = window.root(cx).unwrap();
+    let shown = |cx: &mut gpui::TestAppContext| -> Vec<String> {
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| {
+            let mut ids: Vec<String> = Vec::new();
+            for row in view.rows().iter() {
+                if ids.last().is_none_or(|last| *last != *row.entry_id) {
+                    ids.push(row.entry_id.to_string());
+                }
+            }
+            ids
+        })
+    };
+    let under = |chat: &Chat, cx: &mut gpui::TestAppContext, id: &str| {
+        chat.state.read_with(cx, |state, _| {
+            let note = state.message_notes.get(id)?.failed.clone()?;
+            Some((note.said, note.can_retry))
+        })
+    };
+    assert_eq!(shown(cx), ["first", "m1", "m2", "last"]);
+    for id in ["m1", "m2"] {
+        let (said, retry) = under(&chat, cx, id).expect("why it did not run");
+        assert!(said.starts_with("Message didn't go through"), "{said}");
+        assert!(said.contains("Reference: "), "{said}");
+        assert!(retry);
     }
+    view.read_with(cx, |view, _| {
+        let rows = view.rows();
+        let row = rows.iter().find(|row| &*row.entry_id == "m1").unwrap();
+        let crate::transcript::RowKind::User {
+            text, attachments, ..
+        } = &row.kind
+        else {
+            panic!("this person's message")
+        };
+        assert!(text.contains("Run the tests"), "{text}");
+        let names: Vec<_> = attachments.iter().map(|file| file.name.as_str()).collect();
+        assert_eq!(names, ["plan.pdf", "shot.png"]);
+    });
+
+    // Dismissed: only its buttons go, also when the server says so and after
+    // the chat was opened again.
+    chat.composer
+        .update(cx, |c, cx| c.act_on_outcome("m1", Verb::Dismiss, cx));
+    let act = chat.asked(methods::ACT_ON_MESSAGE, cx);
+    let receipt = json!({"messageId":"m1","state":"failed","attempt":1,"revision":7});
+    chat.answer(&act, json!({ "receipt": receipt }), cx);
+    for reopened in [false, true] {
+        if reopened {
+            chat.reopen(cx);
+        }
+        chat.records[0]["noticeOpen"] = json!(false);
+        chat.say(cx);
+        assert_eq!(shown(cx), ["first", "m1", "m2", "last"]);
+        let (said, retry) = under(&chat, cx, "m1").expect("the reason stays");
+        assert!(said.contains("Reference: ") && !retry);
+    }
+
+    // The computer wrote the second one down after all.
+    rows.insert(1, row(&chat, cx, "m2", 4));
+    chat.state.update(cx, |state, cx| {
+        state.apply_transcript(rows.clone());
+        cx.notify();
+    });
+    assert_eq!(shown(cx), ["first", "m1", "m2", "last"]);
+
+    // Run again: it is on its way like any other, until the transcript has it.
+    chat.records[0]["state"] = json!("accepted");
+    chat.records[0]["attempt"] = json!(2);
+    chat.say(cx);
+    assert_eq!(shown(cx), ["first", "m2", "last", "m1"]);
+    assert_eq!(under(&chat, cx, "m1"), None);
+}
+
+/// One sent before the first loaded row comes with the earlier history.
+#[gpui::test]
+fn an_older_message_that_never_ran_waits_for_its_page(cx: &mut gpui::TestAppContext) {
+    let mut chat = Chat::new(cx);
+    chat.state.update(cx, |state, _| {
+        let entry = state.user_echo("m2", "text:m2".into(), "Later".into(), 5);
+        state.apply_transcript(vec![entry]);
+    });
+    chat.records = vec![failed("m1", 1)];
+    chat.say(cx);
+    chat.state.read_with(cx, |state, _| {
+        assert!(state.unrun(true).is_empty());
+        assert_eq!(state.unrun(false)[0].id, "m1");
+    });
 }
 
 /// A picture sent to a sleeping computer is in the message at once, and it
@@ -1469,6 +1565,7 @@ fn copy_diagnostics_on_a_failed_message_copies_nothing_private(cx: &mut gpui::Te
     cx.update(gpui_tokio::init);
     let mut record = failed("m1", 1);
     record["input"]["text"] = json!("launch the penguin");
+    record["startedAt"] = json!(1);
     chat.records = vec![record];
     chat.say(cx);
     let (_, cx) = cx.add_window_view(|_, _| Window(chat.composer.clone()));

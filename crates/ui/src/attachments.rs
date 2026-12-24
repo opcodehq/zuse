@@ -1255,6 +1255,9 @@ pub fn seed_attachment_alias(device_id: &str, upload_id: &str, name: &str, image
 /// The device a sent message's pictures are kept under here, whichever
 /// computer has its files.
 pub(crate) const SENT_HERE: &str = "";
+/// How the path of a file starts that a message only names: nothing serves
+/// its contents. A picture sent from here is still shown.
+pub(crate) const ONLY_NAMED: &str = "named/";
 
 /// Where the `nth` picture named like `name` of message `message` is kept.
 /// The computer writes the file under a cleaned name, and a picture sent

@@ -6151,7 +6151,9 @@ impl ChatSurface {
             // answers these itself.
             TranscriptEvent::LoadEarlierHistory
             | TranscriptEvent::FocusRefusedDraft
-            | TranscriptEvent::RetryMessage(_) => {}
+            | TranscriptEvent::RetryMessage(_)
+            | TranscriptEvent::DismissMessage(_)
+            | TranscriptEvent::DiagnoseMessage(_) => {}
         }
     }
 
