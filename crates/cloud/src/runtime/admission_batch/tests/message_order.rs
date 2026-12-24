@@ -504,7 +504,7 @@ async fn a_join_on_its_way(got: Got, lifecycle: bool) -> Fixture {
 }
 /// The computer that is there now does all it is given, and all that waits
 /// is sent: what it was given, in that order, each message once.
-async fn runs_dry(f: &Fixture, mut now: i64) -> Vec<String> {
+pub(super) async fn runs_dry(f: &Fixture, mut now: i64) -> Vec<String> {
     let mut ran = vec![];
     for _ in 0..6 {
         now += 1;

@@ -644,6 +644,47 @@ pub(in crate::runtime) async fn started_after_all_tx(
     Ok(true)
 }
 
+/// End what nobody ran since `before` in one conversation
+/// (`task_commands/leftovers.rs`): what no computer ever had fails as not
+/// started, anything else is interrupted as lost, and a control is cancelled.
+/// It ended when it was last heard of, so no list shows it as new.
+pub(in crate::runtime) async fn too_old_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    workspace: &str,
+    session: &str,
+    before: i64,
+    now: i64,
+) -> Result<Vec<String>, ApiError> {
+    let old = format!(
+        "e.workspace_id=$1 AND e.session_id=$2 AND ((e.state='queued' AND e.created_at<$3) OR (e.state IN ('starting','running') AND e.updated_at<$3)) AND {}",
+        super::super::task_commands::leftovers::OLD_ATTEMPT
+    );
+    const LEASED: &str = "EXISTS(SELECT 1 FROM zuse_rust_mailbox_commands c WHERE c.workspace_id=e.workspace_id AND c.command_id=e.command_id AND c.ever_leased)";
+    let controls: Vec<String> = sqlx::query_scalar(&format!("UPDATE zuse_rust_task_command_execution e SET state='cancelled',error_code='command-expired',finished_at=GREATEST(e.created_at,e.updated_at),updated_at=$4 WHERE {old} AND e.message_id IS NULL RETURNING e.command_id"))
+        .bind(workspace).bind(session).bind(before).bind(now).fetch_all(&mut **tx).await?;
+    let lost: Vec<String> = sqlx::query_scalar(&format!("UPDATE zuse_rust_task_command_execution e SET state='outcome-unknown',error_code='runtime-process-lost',unknown_reviewed=true,notice_open=true,finished_at=GREATEST(e.created_at,e.updated_at),updated_at=$4 WHERE {old} AND (e.state<>'queued' OR {LEASED}) RETURNING e.command_id"))
+        .bind(workspace).bind(session).bind(before).bind(now).fetch_all(&mut **tx).await?;
+    let never: Vec<String> = sqlx::query_scalar(&format!("UPDATE zuse_rust_task_command_execution e SET state='failed',error_code='not_started',notice_open=true,finished_at=GREATEST(e.created_at,e.updated_at),updated_at=$4 WHERE {old} RETURNING e.command_id"))
+        .bind(workspace).bind(session).bind(before).bind(now).fetch_all(&mut **tx).await?;
+    let mut ended = vec![];
+    for (commands, event, code) in [
+        (controls, Event::Cancelled, "command-expired"),
+        (lost, Event::Interrupted, "runtime-process-lost"),
+        (never, Event::Failed, "not_started"),
+    ] {
+        for command in commands {
+            let of = trace::Of::Command(&command);
+            trace::note_tx(&mut **tx, workspace, of, event, Some(code), now).await;
+            ended.push(command);
+        }
+    }
+    // What a computer had keeps the truth about its delivery; what none had
+    // reaches none.
+    sqlx::query("UPDATE zuse_rust_mailbox_commands SET state=CASE WHEN ever_leased THEN 'outcome-unknown' ELSE 'cancelled' END,category='command-expired',lease_token=NULL,lease_deadline=NULL,updated_at=$3 WHERE workspace_id=$1 AND command_id=ANY($2) AND state NOT IN ('applied','rejected','expired','cancelled','outcome-unknown')")
+        .bind(workspace).bind(&ended).bind(now).execute(&mut **tx).await?;
+    Ok(ended)
+}
+
 /// Someone dismissed a failed or interrupted message. Repeating it, or
 /// naming one that needs nothing, changes nothing. False when the
 /// conversation has no such command.

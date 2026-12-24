@@ -99,13 +99,20 @@ impl RuntimeControl {
         if self.creation_accounts.is_empty() || !self.task_command_delivery_available().await? {
             return Ok(false);
         }
-        // What a Stop left standing, also under an earlier server, is over.
-        // Computers go to sleep all the same when that can't be told.
-        match self.free_stopped_chats_once(now).await {
-            Ok(0) => {}
-            Ok(_) => return Ok(true),
-            Err(error) => {
-                tracing::warn!(code = error.code, "Stopped conversations not looked at")
+        // What an earlier server left waiting for a week is over, and so is
+        // what a Stop left standing. In this order: the second lets its
+        // conversation go on. Computers go to sleep all the same when this
+        // can't be told.
+        for freed in [
+            self.end_leftovers_once(now).await,
+            self.free_stopped_chats_once(now).await,
+        ] {
+            match freed {
+                Ok(0) => {}
+                Ok(_) => return Ok(true),
+                Err(error) => {
+                    tracing::warn!(code = error.code, "Messages left standing not looked at")
+                }
             }
         }
         // A turn that stopped making progress ends first: it releases its
