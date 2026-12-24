@@ -170,13 +170,9 @@ impl RuntimeControl {
                 json!({"commandId":report.command_id,"revision":revision,"state":existing["state"]}),
             );
         }
-        if stopped::ended_here(&existing)
-            && existing["message_id"].is_null()
-            && report.state == wire::ExecutionState::Starting
-        {
-            // It only has the message, which a person asked for again since.
-            // Should it start it all the same, it says so next, and must not
-            // hold that back.
+        if stopped::ended_here(&existing) && report.state == wire::ExecutionState::Starting {
+            // It only has the message. Should it start it all the same, it
+            // says so next, and must not hold that back.
             tx.commit().await?;
             return Ok(
                 json!({"commandId":report.command_id,"revision":report.revision,"state":existing["state"]}),
