@@ -216,8 +216,9 @@ impl CloudRow {
     /// Its status. Starting and resuming read as activity, like a local
     /// run; an idle or sleeping computer shows its age, like any idle chat.
     /// An open conversation knows first that its agent is mid-turn or waits
-    /// on the user; the turn the list says it has shows whether or not a
-    /// conversation here follows the chat, and nothing hides it. With no
+    /// on the user; the turn the list says it has, one about to start included,
+    /// shows whether or not a conversation here follows the chat, and nothing
+    /// hides it. With no
     /// turn, one that finished out of sight reads done until the chat is
     /// opened, and a computer seen online is idle even while the listed row
     /// still reads starting.
@@ -231,7 +232,9 @@ impl CloudRow {
         match self.state.as_deref() {
             _ if live.working => ChatIndicator::Working,
             _ if live.awaiting_input => ChatIndicator::AwaitingInput,
-            _ if self.turn.as_deref() == Some("running") => ChatIndicator::Working,
+            _ if matches!(self.turn.as_deref(), Some("starting" | "running")) => {
+                ChatIndicator::Working
+            }
             _ if self.turn.as_deref() == Some("waiting-input") => ChatIndicator::AwaitingInput,
             _ if live.online => settled,
             Some("ready" | "paused" | "pausing" | "archived") => settled,
