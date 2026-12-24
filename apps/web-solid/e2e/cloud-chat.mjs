@@ -416,6 +416,15 @@ try {
     assert.equal(await page.eval("/Message from Zuse|c-9/.test(document.body.innerHTML)"), false);
     await refresh("chat.settle()");
   });
+  await step("a cloud agent's message shows as an Intern's, never its header", async () => {
+    await page.eval(`chat.transcript({ reset: [{ id: 'cloud', role: 'user', parts: [{ kind: 'text', id: 't', text: '[Message from cloud workspace ws-9, session s-9.]\\n\\nCheck the footer too' }], createdAt: 1, deviceId: 'box' }] })`);
+    await page.waitFor(has("Check the footer too"));
+    await shot("22-cloud-agent");
+    assert.equal(await page.eval("document.querySelector('.t-bubble-text').innerText.trim()"), "Check the footer too");
+    assert.equal(await page.eval("document.querySelector('.zp-message-sender')?.innerText.trim()"), "Intern");
+    // Its chat is on another computer, so there is nothing here to open.
+    assert.equal(await page.eval("!!document.querySelector('button.zp-message-sender') || /ws-9|s-9/.test(document.querySelector('.t-entry').innerHTML)"), false);
+  });
   await step("a worker thread's report is one line, never the report its Intern reads", async () => {
     const report = JSON.stringify(`[Message from Zapper ${JSON.stringify({ zapperId: "z1", chatId: "w1", name: "Audit titles", avatar: null, activity: true })}]\n\nStatus: completed\nTurn: t-1\nDelivery: d-2`);
     await page.eval(`chat.transcript({ reset: [{ id: 'u', role: 'user', parts: [{ kind: 'text', id: 't', text: 'Start the audit' }], createdAt: 1, deviceId: 'box' }, { id: 'report', role: 'user', parts: [{ kind: 'text', id: 't', text: ${report} }], createdAt: 2, deviceId: 'box' }] })`);
@@ -423,6 +432,9 @@ try {
     await shot("20-report");
     assert.equal(await page.eval("[...document.querySelectorAll('.t-entry')].at(-1).innerText.replace(/\\s+/g, ' ').trim()"), "Audit titles finished");
     assert.equal(await page.eval("/Message from Zapper|Turn: |Delivery: /.test(document.body.innerHTML)"), false);
+    // Nobody typed it, so neither Retry nor the list of sent prompts puts it in the composer.
+    assert.equal(await page.eval("import('/src/features/composer/send.ts').then(({ lastPrompt }) => lastPrompt())"), null);
+    assert.deepEqual(await page.eval("import('/src/features/composer/Lists.tsx').then(({ sentEntries }) => sentEntries().map(entry => entry.text))"), ["Start the audit"]);
     // A thread its Intern lists goes by its name there, and opens.
     const listed = on => page.eval(`(async () => {
       const [{ setInternsEnabled }, { setState }] = await Promise.all([import('/src/core/experiments.ts'), import('/src/core/store.ts')]);

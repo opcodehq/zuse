@@ -15,6 +15,7 @@ import { attachmentOnlyText, withAttachments } from "./attachmentNote";
 import { cloudTarget, openCloud } from "./cloudCatalog";
 import { filesBack, rowRevision, runSelection, sendIntent, steersInto } from "./cloudSend";
 import { act, conversation, fileKey, queuedMessages, remove, sendCloudMessage, startMessages, type Row } from "./messages";
+import { typedText } from "@/features/interns/messages";
 import { contentOf, queuePlace, referenceOf } from "./messages/contract";
 import { catalog, chatConfig, cloudPayer, draftSpace, resolve, selectedChat, setCatalog, targetDeviceId } from "./catalog";
 import { canonicalText, workspaceCommandFor, type WorkspaceCommand } from "./completion";
@@ -411,14 +412,14 @@ export async function queueAction(action: QueueAction, chatId: string, id: strin
   }
 }
 
-/** Put the text of the most recent prompt back for another attempt. */
+/** The text of the newest prompt for another attempt; null when a person didn't write that one. */
 export function lastPrompt(): string | null {
   const messages = state.transcript?.messages ?? [];
   for (let i = messages.length - 1; i >= 0; i--) {
     const entry = messages[i]!;
     if (entry.role !== "user") continue;
-    const text = entry.parts.flatMap((p) => (p.kind === "text" ? [p.text] : [])).join("\n");
-    return text.trim() ? text : null;
+    const text = typedText(entry);
+    return text?.trim() ? text : null;
   }
   return null;
 }

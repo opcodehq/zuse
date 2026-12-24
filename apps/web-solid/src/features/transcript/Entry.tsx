@@ -90,7 +90,9 @@ function UserEntry(props: { entry: SessionMessageEntry; ctx: EntryContext }) {
   const unrun = createMemo(() => unrunRecords(props.ctx.chatId).find(record => record.messageId === props.entry.id));
   return (
     <div class="t-entry" data-role="user" data-intern-message={attributed()?.sender ? "true" : undefined}>
-      <Show when={sender()}>{sender => <button type="button" class="zp-message-sender" title={`Sent by ${sender().name}`} onClick={() => openChat(sender().chatId)}><Show when={!isChat(sender())}><Avatar avatar={sender().avatar ?? pictureOf(sender().internId)} size={22} /></Show><strong>{sender().name}</strong></button>}</Show>
+      <Show when={sender()}>{sender => <Show when={!isChat(sender()) || state.chats[sender().chatId]} fallback={<span class="zp-message-sender" data-plain="true"><strong>{sender().name}</strong></span>}>
+        <button type="button" class="zp-message-sender" title={`Sent by ${sender().name}`} onClick={() => openChat(sender().chatId)}><Show when={!isChat(sender())}><Avatar avatar={sender().avatar ?? pictureOf(sender().internId)} size={22} /></Show><strong>{sender().name}</strong></button>
+      </Show>}</Show>
       <Show when={attributed()?.label}>{label => <span class="zp-message-sender" data-plain="true">Sent by {label()}</span>}</Show>
       <For each={switches()}>{(s) => <AgentSwitch from={s.from} to={s.to} />}</For>
       <Show when={parsed().attachments.length}>
