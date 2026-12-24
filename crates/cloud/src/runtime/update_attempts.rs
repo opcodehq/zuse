@@ -78,18 +78,22 @@ impl RuntimeControl {
         now: i64,
     ) -> Result<(), ApiError> {
         self.runtime_scope_access(id, credential, now).await?;
-        Self::launcher_verification_on(&mut *self.pool.acquire().await?, id, verified).await?;
+        Self::launcher_verification_on(&mut *self.pool.acquire().await?, id, verified, now).await?;
         Ok(())
     }
     /// Record whether the computer's launcher verified the runtime at boot.
     /// Writes only when that changes, and answers the row as written then.
+    /// A launcher that is not verified is due for its repair from now on
+    /// ([`runtime_updates::launcher::repairing`]), unless the repair already
+    /// gave up on this machine.
     pub(super) async fn launcher_verification_on(
         conn: &mut sqlx::PgConnection,
         id: &str,
         verified: bool,
+        now: i64,
     ) -> Result<Option<Value>, ApiError> {
-        sqlx::query_scalar("UPDATE api_cloud_workspaces SET request_config=(CASE WHEN $2 THEN request_config ELSE request_config-'rustVerifiedRuntimeGate' END)||jsonb_build_object('rustRuntimeGateBootVerified',$2::boolean)||CASE WHEN NOT $2 AND request_config->>'rustRuntimeGateStatus'='verified' THEN jsonb_build_object('rustRuntimeGateStatus','unconfirmed','rustRuntimeGateError','launcher_verification_missing','rustRuntimeGateRetryAfter',0) ELSE '{}'::jsonb END WHERE workspace_id=$1 AND ((request_config->'rustRuntimeGateBootVerified') IS DISTINCT FROM to_jsonb($2::boolean) OR (NOT $2 AND request_config ? 'rustVerifiedRuntimeGate')) RETURNING to_jsonb(api_cloud_workspaces)")
-            .bind(id).bind(verified).fetch_optional(conn).await.map_err(super::lock_busy)
+        sqlx::query_scalar("UPDATE api_cloud_workspaces SET request_config=(CASE WHEN $2 THEN request_config ELSE request_config-'rustVerifiedRuntimeGate' END)||jsonb_build_object('rustRuntimeGateBootVerified',$2::boolean)||CASE WHEN NOT $2 AND request_config->>'rustRuntimeGateStatus'='verified' THEN jsonb_build_object('rustRuntimeGateStatus','unconfirmed','rustRuntimeGateError','launcher_verification_missing') ELSE '{}'::jsonb END||CASE WHEN NOT $2 AND (request_config->'rustRuntimeGateNeedsRecreation') IS DISTINCT FROM 'true'::jsonb THEN jsonb_build_object('rustRuntimeGateRetryAfter',$3::bigint) ELSE '{}'::jsonb END WHERE workspace_id=$1 AND ((request_config->'rustRuntimeGateBootVerified') IS DISTINCT FROM to_jsonb($2::boolean) OR (NOT $2 AND request_config ? 'rustVerifiedRuntimeGate')) RETURNING to_jsonb(api_cloud_workspaces)")
+            .bind(id).bind(verified).bind(now).fetch_optional(conn).await.map_err(super::lock_busy)
     }
     pub async fn update_progress(
         &self,

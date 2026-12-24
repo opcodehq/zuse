@@ -306,6 +306,9 @@ struct Resolution {
     /// A newer release exists that only a recreation onto a newer base can
     /// deliver ([`HarnessGate::blocks_newer`]).
     needs_recreation: bool,
+    /// The release to offer once the launcher repair under way is done
+    /// ([`launcher::repairing`]): nothing needs a recreation until it ends.
+    after_repair: Option<Target>,
 }
 
 impl RuntimeControl {
@@ -318,24 +321,13 @@ impl RuntimeControl {
     /// architecture that is newer than what it runs now and that its base
     /// image can still cold-launch ([`HarnessGate`]). A computer pinned to a
     /// runtime its base cannot cold-launch is offered the base runtime back.
-    async fn runtime_target(
-        &self,
-        conn: &mut PgConnection,
-        row: &Value,
-    ) -> Result<Option<Target>, ApiError> {
-        Ok(self.runtime_resolution(conn, row).await?.target)
-    }
-
-    /// [`Self::runtime_target`] plus whether the base blocks a newer release.
+    /// Also says whether the base blocks a newer release.
     async fn runtime_resolution(
         &self,
         conn: &mut PgConnection,
         row: &Value,
+        now: i64,
     ) -> Result<Resolution, ApiError> {
-        let none = |needs_recreation| Resolution {
-            target: None,
-            needs_recreation,
-        };
         let id = required(row, "workspace_id")?;
         let config = &row["request_config"];
         let base: Option<(String, Option<String>, Option<String>)> = match (
@@ -370,7 +362,11 @@ impl RuntimeControl {
             .map(|(_, arch, _)| arch.clone())
             .or_else(|| base.as_ref().map(|(arch, _, _)| arch.clone()))
         else {
-            return Ok(none(false));
+            return Ok(Resolution {
+                target: None,
+                needs_recreation: false,
+                after_repair: None,
+            });
         };
         // The base runtime's registry row, in any state: it is what a fresh
         // machine of this base boots, so it stays installable even retired.
@@ -417,8 +413,28 @@ impl RuntimeControl {
             _ => None,
         };
         let needs_recreation = gate.blocks_newer(pinned, &candidates);
-        let Some(release) = gate.target(pinned, base_release, candidates) else {
-            return Ok(none(needs_recreation));
+        let after_repair = if needs_recreation && launcher::repairing(row, now) {
+            HarnessGate::Any.target(pinned, base_release.clone(), candidates.clone())
+        } else {
+            None
+        };
+        let target = gate.target(pinned, base_release, candidates);
+        Ok(Resolution {
+            target: Self::with_failures(conn, id, target).await?,
+            needs_recreation,
+            after_repair: Self::with_failures(conn, id, after_repair)
+                .await?
+                .filter(|target| !target.exhausted()),
+        })
+    }
+
+    async fn with_failures(
+        conn: &mut PgConnection,
+        id: &str,
+        release: Option<Release>,
+    ) -> Result<Option<Target>, ApiError> {
+        let Some(release) = release else {
+            return Ok(None);
         };
         let failures: Option<(i32, Option<String>)> = sqlx::query_as("SELECT failures,error_code FROM zuse_rust_runtime_update_failures WHERE workspace_id=$1 AND sha256=$2")
             .bind(id)
@@ -426,14 +442,11 @@ impl RuntimeControl {
             .fetch_optional(&mut *conn)
             .await?;
         let (failures, error_code) = failures.unwrap_or((0, None));
-        Ok(Resolution {
-            target: Some(Target {
-                release,
-                failures,
-                error_code,
-            }),
-            needs_recreation,
-        })
+        Ok(Some(Target {
+            release,
+            failures,
+            error_code,
+        }))
     }
 
     /// Record a rollback the server performed at launch
@@ -553,15 +566,20 @@ impl RuntimeControl {
         // before its owner row deadlocks with a delete, which takes the owner
         // row first. The offer below reads the row as written.
         if let Some(verified) = launcher_verified
-            && let Some(written) = Self::launcher_verification_on(&mut *tx, id, verified).await?
+            && let Some(written) =
+                Self::launcher_verification_on(&mut *tx, id, verified, now).await?
         {
             row = written;
         }
         if !super::capabilities::RuntimeCapabilities::recorded(&row).has(wire::CAPABILITY) {
+            tx.commit().await?;
             return Ok(wire::UpdateOffer { directive: None });
         }
-        let resolution = self.runtime_resolution(&mut tx, &row).await?;
-        if resolution.needs_recreation && resolution.target.is_none() {
+        let resolution = self.runtime_resolution(&mut tx, &row, now).await?;
+        if resolution.needs_recreation
+            && resolution.target.is_none()
+            && resolution.after_repair.is_none()
+        {
             // Polled at most every 10 minutes per running computer.
             tracing::info!(
                 workspace = %id,
@@ -571,7 +589,12 @@ impl RuntimeControl {
         }
         let target = match resolution.target {
             Some(target) if !target.exhausted() => target,
-            _ => return Ok(wire::UpdateOffer { directive: None }),
+            // Nothing to offer still saves the launcher's report: without it
+            // the repair never learns that this launcher needs it.
+            _ => {
+                tx.commit().await?;
+                return Ok(wire::UpdateOffer { directive: None });
+            }
         };
         let links = self
             .runtime_releases
@@ -902,8 +925,15 @@ impl RuntimeControl {
         }
         let id = required(row, "workspace_id")?;
         let prior = offer(&mut conn, id, false).await?;
-        let resolution = self.runtime_resolution(&mut conn, row).await?;
+        let resolution = self
+            .runtime_resolution(&mut conn, row, chrono::Utc::now().timestamp_millis())
+            .await?;
         let Some(target) = resolution.target else {
+            if resolution.after_repair.is_some() {
+                // The server repairs the launcher and then offers the update:
+                // there is nothing for the person to do.
+                return Ok(status(wire::UpdateState::Pending, None, None));
+            }
             if resolution.needs_recreation {
                 // `Unavailable` is the app's "Update computer" (recreate).
                 return Ok(status(
@@ -963,6 +993,11 @@ impl RuntimeControl {
     /// refuse the message with `RUNTIME_UPDATING`; otherwise
     /// `RUNTIME_UPDATE_UNAVAILABLE`. Nothing is enqueued either way.
     ///
+    /// While the launcher repair is under way ([`launcher::repairing`]) the
+    /// message waits too, with `RUNTIME_UPDATING`: the update follows by
+    /// itself. When the repair gives up, the answer becomes
+    /// `RUNTIME_UPDATE_UNAVAILABLE`, so no message waits forever.
+    ///
     /// There is no server-to-runtime push over the gateway (it relays client
     /// frames only), so the runtime learns the urgency on its next poll.
     pub(in crate::runtime) async fn demand_runtime_update(
@@ -972,6 +1007,29 @@ impl RuntimeControl {
         capability: &str,
         now: i64,
     ) -> ApiError {
+        self.demand_update(tx, row, capability, true, now).await
+    }
+
+    /// The same for a message that also runs, less well, on the current
+    /// runtime: it waits only for an update that can be installed now.
+    pub(in crate::runtime) async fn demand_runtime_update_if_ready(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        row: &Value,
+        capability: &str,
+        now: i64,
+    ) -> ApiError {
+        self.demand_update(tx, row, capability, false, now).await
+    }
+
+    async fn demand_update(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        row: &Value,
+        capability: &str,
+        await_repair: bool,
+        now: i64,
+    ) -> ApiError {
         let unavailable = || ApiError::conflict(wire::RUNTIME_UPDATE_UNAVAILABLE);
         // A computer whose runtime has not started updates from its base's.
         match super::capabilities::RuntimeCapabilities::of(&mut **tx, row).await {
@@ -979,10 +1037,21 @@ impl RuntimeControl {
             Ok(_) => return unavailable(),
             Err(error) => return error,
         }
-        let target = match self.runtime_target(tx, row).await {
-            Ok(Some(target)) if !target.exhausted() && target.release.has(capability) => target,
-            Ok(_) => return unavailable(),
+        let resolution = match self.runtime_resolution(tx, row, now).await {
+            Ok(resolution) => resolution,
             Err(error) => return error,
+        };
+        let target = match resolution.target {
+            Some(target) if !target.exhausted() && target.release.has(capability) => target,
+            _ if await_repair
+                && resolution
+                    .after_repair
+                    .as_ref()
+                    .is_some_and(|target| target.release.has(capability)) =>
+            {
+                return ApiError::conflict(wire::RUNTIME_UPDATING);
+            }
+            _ => return unavailable(),
         };
         let Ok(id) = required(row, "workspace_id") else {
             return unavailable();
