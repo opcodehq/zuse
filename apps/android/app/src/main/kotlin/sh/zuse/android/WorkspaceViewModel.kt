@@ -126,9 +126,43 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
     fun noteUnder(messageId: String): String? =
         MessageCodes.settingsKept.takeIf { conversation?.settingsKept?.contains(messageId) == true }
 
-    /** A message that ended without anybody having dealt with it. */
-    val messageNotice: MessageRecord?
-        get() = if (activeTurnId == null) conversation?.notice else null
+    /**
+     * The transcript with the messages that never ran where they were sent, and those sent since
+     * the last turn began. The one a new chat was started with is shown by the chat itself.
+     */
+    private val placed: Pair<List<Message>, List<MessageRecord>> by derivedStateOf {
+        val rows = messages.toList()
+        val ended = conversation?.endedUnrun(rows).orEmpty().filterNot(::launches)
+        val (woven, after) = TranscriptTimeline.placing(ended.map { it.endedMessage() }, rows)
+        woven to ended.takeLast(after.size)
+    }
+
+    private fun launches(record: MessageRecord): Boolean = record.origin == "launch" && launchMessage != null
+
+    /** The open chat's transcript as it shows. */
+    val shownMessages: List<Message>
+        get() = placed.first
+
+    /** What the server has and the transcript doesn't show, after it: on its way, or ended without running. */
+    val recordRows: List<MessageRecord>
+        get() = (recordedMessages + placed.second).sortedBy { it.acceptedAt }
+
+    /** A message that ended without ever running, by its id. */
+    fun endedUnrun(messageId: String): MessageRecord? =
+        conversation?.records?.firstOrNull { it.messageId == messageId && it.endedUnrun && !hasRow(it) }
+
+    /** Whether the open chat's transcript has a message. */
+    fun hasRow(record: MessageRecord): Boolean =
+        messages.any { it.id == record.messageId || it.content.text("_entryId") == record.messageId }
+
+    /**
+     * The messages that ended without anybody having dealt with it, but for those that show in the
+     * chat with why they ended.
+     */
+    val messageNotices: List<MessageRecord>
+        get() =
+            if (activeTurnId != null) emptyList()
+            else conversation?.notices.orEmpty().filter { !it.endedUnrun || launches(it) || hasRow(it) }
 
     /** Queued messages being steered, sent or removed. */
     val actingOnQueue = mutableStateListOf<String>()

@@ -61,6 +61,7 @@ class CloudOutboxTests {
         val state = if (late) "held" else states[id]
         val held =
             when {
+                state == "interrupted" -> ""","outcomeCode":"runtime_lost","noticeOpen":true,"canRetry":true,"intent":"run""""
                 // Held for a person, though about to run: placed `run`.
                 state == "held" && needs.containsKey(id) -> ""","heldReason":"${needs[id]}","intent":"run""""
                 state == "held" -> ""","heldReason":"turn-running","intent":"queue""""
@@ -459,6 +460,33 @@ class CloudOutboxTests {
             assertNull(model.noteUnder("another"))
             assertNull(model.error)
         }
+    }
+
+    @Test
+    fun messagesThatNeverRanShowWithTheirWordsAndRetryAlsoAfterARelaunch() {
+        fun shown() = model.shownMessages.map { it.text } + model.recordRows.map { it.endedMessage().text }
+        states["m1"] = "interrupted"
+        texts["m1"] = "First words"
+        open()
+        until("one shows") { shown() == listOf("First words") }
+        assertTrue("said once", model.messageNotices.isEmpty())
+        // Two in a row, each with its own reason and Retry, after a relaunch too.
+        states["m2"] = "interrupted"
+        texts["m2"] = "Second words"
+        kill()
+        open()
+        until("both show") { shown() == listOf("First words", "Second words") }
+        for (id in listOf("m1", "m2")) {
+            val ended = model.endedUnrun(id)!!
+            assertEquals("The computer was lost while working on this. (runtime_lost) Reference: ${CloudMessages.reference(id)}", ended.detail)
+            assertTrue(ended.canRetry)
+        }
+        model.settle(model.endedUnrun("m1")!!, retry = true)
+        until("asks the server") { acts.toList() == listOf("retry m1") }
+        // With a transcript row it is not shown a second time, and its notice says why.
+        model.messages.add(Message("m1:t0", "s", "user", obj("_tag" to "text".json(), "text" to "First words".json(), "_entryId" to "m1".json())))
+        assertEquals(listOf("First words", "Second words"), shown())
+        assertEquals(listOf("m1"), model.messageNotices.map { it.messageId })
     }
 
     @Test

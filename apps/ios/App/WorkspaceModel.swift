@@ -204,7 +204,26 @@ private struct CloudLaunch {
   }
   /// The open chat's transcript, with what the server's records add to a message.
   var shownMessages: [ChatMessage] {
-    ChatTimeline.marking(transcript.messages, settingsKept: conversation.settingsKept)
+    ChatTimeline.marking(placed().messages, settingsKept: conversation.settingsKept)
+  }
+  /// The transcript, and what is shown after it, with the messages that never ran in their place.
+  private func placed(sending: [ChatMessage] = []) -> (
+    messages: [ChatMessage], after: [ChatMessage]
+  ) {
+    guard let session = selectedSession else { return (transcript.messages, sending) }
+    return conversation.placed(
+      in: transcript.messages, sending: sending, sessionID: session.id,
+      except: { launches($0) })
+  }
+  /// The message a new chat was started with, which the chat shows itself until its transcript does.
+  private func launches(_ record: MessageRecord) -> Bool {
+    record.origin == "launch" && selectedSession.map { launchMessages[$0.id] != nil } == true
+  }
+  /// Whether the open chat's transcript has a message.
+  func hasRow(_ record: MessageRecord) -> Bool {
+    transcript.messages.contains {
+      $0.id == record.messageID || $0.content["_entryId"].string == record.messageID
+    }
   }
   /// Sent messages shown at the end of the chat until the transcript catches up. Each shows
   /// once: the server's record of a message takes the place of this device's row.
@@ -212,7 +231,7 @@ private struct CloudLaunch {
     let launch = selectedSession.flatMap { launchMessages[$0.id] }
     let shown = shownIDs.union(conversation.records.map(\.messageID))
     return (launch.map { [$0] } ?? [])
-      + recordedMessages
+      + placed(sending: recordedMessages).after
       + cloudRows.filter { $0.refusal == nil && !$0.followUp && !shown.contains($0.id) }
       .compactMap(\.preview)
       + sent.filter { message in
@@ -253,10 +272,11 @@ private struct CloudLaunch {
   private var conversation = CloudConversation()
   /// The open chat is a cloud chat: the cloud answers for it whether or not its computer is up.
   var isCloudChat: Bool { source?.isCloud == true }
-  /// A message that ended without anybody having dealt with it.
-  var messageNotice: MessageRecord? {
-    guard transcript.activeTurnID == nil else { return nil }
-    return conversation.notice
+  /// The messages that ended without anybody having dealt with it, but for those that show in the
+  /// chat with why they ended.
+  var messageNotices: [MessageRecord] {
+    guard transcript.activeTurnID == nil else { return [] }
+    return conversation.notices.filter { !$0.endedUnrun || launches($0) || hasRow($0) }
   }
   /// Waiting on the open chat's computer, or in the cloud, for the agent to finish.
   private var queue = MessageQueue()
@@ -590,7 +610,8 @@ private struct CloudLaunch {
   /// The open cloud chat's startup for its header: only once it takes a moment, and not while
   /// the conversation already says it under your message.
   var cloudStartupHeading: String? {
-    guard let cloudStartup, sendingMessages.isEmpty else { return nil }
+    guard let cloudStartup, sendingMessages.allSatisfy({ $0.content["_ended"] != .null })
+    else { return nil }
     if case .launching = cloudStartup, transcript.messages.last?.role == "user" { return nil }
     #if DEBUG
       if previewCloudStartup != nil { return cloudStartup.title }
@@ -2772,6 +2793,10 @@ private struct CloudLaunch {
     {
       selectedSession = open.with(providerId: agent, model: model)
     }
+  }
+  func settle(_ messageID: String, retry: Bool) async {
+    guard let record = conversation.record(messageID) else { return }
+    await settle(record, retry: retry)
   }
   /// Retries a message that ended unfinished, or stops showing it.
   func settle(_ notice: MessageRecord, retry: Bool) async {

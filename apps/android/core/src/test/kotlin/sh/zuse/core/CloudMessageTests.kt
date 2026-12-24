@@ -155,7 +155,7 @@ class CloudMessageTests {
         assertEquals(46L, known.revision)
         assertEquals(listOf("access"), known.settings?.fixed)
         assertTrue(known.records.none { !it.noticeOpen && it.state in listOf(MessageRecord.State.Finished, MessageRecord.State.Cancelled) })
-        assertEquals("interrupted", known.notice?.messageId)
+        assertEquals(listOf("interrupted"), known.notices.map { it.messageId })
     }
 
     /** The codes and references every part of Zuse shares: crates/message-trace/fixtures. */
@@ -293,8 +293,8 @@ class CloudMessageTests {
                 )
             )
         assertEquals(listOf("a", "b", "c"), known.records.map { it.messageId })
-        assertEquals("a", known.notice?.messageId)
-        assertEquals(true, known.notice?.canRetry)
+        assertEquals(listOf("a"), known.notices.map { it.messageId })
+        assertTrue(known.notices.single().canRetry)
         assertEquals(9L, known.revision)
         // An older view of the settings never replaces a newer one.
         assertEquals(41L, known.settings?.revision)
@@ -366,8 +366,41 @@ class CloudMessageTests {
         assertEquals(listOf("Blue"), labels("""{"questionIndex":0,"selected":[1],"other":"  "}"""))
         assertEquals(listOf("Green"), labels("""{"questionIndex":0,"selected":[1],"other":" Green "}"""))
         assertEquals(listOf("Green"), labels("""{"questionIndex":0,"selected":[],"other":"Green"}"""))
+        // A choose-all question takes the ticked options and what was typed as one more.
+        val all = listOf(json("""{"id":"q","question":"Which?","options":["Red","Blue"],"multiSelect":true}"""))
+        fun ticked(answer: String) =
+            CanonicalWorkspace.answerCommand("r", all, JsonArray(listOf(json(answer)))).array("answers").flatMap { it.array("labels") }.map { it.jsonPrimitive.content }
+        assertEquals(listOf("Red", "Blue", "Green"), ticked("""{"questionIndex":0,"selected":[0,1],"other":" Green "}"""))
+        assertEquals(listOf("Green"), ticked("""{"questionIndex":0,"selected":[],"other":"Green"}"""))
+        assertFailsWith<ClientException> { ticked("""{"questionIndex":0,"selected":[]}""") }
         assertFailsWith<ClientException> { labels("""{"questionIndex":0,"selected":[]}""") }
         assertFailsWith<ClientException> { labels("""{"questionIndex":0,"selected":[],"other":" "}""") }
         assertFailsWith<ClientException> { CanonicalWorkspace.answerCommand("r", questions, JsonArray(emptyList())) }
+    }
+
+    @Test
+    fun `every message that never ran is kept and shown where it was sent`() {
+        fun row(id: String, role: String, at: Long) =
+            Message("$id:t0", "s", role, obj("_tag" to "text".json(), "text" to id.json(), "_entryId" to id.json(), "_createdAt" to JsonPrimitive(at)))
+        val read =
+            page(
+                """{"records":[{"messageId":"c","state":"interrupted","outcomeCode":"runtime_lost","noticeOpen":true,"canRetry":true,"revision":3,"acceptedAt":60,"input":{"text":"C","computerFiles":["/home/zuse/uploads/1a2b3c4d-trace.log"]}},{"messageId":"a","state":"failed","revision":1,"acceptedAt":15,"input":{"text":"","attachments":[{"assetId":"x","originalName":"shot.png"}]}},{"messageId":"b","state":"failed","outcomeCode":"model_capacity","noticeOpen":true,"revision":2,"acceptedAt":50,"input":{"text":"B"}},{"messageId":"ran","state":"failed","noticeOpen":true,"startedAt":21,"revision":2,"acceptedAt":20,"input":{"text":"Ran"}}],"revision":4}"""
+            )
+        val chat = CloudConversation().merged(read)
+        val transcript = listOf(row("one", "user", 10), row("answer", "assistant", 20), row("two", "user", 30), row("reply", "assistant", 40))
+        val ended = chat.endedUnrun(transcript)
+        assertEquals(listOf("a", "b", "c"), ended.map { it.messageId })
+        assertEquals(listOf("trace.log"), ended.last().fileNames)
+        // One is where it was sent, and never inside the turn that ran then; the others follow all.
+        val (shown, after) = TranscriptTimeline.placing(ended.map { it.endedMessage() }, transcript)
+        assertEquals(listOf("one", "answer", "shot.png", "two", "reply"), shown.map { it.text })
+        assertEquals(listOf("B", "C"), after.map { it.text })
+        assertEquals("The computer was lost while working on this. (runtime_lost) Reference: ${CloudMessages.reference("c")}", ended.last().detail)
+        // Once: a transcript that has one shows it itself.
+        assertEquals(listOf("a", "c"), chat.endedUnrun(transcript + row("b", "user", 50)).map { it.messageId })
+        // Later reads keep them, also once dismissed.
+        val later = chat.merged(page("""{"records":[{"messageId":"b","state":"failed","revision":5,"acceptedAt":50,"input":{"text":"B"}}],"revision":5}"""))
+        assertEquals(listOf("a", "b", "c"), later.endedUnrun(transcript).map { it.messageId })
+        assertEquals(listOf("ran", "c"), later.notices.map { it.messageId })
     }
 }

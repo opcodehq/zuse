@@ -1242,6 +1242,8 @@ struct WorkspaceView: View {
     let messages =
       live && !(workspace.transcript.messages.isEmpty && opening)
       ? workspace.shownMessages : kept
+    let settle: ((String, Bool) -> Void)? =
+      live ? { id, retry in Task { await workspace.settle(id, retry: retry) } } : nil
     return ChatColumn {
       Isolated { if live { composer } else { restingComposer(session) } }
     } conversation: { composerHeight in
@@ -1281,6 +1283,7 @@ struct WorkspaceView: View {
         .environment(\.conversationAvatar, conversationOwner(chat)?.avatar)
       #endif
       .environment(\.retryCloudStart, { workspace.retryCloudStart() })
+      .environment(\.settleMessage, settle)
       .environment(\.chatAgent, session.providerId)
       // With no rows yet the list has no width of its own.
       .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -1298,15 +1301,16 @@ struct WorkspaceView: View {
         }
       }
       if live,
-        !workspace.waitingMessages.isEmpty || workspace.messageNotice != nil
+        !workspace.waitingMessages.isEmpty || !workspace.messageNotices.isEmpty
           || !workspace.unansweredMessages.isEmpty || !workspace.refusedMessages.isEmpty
           || !workspace.heldMessages.isEmpty
       {
         ScrollView(.horizontal) {
           HStack {
-            if let notice = workspace.messageNotice {
+            ForEach(workspace.messageNotices) { notice in
               VStack(alignment: .leading, spacing: 5) {
-                Text(notice.text).lineLimit(2)
+                // The transcript has its words, or will once it is read.
+                if !workspace.hasRow(notice) { Text(notice.text).lineLimit(2) }
                 HStack {
                   Text(notice.endText).foregroundStyle(.secondary)
                   Text(MessageCodes.reference(notice.outcomeCode, of: notice.messageID))

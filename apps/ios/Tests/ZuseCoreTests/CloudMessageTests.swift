@@ -131,7 +131,7 @@ private func entries(_ fixture: JSONValue) -> [(name: String, value: JSONValue)]
   var chat = CloudConversation()
   chat.merge(records["first"])
   #expect(chat.records.map(\.state) == [.finished, .interrupted, .started, .held])
-  #expect(chat.notice?.messageID == "interrupted" && chat.notice?.canRetry == true)
+  #expect(chat.notices.map(\.messageID) == ["interrupted"] && chat.notices[0].canRetry)
   #expect(chat.queue.rows.map(\.messageID) == ["waiting"])
   #expect(chat.revision == records["first"]["revision"].int)
   for (name, read) in entries(records) {
@@ -212,7 +212,7 @@ private func traceFixture(_ name: String) throws -> [JSONValue] {
       #"{"records":[{"messageId":"a","state":"held","heldReason":"turn-running","intent":"queue","revision":3,"acceptedAt":1,"input":{"text":"A"}},{"state":"accepted"},{"messageId":"b","state":"interrupted","noticeOpen":true,"canRetry":true,"revision":4,"acceptedAt":2}],"revision":4,"more":true,"settings":{"settings":{"model":"opus"},"revision":41,"fixed":["access"]}}"#
     ))
   #expect(more && chat.revision == 4 && chat.records.map(\.messageID) == ["a", "b"])
-  #expect(chat.queue.rows.map(\.messageID) == ["a"] && chat.notice?.messageID == "b")
+  #expect(chat.queue.rows.map(\.messageID) == ["a"] && chat.notices.map(\.messageID) == ["b"])
   #expect(chat.settings?.revision == 41 && chat.settings?.fixed == ["access"])
   // The next read changes what it names and keeps the rest; older settings never replace newer.
   let done = chat.merge(
@@ -420,10 +420,68 @@ private func traceFixture(_ name: String) throws -> [JSONValue] {
   #expect(try labels(#"{"questionIndex":0,"selected":[1],"other":" Green "}"#) == ["Green"])
   #expect(try labels(#"{"questionIndex":0,"selected":[],"other":"Green"}"#) == ["Green"])
   #expect(throws: ClientError.self) { try labels(#"{"questionIndex":0,"selected":[]}"#) }
+  // A choose-all question takes the ticked options and what was typed as one more.
+  let all = [
+    json(#"{"id":"q","question":"Which?","options":["Red","Blue"],"multiSelect":true}"#)
+  ]
+  func ticked(_ answer: String) throws -> [String] {
+    try CanonicalWorkspace.answerCommand(
+      requestID: "r", questions: all, answers: [json(answer)])["answers"].array
+      .flatMap { $0["labels"].array.compactMap(\.string) }
+  }
+  #expect(
+    try ticked(#"{"questionIndex":0,"selected":[0,1],"other":" Green "}"#)
+      == ["Red", "Blue", "Green"])
+  #expect(try ticked(#"{"questionIndex":0,"selected":[],"other":"Green"}"#) == ["Green"])
+  #expect(throws: ClientError.self) { try ticked(#"{"questionIndex":0,"selected":[]}"#) }
   #expect(throws: ClientError.self) {
     try labels(#"{"questionIndex":0,"selected":[],"other":" "}"#)
   }
   #expect(throws: ClientError.self) {
     try CanonicalWorkspace.answerCommand(requestID: "r", questions: questions, answers: [])
   }
+}
+
+@Test func everyMessageThatNeverRanShowsInItsPlaceWithItsOwnReason() {
+  func row(_ id: String, _ role: String, at: Int) -> ChatMessage {
+    ChatMessage(
+      id: id + ":t0", sessionId: "s", role: role,
+      content: .object([
+        "_tag": .string("text"), "text": .string(id), "_entryId": .string(id),
+        "_createdAt": .number(Double(at)),
+      ]), createdAt: "")
+  }
+  let read = json(
+    #"{"records":[{"messageId":"c","state":"interrupted","outcomeCode":"runtime_lost","noticeOpen":true,"canRetry":true,"revision":3,"acceptedAt":60,"input":{"text":"C","computerFiles":["/home/zuse/uploads/1a2b3c4d-trace.log"]}},{"messageId":"a","state":"failed","revision":1,"acceptedAt":15,"input":{"text":"","attachments":[{"assetId":"x","originalName":"shot.png"}]}},{"messageId":"b","state":"failed","outcomeCode":"model_capacity","noticeOpen":true,"revision":2,"acceptedAt":50,"input":{"text":"B"}},{"messageId":"ran","state":"failed","noticeOpen":true,"startedAt":21,"revision":2,"acceptedAt":20,"input":{"text":"Ran"}},{"messageId":"next","state":"delivered","revision":4,"acceptedAt":55,"input":{"text":"N"}}],"revision":4}"#
+  )
+  var chat = CloudConversation()
+  chat.merge(read)
+  let transcript = [
+    row("one", "user", at: 10), row("answer", "assistant", at: 20), row("two", "user", at: 30),
+    row("reply", "assistant", at: 40),
+  ]
+  func texts(_ messages: [ChatMessage]) -> [String] {
+    messages.map { $0.content["text"].string ?? "-" }
+  }
+  let placed = chat.placed(
+    in: transcript, sending: [row("next", "user", at: 55)], sessionID: "s")
+  // One is where it was sent, and never inside the turn that ran then; the last two follow all.
+  #expect(texts(placed.messages) == ["one", "answer", "shot.png", "two", "reply"])
+  #expect(texts(placed.after) == ["B", "next", "C"])
+  let shown = ChatTimeline.project(placed.after).compactMap { item -> TimelineUser.Ended? in
+    guard case .user(let user) = item else { return nil }
+    return user.ended
+  }
+  #expect(shown.map(\.reason) == ["Model at capacity", "The computer was lost while working on this."])
+  #expect(
+    shown.map(\.reference) == [
+      "(model_capacity) Reference: " + CloudMessages.reference(of: "b"),
+      "(runtime_lost) Reference: " + CloudMessages.reference(of: "c"),
+    ])
+  #expect(shown.map(\.canRetry) == [false, true] && shown.map(\.canDismiss) == [true, true])
+  #expect(shown.map(\.files) == ["", "trace.log"])
+  // Once: a transcript that has one shows it itself.
+  let there = chat.placed(in: transcript + [row("b", "user", at: 50)], sessionID: "s")
+  #expect(texts(there.messages) == ["one", "answer", "shot.png", "two", "reply", "b"])
+  #expect(texts(there.after) == ["C"])
 }

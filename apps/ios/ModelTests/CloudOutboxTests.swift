@@ -389,6 +389,66 @@ import ZuseCore
     XCTAssertNil(model.error)
   }
 
+  func testMessagesThatNeverRanShowWithTheirWordsAndRetryAlsoAfterARelaunch() async throws {
+    func record(_ id: String, _ at: Int, _ code: String) -> String {
+      #"{"messageId":"\#(id)","sessionId":"s","state":"interrupted","outcomeCode":"\#(code)","noticeOpen":true,"canRetry":true,"revision":1,"acceptedAt":\#(at),"input":{"text":"Words of \#(id)","computerFiles":["/home/zuse/uploads/1a2b3c4d-\#(id).log"]}}"#
+    }
+    func ended(_ model: WorkspaceModel) -> [TimelineUser] {
+      ChatTimeline.project(model.shownMessages, sending: model.sendingMessages).compactMap {
+        guard case .user(let user) = $0, user.ended != nil else { return nil }
+        return user
+      }
+    }
+    cloud.keep(record("m1", 1, "runtime_lost"))
+    try await open(model)
+    try await until("one shows") { ended(model).map(\.text) == ["Words of m1"] }
+    XCTAssertEqual(ended(model)[0].ended?.files, "m1.log")
+    XCTAssertTrue(model.messageNotices.isEmpty, "said once")
+    // Two in a row, each with its own reason, after a relaunch too.
+    cloud.keep(record("m1", 1, "runtime_lost") + "," + record("m2", 2, "model_capacity"))
+    await model.stopOutboxes()
+    model.focused?.close()
+    let reopened = WorkspaceModel()
+    model = reopened
+    try await open(reopened)
+    try await until("both show") {
+      ended(reopened).map(\.text) == ["Words of m1", "Words of m2"]
+    }
+    XCTAssertEqual(
+      ended(reopened).compactMap(\.ended?.reason),
+      ["The computer was lost while working on this.", "Model at capacity"])
+    XCTAssertEqual(
+      ended(reopened).compactMap(\.ended?.reference),
+      ["m1", "m2"].map {
+        ($0 == "m1" ? "(runtime_lost)" : "(model_capacity)")
+          + " Reference: " + CloudMessages.reference(of: $0)
+      })
+    // Each has its own Retry.
+    await reopened.settle("m1", retry: true)
+    XCTAssertEqual(cloud.acts, ["m1 retry"])
+    // With a transcript row it is not shown a second time, and its notice says why.
+    try reopened.transcript.apply(
+      .object([
+        "sessionId": .string("s"), "kind": .string("snapshot"),
+        "projection": .object([
+          "messages": .array([
+            .object([
+              "id": .string("m1:t0"), "sessionId": .string("s"), "role": .string("user"),
+              "createdAt": .string("2026-12-24T00:00:00Z"),
+              "content": .object([
+                "_tag": .string("text"), "text": .string("Words of m1"),
+                "_entryId": .string("m1"),
+              ]),
+            ])
+          ]), "status": .string("idle"),
+        ]),
+      ]), sessionID: "s")
+    let shown = texts(reopened.shownMessages + reopened.sendingMessages)
+    XCTAssertEqual(shown.filter { $0 == "Words of m1" }.count, 1)
+    XCTAssertEqual(shown.filter { $0 == "Words of m2" }.count, 1)
+    XCTAssertEqual(reopened.messageNotices.map(\.messageID), ["m1"])
+  }
+
   func testAMessageLandsWithNoChatOpen() async throws {
     cloud.mode = .submitsDown
     try await open(model)

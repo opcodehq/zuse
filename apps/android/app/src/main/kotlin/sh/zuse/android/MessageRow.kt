@@ -503,8 +503,8 @@ fun MessageRow(
     onRespond: (suspend (String) -> Unit)? = null,
     uiDraft: Map<String, JsonElement> = emptyMap(),
     onUiDraftChange: ((String, JsonElement) -> Unit)? = null,
-    /** Said under a message you sent. */
-    note: String? = null,
+    /** What goes under a message you sent. */
+    below: (@Composable () -> Unit)? = null,
 ) {
     val content = message.content
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
@@ -520,7 +520,7 @@ fun MessageRow(
                 )
             TranscriptTimeline.startsTurn(message) -> {
                 UserMessage(message, onAttachment)
-                note?.let { MessageNote(it) }
+                below?.invoke()
             }
             message.kind == "error" ->
                 ErrorNotice(content.text("message") ?: content.text("text") ?: "The agent ran into an error.")
@@ -782,13 +782,15 @@ fun InteractionBar(workspace: WorkspaceViewModel) {
                                 id,
                                 JsonArray(
                                     questions.indices.map { index ->
-                                        // What was typed is the answer, whatever was tapped.
+                                        // What was typed is the answer, whatever was tapped; a
+                                        // choose-all question has both.
                                         val typed = other[index]?.trim().orEmpty()
+                                        val both = typed.isEmpty() || questions[index].flag("multiSelect")
                                         obj(
                                             "questionIndex" to index.json(),
                                             "selected" to
                                                 JsonArray(
-                                                    selected[index].orEmpty().sorted().filter { typed.isEmpty() }.map {
+                                                    selected[index].orEmpty().sorted().filter { both }.map {
                                                         it.json()
                                                     }
                                                 ),

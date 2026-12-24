@@ -194,9 +194,40 @@ data class MessageRecord(
      * why, which can be one this app doesn't know.
      */
     val settingsKept: String? = null,
+    /** Null for one no agent ever started on. */
+    val startedAt: Long? = null,
 ) {
     val files: Int
         get() = attachments.size
+
+    /** What its files are called; uploads are stored as `<8 hex>-name`. */
+    val fileNames: List<String>
+        get() = attachments.map { it.text("name").orEmpty().replace(Regex("^[0-9a-fA-F]{8}-"), "") }
+
+    /**
+     * It failed or was lost before it ran: no transcript has it, so its words are only here
+     * (`MessageRecord::settled` in crates/protocol/src/messages.rs).
+     */
+    val endedUnrun: Boolean
+        get() = (state == State.Failed || state == State.Interrupted) && startedAt == null && (text.isNotEmpty() || files > 0)
+
+    /** It carries files and no words of the person's. */
+    val wordless: Boolean
+        get() = files > 0 && (text.isBlank() || text == "Please review the attached files.")
+
+    /** One that never ran, as its chat shows it: what was written. */
+    fun endedMessage(): Message =
+        Message(
+            "$messageId:t0",
+            sessionId,
+            "user",
+            obj(
+                "_tag" to "text".json(),
+                "text" to (if (wordless) fileNames.joinToString(", ") else text).json(),
+                "_entryId" to messageId.json(),
+                "_createdAt" to JsonPrimitive(acceptedAt),
+            ),
+        )
 
     enum class State(val raw: String) {
         Accepted("accepted"),
@@ -268,6 +299,7 @@ data class MessageRecord(
                 origin = value.text("origin"),
                 queued = value.text("intent") == "queue",
                 settingsKept = CloudMessages.word(value, "settingsKept"),
+                startedAt = value.long("startedAt"),
             )
         }
     }
@@ -380,9 +412,17 @@ data class CloudConversation(
             )
         }
 
-    /** The newest message that ended without anybody having dealt with it. */
-    val notice: MessageRecord?
-        get() = records.filter { it.noticeOpen }.maxByOrNull { it.acceptedAt }
+    /** Every message that ended without anybody having dealt with it, oldest first. */
+    val notices: List<MessageRecord>
+        get() = records.filter { it.noticeOpen }.sortedBy { it.acceptedAt }
+
+    /** The messages that never ran and that [messages], the chat's transcript, doesn't have, oldest first. */
+    fun endedUnrun(messages: List<Message>): List<MessageRecord> {
+        val ended = records.filter { it.endedUnrun }.sortedBy { it.acceptedAt }
+        if (ended.isEmpty()) return ended
+        val rows = messages.flatMapTo(HashSet()) { listOf(it.id, it.content.text("_entryId")) }
+        return ended.filter { it.messageId !in rows }
+    }
 }
 
 /** Reads what changed of a conversation's records since [since]; all that matters of it without. */

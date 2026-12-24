@@ -453,7 +453,8 @@ public struct CanonicalWorkspace: Sendable {
       command: Self.answerCommand(requestID: requestID, questions: questions, answers: answers))
   }
   /// Answers to an agent's question, as the command that delivers them. Every question has one:
-  /// what was typed, or else the chosen options.
+  /// what was typed, or else the chosen option; to a choose-all question, the ticked options and
+  /// what was typed.
   public static func answerCommand(
     requestID: String, questions: [JSONValue], answers: [JSONValue]
   ) throws -> JSONValue {
@@ -466,17 +467,17 @@ public struct CanonicalWorkspace: Sendable {
         let id = questions[index]["id"].string
       else { throw ClientError("The question changed. Refresh before answering.") }
       let options = questions[index]["options"].array
-      if let typed = answer["other"].string?.trimmingCharacters(in: .whitespacesAndNewlines),
-        !typed.isEmpty
-      {
+      let typed = (answer["other"].string ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+      if !typed.isEmpty, !questions[index]["multiSelect"].bool {
         return .object(["questionId": .string(id), "labels": .array([.string(typed)])])
       }
-      let labels = try answer["selected"].array.map { selected -> JSONValue in
+      var labels = try answer["selected"].array.map { selected -> JSONValue in
         guard let index = selected.int, options.indices.contains(index) else {
           throw ClientError("The answer option changed.")
         }
         return options[index]
       }
+      if !typed.isEmpty { labels.append(.string(typed)) }
       guard !labels.isEmpty else { throw ClientError("Answer every question first.") }
       return .object(["questionId": .string(id), "labels": .array(labels)])
     }

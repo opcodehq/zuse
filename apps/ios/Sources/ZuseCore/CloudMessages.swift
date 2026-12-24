@@ -173,8 +173,11 @@ public struct MessageRecord: Equatable, Sendable, Identifiable {
   public let position: Int?
   public let queueID: String?
   public let acceptedAt: Date
+  /// Nil for one no agent ever started on.
+  public let startedAt: Int?
   public let text: String
   public let files: Int
+  public let fileNames: [String]
   /// Its files on the chat's computer: what a phone can put back into its composer.
   public let paths: [String]
   /// Who sent it, in the server's word for it; nil for one stored before that was kept.
@@ -200,13 +203,40 @@ public struct MessageRecord: Equatable, Sendable, Identifiable {
     position = value["position"].int
     queueID = value["queueId"].string
     acceptedAt = Date(timeIntervalSince1970: Double(value["acceptedAt"].int ?? 0) / 1000)
+    startedAt = value["startedAt"].int
     let input = value["input"]
     text = MessageQueue.written(input["text"].string ?? "")
     paths = input["computerFiles"].array.compactMap(\.string)
     files = input["attachments"].array.count + paths.count
+    fileNames =
+      paths.map { TimelineAttachment.name(of: $0) }
+      + input["attachments"].array.map { $0["originalName"].string ?? "Attachment" }
     origin = value["origin"].string
     queued = value["intent"].string == "queue"
     settingsKept = value["settingsKept"].string
+  }
+  /// It failed or was lost before it ran: no transcript has it, so its words are only here
+  /// (`MessageRecord::settled` in crates/protocol/src/messages.rs).
+  public var endedUnrun: Bool {
+    [.failed, .interrupted].contains(state) && startedAt == nil && !(text.isEmpty && files == 0)
+  }
+  /// One that never ran, as its chat shows it: what was written, and why it ended.
+  func endedMessage(in sessionID: String) -> ChatMessage {
+    let names = fileNames.joined(separator: ", ")
+    let wordless = files > 0 && ["", "Please review the attached files."].contains(text)
+    return ChatMessage(
+      id: messageID + ":t0", sessionId: sessionID, role: "user",
+      content: .object([
+        "_tag": .string("text"), "id": .string("t0"), "text": .string(wordless ? names : text),
+        "_entryId": .string(messageID),
+        "_createdAt": .number((acceptedAt.timeIntervalSince1970 * 1000).rounded()),
+        "_ended": .object([
+          "files": .string(wordless ? "" : names), "reason": .string(endText),
+          "reference": .string(MessageCodes.reference(outcomeCode, of: messageID)),
+          "retry": .bool(canRetry), "dismiss": .bool(noticeOpen),
+        ]),
+      ]),
+      createdAt: acceptedAt.formatted(.iso8601))
   }
   /// It waits in the queue: a queue row.
   public var inQueue: Bool { state == .held && queued }
@@ -308,9 +338,32 @@ public struct CloudConversation: Equatable, Sendable {
   }
   /// Messages placed to run that only a person can get going again.
   public var held: [MessageRecord] { records.filter { $0.needsPerson && !$0.queued } }
-  /// The newest message that ended without anybody having dealt with it.
-  public var notice: MessageRecord? {
-    records.filter(\.noticeOpen).max { $0.acceptedAt < $1.acceptedAt }
+  /// Every message that ended without anybody having dealt with it, oldest first.
+  public var notices: [MessageRecord] { Self.inOrder(records.filter(\.noticeOpen)) }
+  private static func inOrder(_ records: [MessageRecord]) -> [MessageRecord] {
+    records.enumerated().sorted {
+      ($0.element.acceptedAt, $0.offset) < ($1.element.acceptedAt, $1.offset)
+    }.map(\.element)
+  }
+  /// The chat as it shows: `messages`, which its transcript has, with every message that never
+  /// ran where it was sent. `after` are those sent since the last turn began, and `sending`,
+  /// which are on their way, in the order the server took them.
+  public func placed(
+    in messages: [ChatMessage], sending: [ChatMessage] = [], sessionID: String,
+    except shown: (MessageRecord) -> Bool = { _ in false }
+  ) -> (messages: [ChatMessage], after: [ChatMessage]) {
+    let ended = Self.inOrder(records.filter(\.endedUnrun))
+    guard !ended.isEmpty else { return (messages, sending) }
+    let rows = Set(messages.flatMap { [$0.id, $0.content["_entryId"].string ?? ""] })
+    let placed = ChatTimeline.placing(
+      ended.filter { !rows.contains($0.messageID) && !shown($0) }
+        .map { $0.endedMessage(in: sessionID) }, in: messages)
+    let order = Dictionary(
+      uniqueKeysWithValues: Self.inOrder(records).enumerated().map { ($1.messageID, $0) })
+    func place(_ message: ChatMessage) -> Int {
+      order[message.content["_entryId"].string ?? ""] ?? .max
+    }
+    return (placed.messages, (placed.after + sending).sorted { place($0) < place($1) })
   }
 }
 

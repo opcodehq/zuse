@@ -124,6 +124,22 @@ object TranscriptTimeline {
             else -> false
         }
 
+    /**
+     * [messages] with each of [extra], oldest first, before the first turn that began after it was
+     * sent; and those no turn follows.
+     */
+    fun placing(extra: List<Message>, messages: List<Message>): Pair<List<Message>, List<Message>> {
+        if (extra.isEmpty()) return messages to extra
+        val placed = ArrayList<Message>(messages.size + extra.size)
+        val left = ArrayDeque(extra)
+        for (message in messages) {
+            val began = if (startsTurn(message)) date(message) else null
+            while (began != null && left.isNotEmpty() && (date(left.first()) ?: Long.MAX_VALUE) < began) placed += left.removeFirst()
+            placed += message
+        }
+        return placed to left.toList()
+    }
+
     /** The agent's answer, as opposed to its work or an event. */
     fun isProse(message: Message): Boolean =
         message.role != "user" && (message.kind == "text" || message.kind == "assistant")

@@ -415,7 +415,7 @@ class CanonicalWorkspace(private val rpc: RpcClient) {
 
         /**
          * The command that answers a chat's questions. Each has an answer: what was typed, or else
-         * the chosen options.
+         * the chosen option; to a choose-all question, the ticked options and what was typed.
          */
         fun answerCommand(requestId: String, questions: List<JsonElement>, answers: JsonArray): JsonObject {
             if (questions.isEmpty() || answers.mapNotNull { it.long("questionIndex") }.toSet().size != questions.size)
@@ -428,12 +428,12 @@ class CanonicalWorkspace(private val rpc: RpcClient) {
                             ?: throw ClientException("The question changed. Refresh before answering.")
                     val typed = answer.text("other")?.trim().orEmpty()
                     val labels =
-                        if (typed.isNotEmpty()) listOf(typed.json())
+                        if (typed.isNotEmpty() && !question.flag("multiSelect")) listOf(typed.json())
                         else answer.array("selected").map { selected ->
                             val option = selected.jsonPrimitive.int
                             question.array("options").getOrNull(option)
                                 ?: throw ClientException("The answer option changed.")
-                        }
+                        } + listOfNotNull(typed.takeIf { it.isNotEmpty() }?.json())
                     if (labels.isEmpty()) throw ClientException("Answer every question first.")
                     obj("questionId" to question.field("id"), "labels" to JsonArray(labels))
                 }

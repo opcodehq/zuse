@@ -1233,14 +1233,14 @@ private fun LiveConversation(workspace: WorkspaceViewModel, session: Session) {
     }
     val start by remember {
         derivedStateOf {
-            val all = workspace.messages
+            val all = workspace.shownMessages
             oldest?.let { id -> all.indexOfFirst { it.id == id }.takeIf { it >= 0 } }
                 ?: TranscriptTimeline.pageStart(all, all.size, TRANSCRIPT_PAGE)
         }
     }
     val entries by remember {
         derivedStateOf {
-            val all = workspace.messages.toList()
+            val all = workspace.shownMessages
             TranscriptTimeline.project(
                 all.subList(minOf(start, all.size), all.size),
                 running = workspace.activeTurnId != null,
@@ -1252,7 +1252,7 @@ private fun LiveConversation(workspace: WorkspaceViewModel, session: Session) {
     }
     val hasEarlier = start > 0 || workspace.olderSequence != null
     fun showEarlier() {
-        val all = workspace.messages
+        val all = workspace.shownMessages
         if (start > 0) oldest = all[TranscriptTimeline.pageStart(all, start, TRANSCRIPT_PAGE)].id
         else if (workspace.olderSequence != null && !workspace.paging) {
             // What arrives waits above until it is asked for.
@@ -1265,7 +1265,7 @@ private fun LiveConversation(workspace: WorkspaceViewModel, session: Session) {
         if (dragging) {
             follow = atLatest
             // What the reader is looking at stays shown as more arrives below.
-            if (oldest == null) oldest = workspace.messages.getOrNull(start)?.id
+            if (oldest == null) oldest = workspace.shownMessages.getOrNull(start)?.id
         }
     }
     // A fling that comes to rest at the end follows the chat again.
@@ -1353,8 +1353,22 @@ private fun LiveConversation(workspace: WorkspaceViewModel, session: Session) {
                         SendingRow(workspace, row)
                     }
                     if (workspace.selectedSession?.id == session.id) {
-                        workspace.messageNotice?.let { notice ->
-                            item("message-notice") { MessageNotice(workspace, notice) }
+                        items(
+                            workspace.messageNotices.asReversed(),
+                            key = { "notice:${it.messageId}" },
+                            contentType = { "notice" },
+                        ) { notice ->
+                            Column(Modifier.fillMaxWidth()) {
+                                // The transcript has its words, or will once it is read.
+                                if (!workspace.hasRow(notice))
+                                    Text(
+                                        notice.text,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                MessageNotice(workspace, notice)
+                            }
                         }
                         workspace.cloudLaunch?.takeIf { !it.progress.finished }?.let { launch ->
                             item("launch-progress") { CloudStartupSteps(launch.progress, workspace::retryCloudStart) }
@@ -1379,12 +1393,16 @@ private fun LiveConversation(workspace: WorkspaceViewModel, session: Session) {
                                 }
                             }
                         items(
-                            workspace.recordedMessages.asReversed(),
+                            workspace.recordRows.asReversed(),
                             key = { "sent:${it.messageId}" },
                             contentType = { "sent" },
                         ) {
                             Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
-                                LaunchMessage(it.text.ifBlank { if (it.files == 1) "1 file" else "${it.files} files" })
+                                LaunchMessage(
+                                    if (it.endedUnrun) it.endedMessage().text
+                                    else it.text.ifBlank { if (it.files == 1) "1 file" else "${it.files} files" }
+                                )
+                                if (it.endedUnrun) EndedNote(workspace, it)
                                 // Only a person can let it go on: never just the thinking indicator.
                                 it.personNotice?.let { notice -> SupportDetail(notice) }
                                 workspace.noteUnder(it.messageId)?.let { note -> MessageNote(note) }
@@ -1457,7 +1475,11 @@ private fun LiveConversation(workspace: WorkspaceViewModel, session: Session) {
                             onUiDraftChange = { name, value ->
                                 workspace.updateUiDraft(message, name, value)
                             },
-                            note = workspace.noteUnder(message.content.text("_entryId") ?: message.id),
+                            below = {
+                                val id = message.content.text("_entryId") ?: message.id
+                                workspace.noteUnder(id)?.let { MessageNote(it) }
+                                workspace.endedUnrun(id)?.let { EndedNote(workspace, it) }
+                            },
                         )
                     }
                     if (hasEarlier)
@@ -1739,17 +1761,34 @@ private fun SupportDetail(detail: String) {
     )
 }
 
+/** Under a message that never ran: its files, why, and what to do about it. */
+@Composable
+private fun EndedNote(workspace: WorkspaceViewModel, ended: MessageRecord) {
+    Column(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalAlignment = Alignment.End) {
+        if (ended.files > 0 && !ended.wordless)
+            Text(
+                ended.fileNames.joinToString(", "),
+                Modifier.padding(end = 4.dp),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        MessageNotice(workspace, ended, Modifier)
+    }
+}
+
 /** A message that ended without an answer, until somebody retries or dismisses it. */
 @Composable
-private fun MessageNotice(workspace: WorkspaceViewModel, notice: MessageRecord) {
+private fun MessageNotice(workspace: WorkspaceViewModel, notice: MessageRecord, modifier: Modifier = Modifier.fillMaxWidth()) {
     val enabled = notice.messageId !in workspace.actingOnQueue
-    Column(Modifier.fillMaxWidth()) {
+    Column(modifier) {
         Text(
             notice.endText,
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         SupportDetail(notice.detail)
+        // Dealt with: it only says what happened.
+        if (!notice.noticeOpen && !notice.canRetry) return@Column
         JoinedButtons(Modifier.padding(top = 6.dp)) {
             JoinedButton(
                 "Dismiss",
