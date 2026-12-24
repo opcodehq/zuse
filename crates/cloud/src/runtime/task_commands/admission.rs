@@ -490,18 +490,6 @@ impl RuntimeControl {
             }
             _ => {}
         }
-        if thaws_queue(&request.action) {
-            // Stop pauses the queue so it cannot run on by itself. A new
-            // message from the user is the deliberate action that resumes it,
-            // as in a chat on this device; no app offers another way to
-            // resume, so without this a queue stays held after any Stop.
-            // Before the message is accepted: the wake rule starts a sleeping
-            // computer only for a queue that is not paused.
-            let changed=sqlx::query("UPDATE zuse_rust_task_command_sessions SET queue_paused=false WHERE workspace_id=$1 AND session_id=$2 AND queue_paused").bind(id).bind(&request.session_id).execute(&mut **tx).await?;
-            if changed.rows_affected() > 0 {
-                sqlx::query("INSERT INTO zuse_rust_account_event_outbox(owner_id,kind,resource_id,workspace_id,payload,created_at) VALUES($1,'task-command-queue',$2,$3,'{\"commandAdmissionVersion\":2,\"paused\":false}'::jsonb,$4)").bind(owner).bind(&request.session_id).bind(id).bind(now).execute(&mut **tx).await?;
-            }
-        }
         let accepted = match &request.action {
             action if messages::is_message(action) => {
                 self.accept_tx(tx, row, access, request, origin, named, now)
@@ -511,7 +499,11 @@ impl RuntimeControl {
                 self.send_waiting_tx(tx, row, access, request, origin, named, now)
                     .await?
             }
-            wire::Action::Retry { .. } => self.retry_message_tx(tx, row, request, now).await?,
+            wire::Action::Retry { .. } => {
+                self.resume_queue_tx(tx, row, &request.session_id, now)
+                    .await?;
+                self.retry_message_tx(tx, row, request, now).await?
+            }
             _ => messages::Accepted {
                 acceptance: self
                     .control_tx(tx, row, access, request, origin, now)
@@ -960,13 +952,20 @@ impl RuntimeControl {
                 "cloud_task_control_attachments_invalid",
             ));
         }
-        let interrupt = if matches!(payload, SessionCommandPayload::Interrupt {}) {
-            self.bind_task_interrupt_tx(tx, row, session, based_on.as_ref(), now)
+        let stops = if matches!(payload, SessionCommandPayload::Interrupt {}) {
+            // One the server sends itself is for what runs now.
+            let named = pause_queue_on_interrupt.then_some(message);
+            self.bind_task_interrupt_tx(tx, row, access, session, named, based_on.as_ref(), now)
                 .await?
         } else {
-            None
+            interrupt::Stops::Over
         };
-        if matches!(payload, SessionCommandPayload::Interrupt {}) && pause_queue_on_interrupt {
+        let pause_queue = pause_queue_on_interrupt && !matches!(stops, interrupt::Stops::Over);
+        let interrupt = match stops {
+            interrupt::Stops::This(bound) => Some(bound),
+            _ => None,
+        };
+        if pause_queue {
             let changed=sqlx::query("UPDATE zuse_rust_task_command_sessions SET queue_paused=true WHERE workspace_id=$1 AND session_id=$2 AND NOT queue_paused").bind(id).bind(session).execute(&mut **tx).await?;
             if changed.rows_affected() > 0 {
                 sqlx::query("INSERT INTO zuse_rust_account_event_outbox(owner_id,kind,resource_id,workspace_id,payload,created_at) VALUES($1,'task-command-queue',$2,$3,'{\"commandAdmissionVersion\":2,\"paused\":true}'::jsonb,$4)").bind(owner).bind(session).bind(id).bind(now).execute(&mut **tx).await?;
@@ -1090,7 +1089,7 @@ impl RuntimeControl {
                     .is_some_and(|v| v.cancelled_before_dispatch)
             );
             acceptance["noCurrentRun"] = json!(interrupt.is_none());
-            if pause_queue_on_interrupt {
+            if pause_queue {
                 acceptance["queuePaused"] = json!(true);
             }
         }
@@ -1300,19 +1299,6 @@ impl RuntimeControl {
 
 /// The task access mode a run request asks for; only the pairings the app
 /// sends are valid (full access always auto-approves, the others never do).
-/// A message the user just sent or steered in resumes a paused queue. Queueing
-/// a new message resumes it inside the chat queue module; edits, moves and
-/// Send now of an existing row don't.
-fn thaws_queue(action: &wire::Action) -> bool {
-    matches!(
-        action,
-        wire::Action::Submit {
-            payload: SessionCommandPayload::Run { .. } | SessionCommandPayload::Steer { .. },
-            ..
-        } | wire::Action::Retry { .. }
-    )
-}
-
 fn requested_runtime_mode(
     sandbox: zuse_protocol::SandboxLevel,
     auto_approve: bool,

@@ -216,6 +216,125 @@ async fn the_chat_list_says_which_chat_works_and_when_it_last_did() {
     f.close().await;
 }
 
+/// The chat list says how the last turn that ended did, in the words of the
+/// message's record. A turn that runs again by itself has not ended.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn the_chat_list_says_how_the_last_turn_ended() {
+    let f = idle().await;
+    let store = crate::store::Store::from_pool(f.application.clone());
+    let last = async || {
+        let list = store.workspaces(&access(), None, true).await.unwrap();
+        let row = list.into_iter().find(|row| row["workspaceId"] == WS);
+        row.expect("the computer is listed")["lastTurn"].clone()
+    };
+    let runs = async |id: &str, states: &[E], now: i64| {
+        submit(&f, message(id, "run"), now).await.unwrap();
+        execute(&f.control, &format!("send:{id}"), states, now).await;
+    };
+    use crate::runtime::messages::transitions::{Lost, lost_tx};
+    let lost = async |now: i64| {
+        let mut tx = f.application.begin().await.unwrap();
+        lost_tx(&mut tx, WS, Lost::ProcessGone, now).await.unwrap();
+        tx.commit().await.unwrap();
+    };
+    assert_eq!(last().await, json!({"state":"finished"}), "the first one");
+    let mut now = f.now + 1_000;
+    runs("m1", &[E::Starting, E::Running], now).await;
+    assert_eq!(last().await, json!({"state":"finished"}), "it still runs");
+    let limit = Some("model_capacity");
+    progress(&f, "send:m1", 3, E::Failed, limit, now + 1)
+        .await
+        .unwrap();
+    let failed = json!({"state":"failed","outcomeCode":"model_capacity"});
+    assert_eq!(last().await, failed);
+    now += 1_000;
+    runs("m2", &[E::Starting, E::Running], now).await;
+    lost(now + 1).await;
+    let interrupted = json!({"state":"interrupted","outcomeCode":"runtime_lost"});
+    assert_eq!(last().await, interrupted);
+    now += 1_000;
+    runs("m3", &[E::Starting, E::Running], now).await;
+    progress(&f, "send:m3", 3, E::Cancelled, None, now + 1)
+        .await
+        .unwrap();
+    assert_eq!(last().await, json!({"state":"cancelled"}));
+    // The record of each says the same.
+    let query = zuse_protocol::messages::ReadQuery::default();
+    let reader = access();
+    let read = f.control.message_records(WS, &reader, SESSION, &query);
+    let mut told = vec![];
+    for record in read.await.unwrap().records {
+        if ["m1", "m2", "m3"].contains(&record.message_id.as_str()) {
+            let mut turn = json!({"state":record.state});
+            if let Some(code) = record.outcome_code {
+                turn["outcomeCode"] = json!(code);
+            }
+            told.push(turn);
+        }
+    }
+    assert_eq!(told, [failed, interrupted, json!({"state":"cancelled"})]);
+    f.close().await;
+}
+
+/// A chat list of an account with many long chats: every part of the
+/// statement reads its index from one end and stops, so no chat's history
+/// is read or sorted.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_chat_list_reads_no_chats_history() {
+    use crate::runtime::messages::read::TURNS;
+    const CHATS: i64 = 150;
+    const LONG: i64 = 1_000;
+    let f = idle().await;
+    let mut tx = f.pool.begin().await.unwrap();
+    for sql in [
+        // Only these two tables matter: no computers, conversations or events.
+        "SET LOCAL session_replication_role=replica".into(),
+        format!(
+            "INSERT INTO zuse_rust_task_command_execution(workspace_id,command_id,session_id,message_id,fingerprint,state,presentation_ciphertext,created_at,updated_at,finished_at) SELECT 'chat-'||c,'c'||n,'s','m'||n,'x',CASE n%9 WHEN 0 THEN 'failed' ELSE 'completed' END,'x',n,n,n FROM generate_series(1,{CHATS}) c,generate_series(1,{LONG}) n"
+        ),
+        format!(
+            "INSERT INTO zuse_rust_task_command_queue(workspace_id,session_id,queue_id,message_id,actor_id,revision,position,state,hold_for_turn_end,ciphertext,claimed_command_id,created_at,updated_at) SELECT 'chat-'||c,'s','q'||n,'m'||n,'a',1,n,'claimed',false,'x','c'||n,n,n FROM generate_series(1,{CHATS}) c,generate_series(1,{LONG}) n"
+        ),
+        "ANALYZE zuse_rust_task_command_execution".into(),
+        "ANALYZE zuse_rust_task_command_queue".into(),
+    ] {
+        sqlx::query(&sql).execute(&mut *tx).await.unwrap();
+    }
+    tx.commit().await.unwrap();
+    let ids: Vec<String> = (1..=CHATS).map(|chat| format!("chat-{chat}")).collect();
+    let plan: Vec<String> =
+        sqlx::query_scalar(&format!("EXPLAIN (ANALYZE,BUFFERS,TIMING OFF) {TURNS}"))
+            .bind(&ids)
+            .fetch_all(&f.application)
+            .await
+            .unwrap();
+    let text = plan.join("\n");
+    println!("{text}");
+    assert!(
+        !text.contains("Sort") && !text.contains("Seq Scan"),
+        "{text}"
+    );
+    assert!(
+        text.contains("zuse_rust_task_command_execution_ended"),
+        "{text}"
+    );
+    // A few rows for each chat, not its thousand.
+    let read: f64 = plan
+        .iter()
+        .filter(|line| line.contains("Scan"))
+        .filter_map(|line| {
+            let actual = line.split("(actual rows=").nth(1)?;
+            let (rows, loops) = actual.split_once(" loops=")?;
+            let loops = loops.trim_end_matches(')');
+            Some(rows.parse::<f64>().ok()? * loops.parse::<f64>().ok()?)
+        })
+        .sum();
+    assert!(read <= (CHATS * 6) as f64, "{read} rows: {text}");
+    f.close().await;
+}
+
 /// A refused message has no record, but it has a row: its refusal carries
 /// the reference that finds it, and the row says why.
 #[tokio::test]

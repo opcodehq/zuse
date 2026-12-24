@@ -358,6 +358,9 @@ impl ArchiveFixture {
         use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD as B64};
         use ed25519_dalek::SigningKey;
         let api = GuestApi::start_with_projections().await;
+        // The archive below gets its agent's sign-in from the server, as
+        // every computer that can be backed up does.
+        api.stores_the_agent_sign_in().await;
         api.quiesced_lost_ack.store(true, Ordering::SeqCst);
         sqlx::raw_sql(include_str!("../fixtures/creation.sql"))
             .execute(&api.pool)
@@ -920,7 +923,11 @@ async fn retired_archive_restores_into_fresh_generation_and_continues_original_c
             .unwrap()
             .to_string();
         assert_eq!(history.matches("Original guest prompt").count(), 1);
-        assert_eq!(history.matches("Cloud runtime fixture reply").count(), 2);
+        assert_eq!(
+            history.matches("Cloud runtime fixture reply").count(),
+            2,
+            "{history}"
+        );
         assert_eq!(
             history
                 .matches("Continue the original conversation after restoration")

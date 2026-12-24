@@ -254,14 +254,17 @@ pub(crate) const UNRESOLVED_CREATE_WINDOW_MS: i64 = 3 * 60 * 1000;
 /// Total time a first start may spend without a provider machine before the
 /// workspace shows a visible failure with Retry and Delete.
 pub(crate) const ALLOCATION_START_DEADLINE_MS: i64 = 10 * 60 * 1000;
-/// A provider answer that proves no machine was created: the request was
-/// refused (bad argument, permission, missing snapshot). Journaled as
-/// `rejected`, never `unknown`. Transport, timeout, rate-limit and other
-/// ambiguous answers stay `unknown` and are reconciled by name.
+/// An answer to a create, and only to a create, that proves no machine was
+/// made: the request was refused for good (bad argument, permission, missing
+/// snapshot) or for now (no room, too many requests). Journaled as
+/// `rejected`, never `unknown`. Transport, timeout and other ambiguous
+/// answers stay `unknown` and are reconciled by name.
 pub(crate) fn definitely_not_created(error: &crate::providers::ProviderError) -> bool {
     matches!(
         error,
-        crate::providers::ProviderError::Rejected | crate::providers::ProviderError::NotFound
+        crate::providers::ProviderError::Rejected
+            | crate::providers::ProviderError::NotFound
+            | crate::providers::ProviderError::RateLimited
     )
 }
 fn failed() -> ApiError {

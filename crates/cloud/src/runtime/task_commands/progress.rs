@@ -250,6 +250,16 @@ impl RuntimeControl {
             )
             .await?;
         }
+        let live = |state: Option<&str>| matches!(state, Some("running" | "waiting-input"));
+        if live(Some(state))
+            && (report.turn_id.is_some() || existing["turn_id"].is_string())
+            && !(live(existing["state"].as_str()) && existing["turn_id"].is_string())
+        {
+            // The turn can be joined from now on: what waits for that is
+            // released at once (`messages/promote.rs`).
+            self.enqueue_task_drain_tx(&mut tx, &row, required(&existing, "session_id")?, now)
+                .await?;
+        }
         // A message that is over lets go of its files (`assets/release.rs`).
         let release = if reported.terminal() {
             self.settle_command_assets_tx(&mut tx, id, &report.command_id, now)

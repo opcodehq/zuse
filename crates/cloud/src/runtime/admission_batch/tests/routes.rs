@@ -821,7 +821,16 @@ async fn each_request_of_the_released_app_gets_the_reply_it_reads() {
         let row = format!("message:{waits}");
         drive!("queue", &waits, &[], &same, now + 15);
         drive!(name, command, &[("queue-1", row.as_str())], &same, now + 16);
-        assert_eq!(stored(&f, &row).await["claimed_command_id"], command);
+        let row = stored(&f, &row).await;
+        if name == "steer-now-implicit" {
+            // Nobody pressed Send now: it joins when it is its turn.
+            assert_eq!(
+                (&row["state"], &row["joins_turn"]),
+                (&json!("queued"), &json!(true))
+            );
+        } else {
+            assert_eq!(row["claimed_command_id"], command);
+        }
     }
     drive!(
         "submit-interrupt",
@@ -1517,17 +1526,23 @@ async fn the_released_app_steers_and_sends_now_as_it_always_did() {
             .map_err(|refused| refused.code)
     };
     let interrupts = "SELECT count(*) FROM zuse_rust_mailbox_commands WHERE workspace_id=$1 AND envelope->>'kind' LIKE '%interrupt%'";
-    let mut waits = message("file", "Waits", "queue");
-    waits.content.attachments = vec![serde_json::from_value(asset).unwrap()];
-    submit(&f, waits, f.now).await.unwrap();
-    let steer = json!({"type":"steer-now","explicit":true,"queueId":"file","revision":1});
+    let waits = |id: &str| {
+        let mut waits = message(id, "Waits", "queue");
+        waits.content.attachments = vec![serde_json::from_value(asset.clone()).unwrap()];
+        waits
+    };
+    let steer = |id: &str| json!({"type":"steer-now","explicit":true,"queueId":id,"revision":1});
     let refused = Err("cloud_task_steer_attachments_unsupported");
-    assert_eq!(old("idle", steer.clone(), f.now + 1).await, refused);
+    submit(&f, waits("early"), f.now).await.unwrap();
+    assert_eq!(old("idle", steer("early"), f.now + 1).await, refused);
+    let gone = json!({"type":"delete","queueId":"early","revision":1});
+    old("gone", gone, f.now + 1).await.unwrap();
     submit(&f, message("turn", "Run", "run"), f.now + 2)
         .await
         .unwrap();
     super::steer_settings::runs(&f, "send:turn", f.now + 3).await;
-    assert_eq!(old("running", steer, f.now + 4).await, refused);
+    submit(&f, waits("file"), f.now + 4).await.unwrap();
+    assert_eq!(old("running", steer("file"), f.now + 4).await, refused);
     assert_eq!(attempts(&f, "file").await, 0);
     assert_eq!(count(&f, interrupts).await, 0);
     let now = json!({"type":"send-now","queueId":"file","revision":1});
@@ -1599,7 +1614,12 @@ async fn a_model_that_is_not_offered_is_refused_for_every_intent() {
             let waits = submit(&f, message(&id, "Hello", "queue"), now)
                 .await
                 .unwrap_or_else(|refused| panic!("while {doing}: {}", refused.code));
-            assert_eq!(waits.state, S::Held, "while {doing}");
+            // After a Stop the next message goes first; the ones that waited
+            // follow it.
+            let first = doing == "paused";
+            let state = if first { S::Accepted } else { S::Held };
+            assert_eq!(waits.state, state, "while {doing}");
+            assert_eq!(stored(&f, &id).await["state"], "queued", "while {doing}");
         }
     }
     f.close().await;

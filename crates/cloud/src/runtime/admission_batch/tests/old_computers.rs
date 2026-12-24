@@ -131,16 +131,13 @@ async fn a_runtime_that_reads_commands_strictly_reads_every_command_it_is_sent()
     restarted(&f, 1, false).await;
     let mut now = f.now;
 
-    // A message sent at once, one with a file, and one that waited its turn.
+    // A message sent at once, one with a file, and below one that waits its turn.
     send(&f, run("run:plain", &[]), now).await.unwrap();
     execute(&f.control, "run:plain", &[E::Starting, E::Completed], now).await;
     now += 1;
     let file = upload(&f.control, "strict-file", now).await;
     send(&f, run("run:file", &[&file]), now).await.unwrap();
     execute(&f.control, "run:file", &[E::Starting, E::Running], now).await;
-    send(&f, queue("waits", "And then this"), now)
-        .await
-        .unwrap();
     let from_slack = crate::runtime::messages::NewMessage {
         session: SESSION.into(),
         command: "slack".into(),
@@ -182,6 +179,9 @@ async fn a_runtime_that_reads_commands_strictly_reads_every_command_it_is_sent()
         .unwrap();
         send(&f, request, now).await.unwrap();
     }
+    send(&f, queue("waits", "And then this"), now)
+        .await
+        .unwrap();
 
     // Lost with its computer, then sent again by a person.
     progress(
@@ -194,6 +194,9 @@ async fn a_runtime_that_reads_commands_strictly_reads_every_command_it_is_sent()
     )
     .await
     .unwrap();
+    // The message sent into that turn is still on its way: the computer that
+    // comes back runs it by itself.
+    execute(&f.control, "join", &[E::Starting, E::Completed], now).await;
     now += 40_000;
     let again = json!({
         "commandId": "again", "sessionId": SESSION,

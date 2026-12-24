@@ -131,10 +131,14 @@ impl Rest {
         })?;
         let status = response.status();
         if !status.is_success() {
+            if status.as_u16() == 429 {
+                let said = beginning(response).await;
+                tracing::warn!(status = 429, said = %refusal(&said), "Provider refuses for now");
+                return Err(ProviderError::RateLimited);
+            }
             return Err(match status.as_u16() {
                 404 => ProviderError::NotFound,
                 409 => ProviderError::Conflict,
-                429 => ProviderError::RateLimited,
                 400..=499 => ProviderError::Rejected,
                 _ if mutation => ProviderError::OutcomeUnknown,
                 _ => ProviderError::Unavailable,
@@ -165,6 +169,53 @@ impl Rest {
     pub fn test_endpoint(&mut self, base: String) {
         self.base = Url::parse(&base).unwrap();
     }
+}
+/// The start of an answer that is only logged.
+pub(super) async fn beginning(mut response: reqwest::Response) -> String {
+    let mut bytes = vec![];
+    while bytes.len() < 1024
+        && let Ok(Some(chunk)) = response.chunk().await
+    {
+        bytes.extend_from_slice(&chunk[..chunk.len().min(1024)]);
+    }
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+/// The provider's own words for a refusal, fit for the log: short, on one
+/// line, and without anything that could be a token.
+pub(super) fn refusal(said: &str) -> String {
+    let said = percent_encoding::percent_decode_str(said).decode_utf8_lossy();
+    let part = |c: char| c.is_ascii_alphanumeric() || "-_.+/=".contains(c);
+    let mut safe = String::new();
+    let mut rest = said.as_ref();
+    while let Some(first) = rest.chars().next() {
+        let end = rest.find(|c| part(c) != part(first)).unwrap_or(rest.len());
+        let (run, after) = rest.split_at(end);
+        if part(first) && run.len() >= 20 && run.bytes().any(|b| b.is_ascii_digit()) {
+            safe.push_str("[removed]");
+        } else {
+            safe.extend(run.chars().map(|c| if c.is_control() { ' ' } else { c }));
+        }
+        rest = after;
+    }
+    safe.trim().chars().take(200).collect()
+}
+#[cfg(test)]
+#[test]
+fn a_refusal_is_logged_short_and_without_tokens() {
+    assert_eq!(
+        refusal("machine limit reached for max_concurrent_machines_per_org: 96 of 96"),
+        "machine limit reached for max_concurrent_machines_per_org: 96 of 96"
+    );
+    assert_eq!(
+        refusal("too%20many%20requests\r\nx: y"),
+        "too many requests  x: y"
+    );
+    let token = "eyJhbGciOiJFZERTQSJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJl";
+    assert_eq!(
+        refusal(&format!("Bearer {token} is over its limit")),
+        "Bearer [removed] is over its limit"
+    );
+    assert_eq!(refusal(&"no room ".repeat(100)).chars().count(), 200);
 }
 pub(super) async fn read(
     mut response: reqwest::Response,

@@ -40,8 +40,11 @@ fn cut_off(cause: Option<&str>) -> bool {
 /// all hold:
 /// 1. the computer was lost under it ([`LOST`]): not the agent's failure, not
 ///    a person's Stop;
-/// 2. it provably did nothing: it never reported running, and never said it
-///    had acted. A turn that ran is not proof, whatever it last said of
+/// 2. it provably did nothing: it never reported running, and the runtime that
+///    took it vouches that it had not acted (`acted` false). Released runtimes
+///    up to 0.29.4 start their agent before the server hears of it, so of what
+///    they took nobody knows, whatever software the computer comes back on. A
+///    turn that ran is not proof either, whatever it last said of
 ///    `acted`: the report that says it acted can be lost with the computer,
 ///    and nothing makes the computer wait for the server's answer before its
 ///    agent's first tool call. Running again what acted could do it twice;
@@ -76,13 +79,13 @@ fn unheard(message: &Value, attempt: &Value) -> bool {
     let lost = attempt["error_code"]
         .as_str()
         .is_some_and(|code| LOST.contains(&code));
-    let did_nothing = attempt["started_at"].is_null() && attempt["acted"] != true;
+    let never_ran = attempt["started_at"].is_null();
     ended
         && !self_started(message)
         && if report(message) {
-            lost || did_nothing
+            lost || (never_ran && attempt["acted"] != true)
         } else {
-            lost && did_nothing
+            lost && never_ran && attempt["acted"] == false
         }
 }
 /// The stored message is a worker thread's report to its Intern.
@@ -329,7 +332,7 @@ mod tests {
                             seen += 1;
                             let lost = matches!(state, "failed" | "outcome-unknown")
                                 && code.is_some_and(|code| LOST.contains(&code));
-                            let did_nothing = started.is_none() && acted != Some(true);
+                            let never_ran = started.is_none();
                             let attempted = json!({"state":state,"error_code":code,"acted":acted,"started_at":started});
                             assert!(
                                 !due(
@@ -343,7 +346,7 @@ mod tests {
                                     &json!({"attempt":attempt,"origin":"automation"}),
                                     &attempted
                                 ),
-                                lost && did_nothing && attempt < 4,
+                                lost && never_ran && acted == Some(false) && attempt < 4,
                                 "{state} {code:?} acted={acted:?} started={started:?} attempt {attempt}"
                             );
                             // The one exception: nobody can be asked to send
@@ -351,7 +354,9 @@ mod tests {
                             let ended = matches!(state, "failed" | "outcome-unknown");
                             assert_eq!(
                                 due(&json!({"attempt":attempt,"origin":"report"}), &attempted),
-                                ended && (lost || did_nothing) && attempt < 4,
+                                ended
+                                    && (lost || (never_ran && acted != Some(true)))
+                                    && attempt < 4,
                                 "report: {state} {code:?} acted={acted:?} started={started:?} attempt {attempt}"
                             );
                         }
