@@ -21,10 +21,10 @@ Status counts come from each file's Invariants table:
 
 | Class | File | Invariants | Tested | Added | Missing |
 |---|---|---|---|---|---|
-| Cloud Intern is not the local Intern (UI and behaviour drift) | [cloud-intern-parity.md](cloud-intern-parity.md) | 53 | 13 | 36 | 4 (ZAP-16, 17, 19, 49); ZAP-16 to 19 each appear twice (two branches numbered in parallel) |
+| Cloud Intern is not the local Intern (UI and behaviour drift) | [cloud-intern-parity.md](cloud-intern-parity.md) | 55 | 13 | 38 | 4 (ZAP-16, 17, 19, 49); ZAP-16 to 19 each appear twice (two branches numbered in parallel) |
 | Version skew between desktop, server and runtime | [version-skew.md](version-skew.md) | 17 | 10 | 4 | 3 (SKEW-10, 13, 14) |
-| Silent machine cost, computers that never sleep | [machine-cost.md](machine-cost.md) | 16 | 10 | 3 | 3 (COST-06, 15, 16) |
-| Updates that block work or never apply | [updates.md](updates.md) | 19 | 11 | 7 | 1 (UPD-15) |
+| Silent machine cost, computers that never sleep | [machine-cost.md](machine-cost.md) | 23 | 10 | 10 | 3 (COST-06, 15, 16) |
+| Updates that block work or never apply | [updates.md](updates.md) | 26 | 11 | 14 | 1 (UPD-15) |
 | Base and runtime rollouts breaking new computers | [base-runtime-rollouts.md](base-runtime-rollouts.md) | 16 | 6 | 7 | 3 (ROLL-2, 3, 14) |
 | Slack delivery | [slack-delivery.md](slack-delivery.md) | 29 rows (SLACK-19 used three times) | 18 | 10 | 1 (SLACK-17); SLACK-25 Intern files; SLACK-26 anyone in the Slack workspace may message a team Intern |
 | Agent work killing the runtime | [runtime-killed-by-agent-work.md](runtime-killed-by-agent-work.md) | 13 | 10 | 1 | 2 (KILL-11, 12), and KILL-7 unit half |
@@ -41,10 +41,10 @@ Status counts come from each file's Invariants table:
 | Prod database connections: a restart crash-loops, or held connections stall the pool | [database-connections.md](database-connections.md) | 6 | 1 | 3 | 2 (DB-1, 2) |
 | Brief outages told people to set up or reconnect again, or refused a model pick | [transient-failures-as-setup-errors.md](transient-failures-as-setup-errors.md) | 4 | 0 | 4 | 0 |
 | Teams locked out of their own workspace by a static allow-list | [team-access.md](team-access.md) | 1 | 0 | 1 | 0 |
-| Messages lost, blocked or sent twice on the way to a cloud computer | [message-delivery.md](message-delivery.md) | 30 | 0 | 30 | 0 |
+| Messages lost, blocked or sent twice on the way to a cloud computer | [message-delivery.md](message-delivery.md) | 31 | 0 | 31 | 0 |
 | Failures that take hours to find: no shared id, no code on screen, logs lost on deploy | [untraceable-failures.md](untraceable-failures.md) | 10 | 0 | 8 | 2 (TRACE-8, 9) |
 | Visible reconnects | [reconnect.md](reconnect.md) | see file | | | |
-| **Total (excluding reconnect)** | | **303** | **92** | **169** | **42** |
+| **Total (excluding reconnect)** | | **307** | **92** | **173** | **42** |
 
 Open work that will flip rows from Missing to Tested when it merges:
 

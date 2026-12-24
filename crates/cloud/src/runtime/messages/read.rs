@@ -156,10 +156,12 @@ impl RuntimeControl {
         Ok(())
     }
 
-    /// Every message that is not over and the conversation's newest finished
-    /// ones, in the order they were sent. A message from before every message
-    /// had a row is read from its attempt. An id cancelled before its message
-    /// arrived is nobody's record: it is not here.
+    /// The conversation's newest settled messages ([`MessageRecord::settled`])
+    /// and the others, in the order they were sent: every one that is not
+    /// over, and those that ended without running, whose text is only here. A
+    /// message from before every message had a row is read from its attempt.
+    /// An id cancelled before its message arrived is nobody's record: it is
+    /// not here.
     pub(in crate::runtime) async fn message_records_tx(
         &self,
         tx: &mut Transaction<'_, Postgres>,
@@ -170,11 +172,13 @@ impl RuntimeControl {
             return Ok(vec![]);
         }
         let id = required(row, "workspace_id")?;
-        let stored: Vec<(Option<Value>, Option<Value>)> = sqlx::query_as("WITH kept AS (SELECT * FROM zuse_rust_task_command_queue WHERE workspace_id=$1 AND session_id=$2 AND (state<>'deleted' OR (cancelled_at IS NOT NULL AND ciphertext<>'')) ORDER BY state IN ('queued','carried') DESC,created_at DESC,queue_id DESC LIMIT $3+(SELECT count(*) FROM zuse_rust_task_command_queue WHERE workspace_id=$1 AND session_id=$2 AND state IN ('queued','carried'))),
+        let stored: Vec<(Option<Value>, Option<Value>)> = sqlx::query_as("WITH newest AS (SELECT queue_id FROM zuse_rust_task_command_queue WHERE workspace_id=$1 AND session_id=$2 AND (state<>'deleted' OR (cancelled_at IS NOT NULL AND ciphertext<>'')) ORDER BY state IN ('queued','carried') DESC,created_at DESC,queue_id DESC LIMIT $3+(SELECT count(*) FROM zuse_rust_task_command_queue WHERE workspace_id=$1 AND session_id=$2 AND state IN ('queued','carried'))),
+             unrun AS (SELECT q.queue_id FROM zuse_rust_task_command_queue q JOIN zuse_rust_task_command_execution e ON e.workspace_id=q.workspace_id AND e.command_id=q.claimed_command_id WHERE q.workspace_id=$1 AND q.session_id=$2 AND q.state<>'deleted' AND e.state IN ('failed','outcome-unknown') AND (e.notice_open OR e.started_at IS NULL) ORDER BY q.created_at DESC,q.queue_id DESC LIMIT $4),
+             kept AS (SELECT * FROM zuse_rust_task_command_queue WHERE workspace_id=$1 AND session_id=$2 AND queue_id IN (SELECT queue_id FROM newest UNION SELECT queue_id FROM unrun)),
              earlier AS (SELECT * FROM zuse_rust_task_command_execution e WHERE workspace_id=$1 AND session_id=$2 AND message_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM zuse_rust_task_command_queue q WHERE q.workspace_id=e.workspace_id AND q.session_id=e.session_id AND (q.message_id=e.message_id OR q.claimed_command_id=e.command_id)) ORDER BY created_at DESC,command_id DESC LIMIT $3)
              SELECT to_jsonb(k),to_jsonb(e) FROM kept k LEFT JOIN zuse_rust_task_command_execution e ON e.workspace_id=k.workspace_id AND e.command_id=k.claimed_command_id
              UNION ALL SELECT NULL,to_jsonb(earlier) FROM earlier")
-            .bind(id).bind(session).bind(RECENT_FINISHED as i64).fetch_all(&mut **tx).await?;
+            .bind(id).bind(session).bind(RECENT_FINISHED as i64).bind(MAX_READ as i64).fetch_all(&mut **tx).await?;
         let first = stored
             .iter()
             .filter_map(|(message, _)| message.as_ref())
@@ -213,8 +217,13 @@ impl RuntimeControl {
                 record.accepted_at,
             )
         });
-        let sent = records.iter().filter(|r| r.position.is_none()).count();
-        records.drain(..sent.saturating_sub(RECENT_FINISHED));
+        let settled = records.iter().filter(|record| record.settled()).count();
+        let mut old = settled.saturating_sub(RECENT_FINISHED);
+        records.retain(|record| {
+            let dropped = old > 0 && record.settled();
+            old -= usize::from(dropped);
+            !dropped
+        });
         Ok(records)
     }
 

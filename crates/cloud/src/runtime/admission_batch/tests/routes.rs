@@ -9,8 +9,8 @@ use super::*;
 use crate::runtime::messages::{reference, refusal};
 use zuse_protocol::cloud_task_commands::{self as w, ExecutionState as E};
 use zuse_protocol::messages::{
-    Act, Answer, MAX_READ, MessageState as S, RECENT_FINISHED, ReadQuery, Receipt, Records,
-    RefusalReason, Submit, answer_of,
+    Act, Answer, MAX_READ, MessageRecord, MessageState as S, RECENT_FINISHED, ReadQuery, Receipt,
+    Records, RefusalReason, Submit, answer_of,
 };
 
 pub(super) fn contract(name: &str) -> Value {
@@ -95,6 +95,96 @@ async fn failed(f: &Fixture, id: &str, now: i64) {
     submit(f, message(id, "Fails", "run"), now).await.unwrap();
     let command = format!("send:{id}");
     execute(&f.control, &command, &[E::Starting, E::Failed], now).await;
+}
+
+async fn record(f: &Fixture, id: &str) -> MessageRecord {
+    let mut read = read(f, json!({"ids":id})).await;
+    read.records.pop().expect("the message has a record")
+}
+/// The computer's process is gone, with what it had.
+async fn lost(f: &Fixture, now: i64) {
+    use crate::runtime::messages::transitions::{Lost, lost_tx};
+    let mut tx = f.application.begin().await.unwrap();
+    lost_tx(&mut tx, WS, Lost::ProcessGone, now).await.unwrap();
+    tx.commit().await.unwrap();
+}
+
+/// MSG-31: a message that ended without running is in no history, so its
+/// record has what the person wrote: in every read, however old it is, and
+/// after its computer and that computer's disk are gone.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_message_that_never_ran_keeps_its_text_and_files_as_long_as_the_chat() {
+    let f = idle().await;
+    let file: w::Asset =
+        serde_json::from_value(upload(&f.control, "asset-1", f.now).await).unwrap();
+    // Each way a message ends without running. The computer that is lost with
+    // one it took, twice, after which the server does not run it again.
+    let with_file = |id: &str| {
+        let mut sent = message(id, &format!("Text of {id}"), "run");
+        sent.content.attachments = vec![file.clone()];
+        sent
+    };
+    submit(&f, with_file("lost"), f.now).await.unwrap();
+    let mut now = f.now;
+    while record(&f, "lost").await.state != S::Interrupted {
+        assert!(record(&f, "lost").await.attempt < 9, "it ends some time");
+        now += 60_000;
+        drain(&f, now).await;
+        let command = stored(&f, "lost").await["claimed_command_id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        execute(&f.control, &command, &[E::Starting], now).await;
+        lost(&f, now).await;
+    }
+    submit(&f, with_file("failed"), now).await.unwrap();
+    execute(&f.control, "send:failed", &[E::Starting, E::Failed], now).await;
+    // The person dismisses both: nothing asks about them any more.
+    for id in ["lost", "failed"] {
+        if record(&f, id).await.notice_open {
+            let dismissed = json!({"verb":"dismiss","revision":seen(&f, id).await});
+            act(&f, id, dismissed, now).await.unwrap();
+        }
+    }
+    // A long conversation later.
+    for n in 0..RECENT_FINISHED + 5 {
+        now += 1;
+        let id = format!("m{n}");
+        submit(&f, message(&id, "Hi", "run"), now).await.unwrap();
+        let command = format!("send:{id}");
+        execute(
+            &f.control,
+            &command,
+            &[E::Starting, E::Running, E::Completed],
+            now,
+        )
+        .await;
+    }
+    let told = async |about: &str| {
+        for query in [json!({}), json!({"ids":"lost,failed"})] {
+            let read = read(&f, query).await;
+            for id in ["lost", "failed"] {
+                let record = read.records.iter().find(|record| record.message_id == id);
+                let record = record.unwrap_or_else(|| panic!("{id} is read, {about}"));
+                assert_eq!(record.input.text, format!("Text of {id}"), "{about}");
+                assert_eq!(record.input.attachments, [file.clone()], "{about}");
+                assert_eq!(record.started_at, None);
+            }
+        }
+    };
+    told("in a long conversation").await;
+    assert!(!ids(&read(&f, json!({})).await).contains(&"m0"));
+    // Its files go when nobody can send it again; what they were stays.
+    let later = now + 30 * 86_400_000;
+    while f.control.sweep_asset_releases_once(later).await.unwrap() {}
+    told("after its files expired").await;
+    // The computer is gone for good, and its disk.
+    sqlx::query("UPDATE api_cloud_workspaces SET state='archived',status_code='archived',runtime_state='offline',provider_sandbox_id=NULL WHERE workspace_id=$1")
+        .bind(WS).execute(&f.pool).await.unwrap();
+    lost(&f, later).await;
+    told("after its computer is gone").await;
+    f.close().await;
 }
 
 /// Every request of the contract is taken as it is written there and answers
