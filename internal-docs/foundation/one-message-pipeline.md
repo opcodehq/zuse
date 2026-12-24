@@ -983,7 +983,7 @@ Where the code differs from sections 3 and 4, and why.
 | A model the computer does not offer is refused at once | Only when the message can be sent at once. One that is held is checked when it is promoted. | An update that holds the message may be what brings the model. |
 | `automation` as an origin | Not written. | Automations start inside the computer and have no server admission. |
 | Same message id, same content: the existing record | Built, also when it was edited since. The same id from another person or with other content is refused. | |
-| A command id that was used for another request is a conflict | Not when the message landed: same id, sender and content is a success with the message's state, whichever action carries it (`submit`, `queue`, or an older app's run). | An app may send again after the server was upgraded or rolled back, and then writes another request. An older server still answers a conflict; the app looks the message up in the history before it calls it unsent. |
+| A command id that was used for another request is a conflict | Not when the message landed: same id, sender and content is a success with the message's state, whichever action carries it (`submit`, `queue`, or an older app's run). | An app may send again after the server was upgraded or rolled back, and then writes another request. An older server still answers a conflict; the id belongs to one message only, so the app takes that as arrived. |
 | A message to a new Intern waits for nothing | It is kept as `held(computer-starting)` until its computer registers the conversation. | The computer takes a message only with the exact start it gave the conversation. |
 
 ### 11.1 Phase 2 as built

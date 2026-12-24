@@ -7,7 +7,7 @@ import { DropdownMenu } from "@kobalte/core/dropdown-menu";
 import { Popover } from "@kobalte/core/popover";
 import { createMemo, createSignal, For, Show } from "solid-js";
 import { Glyph } from "./assets";
-import { automaticReviewSupported, catalog, changeConfig, planAvailable, resolve, SANDBOXES, selectedChat, type Sandbox } from "./catalog";
+import { automaticReviewSupported, catalog, changeConfig, fixedSettings, planAvailable, resolve, SANDBOXES, selectedChat, type Sandbox } from "./catalog";
 import { cloudTarget, openCloud } from "./cloudCatalog";
 import { focusComposer } from "./drafts";
 
@@ -100,6 +100,7 @@ export function AccessPicker() {
   const r = createMemo(resolve);
   const saving = () => !!selectedChat() && !!catalog.saving[selectedChat()!.id];
   const details = () => ACCESS[r().sandbox];
+  const fixed = () => fixedSettings().includes("access");
   const unavailable = (level: Sandbox) => (level === "auto" && !automaticReviewSupported(r().harness) ? "Not available for this agent" : null);
   return (
     <DropdownMenu placement="top-start" gutter={8} modal={false}>
@@ -107,8 +108,8 @@ export function AccessPicker() {
         class="cmp-key"
         data-tone={r().sandbox === "danger-full-access" ? "warning" : r().sandbox === "auto" ? "accent" : undefined}
         aria-label={`Permission mode: ${details().label}`}
-        title={saving() ? "Saving…" : details().label}
-        disabled={saving()}
+        title={saving() ? "Saving…" : fixed() ? `${details().label} (set for this Intern)` : details().label}
+        disabled={saving() || fixed()}
       >
         <Glyph name={details().icon} size={15} />
       </DropdownMenu.Trigger>

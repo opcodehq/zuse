@@ -199,7 +199,9 @@ fn watch_key(request: &ClientFrame) -> Option<&str> {
     }
 }
 
-fn live_watches(rpc: &mut ScriptedRpc) -> HashMap<String, ClientFrame> {
+/// `queue`: a cloud computer's chats read no queue from its engine (their
+/// queue is the server's message records), so that watch is never opened.
+fn live_watches(rpc: &mut ScriptedRpc, queue: bool) -> HashMap<String, ClientFrame> {
     let mut seen = HashMap::new();
     for request in rpc.requests() {
         if let Some(key) = watch_key(&request).map(str::to_owned) {
@@ -207,7 +209,12 @@ fn live_watches(rpc: &mut ScriptedRpc) -> HashMap<String, ClientFrame> {
             seen.insert(key, request);
         }
     }
-    assert_eq!(seen.len(), 7, "watch requests: {seen:?}");
+    assert_eq!(seen.contains_key(methods::WATCH_QUEUE), queue);
+    assert_eq!(
+        seen.len(),
+        6 + usize::from(queue),
+        "watch requests: {seen:?}"
+    );
     seen
 }
 
@@ -244,6 +251,9 @@ fn deliver(rpc: &ScriptedRpc, watches: &HashMap<String, ClientFrame>, value: &st
         ("chat", transcript(value)),
         ("subagent", transcript(value)),
     ] {
+        if key == methods::WATCH_QUEUE && !watches.contains_key(key) {
+            continue;
+        }
         let request = &watches[key];
         let frame = if request.method.as_deref() == Some(methods::CLOUD_RPC) {
             json!({"id":request.params["requestId"],"item":item})
@@ -254,11 +264,12 @@ fn deliver(rpc: &ScriptedRpc, watches: &HashMap<String, ClientFrame>, value: &st
     }
 }
 
-fn assert_frames(state: &Entity<AppState>, cx: &mut TestAppContext, value: &str) {
+fn assert_frames(state: &Entity<AppState>, cx: &mut TestAppContext, value: &str, queue: bool) {
     state.read_with(cx, |state, _| {
         assert_eq!(state.chats[0].title.as_deref(), Some(value));
         assert_eq!(state.sessions[0].notice.as_deref(), Some(value));
-        assert_eq!(state.queue[0].id, value);
+        let queued: Vec<&str> = state.queue.iter().map(|item| item.id.as_str()).collect();
+        assert_eq!(queued, if queue { vec![value] } else { Vec::new() });
         assert_eq!(
             state.change_request_error_for_chat(&state.chats[0]),
             Some(value)
@@ -282,10 +293,10 @@ fn cloud_watches_wait_for_reconnect_and_reopen_after_sleep(cx: &mut TestAppConte
         state.watch_subagent_doc("subagent".into(), cx);
     });
     pump(&runtime, cx);
-    let first = live_watches(&mut rpc);
+    let first = live_watches(&mut rpc, true);
     deliver(&rpc, &first, "initial");
     pump(&runtime, cx);
-    assert_frames(&state, cx, "initial");
+    assert_frames(&state, cx, "initial", true);
 
     status.send_replace(Status::Reconnecting);
     for request in first.into_values() {
@@ -304,10 +315,10 @@ fn cloud_watches_wait_for_reconnect_and_reopen_after_sleep(cx: &mut TestAppConte
     backend.revision.store(2, Ordering::SeqCst);
     status.send_replace(Status::Ready);
     pump(&runtime, cx);
-    let recovered = live_watches(&mut rpc);
+    let recovered = live_watches(&mut rpc, true);
     deliver(&rpc, &recovered, "reconnected");
     pump(&runtime, cx);
-    assert_frames(&state, cx, "reconnected");
+    assert_frames(&state, cx, "reconnected", true);
 
     status.send_replace(Status::Blocked(
         zuse_engine::cloud::environment::PAUSED_MESSAGE.into(),
@@ -337,10 +348,10 @@ fn cloud_watches_wait_for_reconnect_and_reopen_after_sleep(cx: &mut TestAppConte
         state.attach_cloud_conversation(handle, "chat".into(), cx)
     });
     pump(&runtime, cx);
-    let attached = live_watches(&mut woken);
+    let attached = live_watches(&mut woken, true);
     deliver(&woken, &attached, "woken");
     pump(&runtime, cx);
-    assert_frames(&state, cx, "woken");
+    assert_frames(&state, cx, "woken", true);
 }
 
 #[gpui::test]
@@ -568,10 +579,10 @@ fn wake_uses_the_replacement_controller_and_delivers_fresh_watch_frames(cx: &mut
     let identity = fixture.bootstrap(&runtime, cx);
     fixture.identify(&identity);
     pump(&runtime, cx);
-    let watches = live_watches(&mut fixture.controller);
+    let watches = live_watches(&mut fixture.controller, false);
     deliver(&fixture.controller, &watches, "woken");
     pump(&runtime, cx);
-    assert_frames(&fixture.state, cx, "woken");
+    assert_frames(&fixture.state, cx, "woken", false);
     assert!(fixture.retired.requests().is_empty());
 }
 
@@ -594,7 +605,7 @@ fn late_wake_and_bootstrap_results_keep_the_newer_attachment(cx: &mut TestAppCon
             .state
             .update(cx, |state, cx| state.attach_engine(handle.clone(), cx));
         pump(&runtime, cx);
-        let watches = live_watches(&mut newer);
+        let watches = live_watches(&mut newer, true);
         deliver(&newer, &watches, "current");
         pump(&runtime, cx);
         let _ = fixture.controller.requests();
@@ -610,7 +621,7 @@ fn late_wake_and_bootstrap_results_keep_the_newer_attachment(cx: &mut TestAppCon
             fixture.controller.requests().is_empty(),
             "late completion opened stale requests"
         );
-        assert_frames(&fixture.state, cx, "current");
+        assert_frames(&fixture.state, cx, "current", true);
         fixture.state.read_with(cx, |state, _| {
             assert!(
                 state

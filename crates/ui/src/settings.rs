@@ -505,6 +505,12 @@ pub fn init(settings: UiSettings, data_dir: impl Into<PathBuf>, cx: &mut App) {
     });
 }
 
+/// This profile's folder.
+pub(crate) fn data_dir(cx: &App) -> Option<&std::path::Path> {
+    let store = cx.try_global::<SettingsStore>()?;
+    Some(&store.data_dir)
+}
+
 /// Latest settings, including mutations still inside the debounce window.
 pub fn current(cx: &App) -> UiSettings {
     cx.try_global::<SettingsStore>()

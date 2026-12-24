@@ -26,6 +26,12 @@ do, waits with nobody to move it, or runs twice. The delivery half of
 | 2026-12-22 | ZUSE-306, reading the code | A computer marked a message as run when it took it, so a restart before the agent got it interrupted it. | Phase 2: marked just before the agent is called; anything earlier is delivered again. |
 | 2026-12-22 | ZUSE-306, reading the code | One message's access mode became the whole computer's, and a model picked in an app lived only on the computer until a message carried it. | Phase 3: the conversation's row on the server owns its settings. They change only with an accepted message. |
 | 2026-12-23 | ZUSE-306, fast flow 18 on this branch (never shipped) | The runtime was killed in the middle of a turn and a message sent meanwhile ran first. The interrupted one was sent again but not picked up: it was sealed while the other turn held the conversation, and nothing told the computer when that turn ended. It would have waited for the computer's next poll, up to a minute. The flow passed, because it only noted how often the message ran. | The server bumps the mailbox revision when a turn ends and a run waits behind it. Flow 18 now fails unless the message runs again. |
+| 2026-12-23 | review of #1249, before merge | A message nobody confirmed for a minute went back to the draft, so the next Send could run it twice; it was deleted from disk before the cloud was asked and before the draft was saved, and lost with its chat when the workspace was switched. | It stays in the chat under its id, with Retry and Edit. The engine keeps a refused message until its text is saved as a draft, and any composer that opens the chat takes it up. |
+| 2026-12-23 | same review | Retry could make a second message; so could a server replaced between two attempts, whose conflict read as a refusal. | Retry reads the message's record and never makes a new id; an older server's copy has an id that follows from the message's. A conflict on a message's own id means it arrived. |
+| 2026-12-23 | same review | A new draft took the place on disk of a message whose files still uploaded; a pick restored after a restart undid a newer one; a second failure after Retry stayed hidden; a conversation nobody registered held up its next messages for good. | A sent draft keeps its own folder; a saved pick says what it was made on; failures are told apart by attempt; the wait has the same minute as any other. |
+| 2026-12-23 | review of #1250, before merge | A chat longer than one page of history came back without its messages and settings, so the web took the server for an old one: a message just accepted disappeared, and what waited lost its reason, Retry and Dismiss. | The engine adds both to every shape of history reply, and a reply that names neither changes nothing the web already knows. |
+| 2026-12-23 | review of #1250, before merge | A phone never compared the messages it held with the server's. One sent just before the app was closed stayed "unconfirmed", showed twice, or was removed on the phone while it still ran. An iPhone also stopped a send in progress when it reconnected or another chat was opened, and showed a refusal as uncertainty. | Every read of the chat settles what the phone holds; what never landed is sent again by itself as the same request; Remove asks the server first. A send is a task of its own. |
+| 2026-12-23 | review of #1250, before merge | On a server without message records, sending a new message reviewed the lost one before it and the web stopped showing it, with its text. | It stays with Retry until somebody deals with it, and Dismiss puts a message that never ran back in the composer. |
 | 2026-12-23 | review of #1238, before merge | An interrupted message with files could not run again: its files left the server once the agent had it, so the retry failed for good and stood in front of the queue. | Files stay on the server until the message can't run again. One whose files are gone ends as failed, without Retry, and blocks nothing. |
 | 2026-12-23 | review of #1238, before merge | A chat request that started a computer and lost its turn ran twice: the server retried it and so did the Slack worker. The server took it for an app's launch. | A launch stores who sent it. The Slack worker is the only one that repeats a Slack request. |
 | 2026-12-23 | review of #1238, before merge | A message behind a forced sleep, to a worker thread, or to a new Intern whose first wake failed could wait for somebody else to wake the computer. | A message is owed one wake until it started, also when its computer was awake at first and then put to sleep by force. |
@@ -51,7 +57,8 @@ do, waits with nobody to move it, or runs twice. The delivery half of
 
 ## Fixes that worked / fixes that didn't
 
-- Worked in tests, not yet in the real app: everything under #1238.
+- Worked in tests, not yet in the real app: everything under #1238, and the app
+  half on top of it.
 - Did not: holding messages one refusal code at a time (`queueWhileWaiting`,
   #1199 and before). Every new state of a computer needed another branch.
 
@@ -99,6 +106,12 @@ do, waits with nobody to move it, or runs twice. The delivery half of
 6. A new exception for a released app belongs in `messages/legacy.rs`, never in
    the shared path.
 7. A message asks for one wake. Do not add a timer that wakes a computer.
+8. In the app, a new way to send ends in `crates/ui/src/submit.rs`. Do not call
+   `CLOUD_TASK_COMMAND` for a message, and do not add a check for the server's
+   version outside `crates/engine/src/submit/relayed`.
+9. Never give a message's text back to the draft on a guess, and never mint a
+   new id for a message that was handed over. `Verb::Dismiss` comes after the
+   draft is on disk (`Composer::drop_returned`).
 
 ## Related
 

@@ -1829,7 +1829,7 @@ mod tests {
     struct CloudController {
         paused: std::sync::atomic::AtomicBool,
         wakes: std::sync::atomic::AtomicUsize,
-        /// Requests the server admitted (`CloudTaskCommand`).
+        /// Messages handed to this computer's engine (`OutboxSend`).
         admitted: std::sync::Mutex<Vec<serde_json::Value>>,
         connections: std::sync::atomic::AtomicUsize,
         /// What `CloudHistory` answers (a computer's saved history and its
@@ -1888,17 +1888,16 @@ mod tests {
             // The server's admission of a message from a cloud computer's
             // composer (a cloud chat's or a cloud Intern's, one path): a
             // foreground run asks it to wake a sleeping computer.
-            if method == methods::CLOUD_TASK_COMMAND {
-                let request = params["request"].clone();
-                if request["wake"] == "explicit-resume" && self.paused.load(SeqCst) {
+            if method == methods::OUTBOX_SEND {
+                // The server wakes a sleeping computer for a message that
+                // runs now.
+                if params["submit"]["intent"] == "run" && self.paused.load(SeqCst) {
                     self.wakes.fetch_add(1, SeqCst);
                 }
-                self.admitted.lock().unwrap().push(request.clone());
-                return Ok(zuse_rpc::RpcReply::Value(json!({
-                    "accountId": params["expectedAccountId"],
-                    "organizationId": params["expectedOrganizationId"],
-                    "data": {"commandId": request["commandId"], "durablyAdmitted": true},
-                })));
+                self.admitted.lock().unwrap().push(params.clone());
+                return Ok(zuse_rpc::RpcReply::Value(
+                    crate::composer::cloud::test_chat::taken(&params),
+                ));
             }
             let initial = match method {
                 methods::CLOUD_ACCOUNT_STATUS => json!({"user":{"id":"owner"}}),
@@ -2859,52 +2858,6 @@ mod tests {
         });
     }
 
-    /// A message sent to a cloud Intern whose computer sleeps wakes it, and
-    /// waits held for it, to go once it is back.
-    #[gpui::test]
-    fn sending_to_a_sleeping_cloud_intern_wakes_its_computer(cx: &mut TestAppContext) {
-        let controller = std::sync::Arc::new(CloudController {
-            paused: true.into(),
-            ..Default::default()
-        });
-        let (_dir, runtime, root, state, cx) = cloud_intern_window(cx, controller.clone());
-        let _entered = runtime.enter();
-        let coordinator = seo_intern().coordinator_chat_id;
-        list_seo_intern(&state, cx);
-        assert!(root.update(cx, |shell, cx| {
-            shell.open_cloud_intern_chat(&coordinator, cx)
-        }));
-        pump_cloud(&runtime, cx);
-        let key = crate::computers::cloud_key("seo-computer");
-        let source = root.read_with(cx, |shell, cx| {
-            let client = shell.computers.client_of(&key).unwrap();
-            assert!(
-                client.read(cx).computer_asleep(),
-                "{:?}",
-                client.read(cx).connection
-            );
-            shell.computers.remote_source(&key).unwrap()
-        });
-        assert_eq!(
-            controller.wakes.load(std::sync::atomic::Ordering::SeqCst),
-            0
-        );
-        source.update(cx, |source, cx| {
-            source.hold(coordinator.clone(), "hey".into(), cx)
-        });
-        pump_cloud(&runtime, cx);
-        assert_eq!(
-            controller.wakes.load(std::sync::atomic::Ordering::SeqCst),
-            1
-        );
-        source.read_with(cx, |source, _| {
-            assert_eq!(
-                source.held(&coordinator).map(|m| m.text.as_str()),
-                Some("hey")
-            );
-        });
-    }
-
     /// Prod 0.28.5: a cloud Intern on a sleeping computer read "Couldn't
     /// connect: Cloud workspace is paused" and held "yoo" as a draft. Sent
     /// from its composer now, the message is in the chat at once with the
@@ -3799,7 +3752,14 @@ mod tests {
     #[gpui::test]
     fn computer_connections_reuse_one_window_and_retain_workspace_drafts(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
-        cx.update(gpui_tokio::init);
+        // The connection it starts is never run: a runtime with its own
+        // threads would refuse it at some moment of the test and wake this
+        // window from one of them, which the test scheduler rejects.
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        cx.update(|cx| gpui_tokio::init_from_handle(cx, runtime.handle().clone()));
         init_app(dir.path(), cx);
         let boot = test_boot(dir.path());
         let authority = zuse_remote::authority::Authority::open(dir.path()).unwrap();

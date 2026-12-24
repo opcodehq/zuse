@@ -161,8 +161,9 @@ pub(crate) struct DraftSettings {
     project: Option<String>,
     branch: Option<String>,
     new_worktree: bool,
-    /// A cloud chat's picks its next message carries.
-    cloud: Option<zuse_protocol::ChatConfig>,
+    /// A cloud chat's picks its next message carries. (0.29.4 kept the whole
+    /// settings as `cloud`, which can't say what was picked.)
+    cloud_pick: Option<crate::cloud_settings::UnsavedPick>,
 }
 
 /// Where a new session runs (`local | worktree`). "Current
@@ -1173,7 +1174,7 @@ impl Pickers {
         if self.cloud.task_binding.is_some() {
             let cloud = self.unsent_cloud_task_choice();
             return Some(cloud.map(|choice| DraftSettings {
-                cloud: Some(choice),
+                cloud_pick: Some(choice),
                 ..Default::default()
             }));
         }
@@ -1195,7 +1196,7 @@ impl Pickers {
             project: self.space_owner.clone(),
             branch: config.branch.clone(),
             new_worktree: config.checkout == CheckoutKind::NewWorktree,
-            cloud: None,
+            cloud_pick: None,
         }))
     }
 
@@ -1205,8 +1206,8 @@ impl Pickers {
         settings: DraftSettings,
         cx: &mut Context<Self>,
     ) {
-        if let Some(choice) = settings.cloud {
-            self.pick_cloud_task_choice(choice, cx);
+        if let Some(choice) = settings.cloud_pick {
+            self.restore_cloud_task_choice(choice, cx);
             return;
         }
         let state = self.state.read(cx);
@@ -1662,7 +1663,7 @@ impl Pickers {
         self.cloud
             .task_binding
             .as_ref()
-            .and_then(|binding| binding.choice.as_ref())
+            .and_then(|binding| binding.shown.as_ref())
             .or_else(|| self.automation.as_ref().map(|binding| &binding.choice))
     }
 
@@ -1775,7 +1776,7 @@ impl Pickers {
         } else if self.settings_model.defaults {
             Mode::DefaultModel
         } else if let Some(binding) = &self.cloud.task_binding {
-            Mode::CloudTask(binding.choice.as_ref())
+            Mode::CloudTask(binding.shown.as_ref())
         } else if state.selected_chat.is_none() {
             Mode::Composer(Chat::New)
         } else {
@@ -1878,8 +1879,13 @@ impl Pickers {
                 && let Ok(harness) =
                     HarnessId::try_from(intern.config.coordinator_model.harness.clone())
             {
+                // All of them the Intern's: this composer's last reasoning and
+                // options are another chat's.
+                let model = &intern.config.coordinator_model;
                 config.harness = Some(harness);
-                config.model = intern.config.coordinator_model.model.clone();
+                config.model = model.model.clone();
+                config.reasoning = None;
+                config.model_options = model.model_options.clone().unwrap_or_default();
             }
         }
         config
@@ -2908,10 +2914,7 @@ impl Pickers {
         }
         if self.cloud.task_binding.is_some() {
             if let Some(mut choice) = self
-                .cloud
-                .task_binding
-                .as_ref()
-                .and_then(|binding| binding.choice.clone())
+                .cloud_settings()
                 .or_else(|| self.resolved(cx).chat_config())
             {
                 change(&mut choice);
@@ -7870,6 +7873,65 @@ mod tests {
             claude_default: false,
         }
     }
+    /// Until its computer lists an Intern's chat, a message there carries
+    /// the Intern's settings, all of them: agent, model, effort, options and
+    /// access. None is this composer's last pick, made in another chat.
+    #[gpui::test]
+    fn an_unlisted_intern_chat_takes_every_setting_from_the_intern(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            cx.set_global(Theme::dark());
+            crate::composer::init(cx, Default::default());
+        });
+        let picker = cx.add_window(|_, cx| {
+            let state = cx.new(|_| {
+                let mut state = AppState::new();
+                state.interns = vec![
+                    serde_json::from_value(serde_json::json!({
+                        "id":"release","revision":1,"status":"active",
+                        "config":{"name":"Release","purpose":"","homeDeviceId":"local",
+                            "repositories":[],
+                            "coordinatorModel":{"harness":"codex","model":"gpt-6.1-sol",
+                                "modelOptions":{"serviceTier":"fast"}},
+                            "workerDeviceId":"local","maxConcurrentWorkers":1,"maxFollowups":1},
+                        "coordinatorChatId":"c","previousCoordinatorChats":[],"workers":[],
+                        "decisions":[]
+                    }))
+                    .unwrap(),
+                ];
+                state.local_device_id = Some("local".into());
+                state.selected_chat = Some("c".into());
+                state
+            });
+            Pickers::new(state, cx)
+        });
+        picker
+            .update(cx, |picker, _, cx| {
+                // What this composer last ran with, in another chat.
+                picker.config.harness = Some(HarnessId::ClaudeCode);
+                picker.config.model = Some("opus".into());
+                picker.config.reasoning = Some(ReasoningLevel::High);
+                picker.config.sandbox = Some(SandboxLevel::WorkspaceWrite);
+                picker.config.plan = true;
+                picker
+                    .defaults
+                    .model_options_mut(HarnessId::ClaudeCode, "opus")
+                    .insert("contextWindow".into(), "1m".into());
+                picker
+                    .defaults
+                    .model_options_mut(HarnessId::Codex, "gpt-6.1-sol")
+                    .insert("contextWindow".into(), "1m".into());
+                let resolved = picker.resolved(cx);
+                let options = serde_json::json!({"serviceTier":"fast"});
+                assert_eq!(resolved.harness, Some(HarnessId::Codex));
+                assert_eq!(resolved.model.as_deref(), Some("gpt-6.1-sol"));
+                assert_eq!(resolved.reasoning, None);
+                assert_eq!(serde_json::Value::Object(resolved.model_options), options);
+                assert_eq!(resolved.sandbox, SandboxLevel::Auto);
+                assert!(!resolved.plan);
+            })
+            .unwrap();
+    }
+
     #[gpui::test]
     fn changing_destination_revalidates_the_model_draft_and_rail(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| {

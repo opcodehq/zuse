@@ -106,6 +106,7 @@ pub fn version_triple(version: &str) -> Option<(u64, u64, u64)> {
 }
 
 pub mod message_attachments;
+pub mod message_budget;
 
 pub mod browser_drafts;
 pub mod browser_link;

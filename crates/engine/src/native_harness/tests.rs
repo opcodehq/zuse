@@ -749,7 +749,7 @@ async fn doc_queue_stop_case(hard_stop: bool) {
         .doc_host
         .queue_message_with_behavior("chat", "cancelled constraint", vec![], true)
         .unwrap();
-    assert!(core.doc_host.steer_queued_now("chat", &id).await.unwrap());
+    assert!(core.doc_host.send_queued_now("chat", &id).await.unwrap());
     let root_id = lock(&fixture.seen)[0].root.clone();
     let journal = profile
         .join("harness")
@@ -774,7 +774,7 @@ async fn doc_queue_stop_case(hard_stop: bool) {
     assert!(if hard_stop {
         core.sessions.interrupt("chat").await.unwrap()
     } else {
-        core.sessions.stop_turn("chat").await.unwrap()
+        core.sessions.settle_retained_turns().await.is_ok()
     });
     let state = zuse_harness::journal::JournalStore::inspect(&journal)
         .unwrap()

@@ -371,12 +371,7 @@ class CanonicalWorkspace(private val rpc: RpcClient) {
         choices: CloudChatChoices? = null,
         addedTo: String? = null,
     ): JsonObject {
-        val paths =
-            item.attachments.map {
-                requireNotNull((it.text("path") ?: it.text("id"))?.takeIf { path -> path.startsWith("/") }) {
-                    "Upload this attachment to the connected host again."
-                }
-            }
+        val paths = item.files()
         val prompt =
             if (paths.isEmpty()) item.text
             else

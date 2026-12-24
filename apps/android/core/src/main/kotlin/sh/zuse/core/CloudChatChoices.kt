@@ -43,6 +43,9 @@ data class CloudChatChoices(private val picks: Map<String, Map<String, Pick>> = 
         return (pickedHarness?.value ?: harness) to (pickedModel?.value ?: model)
     }
 
+    /** Takes back everything picked in a chat. */
+    fun forget(chat: String): CloudChatChoices = CloudChatChoices(picks - chat)
+
     /** A session added to a chat starts with what is picked there. */
     fun inherit(from: String, to: String): CloudChatChoices =
         picks[from]?.let { CloudChatChoices(picks + (to to it)) } ?: this

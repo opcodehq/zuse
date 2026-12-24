@@ -1196,3 +1196,20 @@ async fn an_open_computer_keeps_answering_after_workspace_switches() {
     .await;
     assert!(!computer.connection_stopped());
 }
+
+/// A cloud computer's chats list what waits from the server's records: no
+/// queue is read from its engine, whatever that engine can do. Any other
+/// engine's chats read theirs.
+#[tokio::test]
+async fn a_cloud_computers_chats_read_no_queue_from_its_engine() {
+    let queue = [zuse_protocol::capabilities::MESSAGE_QUEUE_V1];
+    let cloud = bootstrap(team_target(Blips::new(owner_in(Some("team")))))
+        .await
+        .unwrap()
+        .with_test_capabilities(&queue);
+    assert!(cloud.cloud_target().is_some());
+    assert!(!super::super::watches_queue(&cloud));
+    let here = EngineHandle::from_test_client(zuse_rpc::memory_client(Blips::new(owner_in(None))))
+        .with_test_capabilities(&queue);
+    assert!(super::super::watches_queue(&here));
+}

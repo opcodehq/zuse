@@ -1339,6 +1339,9 @@ private fun LiveConversation(workspace: WorkspaceViewModel, session: Session) {
                         PendingRow(workspace, item)
                     }
                     if (workspace.selectedSession?.id == session.id) {
+                        workspace.messageNotice?.let { notice ->
+                            item("message-notice") { MessageNotice(workspace, notice) }
+                        }
                         workspace.cloudLaunch?.takeIf { !it.progress.finished }?.let { launch ->
                             item("launch-progress") { CloudStartupSteps(launch.progress, workspace::retryCloudStart) }
                         }
@@ -1361,6 +1364,13 @@ private fun LiveConversation(workspace: WorkspaceViewModel, session: Session) {
                                     )
                                 }
                             }
+                        items(
+                            workspace.recordedMessages.asReversed(),
+                            key = { "sent:${it.messageId}" },
+                            contentType = { "sent" },
+                        ) {
+                            LaunchMessage(it.text.ifBlank { if (it.files == 1) "1 file" else "${it.files} files" })
+                        }
                         // The first message went with the request; it shows until the chat has it.
                         workspace.launchMessage?.let { prompt -> item("launch-message") { LaunchMessage(prompt) } }
                     }
@@ -1695,9 +1705,43 @@ private fun SessionSnapshot(workspace: WorkspaceViewModel, session: Session) {
     }
 }
 
+/** A message that ended without an answer, until somebody retries or dismisses it. */
+@Composable
+private fun MessageNotice(workspace: WorkspaceViewModel, notice: MessageRecord) {
+    val enabled = notice.messageId !in workspace.actingOnQueue
+    Column(Modifier.fillMaxWidth()) {
+        Text(
+            notice.endText,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        JoinedButtons(Modifier.padding(top = 6.dp)) {
+            JoinedButton(
+                "Dismiss",
+                if (notice.canRetry) Joined.Start else Joined.Alone,
+                { workspace.settle(notice, retry = false) },
+                enabled = enabled,
+            )
+            if (notice.canRetry)
+                JoinedButton(
+                    "Retry",
+                    Joined.End,
+                    { workspace.settle(notice, retry = true) },
+                    tone = ButtonTone.Primary,
+                    enabled = enabled,
+                )
+        }
+    }
+}
+
 /** A message waiting on this phone: queued, refused (certainly not sent), or unconfirmed. */
 @Composable
 private fun PendingRow(workspace: WorkspaceViewModel, item: PendingMessage) {
+    // On its way to a cloud that takes every message: there is nothing to say or decide.
+    if (workspace.cloudTakesMessages && workspace.sending && item.rejected == null) {
+        LaunchMessage(item.text.ifBlank { "Attached files" })
+        return
+    }
     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
         Surface(
             color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = .6f),
@@ -1715,6 +1759,7 @@ private fun PendingRow(workspace: WorkspaceViewModel, item: PendingMessage) {
         Text(
             when {
                 rejected != null -> "Not sent · $rejected"
+                item.attempted && workspace.sendsItself(item) -> "Not delivered yet. Trying again…"
                 item.attempted -> "Delivery unconfirmed. Check the reply before sending again."
                 item.followUp -> "Waiting to queue for after this turn"
                 else -> "Waiting to send"
@@ -1726,7 +1771,7 @@ private fun PendingRow(workspace: WorkspaceViewModel, item: PendingMessage) {
                 else MaterialTheme.colorScheme.onSurfaceVariant,
         )
         JoinedButtons(Modifier.padding(top = 6.dp)) {
-            val retries = rejected != null || item.attempted
+            val retries = !workspace.sendsItself(item)
             JoinedButton(
                 "Remove",
                 if (retries) Joined.Start else Joined.Alone,
@@ -1739,7 +1784,7 @@ private fun PendingRow(workspace: WorkspaceViewModel, item: PendingMessage) {
                     Joined.End,
                     { workspace.flushOutbox(item.id) },
                     tone = ButtonTone.Primary,
-                    enabled = workspace.synced && !workspace.sending,
+                    enabled = (workspace.synced || workspace.cloudTakesMessages) && !workspace.sending,
                 )
         }
     }

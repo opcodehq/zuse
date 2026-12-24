@@ -140,25 +140,24 @@ impl Pickers {
             .map_err(|refusal| refusal.message(purpose))
     }
 
-    /// The Launch choice of a new launch that belongs to no chat, from a
-    /// remembered default rather than a pick (see [`Offers::choose_default`]):
-    /// the default is used when it fits, else the offers decide, as for a
-    /// new chat with nothing picked. While fresh offers are loading (an agent
-    /// may just have been connected), a refusal from the older ones waits.
+    /// The Launch choice of a new launch that belongs to no chat. A model
+    /// named in `wanted` is that launch's model or the launch is refused:
+    /// nothing else is ever started in its place. With nothing named the
+    /// offers pick, as for a new chat with nothing picked. While fresh
+    /// offers are loading (an agent may just have been connected), a refusal
+    /// from the older ones waits.
     pub(crate) fn cloud_new_launch_choice(
         &self,
-        default: &Preference,
+        wanted: &Preference,
         purpose: Purpose,
     ) -> Result<LaunchChoice, String> {
-        self.new_launch_offers()
-            .choose_default(default)
-            .map_err(|refusal| {
-                if self.cloud.task.is_some() {
-                    "Loading your cloud agents…".into()
-                } else {
-                    refusal.message(purpose)
-                }
-            })
+        self.new_launch_offers().choose(wanted).map_err(|refusal| {
+            if self.cloud.task.is_some() {
+                "Loading your cloud agents…".into()
+            } else {
+                refusal.message(purpose)
+            }
+        })
     }
 
     /// What the member picked in this composer, as a preference: the picked

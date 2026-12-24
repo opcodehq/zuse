@@ -5,6 +5,7 @@ import { ConnectionBlocked } from "@/core/connection";
 import { M } from "@/core/methods";
 import { isRead, RpcClient, type Subscription } from "@/core/rpc";
 import { OwnerTransport, type Transport } from "@/core/transport";
+import { createSignal, untrack } from "solid-js";
 
 export interface CloudTarget { workspaceId: string; accountId: string; organizationId: string | null }
 export function readCloudTarget(): CloudTarget | null {
@@ -20,6 +21,15 @@ export function openCloudWorkspace(target: CloudTarget) {
   if (child) child.opener = null;
   else throw new Error("Allow pop-ups to open this cloud workspace.");
 }
+/**
+ * The signed-in cloud connection of a computer's page. It is there while the computer still sleeps or starts, which is
+ * all a message needs: the server takes it and wakes the computer.
+ */
+const [controller, setController] = createSignal<RpcClient | null>(null);
+export const cloudController = controller;
+/** Not named `Cloud…`, and still the controller's own: it hands a message, an act or a read to the server as it is. */
+export const MESSAGES = { submit: "SubmitMessage", act: "ActOnMessage", read: "ReadMessages" } as const;
+
 export class CloudTransport implements Transport {
   onMessage: ((text: string) => void) | null = null;
   onClose: ((reason: string) => void) | null = null;
@@ -55,6 +65,7 @@ export class CloudTransport implements Transport {
           else reject(error ?? new Error("Account connection ended"));
         });
       });
+      setController(() => this.controller);
       await new Promise<void>((resolve, reject) => {
         let ready = false;
         this.environment = this.controller.subscribe<{ state: string; message: string }>(M.CLOUD_ENVIRONMENT, { ...this.bound(), interactiveResume: true }, value => {
@@ -69,7 +80,7 @@ export class CloudTransport implements Transport {
     const frame = JSON.parse(text) as { id: number; method: string; params: unknown; cancel?: boolean };
     if (frame.cancel) { this.subscriptions.get(frame.id)?.cancel(); this.subscriptions.delete(frame.id); return; }
     // Account/cloud settings remain on the controller; engine tools use the workspace.
-    const controllerMethod = frame.method.startsWith("Cloud") || frame.method === M.SELECT_ORG;
+    const controllerMethod = frame.method.startsWith("Cloud") || frame.method === M.SELECT_ORG || (Object.values(MESSAGES) as string[]).includes(frame.method);
     const params = frame.params as Record<string, unknown> | null;
     const commandId = params?.cloudCommandId ?? params?.commandId ?? (!isRead(frame.method, frame.params) ? uuid() : undefined);
     const subscription = this.controller.subscribe<unknown>(controllerMethod ? frame.method : M.CLOUD_RPC,
@@ -84,6 +95,7 @@ export class CloudTransport implements Transport {
   }
   close() {
     this.closed = true;
+    if (untrack(controller) === this.controller) setController(null);
     this.environment?.cancel();
     this.account?.cancel();
     for (const subscription of this.subscriptions.values()) subscription.cancel();

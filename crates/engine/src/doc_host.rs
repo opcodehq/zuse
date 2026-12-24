@@ -568,8 +568,6 @@ enum QueueSend {
     NextTurn,
     /// Something is running and can take input mid-turn: steer it in.
     Steer,
-    /// The user said now: stop what is running first.
-    Interrupt,
 }
 
 const ATTACHMENT_ONLY_PROMPT: &str = "See the attached image(s).";
@@ -2155,7 +2153,7 @@ impl DocHost {
         // A queue already present when a handle is materialized came from a
         // persisted snapshot (or a synced checkpoint), not from a prompt the
         // user submitted to this live engine. Keep that recovered work frozen
-        // until an explicit prompt / Send now / Steer action thaws it. Rows
+        // until an explicit prompt or Send now thaws it. Rows
         // appended after the handle exists retain the normal automatic drain.
         let recovered_queue_pending = !initial_queue.is_empty();
         let recovered_pause = if managed_cold_open && recovered_queue_pending {
@@ -4396,17 +4394,16 @@ impl DocHost {
         self.drain_queue(handle).await;
     }
 
-    /// "Send this one now": take it out of the queue and put it in front of the
-    /// agent, interrupting whatever is running. Deliberately blunt — it is the
-    /// explicit override. The empty-composer Enter gesture reaches this path
-    /// only when the selected provider cannot steer the row. `false` when
-    /// another device already took it.
+    /// Send one queued row now, without ever stopping a turn: a running turn
+    /// that takes messages gets it, one that takes none has it as the next
+    /// message, and with nothing running it runs. `false` when another device
+    /// already took it.
     pub async fn send_queued_now(&self, chat_id: &str, id: &str) -> Result<bool, EngineError> {
         self.require_host(chat_id)?;
         let handle = self.open(chat_id)?;
-        // Sending one now sends ONE: the lock keeps the flush out of the idle
-        // window the interrupt opens, and out of the take itself.
+        // Sending one now sends ONE: the lock keeps the flush out of the take.
         let _drain = handle.drain_lock.lock().await;
+        // A file goes into a turn as its path in the prompt, as a typed steer's.
         if run_queue(chat_queue::claimable(
             &mut DocQueue::new(&handle),
             id,
@@ -4417,58 +4414,9 @@ impl DocHost {
         {
             return Ok(false);
         }
-        let Some(item) = handle.doc.take_queued(id)? else {
-            return Ok(false);
-        };
-        let was_paused = handle.set_queue_paused(false);
-        handle.publish_queue();
-        if let Err(err) = self
-            .dispatch_queued(&handle, &item, QueueSend::Interrupt)
-            .await
-        {
-            if was_paused {
-                handle.set_queue_paused(true);
-            }
-            // Put it back rather than swallowing what the user typed — at the
-            // head, because the user just said this one was the urgent one.
-            let _ = handle.doc.insert_queued(0, &item);
-            handle.publish_queue();
-            return Err(err);
-        }
-        Ok(true)
-    }
-
-    /// Promote one held row without ever interrupting a turn. A live,
-    /// steerable turn receives it as steering; if that turn has already ended,
-    /// it starts normally as the next turn. Turn-boundary providers retain it
-    /// in their mailbox until ready. Attachment-bearing rows stay untouched.
-    pub async fn steer_queued_now(&self, chat_id: &str, id: &str) -> Result<bool, EngineError> {
-        self.require_host(chat_id)?;
-        let handle = self.open(chat_id)?;
-        let _drain = handle.drain_lock.lock().await;
-        if run_queue(chat_queue::claimable(
-            &mut DocQueue::new(&handle),
-            id,
-            None,
-            true,
-        ))?
-        .is_none()
-        {
-            return Ok(false);
-        }
-        // In an Intern's coordinator chat, steering redirects the Intern right
-        // away: stop the in-flight turn in place (keeping the warm runtime
-        // alive when supported) so the Intern drops its old reply and answers
-        // the new message instead.
-        if let Some(sessions) = self.sessions()
-            && sessions.is_intern_coordinator(chat_id)
-            && sessions.turn_in_flight(chat_id)
-        {
-            let _ = sessions.stop_turn(chat_id).await;
-        }
         if self
             .sessions()
-            .is_some_and(|sessions| sessions.defers_to_turn_end(chat_id, None))
+            .is_some_and(|sessions| sessions.waits_for_turn_end(chat_id))
         {
             // Send next: lead the ordinary rows; the drain delivers it the
             // moment the current turn ends.
@@ -4487,13 +4435,14 @@ impl DocHost {
         };
         let was_paused = handle.set_queue_paused(false);
         handle.publish_queue();
-        // Always attempt the non-interrupting path first. If no turn exists,
+        // Always attempt the running turn first. If no turn exists,
         // `dispatch_queued` falls through to NextTurn; if a new turn appeared
         // after our capability check, the prompt steers that turn instead.
         if let Err(err) = self.dispatch_queued(&handle, &item, QueueSend::Steer).await {
             if was_paused {
                 handle.set_queue_paused(true);
             }
+            // Put it back rather than swallowing what the user typed.
             let _ = handle.doc.insert_queued(0, &item);
             handle.publish_queue();
             return Err(err);
@@ -4900,13 +4849,6 @@ impl DocHost {
                 // fall through and start a fresh turn with it.
                 SteerOutcome::NotSteerable => {}
             }
-        }
-        // Same reading of "busy" as the drain: a turn parked on a question is
-        // still a turn, and it has to be stopped before this one starts.
-        // The message replaces the turn, not the agent: its background work
-        // keeps running (only the user's Stop tears that down).
-        if send == QueueSend::Interrupt && sessions.turn_in_flight(chat_id) {
-            sessions.stop_turn(chat_id).await?;
         }
         let previous = sessions.last_request(chat_id);
         // ... and on its model, effort and options, not the chat's saved ones.
@@ -6849,7 +6791,7 @@ impl DocHost {
                         tracing::warn!(chat = %chat_id, error = %err, "run-config backfill failed");
                     }
                 }
-                if sessions.defers_to_turn_end(chat_id, Some((harness, &request))) {
+                if sessions.waits_for_turn_end(chat_id) {
                     self.hold_until_turn_end(
                         handle,
                         message_id,
@@ -7196,13 +7138,7 @@ impl DocHost {
         // transcript when it is actually delivered. Never interrupt to hurry
         // steering.
         let prompt = self.resolve_prompt_attachments(prompt);
-        // A live turn without a mailbox can't take it either: the fresh
-        // dispatch below would interrupt it.
-        let unsteerable_turn =
-            sessions.turn_in_flight(chat_id) && !sessions.live_run_steerable(chat_id);
-        if !prompt.trim().is_empty()
-            && (unsteerable_turn || sessions.defers_to_turn_end(chat_id, None))
-        {
+        if !prompt.trim().is_empty() && sessions.waits_for_turn_end(chat_id) {
             let id = message_id.unwrap_or_else(new_id);
             self.hold_until_turn_end(handle, &id, &prompt, issued_at, true, None)?;
             return Ok(Outcome::HeldUntilTurnEnd);

@@ -81,10 +81,18 @@ const MIGRATIONS: &[&str] = &[
         doc_id TEXT NOT NULL, command_id TEXT NOT NULL, digest TEXT NOT NULL,
         PRIMARY KEY(doc_id,command_id)
      ) STRICT;",
+    // Messages handed to the engine that their conversation has not confirmed.
+    "CREATE TABLE message_outbox (
+        ordinal INTEGER PRIMARY KEY AUTOINCREMENT,
+        message_id TEXT NOT NULL UNIQUE,
+        body TEXT NOT NULL
+     ) STRICT;",
 ];
 
 #[path = "cloud_authority.rs"]
 mod cloud_authority;
+#[path = "message_outbox.rs"]
+mod message_outbox;
 #[path = "tool_blobs.rs"]
 mod tool_blobs;
 pub use tool_blobs::ToolBlobPage;

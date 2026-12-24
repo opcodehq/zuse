@@ -13,6 +13,7 @@
 //! "Couldn't send" or "The queue changed". The Intern (and with it its
 //! computer) is deleted at the end, however the flow ends.
 use super::everyday;
+use super::faults;
 use super::intern;
 use super::*;
 
@@ -21,10 +22,12 @@ use super::*;
 // Cloud project; on the local stack its fixture team.
 
 /// What the window never shows while a team Intern works.
-pub(super) const FORBIDDEN: [&str; 4] = [
+pub(super) const FORBIDDEN: [&str; 6] = [
     "Cloud access ended",
     "Chat choices unavailable",
     "Couldn't send",
+    "Message didn't go through",
+    "Couldn't confirm this message",
     "The queue changed",
 ];
 
@@ -57,8 +60,8 @@ impl Gate<'_> {
             if let Some(held) = held {
                 notices.push(format!("queue header: {held}"));
             }
-            for row in rows.iter().filter(|row| row.action.starts_with("Not sent")) {
-                notices.push(format!("queue row {:?}: {}", row.text, row.action));
+            if let Some(outcome) = composer.gate_outcome() {
+                notices.push(format!("message: {outcome}"));
             }
             let connection = format!("{:?}", shell.conversation_state(cx).read(cx).connection);
             if connection != "Ready" {
@@ -393,10 +396,11 @@ pub(super) fn queue_and_send_next(gate: &mut Gate) -> Result<String, String> {
         },
     )?;
     let nonce = nonce();
-    let how = gate.send(&format!(
+    // The queue chord: a plain send would join the Intern's turn.
+    gate.queue_behind_turn(&format!(
         "Queued {nonce}: when you read this, reply with the single word: queued"
-    ))?;
-    gate.note(format!("sent a message while it works: {how}"));
+    ));
+    gate.note("queued a message while it works: typed it and pressed the queue chord");
     let row = gate.wait_clean(
         "the message waits in the queue with its send action",
         Duration::from_secs(60),
@@ -414,6 +418,37 @@ pub(super) fn queue_and_send_next(gate: &mut Gate) -> Result<String, String> {
         },
     )?;
     gate.note(format!("queued row {} shows {:?}", row.id, row.action));
+    // The flow once passed by a race: the app itself took the queued message
+    // into the turn, and the gate had read its row just before. So the
+    // server must hold it as a queued message that nothing has acted on, and
+    // from here to the end the one press below is all that ever acts on it.
+    let waiting = gate.wait_clean(
+        "the server holds the message in the queue, not delivered",
+        Duration::from_secs(60),
+        |gate| {
+            let record = gate.record(&nonce);
+            match &record {
+                Some(held)
+                    if held.intent == zuse_protocol::messages::Intent::Queue
+                        && held.delivered_at.is_none()
+                        && held.started_at.is_none() =>
+                {
+                    Ok(held.clone())
+                }
+                _ => Err(faults::told(&record)),
+            }
+        },
+    )?;
+    gate.note(format!(
+        "server record of the queued message: {:?}, held for {:?}",
+        waiting.state, waiting.held_reason
+    ));
+    let acts = acts_on(&waiting, &row.id);
+    gate.expect(
+        "nothing acted on the queued message before its action is pressed",
+        acts.is_empty(),
+        format!("this app asked for {acts:?}"),
+    )?;
     let before = gate.screen().assistant.join("\n");
     let shell = gate.shell.clone();
     let composer = gate
@@ -449,7 +484,39 @@ pub(super) fn queue_and_send_next(gate: &mut Gate) -> Result<String, String> {
         "reply after the queued message: {:?}",
         reply.chars().take(120).collect::<String>()
     ));
+    acted_once(gate, &nonce, &pressed)?;
     Ok(nonce)
+}
+
+/// What this app asked the server to do with a queued message, in order.
+fn acts_on(record: &zuse_protocol::messages::MessageRecord, row: &str) -> Vec<String> {
+    let acts = crate::submit::GATE_ACTS.lock().unwrap();
+    acts.iter()
+        .filter(|(id, _)| {
+            id == row || *id == record.message_id || Some(id) == record.queue_id.as_ref()
+        })
+        .map(|(_, act)| act.clone())
+        .collect()
+}
+
+/// The press of `pressed` is the one act this app ever asked for on the
+/// queued message holding `nonce`, and the server ran the message once.
+pub(super) fn acted_once(gate: &mut Gate, nonce: &str, pressed: &str) -> Result<(), String> {
+    let record = gate.record(nonce);
+    let Some(ran) = &record else {
+        return Err(gate.failure("the server has a record of the queued message", "none"));
+    };
+    let acts = acts_on(ran, &ran.message_id);
+    gate.expect(
+        &format!("{pressed} is the only act on the queued message, asked for once"),
+        acts.len() == 1,
+        format!("this app asked for {acts:?}"),
+    )?;
+    gate.expect(
+        "the server delivered the queued message once (attempt 1)",
+        ran.delivered_at.is_some() && ran.attempt == 1,
+        faults::told(&record),
+    )
 }
 
 /// A message with an image attached (the paperclip) is sent, shows with its

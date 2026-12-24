@@ -103,12 +103,7 @@ impl Pickers {
                 if let Some(binding) = &self.cloud.task_binding
                     && !self.cloud_offers_published()
                 {
-                    let running = binding
-                        .choice
-                        .iter()
-                        .chain(binding.running_choice.iter())
-                        .filter_map(|choice| choice.model.clone())
-                        .collect::<Vec<_>>();
+                    let running = binding.settings.models();
                     for agent in &mut catalog.providers {
                         agent.models.retain(|model| {
                             !super::is_billed_by_zuse(&model.id)

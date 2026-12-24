@@ -594,13 +594,6 @@ impl SessionsEngine {
     pub(crate) fn intern_chat(&self, chat: &str) -> bool {
         self.inner.interns.get().is_some_and(|z| z.runs_chat(chat))
     }
-    /// Whether this chat is an Intern's coordinator conversation.
-    pub(crate) fn is_intern_coordinator(&self, chat: &str) -> bool {
-        self.inner
-            .interns
-            .get()
-            .is_some_and(|z| z.coordinator(chat).ok().flatten().is_some())
-    }
     pub(crate) fn permission_rules_path(&self) -> std::path::PathBuf {
         self.inner.journal.permission_rules_path()
     }
@@ -1616,25 +1609,23 @@ impl SessionsEngine {
     /// turn-boundary agent mid-turn. The agent reads it only after the turn,
     /// but a mailbox delivery writes the user message now — above the reply
     /// still streaming for the message before it. Such prompts belong in the
-    /// visible queue. `request` = a Run that may differ from the live config
-    /// (one the runtime adopts in place still lands in its mailbox; any other
-    /// config restarts the runtime instead, which is no hold).
-    pub fn defers_to_turn_end(
-        &self,
-        chat_id: &str,
-        request: Option<(HarnessId, &RunRequest)>,
-    ) -> bool {
+    /// visible queue, whatever settings they carry.
+    pub fn defers_to_turn_end(&self, chat_id: &str) -> bool {
         if !self.turn_in_flight(chat_id) {
             return false;
         }
-        let live = lock(&self.inner.runs).get(chat_id).map(|h| {
-            (
-                h.runtime_config.harness_id,
-                h.steerable
-                    && request.is_none_or(|(id, r)| h.runtime_config.route(id, r).is_some()),
-            )
-        });
-        live.is_some_and(|(harness, routable)| routable && !self.steers_mid_turn(harness))
+        let live = lock(&self.inner.runs)
+            .get(chat_id)
+            .map(|h| (h.runtime_config.harness_id, h.steerable));
+        live.is_some_and(|(harness, steerable)| steerable && !self.steers_mid_turn(harness))
+    }
+
+    /// A prompt sent now cannot join the chat's running turn: the agent reads
+    /// it only at the turn's end, or the turn takes no messages at all. It
+    /// waits in the queue and runs next. A send never stops the turn.
+    pub fn waits_for_turn_end(&self, chat_id: &str) -> bool {
+        self.turn_in_flight(chat_id)
+            && (!self.live_run_steerable(chat_id) || self.defers_to_turn_end(chat_id))
     }
 
     /// Whether an accepted agent update gates the chat's live run, so a new
@@ -2072,6 +2063,10 @@ impl SessionsEngine {
                 h.run_id.clone(),
                 h.steerable && !h.retiring.load(std::sync::atomic::Ordering::Acquire),
                 h.runtime_config.route(harness_id, &request),
+                (
+                    h.runtime_config.harness_id,
+                    h.runtime_config.request.model.clone(),
+                ),
                 h.steer_tx.clone(),
                 h.routed_steers.clone(),
                 h.fork_history_sent.clone(),
@@ -2079,8 +2074,17 @@ impl SessionsEngine {
                 h.turn.clone(),
             )
         });
-        if let Some((run_id, steerable, route, steer_tx, ledger, history_sent, retiring, turn)) =
-            routed
+        if let Some((
+            run_id,
+            steerable,
+            route,
+            (live_harness, live_model),
+            steer_tx,
+            ledger,
+            history_sent,
+            retiring,
+            turn,
+        )) = routed
         {
             if idle {
                 // No prompt rides an idle start, so nothing could carry an
@@ -2095,9 +2099,19 @@ impl SessionsEngine {
             let mut bootstrap = None;
             let same_runtime = route.is_some();
             let reconfigure = route == Some(true);
-            let accepted = if steerable && same_runtime {
+            // A message sent while a turn runs joins that turn as it is,
+            // whatever settings it carries: they are the conversation's from
+            // the next turn on. Replacing the runtime for them would kill the
+            // turn in flight.
+            let joins = !same_runtime && steerable && self.turn_in_flight(chat_id);
+            let (ran_on, ran_model) = if joins {
+                (live_harness, live_model)
+            } else {
+                (harness_id, request.model.clone())
+            };
+            let accepted = if steerable && (same_runtime || joins) {
                 bootstrap =
-                    self.warm_fork_history(chat_id, harness_id, &request.prompt, &history_sent)?;
+                    self.warm_fork_history(chat_id, ran_on, &request.prompt, &history_sent)?;
                 self.note_turn_start(chat_id, &request.cwd).await;
                 let delivered = bootstrap.as_deref().unwrap_or(&request.prompt);
                 // Warm dispatch uses the same mailbox as explicit steering.
@@ -2106,10 +2120,10 @@ impl SessionsEngine {
                     // OpenCode must see the canonical selection before it
                     // decodes the provider command: a project-scoped command
                     // can disappear between composer discovery and delivery.
-                    prompt: if harness_id == HarnessId::Opencode {
+                    prompt: if ran_on == HarnessId::Opencode {
                         delivered.to_owned()
                     } else {
-                        zuse_protocol::invocation::harness_prompt(delivered, harness_id)
+                        zuse_protocol::invocation::harness_prompt(delivered, ran_on)
                     },
                     message_id: Some(user_id.clone()),
                     // Images ride the mailbox too: replacing the runtime just
@@ -2118,12 +2132,12 @@ impl SessionsEngine {
                     // Native deliveries carry their complete selection until
                     // consumption confirms it; multiple pending selections
                     // must not rely on a speculative live configuration.
-                    config: (reconfigure || harness_id == HarnessId::Zuse)
+                    config: (!joins && (reconfigure || harness_id == HarnessId::Zuse))
                         .then(|| Box::new(request.clone())),
                 };
                 publish_steer(
                     &self.inner.registry,
-                    harness_id,
+                    ran_on,
                     &steer_tx,
                     &ledger,
                     &retiring,
@@ -2139,7 +2153,7 @@ impl SessionsEngine {
                         request: Some(Box::new(request.clone())),
                     },
                     || {
-                        if harness_id == HarnessId::Zuse {
+                        if ran_on == HarnessId::Zuse {
                             self.set_status(chat_id, SessionStatus::Working, false);
                         }
                     },
@@ -2150,6 +2164,11 @@ impl SessionsEngine {
                 false
             };
             if accepted {
+                if joins {
+                    // The runtime keeps what it runs with; the next turn is
+                    // compared against that and starts with these.
+                    lock(&self.inner.last_requests).insert(chat_id.to_string(), request.clone());
+                }
                 if reconfigure && harness_id != HarnessId::Zuse {
                     // The runtime runs this configuration from now on: later
                     // sends compare against it, and a re-dispatch of an
@@ -2176,7 +2195,7 @@ impl SessionsEngine {
                 if let Some(source) = &turn_source {
                     handle.record_message_source(&user_id, source)?;
                 }
-                self.record_agent_context(chat_id, &user_id, harness_id, request.model.clone())?;
+                self.record_agent_context(chat_id, &user_id, ran_on, ran_model)?;
                 if user_id.starts_with("automation-message:") {
                     self.inner.publish(
                         chat_id,
@@ -2194,7 +2213,7 @@ impl SessionsEngine {
                     // impossible for an observer to hold [new message, old status]
                     // — that gap read as unseen-with-no-live-run = a phantom
                     // "completed" flash on every remote send (2026-07-31).
-                    if harness_id != HarnessId::Zuse {
+                    if ran_on != HarnessId::Zuse {
                         self.set_status(chat_id, SessionStatus::Working, false);
                     }
                     self.inner.note_message(chat_id, &request.prompt);
@@ -2773,21 +2792,6 @@ impl SessionsEngine {
         Ok(self.end_carried_question(chat_id, |_| true)? || stopped)
     }
 
-    /// End the in-flight turn so another prompt can take its place ("send
-    /// now"), keeping the runtime and its background work. Its streaming
-    /// entry is stamped `aborted`; this waits (bounded) for that settlement
-    /// so callers observe a consistent doc. Returns whether there was a turn
-    /// (or runtime) to stop.
-    ///
-    /// A driver that [`Harness::stops_turn_in_place`] ends only the turn: the
-    /// runtime parks with its background work — subagents, background shells
-    /// — still running, and the next prompt routes into it. Drivers without
-    /// that, runs whose harness has not started yet, and stops that do not
-    /// settle fall back to [`Self::terminate`].
-    pub async fn stop_turn(&self, chat_id: &str) -> Result<bool, EngineError> {
-        self.stop_turn_mode(chat_id, false).await
-    }
-
     /// Parking cannot silently replace an unsupported or unsettled harness.
     /// Failure leaves execution fenced; the caller must not acknowledge RAM sleep.
     /// Stop every working turn for a memory sleep, keeping its runtime. A
@@ -2800,7 +2804,7 @@ impl SessionsEngine {
             if self.awaiting_input(&id) {
                 continue;
             }
-            self.stop_turn_mode(&id, true).await?;
+            self.settle_turn(&id).await?;
         }
         Ok(())
     }
@@ -2811,13 +2815,13 @@ impl SessionsEngine {
             .is_some_and(|session| session.status == SessionStatus::AwaitingInput)
     }
 
-    async fn stop_turn_mode(
-        &self,
-        chat_id: &str,
-        preserve_runtime: bool,
-    ) -> Result<bool, EngineError> {
-        if preserve_runtime && !self.turn_in_flight(chat_id) {
-            return Ok(false);
+    /// End the chat's turn and keep its runtime with its background work:
+    /// subagents and background shells run on, and the next prompt routes
+    /// into it. The turn's streaming entry is stamped `aborted`; this waits
+    /// (bounded) for that, so callers observe a consistent doc.
+    async fn settle_turn(&self, chat_id: &str) -> Result<(), EngineError> {
+        if !self.turn_in_flight(chat_id) {
+            return Ok(());
         }
         const STOP_SETTLE: std::time::Duration = std::time::Duration::from_secs(15);
         let target = lock(&self.inner.runs)
@@ -2834,15 +2838,12 @@ impl SessionsEngine {
                 )
             });
         let Some((run_id, turn, pending, ledger)) = target else {
-            if preserve_runtime {
-                return Err(EngineError::Other(
-                    "runtime_memory_sleep_harness_unsupported".into(),
-                ));
-            }
-            return self.terminate(chat_id).await;
+            return Err(EngineError::Other(
+                "runtime_memory_sleep_harness_unsupported".into(),
+            ));
         };
         if !self.turn_in_flight(chat_id) {
-            return Ok(false); // parked between turns: nothing to stop
+            return Ok(()); // parked between turns: nothing to stop
         }
         // Unpark questions first: the stopped turn can never be answered.
         if let Some(handle) = lock(&self.inner.runs)
@@ -2865,17 +2866,13 @@ impl SessionsEngine {
                 || turn.stop_settled(epoch)
                 || !self.turn_in_flight(chat_id)
             {
-                return Ok(true);
+                return Ok(());
             }
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
-        if preserve_runtime {
-            return Err(EngineError::Other(
-                "runtime_memory_sleep_turn_unsettled".into(),
-            ));
-        }
-        tracing::warn!(chat = %chat_id, "turn stop did not settle; tearing the runtime down");
-        self.terminate(chat_id).await
+        Err(EngineError::Other(
+            "runtime_memory_sleep_turn_unsettled".into(),
+        ))
     }
 
     /// Tear the chat's live runtime down (protocol interrupt, then the
@@ -8189,6 +8186,147 @@ mod tests {
         );
         core.sessions.shutdown().await;
         assert!(delivered.try_recv().is_err());
+    }
+
+    /// A runtime that says what it was started with and what it was steered,
+    /// and ends its turn when told to wrap up.
+    struct SettingsFixture {
+        seen: mpsc::UnboundedSender<String>,
+    }
+    #[async_trait::async_trait]
+    impl Harness for SettingsFixture {
+        fn id(&self) -> HarnessId {
+            HarnessId::Codex
+        }
+        fn display_name(&self) -> &str {
+            "Settings fixture"
+        }
+        fn supports_steering(&self) -> bool {
+            true
+        }
+        fn steering_mode(&self) -> zuse_protocol::SteeringMode {
+            zuse_protocol::SteeringMode::StepBoundary
+        }
+        fn reasoning_levels(&self) -> &[zuse_protocol::ReasoningLevel] {
+            &[]
+        }
+        async fn models(&self) -> Result<Vec<zuse_protocol::Model>, zuse_providers::HarnessError> {
+            Ok(vec![])
+        }
+        async fn run(
+            &self,
+            request: RunRequest,
+            controls: RunControls,
+        ) -> Result<
+            futures::stream::BoxStream<'static, Result<AgentEvent, zuse_providers::HarnessError>>,
+            zuse_providers::HarnessError,
+        > {
+            let model = request.model.clone().unwrap_or_default();
+            self.seen
+                .send(format!("run {model}: {}", request.prompt))
+                .unwrap();
+            let start = futures::stream::iter([Ok(AgentEvent::SessionStarted {
+                harness: HarnessId::Codex,
+                model,
+                tools: vec![],
+                cwd: request.cwd,
+                session_id: "live-thread".into(),
+                assistant_message_id: "assistant".into(),
+            })]);
+            let updates =
+                futures::stream::unfold(Some((controls, self.seen.clone())), |state| async move {
+                    let (mut controls, seen) = state?;
+                    let message = tokio::select! {
+                        _ = controls.interrupt.cancelled() => return None,
+                        message = controls.steering.recv() => message?,
+                    };
+                    seen.send(format!("steer: {}", message.prompt)).unwrap();
+                    if message.prompt == "wrap up" {
+                        let done = AgentEvent::Done {
+                            status: DoneStatus::Completed,
+                            result: None,
+                            error: None,
+                            session_id: None,
+                        };
+                        return Some((Ok(done), None));
+                    }
+                    let taken = AgentEvent::DeliveryAcknowledged {
+                        message_id: message.message_id.unwrap(),
+                    };
+                    Some((Ok(taken), Some((controls, seen))))
+                });
+            Ok(start.chain(updates).boxed())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_steer_with_other_settings_joins_the_running_turn_and_the_next_turn_uses_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let (seen, mut said) = mpsc::unbounded_channel();
+        let registry = HarnessRegistry::new();
+        registry.register(Arc::new(SettingsFixture { seen }));
+        let core =
+            crate::EngineCore::assemble(dir.path(), Arc::new(registry), HarnessId::Codex, None)
+                .unwrap();
+        let chat = "steer-other-settings";
+        async fn next(said: &mut mpsc::UnboundedReceiver<String>) -> String {
+            tokio::time::timeout(std::time::Duration::from_secs(5), said.recv())
+                .await
+                .expect("the runtime said nothing")
+                .unwrap()
+        }
+        let run_id = core
+            .sessions
+            .dispatch(chat, HarnessId::Codex, request(), Some("first".into()))
+            .await
+            .unwrap();
+        assert_eq!(next(&mut said).await, "run grok-4.6: first");
+        assert!(core.sessions.turn_in_flight(chat));
+
+        // Another model and another reasoning level, while the turn runs.
+        let mut other = request();
+        other.prompt = "second".into();
+        other.model = Some("other-model".into());
+        other.reasoning = Some(zuse_protocol::ReasoningLevel::Low);
+        let joined = core
+            .sessions
+            .dispatch(chat, HarnessId::Codex, other, Some("second".into()))
+            .await
+            .unwrap();
+        // The turn in flight took it: the same run, never a new runtime.
+        assert_eq!(joined, run_id);
+        assert_eq!(next(&mut said).await, "steer: second");
+        // Its settings are the conversation's now.
+        let kept = core.sessions.last_request(chat).unwrap();
+        assert_eq!(kept.model.as_deref(), Some("other-model"));
+        assert_eq!(kept.reasoning, Some(zuse_protocol::ReasoningLevel::Low));
+
+        assert_eq!(
+            core.sessions
+                .steer(chat, "wrap up", Some("wrap".into()))
+                .await
+                .unwrap(),
+            SteerOutcome::Accepted
+        );
+        assert_eq!(next(&mut said).await, "steer: wrap up");
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while core.sessions.turn_in_flight(chat) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the turn never ended");
+
+        // The next turn starts with them.
+        let mut third = kept;
+        third.prompt = "third".into();
+        third.resume = None;
+        core.sessions
+            .dispatch(chat, HarnessId::Codex, third, Some("third".into()))
+            .await
+            .unwrap();
+        assert_eq!(next(&mut said).await, "run other-model: third");
+        core.sessions.shutdown().await;
     }
 
     struct ContinuityFixture {

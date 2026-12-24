@@ -41,7 +41,7 @@ The flows are the staging gate's own code (`crates/ui/src/shell/release_gate`). 
 
 | Flow | Switch | What it covers |
 | --- | --- | --- |
-| 18 | `fault kill-runtime <workspace>` | The runtime is killed mid-turn and its supervisor brings it back; the interrupted message must run again by itself. The kill waits `ZUSE_FAULT_KILL_AFTER` seconds (default 0) |
+| 18 | `fault kill-runtime <workspace>` | The runtime is killed under a turn that has acted (its `sleep 600` call shows) and its supervisor brings it back. The interrupted message is not run again by itself: it shows with Retry. The message sent meanwhile is answered and the chat goes idle; Retry then runs the interrupted one once more, as attempt 2. The kill waits `ZUSE_FAULT_KILL_AFTER` seconds (default 0) |
 | 19 | `fault model error`, `stall`, `keepalive` | A credit model fails or goes silent. Once: it is asked again, unseen. Twice: the turn ends saying so and Retry gets the reply |
 | 20 | none | An image sent to a text-only model |
 | 21 | `fault drop-connection <seconds>` | `link.py`, a proxy in front of the API, cuts only the desktop's connections mid-turn (Linux) |
