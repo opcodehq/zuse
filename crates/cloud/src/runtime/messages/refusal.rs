@@ -82,6 +82,10 @@ const REFUSALS: &[(&str, RefusalReason)] = {
         ("cloud_member_limit_reached", PlanOrCreditsNeeded),
         ("workspace_machine_limit_reached", PlanOrCreditsNeeded),
         ("workspace_agreement_expired", PlanOrCreditsNeeded),
+        (
+            "managed_inference_subscription_required",
+            PlanOrCreditsNeeded,
+        ),
         ("cloud_task_queue_not_found", MessageChanged),
         ("cloud_task_queue_already_claimed", MessageChanged),
         ("cloud_task_queue_changed", MessageChanged),

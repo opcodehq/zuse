@@ -37,14 +37,14 @@ Status counts come from each file's Invariants table:
 | Silent turn failures: a turn that never starts, one message failing every later turn, or a model that stops responding | [silent-turn-failures.md](silent-turn-failures.md) | 11 | 0 | 10 | 1 (SILENT-7) |
 | Model names: the chip switches to a raw id mid-chat | [model-names.md](model-names.md) | 6 | 0 | 5 | 1 (NAME-5) |
 | Inference relay: replies dropped for being slow, and charged anyway | [inference-relay.md](inference-relay.md) | 15 | 0 | 14 | 1 (INF-5) |
-| Shipped but off on the hosted servers, and nothing says so | [hosted-features-off.md](hosted-features-off.md) | 4 | 0 | 2 | 2 (HOSTED-3, 4) |
+| Shipped but off on the hosted servers, and nothing says so | [hosted-features-off.md](hosted-features-off.md) | 5 | 0 | 3 | 2 (HOSTED-3, 4) |
 | Prod database connections: a restart crash-loops, or held connections stall the pool | [database-connections.md](database-connections.md) | 9 | 1 | 6 | 2 (DB-1, 2) |
 | Brief outages told people to set up or reconnect again, or refused a model pick | [transient-failures-as-setup-errors.md](transient-failures-as-setup-errors.md) | 9 | 0 | 8 | 1 (TRANS-7) |
 | Teams locked out of their own workspace by a static allow-list | [team-access.md](team-access.md) | 1 | 0 | 1 | 0 |
-| Messages lost, blocked or sent twice on the way to a cloud computer | [message-delivery.md](message-delivery.md) | 49 | 0 | 49 | 0 |
+| Messages lost, blocked or sent twice on the way to a cloud computer | [message-delivery.md](message-delivery.md) | 51 | 0 | 51 | 0 |
 | Failures that take hours to find: no shared id, no code on screen, logs lost on deploy | [untraceable-failures.md](untraceable-failures.md) | 10 | 0 | 8 | 2 (TRACE-8, 9) |
 | Visible reconnects | [reconnect.md](reconnect.md) | see file | | | |
-| **Total (excluding reconnect)** | | **355** | **92** | **220** | **43** |
+| **Total (excluding reconnect)** | | **358** | **92** | **223** | **43** |
 
 Open work that will flip rows from Missing to Tested when it merges:
 

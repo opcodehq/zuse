@@ -48,8 +48,8 @@ pub(super) fn state_of(facts: &Facts) -> Shown {
                 held(reasons::BEING_EDITED)
             } else if facts.behind {
                 held(reasons::EARLIER_MESSAGE)
-            } else if let Some(code) = facts.held {
-                held(held::reason(code))
+            } else if let Some(reason) = facts.held.and_then(held::reason) {
+                held(reason)
             } else if facts.turn_running {
                 held(reasons::TURN_RUNNING)
             } else {
@@ -68,7 +68,8 @@ pub(super) fn state_of(facts: &Facts) -> Shown {
         "queued" => attempt
             .code
             .or(facts.held)
-            .map_or(at(MessageState::Accepted), |code| held(held::reason(code))),
+            .and_then(held::reason)
+            .map_or(at(MessageState::Accepted), held),
         "starting" => at(MessageState::Delivered),
         "running" => at(MessageState::Started),
         "waiting-input" => Shown {

@@ -83,6 +83,7 @@ const HELD: &[(&str, &str, When)] = &[
     ("cloud_member_limit_reached", PLAN, Waiting),
     ("workspace_machine_limit_reached", PLAN, Waiting),
     ("workspace_agreement_expired", PLAN, Waiting),
+    ("managed_inference_subscription_required", PLAN, Waiting),
     ("cloud_task_queue_author_changed", ACCESS, Waiting),
     ("workspace_sharing_changed", ACCESS, Waiting),
 ];
@@ -94,11 +95,13 @@ pub(super) fn holds_a_new_message(code: &str) -> bool {
 }
 
 /// What a waiting message's record says for `code`. A code nobody listed is
-/// still shown as something to look at, never dropped.
-pub(super) fn reason(code: &str) -> &'static str {
+/// no reason a person can do anything about, so none is shown: the server
+/// tries again, logs each time, and gives up after a while
+/// (`task_commands/drain.rs`).
+pub(super) fn reason(code: &str) -> Option<&'static str> {
     HELD.iter()
         .find(|(listed, ..)| *listed == code)
-        .map_or(NEEDS_ATTENTION, |(_, reason, _)| reason)
+        .map(|(_, reason, _)| *reason)
 }
 
 /// The code apps read for a hold (`queueError`, `waitingFor`). A wake that
@@ -127,7 +130,7 @@ pub(super) fn needs_a_person(code: &str) -> bool {
 }
 
 /// Whether anything here explains `code`, now or while a message waits.
-pub(super) fn listed(code: &str) -> bool {
+pub(in crate::runtime) fn listed(code: &str) -> bool {
     HELD.iter().any(|(listed, ..)| *listed == code)
 }
 
@@ -186,7 +189,7 @@ mod tests {
         ] {
             assert!(!holds_a_new_message(code), "{code}");
         }
-        assert_eq!(reason("cloud_entitlement_required"), PLAN);
-        assert_eq!(reason("never seen before"), NEEDS_ATTENTION);
+        assert_eq!(reason("cloud_entitlement_required"), Some(PLAN));
+        assert_eq!(reason("never seen before"), None);
     }
 }

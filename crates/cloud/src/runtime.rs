@@ -313,11 +313,20 @@ impl RuntimeControl {
         self
     }
     /// Opens runtime control on the process's shared pool
-    /// ([`crate::db::ProcessDb`]); it never builds a pool of its own.
-    pub async fn open(pool: PgPool, config: RuntimeConfig) -> anyhow::Result<Arc<Self>> {
+    /// ([`crate::db::ProcessDb`]); it never builds a pool of its own. It asks
+    /// for `models` so that no process can take a message without being able
+    /// to tell whether it may run.
+    pub async fn open(
+        pool: PgPool,
+        config: RuntimeConfig,
+        models: &crate::inference::Models,
+    ) -> anyhow::Result<Arc<Self>> {
         let policy = crate::access_policy::AccessPolicy::from_env()?;
         let fast_start_accounts = policy.accounts_from_env("ZUSE_CLOUD_FAST_START_ACCOUNTS");
         let mut control = Self::from_pool(pool, config.master, config.signer);
+        if let Some(credits) = &models.credits {
+            let _ = control.inference.set(credits.clone());
+        }
         control.preview_provider = crate::tunnels::previews::PreviewProvider::from_env()?;
         control.transcript_objects = crate::objects::R2::from_env()?;
         control.publications = publications::Config::from_env()?;

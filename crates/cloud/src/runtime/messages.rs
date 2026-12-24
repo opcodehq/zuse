@@ -40,7 +40,7 @@ mod writers_lint;
 
 pub(in crate::runtime) use accept::{Accepted, Named, is_message, named};
 pub use accept::{NewMessage, Origin};
-pub(in crate::runtime) use promote::attempt_id;
+pub(in crate::runtime) use promote::{FRONT, attempt_id};
 pub use reference::reference;
 pub(in crate::runtime) use refusal::ID_TAKEN;
 pub use self_started::SelfStarted;

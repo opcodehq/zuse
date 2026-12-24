@@ -27,7 +27,7 @@ pub(super) const TYPED: &str = "COALESCE(q.origin,'app') IN ('app','launch')";
 
 /// The waiting message that is looked at next: the first one, and while a
 /// turn runs the first typed one. Nothing behind it passes it.
-pub(super) static FRONT: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+pub(in crate::runtime) static FRONT: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
     format!(
         "SELECT q.queue_id FROM zuse_rust_task_command_queue q WHERE q.workspace_id=$1 AND q.session_id=$2 AND q.state='queued' ORDER BY (NOT {TYPED} AND ({TURN_RUNNING})),q.position,q.queue_id LIMIT 1"
     )
