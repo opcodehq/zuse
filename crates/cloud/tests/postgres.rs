@@ -4154,6 +4154,21 @@ for line in sys.stdin:
             "prompt":"Investigate the alert","agent":{"harness":"mock","model":"fixture",
             "sandbox":"workspace-write","plan":false}
         });
+        // A released runtime from before automations (`lacks` in
+        // infra/cloud/runtime-compat.json) says so and goes on.
+        let lacks = std::env::var("ZUSE_CLOUD_TEST_GUEST_LACKS").unwrap_or_default();
+        if lacks.split_whitespace().any(|name| name == "automations") {
+            let refused = call(a::SAVE, json!({ "config": config }))
+                .await
+                .unwrap_err();
+            assert_eq!(refused.to_string(), "unknown method: automation.save");
+            assert!(child.try_wait().unwrap().is_none(), "{}", guest_log());
+            client.closed.cancel();
+            drop(client);
+            stop_guest(&mut child).await;
+            worker.abort();
+            return api.finish().await;
+        }
         // Enabled external triggers wait until the bridge has registered.
         let saved = tokio::time::timeout(Duration::from_secs(30), async {
             loop {

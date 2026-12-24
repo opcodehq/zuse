@@ -245,9 +245,9 @@ jobs:
         if: always()
         run: python3 scripts/ci_source_cache.py save
 
-  # Old-runtime matrix: the current server suite against previously released
-  # guest runtimes listed in infra/cloud/runtime-compat.json. No-op while the
-  # list is empty; non-blocking until it is populated and green.
+  # Old-runtime matrix: the current server suite against the released guest
+  # runtimes listed in infra/cloud/runtime-compat.json. A failure here fails
+  # the run: a computer on that runtime would break against this server.
   compat-releases:
     if: github.event_name == 'workflow_dispatch'
     timeout-minutes: 30
@@ -274,7 +274,6 @@ jobs:
     needs: compat-releases
     if: github.event_name == 'workflow_dispatch' && needs.compat-releases.outputs.count != '0'
     timeout-minutes: 30
-    continue-on-error: true
     runs-on: ubuntu-24.04
     # Old runtimes are read from the staging release bucket.
     environment: staging
@@ -288,7 +287,7 @@ jobs:
       CARGO_INCREMENTAL: 0
       ZUSE_CLOUD_TEST_GUEST_BIN: ${{ github.workspace }}/old-runtime/zuse-cloud-runtime
       ZUSE_CLOUD_TEST_DATABASE_URL: postgres://zuse_test:zuse_test@127.0.0.1:5432/zuse_test
-      # Read-only credentials; absent on fork pull requests, which skip the job's tests.
+      # Read-only credentials. Only a fork may lack them.
       ZUSE_CLOUD_RUNTIME_R2_BUCKET: ${{ secrets.ZUSE_CLOUD_RUNTIME_R2_BUCKET }}
       ZUSE_CLOUD_RUNTIME_R2_ENDPOINT: ${{ secrets.ZUSE_CLOUD_RUNTIME_R2_ENDPOINT }}
       ZUSE_CLOUD_RUNTIME_R2_ACCESS_KEY_ID: ${{ secrets.ZUSE_CLOUD_RUNTIME_R2_READ_ACCESS_KEY_ID }}
@@ -315,8 +314,13 @@ jobs:
           SHA256: ${{ matrix.release.sha256 }}
           ARCH: ${{ matrix.release.architecture }}
         run: |
-          if [ -z "$ZUSE_CLOUD_RUNTIME_R2_BUCKET" ] || [ -z "$ZUSE_CLOUD_RUNTIME_R2_ACCESS_KEY_ID" ]; then
-            echo "::notice::Runtime release bucket credentials unavailable; skipping old-runtime suite"
+          if [ -z "$ZUSE_CLOUD_RUNTIME_R2_BUCKET" ] || [ -z "$ZUSE_CLOUD_RUNTIME_R2_ENDPOINT" ] ||
+            [ -z "$ZUSE_CLOUD_RUNTIME_R2_ACCESS_KEY_ID" ] || [ -z "$ZUSE_CLOUD_RUNTIME_R2_SECRET_ACCESS_KEY" ]; then
+            if [ "$GITHUB_REPOSITORY" = opcodehq/zuse ]; then
+              echo "::error::Nothing was tested against this old runtime: the read-only release bucket secrets (ZUSE_CLOUD_RUNTIME_R2_*) are missing from the staging environment"
+              exit 1
+            fi
+            echo "::notice::A fork has no release bucket secrets; skipping the old-runtime suite"
             echo "fetched=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -350,6 +354,7 @@ jobs:
         env:
           # The guest tests time out at 16 threads on 4-core GitHub runners.
           CI_TEST_THREADS: '4'
+          ZUSE_CLOUD_TEST_GUEST_LACKS: ${{ join(matrix.release.lacks, ' ') }}
       - name: Record source fingerprints for the build cache
         if: ${{ always() && steps.fetch.outputs.fetched == 'true' }}
         run: python3 scripts/ci_source_cache.py save
