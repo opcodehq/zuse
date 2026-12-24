@@ -520,7 +520,7 @@ async fn stop_while_handed_over(target: Option<&str>, held: Place) {
         .await
         .expect("the next message is handed over");
     match target {
-        Some(message) => sessions.stop_admitted_message("chat", message).await,
+        Some(message) => sessions.stop_admitted_message("chat", message, None).await,
         None => sessions.interrupt("chat").await,
     }
     .unwrap();
