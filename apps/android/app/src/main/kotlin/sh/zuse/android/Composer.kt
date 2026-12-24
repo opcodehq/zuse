@@ -396,7 +396,7 @@ private fun QueuedRow(workspace: WorkspaceViewModel, row: MessageQueue.Row) {
     val busy = row.id in workspace.actingOnQueue
     val online = workspace.connected || workspace.cloudTakesMessages
     val title =
-        row.text.trim().replace('\n', ' ').ifEmpty {
+        SentMessage.line(row.text).ifEmpty {
             if (row.files == 1) "1 file" else "${row.files} files"
         }
     Row(

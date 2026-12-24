@@ -105,8 +105,19 @@ private struct UserMessageView: View {
       options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)))
       ?? AttributedString(user.text)
   }
-  var body: some View {
+  @ViewBuilder var body: some View {
+    if let report = user.report {
+      Text(report).font(.system(size: TextSize.meta)).foregroundStyle(.secondary)
+        .frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 6)
+    } else {
+      message
+    }
+  }
+  private var message: some View {
     VStack(alignment: .trailing, spacing: 6) {
+      if let sender = user.sender {
+        Text(sender).font(.system(size: TextSize.small)).foregroundStyle(.secondary).lineLimit(1)
+      }
       if !user.attachments.isEmpty {
         AttachmentRow(
           attachments: user.attachments, sessionID: user.sessionID, rpc: rpc, alignment: .trailing)
@@ -148,6 +159,10 @@ private struct UserMessageView: View {
         }
         .opacity(user.sending ? 0.6 : 1)
         .accessibilityValue(user.sending ? "Sending" : "")
+      }
+      if !user.files.isEmpty {
+        Label(user.files, systemImage: "doc")
+          .font(.system(size: TextSize.meta)).foregroundStyle(.secondary)
       }
       if let ended = user.ended { EndedMessageNote(ended: ended) }
       if let note = user.note {

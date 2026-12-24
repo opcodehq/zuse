@@ -412,10 +412,38 @@ private fun Monospace(text: String) {
     }
 }
 
+/** Above the bubble of a message an Intern, its thread or another chat sent: who that was. */
+@Composable
+fun SenderName(name: String) {
+    Text(
+        name,
+        Modifier.padding(end = 4.dp, bottom = 2.dp),
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+    )
+}
+
+/** An activity notice: one quiet line instead of a message. */
+@Composable
+fun ReportLine(text: String) {
+    Text(
+        text,
+        Modifier.fillMaxWidth().padding(vertical = 4.dp),
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+}
+
 /** What you sent: your words in a bubble, its files above it. Long pastes fold. */
 @Composable
 private fun UserMessage(message: Message, onAttachment: (JsonElement) -> Unit) {
     val user = remember(message) { TranscriptTimeline.userText(message) }
+    user.report?.let {
+        ReportLine(it)
+        return
+    }
     val folds = user.text.length > 900 || user.text.count { it == '\n' } > 14
     var showsAll by rememberSaveable(message.id) { mutableStateOf(false) }
     Column(
@@ -423,6 +451,7 @@ private fun UserMessage(message: Message, onAttachment: (JsonElement) -> Unit) {
         horizontalAlignment = Alignment.End,
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
+        user.sender?.let { SenderName(it) }
         if (user.attachments.isNotEmpty())
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),

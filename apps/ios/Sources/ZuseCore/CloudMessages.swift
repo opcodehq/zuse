@@ -226,13 +226,28 @@ public struct MessageRecord: Equatable, Sendable, Identifiable {
   public var isInternal: Bool {
     ["report", "own-thread", "self-started"].contains(origin)
   }
+  /// It carries files and no words of the person's.
+  private var wordless: Bool {
+    files > 0 && ["", "Please review the attached files."].contains(text)
+  }
+  private var names: String { fileNames.joined(separator: ", ") }
   /// What a person sees of its words: nothing of an internal one, whose text is for the agent.
-  public var shownWords: String? { isInternal ? nil : text }
+  public var shownWords: String? { isInternal ? nil : wordless ? names : text }
+  /// On its way, as its chat shows it until the transcript has it.
+  public func sendingMessage(in sessionID: String) -> ChatMessage? {
+    guard let words = shownWords, !words.isEmpty else { return nil }
+    return ChatMessage(
+      id: messageID + ":t0", sessionId: sessionID, role: "user",
+      content: .object([
+        "_tag": .string("text"), "id": .string("t0"), "text": .string(words),
+        "_entryId": .string(messageID), "_sending": .bool(true),
+        "_files": .string(wordless ? "" : names),
+      ]),
+      createdAt: acceptedAt.formatted(.iso8601))
+  }
   /// One that never ran, as its chat shows it: what was written, and why it ended.
   func endedMessage(in sessionID: String) -> ChatMessage {
-    let names = fileNames.joined(separator: ", ")
-    let wordless = files > 0 && ["", "Please review the attached files."].contains(text)
-    return ChatMessage(
+    ChatMessage(
       id: messageID + ":t0", sessionId: sessionID, role: "user",
       content: .object([
         "_tag": .string("text"), "id": .string("t0"), "text": .string(wordless ? names : text),
@@ -248,12 +263,15 @@ public struct MessageRecord: Equatable, Sendable, Identifiable {
   }
   /// It waits in the queue: a queue row.
   public var inQueue: Bool { state == .held && queued }
+  /// It goes on only once a person does something, so nothing is at work on it.
+  public var waitsForPerson: Bool {
+    guard state == .held, let heldReason else { return false }
+    return !MessageCodes.waiting.contains(heldReason)
+  }
   /// Held for anything but what passes by itself, so a reason this app has never heard of is
   /// never hidden. A pause and another device's edit are the queue's own matters.
   public var needsPerson: Bool {
-    guard state == .held, let heldReason else { return false }
-    return !MessageCodes.waiting.contains(heldReason)
-      && !["paused-by-person", "being-edited"].contains(heldReason)
+    waitsForPerson && !["paused-by-person", "being-edited"].contains(heldReason)
   }
   /// Sent, and about to run or running: on its way into the transcript, its computer's wait
   /// included.
@@ -346,6 +364,8 @@ public struct CloudConversation: Equatable, Sendable {
   }
   /// Messages about to run or running that a person can see on their way.
   public var onTheirWay: [MessageRecord] { records.filter { $0.onItsWay && $0.shownWords != nil } }
+  /// A message about to run waits for a person, so nothing is at work after it.
+  public var waitsForPerson: Bool { records.contains { $0.onItsWay && $0.waitsForPerson } }
   /// Messages placed to run that only a person can get going again.
   public var held: [MessageRecord] { records.filter { $0.needsPerson && !$0.queued } }
   /// Every message that ended without anybody having dealt with it, oldest first.
@@ -414,6 +434,12 @@ extension CloudClient {
     else { return nil }
     ZuseTrace.log("cloud-http", "\(method) \(url.path) → \(status)")
     return (status, data)
+  }
+  /// Whether a records read failed because the chat was deleted or is no longer shared. Only
+  /// that: a computer that moves is refused under the same reason.
+  public static func chatIsGone(_ error: any Error) -> Bool {
+    guard let error = error as? ClientError else { return false }
+    return error.status == 404 && error.reason == "conversation-unavailable"
   }
   /// One read of a chat's records, for `CloudConversation.merge`.
   public func records(workspaceID: String, sessionID: String, since: Int?) async throws

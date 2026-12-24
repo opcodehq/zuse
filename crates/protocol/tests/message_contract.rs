@@ -198,3 +198,34 @@ fn a_read_carries_records_a_revision_and_the_settings() {
     assert!(first.records[2].waiting_for_person);
     assert_eq!(first.settings.revision, 41);
 }
+
+/// The desktop reads a sender's header with these functions, and the phones
+/// are held to the same cases.
+#[test]
+fn a_header_shows_as_its_sender_and_words_never_as_text() {
+    use zuse_protocol::presentation::{intern_message::*, intern_threads::*};
+    for (name, case) in cases("sender-headers.json") {
+        let text = case["text"].as_str().unwrap();
+        let shown = parse_display(text).map(|(sender, body)| {
+            let mut shown = json!({"name": sender.name, "text": body});
+            if sender.activity {
+                // The desktop's line (`thread_report` in crates/ui/src/transcript.rs)
+                // for a thread its Intern doesn't list.
+                let source = sender.name.strip_suffix(" · Activity");
+                let source = without_delegation_header(source.unwrap_or(&sender.name));
+                let source: String = zuse_protocol::view::single_line(source)
+                    .chars()
+                    .take(60)
+                    .collect();
+                let source = if source.is_empty() { "A thread" } else { &source };
+                shown["report"] = match report_outcome(body) {
+                    (outcome, 1) => format!("{source} {}", outcome.label()),
+                    (_, updates) => format!("{source} {updates} updates"),
+                }
+                .into();
+            }
+            shown
+        });
+        assert_eq!(json!(shown), case["shown"], "{name}");
+    }
+}
