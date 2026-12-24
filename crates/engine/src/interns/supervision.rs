@@ -309,6 +309,25 @@ fn reconcile(
     )
 }
 
+/// Match the coordinator RPC and desktop picker on resume, including older
+/// non-plan chats saved before automatic review was the default.
+fn settle_coordinator_mode(
+    workspace: &WorkspaceHost,
+    intern: &Intern,
+    chat: &zuse_protocol::Chat,
+) -> Result<()> {
+    let mut settled = match &chat.config {
+        Some(config) => config.clone(),
+        None => config(&intern.config.coordinator_model, None)?,
+    };
+    settled.plan = false;
+    settled.sandbox = SandboxLevel::Auto;
+    if workspace.chat_config(&chat.id).as_ref() != Some(&settled) {
+        workspace.set_chat_config(&chat.id, &settled)?;
+    }
+    Ok(())
+}
+
 fn reconcile_with_pending(
     interns: &Interns,
     sessions: &SessionsEngine,
@@ -353,15 +372,8 @@ fn reconcile_with_pending(
         if let Some(thread) = interns.hosted_thread() {
             workspace.join_thread(&intern.coordinator_chat_id, thread)?;
         }
-        let mut selected = workspace
-            .chat_config(&intern.coordinator_chat_id)
-            .unwrap_or(config(&intern.config.coordinator_model, None)?);
-        // Match the coordinator RPC and desktop picker on resume, including
-        // older non-plan chats saved before automatic review was the default.
-        selected.plan = false;
-        selected.sandbox = SandboxLevel::Auto;
-        if workspace.chat_config(&intern.coordinator_chat_id).as_ref() != Some(&selected) {
-            workspace.set_chat_config(&intern.coordinator_chat_id, &selected)?;
+        if let Some(chat) = workspace.chat(&intern.coordinator_chat_id)? {
+            settle_coordinator_mode(workspace, intern, &chat)?;
         }
         if matches!(
             intern.status,
@@ -1248,6 +1260,17 @@ mod hosted_tests {
         let resumed = core.workspace.chat_config(&coordinator).unwrap();
         assert_eq!(resumed.sandbox, SandboxLevel::Auto);
         assert!(!resumed.plan);
+        // A model or effort picked after this round read the chat stays.
+        let read = core.workspace.chat(&coordinator).unwrap().unwrap();
+        let mut picked = resumed;
+        picked.model = Some("picked-later".into());
+        picked.model_options.insert("effort".into(), "high".into());
+        core.workspace
+            .set_chat_config(&coordinator, &picked)
+            .unwrap();
+        let intern = core.interns.get("release").unwrap();
+        settle_coordinator_mode(&core.workspace, &intern, &read).unwrap();
+        assert_eq!(core.workspace.chat_config(&coordinator), Some(picked));
         core.shutdown().await;
     }
 }
