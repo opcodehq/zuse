@@ -8,7 +8,7 @@ use crate::{
     boundless::{NoProvisioning, store::BoundlessControl},
     crypto::MasterKey,
     inference::{Inference, Model},
-    runtime::RuntimeControl,
+    runtime::{RuntimeControl, ThreadRequest},
     tickets::TicketSigner,
 };
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD as B64};
@@ -139,7 +139,18 @@ async fn start_thread(
             prompt: "Fix the login".into(),
             branch: None,
             intern: Some(intern.clone()),
+            model: None,
+            reasoning: None,
         },
+    };
+    // No choice of its own: the thread runs on what the Intern runs on.
+    let thread = ThreadRequest {
+        request_id: "delegate-1",
+        prompt: "Fix the login",
+        branch: None,
+        intern_thread: Some(&intern),
+        model: None,
+        reasoning: None,
     };
     let (access, source, config) = control
         .orchestration_authorize(id, CREDENTIAL, session, &request, now)
@@ -151,10 +162,8 @@ async fn start_thread(
             &config,
             session,
             CREDENTIAL,
-            "delegate-1",
-            "Fix the login",
+            &thread,
             None,
-            Some(&intern),
             now,
         )
         .await?;
