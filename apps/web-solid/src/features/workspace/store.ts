@@ -3,6 +3,7 @@ import { refreshPrSummaries, summaryKey, summaryRequests, summaryTarget } from "
 // Engine-owned rows live here keyed by id; components read them and send requests.
 import { linkedPrRows, sumPrCounts } from "./linked-prs";
 import { onConnected, rpc } from "@/core/connection";
+import { keepSubscribed } from "@/core/live-stream";
 import { M } from "@/core/methods";
 import type { Chat, Space } from "@/core/protocol";
 import { RpcError, type Subscription } from "@/core/rpc";
@@ -123,26 +124,9 @@ export const [workspace, setWorkspace] = createStore<WorkspaceData>({
   terminalHeight: 280,
 });
 
-/** A stream that resubscribes after it ends with an error while connected. */
+/** A stream that reopens after it ends while connected. */
 export function liveSubscribe<T>(method: string, params: unknown, onItem: (value: T) => void, onError?: (error: RpcError) => void): Subscription {
-  let sub: Subscription | undefined;
-  let retry: ReturnType<typeof setTimeout> | undefined;
-  let cancelled = false;
-  const open = () => {
-    sub = rpc.subscribe<T>(method, params, onItem, (error) => {
-      if (cancelled || !error) return;
-      onError?.(error);
-      if (rpc.connected) retry = setTimeout(open, 2000);
-    });
-  };
-  open();
-  return {
-    cancel() {
-      cancelled = true;
-      clearTimeout(retry);
-      sub?.cancel();
-    },
-  };
+  return keepSubscribed(rpc, method, params, onItem, onError);
 }
 
 /** A read the engine doesn't list as retryable still fails as "may have completed"; a read changed nothing. */

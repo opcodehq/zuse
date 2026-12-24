@@ -91,11 +91,20 @@ export function Files(props: { target: Target }) {
       live ? liveSubscribe<WorkspaceFileChanges>(M.WATCH_WORKSPACE_FILES, { chatId, targetDeviceId: props.target.deviceId }, (frame) => applyFileChanges(chatId, frame, isDirty)) : undefined,
   );
 
+  // Colours stay through a quick reconnect, and clear when Git status stays away.
+  let gitLost: ReturnType<typeof setTimeout> | undefined;
+  const gitBack = () => { clearTimeout(gitLost); gitLost = undefined; };
+  onCleanup(gitBack);
   keyedWatch(
     () => [state.epoch, connected()] as const,
     ([, live]) =>
       live
-        ? liveSubscribe<{ status: CheckoutGitStatus | null }>(M.WATCH_WORKSPACE_GIT_STATUS, { chatId, targetDeviceId: props.target.deviceId }, (frame) => setGit(frame?.status ?? null), () => setGit(null))
+        ? liveSubscribe<{ status: CheckoutGitStatus | null }>(
+            M.WATCH_WORKSPACE_GIT_STATUS,
+            { chatId, targetDeviceId: props.target.deviceId },
+            (frame) => { gitBack(); setGit(frame?.status ?? null); },
+            () => { gitLost ??= setTimeout(() => setGit(null), 10_000); },
+          )
         : undefined,
   );
 
@@ -223,9 +232,11 @@ export function Files(props: { target: Target }) {
     if (!editor || !path || typeof text !== "string") return;
     const current = editor.text();
     if (lastBaseline === null || current === lastBaseline || !dirty()) {
-      if (current !== text) editor.setText(text);
-      editor.setLanguage(path);
-      editorPath = path;
+      if (editorPath !== path) {
+        editor.setText(text);
+        editor.setLanguage(path);
+        editorPath = path;
+      } else if (current !== text) editor.updateText(text);
     }
     lastBaseline = text;
     syncDirty();
@@ -273,6 +284,7 @@ export function Files(props: { target: Target }) {
               iconSize={15}
               onClick={() => {
                 for (const dir of Object.keys(tree()?.dirs ?? { "": null })) loadDirectory(chatId, dir);
+                verifyOpenFile(chatId, isDirty);
               }}
             />
             <IconButton icon="magnifer" label="Search files" size="sm" iconSize={15} active={searchShown()} aria-expanded={(searchShown()) ? "true" : "false"} onClick={toggleSearch} />
@@ -424,6 +436,7 @@ export function Files(props: { target: Target }) {
                   cleanups.push(() => {
                     editor?.destroy();
                     editor = undefined;
+                    editorPath = null;
                     setEditorReady(0);
                   });
 

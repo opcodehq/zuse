@@ -87,7 +87,10 @@ async function languageFor(path: string): Promise<Extension> {
 
 export interface EditorHandle {
   view: EditorView;
+  /** Show another document from its start. */
   setText(text: string): void;
+  /** Bring the same document up to date, keeping the caret and scroll position. */
+  updateText(text: string): void;
   text(): string;
   setReadOnly(readOnly: boolean): void;
   setLanguage(path: string): void;
@@ -144,6 +147,15 @@ export function createEditor(parent: HTMLElement, options: { onChange: () => voi
     view,
     setText(text) {
       view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: text }, selection: { anchor: 0 }, scrollIntoView: true });
+    },
+    updateText(text) {
+      const old = view.state.doc.toString();
+      const shorter = Math.min(old.length, text.length);
+      let start = 0;
+      while (start < shorter && old[start] === text[start]) start++;
+      let end = 0;
+      while (end < shorter - start && old[old.length - 1 - end] === text[text.length - 1 - end]) end++;
+      view.dispatch({ changes: { from: start, to: old.length - end, insert: text.slice(start, text.length - end) } });
     },
     text: () => view.state.doc.toString(),
     setReadOnly(value) {

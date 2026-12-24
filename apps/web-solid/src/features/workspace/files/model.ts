@@ -76,23 +76,56 @@ function target(chatId: string) {
   return { chatId, targetDeviceId: state.chats[chatId]?.deviceId ?? null };
 }
 
-/** List one directory, replacing its entries, or appending the next page. */
+/** Folders being listed, and whether each changed again meanwhile. */
+const listings = new Map<string, boolean>();
+
+/**
+ * List one directory, replacing its entries, or appending the next page. A folder that is already listed reloads
+ * behind its rows: nothing changes on screen until the new listing is here.
+ */
 export function loadDirectory(chatId: string, directory: string, more = false) {
   const current = chatFiles(chatId).dirs[directory];
-  if (current?.loading) return;
-  const cursor = more ? current?.nextCursor : null;
-  setFiles(draft => { draft[chatId]!["dirs"]![directory] = ((prev) => ({ entries: prev?.entries ?? [], nextCursor: prev?.nextCursor ?? null, truncated: prev?.truncated ?? false, loading: true, error: null }))(draft[chatId]!["dirs"]![directory]); });
-  rpc
-    .call<WorkspaceDirectoryPage>(M.LIST_WORKSPACE_DIRECTORY, { ...target(chatId), directory, ...(cursor ? { cursor } : {}) })
-    .then(
-      (page) =>
-        (() => {
-          if (page.checkoutId) setFiles(draft => { draft[chatId]!["checkoutId"] = page.checkoutId!; });
-          const entries = cursor ? [...(files[chatId]?.dirs[directory]?.entries ?? []), ...page.entries] : page.entries;
-          setFiles(draft => { { const next = { entries: sortEntries(entries), loading: false, error: null, nextCursor: page.nextCursor ?? null, truncated: page.truncated }; if (draft[chatId]!["dirs"]![directory] == null) draft[chatId]!["dirs"]![directory] = next; else reconcile(next, "path")(draft[chatId]!["dirs"]![directory]); } });
-        })(),
-      (error) => setFiles(draft => { draft[chatId]!["dirs"]![directory] = ((prev) => ({ ...prev!, loading: false, error: errorText(error, "Couldn't list this folder.") }))(draft[chatId]!["dirs"]![directory]); }),
-    );
+  const key = `${chatId}\n${directory}`;
+  if (listings.has(key)) {
+    if (!more) listings.set(key, true);
+    return;
+  }
+  listings.set(key, false);
+  const reload = !!current && !current.error && !more;
+  const shown = current?.entries.length ?? 0;
+  if (!reload) setFiles(draft => { draft[chatId]!["dirs"]![directory] = ((prev) => ({ entries: prev?.entries ?? [], nextCursor: prev?.nextCursor ?? null, truncated: prev?.truncated ?? false, loading: true, error: null }))(draft[chatId]!["dirs"]![directory]); });
+  const read = async () => {
+    const list = (cursor?: string | null) => rpc.call<WorkspaceDirectoryPage>(M.LIST_WORKSPACE_DIRECTORY, { ...target(chatId), directory, ...(cursor ? { cursor } : {}) });
+    let page = await list(more ? current?.nextCursor : null);
+    let entries = more ? [...(files[chatId]?.dirs[directory]?.entries ?? []), ...page.entries] : page.entries;
+    // Keep as many pages as were open.
+    while (reload && page.nextCursor && entries.length < shown) {
+      page = await list(page.nextCursor);
+      entries = [...entries, ...page.entries];
+    }
+    return { page, entries };
+  };
+  // A folder can change between two pages, or be gone until its parent's listing says so. Retry before saying anything.
+  const attempt = (waits: number[]): ReturnType<typeof read> =>
+    read().catch((error) => {
+      const [wait, ...rest] = waits;
+      if (wait === undefined) throw error;
+      return new Promise((resolve) => setTimeout(resolve, wait)).then(() => attempt(rest));
+    });
+  const settle = (update: () => void) => {
+    const again = listings.get(key);
+    listings.delete(key);
+    update();
+    if (again) loadDirectory(chatId, directory);
+  };
+  attempt(reload ? [250, 500, 1000] : []).then(
+    ({ page, entries }) =>
+      settle(() => {
+        if (page.checkoutId) setFiles(draft => { draft[chatId]!["checkoutId"] = page.checkoutId!; });
+        setFiles(draft => { { const next = { entries: sortEntries(entries), loading: false, error: null, nextCursor: page.nextCursor ?? null, truncated: page.truncated }; if (draft[chatId]!["dirs"]![directory] == null) draft[chatId]!["dirs"]![directory] = next; else reconcile(next, "path")(draft[chatId]!["dirs"]![directory]); } });
+      }),
+    (error) => settle(() => setFiles(draft => { draft[chatId]!["dirs"]![directory] = ((prev) => ({ ...prev!, loading: false, error: errorText(error, "Couldn't list this folder.") }))(draft[chatId]!["dirs"]![directory]); })),
+  );
 }
 
 function sortEntries(entries: WorkspaceEntry[]) {
@@ -143,7 +176,29 @@ export function applyFileChanges(chatId: string, frame: WorkspaceFileChanges, is
   if (isDirty()) {
     // Confirm the engine copy really changed before warning; our own save also emits a change.
     verifyOpenFile(chatId, isDirty, "external");
-  } else readFile(chatId, open.path);
+  } else rereadFile(chatId, open.path, isDirty);
+}
+
+const sameSnapshot = (a: WorkspaceFileText, b: WorkspaceFileText) =>
+  a.checkoutId === b.checkoutId && a.contentHash === b.contentHash && a.size === b.size && a.readOnlyReason === b.readOnlyReason && (!!a.contentHash || a.modifiedAt === b.modifiedAt);
+
+/** Read the open file again after a change on disk. The editor updates only if the contents differ. */
+function rereadFile(chatId: string, path: string, isDirty: () => boolean) {
+  const settle = (update: (open: OpenFile) => void) => setFiles(draft => {
+    const open = draft[chatId]?.open;
+    if (open?.path === path && open.file && !open.saving && !open.verifying) update(open);
+  });
+  rpc.call<WorkspaceFileText>(M.READ_WORKSPACE_FILE, { ...target(chatId), path }).then(
+    (fresh) => {
+      if (isDirty()) return verifyOpenFile(chatId, isDirty, "external");
+      settle((open) => {
+        open.error = null;
+        open.conflict = null;
+        if (!sameSnapshot(open.file!, fresh)) open.file = fresh;
+      });
+    },
+    (error) => settle((open) => { open.error = errorText(error, "Couldn't open this file."); }),
+  );
 }
 
 /** Read a file into the editor. Refuses while a save or verification is in flight. */
@@ -268,10 +323,15 @@ export function verifyOpenFile(chatId: string, isDirty: () => boolean, reason: "
   const path = open.path;
   const held = open.file;
   const saved = pendingVerify.get(chatId);
-  setFiles(draft => { draft[chatId]!["open"]!["verifying"] = true; });
+  // A check after a change on disk stays out of sight unless it finds a conflict.
+  const quiet = reason === "external";
+  if (!quiet) setFiles(draft => { draft[chatId]!["open"]!["verifying"] = true; });
   rpc.call<WorkspaceFileText>(M.READ_WORKSPACE_FILE, { ...target(chatId), path }).then(
     (fresh) => {
       if (files[chatId]?.open?.path !== path) return;
+      // A save that began meanwhile compares against the disk itself, and reports its own change.
+      const now = files[chatId]?.open;
+      if (quiet && (now?.saving || now?.verifying || now?.file?.contentHash !== held.contentHash)) return;
       pendingVerify.delete(chatId);
       setFiles(draftState => {
         const o = draftState[chatId]!["open"]!;
