@@ -735,8 +735,20 @@ fn threads_on_two_models(gate: &mut Gate, id: &str) -> Result<(), String> {
         "each thread shows the model it runs on",
         answers
             .iter()
-            .all(|(ran, shown)| shown.as_deref() == Some(ran.as_str())),
+            .all(|(ran, shown)| shown.as_deref().map(offered) == Some(ran.as_str())),
         format!("{answers:?}"),
+    )?;
+    let mut shown: Vec<_> = answers
+        .iter()
+        .filter_map(|(_, shown)| shown.as_deref())
+        .collect();
+    shown.sort();
+    let mut named = THREAD_MODELS.map(|(_, model)| model);
+    named.sort();
+    gate.expect(
+        "each thread runs on a model the Intern named",
+        shown == named,
+        format!("named {named:?}, shown {shown:?}"),
     )?;
     // A later message from the Intern names no model: each thread goes on
     // with its own.
@@ -745,10 +757,9 @@ fn threads_on_two_models(gate: &mut Gate, id: &str) -> Result<(), String> {
         "Message each of these threads now: {}. Each replies with the word {again}. Do nothing else.",
         threads.join(", ")
     ))?;
-    let mut ran: Vec<String> = answers.into_iter().map(|(ran, _)| ran).collect();
-    let expected: Vec<_> = ran
+    let expected: Vec<_> = answers
         .iter()
-        .map(|model| format!("{again} (answered by {model})"))
+        .map(|(ran, _)| format!("{again} (answered by {ran})"))
         .collect();
     gate.wait(
         "each thread answers the Intern's next message on the same model",
@@ -767,14 +778,12 @@ fn threads_on_two_models(gate: &mut Gate, id: &str) -> Result<(), String> {
             Err(format!("{said:?}"))
         },
     )?;
-    ran.sort();
-    let mut named = THREAD_MODELS.map(|(_, model)| model.to_owned());
-    named.sort();
-    gate.expect(
-        "each thread ran on the model the Intern named",
-        ran == named,
-        format!("named {named:?}, ran on {ran:?}"),
-    )
+    Ok(())
+}
+
+/// The name the model's provider is asked for; credit models carry a prefix.
+fn offered(model: &str) -> &str {
+    model.strip_prefix("managed/").unwrap_or(model)
 }
 
 /// How long a team computer's chat is watched.
