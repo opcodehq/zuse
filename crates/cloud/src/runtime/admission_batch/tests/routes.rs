@@ -1224,7 +1224,6 @@ async fn a_steer_with_files_waits_as_an_ordinary_queued_message() {
 async fn a_queued_message_sent_now_joins_the_turn_or_runs_next_and_never_stops_it() {
     use zuse_protocol::messages::Intent;
     let f = idle().await;
-    let asset = upload(&f.control, "asset-1", f.now).await;
     let interrupts = "SELECT count(*) FROM zuse_rust_mailbox_commands WHERE workspace_id=$1 AND envelope->>'kind' LIKE '%interrupt%'";
     let steers = "SELECT count(*) FROM zuse_rust_mailbox_commands WHERE workspace_id=$1 AND envelope->>'kind'='zuse.session.steer'";
     for (index, (verb, paused)) in [
@@ -1238,6 +1237,8 @@ async fn a_queued_message_sent_now_joins_the_turn_or_runs_next_and_never_stops_i
         let now = f.now + 200_000 * index as i64;
         let case = format!("{verb}, paused {paused}");
         let id = |name: &str| format!("{name}-{index}");
+        // Its own file: one is released once its message ran.
+        let asset = upload(&f.control, &id("asset"), now).await;
         let turn = format!("send:{}", id("turn"));
         submit(&f, message(&id("turn"), "Run", "run"), now)
             .await
@@ -1349,7 +1350,7 @@ async fn a_message_with_files_sent_now_runs_when_nothing_else_does() {
         let f = idle().await;
         let now = f.now;
         let asset = upload(&f.control, "asset-1", now).await;
-        let with_file = |id: &str, intent: &str| {
+        let with_file = |id: &str, intent: &str, asset: &Value| {
             let mut sent = message(id, "Look at this", intent);
             sent.content.attachments = vec![serde_json::from_value(asset.clone()).unwrap()];
             sent
@@ -1357,7 +1358,7 @@ async fn a_message_with_files_sent_now_runs_when_nothing_else_does() {
         submit(&f, message("first", "Waits", "queue"), now)
             .await
             .unwrap();
-        submit(&f, with_file("file", "queue"), now + 1)
+        submit(&f, with_file("file", "queue", &asset), now + 1)
             .await
             .unwrap();
         // A new message resumes a paused queue, so the pause comes last.
@@ -1400,7 +1401,8 @@ async fn a_message_with_files_sent_now_runs_when_nothing_else_does() {
             )
             .await;
             // A new one, sent for a turn that is not there.
-            let new = submit(&f, with_file("new", "join-turn"), now + 6)
+            let another = upload(&f.control, "asset-2", now + 5).await;
+            let new = submit(&f, with_file("new", "join-turn", &another), now + 6)
                 .await
                 .unwrap();
             assert_eq!((new.state, new.held_reason), (S::Accepted, None), "{case}");
