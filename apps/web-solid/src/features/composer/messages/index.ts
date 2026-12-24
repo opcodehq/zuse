@@ -156,14 +156,13 @@ export function pendingEntries(chatId: string): SessionMessageEntry[] {
 }
 /** The messages waiting for their turn or for a person. */
 export function queuedMessages(chatId: string): QueuedMessage[] {
-  const rows = (state.queue[chatId] ?? []) as QueuedMessage[];
   return queuedRecords(conversation(chatId).records).map(record => {
-    const id = record.queueId ?? record.messageId;
     const input = record.input as Content;
     return {
-      id, messageId: record.messageId, text: record.input.text, revision: record.revision, heldReason: record.heldReason,
+      id: record.queueId ?? record.messageId, messageId: record.messageId, text: record.input.text, revision: record.revision, heldReason: record.heldReason,
       attachments: [...(input.computerFiles ?? []), ...input.attachments.map(asset => String(asset.originalName ?? ""))],
-      deliveryGate: record.heldReason === "being-edited" ? rows.find(row => row.id === id)?.deliveryGate ?? { kind: "editing" } : null,
+      // An act wins over the edit an older app holds it for, so nothing blocks a row here.
+      deliveryGate: null,
     };
   });
 }

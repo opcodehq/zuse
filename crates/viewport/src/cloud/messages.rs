@@ -1027,10 +1027,9 @@ impl WorkspaceView {
                 .map(|record| {
                     let mut row = json!({"id":record.message_id,"text":record.input.text,"revision":record.revision,"attachments":file_paths(record)});
                     if let Some(reason) = record.held_reason.as_deref() {
+                        // An act wins over the edit an older app holds it
+                        // for, so no gate blocks a row here.
                         row["heldReason"] = json!(reason);
-                        if reason == held::BEING_EDITED {
-                            row["deliveryGate"] = json!({"kind":"editing"});
-                        }
                     }
                     row
                 })
