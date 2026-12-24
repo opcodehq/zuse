@@ -1,5 +1,6 @@
 //! Server-owned channel bindings and coordinator delivery. No engine inbox polling.
 use super::*;
+use crate::intern_chat::questions::{Pending, dismissal};
 use crate::runtime::messages::{NewMessage, Origin};
 use axum::{
     Json,
@@ -521,20 +522,15 @@ impl Slack {
             let working: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM zuse_rust_slack_threads WHERE team_id=$1 AND channel_id=$2 AND thread_ts=$3 AND workspace_id=$4 AND zapper_id=$5)")
                 .bind(&e.team).bind(&e.channel).bind(&e.thread).bind(&workspace).bind(&intern_id).fetch_one(&self.pool).await?;
             let mut pending = if working {
-                self.pending_question(access, &workspace, &intern.coordinator_chat_id)
-                    .await
+                self.open_question(access, &workspace, &intern.coordinator_chat_id)
+                    .await?
             } else {
                 None
             };
             // The coordinator serves the whole channel: answer only a
             // question its turn for a request in this thread asked.
             if let Some(turn) = pending.as_ref().and_then(|p| p.turn.clone()) {
-                let events: Vec<String> = sqlx::query_scalar("SELECT event_id FROM zuse_rust_slack_jobs WHERE team_id=$1 AND channel_id=$2 AND thread_ts=$3 AND event_id<>$4")
-                    .bind(&e.team).bind(&e.channel).bind(&e.thread).bind(&e.id).fetch_all(&self.pool).await?;
-                if !events
-                    .iter()
-                    .any(|event| super::worker::request_turn(&e.team, event, &turn))
-                {
+                if !self.asked_in_thread(e, &turn).await? {
                     pending = None;
                 }
             } else {
@@ -617,6 +613,10 @@ impl Slack {
                     now(),
                 )
                 .await?;
+            // Accepted first: the question never closes without the message
+            // that takes its place.
+            self.pass_over_question(e, access, &workspace, &intern)
+                .await?;
             self.note(
                 e,
                 token,
@@ -651,6 +651,76 @@ impl Slack {
             &message,
         )
         .await
+    }
+    /// The question the coordinator waits on. One that a message was put
+    /// before counts as closed at once, not when the computer said so: an
+    /// answer sent now is a message.
+    async fn open_question(
+        &self,
+        access: &Access,
+        workspace: &str,
+        session: &str,
+    ) -> Result<Option<Pending>, ApiError> {
+        let Some(pending) = self.pending_question(access, workspace, session).await else {
+            return Ok(None);
+        };
+        let dismissed: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM zuse_rust_mailbox_commands WHERE workspace_id=$1 AND command_id=$2)")
+            .bind(workspace).bind(dismissal(session, &pending.request_id)).fetch_one(&self.pool).await?;
+        Ok((!dismissed).then_some(pending))
+    }
+    /// Whether the turn that asked works on an earlier request of `e`'s thread.
+    async fn asked_in_thread(&self, e: &Event, turn: &str) -> Result<bool, ApiError> {
+        let events: Vec<String> = sqlx::query_scalar("SELECT event_id FROM zuse_rust_slack_jobs WHERE team_id=$1 AND channel_id=$2 AND thread_ts=$3 AND event_id<>$4")
+            .bind(&e.team).bind(&e.channel).bind(&e.thread).bind(&e.id).fetch_all(&self.pool).await?;
+        Ok(events
+            .iter()
+            .any(|event| super::worker::request_turn(&e.team, event, turn)))
+    }
+    /// `e` was accepted and waits behind a question asked elsewhere, which
+    /// may never be answered: the question closes and the message runs. Only
+    /// for Codex, and never a permission. One asked in this very thread stays
+    /// for the people in it.
+    async fn pass_over_question(
+        &self,
+        e: &Event,
+        access: &Access,
+        workspace: &str,
+        intern: &Intern,
+    ) -> Result<(), ApiError> {
+        if intern.config.coordinator_model.harness != "codex" {
+            return Ok(());
+        }
+        let session = &intern.coordinator_chat_id;
+        let Some(pending) = self.open_question(access, workspace, session).await? else {
+            return Ok(());
+        };
+        let here = match &pending.turn {
+            Some(turn) => {
+                super::worker::request_turn(&e.team, &e.id, turn)
+                    || self.asked_in_thread(e, turn).await?
+            }
+            None => false,
+        };
+        if here || !pending.only_asks() {
+            return Ok(());
+        }
+        match crate::intern_chat::dismiss_question(
+            &self.app,
+            access,
+            workspace,
+            session,
+            pending,
+            now(),
+        )
+        .await
+        {
+            // The message is accepted: this is no answer to it.
+            Err(error) if error.status.is_client_error() => {
+                tracing::warn!(code = %error.code, "Question stays open before a Slack message");
+                Ok(())
+            }
+            done => done,
+        }
     }
 }
 /// Who a request to an Intern is checked as.

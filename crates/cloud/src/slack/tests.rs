@@ -1872,9 +1872,19 @@ async fn publish_intern_as(slack: &Slack, owner: &str) {
     publish_named_intern(slack, owner, "team-bot", "Team Bot", "coordinator").await;
 }
 async fn publish_named_intern(slack: &Slack, owner: &str, id: &str, name: &str, coordinator: &str) {
+    publish_intern_on(slack, owner, id, name, coordinator, "claude-code").await
+}
+async fn publish_intern_on(
+    slack: &Slack,
+    owner: &str,
+    id: &str,
+    name: &str,
+    coordinator: &str,
+    harness: &str,
+) {
     let snapshot = json!({"zapper":{"id":id,"revision":1,"config":{
         "name":name,"purpose":"Help the team","homeDeviceId":"cloud","repositories":[],
-        "coordinatorModel":{"harness":"claude-code","model":null},"workerDeviceId":"cloud",
+        "coordinatorModel":{"harness":harness,"model":null},"workerDeviceId":"cloud",
         "maxConcurrentWorkers":4,"maxFollowups":2,"avatar":{"mascot":"smile","color":"pink"}},
         "status":"active","coordinatorChatId":coordinator,"previousCoordinatorChats":[],"workers":[],"decisions":[]},
         "files":[],"events":[]});
