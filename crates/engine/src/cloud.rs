@@ -5052,6 +5052,62 @@ mod etag_cache_tests {
         task.abort();
     }
 
+    /// The app gets each listed row as the server sent it: a thread's bar
+    /// reads `turn`, and a field this build has no name for is there too.
+    #[tokio::test]
+    async fn a_listed_row_reaches_the_app_as_the_server_sent_it() {
+        let thread = json!({
+            "workspaceId": "thread", "chatId": "session", "initialSessionId": "session",
+            "branch": "feature", "state": "ready", "desiredState": "ready",
+            "statusCode": "ready", "revision": 7, "rpcProtocol": "zuse-rpc-v1",
+            "computerPurpose": "zapper-thread",
+            "zapperThread": {"zapperId": "seo", "coordinatorChatId": "seo-0",
+                "workerChatId": "worker-1", "name": "Audit"},
+            "turn": "running", "lastMessageAt": 1798105901004i64,
+            "agent": "claude", "model": "sonnet", "runtimeState": "online",
+            "addedByALaterServer": {"kept": [1, 2]}
+        });
+        let mut intern = thread.clone();
+        intern["workspaceId"] = json!("intern");
+        intern["computerPurpose"] = json!("zapper");
+        let mut old = thread.clone();
+        old["rpcProtocol"] = json!("another-protocol");
+        let rows = json!([thread, intern, old, {"workspaceId": "unreadable"}]);
+        let app = Router::new().route(
+            "/v1/cloud/workspaces",
+            get(move || {
+                let rows = rows.clone();
+                async move { axum::Json(json!({"workspaces": rows})) }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        // Each start of the app reads the list anew.
+        for _ in 0..2 {
+            let directory = tempfile::tempdir().unwrap();
+            let account = crate::account::Account::fixture_signed_in(
+                directory.path(),
+                crate::account::API_URL.into(),
+                "owner",
+            )
+            .for_workspace("team".into(), "member".into());
+            let auth = Auth::new(crate::auth::AuthConfig::new(&origin, directory.path()))
+                .with_account(Some(account));
+            let api = CloudApi::hosted(&origin).unwrap();
+            let client = zuse_rpc::memory_client(Arc::new(Controller(Arc::new(api), auth)));
+            let listed = client
+                .call(
+                    LIST,
+                    json!({"expectedAccountId":"owner","expectedOrganizationId":"team"}),
+                )
+                .await
+                .unwrap();
+            assert_eq!(listed["workspaces"], json!([thread]));
+        }
+        task.abort();
+    }
+
     #[tokio::test]
     async fn a_late_not_modified_reply_cannot_reuse_an_invalidated_catalog() {
         use axum::extract::State;

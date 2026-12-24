@@ -103,6 +103,12 @@ pub(super) fn intern_thread_entries(
     })
 }
 
+/// The threads of `entries` whose turn is going.
+fn working(mut entries: Vec<ThreadEntry>) -> Vec<ThreadEntry> {
+    entries.retain(|entry| entry.mark == ThreadMark::Working);
+    entries
+}
+
 impl ChatSurface {
     /// The key of the computer whose conversation is in front ("" is this
     /// computer).
@@ -131,16 +137,13 @@ impl ChatSurface {
         else {
             return Vec::new();
         };
-        intern_thread_entries(
+        working(intern_thread_entries(
             intern,
             chats,
             self.local_state.read(cx),
             |chat| chats.chat_is_archived(chat),
             cx,
-        )
-        .into_iter()
-        .filter(|entry| entry.mark == ThreadMark::Working)
-        .collect()
+        ))
     }
 
     /// The Background work row asked to open a working thread: beside the
@@ -155,6 +158,24 @@ impl ChatSurface {
         self.defer_root(cx, move |shell, cx| {
             shell.open_intern_thread_beside(&thread, title, cx)
         });
+    }
+
+    /// The Intern's threads as its Threads tab lists them.
+    #[cfg(test)]
+    pub(super) fn gate_threads_tab(&self, cx: &App) -> Vec<(String, ThreadMark)> {
+        let conversation = self.conversation_state(cx);
+        let chats = conversation.read(cx);
+        chats
+            .selected_chat
+            .as_deref()
+            .and_then(|chat| chats.coordinator_for_chat(chat))
+            .map(|intern| {
+                intern_thread_entries(intern, chats, self.local_state.read(cx), |_| false, cx)
+            })
+            .unwrap_or_default()
+            .into_iter()
+            .map(|entry| (entry.chat_id, entry.mark))
+            .collect()
     }
 
     /// The threads above the composer right now, as `(thread chat, mark)`:
@@ -223,5 +244,53 @@ mod tests {
             ]
         );
         assert!(entries[0].name.contains("Fix sitemap") || entries[0].name.contains("Sitemap"));
+    }
+
+    /// A cloud Intern's thread, as the account lists its computer: ready
+    /// from the first seconds, with its turn. The bar above the composer has
+    /// it until the turn is over, waiting for an answer included, and the
+    /// Threads tab says the same.
+    #[gpui::test]
+    fn a_cloud_thread_is_at_work_until_its_listed_turn_ends(cx: &mut gpui::TestAppContext) {
+        let z = intern(serde_json::json!([{"chatId": "worker-1", "deviceId": "",
+            "spaceId": "", "objective": "Audit titles", "followups": 0}]));
+        let state = cx.new(|_| {
+            let mut state = AppState::new();
+            state.apply_cloud_account(serde_json::json!({"user":{"id":"owner"},"orgId":null}));
+            state
+                .cloud_intern_workspaces
+                .insert(z.id.clone(), "home".into());
+            state.interns = vec![z.clone()];
+            state
+        });
+        for (turn, mark, at_work) in [
+            (Some("running"), ThreadMark::Working, true),
+            (Some("waiting-input"), ThreadMark::NeedsYou, true),
+            (None, ThreadMark::Done, false),
+        ] {
+            let mut row = serde_json::json!({"workspaceId":"w1","projectId":"p","state":"ready",
+                "desiredState":"ready","createdAt":1,"updatedAt":2,
+                "computerPurpose":"zapper-thread",
+                "zapperThread":{"zapperId":"seo","coordinatorChatId":"intern-seo-0",
+                    "workerChatId":"worker-1","name":"Audit titles"}});
+            if let Some(turn) = turn {
+                row["turn"] = serde_json::json!(turn);
+            }
+            state.update(cx, |state, cx| {
+                assert!(state.apply_cloud_sidebar_catalog(
+                    &serde_json::json!({"accountId":"owner","organizationId":null,
+                        "ownerId":"owner","projects":[]}),
+                    &serde_json::json!({"accountId":"owner","organizationId":null,
+                        "workspaces":[row]}),
+                    cx,
+                ));
+            });
+            state.read_with(cx, |state, cx| {
+                let entries = intern_thread_entries(&z, state, state, |_| false, cx);
+                assert_eq!(entries.len(), 1);
+                assert_eq!(entries[0].mark, mark, "{turn:?}");
+                assert_eq!(!working(entries).is_empty(), at_work, "{turn:?}");
+            });
+        }
     }
 }

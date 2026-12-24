@@ -228,10 +228,60 @@ pub(super) struct Gate<'a> {
     pub(super) shell: Entity<Shell>,
     pub(super) state: Entity<AppState>,
     runtime: tokio::runtime::Handle,
+    /// Where this app keeps its data; a restarted one reads it again.
+    data_dir: std::path::PathBuf,
     started: Instant,
     /// Every toast that appeared, in order: they fade, failures still name them.
     toasts: Vec<String>,
     timeline: Vec<String>,
+}
+
+/// Start the app over `data_dir`, as opening it does.
+fn open_app<'a>(
+    cx: &'a mut TestAppContext,
+    runtime: &tokio::runtime::Handle,
+    data_dir: &std::path::Path,
+) -> (Entity<AppState>, Entity<Shell>, &'a mut VisualTestContext) {
+    cx.update(|cx| {
+        gpui_tokio::init_from_handle(cx, runtime.clone());
+        let mut ui = settings::UiSettings::default();
+        ui.onboarding_completed = true;
+        settings::init(ui, data_dir.to_path_buf(), cx);
+        crate::history::init(
+            Default::default(),
+            Default::default(),
+            Default::default(),
+            Default::default(),
+            cx,
+        );
+        gpui_base::init(cx);
+        cx.set_global(Theme::default());
+        crate::app_menus::init(cx);
+        apply_keymap(
+            cx,
+            &settings::KeymapConfig::default(),
+            settings::ComposerSendBehavior::default(),
+        );
+    });
+    let boot = EngineBootConfig {
+        target: None,
+        data_dir: data_dir.to_path_buf(),
+        ipc_port: free_port(),
+        // Workspace sync stays off, as in a build without a relay.
+        edge_url: "http://127.0.0.1:1".into(),
+        edge_token: None,
+        org_id: None,
+        workos_client_id: None,
+        default_harness: zuse_protocol::HarnessId::ClaudeCode,
+    };
+    let state = cx.new(|cx| {
+        let mut state = AppState::new();
+        state.watch_clock_transitions(cx);
+        state
+    });
+    cx.update(|cx| AppState::bootstrap(state.clone(), boot.clone(), cx));
+    let (shell, cx) = cx.add_window_view(|_, cx| Shell::new(state.clone(), boot, cx));
+    (state, shell, cx)
 }
 
 /// Run `body` as flow `flow` against staging, and fail the test with the
@@ -294,57 +344,21 @@ pub(super) fn run(
 
     cx.executor().allow_parking();
     let data_dir = directory.path().to_path_buf();
-    cx.update(|cx| {
-        gpui_tokio::init_from_handle(cx, runtime.handle().clone());
-        let mut ui = settings::UiSettings::default();
-        ui.onboarding_completed = true;
-        settings::init(ui, data_dir.clone(), cx);
-        crate::history::init(
-            Default::default(),
-            Default::default(),
-            Default::default(),
-            Default::default(),
-            cx,
-        );
-        gpui_base::init(cx);
-        cx.set_global(Theme::default());
-        crate::app_menus::init(cx);
-        apply_keymap(
-            cx,
-            &settings::KeymapConfig::default(),
-            settings::ComposerSendBehavior::default(),
-        );
-    });
-    let boot = EngineBootConfig {
-        target: None,
-        data_dir,
-        ipc_port: free_port(),
-        // Workspace sync stays off, as in a build without a relay.
-        edge_url: "http://127.0.0.1:1".into(),
-        edge_token: None,
-        org_id: None,
-        workos_client_id: None,
-        default_harness: zuse_protocol::HarnessId::ClaudeCode,
-    };
-    let state = cx.new(|cx| {
-        let mut state = AppState::new();
-        state.watch_clock_transitions(cx);
-        state
-    });
-    cx.update(|cx| AppState::bootstrap(state.clone(), boot.clone(), cx));
-    let (shell, vcx) = cx.add_window_view(|_, cx| Shell::new(state.clone(), boot, cx));
+    let (state, shell, vcx) = open_app(cx, runtime.handle(), &data_dir);
     let mut gate = Gate {
         flow,
         cx: vcx,
         shell,
         state: state.clone(),
         runtime: runtime.handle().clone(),
+        data_dir,
         started: Instant::now(),
         toasts: vec![],
         timeline: vec![],
     };
     let outcome = gate.signed_in().and_then(|()| body(&mut gate));
     let summary = gate.timeline.join("\n  ");
+    let state = gate.state.clone();
     let engine = gate.cx.update(|_, cx| state.read(cx).engine().cloned());
     drop(gate);
     refresher.abort();
@@ -583,6 +597,26 @@ impl Gate<'_> {
                 crate::toast::messages(cx)
             )
         })
+    }
+
+    /// Quit the app and open it again over the same data: a new process as
+    /// far as the UI can tell, with nothing of the old one in memory.
+    pub(super) fn restart_app(&mut self) -> Result<(), String> {
+        let state = self.state.clone();
+        let engine = self.cx.update(|_, cx| state.read(cx).engine().cloned());
+        let next = Box::leak(Box::new(self.cx.new_app()));
+        TestAppContext::update(self.cx, |cx| cx.shutdown());
+        if let Some(engine) = engine {
+            self.runtime
+                .block_on(async {
+                    tokio::time::timeout(Duration::from_secs(20), engine.shutdown()).await
+                })
+                .map_err(|_| "the engine did not stop within 20 s".to_owned())?;
+        }
+        let (state, shell, cx) = open_app(next, &self.runtime, &self.data_dir);
+        (self.state, self.shell, self.cx) = (state, shell, cx);
+        self.note("the app was quit and opened again");
+        self.signed_in()
     }
 
     /// The app is up and signed in to the staging account with Cloud.

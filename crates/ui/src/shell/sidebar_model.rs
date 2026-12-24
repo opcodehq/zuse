@@ -901,7 +901,7 @@ mod tests {
         );
         assert_eq!(row(None).status(&closed), ChatIndicator::Idle);
         assert_eq!(row(None).updated(), 9);
-        // An open conversation that sees its computer knows better.
+        // An open conversation that has not seen the turn never hides it.
         let open = crate::state::CloudChatActivity {
             live: Some(crate::state::CloudLiveActivity {
                 online: true,
@@ -909,7 +909,12 @@ mod tests {
             }),
             unseen: false,
         };
-        assert_eq!(row(Some("running")).status(&open), ChatIndicator::Idle);
+        assert_eq!(row(Some("running")).status(&open), ChatIndicator::Working);
+        assert_eq!(
+            row(Some("waiting-input")).status(&open),
+            ChatIndicator::AwaitingInput
+        );
+        assert_eq!(row(None).status(&open), ChatIndicator::Idle);
         // A server from before the fields.
         let old = serde_json::json!({"workspaceId":"w","state":"ready","createdAt":1,
             "updatedAt":2});
