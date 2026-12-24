@@ -843,6 +843,134 @@ async fn review_gated_local_queue_does_not_exclude_update_swap() {
     rig.core.shutdown().await;
 }
 
+/// Ends its turn at once and stays for the next message, noting whether the
+/// chat already says it works when that message reaches it.
+struct StayingHarness {
+    works: Arc<std::sync::OnceLock<zuse_engine::chat_runtime::ChatRuntime>>,
+    seen: Arc<Mutex<Vec<bool>>>,
+}
+
+#[async_trait]
+impl Harness for StayingHarness {
+    fn id(&self) -> HarnessId {
+        HarnessId::Mock
+    }
+    fn display_name(&self) -> &str {
+        "Staying"
+    }
+    fn supports_steering(&self) -> bool {
+        true
+    }
+    fn steering_mode(&self) -> SteeringMode {
+        SteeringMode::StepBoundary
+    }
+    fn reasoning_levels(&self) -> &[ReasoningLevel] {
+        &[ReasoningLevel::Medium]
+    }
+    async fn models(&self) -> Result<Vec<Model>, HarnessError> {
+        Ok(vec![])
+    }
+    async fn run(
+        &self,
+        request: RunRequest,
+        mut controls: RunControls,
+    ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
+        let (works, seen) = (self.works.clone(), self.seen.clone());
+        let (tx, rx) = tokio::sync::mpsc::channel(16);
+        let done = || {
+            Ok(AgentEvent::Done {
+                status: DoneStatus::Completed,
+                result: None,
+                error: None,
+                session_id: Some("staying-session".into()),
+            })
+        };
+        tokio::spawn(async move {
+            let _ = tx
+                .send(Ok(AgentEvent::SessionStarted {
+                    harness: HarnessId::Mock,
+                    model: "mock-1".into(),
+                    tools: vec![],
+                    cwd: request.cwd.clone(),
+                    session_id: "staying-session".into(),
+                    assistant_message_id: uuid::Uuid::new_v4().to_string(),
+                }))
+                .await;
+            let _ = tx.send(done()).await;
+            while let Some(message) = controls.steering.recv().await {
+                let working = works.get().unwrap().turn_in_flight(CHAT);
+                seen.lock().unwrap().push(working);
+                let _ = tx
+                    .send(Ok(AgentEvent::Steered {
+                        assistant_message_id: None,
+                        next_assistant_message_id: Some(uuid::Uuid::new_v4().to_string()),
+                        message_id: message.message_id,
+                    }))
+                    .await;
+                let _ = tx.send(done()).await;
+            }
+        });
+        Ok(futures::stream::unfold(rx, |mut rx| async move {
+            rx.recv().await.map(|event| (event, rx))
+        })
+        .boxed())
+    }
+}
+
+/// INVARIANT SILENT-9: a chat says it works before the agent gets the message.
+/// Said after, "working" hid the question the agent asked at once, which a
+/// shutdown then cancelled, and could outlast a turn that had already ended.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_chat_says_it_works_before_the_agent_gets_the_message() {
+    let dir = tempfile::tempdir().unwrap();
+    let (works, seen) = <(Arc<std::sync::OnceLock<_>>, Arc<Mutex<Vec<bool>>>)>::default();
+    let registry = HarnessRegistry::new();
+    registry.register(Arc::new(StayingHarness {
+        works: works.clone(),
+        seen: seen.clone(),
+    }));
+    let core = EngineCore::assemble_with_profile(
+        EngineProfile::legacy_personal(dir.path(), "owner"),
+        Arc::new(registry),
+        HarnessId::Mock,
+        None,
+    )
+    .expect("engine core assembles");
+    let runtime = &core.chat_runtime;
+    assert!(works.set(runtime.clone()).is_ok());
+    zuse_rpc::memory_client(core.rpc_service())
+        .call(
+            zuse_rpc::methods::MUTATE,
+            serde_json::json!({
+                "op": "createChat",
+                "chatId": CHAT,
+                "deviceId": core.device_id,
+                "cwd": dir.path(),
+                "config": {"harness": "mock", "model": "fixture", "sandbox": "workspace-write"},
+            }),
+        )
+        .await
+        .expect("createChat");
+    core.workspace.rename_chat(CHAT, "Pre-titled").unwrap();
+    for n in 0..5 {
+        let command = mailbox(
+            &format!("run-{n}"),
+            run(&format!("message-{n}"), "go on"),
+            None,
+        );
+        runtime.admit(CHAT, command, None).await.unwrap();
+        runtime.drain(CHAT).await.unwrap();
+        // The first message starts the agent; each later one reaches it.
+        wait_for(
+            || seen.lock().unwrap().len() == n && !runtime.turn_in_flight(CHAT),
+            "the message's turn",
+        )
+        .await;
+    }
+    assert_eq!(*seen.lock().unwrap(), [true; 4]);
+    core.shutdown().await;
+}
+
 /// Asks one question on its first turn and waits for the answer until the
 /// process ends. Every later turn (the answer resuming the conversation)
 /// replies and completes. Records each turn's request.

@@ -325,8 +325,9 @@ async fn publish_steer(
             row.epoch = epoch;
             row.after_stop = retiring.load(std::sync::atomic::Ordering::Acquire);
             ledger.push_back(row);
-            // Publish Working before the driver can consume and acknowledge
-            // a receipt, including a replay that immediately remains idle.
+            // Publish Working before the driver can take the message: said
+            // later, it could hide the question the agent asks right after,
+            // or outlast a turn that already ended.
             on_admitted.take().unwrap()();
             permit.send(message.take().unwrap());
             true
@@ -2126,11 +2127,7 @@ impl SessionsEngine {
                         after_stop: false,
                         request: Some(Box::new(request.clone())),
                     },
-                    || {
-                        if harness_id == HarnessId::Zuse {
-                            self.set_status(chat_id, SessionStatus::Working, false);
-                        }
-                    },
+                    || self.set_status(chat_id, SessionStatus::Working, false),
                 )
                 .await?
                     == SteerOutcome::Accepted
@@ -2177,14 +2174,11 @@ impl SessionsEngine {
                     if bootstrap.is_some() {
                         history_sent.store(true, std::sync::atomic::Ordering::Release);
                     }
-                    // Working BEFORE the lastMessageAt bump: both ride the
+                    // Working was said BEFORE the lastMessageAt bump: both ride the
                     // workspace doc from this one peer, so causal order makes it
                     // impossible for an observer to hold [new message, old status]
                     // — that gap read as unseen-with-no-live-run = a phantom
                     // "completed" flash on every remote send (2026-07-31).
-                    if harness_id != HarnessId::Zuse {
-                        self.set_status(chat_id, SessionStatus::Working, false);
-                    }
                     self.inner.note_message(chat_id, &request.prompt);
                     return Ok(run_id);
                 }
@@ -2688,11 +2682,7 @@ impl SessionsEngine {
                 after_stop: false,
                 request: sent_with,
             },
-            || {
-                if harness_id == HarnessId::Zuse {
-                    self.set_status(chat_id, SessionStatus::Working, false);
-                }
-            },
+            || self.set_status(chat_id, SessionStatus::Working, false),
         )
         .await?;
         if outcome != SteerOutcome::Accepted {
@@ -2713,9 +2703,6 @@ impl SessionsEngine {
         if self.is_live(chat_id, &run_id) {
             if bootstrap.is_some() {
                 history_sent.store(true, std::sync::atomic::Ordering::Release);
-            }
-            if harness_id != HarnessId::Zuse {
-                self.set_status(chat_id, SessionStatus::Working, false);
             }
             self.inner.note_message(chat_id, prompt);
             return Ok(SteerOutcome::Accepted);
