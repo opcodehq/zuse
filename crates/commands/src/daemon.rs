@@ -12,7 +12,7 @@ use std::process::Command;
 
 use anyhow::{Context, bail};
 
-const LAUNCHD_LABEL: &str = "sh.zuse.app";
+const LAUNCHD_LABEL: &str = "sh.zuse.app.preview";
 /// Same unit name the curl|sh installer (`edge/src/install.sh`) writes, so
 /// `zuse daemon …` manages that installation rather than a competing copy.
 const SYSTEMD_UNIT: &str = "zuse.service";

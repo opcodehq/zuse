@@ -145,9 +145,9 @@ def create_macos_dmg(app, image):
     """Write a consistent Finder layout without launching Finder on the build host."""
     import dmgbuild
 
-    dmgbuild.build_dmg(str(image), 'Zuse', settings={
+    dmgbuild.build_dmg(str(image), 'Zuse Preview', settings={
         'format': 'UDZO',
-        'files': [(str(app), 'Zuse.app')],
+        'files': [(str(app), 'Zuse Preview.app')],
         'symlinks': {'Applications': '/Applications'},
         # dmgbuild combines the matching @2x artwork into a Retina TIFF.
         'background': str(ROOT / 'dist/macos/dmg-background.png'),
@@ -156,7 +156,7 @@ def create_macos_dmg(app, image):
         'icon_size': 80,
         'text_size': 13,
         # The app rests on the offered palm; Applications sits inside the cloak.
-        'icon_locations': {'Zuse.app': (242, 181), 'Applications': (394, 181)},
+        'icon_locations': {'Zuse Preview.app': (242, 181), 'Applications': (394, 181)},
         'show_status_bar': False,
         'show_tab_view': False,
         'show_toolbar': False,
@@ -175,7 +175,7 @@ def verify_macos_dmg(image, check_mounted_staple=True):
         mount.mkdir()
         subprocess.run(['hdiutil', 'attach', '-readonly', '-nobrowse', '-mountpoint', str(mount), str(image)], check=True)
         try:
-            mounted_app = mount / 'Zuse.app'
+            mounted_app = mount / 'Zuse Preview.app'
             if os.readlink(mount / 'Applications') != '/Applications':
                 raise ValueError('DMG is missing the Applications shortcut')
             if not (mount / '.DS_Store').is_file() or not (mount / '.background.tiff').is_file():
@@ -189,7 +189,7 @@ def verify_macos_dmg(image, check_mounted_staple=True):
 
 
 def macos(package, manifest, output, sign_app=False):
-    app = package / 'Zuse.app'
+    app = package / 'Zuse Preview.app'
     if sign_app:
         spec = importlib.util.spec_from_file_location('zuse_package', ROOT / 'scripts/package.py')
         module = importlib.util.module_from_spec(spec)
