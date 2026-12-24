@@ -21,6 +21,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.ConscryptMode
 import sh.zuse.core.*
 
 /**
@@ -30,6 +31,8 @@ import sh.zuse.core.*
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
+// The test server's certificate is Java's own to check and to show.
+@ConscryptMode(ConscryptMode.Mode.OFF)
 class LiveCloudChatTests {
     private val app
         get() = ApplicationProvider.getApplicationContext<ZuseApplication>()
