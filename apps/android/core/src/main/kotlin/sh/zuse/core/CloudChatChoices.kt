@@ -16,16 +16,16 @@ data class CloudChatChoices(private val picks: Map<String, Map<String, Pick>> = 
         Harness("harness"),
     }
 
-    /** [over] is the chat's saved setting when the pick was made. */
-    @Serializable data class Pick(val over: String, val value: String)
+    /** [over] is the chat's saved setting when the pick was made; null while that wasn't known yet. */
+    @Serializable data class Pick(val over: String? = null, val value: String)
 
     /** What the next message uses, given the chat's saved setting. */
     fun value(field: Field, chat: String, saved: String): String {
         val pick = picks[chat]?.get(field.key)
-        return if (pick != null && pick.over == saved) pick.value else saved
+        return if (pick != null && (pick.over == null || pick.over == saved)) pick.value else saved
     }
 
-    fun pick(field: Field, value: String, chat: String, saved: String): CloudChatChoices {
+    fun pick(field: Field, value: String, chat: String, saved: String?): CloudChatChoices {
         val chosen = picks[chat].orEmpty().toMutableMap()
         if (value == saved) chosen.remove(field.key) else chosen[field.key] = Pick(saved, value)
         return CloudChatChoices(if (chosen.isEmpty()) picks - chat else picks + (chat to chosen))
@@ -38,10 +38,13 @@ data class CloudChatChoices(private val picks: Map<String, Map<String, Pick>> = 
     fun agent(chat: String, harness: String, model: String): Pair<String, String> {
         val pickedHarness = picks[chat]?.get(Field.Harness.key)
         val pickedModel = picks[chat]?.get(Field.Model.key)
-        if (pickedHarness != null && pickedHarness.over != harness) return harness to model
-        if (pickedModel != null && pickedModel.over != model) return harness to model
+        if (pickedHarness?.over != null && pickedHarness.over != harness) return harness to model
+        if (pickedModel?.over != null && pickedModel.over != model) return harness to model
         return (pickedHarness?.value ?: harness) to (pickedModel?.value ?: model)
     }
+
+    /** What is picked in a chat, for a message sent before the chat's saved config is known; null when nothing is. */
+    fun picked(chat: String): JsonObject? = picks[chat]?.let { chosen -> JsonObject(chosen.mapValues { it.value.value.json() }) }
 
     /** Takes back everything picked in a chat. */
     fun forget(chat: String): CloudChatChoices = CloudChatChoices(picks - chat)
@@ -78,14 +81,39 @@ data class CloudChatChoices(private val picks: Map<String, Map<String, Pick>> = 
             .setting("modelOptions", obj())
     }
 
+    companion object {
+        /** The chat's saved [config] with what was [picked] for one message, whatever the chat runs with by now. */
+        fun with(picked: JsonObject, config: JsonElement): JsonElement {
+            var next = config
+            picked.text("sandbox")?.let { next = next.setting("sandbox", it.json()) }
+            val harness = picked.text("harness") ?: config.text("harness")
+            val model = picked.text("model") ?: config.text("model")
+            if (harness != config.text("harness") || model != config.text("model"))
+                // The cloud refuses settings the model doesn't have.
+                next =
+                    next.setting("harness", harness?.json() ?: JsonNull)
+                        .setting("model", model?.json() ?: JsonNull)
+                        .setting("reasoning", JsonNull)
+                        .setting("modelOptions", obj())
+            picked.text("reasoning")?.let { next = next.setting("reasoning", it.json()) }
+            return next
+        }
+    }
+
     /** Forgets picks made over a setting the chat no longer has. */
     fun settle(chat: String, config: JsonElement): CloudChatChoices {
         if (config !is JsonObject) return this
-        val chosen = picks[chat] ?: return this
+        val before = picks[chat] ?: return this
+        // Picked before the saved setting was known, it stands over what that turns out to be.
+        val chosen =
+            before.mapNotNull { (key, pick) ->
+                val saved = config.text(key).orEmpty()
+                if (pick.over != null) key to pick else if (pick.value == saved) null else key to pick.copy(over = saved)
+            }.toMap()
         val kept = chosen.filter { (key, pick) -> pick.over == config.text(key).orEmpty() }.toMutableMap()
         val agent = listOf(Field.Harness.key, Field.Model.key)
         if (agent.any { chosen[it] != null && kept[it] == null }) agent.forEach { kept.remove(it) }
-        if (kept.size == chosen.size) return this
+        if (kept == before) return this
         return CloudChatChoices(if (kept.isEmpty()) picks - chat else picks + (chat to kept))
     }
 }

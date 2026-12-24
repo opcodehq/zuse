@@ -8,6 +8,47 @@ import okhttp3.*
 import okhttp3.mockwebserver.*
 
 class CanonicalRpcTests {
+    /** The cloud gateway answers 403 to an Origin it doesn't know, and the app is never one of those. */
+    @Test
+    fun `a cloud chat's connection sends no origin`() = runBlocking {
+        val server = MockWebServer()
+        server.dispatcher =
+            object : okhttp3.mockwebserver.Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse =
+                    if (request.getHeader("Origin") != null) MockResponse().setResponseCode(403)
+                    else
+                        MockResponse()
+                            .setHeader("Sec-WebSocket-Protocol", CloudGateway.RUST)
+                            .withWebSocketUpgrade(
+                                object : WebSocketListener() {
+                                    override fun onOpen(webSocket: WebSocket, response: Response) {
+                                        webSocket.send("""{"_zuseGateway":"availability","state":"available"}""")
+                                    }
+
+                                    override fun onMessage(webSocket: WebSocket, text: String) {
+                                        val id = WireJson.parseToJsonElement(text).jsonObject.getValue("id")
+                                        webSocket.send(obj("id" to id, "ok" to obj()).toString())
+                                    }
+                                }
+                            )
+            }
+        server.start()
+        val client =
+            RpcClient(
+                server.url("/v1/cloud/workspaces/w/gateway").toString().replace("http:", "ws:"),
+                listOf(CloudGateway.RUST, "ticket"),
+            )
+        try {
+            client.connect()
+            val upgrade = server.takeRequest()
+            assertNull(upgrade.getHeader("Origin"))
+            assertEquals("${CloudGateway.RUST}, ticket", upgrade.getHeader("Sec-WebSocket-Protocol"))
+        } finally {
+            client.close()
+            server.shutdown()
+        }
+    }
+
     @Test
     fun `canonical connection authenticates without leaking token into URL and handles null streams errors`() =
         runBlocking {

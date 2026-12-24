@@ -594,3 +594,19 @@ private func users(_ messages: [ChatMessage]) -> [TimelineUser] {
   #expect(!CloudClient.chatIsGone(URLError(.timedOut)))
   #expect(MessageCodes.chatGone == "This chat is no longer available. (conversation-unavailable)")
 }
+
+@Test func aChatsModelsAreListedAsTheDesktopListsThem() throws {
+  let cases = entries(try contractFixture("chat-models"))
+  #expect(cases.count >= 7)
+  for (name, value) in cases {
+    let listed = try value["answer"].decode(CloudChatModels.self).listed
+    let shown = listed.providers.map { agent in
+      JSONValue.object([
+        "id": .string(agent.id), "name": .string(agent.name),
+        "defaultModel": .string(agent.defaultModel),
+        "models": .array(agent.models.map { .string($0.id) }),
+      ])
+    }
+    #expect(JSONValue.array(shown) == value["shown"], "\(name)")
+  }
+}

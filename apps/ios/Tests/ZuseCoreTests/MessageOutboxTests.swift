@@ -15,6 +15,14 @@ final class FakeMessages: @unchecked Sendable {
   private var tombstones = Set<String>()
   private var cancels = 0
   var started = false
+  private var chat: String? = "null"
+  /// The chat's settings as a read of its records has them; nil while that read fails.
+  var settings: String? {
+    get { lock.withLock { chat } }
+    set { lock.withLock { chat = newValue } }
+  }
+  private var asks = 0
+  var reads: Int { lock.withLock { asks } }
   /// Ids in the order they were accepted, once each.
   var accepted: [String] { lock.withLock { log } }
   /// Every submit that arrived, in order.
@@ -27,13 +35,15 @@ final class FakeMessages: @unchecked Sendable {
     lock.withLock {
       let parts = path.split(separator: "?")[0].split(separator: "/").map(String.init)
       if method == "GET" {
+        asks += 1
+        guard let chat else { return (503, Data("{}".utf8)) }
         let ids = path.components(separatedBy: "ids=").dropFirst().first?
           .components(separatedBy: "&")[0].components(separatedBy: ",")
           .compactMap(\.removingPercentEncoding)
         let rows = (log.map { ($0, "accepted") } + tombstones.map { ($0, "cancelled") })
           .filter { ids?.contains($0.0) ?? true }
           .map { #"{"messageId":"\#($0.0)","sessionId":"s","state":"\#($0.1)","revision":1}"# }
-        return (200, Data(#"{"records":[\#(rows.joined(separator: ","))],"revision":1,"more":false}"#.utf8))
+        return (200, Data(#"{"records":[\#(rows.joined(separator: ","))],"revision":1,"more":false,"settings":{"sessionId":"s","settings":\#(chat),"revision":1}}"#.utf8))
       }
       if parts.last == "act" {
         let id = parts[parts.count - 2].removingPercentEncoding ?? ""
@@ -124,6 +134,54 @@ private struct Bench {
   // Never a draft on the way: none of those was an answer.
   let saved = try await bench.store.load("s")
   #expect(saved.draft == "" && saved.attachments == [])
+}
+
+@Test func aMessagePickedForBeforeTheSettingsWereKnownWaitsForThemAndNamesThePick() async throws {
+  let bench = try Bench()
+  bench.fake.settings = nil
+  bench.fake.fail(.drop, .applyThenDrop)
+  let pick = JSONValue.object([
+    "harness": .string("codex"), "model": .string("sol"), "reasoning": .string("high"),
+  ])
+  let dying = bench.outbox()
+  try await dying.send(
+    OutboxRow(workspaceID: "w", sessionID: "s", text: "Hi", pick: pick, messageID: "m1"))
+  try await dying.send(try bench.row("m2"))
+  try await bench.until("asks more than once") { bench.fake.reads > 3 }
+  #expect(bench.fake.submits.isEmpty, "nothing is sent without the pick, nor before it")
+  // The app dies: the pick is saved with its message.
+  for lane in await dying.stop() { await lane.value }
+  #expect(try await bench.rows().map(\.pick) == [pick, nil])
+  bench.fake.settings =
+    #"{"harness":"claude-code","model":"opus","reasoning":"low","sandbox":"workspace-write","plan":true,"modelOptions":{"fast":"on"}}"#
+  await bench.outbox().start()
+  try await bench.quiet()
+  #expect(bench.fake.accepted == ["m1", "m2"])
+  #expect(bench.fake.submits.map(\.id) == ["m1", "m1", "m1", "m2"])
+  #expect(Set(bench.fake.submits.map(\.body)).count == 2, "the same bytes until the answer")
+  let sent = try bench.fake.submits.map {
+    try JSONDecoder().decode(JSONValue.self, from: Data($0.body.utf8))["settings"]
+  }
+  #expect(
+    sent[0]
+      == .object([
+        "harness": .string("codex"), "model": .string("sol"), "reasoning": .string("high"),
+        "sandbox": .string("workspace-write"), "plan": .bool(true), "modelOptions": .object([:]),
+      ]))
+  #expect(sent[3] == .null, "nothing was picked for the second")
+}
+
+@Test func aChatOpenedEmptyHasNoSettingsToAddToAPick() async throws {
+  let bench = try Bench()
+  try await bench.outbox().send(
+    OutboxRow(
+      workspaceID: "w", sessionID: "s", text: "Hi",
+      pick: .object(["harness": .string("codex"), "model": .string("sol")]), messageID: "m1"))
+  try await bench.quiet()
+  let body = try #require(bench.fake.submits.first?.body)
+  let settings = try JSONDecoder().decode(JSONValue.self, from: Data(body.utf8))["settings"]
+  #expect(settings["model"].string == "sol")
+  #expect(settings["sandbox"].string == AccessLevel.ask)
 }
 
 @Test func theNextMessageWaitsForTheOneBeforeIt() async throws {

@@ -233,3 +233,25 @@ fn a_header_shows_as_its_sender_and_words_never_as_text() {
         assert_eq!(json!(shown), case["shown"], "{name}");
     }
 }
+
+#[test]
+fn a_chats_models_are_listed_as_the_desktop_lists_them() {
+    use zuse_protocol::{cloud_catalog::CloudAgentCatalog, cloud_launch::Offers};
+    for (name, case) in cases("chat-models.json") {
+        let answer = &case["answer"];
+        let offers: Offers = serde_json::from_value(answer["offers"].clone()).unwrap_or_default();
+        let listed = offers.picker_catalog().unwrap_or_else(|| {
+            serde_json::from_value::<CloudAgentCatalog>(answer["catalog"].clone()).unwrap()
+        });
+        let shown: Vec<Value> = listed
+            .providers
+            .iter()
+            .filter(|agent| !agent.models.is_empty())
+            .map(|agent| {
+                let models: Vec<&str> = agent.models.iter().map(|m| m.id.as_str()).collect();
+                json!({"id": agent.id, "name": agent.name, "defaultModel": agent.default_model, "models": models})
+            })
+            .collect();
+        assert_eq!(json!(shown), case["shown"], "{name}");
+    }
+}

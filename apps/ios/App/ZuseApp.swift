@@ -1643,14 +1643,17 @@ struct WorkspaceView: View {
   {
     if let session {
       ModelPickerButton(
-        catalog: modelCatalog, providerID: session.providerId, modelID: session.model,
+        catalog: shownModels, providerID: session.providerId, modelID: session.model,
         // An Intern's agent is chosen on its own page.
         lockedProvider: isSampleCatalog
-          || (switchesAgents && !workspace.interns.keepsChat(session.id))
+          || ((switchesAgents || workspace.isCloudChat) && !workspace.interns.keepsChat(session.id))
           ? nil : session.providerId,
         sample: isSampleCatalog, showsReasoning: showsReasoning,
         modelOptions: Binding(
-          get: { workspace.selectedModelOptions }, set: { workspace.selectedModelOptions = $0 })
+          get: { workspace.selectedModelOptions }, set: { workspace.selectedModelOptions = $0 }),
+        blocked: modelPickerBlocked,
+        problem: workspace.isCloudChat ? workspace.chatModelsProblem : nil,
+        refresh: { workspace.refreshChatModels() }
       ) { agent, model in
         #if DEBUG
           if isSampleCatalog {
@@ -1659,10 +1662,10 @@ struct WorkspaceView: View {
           }
         #endif
         // Without the model in the catalog its levels are unknown.
-        let picked = modelCatalog.first { $0.id == agent }?.models.first { $0.id == model }
+        let picked = shownModels.first { $0.id == agent }?.models.first { $0.id == model }
         workspace.setModel(
           model, agent: agent, levels: picked.map { $0.reasoning?.options?.map(\.id) ?? [] })
-      }.disabled(modelPickerDisabled)
+      }
     }
   }
   private var isSampleCatalog: Bool {
@@ -1672,14 +1675,21 @@ struct WorkspaceView: View {
       return false
     #endif
   }
-  private var modelPickerDisabled: Bool {
-    #if DEBUG
-      if ProcessInfo.processInfo.arguments.contains("--native-preview") {
-        return modelCatalog.isEmpty
-      }
-    #endif
-    return !workspace.sessionReady || workspace.connectionState != "Connected"
-      || (workspace.transcript.activeTurnID != nil && !switchesAgents) || modelCatalog.isEmpty
+  /// A cloud chat's models are the cloud's to list, whatever its computer is doing.
+  private var shownModels: [ModelProvider] {
+    workspace.isCloudChat && !isSampleCatalog ? workspace.chatModels : modelCatalog
+  }
+  /// Why the open chat's model can't be changed right now; nil when it can.
+  private var modelPickerBlocked: String? {
+    if isSampleCatalog { return nil }
+    if workspace.isCloudChat { return workspace.chatGone ? MessageCodes.chatGone : nil }
+    if !workspace.sessionReady || workspace.connectionState != "Connected" {
+      return "This computer isn’t connected. You can change the model once it is back."
+    }
+    if workspace.transcript.activeTurnID != nil, !switchesAgents {
+      return "You can change the model once this reply is finished."
+    }
+    return modelCatalog.isEmpty ? "This computer hasn’t listed its models yet." : nil
   }
   private var sendControl: some View {
     Button {

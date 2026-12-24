@@ -10,7 +10,8 @@ import kotlinx.serialization.json.JsonObject
 /**
  * One message of a cloud chat on its way to the server, saved before anything is sent. [body] is
  * the request, built once when the person sent it and sent as those very bytes until the server
- * answers. A row without a body takes back a message the server already has.
+ * answers. A row without a body takes back a message the server already has. With a [pick] the body
+ * is finished just before it first goes out.
  */
 @Serializable
 data class OutboxRow(
@@ -30,6 +31,12 @@ data class OutboxRow(
     val discard: Boolean = false,
     /** The server refused it. Its text is back in the composer; this stays to say why. */
     val refusal: Refusal? = null,
+    /**
+     * What the person had picked, sent before the chat's settings were known: the agent, model,
+     * reasoning level or access. [body] names no settings until the chat's are read; then it names
+     * them with this, and this goes. It is never sent without.
+     */
+    val pick: JsonObject? = null,
 ) {
     @Serializable data class Refusal(val reason: String, val code: String)
 
@@ -268,6 +275,32 @@ class MessageOutbox(
             currentCoroutineContext().ensureActive()
             val row = store.read(conversation).outbox.firstOrNull { it.refusal == null } ?: return
             val trace = "message_id=${row.messageId} ref=${CloudMessages.reference(row.messageId)} attempt=${attempt + 1}"
+            if (row.pick != null && !row.cancelling) {
+                log("event=settings_read $trace")
+                val read = ask(row, "GET", CloudMessages.readPath(row.workspaceId, row.sessionId, ids = listOf(row.messageId)), null)
+                currentCoroutineContext().ensureActive()
+                val saved = read?.let { CloudMessages.savedSettings(it.status, it.body) }
+                val refused = read?.let { CloudMessages.refusal(it.status, it.body) }
+                when {
+                    saved != null -> {
+                        val named = CloudMessages.naming(row.body, CloudChatChoices.with(row.pick, saved))
+                        changed(conversation) { old -> if (old.messageId == row.messageId) old.copy(body = named, pick = null) else old }
+                        attempt = 0
+                    }
+                    refused != null -> {
+                        log("outbox ${row.messageId} refused code=${refused.code}")
+                        giveBack(conversation, row, refused)
+                        changes.tryEmit(OutboxEvent.Answered(conversation))
+                        attempt = 0
+                    }
+                    else -> {
+                        log("outbox ${row.messageId} unanswered code=no-settings status=${read?.status ?: 0}")
+                        pause(backoffMs[minOf(attempt, backoffMs.lastIndex)])
+                        attempt++
+                    }
+                }
+                continue
+            }
             val answer =
                 if (row.cancelling) {
                     log("event=cancel_sent $trace")

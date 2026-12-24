@@ -55,6 +55,8 @@ class CloudOutboxTests {
     @Volatile private var unread: Pair<Int, String>? = null
     private val refusedReads = java.util.concurrent.atomic.AtomicInteger()
     @Volatile private var settings = "null"
+    /** The chat's models as the server lists them; null while that can't be read. */
+    @Volatile private var offered: String? = null
     /** The chat keeps its own settings, for this reason, whatever a message names. */
     @Volatile private var kept: String? = null
     /** Every read says a message still waits, as one that left the server before the cancel does. */
@@ -113,6 +115,7 @@ class CloudOutboxTests {
                     if (verb == "cancel" && states[id] != "started") states[id] = "cancelled"
                     return MockResponse().setBody("""{"messageId":"$id","state":"${states[id]}","attempt":1,"revision":8}""")
                 }
+                if (path.endsWith("/model-catalog")) return offered?.let { MockResponse().setBody(it) } ?: out
                 // The account's lists, which aren't what is tested, are empty.
                 lists[path]?.let { return MockResponse().setBody(it) }
                 unknown += "${request.method} $path"
@@ -188,6 +191,17 @@ class CloudOutboxTests {
     private fun kill() {
         app.outbox.stop()
         model.setForeground(false)
+    }
+
+    @Test
+    fun openingAnotherChatWhileOneOpensShowsNoError() {
+        model = WorkspaceViewModel(app)
+        until("signs in") { model.signedIn }
+        model.openCloud(chat.copy(workspaceId = "other", chatId = "c2", initialSessionId = "s2"))
+        // Before the first has read what it was left with.
+        model.openCloud(chat)
+        until("opens") { model.inputsReady }
+        assertNull(model.error)
     }
 
     @Test
@@ -361,6 +375,166 @@ class CloudOutboxTests {
         assertNull("unknown=$unknown", model.error)
         takes = true
         until("sends it") { accepted.size == 1 && saved().outbox.isEmpty() }
+    }
+
+    /** The computer sleeps throughout; the choice is the cloud's to offer and the next message's to carry. */
+    @Test
+    fun theModelIsChosenWhileTheComputerSleeps() {
+        settings = """{"settings":{"harness":"claude-code","model":"opus","sandbox":"workspace-write","modelOptions":{}},"revision":3,"fixed":[]}"""
+        offered =
+            """{"workspaceId":"w","policyRevision":1,"catalog":{"providers":[]},"offers":{"offers":[{"id":"claude-code:c1","agent":"claude-code","name":"Claude Code","payer":{"kind":"connection","connectionId":"c1","owner":"personal"},"defaultModel":"opus","models":[{"id":"opus","label":"Opus","reasoningLevels":["low","high"]},{"id":"haiku","label":"Haiku","reasoningLevels":[]}]}]}}"""
+        open()
+        until("lists the chat's models") { model.catalog.flatMap { it.models }.map { it.id } == listOf("opus", "haiku") }
+        assertFalse("its computer is asleep", model.connected || model.synced)
+        // Until then a message leaves the settings to the chat and names no model.
+        until("knows the chat's settings") { model.selectedSession?.model == "opus" }
+        // One message is on its way with the old model when another is chosen.
+        takes = false
+        send("First")
+        until("is trying") { bodies.isNotEmpty() }
+        model.changeModel("claude-code", "haiku")
+        until("shows the pick") { model.selectedSession?.model == "haiku" }
+        takes = true
+        until("sends it") { accepted.size == 1 && saved().outbox.isEmpty() }
+        send("Second")
+        until("sends the next") { accepted.size == 2 }
+        fun sent(at: Int) = WireJson.parseToJsonElement(bodies.last { WireJson.parseToJsonElement(it).text("messageId") == accepted[at] }).field("settings")
+        assertEquals("opus", sent(0).text("model"))
+        assertEquals("haiku", sent(1).text("model"))
+        assertNull(model.error)
+    }
+
+    @Test
+    fun theReasoningLevelGoesWithTheNextMessage() {
+        settings = """{"settings":{"harness":"claude-code","model":"opus","reasoning":"low","sandbox":"workspace-write","modelOptions":{}},"revision":3,"fixed":[]}"""
+        offered =
+            """{"catalog":{"providers":[{"id":"claude-code","name":"Claude Code","defaultModel":"opus","models":[{"id":"opus","label":"Opus","reasoningLevels":["low","high"]},{"id":"haiku","label":"Haiku","reasoningLevels":[]}]}]}}"""
+        open()
+        until("lists the chat's models") { model.catalog.isNotEmpty() }
+        until("shows the chat's own level") { model.selectedModelOptions == mapOf("reasoning" to "low") }
+        model.selectedModelOptions = mapOf("reasoning" to "high")
+        send("Think harder")
+        until("sends it") { accepted.size == 1 }
+        assertEquals("high", WireJson.parseToJsonElement(bodies.last()).field("settings").text("reasoning"))
+        // A model without levels gets none.
+        model.changeModel("claude-code", "haiku")
+        until("shows the pick") { model.selectedSession?.model == "haiku" }
+        send("Quickly now")
+        until("sends the next") { accepted.size == 2 }
+        assertNull(WireJson.parseToJsonElement(bodies.last()).field("settings").text("reasoning"))
+    }
+
+    @Test
+    fun modelsThatCannotBeListedSaySoAndAreAskedForAgain() {
+        open()
+        until("says so") { model.modelsProblem != null }
+        assertNull("the picker still opens", model.modelsBlocked)
+        offered = """{"catalog":{"providers":[{"id":"claude-code","name":"Claude Code","defaultModel":"opus","models":[{"id":"opus","label":"Opus"}]}]}}"""
+        model.refreshModels()
+        until("lists them") { model.catalog.isNotEmpty() && model.modelsProblem == null }
+    }
+
+    private val opus = """{"settings":{"harness":"claude-code","model":"opus","sandbox":"workspace-write","modelOptions":{}},"revision":3,"fixed":[]}"""
+    private val two =
+        """{"catalog":{"providers":[{"id":"claude-code","name":"Claude Code","defaultModel":"opus","models":[{"id":"opus","label":"Opus","reasoningLevels":["low","high"]},{"id":"haiku","label":"Haiku"}]}]}}"""
+
+    /** The settings the last request for the message accepted as number [at] named. */
+    private fun ranWith(at: Int) =
+        WireJson.parseToJsonElement(bodies.last { WireJson.parseToJsonElement(it).text("messageId") == accepted[at] }).field("settings")
+
+    @Test
+    fun aModelPickedBeforeTheChatsSettingsArriveRunsTheMessage() {
+        settings = opus
+        offered = two
+        unread = 503 to "{}"
+        open()
+        until("lists the chat's models") { model.catalog.isNotEmpty() }
+        model.changeModel("claude-code", "haiku")
+        // At once: whatever the change still waits for.
+        send("With haiku")
+        val asked = refusedReads.get()
+        until("asks for the settings again") { refusedReads.get() > asked + 3 }
+        assertEquals("not sent on another model meanwhile", emptyList<String>(), bodies.toList())
+        assertEquals("it waits like any other", listOf("With haiku"), model.sendingMessages.map { it.text })
+        assertNull(model.error)
+        // A later pick is the next message's.
+        model.changeModel("claude-code", "opus")
+        send("With opus")
+        unread = null
+        until("sends both") { accepted.size == 2 && saved().outbox.isEmpty() }
+        assertEquals("haiku", ranWith(0).text("model"))
+        assertEquals("the chat's own", "workspace-write", ranWith(0).text("sandbox"))
+        assertEquals("opus", ranWith(1).text("model"))
+        assertEquals("each as one request", 2, bodies.toSet().size)
+    }
+
+    @Test
+    fun aModelPickedEarlierRunsAMessageSentBeforeTheSettingsArriveAndAcrossARestart() {
+        settings = opus
+        offered = two
+        open()
+        until("knows the chat's settings") { model.selectedSession?.model == "opus" }
+        model.changeModel("claude-code", "haiku")
+        until("shows the pick") { model.selectedSession?.model == "haiku" }
+        until("keeps the pick") { vault { read("cloud-chat-choices") }.orEmpty().contains("haiku") }
+        kill()
+        unread = 503 to "{}"
+        open()
+        send("Still with haiku")
+        val asked = refusedReads.get()
+        until("asks for the settings again") { refusedReads.get() > asked + 3 }
+        assertEquals("not sent on another model meanwhile", emptyList<String>(), bodies.toList())
+        kill()
+        unread = null
+        model = WorkspaceViewModel(app)
+        // Nobody opens the chat: the message goes all the same, with its pick.
+        until("sends it") { accepted.size == 1 && saved().outbox.isEmpty() }
+        assertEquals("haiku", ranWith(0).text("model"))
+    }
+
+    @Test
+    fun aLevelPickedBeforeTheChatsSettingsArriveGoesWithTheMessage() {
+        settings = opus
+        offered = two
+        unread = 503 to "{}"
+        open()
+        until("lists the chat's models") { model.catalog.isNotEmpty() }
+        model.changeModel("claude-code", "opus")
+        model.selectedModelOptions = mapOf("reasoning" to "high")
+        send("Think harder")
+        val asked = refusedReads.get()
+        until("asks for the settings again") { refusedReads.get() > asked + 3 }
+        unread = null
+        until("sends it") { accepted.size == 1 && saved().outbox.isEmpty() }
+        assertEquals("opus", ranWith(0).text("model"))
+        assertEquals("high", ranWith(0).text("reasoning"))
+    }
+
+    @Test
+    fun withNothingPickedAMessageDoesNotWaitForTheSettings() {
+        settings = opus
+        unread = 503 to "{}"
+        open()
+        send("Hi")
+        until("sends it") { accepted.size == 1 && saved().outbox.isEmpty() }
+        assertNull("on the chat's own", WireJson.parseToJsonElement(bodies.single()).field("settings") as? JsonObject)
+    }
+
+    @Test
+    fun aRefusedPickKeepsTheTextAndIsNeverSwapped() {
+        settings = opus
+        offered = two
+        unread = 503 to "{}"
+        refusal = "model-not-offered"
+        open()
+        until("lists the chat's models") { model.catalog.isNotEmpty() }
+        model.changeModel("claude-code", "haiku")
+        send("With haiku")
+        unread = null
+        until("says so") { model.refusedMessages.size == 1 }
+        assertTrue(model.refusedMessages.single().notSent!!.contains("This model isn’t offered here"))
+        until("keeps the text") { model.draft == "With haiku" }
+        assertEquals(listOf("haiku"), bodies.map { WireJson.parseToJsonElement(it).field("settings").text("model") })
     }
 
     @Test

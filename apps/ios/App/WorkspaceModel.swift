@@ -2098,7 +2098,9 @@ private struct CloudLaunch {
     set {
       sessionModelOptions[(operationScope ?? "preview") + ":" + (selectedSession?.id ?? "")] =
         newValue
-      if openChatSettings != nil, let level = newValue["reasoning"] { setReasoning(level) }
+      if openChatSettings != nil || isCloudChat, let level = newValue["reasoning"] {
+        setReasoning(level)
+      }
     }
   }
   private var sessionModelOptions: [String: [String: String]] = [:]
@@ -2120,6 +2122,7 @@ private struct CloudLaunch {
       if case .cloud(let workspaceID) = source {
         // The message runs with what the chat shows now, whatever is picked while it is sent.
         await settingsChange?.value
+        let picked = cloudChoices.picked(chat: session.id)
         let settings = await cloudSettings(of: session)
         guard generation == sessionGeneration else { return nil }
         // An Intern takes what is said while it works into the turn it is on, whatever is
@@ -2128,7 +2131,7 @@ private struct CloudLaunch {
         let steers = running && internKeepsChat(session.id, threadId: session.threadId)
         row = try OutboxRow(
           workspaceID: workspaceID, sessionID: session.id, text: text,
-          attachments: submittedAttachments, settings: settings,
+          attachments: submittedAttachments, settings: settings, pick: picked,
           followUp: running && !steers, steer: steers)
       } else {
         let input: JSONValue? =
@@ -2670,8 +2673,11 @@ private struct CloudLaunch {
     if settings != chatSettings { chatSettings = settings }
   }
   func loadChatSettings() async {
-    guard let session = selectedSession, let rpc, await rpc.canonical,
-      let config = try? await chatConfig(session, via: rpc)
+    guard let session = selectedSession else { return }
+    if isCloudChat, let kept = conversation.settings?.settings {
+      return showSettings(kept, of: session)
+    }
+    guard let rpc, await rpc.canonical, let config = try? await chatConfig(session, via: rpc)
     else { return }
     showSettings(config, of: session)
   }
@@ -2679,43 +2685,33 @@ private struct CloudLaunch {
   func setReasoning(_ level: String) {
     guard let session = selectedSession else { return }
     if openChatSettings != nil { chatSettings?.reasoning = level }
+    if isCloudChat {
+      changeSettings { workspace in
+        guard workspace.selectedSession?.id == session.id else { return }
+        // Just opened, they may still be on their way: the pick stands over what they turn out to be.
+        workspace.cloudChoices.pick(
+          reasoning: level, chat: session.id, config: workspace.conversation.settings?.settings)
+        await workspace.loadChatSettings()
+      }
+      return
+    }
     guard let rpc else { return }
     changeSettings { workspace in
       guard workspace.rpc === rpc, await rpc.canonical, workspace.connectionState == "Connected"
       else { return await workspace.loadChatSettings() }
       do {
-        if workspace.source?.isCloud == true {
-          let config = try await workspace.chatConfig(session, via: rpc)
-          workspace.cloudChoices.pick(reasoning: level, chat: session.id, config: config)
-        } else {
-          try await CanonicalWorkspace(rpc).setReasoning(chatID: session.id, level: level)
-        }
+        try await CanonicalWorkspace(rpc).setReasoning(chatID: session.id, level: level)
       } catch { workspace.error = error.localizedDescription }
       await workspace.loadChatSettings()
     }
   }
   private func changeModel(_ model: String, agent: String, levels: [String]?) async {
+    if isCloudChat { return await changeCloudModel(model, agent: agent, levels: levels) }
     guard sessionReady, let session = selectedSession, let rpc, connectionState == "Connected"
     else { return }
     let generation = sessionGeneration
     do {
       if await rpc.canonical {
-        if source?.isCloud == true {
-          let config = try await chatConfig(session, via: rpc)
-          guard generation == sessionGeneration else { return }
-          let reasoning = cloudChoices.applied(to: config, chat: session.id)["reasoning"].string
-          cloudChoices.pick(
-            .harness, agent, chat: session.id, saved: config["harness"].string ?? "")
-          cloudChoices.pick(
-            .model, model, chat: session.id, saved: config["model"].string ?? "")
-          // The level stays where the new model has it. The saved model has its saved one.
-          let back = agent == config["harness"].string && model == config["model"].string
-          let kept = reasoning.flatMap { levels?.contains($0) == true ? $0 : nil }
-          cloudChoices.pick(reasoning: back ? nil : kept, chat: session.id, config: config)
-          selectedSession = session.with(providerId: agent, model: model)
-          showSettings(config, of: session)
-          return
-        }
         let updated = try await CanonicalWorkspace(rpc).setModel(
           chatID: session.id, harness: agent, model: model, levels: levels)
         guard generation == sessionGeneration else { return }
@@ -2733,6 +2729,50 @@ private struct CloudLaunch {
       selectedSession = updated
       sessions = sessions.map { $0.id == updated.id ? updated : $0 }
     } catch { if generation == sessionGeneration { self.error = error.localizedDescription } }
+  }
+  /// The pick is this device's until the chat's next message carries it, so its computer isn't
+  /// needed.
+  private func changeCloudModel(_ model: String, agent: String, levels: [String]?) async {
+    guard let session = selectedSession else { return }
+    // Just opened, they may still be on their way: the pick stands over what they turn out to be.
+    let config = conversation.settings?.settings
+    let reasoning =
+      config.map { cloudChoices.applied(to: $0, chat: session.id)["reasoning"].string }
+      ?? cloudChoices.reasoning(chat: session.id)
+    cloudChoices.pick(
+      .harness, agent, chat: session.id, saved: config.map { $0["harness"].string ?? "" })
+    cloudChoices.pick(
+      .model, model, chat: session.id, saved: config.map { $0["model"].string ?? "" })
+    // The level stays where the new model has it. The saved model has its saved one.
+    let back = agent == config?["harness"].string && model == config?["model"].string
+    let kept = reasoning.flatMap { levels?.contains($0) == true ? $0 : nil }
+    cloudChoices.pick(reasoning: back ? nil : kept, chat: session.id, config: config)
+    selectedSession = session.with(providerId: agent, model: model)
+    if let config { showSettings(config, of: session) }
+  }
+  /// The models the open cloud chat can run, as the cloud lists them, awake or asleep.
+  private(set) var chatModels: [ModelProvider] = []
+  /// Why they can't be listed right now, when they can't.
+  private(set) var chatModelsProblem: String?
+  @ObservationIgnored private var chatModelsOf: String?
+  @ObservationIgnored private var chatModelsTask: Task<Void, Never>?
+  /// Reads them again: an agent may have been connected since.
+  func refreshChatModels() {
+    guard case .cloud(let workspaceID) = source, chatModelsTask == nil else { return }
+    let client = cloud
+    chatModelsTask = Task {
+      let listed = try? await client.models(workspaceID: workspaceID)
+      guard !Task.isCancelled else { return }
+      chatModelsTask = nil
+      guard case .cloud(workspaceID) = source else { return }
+      if let listed {
+        chatModelsOf = workspaceID
+        chatModelsProblem = nil
+        if chatModels != listed { chatModels = listed }
+      } else if chatModelsOf != workspaceID {
+        chatModelsProblem = "Couldn’t load this chat’s models."
+      }
+    }
   }
   /// The current access level of a chat, or nil when the engine doesn't support per-chat access.
   func currentAccess(for session: SessionRow) async -> String? {
@@ -3199,10 +3239,18 @@ private struct CloudLaunch {
   /// and then, and more often while something in them can change.
   private func followQueue(_ sessionID: String, generation: UUID) {
     queueTask?.cancel()
-    if isCloudChat {
+    if case .cloud(let workspaceID) = source {
+      if chatModelsOf != workspaceID {
+        chatModelsTask?.cancel()
+        chatModelsTask = nil
+        chatModelsOf = nil
+        chatModels = []
+        chatModelsProblem = nil
+      }
       // The cloud answers for the chat while its computer sleeps.
       queueTask = Task {
         while !Task.isCancelled, generation == sessionGeneration {
+          if chatModelsOf != workspaceID { refreshChatModels() }
           await refreshCloudQueue(sessionID, generation: generation)
           let lively =
             transcript.activeTurnID != nil || !queue.rows.isEmpty || !recordedMessages.isEmpty
