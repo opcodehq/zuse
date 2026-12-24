@@ -107,6 +107,8 @@ public enum CloudMessages {
   public struct Receipt: Equatable, Sendable {
     public let messageID: String
     public let state: MessageRecord.State
+    /// Why the chat kept its own settings instead of those the message named, in the server's word.
+    public var settingsKept: String? = nil
     public var cancelled: Bool { state == .cancelled }
   }
   /// The server will not take it. Final.
@@ -140,7 +142,9 @@ public enum CloudMessages {
       let state = body["state"].string
     {
       return .receipt(
-        Receipt(messageID: messageID, state: MessageRecord.State(rawValue: state) ?? .other))
+        Receipt(
+          messageID: messageID, state: MessageRecord.State(rawValue: state) ?? .other,
+          settingsKept: body["settingsKept"].string))
     }
     if (400..<500).contains(reply.status), let reason = body["reason"].string,
       let code = body["code"].string
@@ -177,6 +181,9 @@ public struct MessageRecord: Equatable, Sendable, Identifiable {
   public let origin: String?
   /// Where the server placed it: in the queue, rather than next to run.
   public let queued: Bool
+  /// Set when it ran on the chat's own settings instead of those it named: the server's word for
+  /// why, which can be one this app doesn't know.
+  public let settingsKept: String?
   public var id: String { messageID }
 
   public init?(_ value: JSONValue) {
@@ -199,6 +206,7 @@ public struct MessageRecord: Equatable, Sendable, Identifiable {
     files = input["attachments"].array.count + paths.count
     origin = value["origin"].string
     queued = value["intent"].string == "queue"
+    settingsKept = value["settingsKept"].string
   }
   /// It waits in the queue: a queue row.
   public var inQueue: Bool { state == .held && queued }
@@ -255,13 +263,25 @@ public struct CloudConversation: Equatable, Sendable {
   public private(set) var revision: Int?
   /// The queue is paused, as the last read said.
   public private(set) var paused = false
+  /// Messages that are drafts again. A read that left the server before that still has them.
+  private var takenBack = Set<String>()
   public init() {}
+  /// The server cancelled a message and its text is a draft again: it shows nowhere else.
+  public mutating func takeBack(_ messageID: String) {
+    takenBack.insert(messageID)
+    records.removeAll { $0.messageID == messageID }
+  }
+  /// The messages that ran on the chat's own settings instead of those they named.
+  public var settingsKept: Set<String> {
+    Set(records.filter { $0.settingsKept != nil }.map(\.messageID))
+  }
   /// Takes in one records read; true when the server has more after it.
   @discardableResult public mutating func merge(_ read: JSONValue) -> Bool {
     guard case .object(let fields) = read else { return false }
     // Said anew by every read: absent is not paused.
     if case .object? = fields["paused"] { paused = true } else { paused = false }
-    for record in read["records"].array.compactMap(MessageRecord.init) {
+    for record in read["records"].array.compactMap(MessageRecord.init)
+    where !takenBack.contains(record.messageID) {
       if let index = records.firstIndex(where: { $0.messageID == record.messageID }) {
         if record.revision >= records[index].revision { records[index] = record }
       } else {

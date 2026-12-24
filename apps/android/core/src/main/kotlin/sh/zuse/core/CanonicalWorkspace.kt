@@ -413,20 +413,28 @@ class CanonicalWorkspace(private val rpc: RpcClient) {
 
         val interruptCommand: JsonObject = obj("kind" to "interrupt".json())
 
-        /** The command that answers a chat's question with the chosen options and any text. */
+        /**
+         * The command that answers a chat's questions. Each has an answer: what was typed, or else
+         * the chosen options.
+         */
         fun answerCommand(requestId: String, questions: List<JsonElement>, answers: JsonArray): JsonObject {
+            if (questions.isEmpty() || answers.mapNotNull { it.long("questionIndex") }.toSet().size != questions.size)
+                throw ClientException("Answer every question first.")
             val encoded =
                 answers.map { answer ->
                     val index = requireNotNull(answer.long("questionIndex")).toInt()
                     val question =
                         questions.getOrNull(index)
                             ?: throw ClientException("The question changed. Refresh before answering.")
+                    val typed = answer.text("other")?.trim().orEmpty()
                     val labels =
-                        answer.array("selected").map { selected ->
+                        if (typed.isNotEmpty()) listOf(typed.json())
+                        else answer.array("selected").map { selected ->
                             val option = selected.jsonPrimitive.int
                             question.array("options").getOrNull(option)
                                 ?: throw ClientException("The answer option changed.")
-                        } + listOfNotNull(answer.text("other")?.takeIf { it.isNotBlank() }?.json())
+                        }
+                    if (labels.isEmpty()) throw ClientException("Answer every question first.")
                     obj("questionId" to question.field("id"), "labels" to JsonArray(labels))
                 }
             return obj(

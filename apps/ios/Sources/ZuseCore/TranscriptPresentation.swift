@@ -73,6 +73,10 @@ public struct TimelineUser: Equatable, Sendable {
   public var sessionID: String { messages.first?.sessionId ?? "" }
   /// On its way; the host doesn't have it in the chat yet.
   public var sending: Bool { messages.first?.content["_sending"].bool ?? false }
+  /// Said under it: it ran on the chat's own settings instead of those it named.
+  public var note: String? {
+    messages.contains { $0.content["_settingsKept"].bool } ? MessageCodes.settingsKept : nil
+  }
 }
 
 /// One step of a turn's work, shown when its activity line is expanded.
@@ -487,6 +491,21 @@ public enum ChatTimeline {
     }
   }
 
+  /// `messages`, with those in `kept` marked as having run on the chat's own settings.
+  public static func marking(_ messages: [ChatMessage], settingsKept kept: Set<String>)
+    -> [ChatMessage]
+  {
+    guard !kept.isEmpty else { return messages }
+    return messages.map { message in
+      guard message.role == "user", kept.contains(message.content["_entryId"].string ?? message.id),
+        case .object(var content) = message.content
+      else { return message }
+      content["_settingsKept"] = .bool(true)
+      var marked = message
+      marked.content = .object(content)
+      return marked
+    }
+  }
   /// Turns a transcript into display items, interleaving Markdown prose and contiguous groups
   /// of reasoning and tools in their original order.
   /// `running` says the host reports a turn in progress. `sending` has your messages the host

@@ -302,3 +302,126 @@ private func traceFixture(_ name: String) throws -> [JSONValue] {
   #expect(bare.state == .other && bare.attempt == 1 && bare.heldReason == nil && !bare.endText.isEmpty)
   #expect(record(["state": .string("failed"), "outcomeCode": .string("solar_flare")]).endText == "Something went wrong")
 }
+
+@Test func anUnknownOrOddlyTypedOptionalFieldNeverMakesAMessageUnreadable() {
+  let odd: [JSONValue] = [
+    .null, .bool(true), .number(7), .string("phase-of-the-moon"), .array([.number(1)]),
+    .object(["why": .string("x")]),
+  ]
+  let optional = [
+    "sessionId", "heldReason", "outcomeCode", "noticeOpen", "canRetry", "attempt", "revision",
+    "position", "queueId", "acceptedAt", "input", "origin", "intent", "settingsKept", "new-field",
+  ]
+  for field in optional {
+    for value in odd {
+      let sent: [String: JSONValue] = [
+        "messageId": .string("m"), "state": .string("delivered"), field: value,
+      ]
+      var chat = CloudConversation()
+      chat.merge(.object(["records": .array([.object(sent)]), "revision": .number(1)]))
+      #expect(chat.record("m")?.state == .delivered, "\(field) \(value)")
+      let reply = (status: 200, body: (try? JSONEncoder().encode(JSONValue.object(sent))) ?? Data())
+      guard case .receipt(let receipt) = CloudMessages.answer(reply, messageID: "m") else {
+        Issue.record("a receipt with \(field) \(value) is no answer")
+        continue
+      }
+      #expect(receipt.state == .delivered)
+    }
+  }
+}
+
+@Test func aMessageThatRanOnTheChatsOwnSettingsSaysSoUnderItself() throws {
+  // The contract's own examples say it, in the receipt and in the record.
+  var words: [String] = []
+  for (name, reply) in entries(try contractFixture("replies"))
+  where reply["body"]["settingsKept"] != .null {
+    let id = reply["body"]["messageId"].string ?? ""
+    let answer = CloudMessages.answer(
+      (200, try JSONEncoder().encode(reply["body"])), messageID: id)
+    guard case .receipt(let receipt) = answer else {
+      Issue.record("\(name) read as \(answer)")
+      continue
+    }
+    words.append(receipt.settingsKept ?? "-")
+  }
+  #expect(words == ["model-not-offered"])
+  var chat = CloudConversation()
+  for (_, read) in entries(try contractFixture("records")) { chat.merge(read) }
+  #expect(chat.settingsKept == ["steered-keeping-the-settings"])
+
+  func message(_ id: String) -> ChatMessage {
+    ChatMessage(
+      id: id + ":t0", sessionId: "s", role: "user",
+      content: .object([
+        "_tag": .string("text"), "text": .string(id), "_entryId": .string(id),
+      ]), createdAt: "")
+  }
+  // Whatever the word, also once it finished, and under that message only.
+  for word in ["model-not-offered", "phase-of-the-moon"] {
+    var chat = CloudConversation()
+    chat.merge(
+      json(
+        #"{"records":[{"messageId":"a","state":"finished","revision":1},{"messageId":"b","state":"finished","revision":2,"settingsKept":"\#(word)"}],"revision":2}"#
+      ))
+    let notes = ChatTimeline.project(
+      ChatTimeline.marking([message("a"), message("b")], settingsKept: chat.settingsKept)
+    ).compactMap { item -> String? in
+      guard case .user(let user) = item else { return nil }
+      return user.note ?? "-"
+    }
+    #expect(
+      notes == [
+        "-", "That model isn't available. This message ran on the chat's current one.",
+      ])
+  }
+}
+
+@Test func whatWasPickedForAMessageGoesWhenTheChatKeptItsOwnSettings() {
+  let saved = json(#"{"harness":"claude-code","model":"opus","reasoning":"low"}"#)
+  let sent = json(#"{"harness":"claude-code","model":"gone"}"#)
+  var choices = CloudChatChoices()
+  choices.pick(.model, "gone", chat: "s", saved: "opus")
+  #expect(choices.applied(to: saved, chat: "s")["model"].string == "gone")
+  #expect(!choices.drop(sent, chat: "other"))
+  #expect(choices.drop(sent, chat: "s"))
+  #expect(choices.applied(to: saved, chat: "s") == saved)
+  // Another model picked since stays picked.
+  choices.pick(.model, "haiku", chat: "s", saved: "opus")
+  #expect(!choices.drop(sent, chat: "s"))
+  #expect(choices.applied(to: saved, chat: "s")["model"].string == "haiku")
+}
+
+@Test func aMessageTakenBackStaysOffTheScreenWhateverALateReadSays() {
+  let read = json(
+    #"{"records":[{"messageId":"a","state":"held","intent":"queue","revision":3},{"messageId":"b","state":"held","intent":"queue","revision":3}],"revision":3}"#
+  )
+  var chat = CloudConversation()
+  chat.merge(read)
+  chat.takeBack("a")
+  #expect(chat.queue.rows.map(\.messageID) == ["b"])
+  chat.merge(read)
+  #expect(chat.records.map(\.messageID) == ["b"])
+}
+
+@Test func anAnswerIsWhatWasTypedOrTheChosenOptionsAndNeverEmpty() throws {
+  // As every built-in agent question is sent: marked multiline, with options.
+  let questions = [
+    json(#"{"id":"q","question":"Which?","options":["Red","Blue"],"multiline":true}"#)
+  ]
+  func labels(_ answer: String) throws -> [String] {
+    try CanonicalWorkspace.answerCommand(
+      requestID: "r", questions: questions, answers: [json(answer)])["answers"].array
+      .flatMap { $0["labels"].array.compactMap(\.string) }
+  }
+  #expect(try labels(#"{"questionIndex":0,"selected":[1]}"#) == ["Blue"])
+  #expect(try labels(#"{"questionIndex":0,"selected":[1],"other":"  "}"#) == ["Blue"])
+  #expect(try labels(#"{"questionIndex":0,"selected":[1],"other":" Green "}"#) == ["Green"])
+  #expect(try labels(#"{"questionIndex":0,"selected":[],"other":"Green"}"#) == ["Green"])
+  #expect(throws: ClientError.self) { try labels(#"{"questionIndex":0,"selected":[]}"#) }
+  #expect(throws: ClientError.self) {
+    try labels(#"{"questionIndex":0,"selected":[],"other":" "}"#)
+  }
+  #expect(throws: ClientError.self) {
+    try CanonicalWorkspace.answerCommand(requestID: "r", questions: questions, answers: [])
+  }
+}

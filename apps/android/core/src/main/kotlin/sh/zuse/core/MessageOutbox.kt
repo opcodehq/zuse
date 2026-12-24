@@ -74,6 +74,9 @@ sealed interface OutboxEvent {
 
     /** The server answered for a message: its records are worth reading now. */
     data class Answered(override val conversation: String) : OutboxEvent
+
+    /** The chat [sessionId] kept its own settings instead of those a message named, which are [sent]. */
+    data class SettingsKept(override val conversation: String, val sessionId: String, val sent: JsonElement) : OutboxEvent
 }
 
 /**
@@ -289,7 +292,11 @@ class MessageOutbox(
                                 else old.copy(cancelling = false, discard = false, refusal = OutboxRow.Refusal(OutboxRow.SENT, OutboxRow.SENT))
                             }
                         // Taken back while this was on its way: the row stays, and the cancel goes next.
-                        else -> changed(conversation) { old -> old.takeUnless { it.messageId == row.messageId && !it.cancelling } }
+                        else -> {
+                            changed(conversation) { old -> old.takeUnless { it.messageId == row.messageId && !it.cancelling } }
+                            if (receipt.settingsKept != null)
+                                changes.tryEmit(OutboxEvent.SettingsKept(conversation, row.sessionId, WireJson.parseToJsonElement(row.body).field("settings")))
+                        }
                     }
                     changes.tryEmit(OutboxEvent.Answered(conversation))
                 }

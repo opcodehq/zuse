@@ -41,7 +41,14 @@ object MessageCodes {
             "upload-expired" to "The upload took too long and has to start again.",
             "no-answer" to "The server has not answered yet. Still sending.",
             "signed-out" to "You are signed out. Sign in to send this.",
+            "settings-kept" to "That model isn't available. This message ran on the chat's current one.",
         )
+
+    /**
+     * Said under a message that ran on the chat's own settings, whatever word its record gives.
+     * Nothing failed: no code and no reference go with it.
+     */
+    val settingsKept: String = texts.getValue("settings-kept")
 
     /** The held reasons that clear by themselves (class `waiting` of the same table): nothing for a person to do. */
     val waiting: Set<String> =

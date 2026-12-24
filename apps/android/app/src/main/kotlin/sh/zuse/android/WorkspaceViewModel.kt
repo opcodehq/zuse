@@ -122,6 +122,10 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
             return records.filter { it.messageId !in shown }
         }
 
+    /** What is said under a message: that it ran on the chat's own settings instead of those it named. */
+    fun noteUnder(messageId: String): String? =
+        MessageCodes.settingsKept.takeIf { conversation?.settingsKept?.contains(messageId) == true }
+
     /** A message that ended without anybody having dealt with it. */
     val messageNotice: MessageRecord?
         get() = if (activeTurnId == null) conversation?.notice else null
@@ -2641,12 +2645,18 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
 
     /** What the outbox did with a message of the open chat. */
     private fun outboxChanged(event: OutboxEvent) {
+        if (event is OutboxEvent.SettingsKept) return dropPicks(event)
         val session = selectedSession ?: return
         if (source !is Source.Cloud || event.conversation != archiveKey(session)) return
         when (event) {
             is OutboxEvent.Changed -> showOutbox(event.saved.outbox)
             is OutboxEvent.GivenBack -> {
+                // Off the screen before its text is in the composer, so that nobody sends it twice.
                 showOutbox(event.saved.outbox)
+                (conversation ?: CloudConversation()).takingBack(event.row.messageId).let {
+                    conversation = it
+                    queue = it.queue
+                }
                 // Read with the chat when it is still opening, or was opened since.
                 if (!inputsReady || event.saved.draftRevision <= savedDraftRevision) return
                 val given = event.row
@@ -2657,7 +2667,15 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
                 scheduleInputs()
             }
             is OutboxEvent.Answered -> followCloud(session.id, sessionGeneration)
+            is OutboxEvent.SettingsKept -> {}
         }
+    }
+
+    /** The chat kept its own settings instead of those a message named: they show again. */
+    private fun dropPicks(event: OutboxEvent.SettingsKept) {
+        val before = cloudChoices
+        updateCloudChoices { it.drop(event.sessionId, event.sent) }
+        if (cloudChoices != before) conversation?.settings?.settings?.let { showNext(it, event.sessionId) }
     }
 
     /** Removes a message on its way, as it is shown: the server is asked to cancel it, and it is gone. */
@@ -3009,6 +3027,11 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         if (fresh.queue != queue) queue = fresh.queue
         val config = fresh.settings?.takeIf { it != before }?.settings ?: return
         updateCloudChoices { it.settle(chat, config) }
+        showNext(config, chat)
+    }
+
+    /** Shows the agent and model a cloud chat's next message runs on, given what the chat is saved with. */
+    private fun showNext(config: JsonElement, chat: String) {
         val next = cloudChoices.applied(config, chat)
         val open = selectedSession?.takeIf { it.id == chat } ?: return
         val shown =
@@ -3087,14 +3110,14 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         fun open() = current == sessionGeneration && selectedSession?.id == sessionId
         val answered =
             try {
-                var known = conversation ?: CloudConversation()
                 do {
-                    val since = known.revision
+                    val since = conversation?.revision
                     val page = cloud.records(workspaceId, sessionId, since)
                     if (!open()) return false
-                    known = known.merged(page)
+                    // Into what is known now: a message may have been taken back meanwhile.
+                    val known = (conversation ?: CloudConversation()).merged(page)
+                    show(known, sessionId)
                 } while (page.more && known.revision != since)
-                show(known, sessionId)
                 true
             } catch (cancelled: CancellationException) {
                 throw cancelled

@@ -202,6 +202,10 @@ private struct CloudLaunch {
   private var shownIDs: Set<String> {
     Set(transcript.messages.suffix(500).flatMap { [$0.id, $0.content["_entryId"].string ?? ""] })
   }
+  /// The open chat's transcript, with what the server's records add to a message.
+  var shownMessages: [ChatMessage] {
+    ChatTimeline.marking(transcript.messages, settingsKept: conversation.settingsKept)
+  }
   /// Sent messages shown at the end of the chat until the transcript catches up. Each shows
   /// once: the server's record of a message takes the place of this device's row.
   var sendingMessages: [ChatMessage] {
@@ -220,10 +224,11 @@ private struct CloudLaunch {
   private var recordedMessages: [ChatMessage] {
     guard let session = selectedSession, launchMessages[session.id] == nil else { return [] }
     let shown = shownIDs.union(sent.map(\.messageID))
-    return conversation.records.filter { $0.onItsWay && !shown.contains($0.messageID) }
+    let recorded = conversation.records.filter { $0.onItsWay && !shown.contains($0.messageID) }
       .compactMap {
         PendingMessage(sessionID: session.id, text: $0.text, messageID: $0.messageID).preview
       }
+    return ChatTimeline.marking(recorded, settingsKept: conversation.settingsKept)
   }
   /// A local computer's messages waiting for a connection or a retry.
   var waitingMessages: [PendingMessage] {
@@ -2388,6 +2393,7 @@ private struct CloudLaunch {
     }
   }
   private func outboxChanged(_ event: MessageOutbox.Event, in workspaceID: String) async {
+    if case .settingsKept(let chat, let sent) = event { return dropPicks(sent, of: chat) }
     guard case .cloud(let open) = source, open == workspaceID, let session = selectedSession
     else { return }
     switch event {
@@ -2397,7 +2403,14 @@ private struct CloudLaunch {
       else { return }
       cloudRows = state.rows
       cloudUnanswered = state.unanswered
-    case .givenBack(session.id, let text, let files):
+    case .givenBack(session.id, let messageID, let text, let files):
+      // Off the screen before its text is in the composer, so that nobody sends it twice. A
+      // refused one's row is back, saying why, with the change that follows.
+      cloudRows.removeAll { $0.id == messageID }
+      cloudUnanswered.remove(messageID)
+      sent.removeAll { $0.messageID == messageID }
+      conversation.takeBack(messageID)
+      showQueue(conversation.queue)
       // Ahead of anything typed since.
       draft = [text, draft].filter { !$0.isEmpty }.joined(separator: "\n\n")
       attachments = files + attachments.filter { !files.contains($0) }
@@ -2740,6 +2753,18 @@ private struct CloudLaunch {
       let open = selectedSession, open.id == chat
     else { return }
     cloudChoices.settle(chat: chat, config: config)
+    showNext(config, of: open)
+  }
+  /// The chat kept its own settings instead of those a message named: they show again.
+  private func dropPicks(_ sent: JSONValue, of chat: String) {
+    guard cloudChoices.drop(sent, chat: chat), let open = selectedSession, open.id == chat,
+      let config = conversation.settings?.settings
+    else { return }
+    showNext(config, of: open)
+  }
+  /// Shows what a cloud chat's next message runs with, given what the chat is saved with.
+  private func showNext(_ config: JSONValue, of open: SessionRow) {
+    let chat = open.id
     showSettings(config, of: open)
     let next = cloudChoices.applied(to: config, chat: chat)
     if let agent = next["harness"].string, let model = next["model"].string,

@@ -1241,7 +1241,7 @@ struct WorkspaceView: View {
         && !workspace.connectionIssue)
     let messages =
       live && !(workspace.transcript.messages.isEmpty && opening)
-      ? workspace.transcript.messages : kept
+      ? workspace.shownMessages : kept
     return ChatColumn {
       Isolated { if live { composer } else { restingComposer(session) } }
     } conversation: { composerHeight in

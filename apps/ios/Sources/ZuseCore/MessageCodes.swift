@@ -38,12 +38,16 @@ public enum MessageCodes {
     "upload-expired": "The upload took too long and has to start again.",
     "no-answer": "The server has not answered yet. Still sending.",
     "signed-out": "You are signed out. Sign in to send this.",
+    "settings-kept": "That model isn't available. This message ran on the chat's current one.",
   ]
   /// The codes of class `waiting`: what passes by itself. Any other held reason, known or
   /// not, is shown with its code.
   public static let waiting: Set<String> = [
     "computer-asleep", "computer-waking", "computer-starting", "computer-updating", "agent-updating", "computer-restarting", "computer-recreating", "turn-running", "earlier-message", "moving-to-another-computer",
   ]
+  /// Said under a message that ran on the chat's own settings, whatever word its record gives.
+  /// Nothing failed: no code and no reference go with it.
+  public static let settingsKept = texts["settings-kept"]!
   public static func text(_ code: String) -> String { texts[code] ?? "Something went wrong" }
   /// What to quote when asking about a message: its code and its reference.
   public static func reference(_ code: String?, of messageID: String) -> String {

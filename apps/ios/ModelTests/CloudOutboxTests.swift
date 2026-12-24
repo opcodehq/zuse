@@ -1,3 +1,4 @@
+import Observation
 import XCTest
 import ZuseCore
 
@@ -43,6 +44,13 @@ import ZuseCore
     var acts: [String] { lock.withLock { asked } }
     var reads: [String] { lock.withLock { queries } }
     func keep(_ record: String) { lock.withLock { others = record } }
+    /// The chat keeps its own settings, for this reason, whatever a message names.
+    var kept: String? {
+      get { lock.withLock { keptWord } }
+      set { lock.withLock { keptWord = newValue } }
+    }
+    private var keptWord: String?
+    private var keptField: String { keptWord.map { #","settingsKept":"\#($0)""# } ?? "" }
     func settings(_ next: String) {
       lock.withLock {
         chatSettings = next
@@ -81,7 +89,7 @@ import ZuseCore
           if case .losesReceipts = current { return (503, "{}") }
           queries.append(request.url?.query ?? "")
           let mine = log.map {
-            #"{"messageId":"\#($0)","sessionId":"s","state":"delivered","revision":\#(revision),"acceptedAt":1,"input":{"text":"\#(texts[$0] ?? "")"}}"#
+            #"{"messageId":"\#($0)","sessionId":"s","state":"delivered","revision":\#(revision),"acceptedAt":1,"input":{"text":"\#(texts[$0] ?? "")"}\#(keptField)}"#
           }
           let records = (mine + (others.isEmpty ? [] : [others])).joined(separator: ",")
           return (
@@ -113,7 +121,7 @@ import ZuseCore
       }
     }
     private func receipt(_ id: String, _ state: String) -> (Int, String) {
-      (200, #"{"messageId":"\#(id)","state":"\#(state)","attempt":1,"revision":\#(revision)}"#)
+      (200, #"{"messageId":"\#(id)","state":"\#(state)","attempt":1,"revision":\#(revision)\#(keptField)}"#)
     }
     private static func body(of request: URLRequest) -> Data {
       if let data = request.httpBody { return data }
@@ -147,6 +155,7 @@ import ZuseCore
     model.focused?.close()
     CloudPreview.answers = nil
     CloudPreview.archives = nil
+    CloudPreview.backoff = nil
   }
 
   private func chat(_ id: String) -> SessionRow {
@@ -277,6 +286,107 @@ import ZuseCore
     XCTAssertEqual(kept.outbox, [])
     XCTAssertEqual(kept.draft, "Hi")
     XCTAssertTrue(cloud.accepted.isEmpty && model.unansweredMessages.isEmpty)
+  }
+
+  /// What the screen has at the very moment the composer's text changes, not a moment later.
+  private final class Moment: @unchecked Sendable { var shown: [String]? }
+  private func whenTheDraftChanges(_ id: String) -> Moment {
+    let moment = Moment()
+    let model = model!
+    withObservationTracking {
+      _ = model.draft
+    } onChange: {
+      MainActor.assumeIsolated {
+        moment.shown =
+          (model.unansweredMessages.map(\.id) + model.queuedMessages.map(\.id)
+          + model.sendingMessages.compactMap { $0.content["_entryId"].string })
+          .filter { $0 == id }
+      }
+    }
+    return moment
+  }
+
+  func testAMessageTakenBackIsOffTheScreenBeforeItsTextIsInTheComposer() async throws {
+    CloudPreview.backoff = [.milliseconds(5)]
+    try await open(model)
+    for round in 1...100 {
+      cloud.mode = .submitsDown
+      try await send("Hi \(round)")
+      try await until("shows as unanswered") { model.unansweredMessages.count == 1 }
+      let row = try XCTUnwrap(model.unansweredMessages.first)
+      let moment = whenTheDraftChanges(row.id)
+      await model.cancelMessage(row.id, in: "s", text: row.text, toEdit: true)
+      try await until("its text is back") { model.draft == "Hi \(round)" }
+      XCTAssertEqual(moment.shown, [], "round \(round)")
+      model.draft = ""
+    }
+  }
+
+  func testAWaitingMessageTakenBackIsOffTheScreenWhateverALateReadSays() async throws {
+    // Every read says it still waits, as one that left the server before the cancel does.
+    cloud.keep(
+      #"{"messageId":"m5","sessionId":"s","state":"held","heldReason":"turn-running","intent":"queue","revision":1,"acceptedAt":1,"input":{"text":"Look at this"}}"#
+    )
+    try await open(model)
+    try await until("waits in the queue") { model.queuedMessages.map(\.id) == ["m5"] }
+    let moment = whenTheDraftChanges("m5")
+    await model.cancelMessage("m5", in: "s", text: "Look at this", toEdit: true)
+    try await until("its text is back") { model.draft == "Look at this" }
+    XCTAssertEqual(moment.shown, [])
+    let reads = cloud.reads.count
+    try await until("reads on") { cloud.reads.count > reads + 1 }
+    XCTAssertTrue(model.queuedMessages.isEmpty)
+  }
+
+  func testAMessageThatRanOnTheChatsOwnModelSaysSoAndThePickerShowsThatModel() async throws {
+    // A model picked here that the chat's computer does not offer.
+    var choices = CloudChatChoices()
+    choices.pick(.model, "gone", chat: "intern-x-0", saved: "opus")
+    UserDefaults.standard.set(try JSONEncoder().encode(choices), forKey: "cloudChat.choices")
+    defer { UserDefaults.standard.removeObject(forKey: "cloudChat.choices") }
+    let model = WorkspaceModel()
+    self.model = model
+    model.openCloud(workspaceID: "w", sessionID: "intern-x-0")
+    if model.selectedSession == nil { model.selectSession(chat("intern-x-0")) }
+    try await until("the chat opens") { model.canSend }
+    try await until("shows the pick") { model.selectedSession?.model == "gone" }
+    try startTurn(in: "intern-x-0")
+    // A word this app does not know says the same.
+    cloud.kept = "phase-of-the-moon"
+    try await send("Also check the logs")
+    try await until("is sent") { cloud.accepted.count == 1 }
+    let sent = try JSONDecoder().decode(JSONValue.self, from: Data(cloud.submits[0].utf8))
+    XCTAssertEqual(sent["settings"]["model"].string, "gone")
+    try await until("the picker shows the chat's own") { model.selectedSession?.model == "opus" }
+    XCTAssertEqual(model.openChatSettings?.reasoning, "low")
+    let sentence = "That model isn't available. This message ran on the chat's current one."
+    func notes(_ messages: [ChatMessage]) -> [String] {
+      ChatTimeline.project(messages).compactMap {
+        guard case .user(let user) = $0 else { return nil }
+        return user.note ?? "-"
+      }
+    }
+    try await until("says so") { notes(model.sendingMessages) == [sentence] }
+    // And in the transcript, under that message only.
+    func entry(_ id: String) -> JSONValue {
+      .object([
+        "id": .string(id + ":t0"), "sessionId": .string("intern-x-0"), "role": .string("user"),
+        "createdAt": .string("2026-12-24T00:00:00Z"),
+        "content": .object([
+          "_tag": .string("text"), "text": .string(id), "_entryId": .string(id),
+        ]),
+      ])
+    }
+    try model.transcript.apply(
+      .object([
+        "sessionId": .string("intern-x-0"), "kind": .string("snapshot"),
+        "projection": .object([
+          "messages": .array([entry("other"), entry(cloud.accepted[0])]),
+          "status": .string("idle"),
+        ]),
+      ]), sessionID: "intern-x-0")
+    XCTAssertEqual(notes(model.shownMessages), ["-", sentence])
+    XCTAssertNil(model.error)
   }
 
   func testAMessageLandsWithNoChatOpen() async throws {

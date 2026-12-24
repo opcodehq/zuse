@@ -117,7 +117,7 @@ object CloudMessages {
     }
 
     /** The server has the message; [state] says where it is. */
-    data class Receipt(val messageId: String, val state: MessageRecord.State, val heldReason: String?, val attempt: Long, val revision: Long)
+    data class Receipt(val messageId: String, val state: MessageRecord.State, val heldReason: String?, val attempt: Long, val revision: Long, /** See [MessageRecord.settingsKept]. */ val settingsKept: String? = null)
 
     /** The server will never take this request. */
     data class Refusal(val reason: String, val code: String, /** Asset ids the server no longer has. */ val missing: List<String> = emptyList()) {
@@ -147,8 +147,12 @@ object CloudMessages {
             value.text("heldReason"),
             value.long("attempt") ?: return null,
             value.long("revision") ?: return null,
+            word(value, "settingsKept"),
         )
     }
+
+    /** A field that is a word, or nothing: any other type counts as absent. */
+    internal fun word(value: JsonElement, key: String): String? = (value.field(key) as? JsonPrimitive)?.takeIf { it.isString }?.content
 
     /** A refusal is a 4xx that says `reason` and `code`. Nothing else is one. */
     fun refusal(status: Int, body: String): Refusal? {
@@ -185,6 +189,11 @@ data class MessageRecord(
     val origin: String? = null,
     /** The server placed it in the queue: a queue row. Otherwise it is about to run, whatever it still waits for. */
     val queued: Boolean = false,
+    /**
+     * Set when it ran on the chat's own settings instead of those it named: the server's word for
+     * why, which can be one this app doesn't know.
+     */
+    val settingsKept: String? = null,
 ) {
     val files: Int
         get() = attachments.size
@@ -258,6 +267,7 @@ data class MessageRecord(
                         input.array("attachments").map { obj("asset" to it, "name" to it.text("originalName").orEmpty().json()) },
                 origin = value.text("origin"),
                 queued = value.text("intent") == "queue",
+                settingsKept = CloudMessages.word(value, "settingsKept"),
             )
         }
     }
@@ -311,18 +321,35 @@ data class CloudConversation(
     /** Where the next read carries on from. */
     val revision: Long? = null,
     val paused: Boolean = false,
+    /** Messages that are drafts again. A read that left the server before that still has them. */
+    private val takenBack: Set<String> = emptySet(),
 ) {
-    /** This, brought up to date by a later read. A finished message nobody has to deal with goes. */
+    /** The server cancelled a message and its text is a draft again: it shows nowhere else. */
+    fun takingBack(messageId: String): CloudConversation =
+        copy(records = records.filter { it.messageId != messageId }, takenBack = takenBack + messageId)
+
+    /** The messages that ran on the chat's own settings instead of those they named. */
+    val settingsKept: Set<String> = records.filter { it.settingsKept != null }.mapTo(HashSet()) { it.messageId }
+
+    /** This, brought up to date by a later read. A finished message with nothing left to say goes. */
     fun merged(page: CloudRecords): CloudConversation {
-        val changed = page.records.associateBy { it.messageId }
+        val fresh = page.records.filter { it.messageId !in takenBack }
+        val changed = fresh.associateBy { it.messageId }
         val known = records.mapTo(HashSet()) { it.messageId }
-        val all = records.map { changed[it.messageId] ?: it } + page.records.filter { it.messageId !in known }
+        val all = records.map { changed[it.messageId] ?: it } + fresh.filter { it.messageId !in known }
         return CloudConversation(
-            all.filter { it.noticeOpen || it.state !in listOf(MessageRecord.State.Finished, MessageRecord.State.Cancelled) },
+            all.filter {
+                when (it.state) {
+                    MessageRecord.State.Finished -> it.noticeOpen || it.settingsKept != null
+                    MessageRecord.State.Cancelled -> it.noticeOpen
+                    else -> true
+                }
+            },
             page.settings?.takeIf { it.revision >= (settings?.revision ?: -1) } ?: settings,
             page.revision ?: revision,
             // A read that names no revision said nothing at all.
             if (page.revision == null) paused else page.paused,
+            takenBack,
         )
     }
 

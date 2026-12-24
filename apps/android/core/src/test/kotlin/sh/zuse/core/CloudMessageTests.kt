@@ -304,4 +304,70 @@ class CloudMessageTests {
         // A read that says nothing changes nothing.
         assertEquals(known, known.merged(page("""{"records":[]}""")))
     }
+
+    @Test
+    fun `an unknown or oddly typed optional field never makes a message unreadable`() {
+        val odd = listOf(JsonNull, true.json(), JsonPrimitive(7), "phase-of-the-moon".json(), JsonArray(listOf(JsonPrimitive(1))), obj("why" to "x".json()))
+        val optional = listOf("sessionId", "heldReason", "outcomeCode", "noticeOpen", "canRetry", "position", "queueId", "acceptedAt", "input", "origin", "intent", "settingsKept", "new-field")
+        for (field in optional) for (value in odd) {
+            val sent = obj("messageId" to "m".json(), "state" to "delivered".json(), "attempt" to JsonPrimitive(1), "revision" to JsonPrimitive(1), field to value)
+            val read = CloudConversation().merged(CloudRecords.parse(obj("records" to JsonArray(listOf(sent)), "revision" to JsonPrimitive(1))))
+            assertEquals(MessageRecord.State.Delivered, read.records.singleOrNull()?.state, "$field $value")
+            assertEquals(MessageRecord.State.Delivered, CloudMessages.receipt(200, sent.toString())?.state, "$field $value")
+        }
+    }
+
+    @Test
+    fun `a message that ran on the chat's own settings keeps saying so`() {
+        // The contract's own examples say it, in the receipt and in the record.
+        val replies = fixture("replies").values.filter { it.field("body").field("settingsKept") != JsonNull }
+        assertEquals(listOf<String?>("model-not-offered"), replies.map { CloudMessages.receipt(200, it.field("body").toString())?.settingsKept })
+        val contract = fixture("records").values.fold(CloudConversation()) { known, read -> known.merged(CloudRecords.parse(read)) }
+        assertEquals(setOf("steered-keeping-the-settings"), contract.settingsKept)
+        // Whatever the word, also once it finished; a finished message with nothing to say goes.
+        for (word in listOf("model-not-offered", "phase-of-the-moon")) {
+            val read = page("""{"records":[{"messageId":"a","state":"finished","revision":1},{"messageId":"b","state":"finished","revision":2,"settingsKept":"$word"}],"revision":2}""")
+            val chat = CloudConversation().merged(read)
+            assertEquals(setOf("b"), chat.settingsKept)
+            assertEquals(listOf("b"), chat.records.map { it.messageId })
+            assertFalse(chat.records.single().onItsWay)
+        }
+        assertEquals("That model isn't available. This message ran on the chat's current one.", MessageCodes.settingsKept)
+    }
+
+    @Test
+    fun `what was picked for a message goes when the chat kept its own settings`() {
+        val saved = json("""{"harness":"claude-code","model":"opus"}""")
+        val sent = json("""{"harness":"claude-code","model":"gone"}""")
+        val picked = CloudChatChoices().pick(CloudChatChoices.Field.Model, "gone", "s", "opus")
+        assertEquals("gone", picked.applied(saved, "s").text("model"))
+        assertEquals(picked, picked.drop("other", sent))
+        assertEquals(saved, picked.drop("s", sent).applied(saved, "s"))
+        // Another model picked since stays picked.
+        val since = picked.pick(CloudChatChoices.Field.Model, "haiku", "s", "opus")
+        assertEquals(since, since.drop("s", sent))
+    }
+
+    @Test
+    fun `a message taken back stays off the screen whatever a late read says`() {
+        val read = page("""{"records":[{"messageId":"a","state":"held","intent":"queue","revision":3},{"messageId":"b","state":"held","intent":"queue","revision":3}],"revision":3}""")
+        val chat = CloudConversation().merged(read).takingBack("a")
+        assertEquals(listOf("b"), chat.queue.rows.map { it.messageId })
+        assertEquals(listOf("b"), chat.merged(read).records.map { it.messageId })
+    }
+
+    @Test
+    fun `an answer is what was typed or the chosen options and never empty`() {
+        // As every built-in agent question is sent: marked multiline, with options.
+        val questions = listOf(json("""{"id":"q","question":"Which?","options":["Red","Blue"],"multiline":true}"""))
+        fun labels(answer: String) =
+            CanonicalWorkspace.answerCommand("r", questions, JsonArray(listOf(json(answer)))).array("answers").flatMap { it.array("labels") }.map { it.jsonPrimitive.content }
+        assertEquals(listOf("Blue"), labels("""{"questionIndex":0,"selected":[1]}"""))
+        assertEquals(listOf("Blue"), labels("""{"questionIndex":0,"selected":[1],"other":"  "}"""))
+        assertEquals(listOf("Green"), labels("""{"questionIndex":0,"selected":[1],"other":" Green "}"""))
+        assertEquals(listOf("Green"), labels("""{"questionIndex":0,"selected":[],"other":"Green"}"""))
+        assertFailsWith<ClientException> { labels("""{"questionIndex":0,"selected":[]}""") }
+        assertFailsWith<ClientException> { labels("""{"questionIndex":0,"selected":[],"other":" "}""") }
+        assertFailsWith<ClientException> { CanonicalWorkspace.answerCommand("r", questions, JsonArray(emptyList())) }
+    }
 }

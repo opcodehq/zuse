@@ -50,11 +50,15 @@ class CloudOutboxTests {
     @Volatile private var drops = false
     @Volatile private var refusal: String? = null
     @Volatile private var settings = "null"
+    /** The chat keeps its own settings, for this reason, whatever a message names. */
+    @Volatile private var kept: String? = null
+    /** Every read says a message still waits, as one that left the server before the cancel does. */
+    @Volatile private var late = false
     /** What a history read still carries from before; nothing may come of it. */
     private val stale = """{"messageId":"m9","sessionId":"s","state":"held","heldReason":"turn-running","queueId":"m9","revision":4,"acceptedAt":1,"input":{"text":"stale"}}"""
 
     private fun record(id: String): String {
-        val state = states[id]
+        val state = if (late) "held" else states[id]
         val held =
             when {
                 // Held for a person, though about to run: placed `run`.
@@ -62,8 +66,10 @@ class CloudOutboxTests {
                 state == "held" -> ""","heldReason":"turn-running","intent":"queue""""
                 else -> ""","intent":"run""""
             }
-        return """{"messageId":"$id","sessionId":"s","state":"$state"$held,"queueId":"$id","revision":4,"acceptedAt":1,"input":{"text":${texts[id].orEmpty().json()}}}"""
+        return """{"messageId":"$id","sessionId":"s","state":"$state"$held,"queueId":"$id","revision":4,"acceptedAt":1,"input":{"text":${texts[id].orEmpty().json()}}${keptField()}}"""
     }
+
+    private fun keptField() = kept?.let { ""","settingsKept":"$it"""" }.orEmpty()
 
     private val api =
         object : Dispatcher() {
@@ -86,7 +92,7 @@ class CloudOutboxTests {
                     texts[id] = body.field("content").text("text").orEmpty()
                     if (states.putIfAbsent(id, "accepted") == null) accepted += id
                     if (drops) return out
-                    return MockResponse().setBody("""{"messageId":"$id","state":"${states[id]}","attempt":1,"revision":7}""")
+                    return MockResponse().setBody("""{"messageId":"$id","state":"${states[id]}","attempt":1,"revision":7${keptField()}}""")
                 }
                 if (path.endsWith("/act")) {
                     val id = path.removeSuffix("/act").substringAfterLast("/")
@@ -407,6 +413,52 @@ class CloudOutboxTests {
         until("asks the server") { acts.isNotEmpty() }
         assertEquals(listOf("join-turn m1"), acts.toList())
         assertNull(model.error)
+    }
+
+    @Test
+    fun aWaitingMessageTakenBackIsOffTheScreenWhateverALateReadSays() {
+        states["m1"] = "held"
+        texts["m1"] = "Look at this"
+        late = true
+        open()
+        until("shows the queue") { model.queue.rows.map { it.id } == listOf("m1") }
+        model.rewrite(model.queue.rows.single())
+        until("is a draft again") {
+            val back = model.draft == "Look at this"
+            if (back) assertTrue("still on the screen", model.queue.rows.isEmpty() && model.recordedMessages.isEmpty() && model.sendingMessages.isEmpty())
+            back
+        }
+        repeat(100) {
+            shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(100))
+            Thread.sleep(2)
+            assertTrue("a late read brought it back", model.queue.rows.isEmpty())
+        }
+    }
+
+    @Test
+    fun aMessageThatRanOnTheChatsOwnModelSaysSoAndThePickerShowsThatModel() {
+        settings = """{"settings":{"harness":"claude-code","model":"opus","sandbox":"workspace-write","modelOptions":{}},"revision":3,"fixed":[]}"""
+        open()
+        until("knows the chat's settings") { model.selectedSession?.model == "opus" }
+        // A word this app does not know says the same.
+        for ((index, word) in listOf("model-not-offered", "phase-of-the-moon").withIndex()) {
+            kept = null
+            model.changeModel("claude-code", "gone")
+            until("shows the pick") { model.selectedSession?.model == "gone" }
+            kept = word
+            send("Look at this too")
+            until("sends it") { accepted.size == index + 1 && saved().outbox.isEmpty() }
+            assertEquals("gone", WireJson.parseToJsonElement(bodies.last()).field("settings").text("model"))
+            until("the picker shows the chat's own") { model.selectedSession?.model == "opus" }
+            val id = accepted.last()
+            until("says so") { model.noteUnder(id) == "That model isn't available. This message ran on the chat's current one." }
+            // Still once it finished.
+            states[id] = "finished"
+            until("is finished") { model.recordedMessages.isEmpty() }
+            assertNotNull(model.noteUnder(id))
+            assertNull(model.noteUnder("another"))
+            assertNull(model.error)
+        }
     }
 
     @Test

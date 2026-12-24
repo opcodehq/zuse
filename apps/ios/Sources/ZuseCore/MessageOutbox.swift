@@ -196,9 +196,11 @@ public actor MessageOutbox {
     /// The chat's rows are not what they were.
     case changed(sessionID: String)
     /// A message is a draft again: taken back to be written again, or refused.
-    case givenBack(sessionID: String, text: String, attachments: [JSONValue])
+    case givenBack(sessionID: String, messageID: String, text: String, attachments: [JSONValue])
     /// The server has a message: its records say more.
     case receipt(sessionID: String)
+    /// The chat kept its own settings instead of those a message named, which are these.
+    case settingsKept(sessionID: String, sent: JSONValue)
   }
   /// One request; nil when there was no answer.
   public typealias Transport =
@@ -333,6 +335,11 @@ public actor MessageOutbox {
       }
       // Taken; a row the person took back while this was out stays, to ask for the cancel.
       let taken = await change(row) { $0.cancelling == nil ? nil : $0 }
+      if taken, receipt.settingsKept != nil,
+        let body = try? JSONDecoder().decode(JSONValue.self, from: Data(row.body.utf8))
+      {
+        await notify(.settingsKept(sessionID: row.sessionID, sent: body["settings"]))
+      }
       if taken { await notify(.receipt(sessionID: row.sessionID)) }
       return taken
     case .refusal(let refusal) where row.cancelling != nil:
@@ -378,7 +385,9 @@ public actor MessageOutbox {
       guard let was else { return true }
       if giveBack, was.cancelling != .discard {
         await notify(
-          .givenBack(sessionID: row.sessionID, text: row.text, attachments: row.attachments))
+          .givenBack(
+            sessionID: row.sessionID, messageID: row.messageID, text: row.text,
+            attachments: row.attachments))
       }
       await notify(.changed(sessionID: row.sessionID))
       return true

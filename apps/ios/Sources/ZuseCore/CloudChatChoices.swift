@@ -55,6 +55,16 @@ public struct CloudChatChoices: Codable, Equatable, Sendable {
     picks[chat] = nil
     levels?[chat] = nil
   }
+  /// The chat kept its own settings when a message named `sent`: what was picked for that message
+  /// goes, so the chat shows what it runs with. False when another agent or model was picked since.
+  public mutating func drop(_ sent: JSONValue, chat: String) -> Bool {
+    let agent = [Field.harness, .model].compactMap { field in
+      picks[chat]?[field.rawValue].map { (field.rawValue, $0.value) }
+    }
+    guard !agent.isEmpty, agent.allSatisfy({ sent[$0.0].string == $0.1 }) else { return false }
+    forget(chat: chat)
+    return true
+  }
   /// A session added to a chat starts with what is picked there.
   public mutating func inherit(from chat: String, to session: String) {
     if let chosen = picks[chat] { picks[session] = chosen }

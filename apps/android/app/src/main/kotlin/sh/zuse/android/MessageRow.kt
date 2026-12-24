@@ -480,6 +480,18 @@ private fun UserMessage(message: Message, onAttachment: (JsonElement) -> Unit) {
     }
 }
 
+/** One quiet line under a message you sent. */
+@Composable
+fun MessageNote(text: String) {
+    Text(
+        text,
+        Modifier.fillMaxWidth().padding(start = 48.dp, end = 4.dp),
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        textAlign = androidx.compose.ui.text.style.TextAlign.End,
+    )
+}
+
 /** How many of a count, with thousands separated. */
 private fun count(value: Long?) = java.text.NumberFormat.getIntegerInstance().format(value ?: 0)
 
@@ -491,6 +503,8 @@ fun MessageRow(
     onRespond: (suspend (String) -> Unit)? = null,
     uiDraft: Map<String, JsonElement> = emptyMap(),
     onUiDraftChange: ((String, JsonElement) -> Unit)? = null,
+    /** Said under a message you sent. */
+    note: String? = null,
 ) {
     val content = message.content
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
@@ -504,7 +518,10 @@ fun MessageRow(
                     savedDraft = uiDraft,
                     onDraftChange = onUiDraftChange,
                 )
-            TranscriptTimeline.startsTurn(message) -> UserMessage(message, onAttachment)
+            TranscriptTimeline.startsTurn(message) -> {
+                UserMessage(message, onAttachment)
+                note?.let { MessageNote(it) }
+            }
             message.kind == "error" ->
                 ErrorNotice(content.text("message") ?: content.text("text") ?: "The agent ran into an error.")
             message.kind == "interrupted" -> QuietLabel(ZuseIcons.Stop, "Stopped")
@@ -765,16 +782,17 @@ fun InteractionBar(workspace: WorkspaceViewModel) {
                                 id,
                                 JsonArray(
                                     questions.indices.map { index ->
+                                        // What was typed is the answer, whatever was tapped.
+                                        val typed = other[index]?.trim().orEmpty()
                                         obj(
                                             "questionIndex" to index.json(),
                                             "selected" to
                                                 JsonArray(
-                                                    selected[index].orEmpty().sorted().map {
+                                                    selected[index].orEmpty().sorted().filter { typed.isEmpty() }.map {
                                                         it.json()
                                                     }
                                                 ),
-                                            "other" to
-                                                other[index]?.takeIf { it.isNotBlank() }?.json(),
+                                            "other" to typed.takeIf { it.isNotEmpty() }?.json(),
                                         )
                                     }
                                 ),

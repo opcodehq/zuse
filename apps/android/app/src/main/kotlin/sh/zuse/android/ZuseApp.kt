@@ -1387,6 +1387,7 @@ private fun LiveConversation(workspace: WorkspaceViewModel, session: Session) {
                                 LaunchMessage(it.text.ifBlank { if (it.files == 1) "1 file" else "${it.files} files" })
                                 // Only a person can let it go on: never just the thinking indicator.
                                 it.personNotice?.let { notice -> SupportDetail(notice) }
+                                workspace.noteUnder(it.messageId)?.let { note -> MessageNote(note) }
                             }
                         }
                         // The first message went with the request; it shows until the chat has it.
@@ -1456,6 +1457,7 @@ private fun LiveConversation(workspace: WorkspaceViewModel, session: Session) {
                             onUiDraftChange = { name, value ->
                                 workspace.updateUiDraft(message, name, value)
                             },
+                            note = workspace.noteUnder(message.content.text("_entryId") ?: message.id),
                         )
                     }
                     if (hasEarlier)

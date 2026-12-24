@@ -145,6 +145,10 @@ private struct UserMessageView: View {
         .opacity(user.sending ? 0.6 : 1)
         .accessibilityValue(user.sending ? "Sending" : "")
       }
+      if let note = user.note {
+        Text(note).font(.system(size: TextSize.meta)).foregroundStyle(.secondary)
+          .multilineTextAlignment(.trailing)
+      }
     }
     .frame(maxWidth: .infinity, alignment: .trailing)
     .padding(.leading, 56)
