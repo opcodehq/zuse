@@ -276,6 +276,9 @@ mod tests {
             state
         });
         for (turn, last, mark, at_work) in [
+            // Its message is accepted, and no computer has started it yet.
+            (Some("starting"), None, ThreadMark::Working, true),
+            (Some("starting"), Some("failed"), ThreadMark::Working, true),
             (Some("running"), None, ThreadMark::Working, true),
             (Some("waiting-input"), None, ThreadMark::NeedsYou, true),
             (None, None, ThreadMark::Done, false),
