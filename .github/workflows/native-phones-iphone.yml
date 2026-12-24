@@ -42,12 +42,12 @@ jobs:
     timeout-minutes: 180
     env:
       # The code under test, without anything of this branch.
-      CODE: 055682a576e03bf29afe390898486c4b03e96468
+      CODE: 21b29e2bf5f8113898f895b613b3513e6dfa9c40
       PRIVATE: ${{ github.workspace }}/private
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 055682a576e03bf29afe390898486c4b03e96468
+          ref: 21b29e2bf5f8113898f895b613b3513e6dfa9c40
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
@@ -61,13 +61,15 @@ jobs:
           xcodebuild -quiet -project apps/ios/Zuse.xcodeproj -scheme Zuse
           -sdk iphonesimulator -destination 'generic/platform=iOS Simulator'
           -derivedDataPath apps/ios/DerivedData ONLY_ACTIVE_ARCH=NO ARCHS=x86_64 CODE_SIGNING_ALLOWED=NO build
-      - name: The two new Mac tests
+      - name: The four new Mac tests
         if: ${{ !cancelled() }}
         run: >-
           xcodebuild -project apps/ios/Zuse.xcodeproj -scheme ZuseMac
           -destination 'platform=macOS' -derivedDataPath apps/ios/DerivedData
           -only-testing:ZuseMacModelTests/CloudOutboxTests/testADeletedChatSaysSoByItself
           -only-testing:ZuseMacModelTests/CloudOutboxTests/testNothingThinksWhileAMessageWaitsForAPerson
+          -only-testing:ZuseMacModelTests/CloudOutboxTests/testTheModelIsChosenWhileTheComputerSleeps
+          -only-testing:ZuseMacModelTests/CloudOutboxTests/testModelsThatCannotBeListedSaySoAndAreAskedForAgain
           CODE_SIGNING_ALLOWED=NO test
       - name: Add the walk and build it
         id: walk
