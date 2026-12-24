@@ -5311,8 +5311,7 @@ impl DocHost {
         }
     }
 
-    /// Private authority metadata is retained outside the replicated document.
-    /// A late Stop is bound to one Run and must never retarget a later message.
+    /// Kept like a Stop's target below: outside the replicated document.
     pub(crate) fn place_cloud_command(
         &self,
         chat: &str,
@@ -5321,6 +5320,8 @@ impl DocHost {
     ) -> Result<(), EngineError> {
         Ok(self.inner.store.place_cloud_command(chat, command, place)?)
     }
+    /// Private authority metadata is retained outside the replicated document.
+    /// A late Stop is bound to one Run and must never retarget a later message.
     pub(crate) fn bind_cloud_interrupt(
         &self,
         chat: &str,
