@@ -3,6 +3,17 @@
 //! Jobs survive missed in-process hints; no object or identity HTTP holds SQL locks.
 use super::*;
 use zuse_protocol::session_commands::SessionCommandPayload;
+/// The message a conversation looks at next, while `code` holds it and no
+/// person does.
+async fn held_message(
+    conn: &mut sqlx::PgConnection,
+    workspace: &str,
+    session: &str,
+    code: &str,
+) -> Result<Option<Value>, ApiError> {
+    Ok(sqlx::query_scalar(&format!("SELECT to_jsonb(q) FROM zuse_rust_task_command_queue q WHERE q.workspace_id=$1 AND q.session_id=$2 AND q.queue_id=({}) AND $3=q.held_reason AND NOT {}", *super::super::messages::FRONT, leftovers::PERSON_HOLDS))
+        .bind(workspace).bind(session).bind(code).fetch_optional(conn).await?)
+}
 impl RuntimeControl {
     pub(in crate::runtime) async fn enqueue_task_drain_tx(
         &self,
@@ -159,20 +170,48 @@ impl RuntimeControl {
         self.run_task_drain_job(job, now).await
     }
     async fn run_task_drain_job(&self, job: Value, now: i64) -> Result<bool, ApiError> {
-        let result = self.promote_next(&job, now).await;
-        if let Err(error) = result {
-            super::super::messages::transitions::hold_first_tx(
-                &mut *self.pool.acquire().await?,
-                required(&job, "workspace_id")?,
-                required(&job, "session_id")?,
-                Some(error.code),
-                now,
-            )
-            .await?;
-            sqlx::query("UPDATE zuse_rust_task_command_drains SET next_attempt_at=$4,last_error=$5 WHERE workspace_id=$1 AND session_id=$2 AND revision=$3").bind(required(&job,"workspace_id")?).bind(required(&job,"session_id")?).bind(job["revision"].as_i64().unwrap_or(0)).bind(now+30_000).bind(super::super::messages::held::queue_error(error.code)).execute(&self.pool).await?;
-            return Ok(true);
+        if let Err(refused) = self.promote_next(&job, now).await {
+            self.not_sent(&job, refused.code, now).await?;
         }
         Ok(true)
+    }
+    /// The conversation's first waiting message could not be sent: `code`
+    /// holds it, and the job tries again. A code a person can do something
+    /// about is shown and holds it for as long as that takes. Any other is the
+    /// server's own trouble: it is logged each time, and a message it holds
+    /// for [`leftovers::GIVES_UP_MS`] ends as not started, with Retry.
+    async fn not_sent(&self, job: &Value, code: &'static str, now: i64) -> Result<(), ApiError> {
+        use super::super::messages::{held, reference, transitions};
+        let (id, session) = (required(job, "workspace_id")?, required(job, "session_id")?);
+        let mut conn = self.pool.acquire().await?;
+        transitions::hold_first_tx(&mut conn, id, session, Some(code), now).await?;
+        sqlx::query("UPDATE zuse_rust_task_command_drains SET next_attempt_at=$4,last_error=$5 WHERE workspace_id=$1 AND session_id=$2 AND revision=$3").bind(id).bind(session).bind(job["revision"].as_i64().unwrap_or(0)).bind(now+30_000).bind(held::queue_error(code)).execute(&mut *conn).await?;
+        if held::listed(code) {
+            return Ok(());
+        }
+        let Some(message) = held_message(&mut conn, id, session, code).await? else {
+            return Ok(());
+        };
+        drop(conn);
+        let message_id = required(&message, "message_id")?;
+        let since = message["updated_at"].as_i64().unwrap_or(now);
+        tracing::warn!(workspace = %id, session = %session, message_id = %message_id, "ref" = %reference(message_id), code, waited_ms = now - since, "Message can't be sent, trying again");
+        if since > now - leftovers::GIVES_UP_MS {
+            return Ok(());
+        }
+        let mut tx = self.pool.begin().await?;
+        let (row, _, _) = locked_workspace_with(&mut tx, id, WorkspaceLock::Command).await?;
+        // Sent, edited or held for something else since: it goes on as that.
+        if held_message(&mut tx, id, session, code).await?.as_ref() != Some(&message) {
+            return Ok(());
+        }
+        self.gives_up_tx(&mut tx, &row, session, &message, now)
+            .await?;
+        self.enqueue_task_drain_tx(&mut tx, &row, session, now)
+            .await?;
+        tx.commit().await?;
+        self.notify_task_drain();
+        Ok(())
     }
     /// Immediate best effort dispatch is bounded independently of provider work.
     /// Losing a process or semaphore slot leaves the committed job for workers.

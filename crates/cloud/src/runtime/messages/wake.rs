@@ -537,7 +537,7 @@ mod tests {
         );
         assert_eq!(
             held::reason(Wake::GaveUp(UNAVAILABLE).held().unwrap()),
-            zuse_protocol::messages::held::COMPUTER_NEEDS_ATTENTION
+            Some(zuse_protocol::messages::held::COMPUTER_NEEDS_ATTENTION)
         );
         assert_eq!(
             held::queue_error(Wake::GaveUp(UNAVAILABLE).held().unwrap()),
@@ -546,7 +546,7 @@ mod tests {
         );
         assert_eq!(
             held::reason(Wake::Refused(NO_PLAN).held().unwrap()),
-            zuse_protocol::messages::held::PLAN_OR_CREDITS_NEEDED
+            Some(zuse_protocol::messages::held::PLAN_OR_CREDITS_NEEDED)
         );
         assert_eq!(
             Wake::Failed(UNAVAILABLE).reply().unwrap(),

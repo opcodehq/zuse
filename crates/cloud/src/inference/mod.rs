@@ -63,9 +63,35 @@ pub struct Inference {
     /// Serves the models an account's plan covers ([`route`]).
     plan: Option<Arc<dyn PlanUpstream>>,
 }
+/// The models this service pays for: on credits, and the plan that covers some
+/// of them. A process that takes, prepares or starts a message decides with
+/// them whether it may run, so [`crate::runtime::RuntimeControl::open`] asks
+/// for them, and every such process reads the same settings (`models.env`,
+/// `infra/cloud/single-host/compose.yaml`). A process without them refuses
+/// each message of a chat on credits that it is the first to look at.
+#[derive(Clone, Default)]
+pub struct Models {
+    pub credits: Option<Arc<Inference>>,
+    pub plan: Option<Arc<crate::boundless::BoundlessControl>>,
+}
+impl Models {
+    pub fn from_env(pool: sqlx::PgPool) -> anyhow::Result<Self> {
+        let plan = crate::boundless::BoundlessControl::from_env(pool)?.map(Arc::new);
+        let mut credits = Inference::from_env()?;
+        // Plan-covered models of accounts with the add-on run on the plan;
+        // every other request stays on credits.
+        if let Some(plan) = &plan {
+            credits = credits.map(|credits| credits.with_plan(plan.clone()));
+        }
+        Ok(Self {
+            credits: credits.map(Arc::new),
+            plan,
+        })
+    }
+}
 impl Inference {
     /// No config files or credentials are written. Missing key disables the feature.
-    pub fn from_env() -> anyhow::Result<Option<Self>> {
+    fn from_env() -> anyhow::Result<Option<Self>> {
         let Some(key) = std::env::var("EXPLABS_API_KEY")
             .ok()
             .filter(|k| !k.is_empty())
@@ -744,9 +770,20 @@ impl Store {
     pub(super) fn inference_pool(&self) -> &sqlx::PgPool {
         self.inference_writer.as_ref().unwrap_or(&self.pool)
     }
-    pub fn with_inference(mut self, inference: Inference, writer: sqlx::PgPool) -> Self {
-        self.inference_writer = Some(writer);
-        self.inference = Some(Arc::new(inference));
+    pub fn with_models(mut self, models: &Models, writer: sqlx::PgPool) -> Self {
+        self.boundless = models.plan.clone();
+        if let Some(credits) = &models.credits {
+            self.inference_writer = Some(writer);
+            self.inference = Some(credits.clone());
+        }
         self
+    }
+    #[cfg(test)]
+    pub(crate) fn with_inference(self, inference: Inference, writer: sqlx::PgPool) -> Self {
+        let models = Models {
+            credits: Some(Arc::new(inference)),
+            plan: None,
+        };
+        self.with_models(&models, writer)
     }
 }

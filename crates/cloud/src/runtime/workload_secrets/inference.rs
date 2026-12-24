@@ -37,14 +37,18 @@ fn rejected_grant() -> ApiError {
 }
 
 impl RuntimeControl {
+    /// What the relay of model requests works on, in the process that serves
+    /// the computers' connections.
     pub fn configure_managed_inference(&self, store: &crate::store::Store) -> anyhow::Result<()> {
         if let Some(inference) = &store.inference {
             self.inference_store
                 .set(store.clone())
                 .map_err(|_| anyhow::anyhow!("managed inference already configured"))?;
-            self.inference
-                .set(inference.clone())
-                .map_err(|_| anyhow::anyhow!("managed inference already configured"))?;
+            let known = self.inference.get_or_init(|| inference.clone());
+            anyhow::ensure!(
+                std::sync::Arc::ptr_eq(known, inference),
+                "managed inference already configured"
+            );
         }
         Ok(())
     }

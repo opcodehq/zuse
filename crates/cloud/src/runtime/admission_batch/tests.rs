@@ -549,6 +549,7 @@ mod chat_handoff;
 mod harness_updates;
 mod intern_reports;
 mod intern_sends;
+mod models;
 mod runtime_updates;
 mod runtime_wait_queue;
 mod self_started;

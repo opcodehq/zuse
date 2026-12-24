@@ -123,7 +123,8 @@ pub(in crate::runtime) async fn note_tx(
 }
 
 /// A message waits for `cause` (a stored code, `held.rs`), or no longer
-/// does. The row carries the reason a person is shown for it.
+/// does. The row carries the reason a person is shown for it, or the code
+/// itself when there is none.
 pub(in crate::runtime) async fn hold_tx(
     conn: &mut sqlx::PgConnection,
     workspace: &str,
@@ -140,7 +141,7 @@ pub(in crate::runtime) async fn hold_tx(
         workspace,
         of,
         Event::Held,
-        Some(held::reason(cause)),
+        Some(held::reason(cause).unwrap_or(cause)),
         None,
         detail,
         now,
@@ -349,7 +350,7 @@ mod tests {
     #[test]
     fn a_message_held_for_the_plan_is_of_class_plan() {
         for refused in ["cloud_entitlement_required", "workspace_plan_required"] {
-            let shown = held::reason(refused);
+            let shown = held::reason(refused).unwrap();
             assert_eq!(shown, reasons::PLAN_OR_CREDITS_NEEDED);
             assert_eq!(
                 code::lookup(shown).map(|code| code.class),
