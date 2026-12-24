@@ -15,8 +15,8 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 20
     env:
-      BUILD_RUN: "51514244419"
-      BUILD_COMMIT: "117276b00d831858147aaa8d5c2a09b645aa3df4"
+      BUILD_RUN: "51527277516"
+      BUILD_COMMIT: "ac536fc8c34fa0299d28a2378c7e3f3e3eac00cd"
       APP: /Applications/Zuse Preview.app
     steps:
       - name: The package comes from the expected build
@@ -109,4 +109,11 @@ jobs:
         with:
           name: open-check
           path: evidence
+          retention-days: 14
+      # The exact disk image checked above, without the other archives.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Zuse-Preview-for-Mac
+          path: download/*.dmg
+          if-no-files-found: error
           retention-days: 14
