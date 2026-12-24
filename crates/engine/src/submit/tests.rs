@@ -65,6 +65,7 @@ impl Fake {
             attempt: 1,
             revision: 1,
             reference: None,
+            settings_kept: None,
         })
     }
     fn take(&self, id: &str) {
