@@ -573,3 +573,51 @@ pub(super) fn click_a_questions_option(gate: &mut Gate) -> Result<(), String> {
         )
     })
 }
+
+/// Flow 25: Stop while the built-in agent runs a command, then a message in
+/// the same chat. The model refuses a history whose call has no result, as the
+/// real ones do, so the chat only goes on if the cut-off call got one.
+pub(super) fn message_after_stop(gate: &mut Gate) -> Result<(), String> {
+    on_chat(gate, Some(TEXT_ONLY_MODEL), |gate, _| {
+        const COMMAND: &str = "sleep 600";
+        let first = format!("stopped{}", team_intern::nonce());
+        let how = gate.send(&format!(
+            "{first}: Run the shell command `{COMMAND}` and then reply with the single word: slept."
+        ))?;
+        gate.note(format!("asked for a long task: {how}"));
+        gate.running(COMMAND)?;
+        let shell = gate.shell.clone();
+        gate.cx.update(|_, cx| {
+            let composer = shell.read(cx).conversation_composer(cx);
+            composer.update(cx, |composer, cx| composer.interrupt_selected(cx));
+        });
+        gate.note("pressed Stop");
+        gate.wait_beside_outcome(
+            "the working line is gone soon after Stop",
+            // Shorter than the 15 s the line may wait for a reply: the turn
+            // before this one has just finished, and must not hold it up.
+            Duration::from_secs(3),
+            |gate| match gate.screen() {
+                screen if !screen.working() => Ok(()),
+                screen => Err(screen.brief()),
+            },
+        )?;
+        let before = gate.prompts(&first)?.0;
+        for word in ["onwards", "again"] {
+            let tag = format!("after{}", team_intern::nonce());
+            gate.ask_word(&tag, word, "a message after Stop gets its reply")?;
+            let (requests, _) = gate.prompts(&tag)?;
+            gate.expect(
+                "the message after Stop went to the model once",
+                requests == 1,
+                format!("{requests} requests"),
+            )?;
+        }
+        let again = gate.prompts(&first)?.0;
+        gate.expect(
+            "the stopped message did not run again",
+            again == before,
+            format!("{before} requests, then {again}"),
+        )
+    })
+}

@@ -1014,3 +1014,8 @@ fn flow_24_intern_threads_on_two_models(cx: &mut TestAppContext) {
         everyday::intern_threads_on_two_models,
     );
 }
+
+#[gpui::test]
+fn flow_25_message_after_stop(cx: &mut TestAppContext) {
+    run("25 A message after Stop", cx, faults::message_after_stop);
+}

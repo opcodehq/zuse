@@ -161,12 +161,15 @@ class Handler(BaseHTTPRequestHandler):
         """The hosted models' upstream: a Responses stream, or the fault set
         through `/fixture/model-fault` for the next turns' requests."""
         # `answers`: what the tool calls since the last message returned.
-        texts, images, answers = [], 0, []
+        texts, images, answers, open_calls = [], 0, [], set()
         for item in body["input"] if isinstance(body["input"], list) else [{"content": body["input"], "role": "user"}]:
             blocks = item.get("content") or []
             blocks = [{"text": blocks}] if isinstance(blocks, str) else blocks
             images += sum(block.get("type") == "input_image" for block in blocks)
+            if item.get("type") == "function_call":
+                open_calls.add(item["call_id"])
             if item.get("type") == "function_call_output":
+                open_calls.discard(item["call_id"])
                 output = item["output"]
                 answers.append(output if isinstance(output, str)
                                else "\n".join(block.get("text", "") for block in output))
@@ -183,6 +186,10 @@ class Handler(BaseHTTPRequestHandler):
                 fault["left"] -= 1
             server.record(service="credit-model", prompt=prompt, model=body["model"], images=images,
                           turn=turn, fault=mode)
+        if open_calls:
+            # As the real providers do: a call without its result is refused.
+            return self.answer(400, {"error": {"type": "invalid_request_error",
+                                               "message": "No tool output found for function call"}})
         if mode == "unavailable":
             return self.answer(502, {"error": {"code": "upstream_error", "message": "scripted failure"}})
         if mode == "stall":
@@ -214,6 +221,9 @@ class Handler(BaseHTTPRequestHandler):
                 reply += f" I read {images} attached image{'s' if images != 1 else ''}."
             if turn and "question tool" in prompt and not answers:
                 return self.model_question(body)
+            command = re.search(r"Run the shell command `([^`]+)`", prompt)
+            if turn and command and not answers:
+                return self.model_call(body, "exec_command", {"command": command[1], "yield_time_ms": 30000})
             if answers:
                 reply = f"You answered: {answers[-1]}"
             message = {"id": f"msg_{uuid4().hex}", "type": "message", "role": "assistant", "status": "completed",
@@ -239,10 +249,13 @@ class Handler(BaseHTTPRequestHandler):
 
     def model_question(self, body):
         """The model asks the person a question with options."""
+        self.model_call(body, "request_user_input",
+                        {"question": "Where should I start?", "options": ["The tests", "The docs"]})
+
+    def model_call(self, body, tool, arguments):
+        """The model calls `tool`."""
         call = {"id": f"fc_{uuid4().hex}", "type": "function_call", "call_id": f"call_{uuid4().hex}",
-                "name": "request_user_input", "status": "completed",
-                "arguments": json.dumps({"question": "Where should I start?",
-                                         "options": ["The tests", "The docs"]})}
+                "name": tool, "status": "completed", "arguments": json.dumps(arguments)}
         answer = {"id": f"resp_{uuid4().hex}", "status": "completed", "model": body["model"], "output": [call],
                   "usage": {"input_tokens": 10, "output_tokens": 5, "total_tokens": 15}}
         self.model_events(
