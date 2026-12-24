@@ -144,7 +144,7 @@ impl Harness for Agent {
                     Some(message) = steering.recv() => message,
                 };
                 prompts.lock().unwrap().push(message.prompt.clone());
-                if message.prompt != SILENT {
+                if !message.prompt.contains(SILENT) {
                     say(AgentEvent::Steered {
                         assistant_message_id: None,
                         next_assistant_message_id: None,
@@ -435,6 +435,25 @@ async fn a_stop_ends_a_message_a_running_agent_has_not_taken_up() {
     rig.send("message-3", "next").await;
     assert_eq!(rig.ended("message-3").await, State::Completed);
     assert_eq!(rig.prompts(), [STAYS, SILENT, "next"]);
+    rig.core.shutdown().await;
+}
+
+/// The same for a message that runs again after its first attempt was cut
+/// off: its agent reads more than the person wrote.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_ends_a_rerun_a_running_agent_has_not_taken_up() {
+    let rig = Rig::with_a_warm_agent().await;
+    let again = zuse_protocol::cloud_task_commands::mark_cut_off(SILENT);
+    rig.send("message-2", &again).await;
+    rig.stop_once("message-2", |rig| rig.prompts().len() == 2)
+        .await;
+    assert_eq!(rig.ended("message-2").await, State::Cancelled);
+    assert_eq!(rig.told(), 1, "the agent was told to stop");
+    let prompt = &rig.prompts()[1];
+    assert!(
+        prompt.contains("interrupted before it finished"),
+        "{prompt}"
+    );
     rig.core.shutdown().await;
 }
 
