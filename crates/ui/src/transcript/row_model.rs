@@ -456,6 +456,9 @@ pub(super) struct ToolArrival {
 /// Everything one update reads.
 pub(super) struct RowSource<'a> {
     pub(super) entries: &'a [SessionMessageEntry],
+    /// Messages that ended without running, in send order. Each stands after
+    /// every entry that was there when it was sent.
+    pub(super) unrun: &'a [&'a SessionMessageEntry],
     /// Unconfirmed echoes, in send order. Shown after the entries.
     pub(super) echoes: &'a [SessionMessageEntry],
     pub(super) prepared: Option<&'a PreparedTranscript>,
@@ -808,13 +811,16 @@ impl RowModel {
             .then(|| crate::composer::pending_input_request(source.entries))
             .flatten()
             .map(|(request_id, _)| request_id);
+        let mut shown: Vec<(&SessionMessageEntry, bool)> =
+            source.entries.iter().map(|entry| (entry, false)).collect();
+        for entry in source.unrun {
+            let before = |(it, _): &(&SessionMessageEntry, bool)| it.created_at <= entry.created_at;
+            let at = shown.iter().rposition(before).map_or(0, |at| at + 1);
+            shown.insert(at, (*entry, false));
+        }
+        shown.extend(echoes.map(|echo| (echo, true)));
         let mut rows = Vec::new();
-        for (entry, pending) in source
-            .entries
-            .iter()
-            .map(|entry| (entry, false))
-            .chain(echoes.map(|echo| (echo, true)))
-        {
+        for (entry, pending) in shown {
             let prepared = source
                 .prepared
                 .filter(|_| !pending)
@@ -881,10 +887,13 @@ impl RowModel {
             rows.extend(entry_rows);
         }
         // Departed entries leave the cache once it outgrows the transcript.
-        if self.cache.entries.len() > source.entries.len() + source.echoes.len() {
+        if self.cache.entries.len()
+            > source.entries.len() + source.unrun.len() + source.echoes.len()
+        {
             let shown: HashSet<&str> = source
                 .entries
                 .iter()
+                .chain(source.unrun.iter().copied())
                 .chain(source.echoes)
                 .map(|e| e.id.as_str())
                 .collect();
@@ -926,6 +935,7 @@ mod tests {
     fn apply(model: &mut RowModel, frame: Frame) -> RowChange {
         model.update(RowSource {
             entries: frame.entries,
+            unrun: &[],
             echoes: frame.echoes,
             prepared: frame.prepared,
             baseline: frame.baseline,
@@ -1083,6 +1093,7 @@ mod tests {
         let mut model = RowModel::default();
         model.update(RowSource {
             entries,
+            unrun: &[],
             echoes: &[],
             prepared: None,
             baseline: None,
@@ -1264,6 +1275,7 @@ mod tests {
             let mut coordinator = RowModel::default();
             coordinator.update(RowSource {
                 entries: &entries,
+                unrun: &[],
                 echoes: &[],
                 prepared: None,
                 baseline: Some(&baseline(&entries)),
@@ -1304,6 +1316,7 @@ mod tests {
                 let mut model = RowModel::default();
                 model.update(RowSource {
                     entries: &entries,
+                    unrun: &[],
                     echoes: &[],
                     prepared,
                     baseline: None,
@@ -1339,6 +1352,7 @@ mod tests {
             let mut model = RowModel::default();
             model.update(RowSource {
                 entries: &entries,
+                unrun: &[],
                 echoes: &[],
                 prepared: None,
                 baseline: None,

@@ -304,8 +304,8 @@ fn current<'a>(
 /// started           Agent working…         (busy)
 /// started, waiting  Agent needs your input
 /// accepted          Waiting for agent…     (busy)
-/// held, to run      the shared table's words for what it waits for (busy);
-///                   nothing when a person is needed: the notice says why
+/// held, to run      Waiting for agent…     (busy), never what its computer
+///                   does; nothing when a person is needed: the notice says why
 /// held, to wait     nothing: it is a row of the queue list
 /// any ended state   nothing: one that ended badly has its own row
 /// ```
@@ -313,19 +313,12 @@ pub(crate) fn activity(
     records: &[MessageRecord],
     messages: &[SessionMessageEntry],
 ) -> Option<(&'static str, bool)> {
-    use MessageState::{Delivered, Held, Started};
+    use MessageState::{Delivered, Started};
     let record = current(records, messages)?;
     Some(match record.state {
         Delivered => ("Starting agent turn…", true),
         Started if record.waiting_for_person => ("Agent needs your input", false),
         Started => ("Agent working…", true),
-        Held => {
-            let listed = record.held_reason.as_deref().and_then(code::lookup);
-            (
-                listed.map_or("Waiting for agent…", |listed| listed.text),
-                true,
-            )
-        }
         _ => ("Waiting for agent…", true),
     })
 }

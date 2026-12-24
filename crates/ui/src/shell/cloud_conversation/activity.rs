@@ -199,11 +199,13 @@ mod status_line_tests {
         let waiting = Report {
             label: NEEDS_INPUT.into(),
             busy: false,
+            since: None,
         };
         assert_eq!(status_line(None, Some(&waiting)), None);
         let issue = Report {
             label: "Agent access expired".into(),
             busy: false,
+            since: None,
         };
         assert_eq!(
             status_line(None, Some(&issue)),

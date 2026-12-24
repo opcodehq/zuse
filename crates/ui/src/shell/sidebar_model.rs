@@ -112,6 +112,11 @@ pub(crate) struct CloudRow {
     pub branch: Option<String>,
     pub created_at: i64,
     pub updated_at: Option<i64>,
+    /// When its last message was sent or answered; servers before the field
+    /// leave it out.
+    pub last_message_at: Option<i64>,
+    /// Its turn as the server's list has it: `running` or `waiting-input`.
+    pub turn: Option<String>,
     pub raw: Value,
 }
 
@@ -143,6 +148,8 @@ impl CloudRow {
                 .find_map(|key| raw[key].as_str().map(str::trim).map(str::to_owned)),
             created_at: raw["createdAt"].as_i64().unwrap_or_default(),
             updated_at: raw["updatedAt"].as_i64(),
+            last_message_at: raw["lastMessageAt"].as_i64(),
+            turn: text("turn"),
             workspace,
             raw: raw.clone(),
         })
@@ -193,7 +200,9 @@ impl CloudRow {
 
     /// When it last changed, for its age.
     pub(crate) fn updated(&self) -> i64 {
-        self.updated_at.unwrap_or(self.created_at)
+        self.last_message_at
+            .or(self.updated_at)
+            .unwrap_or(self.created_at)
     }
 
     /// The time it sorts by, in epoch milliseconds.
@@ -210,7 +219,8 @@ impl CloudRow {
     /// mid-turn spins, a turn waiting on the user asks for input, a turn
     /// that finished out of sight reads done until the chat is opened, and
     /// a computer seen online is idle even while the listed row still reads
-    /// starting.
+    /// starting. A chat no conversation here follows (the app was just
+    /// opened) shows the turn the list says it has.
     pub(crate) fn status(&self, activity: &crate::state::CloudChatActivity) -> ChatIndicator {
         let live = activity.live.unwrap_or_default();
         let settled = if activity.unseen {
@@ -222,6 +232,8 @@ impl CloudRow {
             _ if live.working => ChatIndicator::Working,
             _ if live.awaiting_input => ChatIndicator::AwaitingInput,
             _ if live.online => settled,
+            _ if self.turn.as_deref() == Some("running") => ChatIndicator::Working,
+            _ if self.turn.as_deref() == Some("waiting-input") => ChatIndicator::AwaitingInput,
             Some("ready" | "paused" | "pausing" | "archived") => settled,
             Some("failed" | "error" | "blocked") => ChatIndicator::Errored,
             _ => ChatIndicator::Working,
@@ -867,6 +879,41 @@ mod tests {
 
     fn keys(rows: &[RowId]) -> Vec<String> {
         rows.iter().map(RowId::key).collect()
+    }
+
+    /// The app was closed and opened again while a turn ran: no conversation
+    /// follows the chat, so its row shows what the list says of it.
+    #[test]
+    fn a_cloud_row_shows_its_listed_turn_and_last_message() {
+        let row = |turn: Option<&str>| {
+            let mut raw = serde_json::json!({"workspaceId":"w","state":"ready",
+                "createdAt":1,"updatedAt":2,"lastMessageAt":9});
+            if let Some(turn) = turn {
+                raw["turn"] = serde_json::json!(turn);
+            }
+            CloudRow::parse(&raw).unwrap()
+        };
+        let closed = crate::state::CloudChatActivity::default();
+        assert_eq!(row(Some("running")).status(&closed), ChatIndicator::Working);
+        assert_eq!(
+            row(Some("waiting-input")).status(&closed),
+            ChatIndicator::AwaitingInput
+        );
+        assert_eq!(row(None).status(&closed), ChatIndicator::Idle);
+        assert_eq!(row(None).updated(), 9);
+        // An open conversation that sees its computer knows better.
+        let open = crate::state::CloudChatActivity {
+            live: Some(crate::state::CloudLiveActivity {
+                online: true,
+                ..Default::default()
+            }),
+            unseen: false,
+        };
+        assert_eq!(row(Some("running")).status(&open), ChatIndicator::Idle);
+        // A server from before the fields.
+        let old = serde_json::json!({"workspaceId":"w","state":"ready","createdAt":1,
+            "updatedAt":2});
+        assert_eq!(CloudRow::parse(&old).unwrap().updated(), 2);
     }
 
     #[test]

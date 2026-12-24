@@ -433,6 +433,9 @@ impl Gate<'_> {
         self.cx.executor().advance_clock(TICK);
         self.cx.run_until_parked();
         self.cx.update(|window, cx| {
+            // The test window delivers no display frames of its own; without
+            // them a scroll or a glide stays where it began.
+            window.simulate_next_frame(cx);
             window.refresh();
             window.draw(cx).clear();
         });
@@ -991,5 +994,14 @@ fn flow_22_runtime_killed_as_chat_starts(cx: &mut TestAppContext) {
         "22 Runtime killed as the chat starts",
         cx,
         faults::runtime_killed_as_the_chat_starts,
+    );
+}
+
+#[gpui::test]
+fn flow_23_click_a_questions_option(cx: &mut TestAppContext) {
+    run(
+        "23 Click a question's option",
+        cx,
+        faults::click_a_questions_option,
     );
 }

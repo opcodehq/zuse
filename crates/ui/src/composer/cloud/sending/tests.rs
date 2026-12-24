@@ -152,6 +152,235 @@ fn an_interrupted_message_keeps_its_retry_behind_a_newer_message(cx: &mut gpui::
     assert_eq!(act["params"]["act"], json!({"verb":"retry"}));
 }
 
+/// A failure is over the composer only while its message is the newest: the
+/// next one moves it under its own message, and it stays there when that one
+/// finishes.
+#[gpui::test]
+fn a_failure_goes_under_its_message_once_a_newer_one_was_sent(cx: &mut gpui::TestAppContext) {
+    let mut chat = Chat::new(cx);
+    let bar = |chat: &Chat, cx: &mut gpui::TestAppContext| {
+        chat.composer.update(cx, |c, _| {
+            c.cloud_notice().map(|record| record.message_id.clone())
+        })
+    };
+    let under = |chat: &Chat, cx: &mut gpui::TestAppContext| -> Vec<(String, bool)> {
+        chat.state.read_with(cx, |state, _| {
+            let notes = state.message_notes.iter();
+            notes
+                .filter_map(|(id, note)| Some((id.clone(), note.failed.as_ref()?.can_retry)))
+                .collect()
+        })
+    };
+    let mut ran = failed("m1", 1);
+    ran["startedAt"] = json!(1);
+    let later = |id: &str, state: &str, at: i64| {
+        json!({"messageId":id,"sessionId":"session","state":state,"attempt":1,"revision":at,
+            "acceptedAt":at,"input":{"text":id}})
+    };
+    chat.records = vec![ran.clone()];
+    chat.say(cx);
+    assert_eq!(bar(&chat, cx).as_deref(), Some("m1"));
+    assert_eq!(under(&chat, cx), []);
+    // One that waits in the queue has not come after it yet.
+    let mut waiting = later("queued", "held", 2);
+    waiting["intent"] = json!("queue");
+    waiting["position"] = json!(1);
+    chat.records = vec![ran.clone(), waiting];
+    chat.say(cx);
+    assert_eq!(bar(&chat, cx).as_deref(), Some("m1"));
+    let below = [("m1".to_owned(), true)];
+    for state in ["started", "finished"] {
+        chat.records = vec![ran.clone(), later("m2", state, 2)];
+        chat.say(cx);
+        assert_eq!(bar(&chat, cx), None, "{state}");
+        assert_eq!(under(&chat, cx), below, "{state}");
+    }
+    chat.records.push(later("m3", "finished", 3));
+    chat.say(cx);
+    assert_eq!(bar(&chat, cx), None);
+    assert_eq!(under(&chat, cx), below);
+    // Retried there, the note is gone at once.
+    chat.composer.update(cx, |c, cx| c.retry_message("m1", cx));
+    let act = chat.asked(methods::ACT_ON_MESSAGE, cx);
+    assert_eq!(act["params"]["messageId"], "m1");
+    let receipt = json!({"messageId":"m1","state":"accepted","attempt":2,"revision":7});
+    chat.answer(&act, json!({ "receipt": receipt }), cx);
+    assert_eq!(under(&chat, cx), []);
+}
+
+/// A message that ended without running is in no transcript. It stands where
+/// it was sent, as this person's message, with what went wrong under it, also
+/// once dismissed. When a transcript has it, it shows once.
+#[gpui::test]
+fn a_message_that_never_ran_keeps_its_place(cx: &mut gpui::TestAppContext) {
+    let (_dir, _) = crate::composer::tests::composer_focus_window(cx);
+    let mut chat = Chat::new(cx);
+    let row = |chat: &Chat, cx: &mut gpui::TestAppContext, id: &str, at: i64| {
+        chat.state.read_with(cx, |state, _| {
+            let mut entry = state.user_echo(id, format!("text:{id}"), id.into(), at);
+            entry.status = Some(zuse_doc::MessageStatus::Complete);
+            entry
+        })
+    };
+    let mut rows = vec![row(&chat, cx, "first", 1), row(&chat, cx, "last", 9)];
+    chat.state
+        .update(cx, |state, _| state.apply_transcript(rows.clone()));
+    let mut lost = failed("m1", 1);
+    lost["acceptedAt"] = json!(3);
+    lost["input"]["computerFiles"] = json!(["/data/up/plan.pdf", "/data/up/shot.png"]);
+    let mut second = failed("m2", 1);
+    second["acceptedAt"] = json!(4);
+    second["state"] = json!("interrupted");
+    let mut done = failed("last", 1);
+    done["state"] = json!("finished");
+    done["acceptedAt"] = json!(9);
+    done["noticeOpen"] = json!(false);
+    chat.records = vec![lost, second, done];
+    chat.say(cx);
+    let state = chat.state.clone();
+    let window = cx.add_window(|_, cx| crate::transcript::Transcript::new(state, cx));
+    let view = window.root(cx).unwrap();
+    let shown = |cx: &mut gpui::TestAppContext| -> Vec<String> {
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| {
+            let mut ids: Vec<String> = Vec::new();
+            for row in view.rows().iter() {
+                if ids.last().is_none_or(|last| *last != *row.entry_id) {
+                    ids.push(row.entry_id.to_string());
+                }
+            }
+            ids
+        })
+    };
+    let under = |chat: &Chat, cx: &mut gpui::TestAppContext, id: &str| {
+        chat.state.read_with(cx, |state, _| {
+            let note = state.message_notes.get(id)?.failed.clone()?;
+            Some((note.said, note.can_retry))
+        })
+    };
+    assert_eq!(shown(cx), ["first", "m1", "m2", "last"]);
+    for id in ["m1", "m2"] {
+        let (said, retry) = under(&chat, cx, id).expect("why it did not run");
+        assert!(said.starts_with("Message didn't go through"), "{said}");
+        assert!(said.contains("Reference: "), "{said}");
+        assert!(retry);
+    }
+    view.read_with(cx, |view, _| {
+        let rows = view.rows();
+        let row = rows.iter().find(|row| &*row.entry_id == "m1").unwrap();
+        let crate::transcript::RowKind::User {
+            text, attachments, ..
+        } = &row.kind
+        else {
+            panic!("this person's message")
+        };
+        assert!(text.contains("Run the tests"), "{text}");
+        let names: Vec<_> = attachments.iter().map(|file| file.name.as_str()).collect();
+        assert_eq!(names, ["plan.pdf", "shot.png"]);
+    });
+
+    // Dismissed: only its buttons go, also when the server says so and after
+    // the chat was opened again.
+    chat.composer
+        .update(cx, |c, cx| c.act_on_outcome("m1", Verb::Dismiss, cx));
+    let act = chat.asked(methods::ACT_ON_MESSAGE, cx);
+    let receipt = json!({"messageId":"m1","state":"failed","attempt":1,"revision":7});
+    chat.answer(&act, json!({ "receipt": receipt }), cx);
+    for reopened in [false, true] {
+        if reopened {
+            chat.reopen(cx);
+        }
+        chat.records[0]["noticeOpen"] = json!(false);
+        chat.say(cx);
+        assert_eq!(shown(cx), ["first", "m1", "m2", "last"]);
+        let (said, retry) = under(&chat, cx, "m1").expect("the reason stays");
+        assert!(said.contains("Reference: ") && !retry);
+    }
+
+    // The computer wrote the second one down after all.
+    rows.insert(1, row(&chat, cx, "m2", 4));
+    chat.state.update(cx, |state, cx| {
+        state.apply_transcript(rows.clone());
+        cx.notify();
+    });
+    assert_eq!(shown(cx), ["first", "m1", "m2", "last"]);
+
+    // Run again: it is on its way like any other, until the transcript has it.
+    chat.records[0]["state"] = json!("accepted");
+    chat.records[0]["attempt"] = json!(2);
+    chat.say(cx);
+    assert_eq!(shown(cx), ["first", "m2", "last", "m1"]);
+    assert_eq!(under(&chat, cx, "m1"), None);
+}
+
+/// One sent before the first loaded row comes with the earlier history.
+#[gpui::test]
+fn an_older_message_that_never_ran_waits_for_its_page(cx: &mut gpui::TestAppContext) {
+    let mut chat = Chat::new(cx);
+    chat.state.update(cx, |state, _| {
+        let entry = state.user_echo("m2", "text:m2".into(), "Later".into(), 5);
+        state.apply_transcript(vec![entry]);
+    });
+    chat.records = vec![failed("m1", 1)];
+    chat.say(cx);
+    chat.state.read_with(cx, |state, _| {
+        assert!(state.unrun(true).is_empty());
+        assert_eq!(state.unrun(false)[0].id, "m1");
+    });
+}
+
+/// A picture sent to a sleeping computer is in the message at once, and it
+/// stays when the saved history names the file by where the computer keeps
+/// it: that computer is not connected, the picture is here.
+#[gpui::test]
+fn a_picture_sent_to_a_sleeping_computer_is_in_its_message(cx: &mut gpui::TestAppContext) {
+    use crate::attachments::{AttachmentSnapshot, SENT_HERE, stage_png_bytes};
+    let picture = |name: &str, side: u32| {
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::new_rgb8(side, side)
+            .write_to(&mut bytes, image::ImageFormat::Png)
+            .unwrap();
+        stage_png_bytes(name.to_owned(), bytes.into_inner())
+    };
+    let shown = |path: &str| match crate::attachments::attachment_snapshot(SENT_HERE, path) {
+        AttachmentSnapshot::Loaded(image) => Some(image.image.id),
+        _ => None,
+    };
+    let mut chat = Chat::new(cx);
+    // Two pasted pictures often have one name.
+    let staged = [picture("My shot.png", 3), picture("My shot.png", 4)];
+    let ids = staged.clone().map(|file| file.image().unwrap().id);
+    chat.composer.update(cx, |c, cx| {
+        let key = c.current_key.clone();
+        c.drafts.stage(&key, staged.to_vec(), None);
+        cx.notify();
+    });
+    chat.send("Look at this", false, cx);
+    let echoed = chat.echoed(cx);
+    let [(id, text)] = &echoed[..] else {
+        panic!("one message: {echoed:?}")
+    };
+    let sent = crate::attachments::parse_user_message_images(text);
+    assert!(sent.text.contains("Look at this"));
+    let paths: Vec<_> = sent
+        .attachments
+        .iter()
+        .map(|att| att.path.clone())
+        .collect();
+    assert_eq!(paths.len(), 2);
+    assert_eq!([shown(&paths[0]), shown(&paths[1])], ids.map(Some));
+    // What the computer calls them.
+    let there = [
+        "/data/cloud-assets/a1/My_shot.png",
+        "/data/cloud-assets/b2/My_shot.jpg",
+    ];
+    assert_eq!(shown(there[0]), None);
+    crate::attachments::show_sent("another-message", &there);
+    assert_eq!(shown(there[0]), None);
+    crate::attachments::show_sent(id, &there);
+    assert_eq!([shown(there[0]), shown(there[1])], ids.map(Some));
+}
+
 /// "Didn't go through" is only for a message that never ran. A turn that
 /// started and then failed says the turn failed, with its code.
 #[gpui::test]
@@ -1213,4 +1442,135 @@ fn an_everyday_wait_shows_no_notice(cx: &mut gpui::TestAppContext) {
         chat.say(cx);
         assert_eq!(held_notice(&chat, cx), None, "{queue}");
     }
+}
+
+/// The chat's own settings, as the server has them.
+fn own_settings() -> Value {
+    json!({"sessionId":"session","revision":3,"settings":{"harness":"codex",
+        "model":"gpt-6.1-sol","reasoning":"high","sandbox":"workspace-write"}})
+}
+fn pick(chat: &Chat, model: &str, cx: &mut gpui::TestAppContext) {
+    chat.composer.update(cx, |c, cx| {
+        c.pickers
+            .update(cx, |p, cx| p.change_cloud_task_model_for_test(model, cx))
+    });
+}
+fn picked(chat: &Chat, cx: &mut gpui::TestAppContext) -> Option<String> {
+    chat.composer
+        .read_with(cx, |c, cx| c.pickers.read(cx).cloud_task_choice()?.model)
+}
+
+/// A message joined the running turn with a model that is not available: it
+/// ran on the chat's own. The line goes under that message only, nothing
+/// is said over the composer, and the picker shows the model the chat uses.
+#[gpui::test]
+fn a_model_the_chat_did_not_take_is_said_under_the_message_and_left(cx: &mut gpui::TestAppContext) {
+    let mut chat = Chat::new(cx);
+    chat.settings = own_settings();
+    chat.say(cx);
+    pick(&chat, "gone", cx);
+    chat.send("Use this", false, cx);
+    let (request, message) = chat.handed_over(cx);
+    assert_eq!(message.submit.settings.unwrap().model, "gone");
+    chat.saved(&request, cx);
+    assert_eq!(picked(&chat, cx).as_deref(), Some("gone"), "still sending");
+    let ran = |id: &str| {
+        json!({"messageId":id,"sessionId":"session","state":"running","attempt":1,
+            "revision":1,"acceptedAt":1,"startedAt":1,"input":{"text":"Use this"}})
+    };
+    let id = message.submit.message_id;
+    let mut kept = ran(&id);
+    kept["settingsKept"] = json!("a-word-of-a-later-server");
+    chat.rows.clear();
+    chat.records = vec![ran("another"), kept];
+    chat.say(cx);
+    assert_eq!(picked(&chat, cx).as_deref(), Some("gpt-6.1-sol"));
+    let said = chat
+        .state
+        .read_with(cx, |state, _| state.message_notes.clone());
+    let kept = crate::state::MessageNote {
+        settings_kept: true,
+        failed: None,
+    };
+    assert_eq!(said, HashMap::from([(id, kept)]));
+    chat.composer
+        .update(cx, |c, _| assert!(c.cloud_notices().is_empty()));
+    assert_eq!(chat.failure(cx), None);
+    // The record stays in what is read: a later pick is not undone by it.
+    pick(&chat, "newer", cx);
+    chat.say(cx);
+    assert_eq!(picked(&chat, cx).as_deref(), Some("newer"));
+}
+
+/// The pick made while that message was on its way is this person's next
+/// choice, and stays.
+#[gpui::test]
+fn a_pick_made_after_the_message_stays_when_the_chat_kept_its_model(cx: &mut gpui::TestAppContext) {
+    let mut chat = Chat::new(cx);
+    chat.settings = own_settings();
+    chat.say(cx);
+    pick(&chat, "gone", cx);
+    chat.send("Use this", false, cx);
+    let (request, message) = chat.handed_over(cx);
+    chat.saved(&request, cx);
+    pick(&chat, "newer", cx);
+    chat.rows.clear();
+    chat.records = vec![
+        json!({"messageId":message.submit.message_id,"sessionId":"session",
+        "state":"running","attempt":1,"revision":1,"acceptedAt":1,"startedAt":1,
+        "settingsKept":"model-unavailable","input":{"text":"Use this"}}),
+    ];
+    chat.say(cx);
+    assert_eq!(picked(&chat, cx).as_deref(), Some("newer"));
+}
+
+/// An Intern's picker shows its chat's row: that goes back too.
+#[gpui::test]
+fn an_interns_picker_goes_back_to_the_model_its_chat_kept(cx: &mut gpui::TestAppContext) {
+    let chat = Chat::local(cx);
+    let row = |cx: &mut gpui::TestAppContext| {
+        chat.state
+            .read_with(cx, |state, _| state.selected_chat_row()?.config.clone())
+            .expect("the chat has settings")
+    };
+    let kept = row(cx);
+    let mut named = kept.clone();
+    named.model = Some("gone".into());
+    chat.state.update(cx, |state, cx| {
+        let patch = zuse_protocol::ChatConfigPatch::between(Some(&kept), named.clone());
+        state.stage_chat_configuration(patch, kept.clone(), cx);
+    });
+    assert_eq!(row(cx), named);
+    chat.composer.update(cx, |c, cx| {
+        c.pickers
+            .update(cx, |p, cx| p.cloud_settings_kept(&named, Some(&kept), cx))
+    });
+    assert_eq!(row(cx), kept);
+}
+
+struct Window(Entity<Composer>);
+impl Render for Window {
+    fn render(&mut self, _: &mut gpui::Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().child(self.0.clone())
+    }
+}
+
+/// Copy diagnostics on a failed message, clicked: its workspace, its id and
+/// the app's log, and nothing private that was in it.
+#[gpui::test]
+fn copy_diagnostics_on_a_failed_message_copies_nothing_private(cx: &mut gpui::TestAppContext) {
+    let (dir, _) = crate::composer::tests::composer_focus_window(cx);
+    crate::diagnostics::click::private_log(dir.path());
+    let mut chat = Chat::new(cx);
+    cx.update(gpui_tokio::init);
+    let mut record = failed("m1", 1);
+    record["input"]["text"] = json!("launch the penguin");
+    record["startedAt"] = json!(1);
+    chat.records = vec![record];
+    chat.say(cx);
+    let (_, cx) = cx.add_window_view(|_, _| Window(chat.composer.clone()));
+    cx.simulate_resize(gpui::size(px(1200.), px(800.)));
+    let copied = crate::diagnostics::click::copied("copy-cloud-message-diagnostics", cx);
+    assert!(copied.contains("workspace: task"), "{copied}");
+    assert!(copied.contains("message: m1"), "{copied}");
 }

@@ -53,11 +53,6 @@ const EXECUTION_CONTEXTS: [&str; 3] = [
 const INTRODUCTION_ID: &str = "zapper-introduction-";
 const INTRODUCTION_IDS: [&str; 2] = [INTRODUCTION_ID, "intern-introduction-"];
 
-/// Whether `text` opens with an Intern attribution header, under any name.
-pub fn is_envelope(text: &str) -> bool {
-    PREFIXES.iter().any(|prefix| text.starts_with(prefix))
-}
-
 /// The message id of the turn in which a new Intern opens its conversation.
 pub fn introduction_id(chat: &str) -> String {
     format!("{INTRODUCTION_ID}{chat}")
@@ -191,6 +186,34 @@ fn visible_body(body: &str) -> &str {
         .filter_map(|marker| body.find(marker))
         .min()
         .map_or(body, |at| &body[..at])
+}
+
+/// The words of an attributed message, or of a title named from one (a title
+/// has its line breaks collapsed and may be cut inside the header, which
+/// leaves nothing). Any other text as it is.
+pub fn without_envelope(text: &str) -> &str {
+    let body = without_header(text);
+    if body.len() == text.len() {
+        return text;
+    }
+    visible_body(body)
+}
+
+/// [`without_envelope`], with the private context that may follow the words.
+pub fn without_header(text: &str) -> &str {
+    let Some(rest) = PREFIXES.iter().find_map(|prefix| text.strip_prefix(prefix)) else {
+        let cut = |prefix: &&str| text.len() > 1 && prefix.starts_with(text);
+        return if PREFIXES.iter().any(cut) { "" } else { text };
+    };
+    let mut header = serde_json::Deserializer::from_str(rest).into_iter::<serde_json::Value>();
+    let body = matches!(header.next(), Some(Ok(_)))
+        .then(|| rest[header.byte_offset()..].strip_prefix(']'))
+        .flatten();
+    match body {
+        Some(body) => body.trim_start(),
+        None if text.contains('\n') => text,
+        None => "",
+    }
 }
 
 pub fn parse(text: &str) -> Option<(InternSender, &str)> {
@@ -335,7 +358,7 @@ mod workspace_tests {
         assert_eq!(parse(&text), Some((sender.clone(), "hi")));
         let renamed = "[Message from Intern {\"internId\":\"z\",\"chatId\":\"zapper-z-0\",\"name\":\"Ada\",\"avatar\":null}]\n\nhi\n\n[Intern execution context]\nprivate";
         assert_eq!(parse(renamed), Some((sender, "hi")));
-        assert!(is_envelope(renamed) && is_envelope(&text));
+        assert!(without_envelope(renamed) == "hi" && without_envelope(&text) == "hi");
         assert!(EXECUTION_CONTEXT.contains("[Zapper execution context]"));
         assert!(introduction_id("c").starts_with("zapper-introduction-"));
         assert!(

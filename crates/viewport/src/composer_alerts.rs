@@ -208,6 +208,8 @@ impl WorkspaceView {
             view = view.child(self.cloud_notices(cx));
         }
         let preparation = self.cloud_preparation_progress();
+        // A computer that starts is not the chat's business: it only thinks.
+        let starting = preparation.busy && self.cloud.guest_status["state"] != "ready";
         if self.cloud.guest && (self.cloud.guest_status["state"] != "ready" || preparation.visible)
         {
             let inactive = matches!(
@@ -262,6 +264,8 @@ impl WorkspaceView {
                 "Computer archived or being archived"
             } else if retry {
                 "Cloud connection needs attention"
+            } else if starting {
+                crate::cloud::preparation::THINKING
             } else {
                 preparation.title.as_str()
             };
@@ -298,6 +302,9 @@ impl WorkspaceView {
                             }))
                             .when_some(
                                 issue.map(|issue| issue.detail.to_owned()).or_else(|| {
+                                    if starting {
+                                        return None;
+                                    }
                                     self.cloud.guest_status["message"]
                                         .as_str()
                                         .map(str::to_owned)
@@ -376,38 +383,6 @@ impl WorkspaceView {
                         )
                     }),
             );
-            if preparation.busy
-                && self.cloud.guest_status["state"] != "ready"
-                && !self.cloud.preparation_open
-            {
-                let completed = preparation
-                    .steps
-                    .iter()
-                    .filter(|step| step.state == crate::cloud::preparation::StepState::Completed)
-                    .count();
-                let remaining = preparation
-                    .steps
-                    .iter()
-                    .filter(|step| step.state != crate::cloud::preparation::StepState::Completed)
-                    .map(|step| format!("{}: {}", step.title, step.state.label()))
-                    .collect::<Vec<_>>()
-                    .join(" · ");
-                view = view.child(
-                    div()
-                        .id("cloud-preparation-steps")
-                        .px_3()
-                        .pb_2()
-                        .text_size(px(11.))
-                        .text_color(rgb(MUTED))
-                        .child(if completed == 0 {
-                            remaining
-                        } else if remaining.is_empty() {
-                            format!("{completed} steps done")
-                        } else {
-                            format!("{completed} done · {remaining}")
-                        }),
-                );
-            }
             if self.cloud.preparation_open {
                 let status = &self.cloud.guest_status;
                 let mut activity = column()

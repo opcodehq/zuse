@@ -296,6 +296,7 @@ impl CloudHistory {
                 state.chats.push(head.chat.clone());
             }
             for chat in &mut state.chats {
+                crate::state::readable_title(chat);
                 chat.archived = archived;
             }
             state.selected_chat = Some(head.session_id.clone());
@@ -354,7 +355,7 @@ impl CloudHistory {
                             this._state.update(cx, |state, cx| {
                                 state.chats = head.conversations.clone();
                                 if !state.chats.iter().any(|chat|chat.id == head.chat.id) { state.chats.push(head.chat.clone()); }
-                                for chat in &mut state.chats { chat.archived = archived; }
+                                for chat in &mut state.chats { crate::state::readable_title(chat); chat.archived = archived; }
                                 state.selected_chat = Some(head.session_id.clone());
                                 let _ = state.receive_transcript_update(head.transcript.clone(), cx);
                                 cx.notify();

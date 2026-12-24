@@ -581,6 +581,35 @@ impl Pickers {
         }
         self.cloud_settings_changed(cx);
     }
+    /// A message named `named` and the conversation kept its own settings,
+    /// `kept`: the picker shows those again, except for what was picked here
+    /// since.
+    pub(crate) fn cloud_settings_kept(
+        &mut self,
+        named: &ChatConfig,
+        kept: Option<&ChatConfig>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(binding) = &self.cloud.task_binding {
+            binding.settings.drop_named(named);
+            self.cloud_settings_changed(cx);
+            return;
+        }
+        // An Intern's choices are its chat's row on its computer.
+        self.state.update(cx, |state, cx| {
+            let shown = state
+                .selected_chat_row()
+                .and_then(|chat| chat.config.clone());
+            let (Some(shown), Some(kept)) = (shown, kept) else {
+                return;
+            };
+            let back = crate::cloud_settings::without(named, shown.clone(), kept);
+            if back != shown {
+                let patch = zuse_protocol::ChatConfigPatch::between(Some(&shown), back);
+                state.stage_chat_configuration(patch, shown, cx);
+            }
+        });
+    }
     fn cloud_settings_changed(&mut self, cx: &mut Context<Self>) {
         if let Some(binding) = &mut self.cloud.task_binding {
             binding.shown = binding.settings.current();

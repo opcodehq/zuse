@@ -15,7 +15,7 @@ mod monitor;
 mod open_menu;
 mod reconnect;
 
-pub(super) use computer::Tone;
+pub(super) use computer::{ComputerSummary, Tone};
 mod history;
 mod load;
 pub(super) use load::{MachineLoad, machine_load};
@@ -142,8 +142,8 @@ fn latest_message_answered(transcript: &[zuse_model::SessionMessageEntry]) -> bo
 }
 
 /// The latest message has its outcome on screen: a reply, or the error its
-/// run ended with. A run that failed is not waiting for its computer, so no
-/// "Waiting for computer…" shows under its error.
+/// run ended with. A run that failed is over, so no thinking line shows under
+/// its error.
 fn latest_message_settled(transcript: &[zuse_model::SessionMessageEntry]) -> bool {
     if latest_message_answered(transcript) {
         return true;
@@ -428,6 +428,18 @@ impl CloudConversation {
                 crate::transcript::TranscriptEvent::FocusRefusedDraft => {
                     this.composer
                         .update(cx, |composer, cx| composer.focus_cloud_draft(cx));
+                }
+                crate::transcript::TranscriptEvent::RetryMessage(id) => {
+                    this.composer
+                        .update(cx, |composer, cx| composer.retry_message(id, cx));
+                }
+                crate::transcript::TranscriptEvent::DismissMessage(id) => {
+                    this.composer
+                        .update(cx, |composer, cx| composer.dismiss_message(id, cx));
+                }
+                crate::transcript::TranscriptEvent::DiagnoseMessage(id) => {
+                    this.composer
+                        .update(cx, |composer, cx| composer.diagnose_message(id, cx));
                 }
                 _ => {}
             }),
@@ -1202,6 +1214,7 @@ impl CloudConversation {
             if let Some(title) = state
                 .transcript
                 .iter()
+                .chain(state.unrun(false))
                 .chain(state.pending_echoes())
                 .filter(|entry| entry.role == zuse_model::MessageRole::User)
                 .flat_map(|entry| &entry.parts)
@@ -2238,7 +2251,9 @@ impl ChatSurface {
                                         div()
                                             .text_size(crate::typography::text_xs())
                                             .text_color(theme.text_muted)
-                                            .child("Waiting for computer…"),
+                                            .child(crate::transcript::working_word(
+                                                false, false, 0, None, 0,
+                                            )),
                                     ),
                             )
                         }),
@@ -2405,7 +2420,7 @@ mod tests {
     use gpui::{AppContext, TestAppContext};
 
     /// Owner screenshot, prod 2026-12-17 11:46Z: "Run failed" with Retry,
-    /// and "Waiting for computer…" still under it. A message whose run ended
+    /// and the working line still under it. A message whose run ended
     /// with an error is settled; only a reply counts as the gate's answer.
     #[test]
     fn a_failed_run_settles_its_message_without_a_reply() {
@@ -2756,6 +2771,76 @@ mod tests {
         assert_eq!(params["targetRelease"], "latest");
         assert_eq!(params["workspaceId"], "task");
     }
+    /// A computer still being set up takes no pause, though its early
+    /// connection is open: the computer card has no such row then.
+    #[gpui::test]
+    fn sleep_is_offered_only_when_the_server_takes_it(cx: &mut TestAppContext) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _entered = runtime.enter();
+        let directory = tempfile::tempdir().unwrap();
+        cx.update(|cx| {
+            initialize(cx);
+            gpui_tokio::init_from_handle(cx, runtime.handle().clone());
+            settings::init(UiSettings::default(), directory.path(), cx);
+            crate::history::init(
+                Default::default(),
+                Default::default(),
+                Default::default(),
+                Default::default(),
+                cx,
+            );
+        });
+        let service = std::sync::Arc::new(RecordingController(Default::default()));
+        let controller =
+            crate::state::EngineHandle::from_test_client(zuse_rpc::memory_client(service.clone()));
+        let view = cx.new(|cx| {
+            CloudConversation::new(
+                CloudTarget {
+                    controller: controller.into(),
+                    subject: "owner".into(),
+                    organization: None,
+                    workspace: "task".into(),
+                    initial_session: "first".into(),
+                },
+                json!({"workspaceId":"task","initialSessionId":"first","agent":"codex","model":"fixture"}),
+                Value::Null,
+                boot(directory.path()),
+                cx,
+            )
+        });
+        view.update(cx, |view, cx| {
+            view.account = None;
+            view.apply(availability::Event::Authorized, cx);
+            view.apply(
+                availability::Event::Environment {
+                    status: &json!({"state":"ready"}),
+                    interactive: false,
+                },
+                cx,
+            );
+        });
+        for (state, offered) in [
+            ("queued", false),
+            ("provisioning", false),
+            ("setup", false),
+            ("ready", true),
+            ("paused", true),
+            ("failed", false),
+        ] {
+            view.update(cx, |view, cx| {
+                view.computer.metadata = json!({"workspaceId":"task","state":state});
+                let summary = view.computer_summary(cx);
+                let rows = super::super::session_info::cloud_menu_rows(&summary, false);
+                let row = super::super::session_info::CloudMenuRow::Sleep;
+                assert_eq!(rows.contains(&row), offered, "{state}");
+                assert_eq!(summary.sleeping, state == "paused");
+            });
+        }
+    }
+
     /// While Update computer from the menu runs, the computer reads
     /// "Updating computer" with its step, never "Sleeping" or "not
     /// available", though the old machine is stopped; the composer shows

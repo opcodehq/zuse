@@ -1,8 +1,8 @@
-//! Flows 18-22: what a person sees when something under the chat
-//! breaks. Each breaks it through the target's fault switches
-//! ([`Gate::fault`]), so they run on the local stack; the other two breakages
-//! are everyday flows: a computer asleep under a waiting question (15) and a
-//! server restart (3 and 9).
+//! Flows 18-22: what a person sees when something under the chat breaks, and
+//! 23, a question of the built-in agent, whose model is scripted here. Each
+//! breaks it through the target's fault switches ([`Gate::fault`]), so they run
+//! on the local stack; the other two breakages are everyday flows: a computer
+//! asleep under a waiting question (15) and a server restart (3 and 9).
 use super::cloud_chat;
 use super::team_intern;
 use super::*;
@@ -16,7 +16,7 @@ const STOPPED: &str = "The model stopped responding. Try again.";
 /// How [`Gate::notices`] lists the row about a message that ended badly.
 const OUTCOME: &str = "message: ";
 /// That row's Retry, as painted.
-const RETRY: &str = "retry-cloud-message";
+const RETRY: &str = "retry-message";
 
 impl Gate<'_> {
     /// Skip a flow whose target cannot break anything, before it starts one.
@@ -39,6 +39,49 @@ impl Gate<'_> {
     fn copies(&mut self, text: &str) -> usize {
         let sent = self.sent();
         sent.iter().filter(|sent| sent.text.contains(text)).count()
+    }
+
+    /// Click what is painted as `target`.
+    fn click(&mut self, target: &'static str) -> Result<(), String> {
+        let Some(bounds) = self.cx.debug_bounds(target) else {
+            return Err(self.failure("it is on screen to click", target));
+        };
+        self.cx
+            .simulate_click(bounds.center(), gpui::Modifiers::default());
+        self.note(format!("clicked {target}"));
+        Ok(())
+    }
+
+    /// Scroll the cloud conversation up, as with a wheel, until `target` is
+    /// in view: the newest message is held at the top, so an older one is out
+    /// of sight and not painted.
+    fn scroll_up_to(&mut self, target: &'static str) -> Result<(), String> {
+        let shell = self.shell.clone();
+        let mut seen = String::from("no cloud conversation");
+        for _ in 0..40 {
+            let view = self.cx.update(|_, cx| {
+                let cloud = shell.read(cx).chat(cx).front.cloud().cloned()?;
+                let transcript = cloud.read(cx).transcript_for_test().clone();
+                Some(transcript.read(cx).gate_viewport())
+            });
+            let Some(view) = view else {
+                break;
+            };
+            let at = self.cx.debug_bounds(target);
+            seen = format!("it is at {at:?}, the conversation at {view:?}");
+            // Clear of the title bar, which fades the first rows.
+            let top = view.top() + gpui::px(crate::theme::Theme::TRANSCRIPT_FADE_BAND);
+            if at.is_some_and(|at| at.top() > top && at.bottom() < view.bottom()) {
+                return Ok(());
+            }
+            self.cx.simulate_event(gpui::ScrollWheelEvent {
+                position: view.center(),
+                delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(40.))),
+                ..Default::default()
+            });
+            self.tick();
+        }
+        Err(self.failure("scrolling up brings it into view", &seen))
     }
 
     /// The failed turn in front and whether its Retry is painted.
@@ -103,14 +146,21 @@ impl Gate<'_> {
         })
     }
 
-    /// The row about a message that ended badly, and whether its Retry is
-    /// painted.
-    fn outcome(&mut self) -> (Option<String>, bool) {
-        let row = self
-            .notices()
-            .into_iter()
-            .find(|notice| notice.starts_with(OUTCOME));
-        (row, self.cx.debug_bounds(RETRY).is_some())
+    /// What is said under the message holding `text`, which ended badly
+    /// before a newer one was sent, and whether its Retry is painted.
+    fn outcome(&mut self, text: &str) -> (Option<String>, bool) {
+        let id = self.record(text).map(|record| record.message_id);
+        let shell = self.shell.clone();
+        let said = self.cx.update(|_, cx| {
+            let composer = shell.read(cx).conversation_composer(cx);
+            composer.read(cx).gate_said_under(&id?, cx)
+        });
+        (said, self.cx.debug_bounds(RETRY).is_some())
+    }
+    /// The notice over the composer about a message that ended badly.
+    fn outcome_notice(&mut self) -> Option<String> {
+        let mut notices = self.notices().into_iter();
+        notices.find(|it| it.starts_with(OUTCOME))
     }
 
     /// [`Gate::wait_clean`] where an interrupted message is expected to say
@@ -255,16 +305,23 @@ pub(super) fn runtime_killed_mid_turn(gate: &mut Gate) -> Result<(), String> {
         )?;
         gate.note(told(&lost));
         gate.wait_beside_outcome(
-            "the interrupted message shows with Retry while the chat is idle",
+            "the interrupted message says so under itself while the chat is idle",
             Duration::from_secs(30),
-            |gate| match (gate.outcome(), gate.screen()) {
-                ((Some(_), true), screen) if !screen.working() => Ok(()),
+            |gate| match (gate.outcome(&first), gate.screen()) {
+                ((Some(_), _), screen) if !screen.working() => Ok(()),
                 (seen, screen) => Err(format!(
                     "the message's row and whether its Retry is painted {seen:?}; failed turn {:?}; {}",
                     gate.failed_turn(),
                     screen.brief()
                 )),
             },
+        )?;
+        gate.scroll_up_to(RETRY)?;
+        let over = gate.outcome_notice();
+        gate.expect(
+            "a newer message was sent, so nothing over the composer speaks of the interrupted one",
+            over.is_none(),
+            format!("{over:?}"),
         )?;
         gate.watch(20);
         let (shown_first, shown_second) = (gate.copies(&first), gate.copies(&second));
@@ -289,12 +346,8 @@ pub(super) fn runtime_killed_mid_turn(gate: &mut Gate) -> Result<(), String> {
             ran_second == 1,
             format!("{ran_second} times"),
         )?;
-        let Some(retry) = gate.cx.debug_bounds(RETRY) else {
-            return Err(gate.failure("Retry stays on screen", "it is gone"));
-        };
-        gate.cx
-            .simulate_click(retry.center(), gpui::Modifiers::default());
-        gate.note("clicked Retry");
+        gate.scroll_up_to(RETRY)?;
+        gate.click(RETRY)?;
         gate.wait_asked(
             "Retry runs the interrupted message again as its second attempt",
             &first,
@@ -314,7 +367,7 @@ pub(super) fn runtime_killed_mid_turn(gate: &mut Gate) -> Result<(), String> {
         gate.watch(10);
         let (ran_first, _) = gate.prompts(&first)?;
         let (ran_second, _) = gate.prompts(&second)?;
-        let (record, row) = (gate.record(&first), gate.outcome());
+        let (record, row) = (gate.record(&first), gate.outcome(&first));
         let copies = gate.copies(&first);
         gate.note(format!(
             "after Retry: {copies} copies of the message in the conversation; {}",
@@ -482,12 +535,7 @@ fn stopped_and_retried(gate: &mut Gate, mode: &str) -> Result<(), String> {
         format!("{requests} requests"),
     )?;
     gate.fault("model", &["ok"])?;
-    let Some(retry) = gate.cx.debug_bounds("tray-error-retry") else {
-        return Err(gate.failure("Retry stays on screen", "it is gone"));
-    };
-    gate.cx
-        .simulate_click(retry.center(), gpui::Modifiers::default());
-    gate.note("clicked Retry");
+    gate.click("tray-error-retry")?;
     gate.said("back", &before, "Retry gets the reply")
 }
 
@@ -503,6 +551,48 @@ pub(super) fn image_on_text_only_model(gate: &mut Gate) -> Result<(), String> {
             "the message after the image went once, without the image the model cannot view",
             requests == 1 && images == 0,
             format!("{requests} requests, {images} images"),
+        )
+    })
+}
+
+/// Flow 23: the built-in agent asks a question with options and a person
+/// clicks one. The model is given that option, and with nothing picked or
+/// typed there is nothing to send.
+pub(super) fn click_a_questions_option(gate: &mut Gate) -> Result<(), String> {
+    on_chat(gate, Some(TEXT_ONLY_MODEL), |gate, _| {
+        let tag = format!("asks{}", team_intern::nonce());
+        let how = gate.send(&format!(
+            "{tag}: use the question tool to ask where to start"
+        ))?;
+        gate.note(format!("asked for a question: {how}"));
+        let options = gate.wait_clean(
+            "the agent's question shows with its options",
+            Duration::from_secs(180),
+            |gate| match gate.screen() {
+                screen if screen.question.is_some() => Ok(screen.question.unwrap().1),
+                screen => Err(screen.brief()),
+            },
+        )?;
+        let Some(picked) = options.get(1).cloned() else {
+            return Err(gate.failure("the question has two options", &format!("{options:?}")));
+        };
+        let before = gate.screen().assistant.join("\n");
+        gate.click("question-send")?;
+        let until = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < until {
+            gate.tick();
+        }
+        let screen = gate.screen();
+        gate.expect(
+            "Submit with nothing picked or typed sends nothing",
+            screen.question.is_some(),
+            screen.brief(),
+        )?;
+        gate.click("question-option-1")?;
+        gate.said(
+            &format!("You answered: {picked}"),
+            &before,
+            "the model is given the option that was clicked",
         )
     })
 }

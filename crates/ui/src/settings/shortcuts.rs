@@ -1122,7 +1122,8 @@ impl Render for ShortcutsPage {
                                             ))
                                             .child(self.thread_naming.clone())
                                             .child(self.worktrees.clone()))
-                                            .child(self.general_app_updates(&theme, cx)),
+                                            .child(self.general_app_updates(&theme, cx))
+                                            .child(general_page::diagnostics(&theme)),
                                     ),
                             ),
                     )

@@ -69,9 +69,13 @@ impl Message {
         Submit {
             message_id: self.id.clone(),
             content,
-            settings: self.settings.as_ref().and_then(Settings::selection),
+            settings: self.selection(),
             intent: self.intent,
         }
+    }
+    /// The settings it names, if any.
+    pub(crate) fn selection(&self) -> Option<zuse_protocol::cloud_task_commands::RunSelection> {
+        self.settings.as_ref().and_then(Settings::selection)
     }
     fn local(&self) -> local::Message {
         local::Message {

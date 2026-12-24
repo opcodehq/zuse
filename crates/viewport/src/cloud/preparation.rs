@@ -75,6 +75,8 @@ pub fn response_started(messages: &[zuse_model::SessionMessageEntry], message: &
                 })
         })
 }
+/// What a chat says while its computer starts: nothing about the computer.
+pub(crate) const THINKING: &str = "Thinking…";
 /// Project only observed stage states. Unreported work remains pending, and
 /// concurrent receipts stay concurrent rather than becoming a fictional order.
 pub fn progress(status: &Value, awaiting_response: bool) -> Progress {
@@ -170,7 +172,7 @@ pub fn progress(status: &Value, awaiting_response: bool) -> Progress {
     } else if awaiting_response {
         "Waiting for agent response".into()
     } else {
-        "Waiting for computer preparation".into()
+        THINKING.into()
     };
     let next = if failed {
         "Review the failed step below. Your saved message will not be resent."
@@ -403,6 +405,19 @@ pub(crate) fn issue(code: &str) -> Option<Issue> {
 #[cfg(test)]
 mod github_link_tests {
     use super::*;
+
+    /// A computer that starts has no words of its own in the chat; one that
+    /// can't is a failure.
+    #[test]
+    fn a_normal_start_never_says_it_waits_for_the_computer() {
+        let row = serde_json::json!({"state":"provisioning","startupPhase":"starting-agent"});
+        let starting = progress(&row, false);
+        assert!(starting.busy);
+        assert_eq!(starting.title, THINKING);
+        let failed = serde_json::json!({"state":"failed"});
+        assert!(!progress(&failed, false).busy);
+        assert!(progress(&failed, false).title.contains("needs attention"));
+    }
 
     #[test]
     fn an_unlinked_github_offers_to_link_it() {

@@ -1098,6 +1098,50 @@ async fn respond_input_resolves_pending_question() {
             })
         })
         .unwrap();
+    // Released apps answer a clicked option with nothing. The agent never
+    // gets that: the question is asked again at once, as a new card with why.
+    queue_as_viewer(
+        handle.doc(),
+        "cmd-answer-empty",
+        SessionCommandPayload::RespondInput {
+            request_id: request_id.clone(),
+            answers: vec![zuse_protocol::UserInputAnswer {
+                question_id: "q1".into(),
+                labels: vec!["".into()],
+            }],
+        },
+    );
+    let open = || {
+        entries(&core).iter().find_map(|e| {
+            e.parts.iter().find_map(|p| match p {
+                MessagePart::Input {
+                    request_id,
+                    questions,
+                    resolved: false,
+                    ..
+                } => Some((request_id.clone(), questions[0].clone())),
+                _ => None,
+            })
+        })
+    };
+    let first = request_id;
+    wait_for(
+        || open().is_some_and(|(id, _)| id != first),
+        "the question to be asked again",
+    )
+    .await;
+    let (request_id, question) = open().unwrap();
+    assert!(question.question.starts_with("Which one?"));
+    assert!(question.question.contains("Your answer arrived empty."));
+    assert_eq!(question.options, ["a", "b"]);
+    wait_for(
+        || {
+            core.sessions.session_status(CHAT).map(|s| s.status)
+                == Some(SessionStatus::AwaitingInput)
+        },
+        "awaiting input again",
+    )
+    .await;
     queue_as_viewer(
         handle.doc(),
         "cmd-answer-1",

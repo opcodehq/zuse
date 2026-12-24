@@ -29,6 +29,33 @@ type Key = (String, Option<String>, String, String);
 struct Conversations(HashMap<Key, CloudSettings>);
 impl gpui::Global for Conversations {}
 
+/// The settings each message sent from here named, by message id, until its
+/// record says whether the conversation took them.
+#[derive(Default)]
+struct Carried(HashMap<String, ChatConfig>);
+impl gpui::Global for Carried {}
+
+/// Message `id` is on its way with `settings`.
+pub(crate) fn carries(id: &str, settings: RunSelection, cx: &mut App) {
+    let carried = &mut cx.default_global::<Carried>().0;
+    carried.insert(id.to_owned(), config(settings));
+}
+/// What the messages of `records` sent from here named and the conversation
+/// did not take: it kept its own (`settingsKept`). Each is said once.
+pub(crate) fn not_taken(records: &[MessageRecord], cx: &mut App) -> Vec<ChatConfig> {
+    let carried = &mut cx.default_global::<Carried>().0;
+    let named = records.iter().filter_map(|record| {
+        let named = carried.remove(&record.message_id)?;
+        record.settings_kept.is_some().then_some(named)
+    });
+    named.collect()
+}
+/// `shown` once a message that named `named` was not given it: the
+/// conversation's own `kept`, with only what was picked here after it.
+pub(crate) fn without(named: &ChatConfig, shown: ChatConfig, kept: &ChatConfig) -> ChatConfig {
+    ChatConfigPatch::between(Some(named), shown).apply_to(kept)
+}
+
 /// One conversation's settings, shared by everything that shows it.
 #[derive(Clone, Default)]
 pub(crate) struct CloudSettings(Rc<RefCell<State>>);
@@ -66,7 +93,7 @@ pub(crate) struct UnsavedPick {
 /// What one read of the conversation says about its settings.
 pub(crate) struct Observed {
     /// `None` until something is picked or sent in a chat opened empty.
-    config: Option<ChatConfig>,
+    pub(crate) config: Option<ChatConfig>,
     revision: i64,
     running: Option<ChatConfig>,
 }
@@ -182,6 +209,13 @@ impl CloudSettings {
             .merge(ChatConfigPatch::between(current.as_ref(), config));
         state.settle();
     }
+    /// A message named `named` and the conversation kept its own settings:
+    /// the picks it carried are over. One made since stays.
+    pub(crate) fn drop_named(&self, named: &ChatConfig) {
+        let mut state = self.0.borrow_mut();
+        state.picked = ChatConfigPatch::between(Some(named), state.picked.apply_to(named));
+        state.settle();
+    }
     /// The picks the conversation doesn't have yet, kept with a saved draft.
     pub(crate) fn unsaved(&self) -> Option<UnsavedPick> {
         let state = self.0.borrow();
@@ -275,6 +309,31 @@ mod tests {
         settings.observe(seen(5, "two", FULL));
         assert_eq!(settings.current(), Some(chose("two", FULL)));
         assert_eq!(settings.unsaved(), None, "nothing left to carry");
+    }
+
+    /// The conversation kept its own model: the pick a message carried is
+    /// over and the picker is back on the chat's. A pick made after that
+    /// message is not.
+    #[test]
+    fn a_pick_the_conversation_did_not_take_is_dropped() {
+        let settings = CloudSettings::default();
+        settings.observe(seen(3, "one", EDIT));
+        settings.pick(chose("gone", EDIT));
+        settings.drop_named(&chose("gone", EDIT));
+        assert_eq!(settings.current(), Some(chose("one", EDIT)));
+        assert_eq!(settings.unsaved(), None);
+
+        settings.pick(chose("gone", EDIT));
+        settings.pick(chose("newer", FULL));
+        settings.drop_named(&chose("gone", EDIT));
+        assert_eq!(settings.current(), Some(chose("newer", FULL)));
+        // The same for a chat whose choices are its computer's row.
+        let (named, kept) = (chose("gone", EDIT), chose("one", EDIT));
+        assert_eq!(without(&named, chose("gone", EDIT), &kept), kept);
+        assert_eq!(
+            without(&named, chose("gone", FULL), &kept),
+            chose("one", FULL)
+        );
     }
 
     /// A draft kept over a restart brings back its own pick, not the access

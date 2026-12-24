@@ -1252,6 +1252,70 @@ pub fn seed_attachment_alias(device_id: &str, upload_id: &str, name: &str, image
     store_loaded_for(&source, name.to_string().into(), image);
 }
 
+/// The device a sent message's pictures are kept under here, whichever
+/// computer has its files.
+pub(crate) const SENT_HERE: &str = "";
+/// How the path of a file starts that a message only names: nothing serves
+/// its contents. A picture sent from here is still shown.
+pub(crate) const ONLY_NAMED: &str = "named/";
+
+/// Where the `nth` picture named like `name` of message `message` is kept.
+/// The computer writes the file under a cleaned name, and a picture sent
+/// smaller can change its type.
+fn sent_key(message: &str, name: &str, nth: usize) -> AttachmentKey {
+    let name = name.rsplit('/').next().unwrap_or(name);
+    let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
+    let clean = |c: char| match c.is_ascii_alphanumeric() || matches!(c, '.' | '-') {
+        true => c,
+        false => '_',
+    };
+    // A long name keeps its end on the computer.
+    let tail: Vec<char> = stem.chars().rev().take(60).map(clean).collect();
+    let stem: String = tail.into_iter().rev().collect();
+    key(SENT_HERE, &format!("sent://{message}/{nth}/{stem}"))
+}
+
+/// Which of the same-named `names` each one is.
+fn numbered<'a>(names: impl Iterator<Item = &'a str>) -> Vec<(&'a str, usize)> {
+    let mut seen: HashMap<AttachmentKey, usize> = HashMap::new();
+    names
+        .map(|name| {
+            let nth = seen.entry(sent_key("", name, 0)).or_default();
+            *nth += 1;
+            (name, *nth)
+        })
+        .collect()
+}
+
+/// Keep the pictures of a message sent from here, to show it with until its
+/// computer has them, and after.
+pub(crate) fn keep_sent(message: &str, files: &[StagedAttachment]) {
+    let names = numbered(files.iter().map(|file| file.name.as_str()));
+    for (file, (name, nth)) in files.iter().zip(names) {
+        if let Some(image) = file.image() {
+            let source = sent_key(message, name, nth);
+            store_loaded_for(&source, file.name.clone().into(), image.clone());
+        }
+    }
+}
+
+/// The message's row names its files by where its computer keeps them: show
+/// there what was kept here.
+pub(crate) fn show_sent(message: &str, paths: &[&str]) {
+    let mut cache = cache().lock().unwrap_or_else(|e| e.into_inner());
+    for (path, nth) in numbered(paths.iter().copied()) {
+        let shown = key(SENT_HERE, path);
+        if cache.map.contains_key(&shown) {
+            continue;
+        }
+        if let Some(CacheEntry::Loaded { image, .. }) = cache.map.get(&sent_key(message, path, nth))
+        {
+            let image = image.clone();
+            cache.insert_loaded(shown, image);
+        }
+    }
+}
+
 /// Release gpui's decoded copies of evicted images: the asset-system entry
 /// AND the sprite-atlas tiles (`ImageSource::evict` — `remove_asset` alone
 /// left the tiles resident forever). Pass the window being updated when

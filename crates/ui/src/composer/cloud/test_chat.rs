@@ -88,6 +88,7 @@ impl Chat {
                 for id in shown.collect::<Vec<_>>() {
                     state.remove_echo("session", &id);
                 }
+                state.set_unrun("session", Vec::new(), |_| false);
             });
             // Bound at once, as the app does: its drafts go by its computer.
             self.composer = cx.new(|cx| Composer::new(self.state.clone(), cx));

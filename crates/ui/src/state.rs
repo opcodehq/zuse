@@ -1138,6 +1138,35 @@ fn session_presence(session: &Session, now: DateTime<Utc>) -> (Indicator, u32, u
 // AppState entity
 // ---------------------------------------------------------------------------
 
+/// A chat named from a delegated thread's prompt (before engines and servers
+/// named it for its task) shows the task in every list, tab and notification.
+pub(crate) fn readable_title(chat: &mut Chat) {
+    if let Some(title) = &chat.title {
+        let read = zuse_protocol::presentation::intern_threads::without_delegation_header(title);
+        if read != title {
+            chat.title = (!read.trim().is_empty()).then(|| read.to_owned());
+        }
+    }
+}
+
+/// What the transcript says under one sent message.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct MessageNote {
+    /// It ran on the chat's own settings, not the ones it named.
+    pub settings_kept: bool,
+    /// It ended badly: without running, or a newer message came after it.
+    /// The newest one that ran is the notice over the composer instead.
+    pub failed: Option<FailedNote>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct FailedNote {
+    pub said: String,
+    pub can_retry: bool,
+    /// Not dismissed yet: it can be.
+    pub open: bool,
+}
+
 /// A composer send whose doc command is queued but not yet executed by the
 /// chat's host device — cleared when the host writes the user message back
 /// into the transcript (same client-minted id as the [`AppState::echoes`]
@@ -1508,6 +1537,9 @@ pub struct AppState {
     /// Whether Stop holds the chat's queue, as its host reports it:
     /// `(chat id, paused)`. Hosts that don't report it leave this unset.
     queue_paused: Option<(String, bool)>,
+    /// What the chat in front says under a sent message, by message id. The
+    /// server's records say so.
+    pub(crate) message_notes: HashMap<String, MessageNote>,
     pub context_usage: Option<zuse_protocol::ContextUsage>,
     pub(crate) thread_goal: Option<zuse_protocol::ThreadGoal>,
     /// The selected chat has a transcript from a `WatchDocMessages` reset
@@ -1528,6 +1560,9 @@ pub struct AppState {
     /// Changes whenever an input of [`Self::file_link_roots`] does — chat
     /// rows, projects, this device's id — so views can memoize the roots.
     pub(crate) link_roots_revision: u64,
+    /// Messages of the chat in front that ended without running: only the
+    /// server's records have them ([`Self::unrun`]).
+    unrun: Vec<SessionMessageEntry>,
     /// Optimistic user echoes per chat id, shown until the doc frame carrying
     /// the same message id arrives (client-minted ids make dedup exact).
     echoes: HashMap<String, Vec<SessionMessageEntry>>,
@@ -1749,6 +1784,7 @@ impl AppState {
             queue: Vec::new(),
             host_queue: Vec::new(),
             optimistic_queue: HashMap::new(),
+            message_notes: HashMap::new(),
             removed_queued: HashMap::new(),
             queued_message_ids: HashMap::new(),
             queue_paused: None,
@@ -1762,6 +1798,7 @@ impl AppState {
             transcript_revision: 0,
             answer_in_flight: None,
             link_roots_revision: 0,
+            unrun: Vec::new(),
             echoes: HashMap::new(),
             confirmed_echoes: HashMap::new(),
             pending_sends: HashMap::new(),
@@ -2374,6 +2411,7 @@ impl AppState {
         }
         let mut changed = self.chat_changes.merge(&mut chats, true);
         self.overlay_chat_configuration(&mut chats);
+        chats.iter_mut().for_each(readable_title);
         sort_chats(&mut chats);
         if !self.chats_synced || self.chats != chats {
             changed = true;
@@ -3853,6 +3891,43 @@ impl AppState {
             None => echoes.push(entry),
         }
         self.transcript_revision = self.transcript_revision.wrapping_add(1);
+    }
+
+    /// The messages of the chat in front that ended without running. Each
+    /// leaves the echoes; one that is no longer listed because it runs again
+    /// (`again`) goes back to them until the transcript has it.
+    pub(crate) fn set_unrun(
+        &mut self,
+        chat: &str,
+        now: Vec<SessionMessageEntry>,
+        again: impl Fn(&str) -> bool,
+    ) -> bool {
+        for entry in &now {
+            self.remove_echo(chat, &entry.id);
+        }
+        if self.unrun == now {
+            return false;
+        }
+        for entry in std::mem::replace(&mut self.unrun, now) {
+            let listed = self.unrun.iter().any(|it| it.id == entry.id);
+            if !listed && again(&entry.id) && !self.transcript.iter().any(|it| it.id == entry.id) {
+                self.push_echo(chat, entry);
+            }
+        }
+        self.transcript_revision = self.transcript_revision.wrapping_add(1);
+        true
+    }
+
+    /// The messages that ended without running and that the transcript has no
+    /// row for, in the order they were sent. With `earlier` history not
+    /// loaded yet, those sent before the first row are part of it.
+    pub(crate) fn unrun(&self, earlier: bool) -> Vec<&SessionMessageEntry> {
+        let first = self.transcript.first().filter(|_| earlier);
+        self.unrun
+            .iter()
+            .filter(|it| first.is_none_or(|first| it.created_at >= first.created_at))
+            .filter(|it| !self.transcript.iter().any(|row| row.id == it.id))
+            .collect()
     }
 
     /// Drop an echo (send failed — the prompt returns to the draft).
@@ -5468,6 +5543,7 @@ impl AppState {
                 self.sub_watch_tasks.clear();
                 self.sub_transcripts.clear();
                 self.sub_history.clear();
+                self.unrun.clear();
                 self.echoes.clear();
                 self.pending_sends.clear();
                 self.context_usage = None;
@@ -5570,6 +5646,7 @@ impl AppState {
         self.sub_watch_tasks.clear();
         self.sub_transcripts.clear();
         self.sub_history.clear();
+        self.unrun.clear();
         self.echoes.clear();
         self.confirmed_echoes.clear();
         self.optimistic_queue.clear();
