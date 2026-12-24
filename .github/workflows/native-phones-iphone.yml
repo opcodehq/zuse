@@ -3,15 +3,41 @@ on:
   push:
     branches: [swarajbachu/phones-iphone-scratch]
     # Starts only when this file changes; it does not exist until the Mac may be used.
+    # The commit message says how far: nothing special compiles the app and runs the two Mac tests;
+    # "[walk]" also looks at the screens, which is the only part that uses staging and the lock.
     paths: [apps/ios/screens/go.txt]
 permissions:
   contents: read
+  actions: read
 jobs:
-  iphone:
+  ask:
+    if: contains(github.event.head_commit.message, '[walk]')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash apps/ios/screens/lock.sh ask
+
+  lock:
+    needs: ask
     # The release gate signs in as the same account, and restarts the staging server.
     concurrency:
       group: desktop-release-gate
       cancel-in-progress: false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 130
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash apps/ios/screens/lock.sh hold
+      # A cancelled run still cleans up on the Mac; the lock stays until that is done.
+      - if: cancelled()
+        run: bash apps/ios/screens/lock.sh hold
+
+  iphone:
     runs-on: macos-26-intel
     timeout-minutes: 180
     env:
@@ -45,7 +71,7 @@ jobs:
           CODE_SIGNING_ALLOWED=NO test
       - name: Add the walk and build it
         id: walk
-        if: ${{ !cancelled() && steps.compile.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.compile.outcome == 'success' && contains(github.event.head_commit.message, '[walk]') }}
         run: |
           git fetch -q --depth 1 origin "$GITHUB_SHA"
           git checkout -q "$GITHUB_SHA"
@@ -84,9 +110,15 @@ jobs:
           name: iphone-standin-screens
           path: standin
           retention-days: 1
+      - name: Wait for the release-gate lock
+        id: locked
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash apps/ios/screens/lock.sh wait
       - name: Stand between the phone and staging
         id: between
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.locked.outcome == 'success' }}
         run: |
           staging=$(sed -n 's/^staging=//p' scripts/desktop-release-gate.sh)
           curl -fsS "$staging/healthz" > "$PRIVATE/health.txt" 2> /dev/null
@@ -102,7 +134,8 @@ jobs:
         env:
           SCREENS: ${{ github.workspace }}/private/screens
           PART_SECONDS: '165'
-        run: python3 apps/ios/screens/walk.py testStaging01New
+          GH_TOKEN: ${{ github.token }}
+        run: bash apps/ios/screens/lock.sh held && python3 apps/ios/screens/walk.py testStaging01New
       - name: Token for testStaging02First
         if: ${{ !cancelled() && steps.between.outcome == 'success' }}
         env:
@@ -113,7 +146,8 @@ jobs:
         env:
           SCREENS: ${{ github.workspace }}/private/screens
           PART_SECONDS: '165'
-        run: python3 apps/ios/screens/walk.py testStaging02First
+          GH_TOKEN: ${{ github.token }}
+        run: bash apps/ios/screens/lock.sh held && python3 apps/ios/screens/walk.py testStaging02First
       - name: Token for testStaging03Second
         if: ${{ !cancelled() && steps.between.outcome == 'success' }}
         env:
@@ -124,7 +158,8 @@ jobs:
         env:
           SCREENS: ${{ github.workspace }}/private/screens
           PART_SECONDS: '165'
-        run: python3 apps/ios/screens/walk.py testStaging03Second
+          GH_TOKEN: ${{ github.token }}
+        run: bash apps/ios/screens/lock.sh held && python3 apps/ios/screens/walk.py testStaging03Second
       - name: Token for testStaging04WhileRunning
         if: ${{ !cancelled() && steps.between.outcome == 'success' }}
         env:
@@ -135,7 +170,8 @@ jobs:
         env:
           SCREENS: ${{ github.workspace }}/private/screens
           PART_SECONDS: '165'
-        run: python3 apps/ios/screens/walk.py testStaging04WhileRunning
+          GH_TOKEN: ${{ github.token }}
+        run: bash apps/ios/screens/lock.sh held && python3 apps/ios/screens/walk.py testStaging04WhileRunning
       - name: Token for testStaging05FollowUp
         if: ${{ !cancelled() && steps.between.outcome == 'success' }}
         env:
@@ -146,7 +182,8 @@ jobs:
         env:
           SCREENS: ${{ github.workspace }}/private/screens
           PART_SECONDS: '165'
-        run: python3 apps/ios/screens/walk.py testStaging05FollowUp
+          GH_TOKEN: ${{ github.token }}
+        run: bash apps/ios/screens/lock.sh held && python3 apps/ios/screens/walk.py testStaging05FollowUp
       - name: Token for testStaging06Model
         if: ${{ !cancelled() && steps.between.outcome == 'success' }}
         env:
@@ -157,7 +194,8 @@ jobs:
         env:
           SCREENS: ${{ github.workspace }}/private/screens
           PART_SECONDS: '165'
-        run: python3 apps/ios/screens/walk.py testStaging06Model
+          GH_TOKEN: ${{ github.token }}
+        run: bash apps/ios/screens/lock.sh held && python3 apps/ios/screens/walk.py testStaging06Model
       - name: Token for testStaging07Question
         if: ${{ !cancelled() && steps.between.outcome == 'success' }}
         env:
@@ -168,7 +206,8 @@ jobs:
         env:
           SCREENS: ${{ github.workspace }}/private/screens
           PART_SECONDS: '165'
-        run: python3 apps/ios/screens/walk.py testStaging07Question
+          GH_TOKEN: ${{ github.token }}
+        run: bash apps/ios/screens/lock.sh held && python3 apps/ios/screens/walk.py testStaging07Question
       - name: Token for testStaging08TypedAnswer
         if: ${{ !cancelled() && steps.between.outcome == 'success' }}
         env:
@@ -179,7 +218,8 @@ jobs:
         env:
           SCREENS: ${{ github.workspace }}/private/screens
           PART_SECONDS: '165'
-        run: python3 apps/ios/screens/walk.py testStaging08TypedAnswer
+          GH_TOKEN: ${{ github.token }}
+        run: bash apps/ios/screens/lock.sh held && python3 apps/ios/screens/walk.py testStaging08TypedAnswer
       - name: Token for testStaging09Reopen
         if: ${{ !cancelled() && steps.between.outcome == 'success' }}
         env:
@@ -190,7 +230,8 @@ jobs:
         env:
           SCREENS: ${{ github.workspace }}/private/screens
           PART_SECONDS: '165'
-        run: python3 apps/ios/screens/walk.py testStaging09Reopen
+          GH_TOKEN: ${{ github.token }}
+        run: bash apps/ios/screens/lock.sh held && python3 apps/ios/screens/walk.py testStaging09Reopen
       - name: Token for testStaging10Sleep
         if: ${{ !cancelled() && steps.between.outcome == 'success' }}
         env:
@@ -201,7 +242,8 @@ jobs:
         env:
           SCREENS: ${{ github.workspace }}/private/screens
           PART_SECONDS: '165'
-        run: python3 apps/ios/screens/walk.py testStaging10Sleep
+          GH_TOKEN: ${{ github.token }}
+        run: bash apps/ios/screens/lock.sh held && python3 apps/ios/screens/walk.py testStaging10Sleep
       - name: Token for testStaging11Woken
         if: ${{ !cancelled() && steps.between.outcome == 'success' }}
         env:
@@ -212,7 +254,8 @@ jobs:
         env:
           SCREENS: ${{ github.workspace }}/private/screens
           PART_SECONDS: '165'
-        run: python3 apps/ios/screens/walk.py testStaging11Woken
+          GH_TOKEN: ${{ github.token }}
+        run: bash apps/ios/screens/lock.sh held && python3 apps/ios/screens/walk.py testStaging11Woken
       - name: Token for testStaging12Intern
         if: ${{ !cancelled() && steps.between.outcome == 'success' }}
         env:
@@ -223,7 +266,8 @@ jobs:
         env:
           SCREENS: ${{ github.workspace }}/private/screens
           PART_SECONDS: '165'
-        run: python3 apps/ios/screens/walk.py testStaging12Intern
+          GH_TOKEN: ${{ github.token }}
+        run: bash apps/ios/screens/lock.sh held && python3 apps/ios/screens/walk.py testStaging12Intern
       - name: Token for testStaging13SignOut
         if: ${{ !cancelled() && steps.between.outcome == 'success' }}
         env:
@@ -234,7 +278,8 @@ jobs:
         env:
           SCREENS: ${{ github.workspace }}/private/screens
           PART_SECONDS: '165'
-        run: python3 apps/ios/screens/walk.py testStaging13SignOut
+          GH_TOKEN: ${{ github.token }}
+        run: bash apps/ios/screens/lock.sh held && python3 apps/ios/screens/walk.py testStaging13SignOut
       - name: Token to clean up
         if: ${{ always() && steps.between.outcome == 'success' }}
         env:
