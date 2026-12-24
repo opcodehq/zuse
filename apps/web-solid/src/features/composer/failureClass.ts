@@ -1,5 +1,5 @@
 // Why a turn failed, as the fixed classes and copy of crates/protocol/src/failure_class.rs.
-export type FailureClass = "model_capacity" | "cli_model_unsupported" | "auth_failed" | "harness_crash" | "runtime_lost" | "network" | "timeout" | "stalled" | "not_started" | "unknown";
+export type FailureClass = "model_capacity" | "cli_model_unsupported" | "auth_failed" | "harness_crash" | "runtime_lost" | "network" | "timeout" | "stalled" | "not_started" | "stopped" | "unknown";
 export interface Wording { title: string; next: string }
 
 const WORDING: Record<Exclude<FailureClass, "unknown">, Wording> = {
@@ -12,6 +12,7 @@ const WORDING: Record<Exclude<FailureClass, "unknown">, Wording> = {
   timeout: { title: "Agent timed out", next: "A request to the model took too long. Retry to send your message again." },
   stalled: { title: "Agent stopped responding", next: "It made no progress for a long time, so the turn was ended and your queue moved on. Retry to send it again." },
   not_started: { title: "Agent didn't start", next: "Nothing ran on the computer. Retry to send your message again." },
+  stopped: { title: "Message stopped", next: "It was stopped before the agent read it. Retry to send it again." },
 };
 
 /** The class a server record names; null for anything this build doesn't know. */

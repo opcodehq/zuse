@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { SessionMessageEntry } from "@/core/protocol";
 import type { MessageRecord } from "./contract";
+import { notice } from "./contract";
 import { endedWords, placed, settled, unrun } from "./unrun";
 
 const record = (messageId: string, state: string, more: Partial<MessageRecord> = {}) =>
@@ -39,4 +40,14 @@ test("why it ended is said in its own words, and Retry only where the server tak
   assert.equal(endedWords(record("a", "interrupted", { outcomeCode: "runtime_lost", canRetry: true })).title, "Computer lost this turn");
   assert.match(endedWords(record("a", "failed", { outcomeCode: "a-new-word", canRetry: true })).next, /Retry/);
   for (const outcomeCode of [undefined, "not_started"]) assert.doesNotMatch(endedWords(record("a", "failed", { outcomeCode })).next, /Retry/);
+});
+
+test("a message stopped before the agent read it says so, and is nowhere called failed", () => {
+  const stopped = record("a", "interrupted", { outcomeCode: "stopped", canRetry: true, noticeOpen: true });
+  assert.deepEqual(ids(unrun([stopped], new Set())), ["a"]);
+  assert.deepEqual(endedWords(stopped), { title: "Message stopped", next: "It was stopped before the agent read it. Retry to send it again." });
+  assert.deepEqual(endedWords({ ...stopped, canRetry: false }), { title: "Message stopped", next: "Send it as a new message." });
+  // The same words above the composer, when the transcript has the message.
+  const above = notice([stopped])!;
+  assert.deepEqual([above.title, above.failed, above.retry], ["Message stopped", false, true]);
 });
