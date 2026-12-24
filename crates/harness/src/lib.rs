@@ -235,6 +235,11 @@ pub trait Host: Send + Sync {
         vec![]
     }
     fn acknowledge_notifications(&self, _agent: &str, _ids: &[String]) {}
+    /// Whether whoever sent this message waits for an answer. Nobody waits
+    /// after a report, so a turn may read one and have nothing to add.
+    fn awaits_answer(&self, _message: &str) -> bool {
+        true
+    }
     async fn load(&self) -> Result<Option<Checkpoint>, Error>;
     async fn save(&self, state: &Checkpoint) -> Result<(), Error>;
     /// Coordinators operate in a private workspace without checkout instructions.

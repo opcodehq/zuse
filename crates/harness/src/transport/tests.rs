@@ -432,6 +432,114 @@ async fn incomplete_streams_and_capability_mismatches_fail_closed() {
     ));
 }
 
+/// SILENT-15: a response that ends properly without text or a call is no
+/// error, on any protocol. It is counted, and leaves no message a provider
+/// could refuse later. One that breaks its own promise of a call, or never
+/// ends, still fails.
+#[tokio::test]
+async fn a_finished_response_without_words_is_no_failure_and_leaves_no_message() {
+    let responses = |output: Value| {
+        vec![
+            json!({"type":"response.completed","response":{"status":"completed","output":output,"usage":{"input_tokens":30,"output_tokens":2}}}),
+        ]
+    };
+    let messages = |blocks: Vec<Value>, stop: &str| {
+        let mut events =
+            vec![json!({"type":"message_start","message":{"usage":{"input_tokens":30}}})];
+        for (index, block) in blocks.into_iter().enumerate() {
+            events.push(json!({"type":"content_block_start","index":index,"content_block":block}));
+        }
+        events.push(json!({"type":"message_delta","delta":{"stop_reason":stop},"usage":{"output_tokens":2}}));
+        events.push(json!({"type":"message_stop"}));
+        events
+    };
+    let generated = |parts: Value| {
+        vec![
+            json!({"candidates":[{"content":{"parts":parts},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":30,"candidatesTokenCount":2}}),
+        ]
+    };
+    let chat = |delta: Value, reason: &str| {
+        vec![
+            json!({"choices":[{"delta":delta}]}),
+            json!({"choices":[{"delta":{},"finish_reason":reason}],"usage":{"prompt_tokens":30,"completion_tokens":2}}),
+        ]
+    };
+    let blank = json!({"type":"message","role":"assistant","content":[{"type":"output_text","text":" \n"}]});
+    let reasoning = json!({"type":"reasoning","id":"r1","encrypted_content":"private"});
+    let thinking = json!({"type":"thinking","thinking":"private","signature":"signed"});
+    let cases = [
+        (Protocol::Responses, responses(json!([]))),
+        (Protocol::Responses, responses(json!([reasoning]))),
+        (Protocol::Responses, responses(json!([blank]))),
+        (Protocol::Messages, messages(vec![], "end_turn")),
+        (Protocol::Messages, messages(vec![thinking], "end_turn")),
+        (
+            Protocol::Messages,
+            messages(vec![json!({"type":"text","text":""})], "end_turn"),
+        ),
+        (Protocol::GenerateContent, generated(json!([]))),
+        (Protocol::GenerateContent, generated(json!([{"text":""}]))),
+        (
+            Protocol::GenerateContent,
+            generated(json!([{"text":"private","thought":true}])),
+        ),
+        (Protocol::ChatCompletions, chat(json!({}), "stop")),
+        (
+            Protocol::ChatCompletions,
+            chat(
+                json!({"content":" \n","reasoning_content":"private"}),
+                "stop",
+            ),
+        ),
+    ];
+    let send = async |protocol, events: Vec<Value>, request: ModelInput| {
+        let (credential, body) =
+            fixture(protocol, events, protocol == Protocol::ChatCompletions).await;
+        let output = NativeTransport::new()
+            .unwrap()
+            .request(request, credential)
+            .await;
+        (output, body.await.unwrap())
+    };
+    for (protocol, events) in cases {
+        let case = format!("{protocol:?} {events:?}");
+        let (output, _) = send(protocol, events.clone(), input()).await;
+        let output = output.unwrap_or_else(|error| panic!("{case}: {error:?}"));
+        assert!(output.messages.is_empty(), "{case}");
+        assert!(output.calls.is_empty() && output.text.is_empty(), "{case}");
+        assert_eq!(output.usage.input_tokens, 30, "{case}");
+        assert_eq!(output.usage.output_tokens, 2, "{case}");
+        let mut next = input();
+        Arc::make_mut(&mut next.messages).extend(output.messages);
+        let (_, body) = send(protocol, events, next).await;
+        let body = body.to_string();
+        for trace in ["private", "\"role\":\"assistant\"", "\"role\":\"model\""] {
+            assert!(!body.contains(trace), "{case}: {body}");
+        }
+    }
+    for (protocol, events, reason) in [
+        (
+            Protocol::Messages,
+            messages(vec![], "tool_use"),
+            "empty_model_response",
+        ),
+        (
+            Protocol::ChatCompletions,
+            chat(json!({}), "tool_calls"),
+            "empty_model_response",
+        ),
+        (Protocol::Responses, vec![], "stream_incomplete"),
+        (Protocol::Messages, vec![], "stream_incomplete"),
+        (Protocol::GenerateContent, vec![], "stream_incomplete"),
+    ] {
+        let (output, _) = send(protocol, events, input()).await;
+        assert!(
+            matches!(&output, Err(Error::Model { code, .. }) if code == reason),
+            "{protocol:?}: {output:?}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn physical_request_metering_and_partial_usage_survive_errors() {
     let directory = tempfile::tempdir().unwrap();

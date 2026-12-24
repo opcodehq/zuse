@@ -22,6 +22,21 @@ const CUT_OFF: &str = "This call was cut off before it returned, because the tur
 /// The result of a call that was waiting behind one that was cut off.
 const NEVER_RAN: &str =
     "This call did not run: the call before it was cut off. Make it again if it is still needed.";
+/// Asked when a response has no text and no tool call, before the turn may
+/// end. It goes with that one request and is never saved.
+const ANYTHING_LEFT: &str = "Your last response was empty. If work or an answer is left, continue. If not, and there is nothing to add, end again without writing.";
+/// How often a message's turn is asked that. A model that keeps working in
+/// between ends without the question after that.
+const MAX_ASKED: u8 = 3;
+/// What a parent reads from a child that wrote nothing.
+const NO_RESULT: &str =
+    "It finished its work and wrote no result. Check what it changed before you go on.";
+const PROCESS_EVENT: &str = "Background process event for agent ";
+/// Whether this is the line a finished child is handed to its parent with.
+fn child_result(text: &str) -> bool {
+    let line = text.lines().next().unwrap_or_default();
+    line.starts_with("Child ") && (line.ends_with(") Completed:") || line.ends_with(") Error:"))
+}
 #[derive(Clone)]
 pub struct Options {
     pub model: String,
@@ -564,7 +579,7 @@ impl Engine {
         self.enqueue(
             delivery_id,
             &root,
-            format!("Background process event for agent {agent_id}:\n{text}"),
+            format!("{PROCESS_EVENT}{agent_id}:\n{text}"),
             vec![],
             self.options().automatic_notifications,
         )
@@ -752,6 +767,8 @@ impl Engine {
         self.settle_cut_off_calls(agent_id).await?;
         let mut previous_failure = String::new();
         let mut failures = 0;
+        let mut asked = 0;
+        let mut ask = false;
         loop {
             check(cancel)?;
             let calls = {
@@ -875,6 +892,9 @@ impl Engine {
                 }
                 let mail = std::mem::take(&mut state.agent_mut(agent_id)?.mailbox);
                 let has_mail = !mail.is_empty();
+                if has_mail {
+                    (asked, ask) = (0, false);
+                }
                 let mut consumed = Vec::new();
                 let mut child_messages = Vec::new();
                 for message in mail {
@@ -919,6 +939,10 @@ impl Engine {
             };
             let options = self.options();
             prompt::apply_policy(&mut messages, options.context_policy, agent_id);
+            let was_asked = std::mem::take(&mut ask);
+            if was_asked {
+                messages.push(Message::text(Role::User, ANYTHING_LEFT));
+            }
             let limits = prompt::limits(
                 options.window_tokens,
                 options.compact_tokens,
@@ -961,6 +985,7 @@ impl Engine {
                 .await?;
             check(cancel)?;
             let has_calls = !response.calls.is_empty();
+            let silent = !has_calls && response.text.trim().is_empty();
             {
                 let mut state = self.0.state.lock().await;
                 let mut ids = std::collections::BTreeSet::new();
@@ -975,10 +1000,12 @@ impl Engine {
                     ));
                 }
                 let agent = state.agent_mut(agent_id)?;
-                agent.history.extend(response.messages);
+                if !silent {
+                    agent.history.extend(response.messages);
+                }
                 agent.pending_calls = response.calls;
                 agent.turns += 1;
-                if !has_calls {
+                if !has_calls && !silent {
                     agent.summary = response.text;
                 }
                 self.persist(&state).await?;
@@ -1053,9 +1080,17 @@ impl Engine {
             {
                 continue;
             }
+            if silent && !was_asked && asked < MAX_ASKED {
+                asked += 1;
+                ask = true;
+                continue;
+            }
             let summary = {
                 let mut state = self.0.state.lock().await;
                 let agent = state.agent_mut(agent_id)?;
+                if silent {
+                    agent.summary = self.silent_end(agent)?;
+                }
                 agent.status = Status::Completed;
                 let summary = agent.summary.clone();
                 self.persist(&state).await?;
@@ -1067,6 +1102,38 @@ impl Engine {
             });
             return Ok(());
         }
+    }
+    /// The result of a turn that ended without a word: what it wrote on the
+    /// way, if anything. A message that waits for an answer and got neither
+    /// one nor any work is a failure.
+    fn silent_end(&self, agent: &Agent) -> Result<String, Error> {
+        let evidence = |text: &str| {
+            text.starts_with(PROCESS_EVENT)
+                || child_result(text)
+                || !self.0.host.awaits_answer(text)
+        };
+        let since =
+            agent.history.iter().rev().find(|m| {
+                m.role != Role::System && !(m.role == Role::User && evidence(&m.plain()))
+            });
+        if since.is_some_and(|m| m.role == Role::User) {
+            return Err(Error::Model {
+                code: "empty_model_response".into(),
+                status: None,
+            });
+        }
+        let said = agent
+            .history
+            .iter()
+            .rev()
+            .take_while(|m| m.role != Role::User)
+            .filter(|m| m.role == Role::Assistant)
+            .map(Message::plain)
+            .find(|text| !text.trim().is_empty());
+        Ok(said.unwrap_or_else(|| match agent.parent_id {
+            Some(_) => NO_RESULT.into(),
+            None => String::new(),
+        }))
     }
     async fn request(
         &self,

@@ -67,6 +67,17 @@ impl Message {
             metadata: BTreeMap::new().into(),
         }
     }
+    /// The words of this message, without tool calls, results and images.
+    pub fn plain(&self) -> String {
+        match self.content.as_array() {
+            Some(parts) => parts
+                .iter()
+                .filter(|part| part["type"] == "text")
+                .filter_map(|part| part["text"].as_str())
+                .collect(),
+            None => self.content.as_str().unwrap_or_default().to_owned(),
+        }
+    }
     pub fn has_tool_calls(&self) -> bool {
         self.role == Role::Assistant
             && self
