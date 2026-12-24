@@ -9055,6 +9055,53 @@ mod tests {
         assert!(!state.reply_landing("c", now), "drawn");
     }
 
+    /// Release gate flow 25: an answered turn, then a message stopped before
+    /// the agent said anything. The line goes when the stop arrives; the
+    /// answer before it says nothing about the newer message.
+    #[test]
+    fn a_stopped_message_is_not_the_turn_completed_before_it() {
+        let now = Utc::now();
+        let mut state = AppState::new();
+        state.selected_chat = Some("c".into());
+        let mut answer = user_entry("answer");
+        answer.role = zuse_doc::MessageRole::Assistant;
+        answer.status = Some(zuse_doc::MessageStatus::Complete);
+        answer.parts = vec![zuse_model::MessagePart::Text {
+            id: "t0".into(),
+            text: "Here it is.".into(),
+        }];
+        state.transcript = vec![user_entry("asked"), answer, user_entry("stopped")];
+        let session = |completed: &str| zuse_protocol::Session {
+            last_completed_turn_automatic: false,
+            last_completed_turn_at: Some(now),
+            last_urgent_at: None,
+            last_completed_turn: Some(completed.into()),
+            running_subagents: 0,
+            awaiting_input: None,
+            background_tasks: Vec::new(),
+            notice: None,
+            prompt_suggestion: None,
+            chat_id: "c".into(),
+            device_id: "dev".into(),
+            status: zuse_protocol::SessionStatus::Idle,
+            started_at: None,
+            updated_at: now,
+        };
+        state.sessions = vec![session("answer")];
+        assert!(!state.reply_landing("c", now), "stopped");
+        // The newer message's own turn completed and its reply is still on
+        // its way: no gap (ZAP-48), also once an empty start of it is here.
+        state.sessions = vec![session("reply")];
+        assert!(state.reply_landing("c", now), "on its way");
+        let mut reply = user_entry("reply");
+        reply.role = zuse_doc::MessageRole::Assistant;
+        reply.status = Some(zuse_doc::MessageStatus::Streaming);
+        state.transcript.push(reply);
+        assert!(state.reply_landing("c", now), "only its start is here");
+        state.transcript[3].status = Some(zuse_doc::MessageStatus::Complete);
+        assert!(!state.reply_landing("c", now), "all of it is here");
+    }
+
     fn user_entry(id: &str) -> SessionMessageEntry {
         SessionMessageEntry {
             id: id.into(),

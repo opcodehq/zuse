@@ -3835,7 +3835,7 @@ mod tests {
                     let session = serde_json::from_value(json!({
                         "chatId":"session","deviceId":"cloud:task","status":"idle",
                         "startedAt":null,"updatedAt":now,
-                        "lastCompletedTurn":"turn-1","lastCompletedTurnAt":now,
+                        "lastCompletedTurn":"answer","lastCompletedTurnAt":now,
                     }))
                     .unwrap();
                     state.apply_sessions(vec![session]);
@@ -3963,11 +3963,70 @@ mod tests {
         let mut rows = answered();
         rows.push(said("elsewhere", "user", "And this?", None));
         rows.push(said("later", "assistant", "PEAR 4", Some("complete")));
-        fixture.server_saved(cx, &events, saved(4, rows));
+        fixture.server_saved(cx, &events, saved(4, rows.clone()));
         assert_eq!(
             fixture.rows(cx),
             ["saved-user", "answer", "elsewhere", "later"]
         );
+        // Copies that differ from the screen never hold back what is new,
+        // now or in any later read.
+        rows[1] = said("answer", "assistant", "KIWI", Some("streaming"));
+        rows.remove(3);
+        rows.push(said("newest", "user", "Still there?", None));
+        fixture.server_saved(cx, &events, saved(5, rows));
+        assert_eq!(
+            fixture.rows(cx),
+            ["saved-user", "answer", "elsewhere", "newest"]
+        );
+    }
+
+    /// The computer went to sleep in the middle of a turn: its last live
+    /// word was "working", and the server's record says the turn is over.
+    /// While it is cut off that record decides, for a turn the server still
+    /// counts as running just as for one that ended.
+    #[gpui::test]
+    fn a_turn_cut_off_by_a_sleep_does_not_read_as_working(cx: &mut TestAppContext) {
+        let (fixture, _status, events) = access_fixture(cx, owner_status());
+        let _entered = fixture.runtime.enter();
+        let mut rows = answered();
+        rows.push(said("second", "user", "Now sleep", None));
+        fixture.server_saved(cx, &events, saved(2, answered()));
+        fixture.live(cx, rows.clone());
+        let now = chrono::Utc::now();
+        fixture.view.update(cx, |view, cx| {
+            view.state.update(cx, |state, _| {
+                let session = serde_json::from_value(json!({
+                    "chatId":"session","deviceId":"cloud:task","status":"working",
+                    "startedAt":now,"updatedAt":now,
+                    "lastCompletedTurn":"answer","lastCompletedTurnAt":now,
+                }))
+                .unwrap();
+                state.apply_sessions(vec![session]);
+            });
+        });
+        let record = |cx: &mut TestAppContext, state: &str| {
+            let records = serde_json::from_value(json!([{
+                "messageId":"second","sessionId":"session","state":state,"attempt":1,
+                "revision":1,"acceptedAt":2,"startedAt":2,"input":{"text":"Now sleep"},
+            }]))
+            .unwrap();
+            fixture.view.update(cx, |view, cx| {
+                view.composer
+                    .update(cx, |composer, _| composer.set_cloud_records(records));
+                view.turn_activity(cx)
+            })
+        };
+        assert!(record(cx, "started").running(), "live");
+        fixture.cut(cx);
+        assert!(record(cx, "started").running(), "a short drop");
+        let mut asleep = saved(3, rows);
+        asleep["workspace"]["state"] = json!("paused");
+        asleep["workspace"]["desiredState"] = json!("paused");
+        fixture.server_saved(cx, &events, asleep);
+        assert!(record(cx, "started").running(), "not over yet");
+        for over in ["interrupted", "cancelled", "failed"] {
+            assert_eq!(record(cx, over), Default::default(), "{over}");
+        }
     }
 
     /// A computer that was replaced starts a history of its own. When that

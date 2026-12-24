@@ -174,9 +174,68 @@ mod tests {
         assert!(precedes_shown(&unsettled, &shown), "still running then");
         assert!(precedes_shown(&[question(false)], &[question(true)]));
         assert!(!precedes_shown(&[question(true)], &[question(false)]));
-        // More messages, and still without the one shown.
+    }
+
+    /// Being shown an old copy for a moment is a blink; holding back a new
+    /// one hides messages for as long as the computer is away. So a copy
+    /// that adds anything is never older, whatever else differs.
+    #[test]
+    fn a_copy_with_anything_new_is_never_older() {
+        let shown = [row("a", "one", "complete"), row("b", "two", "complete")];
+        let next = row("c", "three", "complete");
+        let whatever_differs = [
+            vec![shown[0].clone(), row("b", "***", "complete"), next.clone()],
+            vec![shown[0].clone(), row("b", "t", "complete"), next.clone()],
+            vec![shown[0].clone(), row("b", "two", "streaming"), next.clone()],
+            vec![shown[0].clone(), next.clone()],
+            vec![shown[1].clone(), next.clone()],
+            vec![next],
+        ];
+        for saved in &whatever_differs {
+            assert!(!precedes_shown(saved, &shown), "{saved:?}");
+        }
+        // Each has something the other lacks: the server's copy wins.
+        let masked = [shown[0].clone(), row("b", "***", "complete")];
+        assert!(!precedes_shown(&masked, &shown), "another text");
         let other = [row("x", "x", "complete"), shown[0].clone()];
-        assert!(precedes_shown(&other, &shown));
+        assert!(!precedes_shown(&other, &shown), "another message");
+        let mut longer = [shown[0].clone(), row("b", "tw", "complete")];
+        longer[1].parts.extend(row("z", "more", "complete").parts);
+        assert!(!precedes_shown(&longer, &shown), "another part");
+        // The page goes further back than the screen: that is not new.
+        let back = [row("0", "zero", "complete"), shown[0].clone()];
+        assert!(precedes_shown(&back, &shown));
+    }
+
+    /// Each segment of a turn names its parts from the start again: the
+    /// screen has two parts called "t0" in one message.
+    #[test]
+    fn segments_that_name_their_parts_alike_are_told_apart() {
+        let segment = |root: Option<&str>, id: &str, text: &str| {
+            let mut row = row(id, text, "complete");
+            row.continuation_of = root.map(str::to_owned);
+            row.parts = serde_json::from_value(json!([
+                {"id":"t0","kind":"text","text":text}]))
+            .unwrap();
+            row
+        };
+        let segments = [
+            segment(None, "a", "Looking."),
+            segment(Some("a"), "a2", "Found it."),
+            segment(Some("a"), "a3", "Found it."),
+        ];
+        let mut joined = segments[0].clone();
+        joined.parts.extend(segments[1].parts.clone());
+        joined.parts.extend(segments[2].parts.clone());
+        let shown = [joined];
+        assert!(!precedes_shown(&segments, &shown), "the same");
+        assert!(precedes_shown(&segments[..1], &shown), "the first only");
+        assert!(precedes_shown(&segments[..2], &shown), "without the last");
+        assert!(!precedes_shown(&segments[1..], &shown), "from inside it");
+        assert!(!precedes_shown(&segments[2..], &shown), "its last alone");
+        let mut begun = segments.clone();
+        begun[2] = segment(Some("a"), "a3", "Fou");
+        assert!(precedes_shown(&begun, &shown), "its last only begun");
     }
 
     /// A saved page holds the latest messages only, and lists a turn's
