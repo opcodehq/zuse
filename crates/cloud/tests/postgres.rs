@@ -4126,8 +4126,12 @@ for line in sys.stdin:
         use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD as B64};
         let api = GuestApi::start_options(true, false, false).await;
         for migration in [
+            include_str!("../migrations/0009_computers.sql"),
             include_str!("../migrations/0017_account_events.sql"),
+            include_str!("../migrations/0019_workload_secrets.sql"),
             include_str!("../migrations/0026_task_command_admission.sql"),
+            include_str!("../migrations/0034_runtime_releases.sql"),
+            include_str!("../migrations/0036_harness_bundles.sql"),
         ] {
             sqlx::raw_sql(migration).execute(&api.pool).await.unwrap();
         }
