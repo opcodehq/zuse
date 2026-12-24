@@ -409,6 +409,9 @@ JOINS = ("11", "14", "17")
 # capability and no longer does it. Nothing else is excused on older ones.
 KEEPS_JOINED_MESSAGES = "rust-message-lifecycle-v1"
 JOINED_AS_STOPPED = "cancelled turn-interrupted"
+# Where it shows every time: ten runs each on 0.28.0 and 0.29.3, two or three
+# messages a run. A run without it is red, so that the exception can't outlive it.
+ALWAYS_STOPS = ("14", "17")
 
 
 def stops_joined_messages():
@@ -422,7 +425,7 @@ def server_log():
     return log.stat().st_size if log.exists() else 0
 
 
-def unfinished(since):
+def unfinished(since, flow):
     """The messages started since `since` that did not finish, by Reference,
     each with what the server recorded of it. A message another one joined
     ends as their turn does; the screen looks right either way."""
@@ -439,7 +442,7 @@ def unfinished(since):
         return "no message started in the server's log"
     left = {ref: [each[2] for each in seen] for ref, seen in started.items()
             if "finished" not in [each[2] for each in seen]}
-    if not left or not stops_joined_messages():
+    if not stops_joined_messages():
         return left
 
     def joined(ref):
@@ -454,6 +457,8 @@ def unfinished(since):
 
     excused = [ref for ref in left if joined(ref)]
     print(f"MSG-30: {len(excused)} of {len(started)} messages recorded as stopped when another one joined", flush=True)
+    if flow in ALWAYS_STOPS and not excused:
+        return "MSG-30 did not show: this release no longer needs the exception"
     return {ref: seen for ref, seen in left.items() if ref not in excused}
 
 
@@ -540,7 +545,7 @@ def run_here(flows, args, timings):
                 if flow == "7" and result == "passed" and (runs := worker_runs() - before) != 1:
                     rows[-1] = (flow, test_of(flow), "failed", seconds,
                                 f"one task ran {runs} worker threads; expected exactly 1")
-                if flow in JOINS and result == "passed" and (left := unfinished(since)):
+                if flow in JOINS and result == "passed" and (left := unfinished(since, flow)):
                     rows[-1] = (flow, test_of(flow), "failed", seconds,
                                 f"messages that started and did not finish: {left}")
                 # Whatever the flow saw, some other flow's agent was stopped.
