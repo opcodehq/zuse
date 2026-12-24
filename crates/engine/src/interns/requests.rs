@@ -32,10 +32,16 @@ impl Interns {
         if text.trim().is_empty() {
             return Ok(None);
         }
-        let Some(intern) = self.coordinator(chat)? else {
-            return Ok(None);
+        let attributed = intern_message::parse(text);
+        let intern = match self.coordinator(chat) {
+            Ok(Some(intern)) => intern,
+            Ok(None) => return Ok(None),
+            // The owner's words go through as typed; a report must not go
+            // unrecorded.
+            Err(_) if attributed.is_none() => return Ok(None),
+            Err(error) => return Err(error),
         };
-        if let Some((sender, body)) = intern_message::parse(text) {
+        if let Some((sender, body)) = attributed {
             return self
                 .thread_report(&intern, Some(message), &sender, body)?
                 .map(|report| with_context(&sender, body, &report))
