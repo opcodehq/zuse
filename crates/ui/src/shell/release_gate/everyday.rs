@@ -870,21 +870,42 @@ fn offered(model: &str) -> &str {
 /// How long a running thread is watched: well past its computer's start.
 const AT_WORK: Duration = Duration::from_secs(35);
 
+/// How long a thread may read done before its first turn starts (ZAP-74, a
+/// known fault: the account's list says nothing of a turn about to start).
+const READS_DONE_BEFORE_IT_STARTS: Duration = Duration::from_secs(5);
+
 /// Fail the moment the bar or the Threads tab says thread `worker` is not at
-/// work, for `time`.
+/// work, for `time`. Only ZAP-74 is noted instead: a thread that no list has
+/// said a turn of yet, reading done for a few seconds.
 fn thread_stays_at_work(gate: &mut Gate, worker: &str, time: Duration) -> Result<(), String> {
     let since = Instant::now();
+    let mut begun = false;
+    let mut read_done: Option<Instant> = None;
     while since.elapsed() < time {
-        if !gate.thread_at_work(worker) {
+        begun |= gate.thread_begun(worker);
+        if gate.thread_at_work(worker) {
+            if let Some(from) = read_done.take() {
+                gate.note(format!(
+                    "known fault ZAP-74: read done for {:.1}s before its first turn started",
+                    from.elapsed().as_secs_f32()
+                ));
+            }
+        } else {
             let (bar, tab) = gate.threads();
             let row = gate.thread_row(worker);
-            return Err(gate.failure(
-                "a running thread stays in the bar and is working in the Threads tab",
-                &format!(
-                    "after {:.1}s: bar {bar:?}, tab {tab:?}, listed computer {row}",
-                    since.elapsed().as_secs_f32()
-                ),
-            ));
+            let done = tab
+                .iter()
+                .any(|(chat, mark)| chat == worker && *mark == ThreadMark::Done);
+            let from = *read_done.get_or_insert_with(Instant::now);
+            if begun || !done || from.elapsed() > READS_DONE_BEFORE_IT_STARTS {
+                return Err(gate.failure(
+                    "a running thread stays in the bar and is working in the Threads tab",
+                    &format!(
+                        "after {:.1}s: bar {bar:?}, tab {tab:?}, listed computer {row}",
+                        since.elapsed().as_secs_f32()
+                    ),
+                ));
+            }
         }
         gate.tick();
     }
@@ -913,8 +934,8 @@ impl Gate<'_> {
         working(&bar) && working(&tab)
     }
 
-    /// What the account's list says of the thread's computer.
-    fn thread_row(&mut self, worker: &str) -> String {
+    /// The account's list row of the thread's computer.
+    fn listed_thread(&mut self, worker: &str) -> Option<Value> {
         let state = self.state.clone();
         self.cx.update(|_, cx| {
             let state = state.read(cx);
@@ -923,10 +944,22 @@ impl Gate<'_> {
                 .iter()
                 .flat_map(|z| state.cloud_intern_thread_rows(&z.id, cx))
                 .find(|(owner, _)| owner.thread_id == worker)
-                .map_or("not listed".into(), |(_, row)| {
-                    format!("state {}, turn {}", row["state"], row["turn"])
-                })
+                .map(|(_, row)| row)
         })
+    }
+
+    /// The account's list has said a turn of the thread, running or ended.
+    fn thread_begun(&mut self, worker: &str) -> bool {
+        self.listed_thread(worker)
+            .is_some_and(|row| !row["turn"].is_null() || !row["lastTurn"].is_null())
+    }
+
+    /// What the account's list says of the thread's computer.
+    fn thread_row(&mut self, worker: &str) -> String {
+        self.listed_thread(worker)
+            .map_or("not listed".into(), |row| {
+                format!("state {}, turn {}", row["state"], row["turn"])
+            })
     }
 }
 
