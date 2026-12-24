@@ -57,18 +57,22 @@ impl Gate<'_> {
         (failed, self.cx.debug_bounds("tray-error-retry").is_some())
     }
 
-    /// Ask for the word `word`, tagged `tag`, and wait for it.
-    fn ask_word(&mut self, tag: &str, word: &str, expected: &str) -> Result<(), String> {
+    /// Send a message tagged `asked.to` for the word `asked.says`, and wait
+    /// for it.
+    fn ask_word(&mut self, asked: Reply, expected: &str) -> Result<(), String> {
+        let Reply {
+            to: tag,
+            says: word,
+        } = asked;
         let how = self.send(&format!("{tag}: reply with the single word: {word}"))?;
         self.note(format!("asked for {word:?} ({tag}): {how}"));
-        self.said(tag, word, expected)
+        self.said(asked, expected)
     }
 
-    /// Wait for the reply to the message tagged `tag`: it holds `word` and
-    /// its turn is over.
-    fn said(&mut self, tag: &str, word: &str, expected: &str) -> Result<(), String> {
+    /// Wait for that reply, with its turn over.
+    fn said(&mut self, wanted: Reply, expected: &str) -> Result<(), String> {
         self.wait_clean(expected, Duration::from_secs(180), |gate| {
-            gate.reply_to(tag, word).map(drop).map_err(|seen| {
+            gate.reply_to(wanted).map(drop).map_err(|seen| {
                 format!(
                     "{seen}; failed turn {:?}; queue {:?}",
                     gate.failed_turn(),
@@ -112,8 +116,10 @@ pub(super) fn runtime_killed_mid_turn(gate: &mut Gate) -> Result<(), String> {
         gate.fault("kill-runtime", &[workspace])?;
         let second = format!("second{}", team_intern::nonce());
         gate.ask_word(
-            &second,
-            "recovered",
+            Reply {
+                to: &second,
+                says: "recovered",
+            },
             "the message sent while the runtime was down gets its reply",
         )?;
         // A second copy or a second run shows shortly after.
@@ -176,8 +182,10 @@ fn started_twice(gate: &mut Gate) -> Result<(), String> {
     )?;
     gate.note(format!("killed: {killed}"));
     gate.ask_word(
-        &format!("after{}", team_intern::nonce()),
-        "recovered",
+        Reply {
+            to: &format!("after{}", team_intern::nonce()),
+            says: "recovered",
+        },
         "the computer comes back and answers the next message",
     )?;
     let screen = gate.screen();
@@ -210,8 +218,10 @@ pub(super) fn connection_drops_mid_turn(gate: &mut Gate) -> Result<(), String> {
         let shown = gate.screen().brief();
         gate.note(format!("while disconnected: {shown}"));
         gate.said(
-            &tag,
-            "kept",
+            Reply {
+                to: &tag,
+                says: "kept",
+            },
             "the reply that finished while disconnected shows once the connection is back",
         )?;
         gate.wait_clean(
@@ -230,7 +240,13 @@ pub(super) fn connection_drops_mid_turn(gate: &mut Gate) -> Result<(), String> {
             format!("{shown} copies, {ran} times"),
         )?;
         let next = format!("next{}", team_intern::nonce());
-        gate.ask_word(&next, "again", "a message after the drop gets its reply")?;
+        gate.ask_word(
+            Reply {
+                to: &next,
+                says: "again",
+            },
+            "a message after the drop gets its reply",
+        )?;
         gate.clean("the connection came back")
     })
 }
@@ -244,8 +260,10 @@ pub(super) fn model_stops_responding(gate: &mut Gate) -> Result<(), String> {
             let tag = format!("{mode}{}", team_intern::nonce());
             gate.fault("model", &[mode, "1"])?;
             gate.ask_word(
-                &tag,
-                "steady",
+                Reply {
+                    to: &tag,
+                    says: "steady",
+                },
                 &format!("one {mode} from the model is not seen: the reply comes"),
             )?;
             let (requests, _) = gate.prompts(&tag)?;
@@ -287,7 +305,13 @@ fn stopped_and_retried(gate: &mut Gate, mode: &str) -> Result<(), String> {
     )?;
     gate.fault("model", &["ok"])?;
     gate.click("tray-error-retry")?;
-    gate.said(&tag, "back", "Retry gets the reply")
+    gate.said(
+        Reply {
+            to: &tag,
+            says: "back",
+        },
+        "Retry gets the reply",
+    )
 }
 
 /// Flow 20: an image sent to a model that cannot view images still gets a
@@ -296,7 +320,13 @@ pub(super) fn image_on_text_only_model(gate: &mut Gate) -> Result<(), String> {
     on_chat(gate, Some(TEXT_ONLY_MODEL), |gate, _| {
         team_intern::image_message(gate)?;
         let tag = format!("after{}", team_intern::nonce());
-        gate.ask_word(&tag, "later", "a message after the image gets its reply")?;
+        gate.ask_word(
+            Reply {
+                to: &tag,
+                says: "later",
+            },
+            "a message after the image gets its reply",
+        )?;
         let (requests, images) = gate.prompts(&tag)?;
         gate.expect(
             "the message after the image went once, without the image the model cannot view",
@@ -340,8 +370,10 @@ pub(super) fn click_a_questions_option(gate: &mut Gate) -> Result<(), String> {
         )?;
         gate.click("question-option-1")?;
         gate.said(
-            &tag,
-            &format!("You answered: {picked}"),
+            Reply {
+                to: &tag,
+                says: &format!("You answered: {picked}"),
+            },
             "the model is given the option that was clicked",
         )
     })
