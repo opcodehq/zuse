@@ -15636,6 +15636,7 @@ dependencies = [
  "rcgen",
  "reqwest 0.12.28",
  "roxmltree 0.21.1",
+ "rusqlite",
  "rust-embed",
  "serde",
  "serde_json",
