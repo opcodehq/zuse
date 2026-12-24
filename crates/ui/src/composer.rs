@@ -11790,7 +11790,7 @@ impl Composer {
         let is_cloud = route.is_cloud();
         let settings = route.settings(resolved.clone(), cx);
         // Its place among the chat's messages, whatever its files still need.
-        let line = route.line_up(&chat_id, cx);
+        let line = route.line_up(&chat_id, &message_id, cx);
         if is_cloud {
             self.handing_over(&take);
         }
@@ -11807,6 +11807,9 @@ impl Composer {
                 let mut taken = take.take();
                 let sent = Self::send_out(&this, &route, message, &mut taken, cx).await;
                 take.replace(taken);
+                if let Some(line) = line.as_mut().filter(|_| sent.is_ok()) {
+                    line.handed();
+                }
                 drop(line);
                 if sent.is_ok() && route.is_cloud() {
                     // This computer's engine has it: the composer takes the
@@ -13544,11 +13547,11 @@ impl Composer {
         }
         let target = self.stop_target(&chat_id, cx);
         self.interrupting.insert(chat_id.clone(), target.clone());
+        let stop = route.stop(&chat_id, &target, cx);
         // Pressed is pressed: nothing the screen does, another chat, account
         // or window, takes this back.
         cx.spawn(async move |this, cx| {
-            let executor = cx.background_executor().clone();
-            let Err(error) = route.stop(&executor, &chat_id, &target).await else {
+            let Err(error) = stop.await else {
                 return;
             };
             tracing::warn!(chat = %chat_id, %error, "a Stop did not get through");

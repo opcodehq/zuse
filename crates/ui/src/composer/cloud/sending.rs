@@ -439,7 +439,7 @@ impl Composer {
             .handing
             .push((message.id.clone(), queued));
         self.note_messages(cx);
-        let line = route.line_up(&message.chat, cx);
+        let line = route.line_up(&message.chat, &message.id, cx);
         self.handing_over(&take);
         let origin = self.origin();
         self.watch_outbox(cx);
@@ -481,6 +481,9 @@ impl Composer {
             cx.background_executor()
                 .spawn(async move { std::fs::remove_dir_all(folder) })
                 .detach();
+            if let Some(line) = line.as_mut().filter(|_| result.is_ok()) {
+                line.handed();
+            }
             drop(line);
             if result.is_err() && this.upgrade().is_none() {
                 cx.update(|cx| draft_disk::left(&take, cx));

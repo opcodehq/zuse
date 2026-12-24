@@ -15,10 +15,7 @@ impl Composer {
             return StopTarget::Turn;
         };
         if let Some(record) = to_stop(facts.records, facts.transcript) {
-            return StopTarget::Message {
-                id: record.message_id.clone(),
-                recorded: true,
-            };
+            return StopTarget::Message(record.message_id.clone());
         }
         // A turn no record has (an Intern's own) runs: that one, not a
         // message sent meanwhile.
@@ -35,9 +32,8 @@ impl Composer {
             .filter(|echo| echo.role == zuse_model::MessageRole::User)
             .filter(|echo| !echo.id.starts_with(LAUNCH_ECHO))
             .max_by_key(|echo| echo.created_at);
-        sent.map_or(StopTarget::Turn, |echo| StopTarget::Message {
-            id: echo.id.clone(),
-            recorded: false,
+        sent.map_or(StopTarget::Turn, |echo| {
+            StopTarget::Message(echo.id.clone())
         })
     }
 }
