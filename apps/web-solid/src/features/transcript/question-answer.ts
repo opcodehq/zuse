@@ -2,9 +2,14 @@
 
 export interface Answerable { options: string[]; multiSelect?: boolean }
 
-/** The labels sent for one question: the typed text exactly as typed, else the picked options. None means it is not answered yet. */
+/**
+ * The labels sent for one question. Typed text goes exactly as typed: in place of a single choice, or as one more
+ * entry after the ticked options of a choose-all question. None means it is not answered yet.
+ */
 export function answerLabels(question: Answerable, typed: string, picked: number[]): string[] {
-  return typed.trim() ? [typed] : picked.map(ix => question.options[ix]!).filter(Boolean);
+  const selected = picked.map(ix => question.options[ix]!).filter(Boolean);
+  if (!typed.trim()) return selected;
+  return question.multiSelect ? [...selected.filter(label => label !== typed), typed] : [typed];
 }
 
 export const canAnswer = (question: Answerable, typed: string, picked: number[]) => answerLabels(question, typed, picked).length > 0;
