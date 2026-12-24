@@ -3471,6 +3471,8 @@ fn render_pr_meta(
     removal: Option<String>,
     theme: &Theme,
 ) -> AnyElement {
+    // Why it left the queue matters more than the commit.
+    let tight = tight || removal.is_some();
     let assessment = Facts::from_item(item).assess();
     let status = row_status(item, tight);
     let tone = if item.mergeability == ChangeRequestMergeability::Conflicting {
@@ -3585,8 +3587,7 @@ fn render_pr_meta(
                         "pr-left-queue-{}",
                         pull_request_key(item)
                     )))
-                    // The checks before it give way first: this says why.
-                    .flex_shrink(0.1)
+                    .flex_shrink(1.0)
                     .min_w_0()
                     .truncate()
                     .text_color(theme.danger_muted)
