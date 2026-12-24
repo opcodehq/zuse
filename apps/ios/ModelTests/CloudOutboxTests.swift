@@ -57,8 +57,13 @@ import ZuseCore
     }
     private var listed: String?
 
+    /// Times the chat's computer was tried.
+    var dials: Int { lock.withLock { dialed } }
+    private var dialed = 0
+
     func handle(_ request: URLRequest) -> (Int, String)? {
       let path = request.url?.path ?? ""
+      if path == "/v1/cloud/workspaces/w" { lock.withLock { dialed += 1 } }
       if path == "/v1/cloud/workspaces", request.httpMethod == "GET", let chats {
         return (200, #"{"workspaces":[\#(chats)]}"#)
       }
@@ -374,6 +379,44 @@ import ZuseCore
     try await send("Also check the logs")
     let intent = try await sentIntent()
     XCTAssertEqual(intent, "queue")
+  }
+
+  func testSendNowOnAWaitingMessageIsOneJoinTurnActAlsoWithAFileWhileATurnRuns() async throws {
+    cloud.keep(
+      #"{"messageId":"m5","sessionId":"s","state":"held","heldReason":"turn-running","intent":"queue","origin":"app","revision":1,"acceptedAt":1,"input":{"text":"Look at this","computerFiles":["/home/zuse/uploads/a.log"]}}"#
+    )
+    try await open(model)
+    try startTurn(in: "s")
+    try await until("waits in the queue") { model.queuedMessages.first?.row != nil }
+    let row = try XCTUnwrap(model.queuedMessages.first?.row)
+    let left = await model.act(.send, on: row)
+    XCTAssertTrue(left)
+    XCTAssertEqual(cloud.acts, ["m5 join-turn"])
+  }
+
+  func testSigningOutEndsTheReconnects() async throws {
+    try await open(model)
+    try await until("tries its computer again") { cloud.dials >= 2 }
+    await model.signOut()
+    XCTAssertNil(model.focused)
+    // One on its way may still arrive.
+    try await Task.sleep(for: .seconds(1))
+    let dials = cloud.dials
+    // An open chat is tried again at most 8 seconds later.
+    try await Task.sleep(for: .seconds(10))
+    XCTAssertEqual(cloud.dials, dials)
+  }
+
+  func testWithoutItsAnswersARequestFailsInsideTheTest() async throws {
+    CloudPreview.answers = nil
+    let client = model.cloud
+    XCTAssertEqual(client.baseURL, CloudPreview.baseURL)
+    // Nothing is asked of a real server to find out.
+    guard client.baseURL == CloudPreview.baseURL else { return }
+    do {
+      _ = try await client.workspace(id: "w")
+      XCTFail("something answered")
+    } catch { XCTAssertEqual((error as? URLError)?.code, .timedOut, "\(error)") }
   }
 
   func testAMessageHeldForAPersonSaysWhyEvenWhenItIsNotInTheQueue() async throws {

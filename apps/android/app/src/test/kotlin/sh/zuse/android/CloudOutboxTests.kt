@@ -397,6 +397,19 @@ class CloudOutboxTests {
     }
 
     @Test
+    fun sendNowOnAWaitingMessageIsOneJoinTurnActAlsoWithAFileWhileATurnRuns() {
+        states["m1"] = "held"
+        texts["m1"] = "Look at this"
+        open()
+        until("shows the queue") { model.queue.rows.map { it.id } == listOf("m1") }
+        model.activeTurnId = "turn-1"
+        model.actOnQueue(QueueAction.Send, model.queue.rows.single().copy(files = 1))
+        until("asks the server") { acts.isNotEmpty() }
+        assertEquals(listOf("join-turn m1"), acts.toList())
+        assertNull(model.error)
+    }
+
+    @Test
     fun recordsComeFromTheRecordsReadNotHistory() {
         states["m1"] = "held"
         texts["m1"] = "Later"

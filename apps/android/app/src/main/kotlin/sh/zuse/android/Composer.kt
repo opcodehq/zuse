@@ -446,9 +446,9 @@ private fun QueuedRow(workspace: WorkspaceViewModel, row: MessageQueue.Row) {
                 CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
             }
         } else {
-            QueueAction.promotion(row, workspace.activeTurnId != null)?.let { action ->
+            if (!row.editing) {
                 TextButton(
-                    { workspace.actOnQueue(action, row) },
+                    { workspace.actOnQueue(QueueAction.Send, row) },
                     enabled = online,
                     modifier = Modifier.height(32.dp),
                     contentPadding = PaddingValues(horizontal = 12.dp),
@@ -458,10 +458,7 @@ private fun QueuedRow(workspace: WorkspaceViewModel, row: MessageQueue.Row) {
                             contentColor = MaterialTheme.colorScheme.onSurface,
                         ),
                 ) {
-                    Text(
-                        if (action == QueueAction.Steer) "Steer" else "Send",
-                        style = MaterialTheme.typography.labelMedium,
-                    )
+                    Text("Send now", style = MaterialTheme.typography.labelMedium)
                 }
             }
             SmallIcon(

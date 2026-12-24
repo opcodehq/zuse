@@ -46,11 +46,11 @@ class MessageQueueTests {
         assertEquals(listOf("a", "b"), queue.rows.map { it.messageId })
         assertEquals(listOf(0, 1), queue.rows.map { it.files })
         assertEquals(listOf(false, true), queue.rows.map { it.editing })
-        // Files can't go into a running turn, and a message being rewritten waits.
-        assertEquals(QueueAction.Steer, QueueAction.promotion(queue.rows[0], running = true))
-        assertEquals(QueueAction.Send, QueueAction.promotion(queue.rows[0], running = false))
-        assertNull(QueueAction.promotion(queue.rows[1], running = false))
-        assertNull(QueueAction.promotion(queue.rows[1].copy(editing = false), running = true))
+    }
+
+    @Test
+    fun `send now on a computer's queue joins the turn`() {
+        assertEquals("SteerQueuedMessageNow", QueueAction.Send.method)
     }
 
     @Test

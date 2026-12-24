@@ -47,9 +47,7 @@ public struct MessageQueue: Equatable, Sendable {
 
 /// What can be done with a waiting message.
 public enum QueueAction: Sendable {
-  /// Into the turn that is running.
-  case steer
-  /// As the next turn, now.
+  /// "Send now": into the turn that is running, or as the next one. It never stops a turn.
   case send
   case remove
 }
@@ -73,8 +71,8 @@ extension CanonicalWorkspace {
   {
     let method =
       switch action {
-      case .steer: "SteerQueuedMessageNow"
-      case .send: "SendQueuedMessageNow"
+      // Computers not yet updated stop the turn for `SendQueuedMessageNow`.
+      case .send: "SteerQueuedMessageNow"
       case .remove: "RemoveQueuedMessage"
       }
     let reply = try await rpc.call(method, ["chatId": .string(chatID), "id": .string(row.id)])

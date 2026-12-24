@@ -3121,7 +3121,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         return answered
     }
 
-    /** Steers, sends or removes a waiting message; true once it has left the queue. */
+    /** Sends a waiting message now, or removes it; true once it has left the queue. */
     suspend fun act(action: QueueAction, row: MessageQueue.Row): Boolean {
         val session = selectedSession ?: return false
         if (row.id in actingOnQueue) return false
@@ -3137,8 +3137,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
                 if (current == sessionGeneration) queue = queue.copy(rows = queue.rows.filterNot { it.id == row.id })
                 return true
             }
-            val verb = if (action == QueueAction.Steer) CloudMessages.Verb.JoinTurn else CloudMessages.Verb.SendNow
-            cloud.act(workspaceId, session.id, row.messageId, verb)
+            cloud.act(workspaceId, session.id, row.messageId, CloudMessages.Verb.JoinTurn)
             if (current == sessionGeneration) queue = queue.copy(rows = queue.rows.filterNot { it.id == row.id })
             return true
         } catch (cancelled: CancellationException) {

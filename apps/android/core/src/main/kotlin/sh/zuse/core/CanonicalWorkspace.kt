@@ -356,7 +356,7 @@ class CanonicalWorkspace(private val rpc: RpcClient) {
         )
     }
 
-    /** Steers, sends or removes a waiting message. False when it had already left the queue. */
+    /** Sends a waiting message now, or removes it. False when it had already left the queue. */
     suspend fun act(action: QueueAction, row: MessageQueue.Row, chatId: String): Boolean =
         rpc.call(action.method, obj("chatId" to chatId.json(), "id" to row.id.json()))
             .flag(if (action == QueueAction.Remove) "removed" else "sent")

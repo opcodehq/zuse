@@ -920,7 +920,9 @@ private struct CloudLaunch {
   var cloud: CloudClient { cloud(in: selectedWorkspace.organizationID) }
   private func cloud(in organizationID: String?) -> CloudClient {
     #if DEBUG
-      if CloudPreview.enabled { return CloudPreview.client(organizationID: organizationID) }
+      if CloudPreview.enabled || CloudPreview.inTests {
+        return CloudPreview.client(organizationID: organizationID)
+      }
     #endif
     let generation = account.generation
     return CloudClient(baseURL: account.apiURL, organizationID: organizationID) {
@@ -3192,7 +3194,7 @@ private struct CloudLaunch {
   private func showQueue(_ fresh: MessageQueue) {
     if fresh != queue { queue = fresh }
   }
-  /// Steers, sends or removes a waiting message; true once it has left the queue.
+  /// Sends a waiting message now, or removes it; true once it has left the queue.
   @discardableResult
   func act(_ action: QueueAction, on row: MessageQueue.Row) async -> Bool {
     guard let session = selectedSession, !actingOnQueue.contains(row.id) else {
@@ -3211,15 +3213,12 @@ private struct CloudLaunch {
         return true
       }
       _ = try await cloud.act(
-        action == .steer ? .joinTurn : .sendNow, workspaceID: workspaceID,
-        sessionID: session.id, messageID: row.messageID)
+        .joinTurn, workspaceID: workspaceID, sessionID: session.id, messageID: row.messageID)
       guard generation == sessionGeneration else { return true }
       queue.rows.removeAll { $0.id == row.id }
-      if action != .remove {
-        // In the chat at once; its computer takes a moment to pick it up.
-        sent.append(
-          PendingMessage(sessionID: session.id, text: row.text, messageID: row.messageID))
-      }
+      // In the chat at once; its computer takes a moment to pick it up.
+      sent.append(
+        PendingMessage(sessionID: session.id, text: row.text, messageID: row.messageID))
       return true
     } catch {
       if generation == sessionGeneration {

@@ -50,33 +50,17 @@ data class MessageQueue(val rows: List<Row> = emptyList(), val paused: Boolean =
 
 /** What can be done with a waiting message. */
 enum class QueueAction {
-    /** Into the turn that is running. */
-    Steer,
-    /** As the next turn, now. */
+    /** "Send now": into the turn that is running, or as the next one. It never stops a turn. */
     Send,
     Remove;
 
     val method
         get() =
             when (this) {
-                Steer -> "SteerQueuedMessageNow"
-                Send -> "SendQueuedMessageNow"
+                // Computers not yet updated stop the turn for `SendQueuedMessageNow`.
+                Send -> "SteerQueuedMessageNow"
                 Remove -> "RemoveQueuedMessage"
             }
-
-    companion object {
-        /**
-         * How a message can skip the wait: into a running turn, or as the next one when none runs.
-         * Files can't go into a turn that is already running.
-         */
-        fun promotion(row: MessageQueue.Row, running: Boolean): QueueAction? =
-            when {
-                row.editing -> null
-                !running -> Send
-                row.files == 0 -> Steer
-                else -> null
-            }
-    }
 }
 
 /**
