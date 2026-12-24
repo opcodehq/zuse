@@ -169,7 +169,6 @@ pub(super) async fn list(
         "events": events,
         "nextCursor": next,
         "groups": GROUPS.iter().map(|(id, _)| json!({"id": id, "label": audit::group_label(id)})).collect::<Vec<_>>(),
-        "retentionDays": audit::RETENTION.as_secs() / 86_400,
     })))
 }
 

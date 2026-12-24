@@ -131,19 +131,6 @@ async fn authorize(state: &AppState, p: &Pending) -> Result<Access, ApiError> {
     if actor.account_id != p.actor {
         return Err(ApiError::forbidden("account_event_scope_changed"));
     }
-    if p.organization.is_some() {
-        if let Some(control) = state
-            .runtime
-            .as_ref()
-            .filter(|r| r.scope_authority_configured())
-        {
-            let access = control.scope_actor(&p.owner, &p.actor).await?;
-            if access.owner_id != p.owner {
-                return Err(ApiError::forbidden("account_event_scope_changed"));
-            }
-            return Ok(access);
-        }
-    }
     let mut headers = HeaderMap::new();
     headers.insert(
         header::AUTHORIZATION,
@@ -157,7 +144,28 @@ async fn authorize(state: &AppState, p: &Pending) -> Result<Access, ApiError> {
                 .map_err(|_| ApiError::forbidden("workspace_access_denied"))?,
         );
     }
-    let access = state.access(&headers, AccessKind::Content).await?;
+    if p.organization.is_some() {
+        if let Some(control) = state
+            .runtime
+            .as_ref()
+            .filter(|r| r.scope_authority_configured())
+        {
+            let access = control.scope_actor(&p.owner, &p.actor).await?;
+            if access.owner_id != p.owner {
+                return Err(ApiError::forbidden("account_event_scope_changed"));
+            }
+            // This authority knows the membership, not how the session began.
+            crate::sso::recheck(crate::sso::enforce(
+                state,
+                &headers,
+                &access,
+                AccessKind::Content,
+            ))
+            .await?;
+            return Ok(access);
+        }
+    }
+    let access = crate::sso::recheck(state.access(&headers, AccessKind::Content)).await?;
     if access.actor.account_id != p.actor || access.owner_id != p.owner {
         return Err(ApiError::forbidden("account_event_scope_changed"));
     }

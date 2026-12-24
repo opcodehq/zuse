@@ -622,6 +622,9 @@ async fn remember_sign_in(pool: &sqlx::PgPool, event: &Value) -> Result<(), ApiE
     Ok(())
 }
 
+/// How far back a look for a sign-in that was not copied yet goes, in ms.
+pub(crate) const RECENT: i64 = 10 * 60_000;
+
 /// Read the sign-ins of the last minutes now, for someone whose session is
 /// newer than the last regular read.
 pub(crate) async fn copy_recent_sign_ins(state: &AppState) -> Result<(), ApiError> {
@@ -631,7 +634,7 @@ pub(crate) async fn copy_recent_sign_ins(state: &AppState) -> Result<(), ApiErro
     ) else {
         return Ok(());
     };
-    let started = chrono::Utc::now().timestamp_millis() - 10 * 60_000;
+    let started = chrono::Utc::now().timestamp_millis() - RECENT;
     let mut after: Option<String> = None;
     for _ in 0..10 {
         let page = events(api, PROOF_EVENTS, after.as_deref(), started).await?;
@@ -836,7 +839,7 @@ async fn sign_in_workspaces(pool: &sqlx::PgPool, data: &Value) -> Result<Vec<Str
     Ok(workspaces)
 }
 
-fn event_time(event: &Value) -> Option<i64> {
+pub(crate) fn event_time(event: &Value) -> Option<i64> {
     chrono::DateTime::parse_from_rfc3339(event["created_at"].as_str()?)
         .ok()
         .map(|at| at.timestamp_millis())

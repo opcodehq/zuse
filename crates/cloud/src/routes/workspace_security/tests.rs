@@ -23,6 +23,8 @@ struct World {
     record_published: bool,
     /// Session lookups fail.
     sessions_down: bool,
+    /// Reading events takes longer than its caller waits.
+    events_stall: bool,
 }
 type Shared = Arc<Mutex<World>>;
 
@@ -50,7 +52,11 @@ impl Identity for FakeIdentity {
             account_id: token.split('/').next().unwrap().to_owned(),
         })
     }
-    async fn sso_session(&self, account: &str, token: &str) -> Result<Option<String>, ApiError> {
+    async fn sso_session(
+        &self,
+        account: &str,
+        token: &str,
+    ) -> Result<Option<(String, i64)>, ApiError> {
         use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
         let claims = URL_SAFE_NO_PAD.encode(json!({"sub": account, "sid": token}).to_string());
         self.1
@@ -229,6 +235,9 @@ fn fake_workos(world: Shared) -> Router {
         .route(
             "/events",
             get(|State(world): State<Shared>, axum::extract::RawQuery(raw): axum::extract::RawQuery| async move {
+                if world.lock().unwrap().events_stall {
+                    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                }
                 // The real one refuses both and needs one of them.
                 let raw = raw.unwrap();
                 let after = raw.split('&').find_map(|p| p.strip_prefix("after="));
@@ -674,6 +683,22 @@ async fn required_sso_stops_other_sign_ins_but_never_the_owner_or_local_work() {
     let team = "/v1/workspace/team";
     let refused = |answer: &(u16, Value)| answer.0 == 403 && answer.1["error"] == sso::REQUIRED;
 
+    let headers = |token: &str| {
+        let mut headers = HeaderMap::new();
+        headers.insert("authorization", format!("Bearer {token}").parse().unwrap());
+        headers.insert("x-zuse-workspace", "organization:team".parse().unwrap());
+        headers
+    };
+    // A connection opened before the requirement ends, without an entry that
+    // says this person was kept out.
+    let open = sso::recheck(
+        f.state
+            .access(&headers("enforce-dana"), AccessKind::Content),
+    )
+    .await;
+    assert_eq!(open.err().unwrap().code, sso::REQUIRED);
+    assert!(!f.actions().await.contains(&"signin.refused".to_owned()));
+
     // Password, or another workspace's identity provider: not enough.
     let other = f.sso("enforce-dana", "other");
     for token in ["enforce-dana", other.as_str(), "enforce-admin"] {
@@ -733,12 +758,6 @@ async fn required_sso_stops_other_sign_ins_but_never_the_owner_or_local_work() {
 
     // The owner reaches the settings, not the workspace's content.
     let owner = "enforce-owner";
-    let headers = |token: &str| {
-        let mut headers = HeaderMap::new();
-        headers.insert("authorization", format!("Bearer {token}").parse().unwrap());
-        headers.insert("x-zuse-workspace", "organization:team".parse().unwrap());
-        headers
-    };
     let content = f.state.access(&headers(owner), AccessKind::Content).await;
     assert_eq!(content.err().unwrap().code, sso::REQUIRED);
     for kind in [
@@ -849,6 +868,16 @@ async fn only_the_sign_in_itself_proves_which_connection_was_used() {
     let password = format!("{dana}/password");
     f.session(&password, "password", "team", 0);
     assert!(refused(&get(password).await));
+
+    // A look whose caller hung up settles nothing: the next request looks again.
+    let slow = format!("{dana}/slow");
+    f.session(&slow, "sso", "team", 0);
+    f.vouch(dana, "team", 500);
+    f.world.lock().unwrap().events_stall = true;
+    let hung_up = tokio::time::timeout(std::time::Duration::from_secs(1), get(slow.clone()));
+    assert!(hung_up.await.is_err(), "the look outlasts its caller");
+    f.world.lock().unwrap().events_stall = false;
+    assert_eq!(get(slow).await.0, 200);
 
     // The regular reader stores the same proof, whatever comes first.
     let later = format!("{dana}/later");
@@ -1031,7 +1060,6 @@ async fn the_audit_log_filters_pages_exports_and_cannot_be_rewritten() {
             "workspace.invitation.create"
         ]
     );
-    assert_eq!(all["retentionDays"], 365);
     let role = &all["events"][2];
     assert_eq!(role["actorName"], "log-admin Example");
     assert_eq!(role["actorEmail"], "admin@acme.example");

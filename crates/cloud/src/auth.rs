@@ -33,9 +33,13 @@ pub struct MembershipRole {
 pub trait Identity: Send + Sync {
     async fn verify(&self, token: &str) -> Result<Principal, ApiError>;
     /// The session of an already verified `token`, when it was started by
-    /// single sign-on. It does not say through which workspace: that comes
+    /// single sign-on, and when that was. It does not say through which workspace: that comes
     /// from the sign-in itself ([`crate::sso::signed_in_through`]).
-    async fn sso_session(&self, _account: &str, _token: &str) -> Result<Option<String>, ApiError> {
+    async fn sso_session(
+        &self,
+        _account: &str,
+        _token: &str,
+    ) -> Result<Option<(String, i64)>, ApiError> {
         Ok(None)
     }
     async fn membership(&self, account: &str, organization: &str) -> Result<Membership, ApiError>;
@@ -95,8 +99,9 @@ pub struct WorkosIdentity {
     refresh: Mutex<Option<Instant>>,
     /// Accounts being deleted; read on every request, never across an await.
     refused: std::sync::RwLock<std::collections::HashSet<String>>,
-    /// Whether each session was started by single sign-on, by session id.
-    sso_sessions: std::sync::Mutex<HashMap<String, bool>>,
+    /// When each session was started by single sign-on, by session id; `None`
+    /// for the others.
+    sso_sessions: std::sync::Mutex<HashMap<String, Option<i64>>>,
 }
 
 impl WorkosIdentity {
@@ -273,7 +278,11 @@ impl Identity for WorkosIdentity {
         })
     }
 
-    async fn sso_session(&self, account: &str, token: &str) -> Result<Option<String>, ApiError> {
+    async fn sso_session(
+        &self,
+        account: &str,
+        token: &str,
+    ) -> Result<Option<(String, i64)>, ApiError> {
         let Some(id) = session_id(token) else {
             return Ok(None);
         };
@@ -291,7 +300,10 @@ impl Identity for WorkosIdentity {
                 };
                 // The session's organization is left alone: switching
                 // workspaces may change it.
-                let sso = session["auth_method"] == "sso";
+                let sso = (session["auth_method"] == "sso").then(|| {
+                    crate::routes::workspace_security::event_time(&session)
+                        .unwrap_or_else(|| chrono::Utc::now().timestamp_millis())
+                });
                 let mut known = self.sso_sessions.lock().unwrap_or_else(|e| e.into_inner());
                 if known.len() > 10_000 {
                     known.clear();
@@ -300,7 +312,7 @@ impl Identity for WorkosIdentity {
                 sso
             }
         };
-        Ok(sso.then_some(id))
+        Ok(sso.map(|began| (id, began)))
     }
 
     fn refuse(&self, account: &str) {
@@ -629,7 +641,7 @@ mod tests {
                         // Two pages; the session of interest is on the second.
                         axum::Json(if q.contains_key("after") {
                             serde_json::json!({"data":[
-                                {"id":"s-sso","user_id":"ada","auth_method":"sso","organization_id":"team"},
+                                {"id":"s-sso","user_id":"ada","created_at":"1970-01-01T00:00:07.000Z","auth_method":"sso","organization_id":"team"},
                                 {"id":"s-pass","user_id":"ada","auth_method":"password","organization_id":"team"}],
                                 "list_metadata":{"after":null}})
                         } else {
@@ -653,9 +665,10 @@ mod tests {
             let identity = &identity;
             async move { identity.sso_session("ada", &token).await.unwrap() }
         };
-        assert_eq!(of("s-sso").await.as_deref(), Some("s-sso"));
+        let started = Some(("s-sso".to_owned(), 7_000));
+        assert_eq!(of("s-sso").await, started);
         assert_eq!(asked.load(std::sync::atomic::Ordering::Relaxed), 2);
-        assert_eq!(of("s-sso").await.as_deref(), Some("s-sso"), "remembered");
+        assert_eq!(of("s-sso").await, started, "remembered");
         assert_eq!(asked.load(std::sync::atomic::Ordering::Relaxed), 2);
         assert_eq!(of("s-pass").await, None);
         assert_eq!(of("unknown").await, None);

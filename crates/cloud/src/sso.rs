@@ -24,7 +24,7 @@ use crate::{
 use axum::http::HeaderMap;
 use serde_json::json;
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     sync::{Mutex, OnceLock},
     time::{Duration, Instant},
 };
@@ -171,20 +171,24 @@ pub(crate) async fn signed_in_through(
     let Some(token) = bearer(headers) else {
         return Ok(None);
     };
-    let Some(session) = state.identity.sso_session(account, token).await? else {
+    let Some((session, began)) = state.identity.sso_session(account, token).await? else {
         return Ok(None);
     };
     let known = proof(state, account, &session).await?;
-    if known.is_some() {
+    if known.is_some() || began < chrono::Utc::now().timestamp_millis() - workspace_security::RECENT
+    {
         return Ok(known);
     }
     // Someone who signed in seconds ago: the reports are not copied yet. The
-    // requests that wait here together share one look.
-    static LOOK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    // requests that wait here together share one look, by session.
+    static LOOKS: tokio::sync::Mutex<BTreeMap<String, Instant>> =
+        tokio::sync::Mutex::const_new(BTreeMap::new());
+    const QUIET: Duration = Duration::from_secs(10);
     const PAUSE: Duration = Duration::from_millis(if cfg!(test) { 1 } else { 700 });
-    let _one_at_a_time = LOOK.lock().await;
+    let mut looks = LOOKS.lock().await;
+    looks.retain(|_, at| at.elapsed() < QUIET);
     let known = proof(state, account, &session).await?;
-    if known.is_some() || !first_in(Duration::from_secs(10), &format!("look:{session}")) {
+    if known.is_some() || looks.contains_key(&session) {
         return Ok(known);
     }
     for attempt in 0..3 {
@@ -197,6 +201,8 @@ pub(crate) async fn signed_in_through(
             return Ok(known);
         }
     }
+    // Only a finished look counts: one whose caller hung up settled nothing.
+    looks.insert(session, Instant::now());
     Ok(None)
 }
 
@@ -284,6 +290,17 @@ pub(crate) async fn missing(
     Ok(covered)
 }
 
+tokio::task_local! {
+    static OPEN_CONNECTION: ();
+}
+
+/// Checks a connection that is already open. A refusal closes it and is not in
+/// the audit log: after signing in again, the old session's connection ends
+/// like this, and nobody was kept out.
+pub(crate) async fn recheck<T>(check: impl Future<Output = T>) -> T {
+    OPEN_CONNECTION.scope((), check).await
+}
+
 /// The requirement, checked on every request about a workspace.
 pub(crate) async fn enforce(
     state: &AppState,
@@ -320,7 +337,9 @@ pub(crate) async fn enforce(
         Err(_) if owner => Ok(()),
         Ok(true) => {
             // An owner's visit is one entry, `sso.owner_access`.
-            if !is_owner && first_in_a_while(&format!("refused:{organization}:{account}")) {
+            let open = OPEN_CONNECTION.try_with(|_| ()).is_ok();
+            if !is_owner && !open && first_in_a_while(&format!("refused:{organization}:{account}"))
+            {
                 audit::record(
                     state,
                     access,
@@ -334,25 +353,22 @@ pub(crate) async fn enforce(
     }
 }
 
-/// Clients ask again every few seconds; an hour of that is one entry.
+/// Whether `key` was not seen for an hour, remembering it now. Clients ask
+/// again every few seconds; an hour of that is one entry.
 fn first_in_a_while(key: &str) -> bool {
-    first_in(Duration::from_secs(3600), key)
-}
-
-/// Whether `key` was not seen for `quiet`, remembering it now.
-fn first_in(quiet: Duration, key: &str) -> bool {
-    static SEEN: OnceLock<Mutex<HashMap<String, (Instant, Duration)>>> = OnceLock::new();
+    const HOUR: Duration = Duration::from_secs(3600);
+    static SEEN: OnceLock<Mutex<HashMap<String, Instant>>> = OnceLock::new();
     let mut seen = SEEN
         .get_or_init(Default::default)
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    if seen.get(key).is_some_and(|(at, _)| at.elapsed() < quiet) {
+    if seen.get(key).is_some_and(|at| at.elapsed() < HOUR) {
         return false;
     }
     if seen.len() > 4096 {
-        seen.retain(|_, (at, quiet)| at.elapsed() < *quiet);
+        seen.retain(|_, at| at.elapsed() < HOUR);
     }
-    seen.insert(key.to_owned(), (Instant::now(), quiet));
+    seen.insert(key.to_owned(), Instant::now());
     true
 }
 
