@@ -157,14 +157,7 @@ async fn start_thread(
         .await?;
     let (created, _) = control
         .orchestration_create_thread(
-            &access,
-            &source,
-            &config,
-            session,
-            CREDENTIAL,
-            &thread,
-            None,
-            now,
+            &access, &source, &config, session, CREDENTIAL, &thread, None, now,
         )
         .await?;
     let child = created["workspace"]["workspaceId"].as_str().unwrap();
