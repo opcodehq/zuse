@@ -575,8 +575,9 @@ pub(super) fn click_a_questions_option(gate: &mut Gate) -> Result<(), String> {
 }
 
 /// Flow 25: Stop while the built-in agent runs a command, then a message in
-/// the same chat. The model refuses a history whose call has no result, as the
-/// real ones do, so the chat only goes on if the cut-off call got one.
+/// the same chat, then a Stop as soon as it shows. The model refuses a history
+/// whose call has no result, as the real ones do, so the chat only goes on if
+/// the cut-off call got one.
 pub(super) fn message_after_stop(gate: &mut Gate) -> Result<(), String> {
     on_chat(gate, Some(TEXT_ONLY_MODEL), |gate, _| {
         const COMMAND: &str = "sleep 600";
@@ -586,22 +587,7 @@ pub(super) fn message_after_stop(gate: &mut Gate) -> Result<(), String> {
         ))?;
         gate.note(format!("asked for a long task: {how}"));
         gate.running(COMMAND)?;
-        let shell = gate.shell.clone();
-        gate.cx.update(|_, cx| {
-            let composer = shell.read(cx).conversation_composer(cx);
-            composer.update(cx, |composer, cx| composer.interrupt_selected(cx));
-        });
-        gate.note("pressed Stop");
-        gate.wait_beside_outcome(
-            "the working line is gone soon after Stop",
-            // Shorter than the 15 s the line may wait for a reply: the turn
-            // before this one has just finished, and must not hold it up.
-            Duration::from_secs(3),
-            |gate| match gate.screen() {
-                screen if !screen.working() => Ok(()),
-                screen => Err(screen.brief()),
-            },
-        )?;
+        press_stop(gate)?;
         let before = gate.prompts(&first)?.0;
         for word in ["onwards", "again"] {
             let tag = format!("after{}", team_intern::nonce());
@@ -618,6 +604,48 @@ pub(super) fn message_after_stop(gate: &mut Gate) -> Result<(), String> {
             "the stopped message did not run again",
             again == before,
             format!("{before} requests, then {again}"),
+        )?;
+
+        // Again, as soon as Stop shows: the agent of the last turn still runs
+        // and may not have taken the message up.
+        let early = format!("early{}", team_intern::nonce());
+        gate.send(&format!(
+            "{early}: Run the shell command `{COMMAND}` and then reply with the single word: slept."
+        ))?;
+        press_stop(gate)?;
+        let tag = format!("after{}", team_intern::nonce());
+        gate.ask_word(
+            &tag,
+            "further",
+            "a message after an early Stop gets its reply",
         )
     })
+}
+
+/// Press Stop once it shows, and see the turn end.
+fn press_stop(gate: &mut Gate) -> Result<(), String> {
+    let shell = gate.shell.clone();
+    gate.wait_beside_outcome("Stop shows", Duration::from_secs(15), |gate| {
+        gate.cx.update(|_, cx| {
+            let composer = shell.read(cx).conversation_composer(cx);
+            composer.update(cx, |composer, cx| {
+                if !composer.run_live(cx) {
+                    return Err("nothing to stop".to_owned());
+                }
+                composer.interrupt_selected(cx);
+                Ok(())
+            })
+        })
+    })?;
+    gate.note("pressed Stop");
+    gate.wait_beside_outcome(
+        "the working line is gone soon after Stop",
+        // Shorter than the 15 s the line may wait for a reply: the turn
+        // before this one has just finished, and must not hold it up.
+        Duration::from_secs(3),
+        |gate| match gate.screen() {
+            screen if !screen.working() => Ok(()),
+            screen => Err(screen.brief()),
+        },
+    )
 }
