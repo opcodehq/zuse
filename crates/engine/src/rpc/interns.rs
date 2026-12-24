@@ -1782,6 +1782,7 @@ mod tests {
         })
         .await;
 
+        core.interns.outbox_phase("a3", "settled", None).unwrap();
         // Its own Stop comes back from the server under its own id.
         let stop = serde_json::json!({"type": "stopWorker", "chatId": "zapper-worker-codex"});
         act(&core, "own-stop", false, stop).await.unwrap();
