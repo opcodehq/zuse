@@ -65,6 +65,10 @@ impl HarnessError {
 pub struct RunIdentity {
     pub chat_id: String,
     pub message_id: String,
+    /// The answers this run goes on with, when the message's turn waited on
+    /// questions as its process ended. The prompt says them too, for a driver
+    /// that cannot hand them to the calls that asked.
+    pub answers: Vec<UserInputAnswer>,
 }
 
 /// A steer prompt pushed into a live run; delivered at the harness's steering boundary.
