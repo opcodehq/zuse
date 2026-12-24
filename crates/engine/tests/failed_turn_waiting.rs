@@ -59,7 +59,8 @@ enum End {
     /// message. It says so when each is handed over.
     ReadAlong,
 }
-/// An agent whose first run ends like that. The next answer each message.
+/// An agent whose first run ends like that. The next answer each message, but
+/// work on a "long" one until they are stopped.
 struct Failing {
     /// Holds a message on its way to a run, at the last step.
     hold: Arc<Hold>,
@@ -141,12 +142,12 @@ impl Harness for Failing {
         request: RunRequest,
         mut controls: RunControls,
     ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
-        let first = {
+        let (first, written) = {
             let mut asked = self.asked.lock().unwrap();
             // A new session gets the conversation in front of the message.
             let written = request.prompt.lines().last().unwrap_or_default();
             asked.push(written.to_owned());
-            asked.len() == 1
+            (asked.len() == 1, written.to_owned())
         };
         if first && self.end == End::NotStarted {
             self.release.notified().await;
@@ -169,6 +170,9 @@ impl Harness for Failing {
                 session_id: "session".into(),
                 assistant_message_id: "reply".into(),
             });
+            if written.contains("long") {
+                return controls.interrupt.cancelled().await;
+            }
             if !first || matches!(end, End::Deaf | End::ReadAlong) {
                 say(done(DoneStatus::Completed, None));
             }
@@ -448,8 +452,8 @@ async fn stop_while_handed_over(target: Option<&str>, held: Place) {
     rig.send("1", "1").await;
     rig.until("asked", || !asked.lock().unwrap().is_empty())
         .await;
-    for message in WAITING {
-        rig.send(message, message).await;
+    for (message, prompt) in WAITING.into_iter().zip(["2 long", "3", "4"]) {
+        rig.send(message, prompt).await;
     }
     *hold.at.lock().unwrap() = Some(held);
     release.notify_one();
@@ -465,23 +469,19 @@ async fn stop_while_handed_over(target: Option<&str>, held: Place) {
     rig.send("5", "5").await;
     let all = ["1", "2", "3", "4", "5"];
     let over = || all.iter().all(|message| !rig.ends(message).is_empty());
-    rig.until("over", over).await;
+    let what = format!("over after a Stop for {target:?}");
+    rig.until(&what, over).await;
     rig.core.shutdown().await;
     for message in WAITING {
         let ends = rig.ends(message);
-        // The one with a run may have been answered before the Stop.
-        let answered = held == Place::Join && message == "2" && ends == [State::Completed];
-        assert!(
-            answered || ends == [State::Cancelled],
-            "{message}: {ends:?}"
-        );
+        assert_eq!(ends, [State::Cancelled], "{target:?}, {message}");
     }
     assert_eq!(rig.ends("5"), [State::Completed]);
     let asked = asked.lock().unwrap().clone();
     // The one with a run may have got that far.
     let asked: Vec<_> = asked
         .iter()
-        .filter(|asked| held == Place::Run || *asked != "2")
+        .filter(|asked| held == Place::Run || *asked != "2 long")
         .collect();
     assert_eq!(asked, ["1", "5"]);
 }

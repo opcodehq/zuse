@@ -204,6 +204,8 @@ struct RunHandle {
     voice_active: Arc<VoiceActivity>,
     run_id: String,
     active_message: Option<String>,
+    /// The same, and still after its turn ended.
+    last_message: Option<String>,
     steerable: bool,
     runtime_config: RuntimeConfig,
     steer_tx: mpsc::Sender<SteerMessage>,
@@ -329,6 +331,17 @@ struct RoutedSteer {
     request: Option<Box<RunRequest>>,
 }
 
+/// Why a run is told to end.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Ending {
+    /// A Stop, acting now.
+    Stop,
+    /// A Stop from before this run had its message.
+    EarlierStop,
+    /// Only to put another runtime in its place: no Stop at all.
+    Replace,
+}
+
 /// A message handed to a run that ended before the agent read it.
 struct Unread {
     harness: HarnessId,
@@ -347,6 +360,20 @@ struct UnreadMessages {
     delivering: Option<String>,
     /// So many of the first were sent before the one being handed over.
     older: usize,
+    /// The last message of the run that did not read them. A Stop for it that
+    /// arrives as that run ends is a Stop for these too.
+    after: Option<String>,
+}
+impl UnreadMessages {
+    fn has(&self, message: &str) -> bool {
+        [&self.delivering, &self.after]
+            .into_iter()
+            .any(|id| id.as_deref() == Some(message))
+            || self
+                .waiting
+                .iter()
+                .any(|row| row.steer.message_id == message)
+    }
 }
 
 /// A turn stop settles before another message reaches any persistent driver.
@@ -1718,6 +1745,13 @@ impl SessionsEngine {
             && (!self.live_run_steerable(chat_id) || self.defers_to_turn_end(chat_id))
     }
 
+    /// The chat has a run, and nobody told it to end.
+    pub(crate) fn has_lasting_run(&self, chat_id: &str) -> bool {
+        lock(&self.inner.runs)
+            .get(chat_id)
+            .is_some_and(|run| !run.retiring.load(std::sync::atomic::Ordering::Acquire))
+    }
+
     /// Whether an accepted agent update gates the chat's live run, so a new
     /// prompt waits in the queue rather than joining that run's transcript.
     pub fn live_run_update_pending(&self, chat_id: &str) -> bool {
@@ -2338,21 +2372,14 @@ impl SessionsEngine {
             // Mailbox closed (runtime mid-teardown / non-steering harness) or
             // the routed run died with the message reclaimed, or the launch
             // configuration changed: replace the runtime.
-            self.end_runtime(chat_id, None, true).await?;
+            self.end_runtime(chat_id, None, Ending::Replace).await?;
         }
 
         // A Stop sent after this message cancelled it while it was on its
         // way: never start the stopped work again in a fresh runtime.
         if let Some(id) = &message_id
-            && self.take_cancelled_message(chat_id, id)
+            && self.drop_cancelled_message(chat_id, id)
         {
-            tracing::info!(chat = %chat_id, "message cancelled by a later Stop: not dispatched");
-            // It never ran, so it isn't an open request either.
-            if let Some(interns) = self.inner.interns.get()
-                && let Err(error) = interns.drop_request(chat_id, id)
-            {
-                tracing::warn!(chat = %chat_id, %error, "cancelled owner request still listed");
-            }
             return Ok(STOPPED_BEFORE_DISPATCH.into());
         }
         let harness = self.inner.registry.resolve(harness_id)?;
@@ -2599,6 +2626,7 @@ impl SessionsEngine {
                 voice_active: voice_active.clone(),
                 run_id: run_id.clone(),
                 active_message: (!idle).then(|| user_id.clone()),
+                last_message: (!idle).then(|| user_id.clone()),
                 steerable: harness.supports_steering(),
                 runtime_config: RuntimeConfig::new(harness_id, &request, harness.clone()),
                 steer_tx,
@@ -2933,13 +2961,35 @@ impl SessionsEngine {
             .is_some_and(|ids| ids.remove(message))
     }
 
+    /// Drop `message` if a Stop cancelled it before it had a run.
+    fn drop_cancelled_message(&self, chat_id: &str, message: &str) -> bool {
+        if !self.take_cancelled_message(chat_id, message) {
+            return false;
+        }
+        tracing::info!(chat = %chat_id, "message cancelled by a later Stop: not dispatched");
+        // It never ran, so it isn't an open request either.
+        if let Some(interns) = self.inner.interns.get()
+            && let Err(error) = interns.drop_request(chat_id, message)
+        {
+            tracing::warn!(chat = %chat_id, %error, "cancelled owner request still listed");
+        }
+        true
+    }
+
+    /// Whether messages wait that no agent has read (see [`UnreadMessages`]).
+    pub(crate) fn holds_unread(&self, chat_id: &str) -> bool {
+        lock(&self.inner.unread).contains_key(chat_id)
+    }
+
     /// Called once `message` is with a run. A Stop cancels the message first
     /// and looks for its run then; this looks for the cancellation once the
     /// run has the message: one of the two always finds the other, so no Stop
     /// falls between them.
     fn stop_if_cancelled(&self, chat_id: &str, message: &str) {
         if self.take_cancelled_message(chat_id, message)
-            && self.signal_stop(chat_id, Some(message), false).is_none()
+            && self
+                .signal_stop(chat_id, Some(message), Ending::EarlierStop)
+                .is_none()
         {
             // That run is gone already: the message is on its way again.
             self.cancel_sent_messages(chat_id, vec![message.to_owned()]);
@@ -2975,7 +3025,8 @@ impl SessionsEngine {
     /// models never come here: they keep the runtime and its work.)
     pub async fn interrupt(&self, chat_id: &str) -> Result<bool, EngineError> {
         self.cancel_usage_resume(chat_id)?;
-        let stopped = self.terminate(chat_id).await?;
+        let waiting = self.holds_unread(chat_id);
+        let stopped = self.terminate(chat_id).await? || waiting;
         Ok(self.end_carried_question(chat_id, |_| true)? || stopped)
     }
 
@@ -3067,7 +3118,7 @@ impl SessionsEngine {
     /// streaming entry stamped `aborted`; this waits (bounded) for that
     /// settlement. Background work the runtime held dies with it.
     pub async fn terminate(&self, chat_id: &str) -> Result<bool, EngineError> {
-        self.end_runtime(chat_id, None, false).await
+        self.end_runtime(chat_id, None, Ending::Stop).await
     }
 
     /// An authority-bound Stop cannot migrate onto a newer turn while waiting
@@ -3078,9 +3129,11 @@ impl SessionsEngine {
         message: &str,
     ) -> Result<bool, EngineError> {
         self.cancel_sent_messages(chat_id, vec![message.to_owned()]);
-        let stopped = self.end_runtime(chat_id, Some(message), false).await?;
+        let stopped = self
+            .end_runtime(chat_id, Some(message), Ending::Stop)
+            .await?;
         let stopped = self.end_carried_question(chat_id, |kept| kept.is_of(message))? || stopped;
-        if stopped {
+        if stopped && !self.holds_unread(chat_id) {
             // Its turn is over: nothing is on its way any more.
             self.forget_cancelled_message(chat_id, message);
         }
@@ -3091,7 +3144,7 @@ impl SessionsEngine {
         &self,
         chat_id: &str,
         message: Option<&str>,
-        replace: bool,
+        why: Ending,
     ) -> Result<bool, EngineError> {
         // Only the update's own shutdown keeps a turn resumable; anything
         // else ending it, like the user pressing Stop, is final.
@@ -3102,7 +3155,7 @@ impl SessionsEngine {
         {
             self.inner.journal.clear_update_restart(chat_id);
         }
-        let Some(cancel) = self.signal_stop(chat_id, message, replace) else {
+        let Some(cancel) = self.signal_stop(chat_id, message, why) else {
             return Ok(false);
         };
         // The run task appends Done + stamps `aborted`.
@@ -3111,22 +3164,30 @@ impl SessionsEngine {
     }
 
     /// Tell the chat's live run to stop, if it is `message`'s (any, without
-    /// one). Returns what [`run_ended`] waits on. `replace`: only to put another
-    /// runtime in its place, which a Stop before or after overrules.
+    /// one). Returns what [`run_ended`] waits on. A Stop also cancels what no
+    /// agent has read, all of it sent before, and is for the run that is being
+    /// handed those if it names one of them.
     fn signal_stop(
         &self,
         chat_id: &str,
         message: Option<&str>,
-        replace: bool,
+        why: Ending,
     ) -> Option<watch::Sender<bool>> {
         let (token, cancel, pending) = {
             let runs = lock(&self.inner.runs);
-            runs.get(chat_id)
-                .filter(|h| {
-                    // A message another one joined is in the same turn, and so
-                    // is one the runtime was given and hasn't taken up. One it
-                    // was given after an earlier Stop goes to the next runtime.
-                    message.is_none_or(|message| {
+            let unread = lock(&self.inner.unread);
+            // An engine that shuts down stops nothing.
+            let shutting_down = &self.inner.shutting_down;
+            let unread = unread.get(chat_id).filter(|_| {
+                why == Ending::Stop && !shutting_down.load(std::sync::atomic::Ordering::Acquire)
+            });
+            let named = unread.is_some_and(|unread| message.is_none_or(|id| unread.has(id)));
+            let run = runs.get(chat_id).filter(|h| {
+                // A message another one joined is in the same turn, and so
+                // is one the runtime was given and hasn't taken up. One it
+                // was given after an earlier Stop goes to the next runtime.
+                named
+                    || message.is_none_or(|message| {
                         h.active_message.as_deref() == Some(message)
                             || lock(&h.routed_steers)
                                 .iter()
@@ -3136,23 +3197,31 @@ impl SessionsEngine {
                                     .get(chat_id)
                                     .is_some_and(|turn| turn.has(message)))
                     })
-                })
-                .map(|h| {
-                    let _order = lock(&h.routed_steers);
-                    use std::sync::atomic::Ordering::{AcqRel, Acquire, Release};
-                    let ending = h.retiring.swap(true, AcqRel);
-                    let replaced = replace && (!ending || h.replaced.load(Acquire));
-                    h.replaced.store(replaced, Release);
-                    h.website_turn.cancel();
-                    if !replaced {
-                        h.turn.cancel_steers();
-                    }
-                    (
-                        h.interrupt_token.clone(),
-                        h.cancel.clone(),
-                        h.pending_inputs.clone(),
-                    )
-                })?
+            });
+            // `deliver_unread` drops each and says so.
+            if let Some(unread) = unread
+                && (named || run.is_some())
+            {
+                let waiting = unread.waiting.iter().map(|row| &row.steer.message_id);
+                let sent = unread.delivering.iter().chain(waiting).cloned();
+                self.cancel_sent_messages(chat_id, sent.collect());
+            }
+            run.map(|h| {
+                let _order = lock(&h.routed_steers);
+                use std::sync::atomic::Ordering::{AcqRel, Acquire, Release};
+                let ending = h.retiring.swap(true, AcqRel);
+                let replaced = why == Ending::Replace && (!ending || h.replaced.load(Acquire));
+                h.replaced.store(replaced, Release);
+                h.website_turn.cancel();
+                if !replaced {
+                    h.turn.cancel_steers();
+                }
+                (
+                    h.interrupt_token.clone(),
+                    h.cancel.clone(),
+                    h.pending_inputs.clone(),
+                )
+            })?
         };
         // Publish cancellation BEFORE waking the harness. Otherwise a fast
         // EOF after token.cancel() can beat this watch notification and be
@@ -3923,14 +3992,14 @@ impl Inner {
         let mut runs = lock(&self.runs);
         // Read together with the run's end, because a Stop may come, or a
         // message be handed over, just then.
-        let (mut next, by_stop) = runs
+        let (mut next, by_stop, after) = runs
             .get(chat)
             .filter(|run| run.run_id == run_id)
             .map(|run| {
                 let steers = std::mem::take(&mut *lock(&run.routed_steers));
                 let stopped =
                     (interrupted || run.retiring.load(Acquire)) && !run.replaced.load(Acquire);
-                (Vec::from(steers), stopped)
+                (Vec::from(steers), stopped, run.last_message.clone())
             })
             .unwrap_or_default();
         let (mut stopped, mut asleep) = (vec![], vec![]);
@@ -3956,6 +4025,7 @@ impl Inner {
             deliver = !chats.contains_key(chat);
             let unread = chats.entry(chat.to_owned()).or_default();
             unread.older += next.len();
+            unread.after = after;
             for message in next.into_iter().rev() {
                 unread.waiting.push_front(message);
             }
@@ -7368,6 +7438,7 @@ async fn drive_run(
                             h.website_turn = h.interrupt_token.child_token();
                         }
                         h.active_message = Some(confirmed.message_id.clone());
+                        h.last_message = h.active_message.clone();
                     }
                     confirmed
                 });
@@ -7893,9 +7964,18 @@ async fn deliver_unread(inner: Arc<Inner>, chat: String) {
     let engine = SessionsEngine {
         inner: inner.clone(),
     };
+    let shutting_down = || {
+        inner
+            .shutting_down
+            .load(std::sync::atomic::Ordering::Acquire)
+    };
     loop {
         let message = {
             let mut chats = lock(&inner.unread);
+            if shutting_down() {
+                chats.remove(&chat);
+                return;
+            }
             let Some(unread) = chats.get_mut(&chat) else {
                 return;
             };
@@ -7918,6 +7998,7 @@ async fn deliver_unread(inner: Arc<Inner>, chat: String) {
         let protection = steer.turn_protection.clone();
         tracing::info!(chat = %chat, retry, "handing over a message its run did not read");
         let dispatched = match (request, inner.doc_host()) {
+            _ if engine.drop_cancelled_message(&chat, &id) => Ok(STOPPED_BEFORE_DISPATCH.into()),
             // This attempt is final: `startup_retry`.
             (Some(request), _) if retry => {
                 engine
@@ -7941,41 +8022,53 @@ async fn deliver_unread(inner: Arc<Inner>, chat: String) {
                 "The message has no run configuration.".into(),
             )),
         };
-        let error = match dispatched {
-            Ok(run) => {
-                engine.report_if_stopped(&chat, &id, &run);
-                continue;
-            }
-            Err(error) => error.to_string(),
-        };
-        if inner
-            .shutting_down
-            .load(std::sync::atomic::Ordering::Acquire)
+        // From here on a Stop finds the message with its run. One that came
+        // before was heard on the way there, and is not for a later attempt.
+        if let Some(unread) = lock(&inner.unread).get_mut(&chat)
+            && unread.delivering.take().is_some()
         {
-            lock(&inner.unread).remove(&chat);
-            return;
+            engine.forget_cancelled_message(&chat, &id);
         }
-        if inner.execution.enter().is_err() {
+        let (state, status, error) = match dispatched {
+            Ok(run) if run != STOPPED_BEFORE_DISPATCH => continue,
+            Ok(_) => (State::Cancelled, DoneStatus::Interrupted, None),
+            Err(error) => {
+                let error = error.to_string();
+                let state = start_failure_state(true, &error);
+                (state, DoneStatus::Errored, Some(error))
+            }
+        };
+        if shutting_down() {
+            continue;
+        }
+        if error.is_some() && inner.execution.enter().is_err() {
             // A computer going to sleep starts nothing more.
             let rest = lock(&inner.unread).remove(&chat).unwrap_or_default();
             let rest = rest.waiting.into_iter().map(|message| message.steer);
             inner.lost_to_sleep(&chat, std::iter::once(steer).chain(rest));
             return;
         }
-        tracing::error!(chat = %chat, retry, %error, "a message its run did not read cannot run");
-        if let Ok(handle) = engine.doc_handle(&chat) {
-            inner.record_turn_results(handle.doc(), &chat, &id, &[], DoneStatus::Errored);
+        if let Some(error) = &error {
+            tracing::error!(chat = %chat, retry, %error, "a message its run did not read cannot run");
         }
-        let state = start_failure_state(true, &error);
+        if let Ok(handle) = engine.doc_handle(&chat) {
+            inner.record_turn_results(handle.doc(), &chat, &id, &[], status);
+        }
         if retry {
             inner.observe_turn(&chat, &id, None, |_| state);
             inner.turn_over(&chat);
             inner.set_notice(&chat, None);
+            // Nor does the next message continue it.
+            lock(&inner.continuing_turns).remove(&chat);
         } else {
             inner.observe_execution(&chat, &id, None, state);
         }
         // Without a run the row would stay Working with nothing behind it.
-        inner.set_status(&chat, SessionStatus::Errored, false);
+        if error.is_some() {
+            inner.set_status(&chat, SessionStatus::Errored, false);
+        } else if retry {
+            inner.set_status(&chat, SessionStatus::Idle, false);
+        }
     }
 }
 
