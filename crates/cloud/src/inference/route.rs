@@ -36,6 +36,17 @@ pub trait PlanUpstream: Send + Sync {
     ) -> Result<Option<PlanCredential>, ApiError>;
 }
 
+/// The models an account's plan covers ([`Inference::covered`]). Reading it
+/// takes a database connection of its own and may call the plan's API, so the
+/// catalogs take it as a value: read it before a connection or a transaction
+/// is open, never while one is held.
+#[derive(Default)]
+pub(crate) struct Covered {
+    pub(super) models: BTreeSet<String>,
+    /// The plan could not be read just now, so `models` is empty.
+    unread: bool,
+}
+
 pub struct PlanCredential {
     pub key: Zeroizing<String>,
     pub endpoint: String,
@@ -101,25 +112,25 @@ impl Inference {
         }
     }
 
-    /// The models a chat at `placement` for `owner` may see and run, each with
-    /// whether its plan covers it: the catalog narrowed by `allowed` (the
+    /// The models a chat at `placement` may see and run, each with whether
+    /// the account's plan covers it: the catalog narrowed by `allowed` (the
     /// workspace model policy, empty for every model), then by
     /// [`model_offer::offered`]. The cloud picker, the local list and the
     /// runtime's model list all read this.
-    pub(super) async fn offered(
+    pub(super) fn offered(
         &self,
-        owner: &str,
+        plan: &Covered,
         allowed: &[String],
         placement: Placement,
     ) -> Vec<(&Model, bool)> {
-        self.offered_now(owner, allowed, placement).await.0
+        self.offered_now(plan, allowed, placement).0
     }
 
     /// [`Self::offered`], and whether a plan-only model may be missing only
     /// because the plan could not be read just now.
-    pub(super) async fn offered_now(
+    pub(super) fn offered_now(
         &self,
-        owner: &str,
+        plan: &Covered,
         allowed: &[String],
         placement: Placement,
     ) -> (Vec<(&Model, bool)>, bool) {
@@ -128,14 +139,11 @@ impl Inference {
             .iter()
             .filter(|model| managed_model_allowed(allowed, &model.id))
             .collect();
-        let ids: Vec<&str> = candidates.iter().map(|model| model.id.as_str()).collect();
-        let covered = self.covered(owner, &ids).await;
-        let unread = covered.is_err() && candidates.iter().any(|model| model.plan_only);
-        let unlimited = covered.unwrap_or_default();
+        let unread = plan.unread && candidates.iter().any(|model| model.plan_only);
         let offered = candidates
             .into_iter()
             .filter_map(|model| {
-                let covered = unlimited.contains(&model.id);
+                let covered = plan.models.contains(&model.id);
                 model_offer::offered(
                     placement,
                     &format!("managed/{}", model.id),
@@ -148,25 +156,31 @@ impl Inference {
         (offered, unread)
     }
 
-    /// The credit models `owner`'s plan covers, for the picker's marks. An
-    /// error only loses the marks: the models still show as Credits, and
-    /// plan-only models are hidden.
-    #[cfg(test)]
-    pub(super) async fn unlimited(&self, owner: &str, models: &[&str]) -> BTreeSet<String> {
-        self.covered(owner, models).await.unwrap_or_default()
-    }
-
-    async fn covered(&self, owner: &str, models: &[&str]) -> Result<BTreeSet<String>, ApiError> {
-        let Some(plan) = &self.plan else {
-            return Ok(BTreeSet::new());
+    /// The catalog's models `owner`'s plan covers. An error only loses the
+    /// marks: the models still show as Credits, and plan-only models are
+    /// hidden. [`Covered`] remembers that the read failed.
+    pub(crate) async fn covered(&self, owner: &str) -> Covered {
+        let Some(plan) = self.plan.as_ref().filter(|_| self.authorize(owner).is_ok()) else {
+            return Covered::default();
         };
-        let models: Vec<&str> = models
+        let models: Vec<&str> = self
+            .models
             .iter()
-            .copied()
+            .map(|model| model.id.as_str())
             .filter(|model| model_offer::plan_eligible(model))
             .collect();
-        plan.covered(owner, &models).await.inspect_err(|error| {
-            tracing::warn!(code = error.code, "Unlimited model marks unavailable")
-        })
+        match plan.covered(owner, &models).await {
+            Ok(models) => Covered {
+                models,
+                unread: false,
+            },
+            Err(error) => {
+                tracing::warn!(code = error.code, "Unlimited model marks unavailable");
+                Covered {
+                    models: BTreeSet::new(),
+                    unread: true,
+                }
+            }
+        }
     }
 }

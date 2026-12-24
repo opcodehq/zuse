@@ -483,6 +483,13 @@ impl RuntimeControl {
             .map(serde_json::to_value)
             .transpose()
             .map_err(|_| ApiError::bad_request("zapper_thread_invalid"))?;
+        let plan_models = match self.inference.get() {
+            Some(inference) => inference.covered(owner).await,
+            None => Default::default(),
+        };
+        // From here to the commit nothing may ask the pool for a connection or
+        // wait on the network: the account's lock and an Intern's row are
+        // held, and a full pool would wait for this very transaction.
         let mut tx = self
             .pool
             .begin_with("BEGIN ISOLATION LEVEL READ COMMITTED")
@@ -602,15 +609,12 @@ impl RuntimeControl {
                 .await?;
             }
             // What the agent advertised on this account's computers, so a
-            // chat launched on one of those models seals its real name. Read
-            // outside the transaction: a failed read only means the curated
-            // list applies, and must not abort the creation.
+            // chat launched on one of those models seals its real name. No
+            // list means the curated one applies.
             if agent == "antigravity" {
                 advertised =
-                    crate::connections::advertised::read(&self.pool, &selected, connection, agent)
-                        .await
-                        .ok()
-                        .flatten();
+                    crate::connections::advertised::read(&mut *tx, &selected, connection, agent)
+                        .await?;
             }
             connection_owner = Some(selected);
         }
@@ -697,7 +701,7 @@ impl RuntimeControl {
         let pinned =
             candidate_pin.is_some() || !build["settings"]["managedCandidateSha256"].is_null();
         let (build, user_image) = if build["settings"]["managedReleaseId"].is_string()
-            && self.user_image_control.available().await?
+            && self.user_image_control.available_tx(&mut tx).await?
         {
             let size = body.size_id.as_deref().unwrap_or("default");
             let organization = owner.starts_with("organization:");
@@ -740,7 +744,11 @@ impl RuntimeControl {
             unread: credits_unread,
         } = if build["settings"]["rustManagedInferenceVersion"] == 1 {
             match self.inference.get() {
-                Some(inference) => inference.launch_catalog(&mut tx, owner).await?,
+                Some(inference) => {
+                    inference
+                        .launch_catalog(&mut tx, owner, &plan_models)
+                        .await?
+                }
                 None => Default::default(),
             }
         } else {

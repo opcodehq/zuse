@@ -20,8 +20,8 @@ pub use catalog::Model;
 use futures::StreamExt;
 use ledger::{Admission, Ledger, VerifiedUsage};
 pub(crate) use lifecycle::CONSUMER_IDLE;
-use route::Route;
 pub use route::{CLOUD_ONLY, PLAN_ONLY, PLAN_UNAVAILABLE, PlanCredential, PlanUpstream};
+use route::{Covered, Route};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -148,8 +148,9 @@ impl Inference {
         &self,
         connection: &mut sqlx::PgConnection,
         owner: &str,
+        plan: &Covered,
     ) -> Result<LaunchCredits, ApiError> {
-        self.catalog(connection, owner, true).await
+        self.catalog(connection, owner, plan, true).await
     }
     /// Every Zuse-credit model the plan offers, ignoring the workspace model
     /// policy, so the policy editor can allow models the policy excludes.
@@ -158,13 +159,15 @@ impl Inference {
         &self,
         connection: &mut sqlx::PgConnection,
         owner: &str,
+        plan: &Covered,
     ) -> Result<Option<zuse_protocol::cloud_catalog::CloudAgentModels>, ApiError> {
-        Ok(self.catalog(connection, owner, false).await?.catalog)
+        Ok(self.catalog(connection, owner, plan, false).await?.catalog)
     }
     async fn catalog(
         &self,
         connection: &mut sqlx::PgConnection,
         owner: &str,
+        plan: &Covered,
         apply_policy: bool,
     ) -> Result<LaunchCredits, ApiError> {
         if self.authorize(owner).is_err()
@@ -177,7 +180,7 @@ impl Inference {
         } else {
             vec![]
         };
-        let (offered, unread) = self.offered_now(owner, &allowed, Placement::Cloud).await;
+        let (offered, unread) = self.offered_now(plan, &allowed, Placement::Cloud);
         let models: Vec<_> = offered
             .into_iter()
             .map(|(model, unlimited)| model.launch_model(unlimited))
@@ -199,16 +202,16 @@ impl Inference {
         &self,
         connection: &mut sqlx::PgConnection,
         owner: &str,
+        plan: &Covered,
     ) -> Result<Vec<Model>, ApiError> {
         if self.authorize(owner).is_err() {
             return Ok(vec![]);
         }
         let allowed = workspace_allowed_models(connection, owner).await?;
-        Ok(self.local_offer(owner, &allowed).await)
+        Ok(self.local_offer(plan, &allowed))
     }
-    async fn local_offer(&self, owner: &str, allowed: &[String]) -> Vec<Model> {
-        self.offered(owner, allowed, Placement::Local)
-            .await
+    fn local_offer(&self, plan: &Covered, allowed: &[String]) -> Vec<Model> {
+        self.offered(plan, allowed, Placement::Local)
             .into_iter()
             .map(|(model, _)| model.clone())
             .collect()
@@ -551,11 +554,11 @@ pub(crate) async fn models_relay(
         return Ok(Json(json!({"data":[]})));
     };
     inference.authorize(&owner)?;
+    let plan = inference.covered(&owner).await;
     let allowed = workspace_allowed_models(&mut *store.pool.acquire().await?, &owner).await?;
     // The runtime of a cloud computer lists these.
     let models: Vec<_> = inference
-        .offered(&owner, &allowed, Placement::Cloud)
-        .await
+        .offered(&plan, &allowed, Placement::Cloud)
         .into_iter()
         .map(|(model, _)| model)
         .collect();
@@ -626,8 +629,10 @@ pub async fn local_models(
     let Some(inference) = &state.store.inference else {
         return Ok(Json(json!({"data":[],"object":"list"})));
     };
+    let plan = inference.covered(&access.owner_id).await;
+    let mut connection = state.store.pool.acquire().await?;
     let models = inference
-        .local_catalog(&mut *state.store.pool.acquire().await?, &access.owner_id)
+        .local_catalog(&mut connection, &access.owner_id, &plan)
         .await?;
     Ok(Json(json!({"data": models, "object":"list"})))
 }
