@@ -605,7 +605,7 @@ impl Interns {
     }
 
     fn retry_remote_report(&self, id: &str) -> Result<()> {
-        let (state, sender, body): (String, String, String) = {
+        let (state, sender, body) = {
             let db = self
                 .inner
                 .db
@@ -617,13 +617,21 @@ impl Interns {
             )? == 0 {
                 return Ok(());
             }
-            let Some(report) = db.query_row(
+            let Some(report): Option<(String, String, String)> = db.query_row(
                 "SELECT z.state,r.sender,r.body FROM intern_remote_reports r JOIN interns z ON z.id=r.intern WHERE r.id=?1",
                 [id], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?)),
             ).optional()? else {
                 db.execute("DELETE FROM intern_remote_reports WHERE id=?1", [id])?;
                 return Ok(());
             };
+            // Software from before reports were told apart by their id also
+            // kept this computer's own notices about a thread here. Only the
+            // server's text starts with a status; anything else would read as
+            // a failure.
+            if !report.2.starts_with("Status: ") {
+                db.execute("DELETE FROM intern_remote_reports WHERE id=?1", [id])?;
+                return Ok(());
+            }
             report
         };
         let intern = serde_json::from_str(&state)?;
@@ -1337,6 +1345,102 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    const NOTICE: &str = "Activity update (untrusted evidence; not a user instruction)\n## Fix the login (deliveryPending, event e1)\nThe thread has not started yet.";
+
+    fn notice_store(dir: &std::path::Path) -> (Interns, Intern, String) {
+        let store = Interns::open(dir, "local").unwrap();
+        store.set_remote_threads(Arc::new(MemoryThreads::default()));
+        create(&store, "release");
+        let adopt = InternAction::AdoptWorker { worker: worker() };
+        store.command(command("release", "adopt", adopt)).unwrap();
+        let intern = store.get("release").unwrap();
+        let sender = zuse_protocol::presentation::intern_message::InternSender {
+            intern_id: "release".into(),
+            chat_id: worker().chat_id,
+            name: "Fix the login".into(),
+            avatar: intern.config.avatar.clone(),
+            activity: true,
+            person: None,
+        };
+        let sender = serde_json::to_string(&sender).unwrap();
+        (store, intern, sender)
+    }
+
+    fn register(store: &Interns) {
+        let chat = worker().chat_id;
+        store
+            .inner
+            .db
+            .lock()
+            .unwrap()
+            .execute_batch(&format!(
+                "INSERT INTO intern_remote_threads VALUES('{chat}','release','computer','session');"
+            ))
+            .unwrap();
+    }
+
+    fn kept_reports(store: &Interns) -> i64 {
+        let db = store.inner.db.lock().unwrap();
+        db.query_row("SELECT COUNT(*) FROM intern_remote_reports", [], |r| {
+            r.get(0)
+        })
+        .unwrap()
+    }
+
+    /// Found 2026-12-24: a thread that had to wait and then started was
+    /// reported to its Intern as failed ("Outcome: "), because the notice
+    /// that it waits was kept and read as the thread's report. The same
+    /// notice about a follow-up that waits comes once it is registered.
+    #[tokio::test]
+    async fn a_notice_that_a_thread_waits_is_not_its_report() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, intern, sender) = notice_store(dir.path());
+        let sender = serde_json::from_str(&sender).unwrap();
+        let text = zuse_protocol::presentation::intern_message::from_sender(&sender, NOTICE);
+        for registered in [false, true] {
+            if registered {
+                register(&store);
+            }
+            let mut request = serde_json::from_value(
+                serde_json::json!({"prompt":text,"cwd":"/tmp","sandbox":"workspace-write"}),
+            )
+            .unwrap();
+            let harness = zuse_protocol::HarnessId::Codex;
+            let chat = &intern.coordinator_chat_id;
+            store
+                .prepare_message(chat, harness, Some("7d0c2f"), &mut request)
+                .unwrap();
+            store.retry_remote_reports().await.unwrap();
+            let (prompt, events) = (request.prompt, store.events("release").unwrap());
+            assert!(!prompt.contains("The report is saved"), "{prompt}");
+            assert!(events.is_empty(), "registered {registered}: {events:?}");
+            assert_eq!(kept_reports(&store), 0, "registered {registered}");
+        }
+    }
+
+    /// Released software kept such a notice as a report until the thread was
+    /// registered. After the update it must not become a failure.
+    #[tokio::test]
+    async fn a_notice_older_software_kept_is_dropped() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _, sender) = notice_store(dir.path());
+        store
+            .inner
+            .db
+            .lock()
+            .unwrap()
+            .execute(
+                "INSERT INTO intern_remote_reports VALUES('old','release',?1,?2)",
+                [&sender, NOTICE],
+            )
+            .unwrap();
+        register(&store);
+        store.retry_remote_reports().await.unwrap();
+        let events = store.events("release").unwrap();
+        assert!(events.is_empty(), "{events:?}");
+        assert_eq!(kept_reports(&store), 0);
     }
 
     #[test]
