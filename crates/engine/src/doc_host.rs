@@ -1215,29 +1215,39 @@ impl ChatDocHandle {
         Ok(())
     }
 
-    /// An answer reached a question whose turn is gone. Its card closes, and
-    /// the chat says why the answer was not used; the refusal itself never
-    /// reaches the person. A question that was answered stays as it is.
-    fn refuse_late_answer(&self, request_id: &str, dismissed: bool) -> Result<(), DocError> {
+    /// An answer reached a question nobody waits for any more. Its card
+    /// closes, and the chat says why the answer was not used; the refusal
+    /// itself never reaches the person. A question that was answered stays as
+    /// it is, and so does an open one while its agent runs (`live`). Returns
+    /// what is left to say in a reply that is still being written.
+    fn refuse_late_answer(
+        &self,
+        request_id: &str,
+        dismissed: bool,
+        live: bool,
+    ) -> Result<Option<&'static str>, DocError> {
         let asked = self.doc.read_entries()?.into_iter().find(|entry| {
             entry.parts.iter().any(|part| {
-                matches!(part, MessagePart::Input { request_id: id, answers, .. }
-                    if id == request_id && answers.is_empty())
+                matches!(part, MessagePart::Input { request_id: id, answers, resolved, .. }
+                    if id == request_id && answers.is_empty() && (*resolved || !live))
             })
         });
         let Some(entry) = asked else {
-            return Ok(());
+            return Ok(None);
         };
         self.doc.resolve_input(request_id, &[])?;
-        if !dismissed {
-            self.doc.append_error_part(
-                &entry.id,
-                &format!("{request_id}-late"),
-                "Your answer was not used: this question ended when its computer restarted. Send it as a new message.",
-            )?;
+        let why = if live {
+            "Your answer was not used: this question was already closed. Send it as a new message."
+        } else {
+            "Your answer was not used: this question ended when its computer restarted. Send it as a new message."
+        };
+        let writing = live && entry.status == Some(MessageStatus::Streaming);
+        if !dismissed && !writing {
+            self.doc
+                .append_error_part(&entry.id, &format!("{request_id}-late"), why)?;
         }
         self.publish_messages();
-        Ok(())
+        Ok((!dismissed && writing).then_some(why))
     }
 
     fn publish_messages(&self) {
@@ -7113,11 +7123,14 @@ impl DocHost {
                 {
                     return Ok(outcome);
                 }
+                let live = sessions.has_run(chat_id);
+                if (live || canonical)
+                    && let Some(why) =
+                        handle.refuse_late_answer(request_id, answers.is_empty(), live)?
+                {
+                    sessions.notice(chat_id, why);
+                }
                 if canonical {
-                    // A live run settles its own questions.
-                    if !sessions.has_run(chat_id) {
-                        handle.refuse_late_answer(request_id, answers.is_empty())?;
-                    }
                     return Ok(Outcome::rejected(
                         "This input request is no longer active; send a new task message.",
                     ));

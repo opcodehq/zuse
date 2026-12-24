@@ -31,6 +31,11 @@ impl Subagents {
     pub(super) fn has_children(&self) -> bool {
         !self.spawns.is_empty() || !self.streams.is_empty() || !self.pending.is_empty()
     }
+    /// A subagent's turn is open, or nothing was heard of it yet.
+    pub(super) fn at_work(&self) -> bool {
+        let settled = |child| self.streams.get(child).is_some_and(ChildStream::settled);
+        !self.spawns.keys().all(settled)
+    }
     pub(super) fn new(root: String) -> Self {
         Self {
             root,
