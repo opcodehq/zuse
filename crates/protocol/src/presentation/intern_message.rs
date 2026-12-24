@@ -179,13 +179,17 @@ pub fn parse_display(text: &str) -> Option<(InternSender, &str)> {
 }
 
 /// What a cloud agent sent to another cloud chat. The header has the sending
-/// chat's ids and no name, so it reads as an Intern's.
+/// chat's ids and no name, so it reads as an Intern's, unless the Intern's
+/// own header follows (its message to a thread on another computer).
 fn parse_cloud_agent(text: &str) -> Option<(InternSender, &str)> {
     let rest = text.strip_prefix("[Message from cloud workspace ")?;
     let (header, body) = rest.split_once("]\n\n")?;
     let (workspace, chat) = header.strip_suffix('.')?.split_once(", session ")?;
     if workspace.is_empty() || chat.is_empty() {
         return None;
+    }
+    if let Some(own) = parse(body) {
+        return Some(own);
     }
     let sender = InternSender {
         intern_id: format!("chat:{chat}"),
