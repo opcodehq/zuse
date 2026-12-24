@@ -244,6 +244,20 @@ struct RunHandle {
     preserve_long_parked: bool,
 }
 
+/// The running turn of a chat, before the message it works on now. A message
+/// that joins a turn does not end it: every message of the turn ends when the
+/// turn does, the same way.
+#[derive(Default)]
+struct TurnSoFar {
+    /// The messages the turn had before its current one, oldest first, each
+    /// with the segment it began at.
+    earlier: Vec<(String, usize)>,
+    /// What the turn said up to each join.
+    segments: Vec<String>,
+    /// The segment the current message began at.
+    began: usize,
+}
+
 /// What ends the process under a waiting question.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Boundary {
@@ -270,6 +284,12 @@ fn max_parked_runtimes() -> usize {
         .ok()
         .and_then(|v| v.parse::<usize>().ok())
         .unwrap_or(DEFAULT_MAX_PARKED_RUNTIMES)
+}
+
+impl TurnSoFar {
+    fn has(&self, message: &str) -> bool {
+        self.earlier.iter().any(|(id, _)| id == message)
+    }
 }
 
 /// One accepted-but-unconfirmed steer: enough to re-dispatch it verbatim.
@@ -325,8 +345,9 @@ async fn publish_steer(
             row.epoch = epoch;
             row.after_stop = retiring.load(std::sync::atomic::Ordering::Acquire);
             ledger.push_back(row);
-            // Publish Working before the driver can consume and acknowledge
-            // a receipt, including a replay that immediately remains idle.
+            // Publish Working before the driver can take the message: said
+            // later, it could hide the question the agent asks right after,
+            // or outlast a turn that already ended.
             on_admitted.take().unwrap()();
             permit.send(message.take().unwrap());
             true
@@ -438,6 +459,8 @@ struct Inner {
     /// Resolvers of questions carried across this engine's shutdown, held
     /// unanswered: dropping one reads as an empty answer to the agent.
     carried_inputs: Mutex<Vec<PendingInput>>,
+    /// Chats whose running turn took in another message (see [`TurnSoFar`]).
+    turns: Mutex<HashMap<String, TurnSoFar>>,
     /// This computer is about to be replaced: its shutdown keeps no question
     /// (see [`SessionsEngine::end_questions_for_replacement`]).
     questions_end: std::sync::atomic::AtomicBool,
@@ -686,6 +709,7 @@ impl SessionsEngine {
                 titles: OnceLock::new(),
                 generated_images: OnceLock::new(),
                 carried_inputs: Mutex::new(Vec::new()),
+                turns: Mutex::new(HashMap::new()),
                 questions_end: std::sync::atomic::AtomicBool::new(false),
                 scratch_root: OnceLock::new(),
                 turn_listener: OnceLock::new(),
@@ -1306,6 +1330,15 @@ impl SessionsEngine {
             .map(|carried| carried.message_id)
     }
 
+    /// Whether `message`'s turn waits for the answer to a question carried in
+    /// this chat.
+    pub fn carries_question_of(&self, chat_id: &str, message: &str) -> bool {
+        self.inner
+            .journal
+            .carried_question(chat_id)
+            .is_some_and(|carried| carried.is_of(message))
+    }
+
     /// Take the answer to one of the chat's carried questions. Exactly one
     /// caller gets each; every later answer to it finds nothing. The turn
     /// resumes with the one that leaves no `request_ids` open.
@@ -1318,10 +1351,14 @@ impl SessionsEngine {
         if lock(&self.inner.runs).contains_key(chat_id) {
             return Ok(None); // a live run owns its own questions
         }
-        Ok(self
+        let taken = self
             .inner
             .journal
-            .answer_carried_question(chat_id, request_id, answer)?)
+            .answer_carried_question(chat_id, request_id, answer)?;
+        if let Some(carried) = taken.as_ref().filter(|c| c.request_ids.is_empty()) {
+            self.inner.turn_resumed(chat_id, &carried.joined);
+        }
+        Ok(taken)
     }
 
     /// End a carried question nobody will answer (Stop, Dismiss, a new turn,
@@ -1345,8 +1382,10 @@ impl SessionsEngine {
         }
         let handle = self.doc_handle(chat_id)?;
         let asked = handle.close_inputs(&carried.request_ids)?;
-        record_slack_result(
+        self.inner.turn_resumed(chat_id, &carried.joined);
+        self.inner.record_turn_results(
             handle.doc(),
+            chat_id,
             &carried.message_id,
             &asked,
             DoneStatus::Interrupted,
@@ -1360,14 +1399,17 @@ impl SessionsEngine {
         Ok(true)
     }
 
-    /// Report a turn over that has no run to report it.
+    /// Report a turn over that has no run to report it, for each of its
+    /// messages.
     pub(crate) fn report_turn_over(
         &self,
         chat_id: &str,
         message: &str,
         state: crate::execution_progress::State,
     ) -> Result<(), EngineError> {
-        if self.inner.observe_execution(chat_id, message, None, state) {
+        let reported = self.inner.observe_turn(chat_id, message, None, |_| state);
+        self.inner.turn_over(chat_id);
+        if reported {
             Ok(())
         } else {
             Err(EngineError::Other(
@@ -1466,6 +1508,7 @@ impl SessionsEngine {
             return Err(());
         }
         Ok(Some(crate::run_journal::CarriedQuestion {
+            joined: self.inner.earlier_messages(chat_id),
             message_id,
             request: self.last_request(chat_id).unwrap_or(launched),
             request_ids,
@@ -1997,9 +2040,10 @@ impl SessionsEngine {
             // Preparing takes the Interns locks and may read the Drive, so
             // it never runs on a runtime worker.
             let (store, chat) = (interns.clone(), chat_id.to_owned());
+            let message = message_id.clone();
             request = tokio::task::spawn_blocking(move || {
                 store
-                    .prepare_request(&chat, harness_id, &mut request)
+                    .prepare_message(&chat, harness_id, message.as_deref(), &mut request)
                     .map(|()| request)
             })
             .await
@@ -2152,11 +2196,7 @@ impl SessionsEngine {
                         after_stop: false,
                         request: Some(Box::new(request.clone())),
                     },
-                    || {
-                        if ran_on == HarnessId::Zuse {
-                            self.set_status(chat_id, SessionStatus::Working, false);
-                        }
-                    },
+                    || self.set_status(chat_id, SessionStatus::Working, false),
                 )
                 .await?
                     == SteerOutcome::Accepted
@@ -2208,14 +2248,11 @@ impl SessionsEngine {
                     if bootstrap.is_some() {
                         history_sent.store(true, std::sync::atomic::Ordering::Release);
                     }
-                    // Working BEFORE the lastMessageAt bump: both ride the
+                    // Working was said BEFORE the lastMessageAt bump: both ride the
                     // workspace doc from this one peer, so causal order makes it
                     // impossible for an observer to hold [new message, old status]
                     // — that gap read as unseen-with-no-live-run = a phantom
                     // "completed" flash on every remote send (2026-07-31).
-                    if ran_on != HarnessId::Zuse {
-                        self.set_status(chat_id, SessionStatus::Working, false);
-                    }
                     self.inner.note_message(chat_id, &request.prompt);
                     return Ok(run_id);
                 }
@@ -2719,11 +2756,7 @@ impl SessionsEngine {
                 after_stop: false,
                 request: sent_with,
             },
-            || {
-                if harness_id == HarnessId::Zuse {
-                    self.set_status(chat_id, SessionStatus::Working, false);
-                }
-            },
+            || self.set_status(chat_id, SessionStatus::Working, false),
         )
         .await?;
         if outcome != SteerOutcome::Accepted {
@@ -2744,9 +2777,6 @@ impl SessionsEngine {
         if self.is_live(chat_id, &run_id) {
             if bootstrap.is_some() {
                 history_sent.store(true, std::sync::atomic::Ordering::Release);
-            }
-            if harness_id != HarnessId::Zuse {
-                self.set_status(chat_id, SessionStatus::Working, false);
             }
             self.inner.note_message(chat_id, prompt);
             return Ok(SteerOutcome::Accepted);
@@ -2892,7 +2922,7 @@ impl SessionsEngine {
     ) -> Result<bool, EngineError> {
         self.cancel_sent_messages(chat_id, vec![message.to_owned()]);
         let stopped = self.terminate_matching(chat_id, Some(message)).await?;
-        Ok(self.end_carried_question(chat_id, |kept| kept.message_id == message)? || stopped)
+        Ok(self.end_carried_question(chat_id, |kept| kept.is_of(message))? || stopped)
     }
 
     async fn terminate_matching(
@@ -2913,7 +2943,14 @@ impl SessionsEngine {
             let runs = lock(&self.inner.runs);
             runs.get(chat_id)
                 .filter(|h| {
-                    message.is_none_or(|message| h.active_message.as_deref() == Some(message))
+                    // A message another one joined is in the same turn.
+                    message.is_none_or(|message| {
+                        h.active_message.as_deref() == Some(message)
+                            || (h.active_message.is_some()
+                                && lock(&self.inner.turns)
+                                    .get(chat_id)
+                                    .is_some_and(|turn| turn.has(message)))
+                    })
                 })
                 .map(|h| {
                     let _order = lock(&h.routed_steers);
@@ -2921,14 +2958,13 @@ impl SessionsEngine {
                     h.website_turn.cancel();
                     h.turn.cancel_steers();
                     (
-                        h.run_id.clone(),
                         h.interrupt_token.clone(),
                         h.cancel.clone(),
                         h.pending_inputs.clone(),
                     )
                 })
         };
-        let Some((run_id, token, cancel, pending)) = target else {
+        let Some((token, cancel, pending)) = target else {
             return Ok(false);
         };
         // Publish cancellation BEFORE waking the harness. Otherwise a fast
@@ -2942,13 +2978,8 @@ impl SessionsEngine {
         }
         // Harness-level interrupt (protocol + child teardown) …
         token.cancel();
-        // Bounded settle wait (the run task appends Done + stamps `aborted`).
-        for _ in 0..500 {
-            if !self.is_live(chat_id, &run_id) {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
+        // The run task appends Done + stamps `aborted`.
+        run_ended(chat_id, &cancel).await;
         Ok(true)
     }
 
@@ -3252,6 +3283,12 @@ impl SessionsEngine {
             };
             self.inner.publish(&chat_id, &done);
             let stamped = handle.mark_abandoned_streams(note)?.len();
+            if managed {
+                // The server ends this turn as lost, so an answer to its
+                // question would be refused. (A question kept on purpose, by
+                // sleep or an update, was carried above.)
+                handle.close_lost_questions()?;
+            }
             self.set_status(&chat_id, SessionStatus::Idle, false);
             tracing::info!(chat = %chat_id, stamped, will_resume, attempts, "recovered stale session journal");
             recovered += 1;
@@ -3441,21 +3478,16 @@ impl SessionsEngine {
                 run.carried
                     .store(true, std::sync::atomic::Ordering::Release);
                 let _ = run.cancel.send(true);
-                Some((run.run_id.clone(), run.interrupt_token.clone()))
+                Some((run.cancel.clone(), run.interrupt_token.clone()))
             })
         };
-        let Some((run_id, token)) = target else {
+        let Some((cancel, token)) = target else {
             self.inner.journal.clear_carried_question(chat_id);
             return false;
         };
         // The run ends first: a harness interrupted while it is still read
         // would report its turn cancelled.
-        for _ in 0..500 {
-            if !self.is_live(chat_id, &run_id) {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
+        run_ended(chat_id, &cancel).await;
         token.cancel();
         tracing::info!(chat = %chat_id, "waiting question kept for the next start");
         true
@@ -3620,6 +3652,88 @@ impl Inner {
             false
         } else {
             true
+        }
+    }
+    /// The turn's current message took over from `previous`, which said
+    /// `segment` so far and goes on with it. `None`: the agent only split its
+    /// reply, and the message is the same.
+    fn turn_joined(&self, chat: &str, previous: Option<String>, segment: String) {
+        let mut turns = lock(&self.turns);
+        let turn = turns.entry(chat.to_owned()).or_default();
+        turn.segments.push(segment);
+        if let Some(previous) = previous {
+            turn.earlier.push((previous, turn.began));
+            turn.began = turn.segments.len();
+        }
+    }
+    /// A turn kept across a restart goes on, or ends, with `joined` in it.
+    fn turn_resumed(&self, chat: &str, joined: &[String]) {
+        let earlier = joined.iter().map(|message| (message.clone(), 0)).collect();
+        let turn = TurnSoFar {
+            earlier,
+            ..Default::default()
+        };
+        lock(&self.turns).insert(chat.to_owned(), turn);
+    }
+    fn turn_over(&self, chat: &str) {
+        lock(&self.turns).remove(chat);
+    }
+    /// The messages of the chat's running turn before its current one.
+    fn earlier_messages(&self, chat: &str) -> Vec<String> {
+        lock(&self.turns).get(chat).map_or_else(Vec::new, |turn| {
+            turn.earlier.iter().map(|(id, _)| id.clone()).collect()
+        })
+    }
+    /// Report where the turn stands for each of its messages: `message`, its
+    /// current one, and those it joined.
+    fn observe_turn(
+        &self,
+        chat: &str,
+        message: &str,
+        assistant: Option<String>,
+        state: impl Fn(&str) -> crate::execution_progress::State,
+    ) -> bool {
+        self.earlier_messages(chat)
+            .iter()
+            .map(String::as_str)
+            .chain([message])
+            .all(|message| self.observe_execution(chat, message, assistant.clone(), state(message)))
+    }
+    /// The turn's result for each of its messages a chat app waits on: all it
+    /// said from that message on. One time of completion says that the
+    /// results are of one turn; the first message's is written first.
+    fn record_turn_results(
+        &self,
+        doc: &SessionDoc,
+        chat: &str,
+        message: &str,
+        parts: &[MessagePart],
+        status: DoneStatus,
+    ) {
+        let said = folded_text(parts);
+        let results: Vec<(String, String)> = {
+            let turns = lock(&self.turns);
+            let none = TurnSoFar::default();
+            let turn = turns.get(chat).unwrap_or(&none);
+            let current = (message.to_owned(), turn.began);
+            turn.earlier
+                .iter()
+                .chain([&current])
+                .map(|(message, began)| {
+                    let text = turn.segments[*began..]
+                        .iter()
+                        .chain([&said])
+                        .filter(|text| !text.trim().is_empty())
+                        .map(String::as_str)
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    (message.clone(), text)
+                })
+                .collect()
+        };
+        let completed_at = now_ms();
+        for (message, text) in results {
+            record_slack_text(doc, &message, &text, status, completed_at);
         }
     }
     fn publish(&self, chat_id: &str, event: &AgentEvent) -> u64 {
@@ -4291,6 +4405,18 @@ impl Inner {
             }
         }
         lock(&self.usage_resume).stopped_runs.remove(run_id);
+    }
+}
+
+/// Wait (bounded) until a stopped run's task is gone: its reply is settled and
+/// its end is reported. The task holds the cancel channel's only receiver, so
+/// this hears its end itself. Counting short sleeps is no wait: on a computer
+/// whose processors disagree about the time, 500 of 10 ms returned within 7 ms,
+/// and the shutdown saved the chat under a turn that was still running.
+async fn run_ended(chat_id: &str, cancel: &watch::Sender<bool>) {
+    const SETTLE: std::time::Duration = std::time::Duration::from_secs(5);
+    if tokio::time::timeout(SETTLE, cancel.closed()).await.is_err() {
+        tracing::warn!(chat = %chat_id, "a stopped run did not end in time");
     }
 }
 
@@ -5108,6 +5234,16 @@ fn start_failure_state(not_started: bool, message: &str) -> crate::execution_pro
 }
 
 fn record_slack_result(doc: &SessionDoc, message: &str, parts: &[MessagePart], status: DoneStatus) {
+    record_slack_text(doc, message, &folded_text(parts), status, now_ms());
+}
+
+fn record_slack_text(
+    doc: &SessionDoc,
+    message: &str,
+    full: &str,
+    status: DoneStatus,
+    completed_at: i64,
+) {
     // Server-admitted Slack queue messages carry attribution in their text.
     // Their completion receipts survive projection paging and computer sleeps.
     // Thread reports keep the server's pre-rename `zapper-report-` ids.
@@ -5122,8 +5258,7 @@ fn record_slack_result(doc: &SessionDoc, message: &str, parts: &[MessagePart], s
     }) {
         return;
     }
-    let full = folded_text(parts);
-    let mut text = zuse_protocol::slack::result_text(&full);
+    let mut text = zuse_protocol::slack::result_text(full);
     if text.trim().is_empty() {
         text = "The task ended without a text result. Open Zuse for details.".into();
     }
@@ -5131,7 +5266,7 @@ fn record_slack_result(doc: &SessionDoc, message: &str, parts: &[MessagePart], s
         .record_slack_turn_result(
             message,
             &zuse_protocol::slack::TurnResult {
-                completed_at: now_ms(),
+                completed_at,
                 text,
                 status,
             },
@@ -5475,18 +5610,16 @@ async fn drive_run(
                 },
             );
             if !resume_state.idle {
-                inner.observe_execution(
-                    &chat_id,
-                    &resume_state.user_message_id,
-                    None,
-                    start_failure_state(not_started, &message),
-                );
+                inner.observe_turn(&chat_id, &resume_state.user_message_id, None, |_| {
+                    start_failure_state(not_started, &message)
+                });
             }
             // A Slack thread waits for this message's receipt; without one it
             // would wait until its status timeout. The driver may have crossed
             // turn/start, so do not claim nothing happened.
-            record_slack_result(
+            inner.record_turn_results(
                 &doc,
+                &chat_id,
                 &resume_state.user_message_id,
                 &[MessagePart::Text {
                     id: "t0".into(),
@@ -5502,6 +5635,7 @@ async fn drive_run(
                 }],
                 DoneStatus::Errored,
             );
+            inner.turn_over(&chat_id);
             inner.remove_run(&chat_id, &run_id);
             inner.set_status(&chat_id, SessionStatus::Errored, false);
             return;
@@ -5977,7 +6111,7 @@ async fn drive_run(
                     // not wait on the notification rules above: a follow-up steer
                     // in flight would otherwise leave the Slack thread waiting.
                     if !folded.is_empty() || writer.is_some() {
-                        record_slack_result(&doc, &source_message_id, &folded, DoneStatus::Completed);
+                        inner.record_turn_results(&doc, &chat_id, &source_message_id, &folded, DoneStatus::Completed);
                     }
                     if !folded.is_empty() || writer.is_some() {
                         if let Err(err) = finish_segment(
@@ -6668,6 +6802,7 @@ async fn drive_run(
                     .await
                 {
                     tracing::error!(chat = %chat, error = %err, "startup-crash retry dispatch failed");
+                    engine.inner.turn_over(&chat);
                     // No run is coming: leaving the row Working would spin
                     // the session forever with nothing behind it.
                     engine
@@ -6834,6 +6969,7 @@ async fn drive_run(
                                 error = %err,
                                 "mid-turn crash auto-resume dispatch failed"
                             );
+                            engine.inner.turn_over(&chat);
                             engine.inner.set_notice(&chat, None);
                             engine
                                 .inner
@@ -6852,12 +6988,16 @@ async fn drive_run(
             ..
         } = &event
         {
-            let preceding_assistant = entry_id.clone();
             inner.publish(&chat_id, &event);
             // A steer boundary means a real prompt owns the turn again — its
             // Done will come; the short self-continued window stands down.
             self_continued_turn = false;
-            record_slack_result(&doc, &source_message_id, &folded, DoneStatus::Interrupted);
+            // Within a turn the message goes on, whatever joins it; one whose
+            // turn is over has its result, unless it never said anything.
+            let segment = folded_text(&folded);
+            if execution_message.is_none() {
+                record_slack_result(&doc, &source_message_id, &folded, DoneStatus::Interrupted);
+            }
             if let Err(err) = finish_segment(
                 doc_ref,
                 writer.take(),
@@ -6908,26 +7048,21 @@ async fn drive_run(
                     }
                     confirmed
                 });
+            if let Some(previous) = execution_message.clone() {
+                let previous = Some(previous).filter(|previous| {
+                    confirmed
+                        .as_ref()
+                        .is_some_and(|steer| &steer.message_id != previous)
+                });
+                inner.turn_joined(&chat_id, previous, segment);
+            }
             if let Some(confirmed) = confirmed.as_ref() {
-                if let Some(previous) = execution_message
-                    .take()
-                    .filter(|previous| previous != &confirmed.message_id)
-                {
-                    if !inner.observe_execution(
-                        &chat_id,
-                        &previous,
-                        Some(preceding_assistant),
-                        crate::execution_progress::State::Cancelled,
-                    ) {
-                        break SessionStatus::Errored;
-                    }
-                }
                 execution_message = Some(confirmed.message_id.clone());
-                if !inner.observe_execution(
+                if !inner.observe_turn(
                     &chat_id,
                     &confirmed.message_id,
                     Some(entry_id.clone()),
-                    crate::execution_progress::State::Running,
+                    |_| crate::execution_progress::State::Running,
                 ) {
                     break SessionStatus::Errored;
                 }
@@ -6982,12 +7117,9 @@ async fn drive_run(
             } => {
                 saw_session_started = true;
                 if let Some(message) = execution_message.as_deref() {
-                    if !inner.observe_execution(
-                        &chat_id,
-                        message,
-                        Some(entry_id.clone()),
-                        crate::execution_progress::State::Running,
-                    ) {
+                    if !inner.observe_turn(&chat_id, message, Some(entry_id.clone()), |_| {
+                        crate::execution_progress::State::Running
+                    }) {
                         break SessionStatus::Errored;
                     }
                 }
@@ -7007,12 +7139,9 @@ async fn drive_run(
                 // Known-id guaranteed: the unknown-id twin was dropped above,
                 // before the parked gate.
                 if let Some(message) = execution_message.as_deref() {
-                    if !inner.observe_execution(
-                        &chat_id,
-                        message,
-                        Some(entry_id.clone()),
-                        crate::execution_progress::State::WaitingInput,
-                    ) {
+                    if !inner.observe_turn(&chat_id, message, Some(entry_id.clone()), |_| {
+                        crate::execution_progress::State::WaitingInput
+                    }) {
                         break SessionStatus::Errored;
                     }
                 }
@@ -7020,12 +7149,9 @@ async fn drive_run(
             }
             AgentEvent::InputResolved { .. } => {
                 if let Some(message) = execution_message.as_deref() {
-                    if !inner.observe_execution(
-                        &chat_id,
-                        message,
-                        Some(entry_id.clone()),
-                        crate::execution_progress::State::Running,
-                    ) {
+                    if !inner.observe_turn(&chat_id, message, Some(entry_id.clone()), |_| {
+                        crate::execution_progress::State::Running
+                    }) {
                         break SessionStatus::Errored;
                     }
                 }
@@ -7101,14 +7227,16 @@ async fn drive_run(
                     handle.website_turn.cancel();
                     handle.active_message = None;
                 }
-                let delivery_pending = lock(&inner.runs)
+                let undelivered: Vec<String> = lock(&inner.runs)
                     .get(&chat_id)
                     .filter(|handle| handle.run_id == run_id)
-                    .is_some_and(|handle| {
+                    .map(|handle| {
                         lock(&handle.routed_steers)
                             .iter()
-                            .any(|steer| steer.message_id == message)
-                    });
+                            .map(|steer| steer.message_id.clone())
+                            .collect()
+                    })
+                    .unwrap_or_default();
                 use crate::execution_progress::{FailureClass, State};
                 let class = || {
                     if stalled {
@@ -7117,14 +7245,20 @@ async fn drive_run(
                         FailureClass::classify(error.as_deref().unwrap_or_default())
                     }
                 };
-                let state = match status {
-                    DoneStatus::Interrupted => State::Cancelled,
-                    _ if delivery_pending => State::OutcomeUnknown(class()),
-                    DoneStatus::Completed => State::Completed,
-                    DoneStatus::Errored => State::Failed(class()),
-                };
+                // Every message of the turn ends with it, the same way.
+                let reported =
+                    inner.observe_turn(&chat_id, &message, Some(entry_id.clone()), |message| {
+                        match status {
+                            DoneStatus::Interrupted => State::Cancelled,
+                            _ if undelivered.iter().any(|id| id == message) => {
+                                State::OutcomeUnknown(class())
+                            }
+                            DoneStatus::Completed => State::Completed,
+                            DoneStatus::Errored => State::Failed(class()),
+                        }
+                    });
                 stalled = false;
-                if !inner.observe_execution(&chat_id, &message, Some(entry_id.clone()), state) {
+                if !reported {
                     break SessionStatus::Errored;
                 }
             }
@@ -7157,7 +7291,8 @@ async fn drive_run(
                     *resolved = true;
                 }
             }
-            record_slack_result(&doc, &source_message_id, &folded, *status);
+            inner.record_turn_results(&doc, &chat_id, &source_message_id, &folded, *status);
+            inner.turn_over(&chat_id);
             // A Done landing on a PARKED session with nothing streamed (the
             // idle reaper's or an interrupt's own teardown) has no entry to
             // finalize — writing one would leave an empty aborted stub.
@@ -7339,18 +7474,16 @@ async fn drive_run(
         // interrupt is the user's (or the engine's) own stop; anything else
         // means the agent's stream ended under the turn.
         use crate::execution_progress::{FailureClass, State};
-        inner.observe_execution(
-            &chat_id,
-            &message,
-            Some(entry_id.clone()),
+        inner.observe_turn(&chat_id, &message, Some(entry_id.clone()), |_| {
             State::OutcomeUnknown(if stalled {
                 FailureClass::Stalled
             } else if interrupted {
                 FailureClass::Unknown
             } else {
                 FailureClass::HarnessCrash
-            }),
-        );
+            })
+        });
+        inner.turn_over(&chat_id);
     }
 
     // Any subagent still streaming when the run ends freezes as-is: the

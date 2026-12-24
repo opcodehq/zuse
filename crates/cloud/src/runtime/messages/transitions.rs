@@ -495,6 +495,33 @@ pub(in crate::runtime) async fn lost_tx(
     Ok(lost)
 }
 
+/// Why the messages of a deleted computer ended.
+const DELETED: &str = "computer-deleted";
+/// The computer is being deleted with its conversations: every message that
+/// is not over ends with it, waiting or running. The rows go when the deletion
+/// is done; each message's timeline stays, and this is its end. One moving to
+/// another computer goes on there.
+pub(in crate::runtime) async fn deleted_tx(
+    conn: &mut sqlx::PgConnection,
+    workspace: &str,
+    now: i64,
+) -> Result<(), ApiError> {
+    let commands: Vec<String> = sqlx::query_scalar(&format!("UPDATE zuse_rust_task_command_execution SET state='cancelled',error_code=$3,finished_at=$2,updated_at=$2 WHERE workspace_id=$1 AND state IN {OPEN} RETURNING command_id"))
+        .bind(workspace).bind(now).bind(DELETED).fetch_all(&mut *conn).await?;
+    let waiting: Vec<(String, String)> = sqlx::query_as("UPDATE zuse_rust_task_command_queue SET state='deleted',cancelled_at=$2,held_reason=NULL,revision=revision+1,updated_at=$2 WHERE workspace_id=$1 AND state='queued' RETURNING session_id,queue_id")
+        .bind(workspace).bind(now).fetch_all(&mut *conn).await?;
+    let ended = commands.iter().map(|command| trace::Of::Command(command));
+    let ended = ended.chain(
+        waiting
+            .iter()
+            .map(|(session, queue)| trace::Of::Queued { session, queue }),
+    );
+    for of in ended {
+        trace::note_tx(conn, workspace, of, Event::Cancelled, Some(DELETED), now).await;
+    }
+    Ok(())
+}
+
 /// Someone dismissed a failed or interrupted message. Repeating it, or
 /// naming one that needs nothing, changes nothing. False when the
 /// conversation has no such command.

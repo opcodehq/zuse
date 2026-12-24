@@ -112,6 +112,30 @@ impl RuntimeControl {
             .saturating_add(crate::runtime::activity::COALESCE_MS)
             .saturating_add(BACKSTOP_GRACE_MS)
     }
+    /// Whether nothing more comes from the computer `row` about work it did
+    /// on `disk` and was last heard about at `heard`: it sleeps or is gone,
+    /// its disk was replaced, its runtime missed its renewal as in
+    /// [`LOST_RUNTIME_GRACE_MS`], or it has been quiet about it for as long as
+    /// a computer may be quiet at all. Until then it is only slow.
+    pub(in crate::runtime) fn heard_the_last_of(
+        &self,
+        row: &Value,
+        disk: Option<&str>,
+        heard: i64,
+        now: i64,
+    ) -> bool {
+        let config = &row["request_config"];
+        let known_alive = config["runtimeCredentialExpiresAtMs"]
+            .as_i64()
+            .unwrap_or(0)
+            .max(heard);
+        matches!(
+            row["state"].as_str(),
+            None | Some("paused" | "archived" | "deleted")
+        ) || disk.is_some_and(|disk| config["rustRuntimeStorage"]["storageIncarnationId"] != disk)
+            || known_alive + LOST_RUNTIME_GRACE_MS <= now
+            || heard + self.max_quiet_awake_ms() <= now
+    }
     /// The earliest backstop deadline among computers it may act on.
     pub(super) async fn backstop_due(&self, now: i64) -> Result<Option<i64>, ApiError> {
         let due: Option<i64> =

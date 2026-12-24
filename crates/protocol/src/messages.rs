@@ -55,8 +55,8 @@ pub fn act_path<'a>(workspace: &'a str, session: &'a str, message: &'a str) -> [
 }
 /// Most records one read answers.
 pub const MAX_READ: usize = 200;
-/// Finished records a read without `since` answers, besides every unfinished
-/// one.
+/// Settled records ([`MessageRecord::settled`]) a read without `since`
+/// answers, besides every other one.
 pub const RECENT_FINISHED: usize = 64;
 
 // ---------------------------------------------------------------- submit
@@ -186,9 +186,14 @@ pub enum Verb {
     /// Waiting: to this place among the waiting. Needs [`Act::revision`].
     #[serde(rename_all = "camelCase")]
     Move { to_index: usize },
-    /// Waiting: before everything else, stopping the running turn.
+    /// The same as [`Verb::JoinTurn`]: it never stops the running turn. New
+    /// senders send `join-turn`; this verb goes once none sends it.
     SendNow,
-    /// Waiting: into the running turn.
+    /// Waiting: into the running turn, or to its computer now when none runs,
+    /// also while the queue is paused. When the turn can't take it (it has
+    /// files, or the turn has only just begun) the message becomes the first
+    /// of the waiting, held [`held::TURN_RUNNING`], and runs next; a paused
+    /// queue goes on. The running turn is never stopped.
     JoinTurn,
 }
 /// One act on the message named in the path by its `messageId`. For a
@@ -386,6 +391,21 @@ pub struct MessageRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settings_kept: Option<String>,
 }
+impl MessageRecord {
+    /// It is over, nobody is asked anything about it, and the conversation's
+    /// history has its text (or its sender took it back). A message that
+    /// failed or was lost before it started never is: only its record has
+    /// what the person wrote.
+    pub fn settled(&self) -> bool {
+        match self.state {
+            MessageState::Finished | MessageState::Cancelled => true,
+            MessageState::Failed | MessageState::Interrupted => {
+                !self.notice_open && self.started_at.is_some()
+            }
+            _ => false,
+        }
+    }
+}
 
 /// Who sent a message ([`MessageRecord::origin`]), as the server stores it.
 pub mod origin {
@@ -466,8 +486,10 @@ pub mod held {
 #[serde(rename_all = "camelCase")]
 pub struct ReadQuery {
     /// Only records changed after this revision, oldest change first.
-    /// Without it: every unfinished record and the newest
-    /// [`RECENT_FINISHED`] finished ones, in the order they were accepted.
+    /// Without it: the newest [`RECENT_FINISHED`] settled records
+    /// ([`MessageRecord::settled`]) and every other one, in the order they
+    /// were accepted. Those others include a message that ended without
+    /// running, however old it is: its text is nowhere else.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub since: Option<i64>,
     /// Only these message ids, comma separated; any age.

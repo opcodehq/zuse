@@ -1592,15 +1592,22 @@ case!(
         let joined = command(world, &steer)?;
         world.step(Step::Ack(joined)).await?;
         reports(world).await?;
+        // One turn, both messages in it: neither is over because the other
+        // joined, and both end when it ends, as it ended (MSG-30).
+        let both = |world: &World| [&m1, &steer].map(|message| state(world, message));
+        let stand = both(world);
         expect(
             world,
-            state(world, &steer) == Some(S::Finished),
-            &format!(
-                "the steer to be done once the computer handed it to the turn; it is {:?}",
-                state(world, &steer)
-            ),
+            stand == [Some(S::Started), Some(S::Started)],
+            &format!("both messages to be in the turn that runs; they are {stand:?}"),
         )?;
         bring(world, &m1, Phase::Ended).await?;
+        let stand = both(world);
+        expect(
+            world,
+            stand == [Some(S::Finished), Some(S::Finished)],
+            &format!("both messages to end with their turn; they are {stand:?}"),
+        )?;
         // The next message names no settings: it runs on the conversation's.
         world
             .step(Step::Compose {

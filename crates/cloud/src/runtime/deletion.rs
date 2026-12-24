@@ -258,6 +258,14 @@ impl RuntimeControl {
             config["rustDeleteOperation"] = json!({"id":operation,"phase":"providers"});
             config["cloudMailboxLifecyclePending"] =
                 json!({"action":"delete","destructionFence":fence});
+            if crate::db::schema::present_in(
+                &mut *tx,
+                "SELECT to_regclass('zuse_rust_message_events') IS NOT NULL",
+            )
+            .await?
+            {
+                crate::runtime::messages::transitions::deleted_tx(&mut tx, id, now).await?;
+            }
             sqlx::query("UPDATE api_cloud_workspaces SET state='deleting',desired_state='deleted',runtime_state='offline',runtime_boot_token_hash=NULL,runtime_boot_token_expires_at=NULL,runtime_credential_hash=NULL,request_config=$2,status_code='delete-pending',revision=revision+1,updated_at=GREATEST(updated_at+1,$3) WHERE workspace_id=$1").bind(id).bind(config).bind(now).execute(&mut *tx).await?;
         }
         sqlx::query("DELETE FROM zuse_rust_gateway_leases WHERE workspace_id=$1")

@@ -215,15 +215,15 @@ impl Held {
             }
         }
         self.records.sort_by_key(|record| record.accepted_at);
-        // Like a first read: every unfinished one and the newest finished.
+        // Like a first read: the newest settled ones and every other.
         let mut extra = self
             .records
             .iter()
-            .filter(|record| done(record))
+            .filter(|record| record.settled())
             .count()
             .saturating_sub(RECENT_FINISHED);
         self.records.retain(|record| {
-            let drop = extra > 0 && done(record);
+            let drop = extra > 0 && record.settled();
             extra -= usize::from(drop);
             !drop
         });
@@ -235,13 +235,6 @@ impl Held {
             self.settings = Some(read.settings);
         }
         self.revision = Some(read.revision);
-    }
-}
-fn done(record: &MessageRecord) -> bool {
-    match record.state {
-        MessageState::Finished | MessageState::Cancelled => true,
-        MessageState::Failed | MessageState::Interrupted => !record.notice_open,
-        _ => false,
     }
 }
 

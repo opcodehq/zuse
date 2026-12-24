@@ -144,11 +144,6 @@ impl Publisher {
         db.execute_batch(
             "CREATE TABLE IF NOT EXISTS zuse_task_execution_acted(command_id TEXT PRIMARY KEY,acted INTEGER NOT NULL);",
         )?;
-        // Which attempt at its message a command is, as the server said, for
-        // this computer's log lines. Its own table, like `acted`.
-        db.execute_batch(
-            "CREATE TABLE IF NOT EXISTS zuse_task_execution_attempt(command_id TEXT PRIMARY KEY,attempt INTEGER NOT NULL);",
-        )?;
         // Turns this computer started itself that the server has not been
         // told of yet ([`Self::announce`]).
         db.execute_batch(
@@ -180,9 +175,9 @@ impl Publisher {
             lost.into_iter()
                 .partition(|(_, session, _, message, state)| {
                     state == "waiting-input"
-                        && message.is_some()
-                        && core.chat_runtime.carried_question_message(session).as_ref()
-                            == message.as_ref()
+                        && message.as_ref().is_some_and(|message| {
+                            core.chat_runtime.carries_question_of(session, message)
+                        })
                 });
         for (command, ..) in &carried {
             db.execute(
@@ -419,12 +414,6 @@ impl Publisher {
             "INSERT INTO zuse_task_execution_acted VALUES(?1,0)",
             [&payload.command_id],
         )?;
-        if let Some(attempt) = binding.attempt {
-            tx.execute(
-                "INSERT OR REPLACE INTO zuse_task_execution_attempt VALUES(?1,?2)",
-                params![payload.command_id, attempt],
-            )?;
-        }
         self.append_tx(
             &tx,
             &payload.command_id,
@@ -1208,23 +1197,17 @@ fn event_of(state: ExecutionState) -> Option<Event> {
     }
 }
 /// Log one event of the message `command` is an attempt at, with the field
-/// names every hop uses (`zuse_message_trace::line`). A command that is no
-/// message's logs nothing, and nothing here can fail a report.
+/// names every hop uses (`zuse_message_trace::line`). The server's lines say
+/// which attempt a command is; the command id joins the two. A command that is
+/// no message's logs nothing, and nothing here can fail a report.
 fn trace_tx(tx: &rusqlite::Transaction<'_>, command: &str, event: Event, code: Option<&str>) {
-    if let Some((workspace, session, message, attempt)) = traced_tx(tx, command) {
-        let mut ids = Ids::new(&workspace, &session, &message).command(command);
-        if let Some(attempt) = attempt {
-            ids = ids.attempt(attempt);
-        }
+    if let Some((workspace, session, message)) = traced_tx(tx, command) {
+        let ids = Ids::new(&workspace, &session, &message).command(command);
         zuse_message_trace::line::emit(event, ids, code, None);
     }
 }
-/// The message a command's log lines are about, and which attempt at it the
-/// server said this is. `None`: the command carries no message.
-fn traced_tx(
-    tx: &rusqlite::Transaction<'_>,
-    command: &str,
-) -> Option<(String, String, String, Option<i32>)> {
+/// The message a command's log lines are about. `None`: it carries none.
+fn traced_tx(tx: &rusqlite::Transaction<'_>, command: &str) -> Option<(String, String, String)> {
     let (workspace, session, message) = tx
         .query_row(
             "SELECT workspace_id,session_id,message_id FROM zuse_task_execution_progress WHERE command_id=?1",
@@ -1232,14 +1215,7 @@ fn traced_tx(
             |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?)),
         )
         .ok()?;
-    let attempt = tx
-        .query_row(
-            "SELECT attempt FROM zuse_task_execution_attempt WHERE command_id=?1",
-            [command],
-            |r| r.get(0),
-        )
-        .ok();
-    Some((workspace, session, message?, attempt))
+    Some((workspace, session, message?))
 }
 fn execution_report(fact: &Fact) -> (ExecutionState, Option<&'static str>) {
     match fact.state {
@@ -1532,6 +1508,97 @@ mod tests {
             drop(held);
         }
         assert!(wrong.is_empty(), "{wrong:?}");
+    }
+    /// INVARIANT ZAP-58: a question whose computer died under it closes at the
+    /// next start, since the server ends its turn as lost. It used to stay on
+    /// screen, refuse every answer and stay open. An answer already on its way
+    /// is refused with the reason in the chat, and starts nothing. A computer
+    /// that slept on purpose keeps the question, and its answer resumes it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_question_closes_when_its_computer_died_and_stays_when_it_slept() {
+        for died in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let agent = Arc::new(Asking(Default::default()));
+            let (core, progress) = asked(dir.path(), agent.clone()).await;
+            let card = open_card(&core).unwrap();
+            // The disk as a killed process leaves it: no shutdown ran.
+            let copy = tempfile::tempdir().unwrap();
+            let root = if died {
+                let handle = core.chat_runtime.reopen("session").unwrap();
+                core.chat_runtime.flush(&handle).unwrap();
+                core.workspace.flush_checked().unwrap();
+                let copied = std::process::Command::new("cp")
+                    .arg("-a")
+                    .arg(dir.path().join("."))
+                    .arg(copy.path())
+                    .status()
+                    .unwrap();
+                assert!(copied.success());
+                copy.path()
+            } else {
+                dir.path()
+            };
+            let held = (!died).then(|| {
+                let mut boot = boot();
+                boot.runtime_generation = 1;
+                crate::lifecycle::hold(&core, &boot, directive("pause", false)).unwrap()
+            });
+            core.shutdown().await;
+            drop((held, core, progress));
+            rusqlite::Connection::open(progress_database(root))
+                .unwrap()
+                .execute(
+                    "UPDATE zuse_task_execution_progress SET process_nonce='gone-process'",
+                    [],
+                )
+                .unwrap();
+
+            let core = setup_with(root, agent.clone()).await;
+            core.chat_runtime.require_canonical_commands();
+            let progress = Publisher::open(&progress_database(root), &boot(), &core).unwrap();
+            core.chat_runtime
+                .complete_preparation(core.chat_runtime.preparation_epoch())
+                .unwrap();
+            assert_eq!(open_card(&core).is_none(), died, "died={died}: the card");
+            assert_eq!(
+                progress_state(&progress),
+                if died {
+                    "outcome-unknown"
+                } else {
+                    "waiting-input"
+                }
+            );
+            admit(
+                &core,
+                "answer",
+                serde_json::from_value(json!({"kind":"respondInput","requestId":card,"answers":[{"questionId":"q1","labels":["here"]}]})).unwrap(),
+            )
+            .await;
+            if died {
+                tokio::time::sleep(Duration::from_millis(300)).await;
+            } else {
+                reached(&progress, "completed").await;
+            }
+            assert_eq!(
+                agent.0.load(Ordering::Acquire),
+                if died { 1 } else { 2 },
+                "died={died}: the answer resumes only a question that was kept"
+            );
+            assert_eq!(open_card(&core), None);
+            let handle = core.chat_runtime.reopen("session").unwrap();
+            let told = handle
+                .doc()
+                .read_entries()
+                .unwrap()
+                .iter()
+                .flat_map(|entry| &entry.parts)
+                .any(|part| {
+                    matches!(part, zuse_doc::MessagePart::Error { message, .. }
+                        if message.starts_with("Your answer was not used"))
+                });
+            assert_eq!(told, died, "died={died}: why the answer was refused");
+            core.shutdown().await;
+        }
     }
     /// The same question on a copied disk that never got that shutdown: the
     /// new generation drops it with its card. Its answer is refused and the
@@ -1879,7 +1946,16 @@ mod tests {
         let handle = reopened.chat_runtime.reopen("session").unwrap();
         reopened.chat_runtime.drain("session").await.unwrap();
         assert!(reopened.sessions.watch_sessions().borrow().is_empty());
-        assert!(handle.doc().read_entries().unwrap().is_empty());
+        // It never ran, and it is still the person's message: the chat shows
+        // it once, with no reply.
+        let entries = handle.doc().read_entries().unwrap();
+        assert_eq!(
+            entries
+                .iter()
+                .map(|entry| (entry.id.as_str(), entry.role.clone()))
+                .collect::<Vec<_>>(),
+            [("message", zuse_doc::MessageRole::User)]
+        );
         assert!(
             handle
                 .doc()
@@ -2037,10 +2113,8 @@ mod tests {
     fn report(revision: i64, state: &str, acted: bool) -> (i64, String, Option<bool>) {
         (revision, state.into(), Some(acted))
     }
-    /// INVARIANT MSG-19: the server retries a lost turn by itself only when
-    /// the turn did nothing, so a turn's reports say it has not acted until
-    /// its agent calls a tool or says something, and a turn that ends without
-    /// either still says so.
+    /// A turn's reports say it has not acted until its agent calls a tool or
+    /// says something, and a turn that ends without either still says so.
     #[tokio::test]
     async fn a_turn_has_not_acted_before_its_agent_does_anything() {
         let dir = tempfile::tempdir().unwrap();
@@ -2058,7 +2132,7 @@ mod tests {
         );
         core.shutdown().await;
     }
-    /// INVARIANT MSG-19: the first tool call, or the first output, reports
+    /// The first tool call, or the first output, reports
     /// acted at once under the next revision, with no change of state. It is
     /// reported once, and every later report keeps it.
     #[tokio::test]
@@ -2086,7 +2160,7 @@ mod tests {
             core.shutdown().await;
         }
     }
-    /// INVARIANT MSG-19: a turn whose agent acts and ends in one breath still
+    /// A turn whose agent acts and ends in one breath still
     /// ends as acted.
     #[tokio::test]
     async fn a_turn_that_ends_at_once_still_reports_that_it_acted() {
@@ -2105,7 +2179,7 @@ mod tests {
         );
         core.shutdown().await;
     }
-    /// INVARIANT MSG-19: what a turn did is on disk, so the report a started
+    /// What a turn did is on disk, so the report a started
     /// again runtime makes for the turn it lost still says it acted. The
     /// message's next attempt is a new command and starts as not acted.
     #[tokio::test]
@@ -2352,7 +2426,10 @@ mod tests {
             confirmed_then_drained(&core, &progress, answer).await;
             assert_eq!(progress_state(&progress), "outcome-unknown");
             let doc = core.chat_runtime.reopen("session").unwrap();
-            assert!(doc.doc().read_entries().unwrap().is_empty(), "it never ran");
+            // It never ran, and it is still the person's message.
+            let entries = doc.doc().read_entries().unwrap();
+            assert_eq!(entries.len(), 1, "the message, and no reply");
+            assert_eq!(entries[0].role, zuse_doc::MessageRole::User);
             assert!(
                 progress.next().unwrap().is_none(),
                 "nothing holds up the reports after it"
@@ -2736,12 +2813,8 @@ mod trace_tests {
         tx.execute_batch("CREATE TABLE zuse_task_execution_progress(command_id TEXT PRIMARY KEY,workspace_id TEXT,session_id TEXT,message_id TEXT);INSERT INTO zuse_task_execution_progress VALUES('control','w','s',NULL),('run','w','s','m');").unwrap();
         trace_tx(&tx, "control", Event::Started, None);
         trace_tx(&tx, "run", Event::Failed, Some("stalled"));
-        // A line names the attempt the server said the command is; one from
-        // a server that says none, or a store without the table, names none.
         assert_eq!(traced_tx(&tx, "control"), None);
-        let run = |attempt| Some(("w".into(), "s".into(), "m".into(), attempt));
-        assert_eq!(traced_tx(&tx, "run"), run(None));
-        tx.execute_batch("CREATE TABLE zuse_task_execution_attempt(command_id TEXT PRIMARY KEY,attempt INTEGER NOT NULL);INSERT INTO zuse_task_execution_attempt VALUES('run',3);").unwrap();
-        assert_eq!(traced_tx(&tx, "run"), run(Some(3)));
+        let run = Some(("w".into(), "s".into(), "m".into()));
+        assert_eq!(traced_tx(&tx, "run"), run);
     }
 }

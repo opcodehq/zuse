@@ -508,7 +508,7 @@ impl RuntimeControl {
                     .await?
             }
             wire::Action::SendNow { .. } | wire::Action::SteerNow { .. } => {
-                self.send_waiting_tx(tx, row, access, request, origin, now)
+                self.send_waiting_tx(tx, row, access, request, origin, named, now)
                     .await?
             }
             wire::Action::Retry { .. } => self.retry_message_tx(tx, row, request, now).await?,
@@ -838,7 +838,9 @@ impl RuntimeControl {
                 .and_then(zuse_protocol::cloud_launch::Billing::turn_capability)
                 && !runtime.has(capability)
             {
-                let waiting = self.demand_runtime_update(tx, row, capability, now).await;
+                let waiting = self
+                    .demand_runtime_update_if_ready(tx, row, capability, now)
+                    .await;
                 if waiting.code != updates::RUNTIME_UPDATE_UNAVAILABLE {
                     return Err(waiting);
                 }
@@ -990,14 +992,6 @@ impl RuntimeControl {
             }
             _ => None,
         };
-        // A message with no record yet is being sent at once: its first.
-        let attempt: Option<i32> = match payload {
-            SessionCommandPayload::Run { .. } | SessionCommandPayload::Steer { .. } => Some(
-                sqlx::query_scalar("SELECT attempt::int FROM zuse_rust_task_command_queue WHERE workspace_id=$1 AND session_id=$2 AND message_id=$3")
-                    .bind(id).bind(session).bind(message).fetch_optional(&mut **tx).await?.unwrap_or(1),
-            ),
-            _ => None,
-        };
         let native = CloudSessionCommand {
             command_id: command.into(),
             session_id: session.into(),
@@ -1017,7 +1011,6 @@ impl RuntimeControl {
                     _ => ".".into(),
                 },
                 cut_off,
-                attempt,
                 attachments: assets.to_vec(),
                 session: if !run || session == row["initial_session_id"] {
                     None

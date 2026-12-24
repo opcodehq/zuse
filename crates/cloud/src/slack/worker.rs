@@ -208,7 +208,14 @@ impl Slack {
                 status["createdAt"].as_i64().unwrap_or(0),
             )
             .await?;
-        let end = crate::intern_chat::task_end(status, stopped);
+        let mut end = crate::intern_chat::task_end(status, stopped);
+        if end == TaskEnd::Failed(crate::intern_chat::INTERRUPTED)
+            && let Some(command) = status["executionCommandId"].as_str()
+            && crate::runtime::messages::legacy::another_joined(&self.pool, workspace, command)
+                .await?
+        {
+            end = TaskEnd::Failed(crate::runtime::messages::legacy::JOINED);
+        }
         if end != TaskEnd::Going {
             tracing::info!(
                 team = %e.team,
@@ -867,6 +874,45 @@ impl Slack {
         }
         Ok(())
     }
+    /// Whether another request in this thread was in the same turn and its
+    /// post says all that this one's would: both were read as one, so the
+    /// thread gets the answer once.
+    async fn answered_together(
+        &self,
+        e: &Event,
+        head: &zuse_cloud_projection::Head,
+        message: &str,
+    ) -> Result<bool, ApiError> {
+        let Some(own) = head.slack_results.get(message) else {
+            return Ok(false);
+        };
+        // Results of one turn have one time. The longest is the first
+        // message's; of two that are the same, one posts it.
+        let fuller: Vec<&String> = head
+            .slack_results
+            .iter()
+            .filter(|(id, other)| {
+                other.completed_at == own.completed_at
+                    && other.text.ends_with(&own.text)
+                    && (other.text.len(), message) > (own.text.len(), id.as_str())
+            })
+            .map(|(id, _)| id)
+            .collect();
+        if fuller.is_empty() {
+            return Ok(false);
+        }
+        let thread: Vec<(String, String)> = sqlx::query_as("SELECT event_id,payload FROM zuse_rust_slack_jobs WHERE team_id=$1 AND channel_id=$2 AND thread_ts=$3 AND event_id<>$4")
+            .bind(&e.team).bind(&e.channel).bind(&e.thread).bind(&e.id).fetch_all(&self.pool).await?;
+        Ok(thread.iter().any(|(event, payload)| {
+            self.open::<Event>(&job_context(&e.team, event), payload)
+                .is_ok_and(|other| {
+                    fuller.iter().any(|id| {
+                        other.result_message.as_ref() == Some(*id)
+                            || request_turn(&e.team, event, id)
+                    })
+                })
+        }))
+    }
     pub(super) async fn poll_result(
         &self,
         e: &mut Event,
@@ -878,7 +924,11 @@ impl Slack {
     ) -> Result<(), ApiError> {
         if let Some(head) = self.head(access, workspace, session).await? {
             if let Some((result, succeeded)) = crate::intern_chat::turn_result(&head, message) {
-                e.result = Some(result);
+                e.result = Some(if self.answered_together(e, &head, message).await? {
+                    TOGETHER.into()
+                } else {
+                    result
+                });
                 e.succeeded = succeeded;
                 return self.save(e, "finish", 0).await;
             }
@@ -912,6 +962,8 @@ const LOADING_MESSAGES: [&str; 4] = [
     "Checking the result…",
 ];
 const STATUS_REFRESH_MS: i64 = 90_000;
+/// Posted for a request whose answer is in another request's post.
+const TOGETHER: &str = "Answered together with another message in this thread.";
 pub(super) use crate::intern_chat::{TaskEnd, refusal_text};
 /// The task command a Slack request is sent as: stable, so it is admitted
 /// once however often this pass runs.

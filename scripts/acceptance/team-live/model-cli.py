@@ -61,7 +61,7 @@ def note(direction, frame):
             (frame.get("uuid") or frame.get("command_uuid") or frame.get("request_id")
              or body.get("request_id") or "")[:13],
             json.dumps((frame.get("message") or {}).get("content") or body.get("response")
-                       or frame.get("result") or "")[:160]) if part)
+                       or frame.get("result") or "")[:600]) if part)
     try:
         with open(path, "a") as log:
             log.write(f"{time.time():.3f} pid={os.getpid()} {direction} {kind} {detail}\n")

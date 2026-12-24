@@ -1234,7 +1234,7 @@ impl<'a> World<'a> {
                         }
                         if kind == "steer" {
                             // A message for the running turn: the computer
-                            // hands it to that turn and says it is done.
+                            // hands it to that turn, which goes on.
                             self.computer.take(lease, &opened);
                             let owner: Option<(String, i32)> = sqlx::query_as("SELECT message_id,attempt FROM zuse_rust_task_command_queue WHERE workspace_id=$1 AND claimed_command_id=$2")
                                 .bind(&ids.workspace).bind(&command).fetch_optional(&self.db.pool).await.unwrap();

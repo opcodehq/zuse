@@ -9,6 +9,8 @@ use zuse_protocol::chat_queue::{
 };
 // Live message-bearing Steer inference uses the control transport lane;
 // its lifetime, rather than its delivery ACK, governs conversation controls.
+/// The running turn can't take a message's files.
+pub(in crate::runtime) const STEER_WITH_FILES: &str = "cloud_task_steer_attachments_unsupported";
 fn conflict() -> ApiError {
     error("cloud_task_queue_changed")
 }
@@ -87,7 +89,7 @@ impl<'a, 't> PgQueue<'a, 't> {
             QueueError::Store(error) => error,
             QueueError::Changed => conflict(),
             QueueError::Blocked => error("cloud_task_queue_review_required"),
-            QueueError::AttachmentsCannotSteer => error("cloud_task_steer_attachments_unsupported"),
+            QueueError::AttachmentsCannotSteer => error(STEER_WITH_FILES),
         }
     }
     fn view(&self, item: Value) -> Result<Row<Value>, ApiError> {
@@ -322,6 +324,27 @@ impl QueueStore for PgQueue<'_, '_> {
 }
 
 impl RuntimeControl {
+    /// A person sent a waiting message now and the running turn can't take
+    /// it: it is the next one. The turn is left alone. Sending is what
+    /// resumes a paused queue, or the message would not run after the turn.
+    pub(in crate::runtime) async fn send_next_tx(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        workspace: &Value,
+        access: &Access,
+        session: &str,
+        queue_id: &str,
+        now: i64,
+    ) -> Result<(), ApiError> {
+        let mut queue = PgQueue::new(self, tx, workspace, access, session, now);
+        queue.move_to(queue_id, 0).await?;
+        queue.set_paused(false).await?;
+        let id = required(workspace, "workspace_id")?;
+        transitions::hold_first_tx(&mut **tx, id, session, None, now).await?;
+        self.evaluate_tx(tx, workspace, now).await?;
+        self.enqueue_task_drain_tx(tx, workspace, session, now)
+            .await
+    }
     pub(in crate::runtime) async fn task_queue_action_tx(
         &self,
         tx: &mut Transaction<'_, Postgres>,
@@ -504,9 +527,10 @@ impl RuntimeControl {
             | wire::Action::SteerNow {
                 queue_id, revision, ..
             } => {
-                let steer = matches!(request.action, wire::Action::SteerNow { .. });
+                // Whether a file is in the way depends on the turn it would
+                // join, below: with nothing running it is the next run.
                 let Some(Row { stored: item, .. }) =
-                    chat_queue::claimable(queue, queue_id, Some(&version(revision)), steer)
+                    chat_queue::claimable(queue, queue_id, Some(&version(revision)), false)
                         .await
                         .map_err(|e| queue.refused(e))?
                 else {
@@ -549,6 +573,10 @@ impl RuntimeControl {
                         }
                     }
                     if let Some(turn) = current {
+                        // A steer is only its text.
+                        if !input.attachments.is_empty() || !input.computer_files.is_empty() {
+                            return Err(error(STEER_WITH_FILES));
+                        }
                         if based_on
                             .as_ref()
                             .and_then(|v| v.turn_id.as_ref())

@@ -193,11 +193,16 @@ impl ChatRuntime {
         self.runs.carried_question_message(chat)
     }
 
+    /// Whether `message`'s turn waits for the answer to a carried question.
+    pub fn carries_question_of(&self, chat: &str, message: &str) -> bool {
+        self.runs.carries_question_of(chat, message)
+    }
+
     /// End the question `message` carried in this chat without an answer: its
     /// card closes and its turn is reported cancelled. `false` if there is none.
     pub fn end_carried_question(&self, chat: &str, message: &str) -> Result<bool, EngineError> {
         self.runs
-            .end_carried_question(chat, |kept| kept.message_id == message)
+            .end_carried_question(chat, |kept| kept.is_of(message))
     }
 
     /// Call before the shutdown of a computer about to be replaced: it carries

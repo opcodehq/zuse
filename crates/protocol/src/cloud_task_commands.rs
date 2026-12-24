@@ -410,6 +410,10 @@ pub struct Progress {
 }
 /// Unresolved paths are private operational binding, not part of the rendered
 /// transcript. The original envelope/fingerprint is checked before resolution.
+///
+/// Runtimes up to 0.27.x refuse a command with a field they do not know, here,
+/// in [`RuntimeSession`] and in `CloudSessionCommand`: a new field is only sent
+/// to a computer that named the capability for it.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RuntimeBinding {
@@ -429,10 +433,6 @@ pub struct RuntimeBinding {
     /// of the work: the agent is told, the transcript is not.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub cut_off: bool,
-    /// Which attempt at its message this command is, from 1, for the
-    /// computer's log lines. Servers before it send none.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub attempt: Option<i32>,
     #[serde(default)]
     pub attachments: Vec<Asset>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

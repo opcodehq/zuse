@@ -324,6 +324,8 @@ def cargo(*extra):
 def test_binary():
     """Where cargo put the gate's tests: a flow runs it directly, so parallel
     stacks never wait for each other's cargo and its warnings stay out."""
+    if gate := os.environ.get("ZUSE_FAST_FLOWS_GATE"):  # a released app's: scripts/fast-flows-legacy-0.29.4.sh
+        return gate
     built = subprocess.run(cargo("--no-run", "--message-format=json"), cwd=ROOT, check=True,
                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True).stdout
     found = [message["executable"] for message in map(json.loads, built.splitlines())
@@ -392,6 +394,33 @@ def worker_runs():
     log = STATE / "model-wire.log"
     return sum(" < user " in line and DELEGATED in line
                for line in log.read_text(errors="replace").splitlines()) if log.exists() else 0
+
+
+# The flows in which a message joins a running turn, and nobody presses Stop.
+JOINS = ("11", "14", "17")
+
+
+def server_log():
+    log = STATE / "api.log"
+    return log.stat().st_size if log.exists() else 0
+
+
+def unfinished(since):
+    """The messages started since `since` that did not finish, by Reference,
+    each with what the server recorded of it. A message another one joined
+    ends as their turn does; the screen looks right either way."""
+    with (STATE / "api.log").open("rb") as log:
+        log.seek(since)
+        lines = log.read().decode(errors="replace").splitlines()
+    events = {}
+    for line in lines:
+        if '"message event"' in line:
+            fields = json.loads(line)["fields"]
+            events.setdefault(fields["ref"], []).append(f"{fields['event']} {fields['code']}".strip())
+    started = {ref: seen for ref, seen in events.items() if "started" in seen}
+    if not started:
+        return "no message started in the server's log"
+    return {ref: seen for ref, seen in started.items() if "finished" not in seen}
 
 
 def test_of(flow):
@@ -469,7 +498,7 @@ def run_here(flows, args, timings):
             env = gate_environment(target)
             known = swept()
             for flow in group:
-                before = worker_runs()
+                before, since = worker_runs(), server_log()
                 result, seconds, log = run_flow(binary, flow, env, args.attempts)
                 rows.append((flow, test_of(flow), result, seconds, detail(result, log)))
                 # An Intern that does not read its thread's result asks for
@@ -477,6 +506,9 @@ def run_here(flows, args, timings):
                 if flow == "7" and result == "passed" and (runs := worker_runs() - before) != 1:
                     rows[-1] = (flow, test_of(flow), "failed", seconds,
                                 f"one task ran {runs} worker threads; expected exactly 1")
+                if flow in JOINS and result == "passed" and (left := unfinished(since)):
+                    rows[-1] = (flow, test_of(flow), "failed", seconds,
+                                f"messages that started and did not finish: {left}")
                 # Whatever the flow saw, some other flow's agent was stopped.
                 if crossed := swept() - known:
                     known |= crossed
