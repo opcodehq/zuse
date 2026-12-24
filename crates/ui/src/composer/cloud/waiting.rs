@@ -322,6 +322,74 @@ mod tests {
         assert_eq!(act["params"]["act"]["content"]["text"], "first, edited");
     }
 
+    /// The queue leaves out what nobody wrote, by its origin alone: neither
+    /// its id nor its words decide.
+    #[gpui::test]
+    fn the_queue_leaves_out_what_nobody_wrote(cx: &mut gpui::TestAppContext) {
+        use zuse_protocol::messages::origin;
+        let header =
+            "[Message from Intern {\"internId\":\"i\",\"chatId\":\"c\",\"name\":\"Audit\"}]\n\n";
+        let mut chat = Chat::new(cx);
+        let waits = |id: &str, place: i64, origin: Option<&str>, text: &str| {
+            let mut record = sent(id, "held", Some(place), place);
+            record["input"]["text"] = json!(text);
+            if let Some(origin) = origin {
+                record["origin"] = json!(origin);
+            }
+            record
+        };
+        chat.records = vec![
+            waits("a", 1, Some(origin::REPORT), "a report"),
+            waits("b", 2, Some(origin::OWN_THREAD), "a follow-up"),
+            waits("c", 3, Some(origin::SELF_STARTED), "a check-in"),
+            waits("d", 4, Some(origin::APP), "typed"),
+            waits(
+                "e",
+                5,
+                Some(origin::THREAD),
+                &format!("{header}another agent"),
+            ),
+            waits("f", 6, Some("a-later-origin"), "unknown"),
+            waits("g", 7, None, "from an older server"),
+        ];
+        chat.say(cx);
+        let ids = chat.state.read_with(cx, |state, _| {
+            let ids = state.queue.iter().map(|row| row.id.clone());
+            ids.collect::<Vec<_>>()
+        });
+        assert_eq!(ids, ["d", "e", "f", "g"]);
+    }
+
+    /// The server counts a hidden report too: a move names its place for the
+    /// row that is shown there. The first in line says why they all wait, also
+    /// when it is not listed.
+    #[gpui::test]
+    fn a_hidden_report_keeps_its_place_in_the_line(cx: &mut gpui::TestAppContext) {
+        let mut chat = Chat::new(cx);
+        open(&chat, cx);
+        let mut first = sent("zapper-report-1", "held", Some(1), 1);
+        let mut between = sent("zapper-report-2", "held", Some(3), 3);
+        for report in [&mut first, &mut between] {
+            report["origin"] = json!("report");
+        }
+        first["heldReason"] = json!(held::COMPUTER_ASLEEP);
+        chat.records = vec![
+            first,
+            sent("one", "held", Some(2), 2),
+            between,
+            sent("two", "held", Some(4), 4),
+        ];
+        chat.say(cx);
+        assert_eq!(chat.queued(cx), ["one", "two"]);
+        let hold = chat.composer.read_with(cx, |c, _| c.cloud_queue_hold());
+        assert_eq!(hold, Some("Waiting: sends when the computer wakes"));
+        while chat.next(cx).is_some() {}
+        chat.composer.update(cx, |c, cx| c.move_queued(0, 1, cx));
+        let act = chat.asked(methods::ACT_ON_MESSAGE, cx);
+        assert_eq!(act["params"]["messageId"], "one");
+        assert_eq!(act["params"]["act"]["toIndex"], 3);
+    }
+
     /// Send the one waiting message now, held for `reason`: the acts asked.
     fn sent_now(reason: &str, files: Value, cx: &mut gpui::TestAppContext) -> Vec<Value> {
         let mut chat = Chat::new(cx);

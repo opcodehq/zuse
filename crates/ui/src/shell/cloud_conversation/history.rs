@@ -548,7 +548,16 @@ mod tests {
         // shows. One that is dealt with does not.
         let mut lost = record("lost", "is it up?", Interrupted, 70_000_000);
         lost.notice_open = true;
-        records.push(lost);
+        lost.started_at = Some(70_000_000);
+        // One that never ran stands where it was sent, not here
+        // (`AppState::unrun`), and nobody is asked about a report.
+        let mut unrun = lost.clone();
+        unrun.message_id = "unrun".into();
+        unrun.started_at = None;
+        let mut report = lost.clone();
+        report.message_id = "report".into();
+        report.origin = Some("report".into());
+        records.extend([lost, unrun, report]);
         records.push(record("dismissed", "never mind", Interrupted, 80_000_000));
         let shown = crate::cloud_history::CloudHistory::record_rows(&page, &records, rows(&page));
         let loaded = rows(&page);

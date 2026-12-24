@@ -313,6 +313,53 @@ fn a_message_that_never_ran_keeps_its_place(cx: &mut gpui::TestAppContext) {
     assert_eq!(under(&chat, cx, "m1"), None);
 }
 
+/// A worker thread's report, an Intern's message to its own thread and a turn
+/// a computer started itself were written by nobody: when one fails, nobody is
+/// asked about it. Every other origin, an unknown one and none is shown.
+#[gpui::test]
+fn a_message_nobody_wrote_never_asks_about_its_failure(cx: &mut gpui::TestAppContext) {
+    use zuse_protocol::messages::origin;
+    let header =
+        "[Message from Intern {\"internId\":\"i\",\"chatId\":\"c\",\"name\":\"Audit\"}]\n\n";
+    let internal = [origin::REPORT, origin::OWN_THREAD, origin::SELF_STARTED];
+    let others = [None, Some("a-later-origin")];
+    let known = origin::ALL.into_iter().map(Some);
+    for origin in known.chain(others) {
+        for ran in [false, true] {
+            let mut chat = Chat::new(cx);
+            let mut mine = failed("mine", 1);
+            mine["startedAt"] = json!(1);
+            let mut other = failed("other", 1);
+            other["acceptedAt"] = json!(2);
+            other["input"]["text"] = json!(format!("{header}Status: done"));
+            if let Some(origin) = origin {
+                other["origin"] = json!(origin);
+            }
+            if ran {
+                other["startedAt"] = json!(2);
+            }
+            chat.records = vec![mine, other];
+            chat.say(cx);
+            let hidden = origin.is_some_and(|it| internal.contains(&it));
+            let over = chat.composer.update(cx, |c, _| {
+                c.cloud_notice().map(|record| record.message_id.clone())
+            });
+            let noted = chat.state.read_with(cx, |state, _| {
+                let unrun = state.unrun(false).into_iter().any(|it| it.id == "other");
+                assert_eq!(unrun, !hidden && !ran, "{origin:?} ran={ran}");
+                state.message_notes.contains_key("other")
+            });
+            if hidden {
+                // Nor does it take the place of this person's newest message.
+                assert_eq!(over.as_deref(), Some("mine"), "{origin:?} ran={ran}");
+                assert!(!noted, "{origin:?} ran={ran}");
+            } else {
+                assert!(noted || over.as_deref() == Some("other"), "{origin:?}");
+            }
+        }
+    }
+}
+
 /// One sent before the first loaded row comes with the earlier history.
 #[gpui::test]
 fn an_older_message_that_never_ran_waits_for_its_page(cx: &mut gpui::TestAppContext) {
