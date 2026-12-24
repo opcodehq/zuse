@@ -542,7 +542,7 @@ impl ReviewLoops {
         let chat = self.inner.workspace.chat(chat_id).ok()??;
         // Chats keep whole milliseconds.
         if chat.created_at.timestamp_millis() < since.timestamp_millis()
-            || self.refusal(&chat).is_some()
+            || self.unavailable(&chat).await.is_some()
             || self.started_by_automation(chat_id).await
         {
             return None;

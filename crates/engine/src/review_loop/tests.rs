@@ -652,6 +652,14 @@ async fn the_default_covers_new_chats_only_and_never_the_reviewer() {
     assert_eq!(new.settings.max_rounds, 5);
     // The writer's agent is not the one that reviews.
     assert_eq!(new.automatic_reviewer.unwrap().harness, REVIEWER);
+    // Without a Git project there is nothing to review.
+    let folder = f.dir.path().to_string_lossy().into_owned();
+    f.core
+        .workspace
+        .create_chat("folder", None, Some(&f.core.device_id), None, Some(folder))
+        .unwrap();
+    let folder = loops.observe("folder").await.unwrap();
+    assert!(!folder.settings.enabled && folder.unavailable.is_some());
 
     f.send("Say one");
     let rows = f.ends_with(&[ReviewState::Clean]).await;
