@@ -625,7 +625,7 @@ pub(super) async fn start(
             let _ = task.await;
         }
         // One that began to read a message just then has it: it is the turn's.
-        while let Ok(event) = events.try_recv() {
+        while ended_itself && let Ok(event) = events.try_recv() {
             if let Event::MailConsumed { agent_id, .. } = &event
                 && *agent_id == root
                 && let Ok(route) = engine.route(&root).await
