@@ -1543,6 +1543,31 @@ mod tests {
             "internal messages",
         );
 
+        // The same, stored behind the brief the Intern reads with it.
+        for (id, typed, text) in [
+            ("late-wake", false, "1 thread report"),
+            (
+                "late-agent",
+                true,
+                "[Message from cloud workspace w, session s.]\n\nGo",
+            ),
+        ] {
+            wrote_at(&core, &chat, id, "Your brief.\n\nGo", start + 2_000);
+            let source = zuse_protocol::slack::MessageSource::Intern {
+                text: text.into(),
+                typed,
+                sender: intern_message::parse(&intern_message::envelope(&intern, "x"))
+                    .unwrap()
+                    .0,
+            };
+            let doc = core.doc_host.open(&chat).unwrap();
+            doc.record_message_source(id, &source).unwrap();
+        }
+        held(
+            act(&core, "a3-late", false, to_thread(false)).await,
+            "behind a brief",
+        );
+
         // The Intern's own Stop doesn't take the person's over, and giving
         // the thread up and taking it back doesn't lift it.
         let stop = serde_json::json!({"type": "stopWorker", "chatId": "thread"});
@@ -1716,6 +1741,8 @@ mod tests {
             core.interns.delegations()[0].0 == "sent"
         })
         .await;
+        // Its first turn is over, so messages leave at once.
+        core.interns.outbox_phase("codex", "settled", None).unwrap();
         let message = |text: &str| serde_json::json!({"type": "messageWorker", "chatId": "zapper-worker-codex", "text": text, "automatic": true});
         let now = crate::now_ms();
         let transcript = |stops: serde_json::Value, theirs: Option<i64>| {
