@@ -699,6 +699,11 @@ fn reconcile_with_pending(
     } else {
         vec![]
     };
+    // Oldest first, so each thread keeps its newest request.
+    let newest: std::collections::HashMap<String, String> = outbox
+        .iter()
+        .map(|(id, _, chat, ..)| (chat.clone(), id.clone()))
+        .collect();
     for (id, intern_id, chat, action, phase) in outbox {
         let Some(intern) = all.iter().find(|z| z.id == intern_id) else {
             continue;
@@ -875,11 +880,23 @@ fn reconcile_with_pending(
     let Some(remote) = interns.remote_threads() else {
         return Ok(wakes);
     };
+    let waits = || {
+        let waits = interns.inner.creation_waits.lock();
+        waits.map_err(|_| anyhow::anyhow!("Intern storage unavailable"))
+    };
+    waits()?.keep(&newest);
     for (intern, id, chat, action, stopping) in remote_sends {
         if !interns.outbox_sending(&id)? {
             continue;
         }
+        let creates = matches!(action, InternAction::Delegate { .. });
+        if creates && !waits()?.due(&chat, &newest[&chat]) {
+            continue;
+        }
         let sent = interns.deliver_remote(remote.as_ref(), &intern, &id, &chat, &action);
+        if creates {
+            waits()?.tried(&chat, &newest[&chat], &sent);
+        }
         let _admission = interns.admission()?;
         if interns.outbox_sending(&id)? {
             settle_delivery(interns, &intern, &id, chat, stopping, sent)?;
