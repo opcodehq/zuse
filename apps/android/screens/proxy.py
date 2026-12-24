@@ -22,7 +22,10 @@ def allowed(method, path):
 
 
 def ask(method, path, body=None, headers=()):
-    link = http.client.HTTPSConnection(HOST, timeout=60, context=ssl.create_default_context())
+    if os.environ.get("STANDIN"):  # the script itself on trial, against the stand-in
+        link = http.client.HTTPConnection("127.0.0.1", int(os.environ["STANDIN"]), timeout=60)
+    else:
+        link = http.client.HTTPSConnection(HOST, timeout=60, context=ssl.create_default_context())
     link.request(method, path, body, {**dict(headers), "Authorization": "Bearer " + open(TOKEN).read().strip()})
     answer = link.getresponse()
     return answer.status, answer.getheaders(), answer.read()

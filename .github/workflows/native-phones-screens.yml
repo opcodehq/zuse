@@ -8,7 +8,12 @@ jobs:
   standin:
     if: ${{ !contains(github.event.head_commit.message, '[staging]') }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        # The states staging can't be made to show, and the staging script itself on trial.
+        walk: [states, script]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -53,6 +58,7 @@ jobs:
           adb reverse tcp:28700 tcp:28700
           adb reverse tcp:28701 tcp:28701
       - name: Walk through the states of the stand-in server
+        if: ${{ matrix.walk == 'states' }}
         env:
           SCREENS: ${{ github.workspace }}/screens
           MESSAGE: ${{ github.event.head_commit.message }}
@@ -62,11 +68,35 @@ jobs:
           sleep 1
           case "$MESSAGE" in *"[typing]"*) python3 apps/android/screens/typing_check.py; exit;; esac
           python3 apps/android/screens/standin_walk.py
-          adb logcat -d '*:E' | grep -iE 'zuse|AndroidRuntime' | tail -50 > "$SCREENS/logcat.txt" || true
+      - name: Walk the staging script on the stand-in server
+        if: ${{ matrix.walk == 'script' }}
+        env:
+          SCREENS: ${{ github.workspace }}/screens
+          PRIVATE: ${{ github.workspace }}/screens/private
+          PART_SECONDS: '165'
+          STANDIN: '28702'
+        run: |
+          mkdir -p "$PRIVATE"
+          echo made-up > "$PRIVATE/token"
+          GATEWAY_CERT="$RUNNER_TEMP/gateway.pem" python3 apps/android/screens/standin.py 28702 > "$SCREENS/requests.log" 2>&1 &
+          python3 apps/android/screens/proxy.py 28700 > "$SCREENS/proxy.log" 2>&1 &
+          sleep 1
+          failed=
+          # The parts and their order are the staging job's own.
+          for part in $(sed -n 's/.*staging_walk.py \([a-z]*\)$/\1/p' .github/workflows/native-phones-screens.yml); do
+            echo "== $part"
+            timeout 360 python3 apps/android/screens/staging_walk.py "$part" || failed="$failed $part"
+          done
+          python3 apps/android/screens/proxy.py clean-up || failed="$failed clean-up"
+          echo "red parts:${failed:- none}"
+          [ -z "$failed" ]
+      - name: Keep the phone's own errors
+        if: always()
+        run: adb logcat -d '*:E' | grep -iE 'zuse|AndroidRuntime' | tail -50 > screens/logcat.txt || true
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: standin-screens
+          name: standin-screens-${{ matrix.walk }}
           path: screens
           retention-days: 1
 
@@ -217,6 +247,15 @@ jobs:
         if: ${{ !cancelled() }}
         timeout-minutes: 6
         run: python3 apps/android/screens/staging_walk.py stopping
+      - name: Token for stopearly
+        if: ${{ !cancelled() }}
+        env:
+          GATE_KEY: ${{ secrets.DESKTOP_GATE_SSH_KEY }}
+        run: bash apps/android/screens/token.sh
+      - name: "Staging: stopearly"
+        if: ${{ !cancelled() }}
+        timeout-minutes: 6
+        run: python3 apps/android/screens/staging_walk.py stopearly
       - name: Token for model
         if: ${{ !cancelled() }}
         env:

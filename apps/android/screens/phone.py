@@ -85,8 +85,22 @@ class Phone:
         time.sleep(1.2)
         return True
 
+    def focused(self, seconds=6):
+        end = time.time() + seconds
+        while time.time() < end:
+            if any(what == "<field>" and node.get("focused") == "true" for what, _, node in self.seen()):
+                return True
+            time.sleep(0.5)
+        return False
+
     def type(self, text):
-        """In short pieces: the tool that types stops after 10 seconds, wherever it is."""
+        """In short pieces: the tool that types stops after 10 seconds, wherever it is. Only into a
+        field: with none in focus the keys press whatever buttons are there."""
+        if not self.focused():
+            self.problems.append("a field to type in")
+            self.say(f"NO FIELD to type in: step {self.count}")
+            self.shot("no-field")
+            return
         for piece in re.findall(r".{1,20}(?: |$)|\S+ ?", text):
             shell("input text " + "'" + piece.replace("'", "'\\''").replace(" ", "%s") + "'")
         time.sleep(0.6)

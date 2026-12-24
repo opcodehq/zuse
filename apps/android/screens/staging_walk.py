@@ -163,13 +163,42 @@ def settled(seconds=60):
 
 
 def into_chat():
+    """Into this run's own chat, from wherever the last part left the app."""
     p.open()
-    # A sheet left open holds the chat's title too.
-    if p.find("Copy title") or p.find("Close models"):
-        p.back()
-    if not p.find("Back to chats"):
-        p.tap("zz phone")
-        time.sleep(3)
+    for attempt in range(6):
+        time.sleep(1.5)
+        # A sheet, a picker or a page beside the chat comes off first.
+        if p.find("Close models"):
+            p.tap("Close models")
+        elif p.find("Close Changes"):
+            p.tap("Close Changes")
+        elif p.find("Close sheet"):
+            p.back()
+        elif p.find("Back to chats") and p.find("zz phone") and p.find("<field>") and not p.find("New chat message"):
+            return
+        elif p.find("Back to chats"):
+            p.tap("Back to chats")
+        elif not p.find("zz phone"):
+            p.close()
+            p.open()
+        else:
+            p.tap("zz phone")
+            time.sleep(3)
+    p.shot("not-in-the-chat")
+    result("the chat can be opened", False)
+    raise SystemExit(1)
+
+
+def to_list():
+    p.close()
+    p.open()
+    for attempt in range(4):
+        time.sleep(1.5)
+        if p.find("More tab"):
+            return
+        p.tap("Back to chats") if p.find("Back to chats") else p.back()
+    p.shot("not-in-the-list")
+    result("the list can be opened", False)
 
 
 def tickets():
@@ -260,10 +289,9 @@ def access():
     time.sleep(4)
     p.shot("changes-open")
     result("Changes opened", not p.find("Copy title") and p.find("Changes"))
-    p.back()
-    if not p.find("Chat actions"):
-        p.back()
-        into_chat()
+    p.tap("Close Changes")
+    time.sleep(1)
+    result("Changes closed, the chat is back", p.find("<field>") and not p.find("Close Changes"))
     p.shot("after-changes")
     before = [line.split("sandbox=")[1] for line in asked(r"POST \S+/messages") if "sandbox=" in line]
     p.tap("Chat actions")
@@ -299,6 +327,33 @@ def stopping():
     p.shot("long-after-stop")
     result("waited long enough to know", time.time() - sent > 95)
     result("nothing came after Stop", not [r for r in p.seen() if re.search(r"\bokceg\b", r[0])])
+
+
+def stopearly():
+    """Stop right after sending. Whether the turn had begun by then is luck, so it gets three tries."""
+    into_chat()
+    settled()
+    for word in ("stick", "stone", "straw"):
+        text = f"Stop this before it starts, then say the word {word} spelled backwards."
+        write(text, "early-" + word)
+        if not p.wait("Stop response", 15):
+            return result("Stop shows right after sending", False)
+        p.tap("Stop response", exact=True)
+        if p.wait("Message stopped", 12):
+            break
+        settled(30)
+    else:
+        return result("a message was stopped before its turn began (never in three tries, so not covered)", False)
+    p.shot("early-stopped")
+    p.tap("Back to chats", exact=True)
+    time.sleep(2)
+    p.shot("early-left")
+    into_chat()
+    p.shot("early-back")
+    result("back in the chat, the stopped words are there with Retry", p.find(text, True) and p.find("Message stopped") and p.find("Retry", True))
+    p.tap("Retry", exact=True, last=True)
+    reply(word[::-1], "Retry after Stop gets an answer", 60)
+    result("nothing asks for Retry any more", not p.find("Message stopped"))
 
 
 def second():
@@ -382,20 +437,15 @@ def question():
 
 def reopen():
     p.close()
-    p.open()
-    time.sleep(2)
+    into_chat()
     p.shot("reopened")
-    p.tap("zz phone")
-    time.sleep(1)
-    p.shot("reopened-chat-1s")
     time.sleep(5)
     p.shot("reopened-chat-6s")
     result("the chat still has its last reply", p.find("neerg", True) or p.find("adnap", True))
 
 
 def sleep():
-    p.close()
-    p.open()
+    to_list()
     p.wait("zz phone", 30)
     p.hold("zz phone")
     p.shot("chat-menu")
@@ -431,8 +481,8 @@ def woken():
 
 
 def intern():
-    p.close()
-    p.open()
+    into_chat()  # an Intern lives on the open computer
+    p.tap("Back to chats")
     time.sleep(2)
     p.tap("Interns", exact=True, last=True)
     time.sleep(4)
@@ -477,8 +527,7 @@ def internreply():
 
 
 def signout():
-    p.close()
-    p.open()
+    to_list()
     p.tap("More", exact=True, last=True)
     p.tap("Settings", exact=True)
     p.shot("settings")

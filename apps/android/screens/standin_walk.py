@@ -232,12 +232,54 @@ def live():
     log = re.findall(r"^GATEWAY live .*$", open(os.environ["SCREENS"] + "/requests.log").read(), re.M)
     p.say(f"gateway: {log[:6]}")
     need("live: the connection opens and stays", log == ["GATEWAY live OPEN"])
+    need("live: where a message came from is no text", p.find("Thanks. Anything left?") and not p.find("MessageSource"))
+    p.tap("<field>", exact=True, last=True)
+    p.type("half a")
+    for time_ in (1, 2):
+        drop("live")
+        end, gone = time.time() + 12, 0
+        while time.time() < end:
+            rows = [r[0] for r in p.seen()]
+            gone += not (any("half a" in r for r in rows) and "Computer awake" in rows and any("Anything left?" in r for r in rows))
+        p.shot(f"live-after-drop-{time_}")
+        need(f"live: drop {time_}: the chat, its messages and what was typed stay on screen", not gone)
+    log = re.findall(r"^GATEWAY live .*$", open(os.environ["SCREENS"] + "/requests.log").read(), re.M)
+    need("live: it came back after each drop", log == ["GATEWAY live OPEN", "GATEWAY live DROPPED", "GATEWAY live CLOSED"] * 2 + ["GATEWAY live OPEN"])
+    p.say(f"gateway: {log}")
+    p.back()  # the keyboard
     p.tap("Chat actions")
     p.shot("live-actions")
     for label in ("Changes", "Ask for approval"):
         near = button(label, "live-" + label.replace(" ", "-"))
         p.say(f"{label}: {near}")
         need(f"live: {label} can be used", near and all("enabled=true" in a for a in near if a[2] == "clickable=true") and any(a[2] == "clickable=true" for a in near))
+
+
+def drop(chat):
+    urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:28700/standin", json.dumps({"drop": chat}).encode(), method="POST"))
+
+
+def stopped():
+    """Stop right after sending: the words stay, away and back too, and Retry gets the answer."""
+    text = "Stop this before it starts, then say the word stick spelled backwards."
+    chat("Stopped early", "stopped")
+    write(text, "stopped")
+    need("stopped: Stop shows", p.wait("Stop response", 15))
+    p.tap("Stop response", exact=True)
+    need("stopped: it says so", p.wait("Message stopped", 15))
+    p.shot("stopped-said")
+    p.tap("Back to chats", exact=True)
+    time.sleep(2)
+    p.shot("stopped-left")
+    need("stopped: left the chat", not p.find("Back to chats"))
+    p.tap("Stopped early")
+    time.sleep(3)
+    p.shot("stopped-back")
+    need("stopped: back in the chat, the words are there with why and Retry", p.find(text, True) and p.find("Message stopped") and p.find("Retry", True))
+    p.tap("Retry", exact=True, last=True)
+    need("stopped: Retry gets an answer", p.wait("kcits", 25))
+    p.shot("stopped-answered")
+    need("stopped: the words show once and nothing asks for Retry", len({tuple(r[1]) for r in p.find(text, True)}) == 1 and not p.find("Message stopped") and not p.find("Retry", True))
 
 
 def intern():
@@ -282,7 +324,7 @@ def deleted():
 
 
 shell("settings put system font_scale 1.0")
-for part in (home, normal, longtext, neverran, picker, early, nolist, kept, credits, live, intern, queue, outage, deleted):
+for part in (home, normal, longtext, neverran, picker, early, nolist, kept, credits, live, stopped, intern, queue, outage, deleted):
     step(part)
 print("could not find:", p.problems)
 print("covered:", len(covered), "- not covered:", missed or "none")
