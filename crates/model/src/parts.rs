@@ -859,8 +859,9 @@ pub fn sanitize_tool_call(call: &ToolCall) -> ToolCall {
     }
 }
 
-// Keep only known display categories. Never forward issue content,
-// file paths, worker prompts, or arbitrary model-provided labels.
+// Keep only known display categories, and the id of the thread a delegation
+// started, which its line opens. Never forward issue content, file paths,
+// worker prompts, or arbitrary model-provided labels.
 fn intern_badge(call: &ToolCall) -> Option<serde_json::Value> {
     let ToolCall::Mcp {
         server,
@@ -882,7 +883,14 @@ fn intern_badge(call: &ToolCall) -> Option<serde_json::Value> {
         action
     };
     let kind = action.get("type")?.as_str()?;
+    let thread = action["worker"]["chatId"].as_str().filter(|id| {
+        let plain = |c: u8| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_');
+        (1..=128).contains(&id.len()) && id.bytes().all(plain)
+    });
     match kind {
+        "delegate" if thread.is_some() => {
+            Some(serde_json::json!({"action":{"type":kind,"worker":{"chatId":thread}}}))
+        }
         "createIssue" | "editIssue" | "commentIssue" | "linkIssueThread" | "delegate"
         | "messageWorker" | "writeFile" => Some(serde_json::json!({"action":{"type":kind}})),
         _ => None,
@@ -1509,6 +1517,24 @@ mod tests {
                 matches!(clean, ToolCall::Mcp { input:Some(v), .. } if v == serde_json::json!({"action":{"type":"delegate"}}))
             );
         }
+        // The thread it started, and nothing else of it.
+        let started = |id: &str| {
+            let clean = sanitize_tool_call(&call(serde_json::json!({"type":"delegate",
+                "issueId":"private","worker":{"chatId":id,"objective":"private"}})));
+            assert_eq!(sanitize_tool_call(&clean), clean);
+            match clean {
+                ToolCall::Mcp { input, .. } => input.unwrap(),
+                _ => panic!("another call"),
+            }
+        };
+        assert_eq!(
+            started("zapper-worker-7"),
+            serde_json::json!({"action":{"type":"delegate","worker":{"chatId":"zapper-worker-7"}}})
+        );
+        assert_eq!(
+            started("words, not an id"),
+            serde_json::json!({"action":{"type":"delegate"}})
+        );
         assert!(matches!(
             sanitize_tool_call(&call(serde_json::json!({"type":"private"}))),
             ToolCall::Mcp { input: None, .. }
