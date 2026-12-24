@@ -96,10 +96,19 @@ pub(super) fn intern_thread_entries(
             return (ThreadMark::NotStarted, None);
         };
         let activity = local.cloud_chat_activity(&row.workspace, cx);
-        (
-            thread_mark(false, Some(row.status(&activity)), true),
-            row.title.clone(),
-        )
+        let mark = match thread_mark(false, Some(row.status(&activity)), true) {
+            // Its last turn is over, but not finished.
+            ThreadMark::Done
+                if matches!(
+                    row.raw["lastTurn"]["state"].as_str(),
+                    Some("failed" | "interrupted")
+                ) =>
+            {
+                ThreadMark::Failed
+            }
+            mark => mark,
+        };
+        (mark, row.title.clone())
     })
 }
 
