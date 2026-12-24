@@ -92,6 +92,21 @@ jobs:
           echo "version $version, id $id"; lipo -archs "$APP/Contents/MacOS/zuse"; du -sh "$APP"
           [ "$version" = 0.30.0-preview.2 ]; [ "$id" = sh.zuse.app.preview ]
           ! plutil -extract CFBundleURLTypes json -o - "$plist"
+      - name: A normal Zuse's folders stand next to it
+        run: |
+          set -euo pipefail
+          # Stand-ins for what an installed Zuse keeps: they must not change.
+          for d in ~/.zuse-native ~/.zuse/cache/keys "$HOME/Library/Application Support/Zuse (Beta)"; do
+            mkdir -p "$d"; echo "do not touch" > "$d/zz-marker"
+          done
+          mkdir -p ~/.zuse-native/account ~/.zuse-native/workspaces
+          echo '{"refreshToken":"stand-in"}' > ~/.zuse-native/account/session.json
+          echo '{}' > ~/.zuse-native/ui-settings.json
+          (cd ~ && find .zuse-native .zuse "Library/Application Support/Zuse (Beta)" -exec stat -f "%N %z %m %Sp" {} + | sort) > "$RUNNER_TEMP/normal-before"
+          codesign -d --entitlements - "$APP" 2>/dev/null | grep -iE "keychain|application-identifier|group" || echo "no keychain or group entitlement"
+          # Names of the servers it connects to, from the connections themselves.
+          sudo tcpdump -i any -s 0 -U -w "$RUNNER_TEMP/net.pcap" 'tcp port 443 or port 53' >/dev/null 2>&1 &
+          sleep 3
       - name: Open it
         run: |
           set +e
@@ -126,9 +141,16 @@ jobs:
           echo "ports:"; lsof -nP -iTCP -sTCP:LISTEN | grep -i zuse || echo none
           echo "windows:"; osascript -e 'tell application "System Events" to get {name, size} of windows of (first process whose bundle identifier is "sh.zuse.app.preview")' 2>&1 || true
           echo "data folders:"; ls -d ~/.zuse* 2>/dev/null; ls -la ~/.zuse-preview
-          [ -d ~/.zuse-preview ] && [ ! -e ~/.zuse ] || { echo "::error::data folder is not separate"; bad=1; }
+          [ -d ~/.zuse-preview ] && true || { echo "::error::data folder is not separate"; bad=1; }
           [ "$(cat ~/.zuse-preview/zz-kept)" = kept ] || { echo "::error::the earlier preview's data is gone"; bad=1; }
           echo "log errors:"; find ~/.zuse-preview -name '*.log' -exec grep -hE ' ERROR |panicked' {} + | head -20
+          (cd ~ && find .zuse-native .zuse "Library/Application Support/Zuse (Beta)" -exec stat -f "%N %z %m %Sp" {} + | sort) > "$RUNNER_TEMP/normal-after"
+          if diff "$RUNNER_TEMP/normal-before" "$RUNNER_TEMP/normal-after"; then echo "a normal Zuse's folders: unchanged ($(wc -l < "$RUNNER_TEMP/normal-after") entries)"; else echo "::error::a normal Zuse's folder changed"; bad=1; fi
+          echo "open files outside its own folder:"; for p in $(pids); do lsof -p "$p" 2>/dev/null; done | grep "$HOME" | grep -v "zuse-preview" | awk '{print $4,$NF}' | sort -u | head -20
+          echo "live connections:"; for p in $(pids); do lsof -nP -a -p "$p" -iTCP 2>/dev/null; done | awk '{print $1,$9,$10}' | sort -u | head
+          sudo pkill tcpdump; sleep 2; sudo chmod a+r "$RUNNER_TEMP/net.pcap"
+          echo "zuse server names seen on the wire:"; strings -a -n 6 "$RUNNER_TEMP/net.pcap" | grep -oE "[a-z0-9.-]*zuse\.sh" | sort | uniq -c || echo none
+          if strings -a -n 6 "$RUNNER_TEMP/net.pcap" | grep -E "(^|[^-a-z])api(-rust)?\.zuse\.sh" >/dev/null; then echo "::error::it contacted the production address"; bad=1; fi
           exit "${bad:-0}"
       - name: Collect logs and any crash report
         if: always()
