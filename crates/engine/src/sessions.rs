@@ -7042,21 +7042,6 @@ async fn drive_run(
                 inner.remember_owned_harness_session(&chat_id, session_id, &run_cwd, harness_id);
                 note_fork_history_session(&doc, carried_history, session_id);
             }
-            AgentEvent::InputRequested { questions, .. } => {
-                // Known-id guaranteed: the unknown-id twin was dropped above,
-                // before the parked gate.
-                if let Some(message) = execution_message.as_deref() {
-                    if !inner.observe_execution(
-                        &chat_id,
-                        message,
-                        Some(entry_id.clone()),
-                        crate::execution_progress::State::WaitingInput,
-                    ) {
-                        break SessionStatus::Errored;
-                    }
-                }
-                inner.set_awaiting_input(&chat_id, zuse_protocol::AwaitingInputKind::of(questions));
-            }
             AgentEvent::InputResolved { .. } => {
                 if let Some(message) = execution_message.as_deref() {
                     if !inner.observe_execution(
@@ -7096,6 +7081,34 @@ async fn drive_run(
         if !skip_fold {
             fold_event_into_parts(&mut folded, &event);
             persist_tool_result(inner.doc_host(), &chat_id, &entry_id, &mut folded, &event);
+        }
+        // Known-id guaranteed: the unknown-id twin was dropped above, before
+        // the parked gate.
+        if let AgentEvent::InputRequested { questions, .. } = &event {
+            // The transcript has the question before the turn counts as
+            // waiting. An update carries waiting turns with the transcript as
+            // it is, and one between the two lost the question.
+            if let Err(err) = sync_segment(
+                doc_ref,
+                &mut writer,
+                &entry_id,
+                &device_id,
+                segment_started,
+                &folded,
+            ) {
+                tracing::warn!(chat = %chat_id, error = %err, "question segment sync failed");
+            }
+            if let Some(message) = execution_message.as_deref() {
+                if !inner.observe_execution(
+                    &chat_id,
+                    message,
+                    Some(entry_id.clone()),
+                    crate::execution_progress::State::WaitingInput,
+                ) {
+                    break SessionStatus::Errored;
+                }
+            }
+            inner.set_awaiting_input(&chat_id, zuse_protocol::AwaitingInputKind::of(questions));
         }
 
         if !analytics_turn_open

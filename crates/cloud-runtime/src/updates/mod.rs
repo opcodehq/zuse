@@ -243,16 +243,28 @@ const LAUNCH_ENV: [&str; 4] = [
 ];
 
 /// Replace this process with `binary`, so the resident supervisor still owns
-/// the same child. Returns only on failure.
+/// the same child. Returns only on failure. For a process that serves nothing
+/// any more: its runtime is gone, so ending its children here is seen by no one.
 pub fn exec(binary: &Path) -> std::io::Error {
+    end_children();
     exec_with_swap(binary, None)
 }
+/// Replace the serving process. Its threads run until the replacement, so it
+/// ends no agent: a turn would see its agent die and record that it failed,
+/// and close the question the update carries. The agents are held still, so
+/// they do not act on their closed input either, and the program that takes
+/// over ends them ([`end_children`]). When this returns, the old program goes
+/// on with its agents.
 pub fn exec_after_swap(binary: &Path, token: &str) -> std::io::Error {
-    exec_with_swap(binary, Some(token))
+    #[cfg(target_os = "linux")]
+    let held = hold_descendants();
+    let error = exec_with_swap(binary, Some(token));
+    #[cfg(target_os = "linux")]
+    signal_held(&held, libc::SIGCONT);
+    error
 }
 fn exec_with_swap(binary: &Path, token: Option<&str>) -> std::io::Error {
     use std::os::unix::process::CommandExt;
-    stop_children();
     let mut command = restart_command(binary, &launcher_for(binary), &|name| {
         std::env::var_os(name)
     });
@@ -260,7 +272,12 @@ fn exec_with_swap(binary: &Path, token: Option<&str>) -> std::io::Error {
         command.env("ZUSE_UPDATE_SWAP_TOKEN", token);
     }
     tracing::info!(binary = %binary.display(), launcher = command.get_program() != binary.as_os_str(), "Restarting into the updated runtime");
-    command.exec()
+    let error = command.exec();
+    // `exec` makes a write to a closed pipe end the process, as a new program
+    // expects. This one goes on, and must survive an agent that closed its pipe.
+    // SAFETY: setting a signal to ignored installs no handler.
+    unsafe { libc::signal(libc::SIGPIPE, libc::SIG_IGN) };
+    error
 }
 
 /// How to restart into `binary`.
@@ -313,27 +330,82 @@ pub fn restart_command(
     }
     command
 }
-/// The idle fence excludes live work. Retire leftover idle child processes
-/// without waiting on process exit inside the bounded swap.
-fn stop_children() {
+/// End everything this process started that is still attached to it, helpers
+/// of its agents included. A program that just took over a swapped process
+/// calls it before it starts anything: whatever runs then belonged to the
+/// program it replaced. Should it die first, the supervisor ends them before
+/// it starts the runtime again (`retire_owned`).
+pub fn end_children() {
     #[cfg(target_os = "linux")]
     {
-        let mut children = Vec::new();
-        if let Ok(tasks) = std::fs::read_dir("/proc/self/task") {
-            for task in tasks.flatten() {
-                if let Ok(text) = std::fs::read_to_string(task.path().join("children")) {
-                    children.extend(
-                        text.split_whitespace()
-                            .filter_map(|p| p.parse::<i32>().ok()),
-                    );
+        // SAFETY: collects children that ended already; nobody else waits yet.
+        while unsafe { libc::waitpid(-1, std::ptr::null_mut(), libc::WNOHANG) } > 0 {}
+        // Held first, or a helper would lose its parent and be missed.
+        let held = hold_descendants();
+        signal_held(&held, libc::SIGKILL);
+        // Collected aside: a child stuck in the kernel must not hold the start.
+        if !held.is_empty() {
+            std::thread::spawn(move || {
+                for process in held {
+                    // SAFETY: waits only for this process's own children.
+                    unsafe { libc::waitpid(process.pid, std::ptr::null_mut(), 0) };
+                }
+            });
+        }
+    }
+}
+
+/// A process by its number and start time: numbers are used again.
+#[cfg(target_os = "linux")]
+struct Held {
+    pid: i32,
+    start: String,
+}
+/// When a running process started, and whether it is on a terminal.
+#[cfg(target_os = "linux")]
+fn running(pid: i32) -> Option<(String, bool)> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let fields: Vec<&str> = stat.rsplit_once(") ")?.1.split(' ').collect();
+    (fields[0] != "Z").then_some((fields.get(19)?.to_string(), *fields.get(4)? != "0"))
+}
+/// Stop this process's descendants, parents first, so none starts another one
+/// unseen. Of a terminal only the shell: what a person left running behind it
+/// is not ours to end.
+#[cfg(target_os = "linux")]
+fn hold_descendants() -> Vec<Held> {
+    let mut held = Vec::new();
+    let mut parents = vec![std::process::id() as i32];
+    while let Some(parent) = parents.pop() {
+        let Ok(tasks) = std::fs::read_dir(format!("/proc/{parent}/task")) else {
+            continue;
+        };
+        for task in tasks.flatten() {
+            let Ok(children) = std::fs::read_to_string(task.path().join("children")) else {
+                continue;
+            };
+            for pid in children.split_whitespace().filter_map(|p| p.parse().ok()) {
+                let Some((start, terminal)) = running(pid) else {
+                    continue;
+                };
+                let child = [Held { pid, start }];
+                signal_held(&child, libc::SIGSTOP);
+                held.extend(child);
+                if !terminal {
+                    parents.push(pid);
                 }
             }
         }
-        for pid in children {
-            unsafe {
-                libc::kill(pid, libc::SIGKILL);
-                libc::waitpid(pid, std::ptr::null_mut(), libc::WNOHANG);
-            }
+    }
+    held
+}
+/// Children before their parents: while its parent is held, nobody collects a
+/// process that ended, so its number stays its own.
+#[cfg(target_os = "linux")]
+fn signal_held(held: &[Held], signal: i32) {
+    for Held { pid, start } in held.iter().rev() {
+        if running(*pid).is_some_and(|(now, _)| now == *start) {
+            // SAFETY: only takes numbers, of a process just recognized.
+            unsafe { libc::kill(*pid, signal) };
         }
     }
 }
