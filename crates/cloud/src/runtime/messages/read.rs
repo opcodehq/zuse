@@ -18,8 +18,10 @@ const WITH_ATTEMPT: &str = "SELECT to_jsonb(q),to_jsonb(e),
 
 /// Write what the messages of each computer say into its row of a chat list:
 /// `turn`, while one of its conversations has a turn that runs (`running`) or
-/// waits for a person (`waiting-input`), and `lastMessageAt`, when a message
-/// was last accepted or ended. One query for the whole list.
+/// waits for a person (`waiting-input`), `lastMessageAt`, when a message was
+/// last accepted or ended, and `lastTurn`, how the last one that ended did:
+/// the `state` and `outcomeCode` its record has. One that runs again by itself
+/// has not ended. One query for the whole list.
 pub(crate) async fn tell_turns(pool: &sqlx::PgPool, list: &mut [Value]) -> Result<(), ApiError> {
     if list.is_empty()
         || !crate::db::schema::present(
@@ -35,20 +37,42 @@ pub(crate) async fn tell_turns(pool: &sqlx::PgPool, list: &mut [Value]) -> Resul
         .map(|row| row["workspaceId"].as_str().unwrap_or_default())
         .collect();
     // The states sort as they count: running before waiting for a person.
-    type Told = (i64, Option<String>, Option<i64>);
+    type Told = (
+        i64,
+        Option<String>,
+        Option<i64>,
+        Option<String>,
+        Option<String>,
+    );
     let told: Vec<Told> = sqlx::query_as("SELECT w.at,
           (SELECT min(e.state) FROM zuse_rust_task_command_execution e WHERE e.workspace_id=w.id AND e.message_id IS NOT NULL AND e.state IN ('running','waiting-input')),
           GREATEST((SELECT max(q.created_at) FROM zuse_rust_task_command_queue q WHERE q.workspace_id=w.id AND q.ciphertext<>''),
-                   (SELECT max(e.finished_at) FROM zuse_rust_task_command_execution e WHERE e.workspace_id=w.id AND e.message_id IS NOT NULL AND e.finished_at IS NOT NULL))
-         FROM unnest($1::text[]) WITH ORDINALITY w(id,at)")
+                   last.finished_at),
+          last.state,last.error_code
+         FROM unnest($1::text[]) WITH ORDINALITY w(id,at)
+         LEFT JOIN LATERAL (SELECT e.finished_at,e.state,e.error_code FROM zuse_rust_task_command_execution e WHERE e.workspace_id=w.id AND e.message_id IS NOT NULL AND e.finished_at IS NOT NULL ORDER BY e.finished_at DESC LIMIT 1) last ON true")
         .bind(&ids).fetch_all(pool).await?;
-    for (at, turn, last) in told {
+    for (at, turn, last, state, code) in told {
         let row = &mut list[at as usize - 1];
         if let Some(turn) = turn {
             row["turn"] = json!(turn);
         }
         if let Some(last) = last {
             row["lastMessageAt"] = json!(last);
+        }
+        if let Some(state) = state {
+            let shown = state_of(&Facts {
+                attempt: Some(Attempt {
+                    state: &state,
+                    delivered: true,
+                    code: code.as_deref(),
+                }),
+                ..Facts::default()
+            });
+            row["lastTurn"] = json!({"state": shown.state});
+            if let Some(code) = outcome_code(shown.state, code.as_deref()) {
+                row["lastTurn"]["outcomeCode"] = json!(code);
+            }
         }
     }
     Ok(())
@@ -73,6 +97,14 @@ fn shown(
             code: attempt["error_code"].as_str(),
         }),
     })
+}
+
+/// Why a message failed or was interrupted, as its class.
+fn outcome_code(state: MessageState, code: Option<&str>) -> Option<&'static str> {
+    matches!(state, MessageState::Failed | MessageState::Interrupted)
+        .then(|| FailureClass::from_error_code(code))
+        .flatten()
+        .map(|class| class.as_str())
 }
 
 /// An id that was cancelled before its message arrived: it says nothing.
@@ -120,13 +152,7 @@ impl RuntimeControl {
             session_id: session.to_owned(),
             state: shown.state,
             held_reason: shown.held.map(str::to_owned),
-            outcome_code: matches!(
-                shown.state,
-                MessageState::Failed | MessageState::Interrupted
-            )
-            .then(|| FailureClass::from_error_code(code))
-            .flatten()
-            .map(|class| class.as_str().to_owned()),
+            outcome_code: outcome_code(shown.state, code).map(str::to_owned),
             waiting_for_person: shown.waiting_for_person,
             attempt: at(message, "attempt")
                 .and_then(|attempt| u32::try_from(attempt).ok())

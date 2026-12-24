@@ -3710,10 +3710,10 @@ for line in sys.stdin:
         api.finish().await;
     }
     /// Answers every message with the reply the runtime's own test agent gives,
-    /// and writes down what it was asked ([`asked_of_agent`]). The first time
-    /// it is asked something with "never answered" in it, it works on.
+    /// and writes down what it was asked ([`asked_of_agent`]). While
+    /// the file `.busy` beside it is there, it works on and never answers.
     const STAND_IN_AGENT: &str = r#"#!/usr/bin/env python3
-import json,sys
+import json,os,sys
 if '--version' in sys.argv:
  print('2.1.228');sys.exit(0)
 for line in sys.stdin:
@@ -3721,9 +3721,8 @@ for line in sys.stdin:
  if m.get('type')=='control_request':
   print(json.dumps({'type':'control_response','response':{'subtype':'success','request_id':m['request_id'],'response':{'models':[{'value':'fixture','displayName':'Fixture'}],'commands':[]}}}),flush=True)
  elif m.get('type')=='user':
-  with open(sys.argv[0]+'.asked','a+') as f:
-   f.seek(0); again='never answered' in f.read(); f.write(json.dumps(m)+'\n')
-  if 'never answered' in line and not again:
+  with open(sys.argv[0]+'.asked','a') as f: f.write(json.dumps(m)+'\n')
+  if os.path.exists(sys.argv[0]+'.busy'):
    sys.stdin.read(); sys.exit(0)
   reply='Cloud runtime fixture reply'
   print(json.dumps({'type':'stream_event','event':{'type':'content_block_delta','delta':{'type':'text_delta','text':reply}}}),flush=True)
@@ -4069,7 +4068,7 @@ for line in sys.stdin:
     #[tokio::test]
     #[ignore = "requires isolated PostgreSQL and ZUSE_CLOUD_TEST_GUEST_BIN"]
     async fn rust_cloud_turn_lost_before_the_server_heard_of_it_is_asked_once() {
-        const TEXT: &str = "A turn that is never answered";
+        const TEXT: &str = "Do this once";
         let api = GuestApi::start_with_projections().await;
         let temporary = tempfile::tempdir().unwrap();
         let directory = temporary.path().join("runtime");
@@ -4082,6 +4081,12 @@ for line in sys.stdin:
             .spawn()
             .unwrap();
         api.first_message_done(&log).await;
+        // Stopped as usual, it has its conversation on its disk.
+        stop_guest(&mut child).await;
+        let mut child = guest_command(&api, &directory, &checkout, None, &log)
+            .spawn()
+            .unwrap();
+        drop(api.client().await);
         // A runtime that says so asks its agent only once the server took the
         // start. The released ones before it ask at once.
         let waits: bool = sqlx::query_scalar("SELECT COALESCE(request_config#>'{runtimeBootstrapReceipt,capabilities}' ? $1,false) FROM api_cloud_workspaces WHERE workspace_id='ws-bob'")
@@ -4090,6 +4095,8 @@ for line in sys.stdin:
             .await
             .unwrap();
         let already = usize::from(!waits);
+        let busy = directory.with_extension("agent.busy");
+        std::fs::write(&busy, "").unwrap();
         api.progress_refused.store(true, Ordering::SeqCst);
         api.send("session-bob", "never-heard-of", TEXT).await;
         let given = tokio::time::timeout(Duration::from_secs(20), async {
@@ -4104,6 +4111,7 @@ for line in sys.stdin:
         child.start_kill().unwrap();
         child.wait().await.unwrap();
         assert_eq!(asked_of_agent(&directory, TEXT), already);
+        std::fs::remove_file(busy).unwrap();
         api.progress_refused.store(false, Ordering::SeqCst);
 
         let mut child = guest_command(&api, &directory, &checkout, None, &log)

@@ -216,6 +216,67 @@ async fn the_chat_list_says_which_chat_works_and_when_it_last_did() {
     f.close().await;
 }
 
+/// The chat list says how the last turn that ended did, in the words of the
+/// message's record. A turn that runs again by itself has not ended.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn the_chat_list_says_how_the_last_turn_ended() {
+    let f = idle().await;
+    let store = crate::store::Store::from_pool(f.application.clone());
+    let last = async || {
+        let list = store.workspaces(&access(), None, true).await.unwrap();
+        let row = list.into_iter().find(|row| row["workspaceId"] == WS);
+        row.expect("the computer is listed")["lastTurn"].clone()
+    };
+    let runs = async |id: &str, states: &[E], now: i64| {
+        submit(&f, message(id, "run"), now).await.unwrap();
+        execute(&f.control, &format!("send:{id}"), states, now).await;
+    };
+    use crate::runtime::messages::transitions::{Lost, lost_tx};
+    let lost = async |now: i64| {
+        let mut tx = f.application.begin().await.unwrap();
+        lost_tx(&mut tx, WS, Lost::ProcessGone, now).await.unwrap();
+        tx.commit().await.unwrap();
+    };
+    assert_eq!(last().await, json!({"state":"finished"}), "the first one");
+    let mut now = f.now + 1_000;
+    runs("m1", &[E::Starting, E::Running], now).await;
+    assert_eq!(last().await, json!({"state":"finished"}), "it still runs");
+    let limit = Some("model_capacity");
+    progress(&f, "send:m1", 3, E::Failed, limit, now + 1)
+        .await
+        .unwrap();
+    let failed = json!({"state":"failed","outcomeCode":"model_capacity"});
+    assert_eq!(last().await, failed);
+    now += 1_000;
+    runs("m2", &[E::Starting, E::Running], now).await;
+    lost(now + 1).await;
+    let interrupted = json!({"state":"interrupted","outcomeCode":"runtime_lost"});
+    assert_eq!(last().await, interrupted);
+    now += 1_000;
+    runs("m3", &[E::Starting, E::Running], now).await;
+    progress(&f, "send:m3", 3, E::Cancelled, None, now + 1)
+        .await
+        .unwrap();
+    assert_eq!(last().await, json!({"state":"cancelled"}));
+    // The record of each says the same.
+    let query = zuse_protocol::messages::ReadQuery::default();
+    let reader = access();
+    let read = f.control.message_records(WS, &reader, SESSION, &query);
+    let mut told = vec![];
+    for record in read.await.unwrap().records {
+        if ["m1", "m2", "m3"].contains(&record.message_id.as_str()) {
+            let mut turn = json!({"state":record.state});
+            if let Some(code) = record.outcome_code {
+                turn["outcomeCode"] = json!(code);
+            }
+            told.push(turn);
+        }
+    }
+    assert_eq!(told, [failed, interrupted, json!({"state":"cancelled"})]);
+    f.close().await;
+}
+
 /// A refused message has no record, but it has a row: its refusal carries
 /// the reference that finds it, and the row says why.
 #[tokio::test]
