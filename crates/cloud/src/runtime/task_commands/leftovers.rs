@@ -20,6 +20,9 @@ pub(in crate::runtime) const OLD_ATTEMPT: &str = "NOT EXISTS(SELECT 1 FROM zuse_
 pub(in crate::runtime) const OLD_MESSAGE: &str =
     "q.state='queued' AND q.attempt<=1 AND q.origin IS NULL";
 
+/// The fingerprint of an attempt that has no command: its message only waited.
+pub(in crate::runtime) const NEVER_SENT: &str = "never-sent";
+
 /// A stored message that waits since too long ago. One a person asked for
 /// again has its time from then.
 pub(in crate::runtime) fn waited_too_long(message: &Value, now: i64) -> bool {
@@ -133,7 +136,7 @@ impl RuntimeControl {
                 command: &command,
                 session,
                 message: Some(message_id),
-                fingerprint: "never-sent",
+                fingerprint: NEVER_SENT,
                 presentation,
                 now: message["created_at"].as_i64().unwrap_or(now),
             },
