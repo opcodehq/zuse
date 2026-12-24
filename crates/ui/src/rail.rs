@@ -57,6 +57,7 @@ fn user_text(entry: &SessionMessageEntry) -> String {
 /// A prompt wins over anything attached to it. A send with no prompt names
 /// the annotation, comment and attachment pills instead of the raw markup.
 pub fn rail_prompt_label(content: &str) -> String {
+    let content = zuse_protocol::presentation::intern_threads::without_delegation_header(content);
     let (text, badges) = crate::badges::split(content);
     let parsed = crate::attachments::parse_user_message_images(&text);
     let prompt = parsed.text.trim();

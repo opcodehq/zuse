@@ -17,6 +17,7 @@
 use super::*;
 use crate::composer::draft_disk;
 use crate::composer::tray::{TrayPill, TrayTone, tray_text_action};
+use crate::state::{FailedNote, MessageNote};
 use crate::submit::{Message, Settings, Taken, refusal_text};
 use crate::turn_activity::cloud::held_needs_notice;
 use futures::channel::oneshot;
@@ -279,7 +280,7 @@ impl Composer {
         if !alone {
             self.input.update(cx, |input, cx| input.set_text("", cx));
         }
-        let shown = take.prompt();
+        let shown = with_pictures(&take.prompt(), take.files(), intent_of(kind));
         self.deliver(Route::Cloud(target), message, take, shown, ahead, cx);
         true
     }
@@ -383,29 +384,12 @@ impl Composer {
             self.input.update(cx, |input, cx| input.set_text("", cx));
             (prompt, take)
         };
-        // In the chat with its pictures, from what is staged here.
-        let shown = if intent != Intent::Queue {
-            let devices = {
-                let state = self.state.read(cx);
-                let host = state.selected_chat_row().map(|row| row.device_id.clone());
-                [host, state.local_device_id.clone()]
-            };
-            let path = |file: &StagedAttachment| format!("pending/{}/{}", file.id, file.name);
-            for (device, file) in devices
-                .iter()
-                .flatten()
-                .flat_map(|device| staged.iter().map(move |file| (device, file)))
-            {
-                crate::attachments::seed_staged(device, &path(file), file);
-            }
-            let paths: Vec<String> = staged.iter().map(path).collect();
+        let shown = with_pictures(&prompt, &staged, intent);
+        if intent != Intent::Queue {
             self.state.update(cx, |state, _| {
                 state.begin_pending_send(&chat, &id, chrono::Utc::now())
             });
-            crate::attachments::with_attachments(&prompt, &paths)
-        } else {
-            prompt.clone()
-        };
+        }
         let message = Message {
             id,
             chat,
@@ -449,12 +433,14 @@ impl Composer {
         let files = take.files().iter();
         let files = files.map(|file| format!("pending/{}/{}", file.id, file.name));
         let files = queued.then(|| files.collect());
+        crate::attachments::keep_sent(&message.id, take.files());
         self.show(&message.chat, &message.id, &shown, files, cx);
         self.failure = None;
         self.cloud
             .sending
             .handing
             .push((message.id.clone(), queued));
+        self.note_messages(cx);
         let (saved, next) = oneshot::channel::<()>();
         let earlier = self.cloud.sending.last.replace(next);
         let origin = self.origin();
@@ -509,6 +495,7 @@ impl Composer {
                 if let Some(sending) = sending {
                     sending.handing.retain(|(id, _)| *id != message.id);
                 }
+                this.note_messages(cx);
                 match result {
                     Ok(_) => this.saved(&route, &message, cx),
                     // It never left this window: the draft has it again.
@@ -742,18 +729,6 @@ impl Composer {
                 }
             });
         }
-        // Said under each message that ran on the chat's settings instead.
-        let kept = sending
-            .records
-            .iter()
-            .filter(|it| it.settings_kept.is_some());
-        let kept: HashSet<String> = kept.map(|it| it.message_id.clone()).collect();
-        self.state.update(cx, |state, cx| {
-            if state.settings_kept != kept {
-                state.settings_kept = kept;
-                cx.notify();
-            }
-        });
         // What left the outbox since the last read.
         for row in &before {
             let id = &row.submit.message_id;
@@ -780,6 +755,7 @@ impl Composer {
         }
         // The queue lists what the records say waits.
         self.show_waiting(&chat, cx);
+        self.note_messages(cx);
         if let Some(admitted) = &self.cloud.admitted_native {
             let recorded = |record: &MessageRecord| record.message_id == *admitted;
             if self.cloud.sending.records.iter().any(recorded) {
@@ -905,7 +881,7 @@ impl Composer {
     }
 
     /// Every message that ended badly and nobody acted on, oldest first. A
-    /// newer message never hides one.
+    /// newer message never hides one: see [`Self::cloud_notice`].
     fn cloud_notices(&self) -> Vec<&MessageRecord> {
         let sending = &self.cloud.sending;
         let mut open: Vec<&MessageRecord> = sending
@@ -923,32 +899,100 @@ impl Composer {
     }
     #[cfg(all(test, feature = "release-gate"))]
     pub(in crate::composer) fn cloud_outcome_title(&self) -> Option<&'static str> {
-        self.cloud_notices()
-            .first()
+        self.cloud_notice()
             .map(|record| notice_wording(record).title)
     }
-    /// A message that failed, or that its computer lost part way, once
-    /// nothing will retry it by itself: why, with Retry and Dismiss. It
+    /// The open notice over the composer: the newest message's own. Once a
+    /// newer message was sent, an older one's is under that message instead
+    /// ([`Self::note_messages`]) and never comes back here.
+    fn cloud_notice(&self) -> Option<&MessageRecord> {
+        let sending = &self.cloud.sending;
+        // A message on its way is newer than every record.
+        if sending.handing.iter().any(|(_, queued)| !queued)
+            || sending
+                .rows
+                .iter()
+                .any(|row| row.state == RowState::Sending && row.submit.intent != Intent::Queue)
+        {
+            return None;
+        }
+        let sent = sending.records.iter();
+        let newest = sent
+            .filter(|record| !crate::turn_activity::cloud::queued(record))
+            .max_by_key(|record| record.accepted_at)?;
+        let open = self.cloud_notices().into_iter();
+        open.rev()
+            .find(|record| record.accepted_at == newest.accepted_at)
+    }
+    /// Say under each sent message what its record says of it: that it ran
+    /// on the chat's own settings, or that it ended badly.
+    pub(in crate::composer) fn note_messages(&self, cx: &mut Context<Self>) {
+        let over_composer = self.cloud_notice().map(|record| &record.message_id);
+        let mut notes: HashMap<String, MessageNote> = HashMap::new();
+        let records = self.cloud.sending.records.iter();
+        for record in records.filter(|record| record.settings_kept.is_some()) {
+            let note = notes.entry(record.message_id.clone()).or_default();
+            note.settings_kept = true;
+        }
+        let mut unseen = Vec::new();
+        for record in self.cloud_notices() {
+            let id = &record.message_id;
+            if Some(id) == over_composer {
+                continue;
+            }
+            let title = notice_wording(record).title;
+            notes.entry(id.clone()).or_default().failed = Some(FailedNote {
+                said: format!("{title}.{}", outcome_tail(record)),
+                can_retry: record.can_retry,
+            });
+            // A computer that never ran it may not have written it down.
+            if record.started_at.is_none() {
+                unseen.push(record);
+            }
+        }
+        self.state.update(cx, |state, cx| {
+            let mut changed = state.message_notes != notes;
+            state.message_notes = notes;
+            for record in unseen {
+                let (chat, id) = (&record.session_id, &record.message_id);
+                if state.misses_message(chat, id, record.accepted_at) {
+                    let text = record.input.text.clone();
+                    let part = format!("text:{id}");
+                    let echo = state.user_echo(id, part, text, record.accepted_at);
+                    state.push_echo(chat, echo);
+                    changed = true;
+                }
+            }
+            if changed {
+                cx.notify();
+            }
+        });
+    }
+    /// Retry under an older message that ended badly.
+    pub(crate) fn retry_message(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.act_on_outcome(id, Verb::Retry, cx);
+    }
+    /// The newest message, when it failed or its computer lost it part way
+    /// and nothing will retry it by itself: why, with Retry and Dismiss. It
     /// never blocks another message.
-    pub(in crate::composer) fn cloud_outcome_rows(
+    pub(in crate::composer) fn cloud_outcome_row(
         &self,
         theme: &Theme,
         cx: &mut Context<Self>,
-    ) -> Vec<TrayPill> {
+    ) -> Option<TrayPill> {
         if self.cloud.sending.acting
             || self.run_live(cx)
             || super::super::tray::latest_transcript_error(&self.state.read(cx).transcript)
                 .is_some()
         {
-            return Vec::new();
+            return None;
         }
         let watch = self.cloud.sending.watch.as_ref();
         let workspace = watch.map(|(of, _)| of.workspace_id.clone());
-        let rows = self.cloud_notices().into_iter().map(|record| {
+        self.cloud_notice().map(|record| {
             let id = &record.message_id;
             let Wording { title, next } = notice_wording(record);
-            let code = record.outcome_code.as_deref().unwrap_or("interrupted");
-            let tail = zuse_message_trace::reference::suffix(code, id);
+            let tail = outcome_tail(record);
             let said = format!("{title}. {next}{tail}");
             let pill = TrayPill::new(format!("cloud-message-outcome-{id}"), title)
                 .subtitle(format!("{next}{tail}"))
@@ -976,8 +1020,7 @@ impl Composer {
                     .debug_selector(|| "copy-cloud-message-diagnostics".into())
                     .on_click(move |_, _, cx| crate::diagnostics::copy(about.clone(), cx)),
             )
-        });
-        rows.collect()
+        })
     }
     /// The oldest message the server holds for something that does not
     /// clear by itself, and what a person reads of it: why, the reason's
@@ -1133,6 +1176,7 @@ impl Composer {
                 match result {
                     Ok(_) => {
                         sending.settled.insert((id.clone(), record.attempt));
+                        this.note_messages(cx);
                         cx.emit(ComposerEvent::CloudLaunchChanged);
                     }
                     Err(error) => {
@@ -1171,6 +1215,26 @@ fn copy_action(
         .on_click(move |_, _, cx| {
             cx.write_to_clipboard(gpui::ClipboardItem::new_string(said.clone()));
         })
+}
+
+/// A message as its chat shows it while it is on its way: with its files,
+/// from what is staged here. A queue row lists its files beside the text.
+fn with_pictures(prompt: &str, staged: &[StagedAttachment], intent: Intent) -> String {
+    if intent == Intent::Queue {
+        return prompt.to_owned();
+    }
+    let path = |file: &StagedAttachment| format!("pending/{}/{}", file.id, file.name);
+    for file in staged {
+        crate::attachments::seed_staged(crate::attachments::SENT_HERE, &path(file), file);
+    }
+    let paths: Vec<String> = staged.iter().map(path).collect();
+    crate::attachments::with_attachments(prompt, &paths)
+}
+
+/// The code and the reference of a message that ended badly.
+fn outcome_tail(record: &MessageRecord) -> String {
+    let code = record.outcome_code.as_deref().unwrap_or("interrupted");
+    zuse_message_trace::reference::suffix(code, &record.message_id)
 }
 
 fn notice_wording(record: &MessageRecord) -> Wording {

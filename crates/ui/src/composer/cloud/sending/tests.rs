@@ -152,6 +152,139 @@ fn an_interrupted_message_keeps_its_retry_behind_a_newer_message(cx: &mut gpui::
     assert_eq!(act["params"]["act"], json!({"verb":"retry"}));
 }
 
+/// A failure is over the composer only while its message is the newest: the
+/// next one moves it under its own message, and it stays there when that one
+/// finishes.
+#[gpui::test]
+fn a_failure_goes_under_its_message_once_a_newer_one_was_sent(cx: &mut gpui::TestAppContext) {
+    let mut chat = Chat::new(cx);
+    let bar = |chat: &Chat, cx: &mut gpui::TestAppContext| {
+        chat.composer.update(cx, |c, _| {
+            c.cloud_notice().map(|record| record.message_id.clone())
+        })
+    };
+    let under = |chat: &Chat, cx: &mut gpui::TestAppContext| -> Vec<(String, bool)> {
+        chat.state.read_with(cx, |state, _| {
+            let notes = state.message_notes.iter();
+            notes
+                .filter_map(|(id, note)| Some((id.clone(), note.failed.as_ref()?.can_retry)))
+                .collect()
+        })
+    };
+    let mut ran = failed("m1", 1);
+    ran["startedAt"] = json!(1);
+    let later = |id: &str, state: &str, at: i64| {
+        json!({"messageId":id,"sessionId":"session","state":state,"attempt":1,"revision":at,
+            "acceptedAt":at,"input":{"text":id}})
+    };
+    chat.records = vec![ran.clone()];
+    chat.say(cx);
+    assert_eq!(bar(&chat, cx).as_deref(), Some("m1"));
+    assert_eq!(under(&chat, cx), []);
+    // One that waits in the queue has not come after it yet.
+    let mut waiting = later("queued", "held", 2);
+    waiting["intent"] = json!("queue");
+    waiting["position"] = json!(1);
+    chat.records = vec![ran.clone(), waiting];
+    chat.say(cx);
+    assert_eq!(bar(&chat, cx).as_deref(), Some("m1"));
+    let below = [("m1".to_owned(), true)];
+    for state in ["started", "finished"] {
+        chat.records = vec![ran.clone(), later("m2", state, 2)];
+        chat.say(cx);
+        assert_eq!(bar(&chat, cx), None, "{state}");
+        assert_eq!(under(&chat, cx), below, "{state}");
+    }
+    chat.records.push(later("m3", "finished", 3));
+    chat.say(cx);
+    assert_eq!(bar(&chat, cx), None);
+    assert_eq!(under(&chat, cx), below);
+    // Retried there, the note is gone at once.
+    chat.composer.update(cx, |c, cx| c.retry_message("m1", cx));
+    let act = chat.asked(methods::ACT_ON_MESSAGE, cx);
+    assert_eq!(act["params"]["messageId"], "m1");
+    let receipt = json!({"messageId":"m1","state":"accepted","attempt":2,"revision":7});
+    chat.answer(&act, json!({ "receipt": receipt }), cx);
+    assert_eq!(under(&chat, cx), []);
+}
+
+/// A message that never ran and that the computer did not write down still
+/// has its words in the chat, so its note has a place. One that may be on an
+/// older page is not shown again.
+#[gpui::test]
+fn a_failed_message_the_chat_does_not_have_is_shown(cx: &mut gpui::TestAppContext) {
+    for (oldest, shown) in [
+        (0, vec![("m1".to_owned(), "Run the tests".to_owned())]),
+        (5, vec![]),
+    ] {
+        let mut chat = Chat::new(cx);
+        chat.state.update(cx, |state, _| {
+            let mut entry = state.user_echo("m2", "text:m2".into(), "Later".into(), oldest);
+            entry.status = Some(zuse_doc::MessageStatus::Complete);
+            state.apply_transcript(vec![entry]);
+        });
+        let mut done = failed("m2", 1);
+        done["state"] = json!("finished");
+        done["noticeOpen"] = json!(false);
+        done["acceptedAt"] = json!(9);
+        chat.records = vec![failed("m1", 1), done];
+        chat.say(cx);
+        assert_eq!(chat.echoed(cx), shown);
+    }
+}
+
+/// A picture sent to a sleeping computer is in the message at once, and it
+/// stays when the saved history names the file by where the computer keeps
+/// it: that computer is not connected, the picture is here.
+#[gpui::test]
+fn a_picture_sent_to_a_sleeping_computer_is_in_its_message(cx: &mut gpui::TestAppContext) {
+    use crate::attachments::{AttachmentSnapshot, SENT_HERE, stage_png_bytes};
+    let picture = |name: &str, side: u32| {
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::new_rgb8(side, side)
+            .write_to(&mut bytes, image::ImageFormat::Png)
+            .unwrap();
+        stage_png_bytes(name.to_owned(), bytes.into_inner())
+    };
+    let shown = |path: &str| match crate::attachments::attachment_snapshot(SENT_HERE, path) {
+        AttachmentSnapshot::Loaded(image) => Some(image.image.id),
+        _ => None,
+    };
+    let mut chat = Chat::new(cx);
+    // Two pasted pictures often have one name.
+    let staged = [picture("My shot.png", 3), picture("My shot.png", 4)];
+    let ids = staged.clone().map(|file| file.image().unwrap().id);
+    chat.composer.update(cx, |c, cx| {
+        let key = c.current_key.clone();
+        c.drafts.stage(&key, staged.to_vec(), None);
+        cx.notify();
+    });
+    chat.send("Look at this", false, cx);
+    let echoed = chat.echoed(cx);
+    let [(id, text)] = &echoed[..] else {
+        panic!("one message: {echoed:?}")
+    };
+    let sent = crate::attachments::parse_user_message_images(text);
+    assert!(sent.text.contains("Look at this"));
+    let paths: Vec<_> = sent
+        .attachments
+        .iter()
+        .map(|att| att.path.clone())
+        .collect();
+    assert_eq!(paths.len(), 2);
+    assert_eq!([shown(&paths[0]), shown(&paths[1])], ids.map(Some));
+    // What the computer calls them.
+    let there = [
+        "/data/cloud-assets/a1/My_shot.png",
+        "/data/cloud-assets/b2/My_shot.jpg",
+    ];
+    assert_eq!(shown(there[0]), None);
+    crate::attachments::show_sent("another-message", &there);
+    assert_eq!(shown(there[0]), None);
+    crate::attachments::show_sent(id, &there);
+    assert_eq!([shown(there[0]), shown(there[1])], ids.map(Some));
+}
+
 /// "Didn't go through" is only for a message that never ran. A turn that
 /// started and then failed says the turn failed, with its code.
 #[gpui::test]
@@ -1258,8 +1391,12 @@ fn a_model_the_chat_did_not_take_is_said_under_the_message_and_left(cx: &mut gpu
     assert_eq!(picked(&chat, cx).as_deref(), Some("gpt-6.1-sol"));
     let said = chat
         .state
-        .read_with(cx, |state, _| state.settings_kept.clone());
-    assert_eq!(said, HashSet::from([id]));
+        .read_with(cx, |state, _| state.message_notes.clone());
+    let kept = crate::state::MessageNote {
+        settings_kept: true,
+        failed: None,
+    };
+    assert_eq!(said, HashMap::from([(id, kept)]));
     chat.composer
         .update(cx, |c, _| assert!(c.cloud_notices().is_empty()));
     assert_eq!(chat.failure(cx), None);

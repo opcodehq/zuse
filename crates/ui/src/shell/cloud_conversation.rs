@@ -142,8 +142,8 @@ fn latest_message_answered(transcript: &[zuse_model::SessionMessageEntry]) -> bo
 }
 
 /// The latest message has its outcome on screen: a reply, or the error its
-/// run ended with. A run that failed is not waiting for its computer, so no
-/// "Waiting for computer…" shows under its error.
+/// run ended with. A run that failed is over, so no thinking line shows under
+/// its error.
 fn latest_message_settled(transcript: &[zuse_model::SessionMessageEntry]) -> bool {
     if latest_message_answered(transcript) {
         return true;
@@ -428,6 +428,10 @@ impl CloudConversation {
                 crate::transcript::TranscriptEvent::FocusRefusedDraft => {
                     this.composer
                         .update(cx, |composer, cx| composer.focus_cloud_draft(cx));
+                }
+                crate::transcript::TranscriptEvent::RetryMessage(id) => {
+                    this.composer
+                        .update(cx, |composer, cx| composer.retry_message(id, cx));
                 }
                 _ => {}
             }),
@@ -2238,7 +2242,9 @@ impl ChatSurface {
                                         div()
                                             .text_size(crate::typography::text_xs())
                                             .text_color(theme.text_muted)
-                                            .child("Waiting for computer…"),
+                                            .child(crate::transcript::working_word(
+                                                false, false, 0, None, 0,
+                                            )),
                                     ),
                             )
                         }),
@@ -2405,7 +2411,7 @@ mod tests {
     use gpui::{AppContext, TestAppContext};
 
     /// Owner screenshot, prod 2026-12-17 11:46Z: "Run failed" with Retry,
-    /// and "Waiting for computer…" still under it. A message whose run ended
+    /// and the working line still under it. A message whose run ended
     /// with an error is settled; only a reply counts as the gate's answer.
     #[test]
     fn a_failed_run_settles_its_message_without_a_reply() {

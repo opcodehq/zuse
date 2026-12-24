@@ -575,7 +575,9 @@ fn sent_message_entries(transcript: &[SessionMessageEntry]) -> Vec<editing::Reca
                 .join("\n\n");
             let parsed = attachments::parse_user_message_images(&raw);
             let (body, _) = crate::badges::split(&parsed.text);
-            let text = zuse_protocol::attachment_mentions::attachment_mention_prompt(&body);
+            let body =
+                zuse_protocol::presentation::intern_threads::without_delegation_header(&body);
+            let text = zuse_protocol::attachment_mentions::attachment_mention_prompt(body);
             (!text.trim().is_empty()).then_some(editing::RecallEntry {
                 at: entry.created_at,
                 text,
@@ -7785,6 +7787,7 @@ impl Composer {
             this.on_state_changed(cx);
             this.purge_vanished_chats(cx);
             this.sync_draft_disk(cx);
+            this.note_messages(cx);
         });
         let context_usage = cx.subscribe(
             &state,

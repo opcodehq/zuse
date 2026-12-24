@@ -6147,7 +6147,11 @@ impl ChatSurface {
             TranscriptEvent::UiBlockPlugin(action) => {
                 self.run_ui_block_plugin_action(action.clone(), cx)
             }
-            TranscriptEvent::LoadEarlierHistory | TranscriptEvent::FocusRefusedDraft => {}
+            // Only a cloud conversation has records that offer it, and it
+            // answers these itself.
+            TranscriptEvent::LoadEarlierHistory
+            | TranscriptEvent::FocusRefusedDraft
+            | TranscriptEvent::RetryMessage(_) => {}
         }
     }
 

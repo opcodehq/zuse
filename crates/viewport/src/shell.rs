@@ -909,6 +909,7 @@ impl WorkspaceView {
                                     text.as_str()
                                 };
                                 Some(if user {
+                                    let text = zuse_protocol::presentation::intern_threads::delegated_message(text);
                                     let attribution = zuse_protocol::presentation::intern_message::parse_display(text).or_else(|| source.and_then(|s| crate::intern_issues::visible_sender(Some(s.sender()), cx)).map(|sender| (sender, text)));
                                     let parsed = zuse_protocol::message_attachments::parse(attribution.as_ref().map(|(_, body)| *body).unwrap_or(text));
                                     if let Some((sender, body)) = attribution.as_ref().filter(|(s, _)| s.activity) {

@@ -4,20 +4,22 @@
 //!
 //! ```text
 //! record            the agent's side says
-//! delivered         Starting agent turn…   (busy)
-//! started           Agent working…         (busy)
+//! accepted          thinking, as in any chat
+//! delivered         thinking
+//! started           thinking, with the turn's timer
 //! started, waiting  Agent needs your input
-//! accepted          Waiting for agent…     (busy)
-//! held, intent run  Waiting for agent…     (busy) while what it waits for
-//!                   clears by itself (its computer wakes, updates, …);
-//!                   nothing when a person has to act: its notice says why
+//! held, intent run  thinking while what it waits for clears by itself (its
+//!                   computer wakes, updates, …); nothing when a person has
+//!                   to act: its notice says why
 //! intent queue      nothing: it waits in the queue
 //! any ended state   nothing: one that ended badly has its own row
 //! ```
 //!
 //! Where a message waits is the record's `intent`, the server's placement:
 //! `queue` is a row of the queue, `run` is about to run and shows only as
-//! the working line, however long its computer takes.
+//! the working line, however long its computer takes. The line never says
+//! what the computer does: one that starts or sleeps is not a person's
+//! concern, and one that can't start is a failure with its code.
 use gpui::SharedString;
 use zuse_message_trace::code::{Class, lookup};
 use zuse_model::SessionMessageEntry;
@@ -30,8 +32,8 @@ use crate::state::Indicator;
 pub(crate) const NEEDS_INPUT: &str = "Agent needs your input";
 /// The label of a turn the agent is working on.
 pub(crate) const WORKING: &str = "Agent working…";
-/// The line while the computer starts under a message it hasn't answered.
-const WAITING_FOR_COMPUTER: &str = "Waiting for computer…";
+/// The label of a message this device has not handed to the server yet.
+pub(crate) const SENDING: &str = "Sending message…";
 
 /// Whether `record` waits as a row of the queue: the server placed it there
 /// and still takes Edit, Move, Send next and Remove for it.
@@ -57,6 +59,8 @@ pub(crate) fn held_needs_notice(reason: &str) -> bool {
 pub(crate) struct Report {
     pub label: String,
     pub busy: bool,
+    /// When the turn started (ms), once the server's record says so.
+    pub since: Option<i64>,
 }
 
 /// What a cloud chat's sources say right now.
@@ -97,9 +101,7 @@ pub(crate) fn activity(facts: &Facts, computer_starting: bool) -> TurnActivity {
         line if facts.local.indicator == Indicator::Working => line,
         line => {
             let agent = strongest([outbox(facts), command, session(facts.local.indicator)]);
-            stage(agent.as_ref(), computer_starting)
-                .map(Line::Stage)
-                .unwrap_or(line)
+            thinking(agent.as_ref(), computer_starting).unwrap_or(line)
         }
     };
     TurnActivity { line, turn }
@@ -127,6 +129,7 @@ fn outbox(facts: &Facts) -> Option<Report> {
     facts.outbox.map(|label| Report {
         label: label.into(),
         busy: true,
+        since: None,
     })
 }
 
@@ -135,23 +138,31 @@ fn session(indicator: Indicator) -> Option<Report> {
         Indicator::Working => Some(Report {
             label: WORKING.into(),
             busy: true,
+            since: None,
         }),
         Indicator::AwaitingInput => Some(Report {
             label: NEEDS_INPUT.into(),
             busy: false,
+            since: None,
         }),
         _ => None,
     }
 }
 
-/// The stage the line shows when the live session isn't working.
-fn stage(agent: Option<&Report>, computer_starting: bool) -> Option<SharedString> {
-    if computer_starting {
-        return Some(WAITING_FOR_COMPUTER.into());
+/// The line when the live session isn't working: the thinking line every
+/// chat shows, from the moment the message is sent.
+fn thinking(agent: Option<&Report>, computer_starting: bool) -> Option<Line> {
+    let agent = agent.filter(|agent| agent.busy);
+    match agent {
+        Some(agent) if agent.label == SENDING => Some(Line::Stage(SharedString::from(SENDING))),
+        None if !computer_starting => None,
+        agent => Some(Line::Working {
+            since: agent
+                .and_then(|agent| agent.since)
+                .and_then(chrono::DateTime::from_timestamp_millis),
+            notice: None,
+        }),
     }
-    agent
-        .filter(|agent| agent.busy)
-        .map(|agent| agent.label.clone().into())
 }
 
 /// What the server's records say the agent does about the newest message.
@@ -190,6 +201,7 @@ pub(crate) fn command(
     Some(Report {
         label: label.into(),
         busy,
+        since: record.started_at.filter(|_| record.state == Started),
     })
 }
 /// Whether the agent's turn for `message` has ended in the transcript: an
@@ -244,6 +256,11 @@ mod tests {
     use super::*;
     use serde_json::json;
     use zuse_model::{MessagePart, MessageRole, MessageStatus};
+
+    const THINKING: Line = Line::Working {
+        since: None,
+        notice: None,
+    };
 
     fn message(
         id: &str,
@@ -310,11 +327,11 @@ mod tests {
         lost.notice_open = true;
         let stale = [lost.clone()];
         let mut chat = facts(&stale, &[]);
-        chat.outbox = Some("Sending message…");
+        chat.outbox = Some(SENDING);
         assert_eq!(
             activity(&chat, false),
             TurnActivity {
-                line: Line::Stage("Sending message…".into()),
+                line: Line::Stage(SENDING.into()),
                 turn: Turn::Sending,
             }
         );
@@ -322,9 +339,36 @@ mod tests {
             lost,
             record("next-message", "you are stuck?", MessageState::Accepted, 2),
         ];
+        assert_eq!(activity(&facts(&next, &[]), false).line, THINKING);
+    }
+
+    /// The owner's rule: a computer that starts or sleeps shows nothing, only
+    /// that the agent thinks. The same line from the moment the message left
+    /// this device until its turn runs.
+    #[test]
+    fn a_starting_computer_shows_only_that_the_agent_thinks() {
+        assert_eq!(activity(&facts(&[], &[]), true).line, THINKING);
+        let mut admitted = facts(&[], &[]);
+        admitted.outbox = Some("Waiting for agent…");
+        assert_eq!(activity(&admitted, true).line, THINKING);
+        for state in [MessageState::Accepted, MessageState::Delivered] {
+            let records = [record("m", "hi", state, 1)];
+            for starting in [true, false] {
+                assert_eq!(activity(&facts(&records, &[]), starting).line, THINKING);
+            }
+        }
+        let mut held = record("m", "hi", MessageState::Held, 1);
+        held.held_reason = Some(held::COMPUTER_ASLEEP.into());
+        assert_eq!(activity(&facts(&[held], &[]), false).line, THINKING);
+        // Its turn runs: the timer starts with it.
+        let mut runs = record("m", "hi", MessageState::Started, 1);
+        runs.started_at = Some(5_000);
         assert_eq!(
-            activity(&facts(&next, &[]), false).line,
-            Line::Stage("Waiting for agent…".into())
+            activity(&facts(&[runs], &[]), true).line,
+            Line::Working {
+                since: chrono::DateTime::from_timestamp_millis(5_000),
+                notice: None,
+            }
         );
     }
 
@@ -361,7 +405,7 @@ mod tests {
         assert_eq!(
             activity(&facts(&one(MessageState::Started), &[]), false),
             TurnActivity {
-                line: Line::Stage(WORKING.into()),
+                line: THINKING,
                 turn: Turn::Running,
             }
         );
@@ -422,7 +466,7 @@ mod tests {
                 assert_eq!(
                     activity(&facts(&records, &[]), false),
                     TurnActivity {
-                        line: Line::Stage("Waiting for agent…".into()),
+                        line: THINKING,
                         turn: Turn::Running,
                     },
                     "{reason} {position:?}"
@@ -509,7 +553,7 @@ mod tests {
         assert_eq!(
             activity(&facts(&records, &transcript), false),
             TurnActivity {
-                line: Line::Stage(WORKING.into()),
+                line: THINKING,
                 turn: Turn::Running,
             }
         );

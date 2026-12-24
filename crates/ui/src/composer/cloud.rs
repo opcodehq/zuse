@@ -16,7 +16,6 @@ const STILL_OPENING: &str =
 #[derive(Default)]
 pub(super) struct Launch {
     pub task: Option<Task<()>>,
-    pub message: Option<String>,
     cached: Option<bool>,
     owner: Option<String>,
     organization: Option<String>,
@@ -84,7 +83,6 @@ impl Launch {
     pub(super) fn take_launch(&mut self) -> Launch {
         Launch {
             task: self.task.take(),
-            message: self.message.take(),
             request: self.request.take(),
             accepted: self.accepted.take(),
             launch_take: self.launch_take.take(),
@@ -98,7 +96,6 @@ impl Launch {
     }
     pub(super) fn put_launch(&mut self, launch: Launch) {
         self.task = launch.task;
-        self.message = launch.message;
         self.request = launch.request;
         self.accepted = launch.accepted;
         self.launch_take = launch.launch_take;
@@ -118,14 +115,6 @@ pub(crate) struct CloudLaunchSummary {
     pub workspace: Option<String>,
     pub failed: bool,
     pub started_at: Option<std::time::Instant>,
-}
-/// A computer stage as the short status line shows it.
-fn short_stage(message: &str) -> &str {
-    match message {
-        "Starting computer" | "Starting computer…" => "Starting computer…",
-        "Preparing cloud computer…" => "Preparing computer…",
-        other => other,
-    }
 }
 /// Tries to archive a computer whose new chat was deleted or removed.
 const ARCHIVE_ATTEMPTS: u32 = 5;
@@ -669,23 +658,15 @@ impl Composer {
                 ),
         )
     }
-    /// The new chat's status line: its stage while it is created, or why it
-    /// stopped. `busy` spins.
+    /// The new chat's status line: its files going up, or why it stopped.
+    /// Its computer starting is not said, the chat only thinks. `busy` spins.
     pub(super) fn cloud_creation_activity(&self, cx: &App) -> Option<(String, bool)> {
         if self.cloud.request.is_none() || self.state.read(cx).selected_chat.is_some() {
             return None;
         }
         if self.cloud.task.is_some() {
-            if let Some(upload) = &self.cloud.upload {
-                return Some((upload.label(), true));
-            }
-            let label = self
-                .cloud
-                .message
-                .as_deref()
-                .map(short_stage)
-                .unwrap_or("Starting computer…");
-            return Some((label.to_owned(), true));
+            let upload = self.cloud.upload.as_ref();
+            return upload.map(|upload| (upload.label(), true));
         }
         let failure = self
             .failure
@@ -710,7 +691,7 @@ impl Composer {
     /// The stage of a message still on its way to the agent.
     pub(crate) fn cloud_activity(&self) -> Option<&str> {
         if self.cloud.sending.sending() {
-            return Some("Sending message…");
+            return Some(turn_activity::cloud::SENDING);
         }
         self.cloud
             .admitted_native
@@ -1146,14 +1127,6 @@ impl Composer {
         let hold = request["pendingAttachments"]
             .as_array()
             .is_some_and(|files| !files.is_empty());
-        self.cloud.message = Some(
-            if staged.is_empty() || hold {
-                "Starting computer"
-            } else {
-                "Uploading attachments…"
-            }
-            .into(),
-        );
         if let Some(upload) = self.cloud.upload.as_mut() {
             upload.failed = None;
         }
@@ -1355,7 +1328,6 @@ impl Composer {
                 .update(cx, |this, cx| {
                     this.on_profile_launch(profile_epoch, &key, cx, |this, cx| {
                         this.cloud.accepted = Some(workspace);
-                        this.cloud.message = Some("Starting computer".into());
                         cx.emit(ComposerEvent::CloudLaunchChanged);
                         cx.notify();
                     })
@@ -1435,15 +1407,7 @@ impl Composer {
                     });
                     return;
                 }
-                if this
-                    .update(cx, |this, cx| {
-                        this.on_profile_launch(profile_epoch, &key, cx, |this, cx| {
-                            this.cloud.message = value["message"].as_str().map(str::to_owned);
-                            cx.notify();
-                        })
-                    })
-                    .is_err()
-                {
+                if this.upgrade().is_none() {
                     return;
                 }
             }
@@ -1475,7 +1439,6 @@ impl Composer {
         self.cloud.upload = None;
         self.cloud.launch_take = None;
         self.cloud.task = None;
-        self.cloud.message = None;
         self.cloud.failure = None;
         if !self.parked_launch_run {
             self.pickers
@@ -1624,7 +1587,6 @@ impl Composer {
         };
         let accepted = self.cloud.accepted.take();
         self.cloud.task = None;
-        self.cloud.message = None;
         self.cloud.failure = None;
         self.cloud.upload = None;
         let take = self.take_launch_draft(&request);
@@ -1742,7 +1704,6 @@ impl Composer {
                 }
             }
             self.cloud.task = None;
-            self.cloud.message = None;
             self.pickers
                 .update(cx, |pickers, cx| pickers.finish_cloud_launch(cx));
             self.failure = Some(format!("Draft saved · not queued. {message}").into());
@@ -1813,7 +1774,6 @@ impl Composer {
     }
     pub(super) fn cloud_failure(&mut self, message: String, cx: &mut Context<Self>) {
         self.cloud.task = None;
-        self.cloud.message = None;
         self.failure = Some(message.into());
         // A new chat's failure stays on its own tab.
         self.failure_key = self

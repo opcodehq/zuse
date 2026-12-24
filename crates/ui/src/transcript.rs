@@ -1730,6 +1730,8 @@ fn intern_full_prompt(
     source: Option<&zuse_protocol::slack::MessageSource>,
     raw: &str,
 ) -> Option<SharedString> {
+    use zuse_protocol::presentation::{intern_message, intern_threads};
+    let raw = intern_message::without_header(intern_threads::delegated_message(raw));
     match source {
         Some(
             source @ (zuse_protocol::slack::MessageSource::Intern { typed: false, .. }
@@ -1829,10 +1831,13 @@ pub fn rows_for_entry(
         // Lifted before the mention projection, so a comment body's own
         // Markdown never lands in the bubble.
         let (body, badges) = crate::badges::split(&parsed.text);
-        let (sender, body) = match zuse_protocol::presentation::intern_message::parse_display(&body)
+        // What the thread's agent reads of where its task came from is not
+        // for people: the task shows, under the Intern that gave it.
+        let body = zuse_protocol::presentation::intern_threads::delegated_message(&body);
+        let (sender, body) = match zuse_protocol::presentation::intern_message::parse_display(body)
         {
             Some((sender, body)) => (Some(sender), body.to_owned()),
-            None => (None, agent_message_display(&body)),
+            None => (None, agent_message_display(body)),
         };
         // A Slack request reads like any message sent on someone's behalf.
         // The owner's own coordinator message reads as theirs, unattributed.
@@ -3755,7 +3760,7 @@ fn intern_working_row(
 
 /// Sending, queueing, subagent waits and transient notices take priority over
 /// the anime phrase, which rotates every six seconds of the current turn.
-fn working_word(
+pub(crate) fn working_word(
     queued: bool,
     sending: bool,
     waiting: u32,
@@ -4411,7 +4416,7 @@ pub struct Transcript {
     /// row's height, so a change remeasures it.
     last_line: Line,
     /// The messages drawn with the line that says the chat kept its settings.
-    settings_kept: HashSet<String>,
+    message_notes: HashMap<String, crate::state::MessageNote>,
     /// The session notice the working row last showed, to repaint on change.
     last_notice: Option<String>,
     /// Memory-only viewport state for primary chats visited in this window.
@@ -4767,6 +4772,8 @@ pub enum TranscriptEvent {
     /// The refused note's click: the draft the message went back to takes
     /// focus.
     FocusRefusedDraft,
+    /// Retry under a sent message that ended badly: run it again.
+    RetryMessage(String),
 }
 
 /// Where a reply's Fork menu sends the copy.
@@ -5171,7 +5178,7 @@ impl Transcript {
             land_end_pending: doc_override.is_some() && !follow,
             doc_live: doc_override.is_some() && follow,
             turn_source: None,
-            settings_kept: HashSet::new(),
+            message_notes: HashMap::new(),
             last_line: Line::None,
             last_notice: None,
             doc_override,
@@ -6717,7 +6724,7 @@ impl Transcript {
             self.last_notice = notice;
             cx.notify();
         }
-        self.sync_settings_kept(cx);
+        self.sync_message_notes(cx);
         // The Intern registry can arrive after the transcript on reconnect.
         let coordinator = self.doc_override.is_none()
             && self.state.read(cx).selected_chat_is_intern_coordinator();
@@ -7411,6 +7418,14 @@ impl Transcript {
         if self.doc_override.is_some() {
             return;
         }
+        for row in self.row_model.rows() {
+            if let RowKind::User { attachments, .. } = &row.kind
+                && !attachments.is_empty()
+            {
+                let paths: Vec<&str> = attachments.iter().map(|att| att.path.as_str()).collect();
+                crate::attachments::show_sent(&row.entry_id, &paths);
+            }
+        }
         crate::attachments::protect_attachments(self.protected_attachment_keys(cx));
     }
 
@@ -7437,6 +7452,7 @@ impl Transcript {
                     for dev in &devices {
                         keys.insert((dev.clone(), path.clone()));
                     }
+                    keys.insert((crate::attachments::SENT_HERE.to_owned(), path));
                 }
             }
         }
@@ -7487,7 +7503,9 @@ impl Transcript {
         use crate::attachments::{
             AttachmentKey, AttachmentSnapshot, attachment_snapshot_for, begin_load_for,
         };
-        for dev in device_ids {
+        // A picture sent from here is here, whatever its computer does.
+        let here = crate::attachments::SENT_HERE;
+        for dev in device_ids.iter().map(String::as_str).chain([here]) {
             if let AttachmentSnapshot::Loaded(image) =
                 attachment_snapshot_for(&AttachmentKey::new(dev, path, expected_raster_mime))
             {
@@ -10303,22 +10321,62 @@ impl Transcript {
         }
     }
 
-    /// Take over which messages carry the "kept its settings" line, and
-    /// measure the rows it came to or left. A record moves no transcript
+    /// Take over what is said under each sent message, and measure the rows
+    /// where that changed. A record moves no transcript
     /// revision, so this is not for [`Self::sync`]'s row update to notice.
-    fn sync_settings_kept(&mut self, cx: &mut Context<Self>) {
-        let now = &self.state.read(cx).settings_kept;
-        if *now == self.settings_kept {
+    fn sync_message_notes(&mut self, cx: &mut Context<Self>) {
+        let now = &self.state.read(cx).message_notes;
+        if *now == self.message_notes {
             return;
         }
-        let before = std::mem::replace(&mut self.settings_kept, now.clone());
+        let before = std::mem::replace(&mut self.message_notes, now.clone());
         for (ix, row) in self.row_model.rows().iter().enumerate() {
             let id = row.entry_id.as_ref();
-            if before.contains(id) != self.settings_kept.contains(id) {
+            if before.get(id) != self.message_notes.get(id) {
                 self.list.remeasure_items(ix..ix + 1);
             }
         }
         cx.notify();
+    }
+
+    /// Under a sent message that ended badly: what happened, and Retry.
+    fn render_failed_note(
+        &self,
+        id: &str,
+        failed: &crate::state::FailedNote,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let message = id.to_owned();
+        div()
+            .debug_selector({
+                let id = id.to_owned();
+                move || format!("message-failed-{id}")
+            })
+            .w_full()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_end()
+            .gap(px(4.0))
+            .pt(px(4.0))
+            .text_size(crate::typography::text_xs())
+            .text_color(theme.text_muted)
+            .child(div().min_w_0().child(failed.said.clone()))
+            .when(failed.can_retry, |line| {
+                line.child(
+                    crate::composer::tray::tray_text_action(
+                        format!("retry-message-{id}"),
+                        "Retry",
+                        None,
+                        theme,
+                    )
+                    .debug_selector(|| "retry-message".into())
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        cx.emit(TranscriptEvent::RetryMessage(message.clone()))
+                    })),
+                )
+            })
     }
 
     /// The refused note ([`Line::Refused`]): one faint line at the chat's
@@ -10527,7 +10585,7 @@ impl Transcript {
         Some(self.render_activity_line(
             SharedString::from(word),
             Some(turn),
-            (!sending && waiting == 0).then(|| format_elapsed(elapsed_secs)),
+            (!sending && waiting == 0 && turn != 0).then(|| format_elapsed(elapsed_secs)),
             queued,
             cx,
         ))
@@ -11194,7 +11252,16 @@ impl Transcript {
                             row.timestamp.unwrap_or_default(),
                         ));
                     }
-                    if self.settings_kept.contains(row.entry_id.as_ref()) {
+                    let note = self.message_notes.get(row.entry_id.as_ref());
+                    if let Some(failed) = note.and_then(|note| note.failed.as_ref()) {
+                        column = column.child(self.render_failed_note(
+                            &row.entry_id,
+                            failed,
+                            &theme,
+                            cx,
+                        ));
+                    }
+                    if note.is_some_and(|note| note.settings_kept) {
                         column = column.child(
                             div()
                                 .debug_selector(|| "settings-kept".into())
@@ -16336,7 +16403,12 @@ mod tests {
         let plain = top - bottom;
         let mut say = |kept: &[&str], cx: &mut gpui::VisualTestContext| {
             state.update(cx, |state, cx| {
-                state.settings_kept = kept.iter().map(|id| (*id).to_owned()).collect();
+                let note = crate::state::MessageNote {
+                    settings_kept: true,
+                    failed: None,
+                };
+                let notes = kept.iter().map(|id| ((*id).to_owned(), note.clone()));
+                state.message_notes = notes.collect();
                 cx.notify();
             });
             cx.run_until_parked();
@@ -16349,6 +16421,162 @@ mod tests {
         say(&[], cx);
         let (bottom, top) = gap(cx);
         assert_eq!(top - bottom, plain);
+    }
+
+    /// A worker thread's first message: its headers are for its agent. The
+    /// task is all a person reads, copies or finds in the rail.
+    #[gpui::test]
+    fn a_delegated_task_shows_without_its_headers(cx: &mut gpui::TestAppContext) {
+        use zuse_protocol::presentation::{intern_message, intern_threads};
+        let dir = tempfile::tempdir().unwrap();
+        cx.update(|cx| {
+            gpui_base::init(cx);
+            cx.set_global(Theme::dark());
+            crate::settings::init(Default::default(), dir.path(), cx);
+        });
+        let sender = intern_message::InternSender {
+            intern_id: "seo".into(),
+            chat_id: "intern-seo-0".into(),
+            name: "seo agent".into(),
+            avatar: None,
+            activity: false,
+            person: None,
+        };
+        let from_intern = intern_message::from_sender(&sender, "Audit the sitemap");
+        for (message, by) in [
+            (from_intern.as_str(), Some("seo agent")),
+            ("Audit the sitemap", None),
+        ] {
+            let stored = intern_threads::delegated_prompt("workspace_1", "s1", message);
+            let state = cloud_chat_state(cx, "computer");
+            let mut task = assistant(
+                "task",
+                MessageStatus::Complete,
+                vec![text_part("t", &stored)],
+            );
+            task.role = MessageRole::User;
+            state.update(cx, |state, _| state.apply_transcript(vec![task]));
+            let (view, cx) = cx.add_window_view(|_, cx| Transcript::new(state.clone(), cx));
+            cx.simulate_resize(gpui::size(px(900.), px(700.)));
+            cx.run_until_parked();
+            view.read_with(cx, |view, _| {
+                let row = view
+                    .row_model
+                    .rows()
+                    .iter()
+                    .find(|row| row.entry_id.as_ref() == "task")
+                    .expect("the task");
+                let RowKind::User {
+                    text,
+                    sender,
+                    full_prompt,
+                    ..
+                } = &row.kind
+                else {
+                    panic!("a user row")
+                };
+                assert_eq!(text.as_ref(), "Audit the sitemap");
+                assert_eq!(sender.as_ref().map(|it| it.name.as_str()), by);
+                assert_eq!(row.copy_text.as_deref(), Some("Audit the sitemap"));
+                assert!(full_prompt.is_none());
+            });
+            assert_eq!(crate::rail::rail_prompt_label(&stored), "Audit the sitemap");
+        }
+    }
+
+    /// The saved history of a sleeping computer names a sent picture by where
+    /// that computer keeps it: the row shows the copy kept here, and only
+    /// another message's picture waits for the computer.
+    #[gpui::test]
+    fn a_sent_picture_shows_while_its_computer_is_away(cx: &mut gpui::TestAppContext) {
+        use crate::attachments::{AttachmentSnapshot, keep_sent, stage_png_bytes};
+        let dir = tempfile::tempdir().unwrap();
+        cx.update(|cx| {
+            gpui_base::init(cx);
+            cx.set_global(Theme::dark());
+            crate::settings::init(Default::default(), dir.path(), cx);
+        });
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::new_rgb8(5, 7)
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        let file = stage_png_bytes("away.png".into(), png.into_inner());
+        keep_sent("sent-while-away", &[file]);
+        let path = |id: &str| format!("/data/cloud-assets/{id}/away.png");
+        let state = cloud_chat_state(cx, "computer");
+        let rows = ["sent-while-away", "from-another-device"].map(|id| {
+            let text = crate::attachments::with_attachments("Look", &[path(id)]);
+            let mut entry = assistant(id, MessageStatus::Complete, vec![text_part("t", &text)]);
+            entry.role = MessageRole::User;
+            entry
+        });
+        state.update(cx, |state, _| state.apply_transcript(rows.to_vec()));
+        let (view, cx) = cx.add_window_view(|_, cx| Transcript::new(state.clone(), cx));
+        cx.simulate_resize(gpui::size(px(900.), px(700.)));
+        cx.run_until_parked();
+        view.update(cx, |view, cx| {
+            assert!(view.state.read(cx).engine().is_none());
+            let devices = view.attachment_device_ids(cx);
+            let mut loaded = |id: &str| {
+                let state = view.attachment_state(&devices, &path(id), None, cx);
+                matches!(state, AttachmentSnapshot::Loaded(_))
+            };
+            assert!(loaded("sent-while-away"));
+            assert!(!loaded("from-another-device"));
+        });
+    }
+
+    /// An older message that ended badly says so under itself, and Retry
+    /// there names that message.
+    #[gpui::test]
+    fn an_older_failed_message_has_its_retry_under_it(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        cx.update(|cx| {
+            gpui_base::init(cx);
+            cx.set_global(Theme::dark());
+            crate::settings::init(Default::default(), dir.path(), cx);
+        });
+        let state = cloud_chat_state(cx, "computer");
+        let sent = |id: &str| -> SessionMessageEntry {
+            let mut entry = assistant(id, MessageStatus::Complete, vec![text_part("t", id)]);
+            entry.role = MessageRole::User;
+            entry
+        };
+        state.update(cx, |state, _| {
+            state.apply_transcript(vec![sent("first"), sent("second")]);
+            state.message_notes.insert(
+                "first".into(),
+                crate::state::MessageNote {
+                    settings_kept: false,
+                    failed: Some(crate::state::FailedNote {
+                        said: "The turn failed.".into(),
+                        can_retry: true,
+                    }),
+                },
+            );
+        });
+        let (view, cx) = cx.add_window_view(|_, cx| Transcript::new(state.clone(), cx));
+        let retried = Rc::new(RefCell::new(Vec::new()));
+        cx.update(|_, cx| {
+            let retried = retried.clone();
+            cx.subscribe(&view, move |_, event, _| {
+                if let TranscriptEvent::RetryMessage(id) = event {
+                    retried.borrow_mut().push(id.clone());
+                }
+            })
+            .detach();
+        });
+        cx.simulate_resize(gpui::size(px(900.), px(700.)));
+        cx.run_until_parked();
+        let note = cx.debug_bounds("message-failed-first").expect("the note");
+        let first = cx.debug_bounds("user-message-first").expect("the first");
+        let second = cx.debug_bounds("user-message-second").expect("the second");
+        assert!(note.top() >= first.bottom() && note.bottom() <= second.top());
+        assert!(cx.debug_bounds("message-failed-second").is_none());
+        let retry = cx.debug_bounds("retry-message").expect("Retry");
+        cx.simulate_click(retry.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(*retried.borrow(), ["first".to_owned()]);
     }
 
     #[gpui::test]

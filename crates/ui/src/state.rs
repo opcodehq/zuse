@@ -1138,6 +1138,33 @@ fn session_presence(session: &Session, now: DateTime<Utc>) -> (Indicator, u32, u
 // AppState entity
 // ---------------------------------------------------------------------------
 
+/// A chat named from a delegated thread's prompt (before engines and servers
+/// named it for its task) shows the task in every list, tab and notification.
+pub(crate) fn readable_title(chat: &mut Chat) {
+    if let Some(title) = &chat.title {
+        let read = zuse_protocol::presentation::intern_threads::without_delegation_header(title);
+        if read != title {
+            chat.title = (!read.trim().is_empty()).then(|| read.to_owned());
+        }
+    }
+}
+
+/// What the transcript says under one sent message.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct MessageNote {
+    /// It ran on the chat's own settings, not the ones it named.
+    pub settings_kept: bool,
+    /// It ended badly and a newer message came after it. The newest one is
+    /// the notice over the composer instead.
+    pub failed: Option<FailedNote>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct FailedNote {
+    pub said: String,
+    pub can_retry: bool,
+}
+
 /// A composer send whose doc command is queued but not yet executed by the
 /// chat's host device — cleared when the host writes the user message back
 /// into the transcript (same client-minted id as the [`AppState::echoes`]
@@ -1508,9 +1535,9 @@ pub struct AppState {
     /// Whether Stop holds the chat's queue, as its host reports it:
     /// `(chat id, paused)`. Hosts that don't report it leave this unset.
     queue_paused: Option<(String, bool)>,
-    /// The messages of the chat in front that ran on its own settings, not
-    /// the ones they named: the server's records say so (`settingsKept`).
-    pub(crate) settings_kept: HashSet<String>,
+    /// What the chat in front says under a sent message, by message id. The
+    /// server's records say so.
+    pub(crate) message_notes: HashMap<String, MessageNote>,
     pub context_usage: Option<zuse_protocol::ContextUsage>,
     pub(crate) thread_goal: Option<zuse_protocol::ThreadGoal>,
     /// The selected chat has a transcript from a `WatchDocMessages` reset
@@ -1752,7 +1779,7 @@ impl AppState {
             queue: Vec::new(),
             host_queue: Vec::new(),
             optimistic_queue: HashMap::new(),
-            settings_kept: HashSet::new(),
+            message_notes: HashMap::new(),
             removed_queued: HashMap::new(),
             queued_message_ids: HashMap::new(),
             queue_paused: None,
@@ -2378,6 +2405,7 @@ impl AppState {
         }
         let mut changed = self.chat_changes.merge(&mut chats, true);
         self.overlay_chat_configuration(&mut chats);
+        chats.iter_mut().for_each(readable_title);
         sort_chats(&mut chats);
         if !self.chats_synced || self.chats != chats {
             changed = true;
@@ -3857,6 +3885,18 @@ impl AppState {
             None => echoes.push(entry),
         }
         self.transcript_revision = self.transcript_revision.wrapping_add(1);
+    }
+
+    /// Whether the chat in front should show a message sent at `at` but has
+    /// no row for it: not when it may be on an older page.
+    pub(crate) fn misses_message(&self, chat_id: &str, id: &str, at: i64) -> bool {
+        self.selected_chat.as_deref() == Some(chat_id)
+            && self
+                .transcript
+                .first()
+                .is_some_and(|it| it.created_at <= at)
+            && !self.transcript.iter().any(|it| it.id == id)
+            && !self.pending_echoes().iter().any(|it| it.id == id)
     }
 
     /// Drop an echo (send failed — the prompt returns to the draft).

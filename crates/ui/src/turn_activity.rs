@@ -45,8 +45,8 @@ pub(crate) enum Line {
     Sending { since: DateTime<Utc> },
     /// A send waiting on a degraded delivery path; it goes on its own.
     Queued { since: DateTime<Utc> },
-    /// The turn runs: a rolling word (or the agent's notice) and a timer
-    /// from `since`.
+    /// The turn runs, or is about to: a rolling word (or the agent's notice)
+    /// and, once it runs, a timer from `since`.
     Working {
         since: Option<DateTime<Utc>>,
         notice: Option<String>,
@@ -62,7 +62,7 @@ pub(crate) enum Line {
     NotDelivered { reason: Option<SharedString> },
     /// A cloud chat's message its computer refused is back in the draft.
     Refused,
-    /// A stage the cloud outbox, the server or the computer reports.
+    /// A cloud chat's message is on its way to the server.
     Stage(SharedString),
 }
 
