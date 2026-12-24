@@ -5608,29 +5608,19 @@ async fn drive_run(
                     wire_request.prompt =
                         zuse_protocol::invocation::harness_prompt(&wire_request.prompt, harness_id);
                 }
-                if controls.interrupt.is_cancelled() {
-                    Ok(futures::stream::once(async {
-                        Ok(AgentEvent::Done {
-                            status: DoneStatus::Interrupted,
-                            result: None,
-                            error: None,
-                            session_id: None,
-                        })
-                    })
-                    .boxed())
-                } else if resume_state.idle {
-                    harness.start_idle(wire_request, controls).await
+                let stop = controls.interrupt.clone();
+                if resume_state.idle {
+                    zuse_providers::start(stop, harness.start_idle(wire_request, controls)).await
                 } else {
-                    harness
-                        .run_delivery(
-                            wire_request,
-                            controls,
-                            zuse_providers::RunIdentity {
-                                chat_id: chat_id.clone(),
-                                message_id: resume_state.user_message_id.clone(),
-                            },
-                        )
-                        .await
+                    let identity = zuse_providers::RunIdentity {
+                        chat_id: chat_id.clone(),
+                        message_id: resume_state.user_message_id.clone(),
+                    };
+                    zuse_providers::start(
+                        stop,
+                        harness.run_delivery(wire_request, controls, identity),
+                    )
+                    .await
                 }
             } else {
                 Ok(futures::stream::once(async {
@@ -6291,6 +6281,21 @@ async fn drive_run(
             ),
             event => (event, false),
         };
+
+        // Stopped by the user: what the agent still says while it winds down
+        // is not shown. A runtime taken down for an update keeps it, because
+        // that turn goes on afterwards.
+        if interrupted
+            && matches!(
+                event,
+                AgentEvent::TextDelta { .. } | AgentEvent::ReasoningDelta { .. }
+            )
+            && !inner
+                .shutting_down
+                .load(std::sync::atomic::Ordering::Acquire)
+        {
+            continue;
+        }
 
         // Replayed consumption is a receipt, never an assistant boundary.
         if let AgentEvent::DeliveryAcknowledged { message_id } = &event {

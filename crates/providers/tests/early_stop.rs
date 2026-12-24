@@ -153,7 +153,9 @@ async fn stopped(before_start: bool) -> Vec<String> {
         let asked = request(dir.path());
         let turn = tokio::spawn(async move {
             let mut events = Vec::new();
-            match agent.run(asked, controls).await {
+            match zuse_providers::start(controls.interrupt.clone(), agent.run(asked, controls))
+                .await
+            {
                 Ok(mut stream) => {
                     while let Some(event) = stream.next().await {
                         events.push(event.map_err(|error| error.to_string()));

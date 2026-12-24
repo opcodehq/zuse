@@ -16,13 +16,13 @@
 //! wires don't have (decision record: docs/research/acp.md).
 
 use async_trait::async_trait;
-use futures::stream::BoxStream;
+use futures::{StreamExt, stream::BoxStream};
 use tokio::sync::{mpsc, oneshot};
 pub use tokio_util::sync::CancellationToken;
 
 use zuse_protocol::{
-    AgentEvent, BackgroundTaskKind, BackgroundTaskOutcome, HarnessId, Model, ReasoningLevel,
-    RunRequest, SlashCommand, SteeringMode, UserInputAnswer, UserInputQuestion,
+    AgentEvent, BackgroundTaskKind, BackgroundTaskOutcome, DoneStatus, HarnessId, Model,
+    ReasoningLevel, RunRequest, SlashCommand, SteeringMode, UserInputAnswer, UserInputQuestion,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -674,6 +674,34 @@ pub trait Harness: Send + Sync {
         request: RunRequest,
         controls: RunControls,
     ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError>;
+}
+
+/// What starting an agent gives: its events, or why it could not start.
+pub type Started = Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError>;
+
+/// Start an agent, or give up on it when `stop` comes first. Whatever a driver
+/// waits for before it can hear a Stop itself (an install, a sign-in, its
+/// server), the turn ends as interrupted at once, and what was started of the
+/// agent ends with the dropped start.
+pub async fn start(stop: CancellationToken, starting: impl Future<Output = Started>) -> Started {
+    tokio::select! {
+        biased;
+        _ = stop.cancelled() => Ok(interrupted_start(None)),
+        started = starting => started,
+    }
+}
+
+/// The events of a turn stopped before its agent did anything.
+pub(crate) fn interrupted_start(
+    session_id: Option<String>,
+) -> BoxStream<'static, Result<AgentEvent, HarnessError>> {
+    futures::stream::iter([Ok(AgentEvent::Done {
+        status: DoneStatus::Interrupted,
+        result: None,
+        error: None,
+        session_id,
+    })])
+    .boxed()
 }
 
 pub mod acp;
