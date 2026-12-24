@@ -67,7 +67,7 @@ pub(crate) struct Report {
 }
 
 /// The turn of `record`'s message ended without finishing.
-fn ended_early(record: &MessageRecord) -> bool {
+pub(crate) fn ended_early(record: &MessageRecord) -> bool {
     use MessageState::{Cancelled, Failed, Interrupted};
     matches!(record.state, Cancelled | Failed | Interrupted)
 }
