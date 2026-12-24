@@ -2040,6 +2040,17 @@ async fn an_isolated_request_has_no_tools_and_leaves_no_session() {
     assert!(!root.path().join("profile/harness").exists());
 }
 
+/// Nobody can use an empty title or summary: it is a failure, not a result.
+#[tokio::test]
+async fn an_isolated_request_without_an_answer_fails() {
+    let root = tempfile::tempdir().unwrap();
+    let harness = harness(root.path(), ModelFixture::new(vec![silent()]));
+    let (controls, _steering, _) = run_controls();
+    let run = harness.run_isolated(request(root.path()), controls, "Only JSON.");
+    let error = run.await.err().expect("no answer is no result").to_string();
+    assert!(error.contains("empty_model_response"), "{error}");
+}
+
 /// Lists `model` only on a fresh read: a list read before the computer's
 /// sign-ins were in place, or with a connection whose fetch failed.
 struct StaleUntilRefreshed {

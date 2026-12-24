@@ -213,6 +213,13 @@ impl Error {
     pub fn paused(message: impl Into<String>) -> Self {
         Self::Paused(message.into())
     }
+    /// The model finished without a word, and somebody waits for one.
+    pub fn unanswered() -> Self {
+        Self::Model {
+            code: "empty_model_response".into(),
+            status: None,
+        }
+    }
 }
 #[async_trait]
 pub trait RequestBudget: Send + Sync {

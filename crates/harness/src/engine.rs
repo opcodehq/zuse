@@ -1131,10 +1131,7 @@ impl Engine {
                 m.role != Role::System && !(m.role == Role::User && evidence(&m.plain()))
             });
         if since.is_some_and(|m| m.role == Role::User) {
-            return Err(Error::Model {
-                code: "empty_model_response".into(),
-                status: None,
-            });
+            return Err(Error::unanswered());
         }
         let said = agent
             .history
