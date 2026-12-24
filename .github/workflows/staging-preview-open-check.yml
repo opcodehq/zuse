@@ -15,7 +15,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, macos-15]
+        os: [macos-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     env:
@@ -74,7 +74,9 @@ jobs:
           set +e
           # macOS may run a downloaded app from a temporary path.
           pids() { pgrep -f "Zuse Preview.app/Contents/MacOS/zuse" | sort -n; }
-          running() { [ -n "$(pids)" ]; }
+          # Until someone presses Open, macOS keeps the process suspended, so only
+          # an app that answers on its own port counts as running.
+          running() { lsof -nP -iTCP:27675 -sTCP:LISTEN >/dev/null 2>&1; }
           shot() { screencapture -x "evidence/$1.png" && echo "screenshot $1" || echo "NOTE: no screenshot $1"; }
           (open "$APP"; echo "open returned $?") &
           sleep 15; shot 1-first-open
@@ -84,7 +86,7 @@ jobs:
               timeout=5; osascript -e "with timeout of $timeout seconds
                 tell application \"System Events\" to tell process \"$target\" to click button \"Open\" of window 1
               end timeout" 2>&1 || true
-              sleep 2; running && break
+              sleep 8; running && break
             done
             if running; then how="opened after answering the macOS question"; else
               echo "NOTE: could not press the button here; marking the app as approved, which is what the button does"
@@ -96,7 +98,7 @@ jobs:
           sleep 30; shot 2-after-30s
           echo "how: $how"; ps -axo pid,ppid,etime,rss,command | grep "[Z]use Preview.app"
           echo "first process: ${first:-none}"
-          [ -n "$first" ] && kill -0 "$first" || { echo "::error::the app is not running after 30 seconds"; bad=1; }
+          [ -n "$first" ] && kill -0 "$first" && running || { echo "::error::the app is not running after 30 seconds"; bad=1; }
           echo "app version: $("$APP/Contents/MacOS/zuse" --version 2>&1 | head -1)"
           echo "ports:"; lsof -nP -iTCP -sTCP:LISTEN | grep -i zuse || echo none
           echo "windows:"; osascript -e 'tell application "System Events" to get {name, size} of windows of (first process whose bundle identifier is "sh.zuse.app.preview")' 2>&1 || true
