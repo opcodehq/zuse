@@ -1027,8 +1027,9 @@ impl WorkspaceView {
     /// picker shows that one, unless the person has picked again since. The
     /// computer's copy of the choice is saved with it, as for any pick.
     fn show_kept_settings(&mut self, cx: &mut Context<Self>) {
+        let session = self.cloud_session();
         let messages = &mut self.cloud.messages;
-        if messages.session != self.cloud_session() || messages.settings.is_none() {
+        if messages.session != session || messages.settings.is_none() {
             return;
         }
         let (Some(named), Some(own)) = (messages.not_adopted.take(), messages.settings.clone())
