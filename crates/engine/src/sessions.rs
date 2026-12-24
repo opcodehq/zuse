@@ -75,6 +75,17 @@ pub enum SteerOutcome {
 
 type PendingInputs = Arc<Mutex<HashMap<String, PendingInput>>>;
 
+/// Added to a question asked again because its answer said nothing.
+const ANSWER_WAS_EMPTY: &str = "Your answer arrived empty. Type your answer, or update Zuse.";
+
+/// Whether `answers` hold neither text nor an option, as released apps send
+/// for a clicked option. An agent given that ends its run on it. No answers
+/// at all is something else: the card was dismissed.
+pub(crate) fn says_nothing(answers: &[UserInputAnswer]) -> bool {
+    let mut labels = answers.iter().flat_map(|answer| &answer.labels);
+    !answers.is_empty() && labels.all(|label| label.trim().is_empty())
+}
+
 /// One request waiting for the user's answer.
 struct PendingInput {
     resolver: oneshot::Sender<Vec<UserInputAnswer>>,
@@ -1313,6 +1324,12 @@ impl SessionsEngine {
             .map(|carried| carried.message_id)
     }
 
+    /// Whether `request_id` is a question carried in this chat.
+    pub(crate) fn keeps_question(&self, chat_id: &str, request_id: &str) -> bool {
+        let kept = self.inner.journal.carried_question(chat_id);
+        kept.is_some_and(|kept| kept.request_ids.iter().any(|id| id == request_id))
+    }
+
     /// Take the answer to one of the chat's carried questions. Exactly one
     /// caller gets each; every later answer to it finds nothing. The turn
     /// resumes with the one that leaves no `request_ids` open.
@@ -2329,8 +2346,8 @@ impl SessionsEngine {
                 }
                 let permission_chat = secret_chat.clone();
                 let permission_run = permission_run.clone();
-                let (answer_tx, answer_rx) = oneshot::channel();
-                let request_id = new_id();
+                let (answer_tx, mut answer_rx) = oneshot::channel();
+                let mut request_id = new_id();
                 for question in &questions {
                     if let Some(id) = question.id.strip_prefix("private-secret:") {
                         crate::secret_broker::shared().bind(
@@ -2341,13 +2358,12 @@ impl SessionsEngine {
                         );
                     }
                 }
-                lock(&pending).insert(
-                    request_id.clone(),
-                    PendingInput::new(answer_tx, &permission_questions),
-                );
+                let first = PendingInput::new(answer_tx, &permission_questions);
+                let plain = first.plain;
+                lock(&pending).insert(request_id.clone(), first);
                 let _ = engine_tx.send(AgentEvent::InputRequested {
                     request_id: request_id.clone(),
-                    questions,
+                    questions: questions.clone(),
                 });
                 let pending = pending.clone();
                 let engine_tx = engine_tx.clone();
@@ -2355,20 +2371,49 @@ impl SessionsEngine {
                 // answered here, and must not keep the engine alive.
                 let engine = Arc::downgrade(&permission_engine.inner);
                 tokio::spawn(async move {
-                    tokio::select! {
-                        // A dropped resolver stays an error for the harness, as before.
-                        answer = answer_rx => if let Ok(answer) = answer
-                            && let Some(inner) = engine.upgrade()
-                        {
-                            let permission_engine = SessionsEngine { inner };
-                            let mut answer = permission_engine.finish_permission_input(&permission_chat, &permission_run, &permission_questions, answer);
-                            answer.extend(automatic);
-                            let _ = tx.send(answer);
-                        },
-                        _ = tx.closed() => {
-                            lock(&pending).remove(&request_id);
-                            let _ = engine_tx.send(AgentEvent::InputResolved { request_id, answers: Vec::new() });
+                    let answer = loop {
+                        tokio::select! {
+                            answer = &mut answer_rx => match answer {
+                                // Asked again under a new id: every app shows
+                                // that card, also one that hid the first.
+                                Ok(answer) if plain && says_nothing(&answer) => {
+                                    let (again_tx, again_rx) = oneshot::channel();
+                                    answer_rx = again_rx;
+                                    request_id = new_id();
+                                    if let Some(first) = questions.first_mut()
+                                        && !first.question.ends_with(ANSWER_WAS_EMPTY)
+                                    {
+                                        first.question.push_str("\n\n");
+                                        first.question.push_str(ANSWER_WAS_EMPTY);
+                                    }
+                                    let again = PendingInput::new(again_tx, &permission_questions);
+                                    lock(&pending).insert(request_id.clone(), again);
+                                    let _ = engine_tx.send(AgentEvent::InputRequested {
+                                        request_id: request_id.clone(),
+                                        questions: questions.clone(),
+                                    });
+                                }
+                                Ok(answer) => break answer,
+                                // A dropped resolver stays an error for the harness, as before.
+                                Err(_) => return,
+                            },
+                            _ = tx.closed() => {
+                                lock(&pending).remove(&request_id);
+                                let _ = engine_tx.send(AgentEvent::InputResolved { request_id, answers: Vec::new() });
+                                return;
+                            }
                         }
+                    };
+                    if let Some(inner) = engine.upgrade() {
+                        let permission_engine = SessionsEngine { inner };
+                        let mut answer = permission_engine.finish_permission_input(
+                            &permission_chat,
+                            &permission_run,
+                            &permission_questions,
+                            answer,
+                        );
+                        answer.extend(automatic);
+                        let _ = tx.send(answer);
                     }
                 });
                 rx
@@ -3092,12 +3137,12 @@ impl SessionsEngine {
         let Some(resolver) = lock(&pending).remove(request_id) else {
             return Ok(false);
         };
-        let kept = UserInputAnswer::for_transcript(&answers);
-        let _ = resolver.send(answers);
+        // Said before the resolver acts: it may ask the same again.
         let _ = engine_tx.send(AgentEvent::InputResolved {
             request_id: request_id.to_string(),
-            answers: kept,
+            answers: UserInputAnswer::for_transcript(&answers),
         });
+        let _ = resolver.send(answers);
         Ok(true)
     }
 

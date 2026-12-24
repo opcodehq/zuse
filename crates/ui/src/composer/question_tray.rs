@@ -38,21 +38,11 @@ impl Composer {
             });
             self.input.clone().into_any_element()
         };
-        let empty = if secret {
-            self.private_input
-                .as_ref()
-                .unwrap()
-                .1
-                .read(cx)
-                .value(cx)
-                .is_empty()
-        } else {
-            self.input.read(cx).is_empty()
-        };
         let can_submit = if secret {
-            !empty
+            let input = &self.private_input.as_ref().unwrap().1;
+            !input.read(cx).value(cx).is_empty()
         } else {
-            !empty || wizard.page_has_pick() || question.multiline
+            wizard.can_answer(self.input.read(cx).text())
         };
         let picks = question.options.len();
         let accent = crate::popover::action_fill(&theme);
@@ -273,5 +263,219 @@ impl Composer {
                 card.into_any_element()
             }))
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::composer::tests::composer_focus_window;
+    use gpui::{Modifiers, TestAppContext, VisualTestContext};
+    use serde_json::json;
+
+    /// The engine the answers go to.
+    struct Engine {
+        requests: tokio::sync::mpsc::Receiver<String>,
+        runtime: &'static tokio::runtime::Runtime,
+        _entered: tokio::runtime::EnterGuard<'static>,
+    }
+
+    /// A chat in front whose agent asks `questions`, in a window, with the
+    /// engine the answer goes to. `intern`: the chat is an Intern's.
+    fn asked(
+        questions: serde_json::Value,
+        intern: bool,
+        cx: &mut TestAppContext,
+    ) -> (
+        tempfile::TempDir,
+        Engine,
+        Entity<Composer>,
+        &mut VisualTestContext,
+    ) {
+        let (dir, handle) = composer_focus_window(cx);
+        let runtime: &'static tokio::runtime::Runtime = Box::leak(Box::new(
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap(),
+        ));
+        let entered = runtime.enter();
+        let (send, requests) = tokio::sync::mpsc::channel(64);
+        let (_, answers) = tokio::sync::mpsc::channel(1);
+        let composer = handle
+            .update(cx, |composer, _, cx| {
+                if intern {
+                    let on = "user:owner".to_owned();
+                    crate::settings::update(crate::settings::SavePolicy::Debounced, cx, |all| {
+                        all.experimental_interns.insert(on);
+                    });
+                    crate::composer::tests::setup_intern(composer, cx);
+                }
+                composer.state.update(cx, |state, _| {
+                    state.selected_chat = Some("c".into());
+                    state.apply_cloud_account(json!({"user":{"id":"owner"},"orgId":null}));
+                    state.set_test_engine(crate::state::EngineHandle::from_test_client(
+                        zuse_rpc::RpcClient::new(send, answers),
+                    ));
+                    state.transcript = vec![
+                        serde_json::from_value(json!({
+                            "id":"m","role":"assistant","createdAt":0,"deviceId":"local",
+                            "status":"streaming","parts":[{"kind":"input","id":"i",
+                                "requestId":"ask","questions":questions,"resolved":false}]
+                        }))
+                        .unwrap(),
+                    ];
+                });
+                cx.entity()
+            })
+            .unwrap();
+        let cx = VisualTestContext::from_window(handle.into(), cx).into_mut();
+        cx.simulate_resize(gpui::size(px(900.), px(900.)));
+        composer.update(cx, |c, cx| c.on_state_changed(cx));
+        cx.run_until_parked();
+        let engine = Engine {
+            requests,
+            runtime,
+            _entered: entered,
+        };
+        (dir, engine, composer, cx)
+    }
+    /// As the built-in agent asks: its questions are all multiline.
+    fn question(id: &str, options: &[&str], multi: bool) -> serde_json::Value {
+        json!({"id":id,"header":"Question","question":"Where should I start?",
+            "options":options,"multiSelect":multi,"multiline":true})
+    }
+    fn click(target: &'static str, cx: &mut VisualTestContext) {
+        let bounds = cx.debug_bounds(target).expect("it is on screen");
+        cx.simulate_click(bounds.center(), Modifiers::default());
+        cx.run_until_parked();
+    }
+    /// The answers sent so far, as `(question, labels)`, once any move ends.
+    fn sent(engine: &mut Engine, cx: &mut VisualTestContext) -> Vec<(String, Vec<String>)> {
+        cx.executor().advance_clock(Duration::from_secs(3));
+        for _ in 0..8 {
+            cx.run_until_parked();
+            engine
+                .runtime
+                .block_on(async { tokio::task::yield_now().await });
+        }
+        let mut said = Vec::new();
+        while let Ok(line) = engine.requests.try_recv() {
+            let request: serde_json::Value = serde_json::from_str(line.trim()).unwrap();
+            let command = &request["params"]["command"];
+            if command["kind"] == "respondInput" {
+                let answers: Vec<UserInputAnswer> =
+                    serde_json::from_value(command["answers"].clone()).unwrap();
+                said.extend(answers.into_iter().map(|a| (a.question_id, a.labels)));
+            }
+        }
+        said
+    }
+    fn one(id: &str, label: &str) -> (String, Vec<String>) {
+        (id.to_owned(), vec![label.to_owned()])
+    }
+
+    #[gpui::test]
+    fn a_clicked_option_is_the_answer(cx: &mut TestAppContext) {
+        let ask = json!([question("q", &["API", "Desktop"], false)]);
+        let (_dir, mut engine, _, cx) = asked(ask, false, cx);
+        // Nothing picked, nothing typed: the button does nothing.
+        click("question-send", cx);
+        assert_eq!(sent(&mut engine, cx), []);
+        click("question-option-1", cx);
+        assert_eq!(sent(&mut engine, cx), [one("q", "Desktop")]);
+    }
+
+    #[gpui::test]
+    fn picked_options_are_sent_from_every_page_and_typed_text_wins(cx: &mut TestAppContext) {
+        let ask = json!([
+            question("pages", &["API", "Desktop", "Web"], true),
+            question("typed", &["API", "Desktop"], false),
+            question("last", &["Now", "Later"], false),
+        ]);
+        let (_dir, mut engine, composer, cx) = asked(ask, false, cx);
+        // Ticks and text go together where several can be picked.
+        click("question-option-0", cx);
+        click("question-option-2", cx);
+        composer.update(cx, |c, cx| {
+            c.input.update(cx, |input, cx| input.set_text("CLI", cx))
+        });
+        click("question-send", cx);
+        let type_text = |text: &str, cx: &mut VisualTestContext| {
+            composer.update(cx, |c, cx| {
+                c.input.update(cx, |input, cx| input.set_text(text, cx))
+            });
+            cx.run_until_parked();
+        };
+        // Spaces are no answer.
+        type_text(" \n ", cx);
+        click("question-send", cx);
+        composer.read_with(cx, |c, _| assert_eq!(c.wizard.as_ref().unwrap().page, 1));
+        type_text("  both\n  of them\n", cx);
+        click("question-send", cx);
+        click("question-option-0", cx);
+        assert_eq!(
+            sent(&mut engine, cx),
+            [
+                (
+                    "pages".to_owned(),
+                    ["API", "Web", "CLI"].map(str::to_owned).to_vec()
+                ),
+                one("typed", "  both\n  of them\n"),
+                one("last", "Now"),
+            ]
+        );
+    }
+
+    /// Enter sends a page only when it has an answer; a digit picks.
+    #[gpui::test]
+    fn keys_answer_as_clicks_do(cx: &mut TestAppContext) {
+        let ask = json!([question("q", &["API", "Desktop"], false)]);
+        let (_dir, mut engine, composer, cx) = asked(ask, false, cx);
+        composer.update_in(cx, |c, window, cx| window.focus(&c.wizard_focus, cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
+        composer.update(cx, |c, cx| c.submit_for_test(cx));
+        assert_eq!(sent(&mut engine, cx), []);
+        composer.read_with(cx, |c, _| assert!(c.wizard.is_some()));
+        cx.simulate_keystrokes("2");
+        assert_eq!(sent(&mut engine, cx), [one("q", "Desktop")]);
+    }
+
+    #[gpui::test]
+    fn a_clicked_option_on_an_interns_card_is_the_answer(cx: &mut TestAppContext) {
+        let ask = json!([question("q", &["API", "Desktop"], false)]);
+        let (_dir, mut engine, composer, cx) = asked(ask, true, cx);
+        composer.read_with(cx, |c, _| assert!(c.intern_prompt.wizard.is_some()));
+        click("intern-option-1", cx);
+        assert_eq!(sent(&mut engine, cx), [one("q", "Desktop")]);
+    }
+
+    /// The card with its own answer field, as when a draft is in the composer.
+    #[gpui::test]
+    fn an_interns_field_sends_picks_or_text_and_never_nothing(cx: &mut TestAppContext) {
+        let ask = json!([question("q", &["API", "Desktop"], true)]);
+        let (_dir, mut engine, composer, cx) = asked(ask, true, cx);
+        composer.update(cx, |c, cx| {
+            c.intern_prompt.use_composer = false;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        click("intern-answer-send", cx);
+        assert_eq!(sent(&mut engine, cx), []);
+        click("intern-option-0", cx);
+        composer.update(cx, |c, cx| {
+            let editor = c.intern_prompt.editor.clone().expect("the field");
+            editor.update(cx, |input, cx| input.set_value("CLI".into(), cx));
+        });
+        click("intern-option-1", cx);
+        click("intern-answer-send", cx);
+        assert_eq!(
+            sent(&mut engine, cx),
+            [(
+                "q".to_owned(),
+                ["API", "Desktop", "CLI"].map(str::to_owned).to_vec()
+            )]
+        );
     }
 }
