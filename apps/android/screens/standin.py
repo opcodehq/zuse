@@ -1,5 +1,5 @@
 """The cloud API the staging app talks to, answered on this machine: one chat per state to look at."""
-import json, sys, time
+import base64, hashlib, json, os, ssl, sys, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 NOW = int(time.time() * 1000)
@@ -14,6 +14,7 @@ CHATS = {
     "credits": "Needs credits",
     "queue": "Waiting messages",
     "outage": "Cloud out of order",
+    "live": "Computer awake",
     "intern": "Audit the sitemap",
 }
 HISTORY = [
@@ -61,8 +62,8 @@ add("queue", "q2", "held", "Look at these two and match them.", NOW - 30000, hel
 def workspace(chat):
     gone = chat == "deleted" and STATE["gone"]
     return {"workspaceId": "w-" + chat, "projectId": "p", "chatId": "c-" + chat, "initialSessionId": "s-" + chat,
-            "title": CHATS[chat], "repositoryDisplayName": "acme/web", "state": "deleted" if gone else "paused",
-            "desiredState": "deleted" if gone else "paused", "runtimeState": "paused", "lastActivityAt": NOW, "branch": "fix-login", "sharing": None}
+            "title": CHATS[chat], "repositoryDisplayName": "acme/web", "state": "deleted" if gone else "ready" if chat == "live" else "paused", "rpcProtocol": "zuse-rpc-v1",
+            "desiredState": "deleted" if gone else "ready" if chat == "live" else "paused", "runtimeState": "ready" if chat == "live" else "paused", "lastActivityAt": NOW, "branch": "fix-login", "sharing": None}
 
 
 STATE = {"gone": False, "nolist": True, "early": True}
@@ -85,6 +86,57 @@ class Api(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
         print(self.command, self.path, status, flush=True)
+
+    def take(self, count):
+        data = self.rfile.read(count)
+        if len(data) < count:
+            raise ConnectionError
+        return data
+
+    def say(self, value):
+        body = json.dumps(value).encode()
+        size = bytes([len(body)]) if len(body) < 126 else b"\x7e" + len(body).to_bytes(2, "big")
+        self.wfile.write(b"\x81" + size + body)
+        self.wfile.flush()
+
+    def gateway(self, chat):
+        """The live connection. Refuses an Origin as the real one does: it knows only the web app's two."""
+        self.close_connection = True
+        origin = self.headers.get("origin")
+        if origin not in (None, "https://zuse.sh", "https://app.zuse.sh"):
+            print("GATEWAY", chat, "REFUSED origin", flush=True)
+            return self.reply(403, {"error": "workspace_gateway_origin_rejected"})
+        asked = [v.strip() for v in self.headers.get("sec-websocket-protocol", "").split(",")]
+        if asked != ["zuse-workspace-rust-v1", "standin"]:
+            print("GATEWAY", chat, "REFUSED protocol", flush=True)
+            return self.reply(401, {"error": "workspace_gateway_rejected"})
+        key = self.headers["sec-websocket-key"] + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+        self.send_response(101)
+        for name, value in (("upgrade", "websocket"), ("connection", "Upgrade"), ("sec-websocket-protocol", asked[0]),
+                            ("sec-websocket-accept", base64.b64encode(hashlib.sha1(key.encode()).digest()).decode())):
+            self.send_header(name, value)
+        self.end_headers()
+        print("GATEWAY", chat, "OPEN", flush=True)
+        self.say({"_zuseGateway": "availability", "state": "available"})
+        answers = {"EngineInfo": ("ok", {"deviceId": "w-" + chat}), "ListHarnesses": ("ok", []), "WatchSpaces": ("item", []), "WatchChats": ("item", [])}
+        try:
+            while True:
+                kind, size = self.take(2)
+                size &= 127
+                if size > 125:
+                    size = int.from_bytes(self.take(2 if size == 126 else 8), "big")
+                mask, data = self.take(4), self.take(size)
+                if kind & 15 == 8:
+                    break
+                if kind & 15 != 1:
+                    continue
+                frame = json.loads(bytes(b ^ mask[i % 4] for i, b in enumerate(data)))
+                if frame.get("method"):
+                    key, value = answers.get(frame["method"], ("err", "not in the stand-in"))
+                    self.say({"id": frame["id"], key: value})
+        except (OSError, ConnectionError):
+            pass
+        print("GATEWAY", chat, "CLOSED", flush=True)
 
     def handle_any(self):
         size = int(self.headers.get("content-length") or 0)
@@ -110,6 +162,11 @@ class Api(BaseHTTPRequestHandler):
             rest = part[4:]
             if not rest or rest == ["resume"]:
                 return self.reply(404, {"error": "cloud_workspace_not_found"}) if gone else self.reply(200, workspace(chat))
+            if rest == ["gateway"]:
+                return self.gateway(chat)
+            if rest == ["gateway", "ticket"]:
+                return self.reply(200, {"wsUrl": f"wss://localhost:28701/v1/cloud/workspaces/w-{chat}/gateway", "workspaceId": "w-" + chat, "protocol": "zuse-workspace-rust-v1",
+                                        "rpcProtocol": "zuse-rpc-v1", "generation": 1, "gatewayEpoch": 1, "expiresAt": int(time.time() * 1000) + 3600000, "credential": "standin"})
             if rest[-1] == "model-catalog":
                 if chat == "nolist" and STATE["nolist"]:
                     return self.reply(503, {})
@@ -159,4 +216,10 @@ class Api(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
+    if os.environ.get("GATEWAY_CERT"):
+        secure = ThreadingHTTPServer(("127.0.0.1", 28701), Api)
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(os.environ["GATEWAY_CERT"])
+        secure.socket = context.wrap_socket(secure.socket, server_side=True)
+        threading.Thread(target=secure.serve_forever, daemon=True).start()
     ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), Api).serve_forever()

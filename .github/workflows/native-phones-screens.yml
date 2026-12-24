@@ -15,26 +15,22 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
-      - uses: actions/cache/restore@v4
-        id: apk
-        with:
-          path: apk
-          key: phone-apk-${{ hashFiles('apps/android/app/**', 'apps/android/core/**', 'apps/android/config/**') }}
+      - name: A certificate for this run only, trusted by this build only
+        run: |
+          openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=localhost -addext subjectAltName=DNS:localhost -keyout "$RUNNER_TEMP/gateway.key" -out "$RUNNER_TEMP/gateway.crt" 2>/dev/null
+          cat "$RUNNER_TEMP/gateway.key" "$RUNNER_TEMP/gateway.crt" > "$RUNNER_TEMP/gateway.pem"
+          mkdir -p apps/android/app/src/debug/res/raw apps/android/app/src/debug/res/xml
+          cp "$RUNNER_TEMP/gateway.crt" apps/android/app/src/debug/res/raw/standin_gateway.crt
+          echo '<network-security-config><base-config cleartextTrafficPermitted="true"/><debug-overrides><trust-anchors><certificates src="@raw/standin_gateway"/></trust-anchors></debug-overrides></network-security-config>' > apps/android/app/src/debug/res/xml/standin_network.xml
+          echo '<manifest xmlns:android="http://schemas.android.com/apk/res/android"><application android:networkSecurityConfig="@xml/standin_network"/></manifest>' > apps/android/app/src/debug/AndroidManifest.xml
       - uses: gradle/actions/setup-gradle@v4
-        if: steps.apk.outputs.cache-hit != 'true'
         with:
           cache-read-only: false
       - name: Build the app
-        if: steps.apk.outputs.cache-hit != 'true'
         run: |
           (cd apps/android && ./gradlew --console=plain -q -PdeploymentProfile=staging :app:assembleDebug :app:assembleDebugAndroidTest -x buildPairingNative)
           mkdir -p apk
           cp apps/android/app/build/outputs/apk/debug/app-debug.apk apps/android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk apk/
-      - uses: actions/cache/save@v4
-        if: steps.apk.outputs.cache-hit != 'true'
-        with:
-          path: apk
-          key: ${{ steps.apk.outputs.cache-primary-key }}
       - name: Start an emulator
         env:
           ANDROID_AVD_HOME: ${{ github.workspace }}/avd
@@ -55,12 +51,13 @@ jobs:
           adb install -r apk/app-debug.apk > /dev/null
           adb install -r apk/app-debug-androidTest.apk > /dev/null
           adb reverse tcp:28700 tcp:28700
+          adb reverse tcp:28701 tcp:28701
       - name: Walk through the states of the stand-in server
         env:
           SCREENS: ${{ github.workspace }}/screens
         run: |
           mkdir -p "$SCREENS"
-          python3 apps/android/screens/standin.py 28700 > "$SCREENS/requests.log" 2>&1 &
+          GATEWAY_CERT="$RUNNER_TEMP/gateway.pem" python3 apps/android/screens/standin.py 28700 > "$SCREENS/requests.log" 2>&1 &
           sleep 1
           python3 apps/android/screens/standin_walk.py
           adb logcat -d '*:E' | grep -iE 'zuse|AndroidRuntime' | tail -50 > "$SCREENS/logcat.txt" || true

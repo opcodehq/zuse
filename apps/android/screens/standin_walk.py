@@ -226,6 +226,22 @@ def credits():
     need("credits: the reason shows and nothing thinks", p.find("credits are needed") and not p.find("Thinking"))
 
 
+def live():
+    """The connection to an awake computer: open once, and what needs it can be used."""
+    chat("Computer awake", "live")
+    time.sleep(20)
+    p.shot("live-after-20s")
+    log = re.findall(r"^GATEWAY live .*$", open(os.environ["SCREENS"] + "/requests.log").read(), re.M)
+    p.say(f"gateway: {log[:6]}")
+    need("live: the connection opens and stays", log == ["GATEWAY live OPEN"])
+    p.tap("Chat actions")
+    p.shot("live-actions")
+    for label in ("Changes", "Ask for approval"):
+        near = button(label, "live-" + label.replace(" ", "-"))
+        p.say(f"{label}: {near}")
+        need(f"live: {label} can be used", near and all("enabled=true" in a for a in near if a[2] == "clickable=true") and any(a[2] == "clickable=true" for a in near))
+
+
 def intern():
     chat("Audit the sitemap", "intern-headers")
     need("intern: names and no header", p.find("Release lead") and p.find("Audit titles finished") and not p.find("[Message from"))
@@ -268,7 +284,7 @@ def deleted():
 
 
 shell("settings put system font_scale 1.0")
-for part in (home, normal, longtext, neverran, picker, early, nolist, kept, credits, intern, queue, outage, deleted):
+for part in (home, normal, longtext, neverran, picker, early, nolist, kept, credits, live, intern, queue, outage, deleted):
     step(part)
 print("could not find:", p.problems)
 print("covered:", len(covered), "- not covered:", missed or "none")
