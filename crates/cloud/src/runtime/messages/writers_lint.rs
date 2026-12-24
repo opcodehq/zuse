@@ -193,6 +193,7 @@ fn each_message_transition_has_exactly_one_writer() {
                 "deleted_tx",
                 "started_after_all_tx",
                 "taken_back_tx",
+                "too_old_tx",
             ],
         ),
         // The computer's answer and its reports carry the state they name, what a
@@ -203,8 +204,16 @@ fn each_message_transition_has_exactly_one_writer() {
             "?",
             &["delivered_tx", "dropped_tx", "report_tx", "self_started_tx"],
         ),
-        ("execution", "outcome-unknown", &["INTERRUPTED"]),
-        ("execution", "failed", &["lost_tx", "unsendable_tx"]),
+        (
+            "execution",
+            "outcome-unknown",
+            &["INTERRUPTED", "too_old_tx"],
+        ),
+        (
+            "execution",
+            "failed",
+            &["lost_tx", "too_old_tx", "unsendable_tx"],
+        ),
     ];
     let expected: BTreeMap<(&str, String), BTreeSet<String>> = expected
         .iter()

@@ -2,6 +2,7 @@
 //! authorized again, and only its last edited text.
 use super::*;
 use crate::access::Access;
+use crate::runtime::task_commands::leftovers;
 use wire::{QUEUE_COMPUTER_ASLEEP, QUEUE_PAUSED, QUEUE_REVIEW_REQUIRED};
 
 /// Holds this pass decides, as written to the drain's `last_error`; cleared
@@ -81,6 +82,10 @@ impl RuntimeControl {
         let Some(preview) = preview else {
             return self.look_at_sealed(&job, now).await;
         };
+        if leftovers::waited_too_long(&preview, now) {
+            self.end_leftovers(id, session, now).await?;
+            return Ok(());
+        }
         // Who wrote it may do is looked up before anything is locked.
         let actor = required(&preview, "actor_id")?;
         let fresh = self.scope_access(id, Some(actor), true).await?;

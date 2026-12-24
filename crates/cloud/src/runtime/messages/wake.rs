@@ -16,6 +16,9 @@
 //! who asked. Nothing else starts a computer for a message
 //! (`writers_lint.rs`).
 //!
+//! A message an older server left standing long ago wants nothing any more
+//! (`task_commands/leftovers.rs`).
+//!
 //! A message that has not started is one that waits in the queue (not paused
 //! by a person, not being edited, not moving away), or one sealed for its
 //! computer that the computer has not begun: sealed with a wake that started
@@ -26,6 +29,7 @@
 //! (`watch_sealed_tx`, `promote.rs`) until its computer has the message or
 //! the message has used its wakes.
 use super::*;
+use crate::runtime::task_commands::leftovers::TOO_OLD_MS;
 use axum::http::StatusCode;
 use zuse_protocol::{cloud_handoff, cloud_task_commands::QUEUE_COMPUTER_ASLEEP};
 
@@ -204,6 +208,7 @@ fn tried(wake: &Wake, message: &Wanting) -> Option<(trace::Event, Option<&'stati
 async fn wanting_tx(
     tx: &mut Transaction<'_, Postgres>,
     workspace: &str,
+    now: i64,
 ) -> Result<Vec<Wanting>, ApiError> {
     type Stored = (
         String,
@@ -215,8 +220,8 @@ async fn wanting_tx(
         i64,
         Option<i64>,
     );
-    let stored: Vec<Stored> = sqlx::query_as(&format!("SELECT q.session_id,q.message_id,q.actor_id,q.origin,q.held_reason,q.state='queued',q.wake_attempts::bigint,q.wake_next_at FROM zuse_rust_task_command_queue q WHERE q.workspace_id=$1 AND ((q.state='queued' AND q.edit_lease_hash IS NULL) OR ({SEALED})) ORDER BY q.position,q.queue_id"))
-        .bind(workspace).fetch_all(&mut **tx).await?;
+    let stored: Vec<Stored> = sqlx::query_as(&format!("SELECT q.session_id,q.message_id,q.actor_id,q.origin,q.held_reason,q.state='queued',q.wake_attempts::bigint,q.wake_next_at FROM zuse_rust_task_command_queue q WHERE q.workspace_id=$1 AND ((q.state='queued' AND q.edit_lease_hash IS NULL AND (q.origin IS NOT NULL OR q.created_at>=$2 OR q.attempt>1)) OR ({SEALED} AND (q.origin IS NOT NULL OR EXISTS(SELECT 1 FROM zuse_rust_task_command_execution e WHERE e.workspace_id=q.workspace_id AND e.command_id=q.claimed_command_id AND e.created_at>=$2)))) ORDER BY q.position,q.queue_id"))
+        .bind(workspace).bind(now - TOO_OLD_MS).fetch_all(&mut **tx).await?;
     let mut wanting: Vec<Wanting> = stored
         .into_iter()
         .filter(|(_, _, _, origin, held, ..)| {
@@ -279,7 +284,7 @@ impl RuntimeControl {
             }
             return Ok(Wake::NotWanted);
         }
-        let wanting = wanting_tx(tx, id).await?;
+        let wanting = wanting_tx(tx, id, now).await?;
         if wanting.is_empty() {
             return Ok(Wake::NotWanted);
         }
