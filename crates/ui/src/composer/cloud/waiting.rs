@@ -258,6 +258,65 @@ mod tests {
         }
     }
 
+    /// From Enter until its row in the chat, a queued message is on screen
+    /// once: in the queue, or in the chat before the transcript has it.
+    #[gpui::test]
+    fn a_queued_message_is_shown_once_in_every_state(cx: &mut gpui::TestAppContext) {
+        let shown = |chat: &Chat, id: &str, cx: &mut gpui::TestAppContext| {
+            chat.state.read_with(cx, |state, _| {
+                let queued = state.queue.iter().filter(|row| row.id == id).count();
+                let in_chat = state.transcript.iter().chain(state.pending_echoes());
+                let in_chat = in_chat.chain(state.unrun(false));
+                (queued, in_chat.filter(|entry| entry.id == id).count())
+            })
+        };
+        let earlier = |chat: &Chat, cx: &mut gpui::TestAppContext| {
+            chat.state.read_with(cx, |s, _| {
+                s.user_echo("earlier", "p".into(), "Hi".into(), 1)
+            })
+        };
+        // Its first read says it waits, or that it already left the queue.
+        for (waits, never_ran) in [(true, false), (false, false), (true, true)] {
+            let mut chat = Chat::new(cx);
+            let before = earlier(&chat, cx);
+            chat.state
+                .update(cx, |state, _| state.apply_transcript(vec![before.clone()]));
+            chat.queue("and this", cx);
+            let (request, message) = chat.handed_over(cx);
+            let id = message.submit.message_id;
+            assert_eq!(shown(&chat, &id, cx), (1, 0), "sent");
+            chat.take(&request, cx);
+            assert_eq!(shown(&chat, &id, cx), (1, 0), "taken");
+            if waits {
+                chat.records = vec![sent(&id, "held", Some(1), 3)];
+                chat.say(cx);
+                assert_eq!(shown(&chat, &id, cx), (1, 0), "waiting");
+            }
+            for (state, revision) in [("accepted", 4), ("held", 5), ("delivered", 6)] {
+                chat.records = vec![sent(&id, state, None, revision)];
+                chat.say(cx);
+                assert_eq!(shown(&chat, &id, cx), (0, 1), "{state}, {waits}");
+            }
+            if never_ran {
+                chat.records = vec![sent(&id, "failed", None, 7)];
+                chat.say(cx);
+                assert_eq!(shown(&chat, &id, cx), (0, 1), "failed");
+                continue;
+            }
+            chat.records = vec![sent(&id, "started", None, 7)];
+            chat.say(cx);
+            assert_eq!(shown(&chat, &id, cx), (0, 1), "started");
+            chat.state.update(cx, |state, _| {
+                let row = state.user_echo(&id, "p".into(), "and this".into(), 2);
+                state.apply_transcript(vec![before, row]);
+            });
+            assert_eq!(shown(&chat, &id, cx), (0, 1), "in the transcript");
+            chat.records = vec![sent(&id, "finished", None, 8)];
+            chat.say(cx);
+            assert_eq!(shown(&chat, &id, cx), (0, 1), "finished");
+        }
+    }
+
     /// Send next, Move and Edit name the revision of the record the row was
     /// read from: the newest one, never one kept from an earlier read.
     #[gpui::test]
