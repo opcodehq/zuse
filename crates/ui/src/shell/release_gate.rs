@@ -104,6 +104,10 @@ pub(super) struct Target {
     /// Whether the model list has credit models. A stack without them says
     /// so where they are checked and moves on.
     pub(super) credit_models: bool,
+    /// Whether the computers record a message as stopped when another one joins
+    /// its turn, as releases up to 0.29.4 do (MSG-30).
+    #[serde(default)]
+    pub(super) stops_joined_messages: bool,
     /// Whether flow 8 switches to the team workspace first. Staging keeps
     /// running it in the workspace its account opens in.
     #[serde(default)]
@@ -176,6 +180,7 @@ impl Target {
                 team_org: STAGING_TEAM_ORG.into(),
                 team_project: STAGING_TEAM_PROJECT.into(),
                 credit_models: true,
+                stops_joined_messages: false,
                 team_chat: false,
                 known_failures: Default::default(),
                 token_command: command("ZUSE_GATE_TOKEN_COMMAND").ok_or(

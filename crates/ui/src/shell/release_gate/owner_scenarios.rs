@@ -38,7 +38,7 @@ use super::intern;
 use super::team_intern;
 use super::*;
 use crate::shell::cloud_conversation::CloudConversation;
-use zuse_protocol::messages::MessageState;
+use zuse_protocol::messages::{MessageRecord, MessageState};
 
 /// How long a sleeping computer may take to read as asleep, and to wake
 /// (about two minutes on Boxd).
@@ -627,7 +627,7 @@ fn six_in_order(gate: &mut Gate) -> Result<(), String> {
     let nonce = team_intern::nonce();
     let tag = |at: usize| format!("row{at}of{nonce}");
     gate.send(&format!(
-        "{}: Run the shell command `{COMMAND}` and then reply with the single word: slept.",
+        "{}: Run the shell command `{COMMAND}` and then reply with the single word: slept{nonce}.",
         tag(1)
     ))?;
     for at in 2..=6 {
@@ -661,17 +661,44 @@ fn six_in_order(gate: &mut Gate) -> Result<(), String> {
         shown == [1, 2, 3, 4, 5, 6] && queued == 0,
         format!("shown {shown:?}, {queued} still queued; queue {rows:?}, header {held:?}"),
     )?;
+    let said = gate.screen().assistant.join("\n");
+    let unanswered: Vec<_> = std::iter::once(format!("slept{nonce}"))
+        .chain((2..=6).map(|at| format!("number{at}")))
+        .filter(|word| !said.contains(word.as_str()))
+        .collect();
+    gate.expect(
+        "each of the six messages is answered",
+        unanswered.is_empty(),
+        format!("no reply has {unanswered:?}"),
+    )?;
+    if target().fault_command.is_some() {
+        let printed = gate.fault("given", &[&nonce])?;
+        let read: Value = serde_json::from_str(&printed).unwrap_or_default();
+        let given: Vec<Option<usize>> = read["messages"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|line| {
+                (1..=6).find(|at| line.as_str().is_some_and(|line| line.contains(&tag(*at))))
+            })
+            .collect();
+        gate.expect(
+            "the agent got each of the six messages once, in the order they were sent",
+            given == (1..=6).map(Some).collect::<Vec<_>>(),
+            printed,
+        )?;
+    } else {
+        gate.note("what the agent was given can't be read here; not checked");
+    }
     // The reply shows a moment before the server hears that the turn is over;
     // deleting the computer in between would cut the messages off.
     gate.wait_clean(
-        "the server has each of the six messages as finished",
+        "the server has each of the six messages as over",
         Duration::from_secs(15),
         |gate| {
             let open: Vec<_> = (1..=6)
                 .map(|at| (at, gate.record(&tag(at))))
-                .filter(|(_, record)| {
-                    record.as_ref().map(|record| record.state) != Some(MessageState::Finished)
-                })
+                .filter(|(at, record)| !over(record.as_ref(), *at < 6))
                 .map(|(at, record)| format!("{at}: {}", super::faults::told(&record)))
                 .collect();
             if open.is_empty() {
@@ -1045,4 +1072,20 @@ fn queue_once(gate: &mut Gate) -> Result<(), String> {
     team_intern::acted_once(gate, &nonce, "The press")?;
     gate.delivered("Send next")?;
     six_in_order(gate)
+}
+
+/// Whether `record` says its message is over as it should be: finished on its
+/// first attempt. A computer up to 0.29.4 records one that another `joined` as
+/// stopped (MSG-30); the first release after it no longer does, and then
+/// `stops_joined_messages` is false and this exception ends. The record gives no
+/// reason for a stopped message; `flows.py` checks it in the server's log.
+fn over(record: Option<&MessageRecord>, joined: bool) -> bool {
+    record.is_some_and(|record| {
+        record.attempt == 1
+            && match record.state {
+                MessageState::Finished => true,
+                MessageState::Cancelled => joined && target().stops_joined_messages,
+                _ => false,
+            }
+    })
 }

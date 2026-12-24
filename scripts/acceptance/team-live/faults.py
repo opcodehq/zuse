@@ -17,6 +17,9 @@
     flows.py fault prompts <text>   how often a model was given a message
         containing <text>, and how many images came with it (a reading, not a
         fault)
+    flows.py fault given <text>     the messages containing <text> that reached
+        the scripted Claude agent, in the order it got them (a reading, not a
+        fault)
     flows.py fault failures-told    how often a model was told that a worker
         thread failed (a reading, not a fault)
 
@@ -26,6 +29,7 @@ and the target's `restartApiCommand` do those.
 import json
 import os
 from pathlib import Path
+import re
 import signal
 import subprocess
 import sys
@@ -123,6 +127,17 @@ def prompts(text):
     return {"requests": len(seen), "images": sum(row.get("images", 0) for row in seen)}
 
 
+def given(text):
+    messages = []
+    for line in (STATE / "model-wire.log").read_text(errors="replace").splitlines():
+        if " < user " not in line or text not in line:
+            continue
+        # The fields before the message hold neither a quote nor a bracket.
+        content = json.loads(re.search(r'["\[].*', line).group())
+        messages.append(content if isinstance(content, str) else json.dumps(content))
+    return {"messages": messages}
+
+
 def failures_told():
     # The engine words every thread's outcome as "## name (kind, event id)".
     return {"times": prompts("(failed, event ")["requests"]}
@@ -130,7 +145,7 @@ def failures_told():
 
 def main(arguments):
     switches = {"kill-runtime": kill_runtime, "kill-starting": kill_starting, "drop-connection": drop_connection, "model": model, "prompts": prompts,
-                "failures-told": failures_told}
+                "given": given, "failures-told": failures_told}
     if not arguments or arguments[0] not in switches:
         print(__doc__)
         return 2

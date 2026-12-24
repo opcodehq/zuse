@@ -31,7 +31,7 @@ sys.path.insert(0, str(HERE))
 
 import checks  # noqa: E402
 import computer  # noqa: E402
-from launch import (API, BIN, DIRECTORY, PORT, PROFILE, ROOT, STATE, database_running,  # noqa: E402
+from launch import (API, BIN, DIRECTORY, GUEST, PORT, PROFILE, ROOT, STATE, database_running,  # noqa: E402
                     prepare_database, stop_database, wait_http)
 from services import CHAT_APP, WORKSPACE  # noqa: E402
 
@@ -260,6 +260,7 @@ def write_target(disk_sleep):
         "teamProject": team,
         "teamChat": True,
         "creditModels": True,
+        "stopsJoinedMessages": stops_joined_messages(),
         "knownFailures": {flow.removesuffix(DISK_SLEEP): {"step": step, "reference": reference}
                           for flow, (step, reference) in KNOWN_FAILURES.items()
                           if flow.endswith(DISK_SLEEP) == disk_sleep},
@@ -402,6 +403,18 @@ def worker_runs():
 
 # The flows in which a message joins a running turn, and nobody presses Stop.
 JOINS = ("11", "14", "17")
+# MSG-30: a computer up to 0.29.4 records a message as stopped
+# (`cancelled / turn-interrupted`) when another one joins its turn, though its
+# work goes on and is answered. The first release after 0.29.4 names this
+# capability and no longer does it. Nothing else is excused on older ones.
+KEEPS_JOINED_MESSAGES = "rust-message-lifecycle-v1"
+JOINED_AS_STOPPED = "cancelled turn-interrupted"
+
+
+def stops_joined_messages():
+    """Whether this stack's computers run software that has the fault MSG-30."""
+    named = subprocess.run([str(GUEST), "bootstrap-capabilities"], capture_output=True, text=True, check=True)
+    return KEEPS_JOINED_MESSAGES not in json.loads(named.stdout)
 
 
 def server_log():
@@ -416,15 +429,32 @@ def unfinished(since):
     with (STATE / "api.log").open("rb") as log:
         log.seek(since)
         lines = log.read().decode(errors="replace").splitlines()
+    rows = [json.loads(line)["fields"] for line in lines if '"message event"' in line]
     events = {}
-    for line in lines:
-        if '"message event"' in line:
-            fields = json.loads(line)["fields"]
-            events.setdefault(fields["ref"], []).append(f"{fields['event']} {fields['code']}".strip())
-    started = {ref: seen for ref, seen in events.items() if "started" in seen}
+    for at, fields in enumerate(rows):
+        events.setdefault(fields["ref"], []).append(
+            (at, fields["session"], f"{fields['event']} {fields['code']}".strip()))
+    started = {ref: seen for ref, seen in events.items() if "started" in [each[2] for each in seen]}
     if not started:
         return "no message started in the server's log"
-    return {ref: seen for ref, seen in started.items() if "finished" not in seen}
+    left = {ref: [each[2] for each in seen] for ref, seen in started.items()
+            if "finished" not in [each[2] for each in seen]}
+    if not left or not stops_joined_messages():
+        return left
+
+    def joined(ref):
+        """Recorded as stopped, once, just when the computer took another
+        message of the conversation into its turn (MSG-30)."""
+        seen = events[ref]
+        if left[ref][-1] != JOINED_AS_STOPPED or left[ref].count("started") != 1:
+            return False
+        began = next(at for at, _, event in seen if event == "started")
+        return any(session == seen[0][1] and began < at < seen[-1][0] and event == "claimed"
+                   for other in started if other != ref for at, session, event in events[other])
+
+    excused = [ref for ref in left if joined(ref)]
+    print(f"MSG-30: {len(excused)} of {len(started)} messages recorded as stopped when another one joined", flush=True)
+    return {ref: seen for ref, seen in left.items() if ref not in excused}
 
 
 def test_of(flow):
