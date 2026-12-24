@@ -14,7 +14,7 @@ use tokio::sync::{Notify, mpsc, oneshot};
 use zuse_harness::{Call, Message, Role, Usage};
 use zuse_protocol::{DoneStatus, McpServer, SandboxLevel, SessionStatus, UserInputAnswer};
 use zuse_providers::{SteerMessage, TurnControl};
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct Seen {
     root: String,
     agent: String,
@@ -2608,7 +2608,7 @@ async fn a_stop_on_an_open_question_leaves_an_intern_usable() {
 }
 
 /// How the process that asked ends before its question is answered.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 enum Ending {
     /// It doesn't.
     Never,
@@ -2756,6 +2756,8 @@ impl Asked {
         })
     }
     /// A command as the server's mailbox delivers it, the same each time.
+    /// Returns once it has its outcome: the chat's own worker may have taken
+    /// it first, and then the drain here has nothing left to do or wait for.
     async fn deliver(&self, id: &str, payload: Value) {
         let entry = serde_json::from_value(json!({
             "id": id,
@@ -2769,6 +2771,13 @@ impl Asked {
         let chats = &self.core.chat_runtime;
         chats.admit(&self.chat, entry, None).await.unwrap();
         chats.drain(&self.chat).await.unwrap();
+        let chat = chats.reopen(&self.chat).unwrap();
+        until("outcome of the command", || {
+            let commands = chat.doc().read_commands().unwrap();
+            let command = commands.iter().find(|command| command.id == id).unwrap();
+            command.status != zuse_doc::SessionCommandStatus::Pending
+        })
+        .await;
     }
     async fn message(&self, id: &str, prompt: &str) {
         let request = RunRequest {
@@ -2809,36 +2818,49 @@ impl Asked {
         serde_json::from_str(&given.replace(&*root, "/root")).unwrap()
     }
 }
+/// The process [`the_process_that_asked`] is, if a test started it.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Asking {
+    root: std::path::PathBuf,
+    ending: Ending,
+    intern: bool,
+}
+const ASKING: &str = "ZUSE_TEST_ASKING";
+const ASKED: &str = "asked, and ready to end";
 /// An agent asks, its process ends, and `then` goes on in the next one.
+///
+/// The process that asked is a real one, and is killed: all of it stops at
+/// once, as when an update replaces it. Tasks of a runtime that shuts down
+/// end one after another, so the turn could still see its agent go, record
+/// that it failed and close the question on disk.
 fn asked_then(ending: Ending, intern: bool, then: impl AsyncFnOnce(Asked)) {
+    use std::io::BufRead;
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
-    let first = process();
-    let asked = first.block_on(Asked::first(&root, ending, intern));
     if ending == Ending::Never {
-        return first.block_on(then(asked));
+        return process().block_on(async { then(Asked::first(&root, ending, intern).await).await });
     }
-    let carried = first.block_on(async {
-        match ending {
-            Ending::Update => {
-                let mut carried = None;
-                until("update boundary", || {
-                    carried = asked.core.chat_runtime.try_park_for_update();
-                    carried.is_some()
-                })
-                .await;
-                return carried;
-            }
-            Ending::Shutdown => asked.core.shutdown().await,
-            Ending::Death => asked.core.doc_host.flush_all(),
-            Ending::Never => unreachable!(),
-        }
-        None
-    });
-    // Every task ends where it stands, as when the process is gone.
-    first.shutdown_timeout(Duration::from_secs(1));
-    let (chat, fixture) = (asked.chat.clone(), asked.fixture.clone());
-    drop((carried, asked));
+    let asking_there = Asking {
+        root: root.clone(),
+        ending,
+        intern,
+    };
+    let test = "native_harness::tests::the_process_that_asked";
+    let mut first = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", test, "--nocapture"])
+        .env(ASKING, serde_json::to_string(&asking_there).unwrap())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut said = std::io::BufReader::new(first.stdout.take().unwrap()).lines();
+    let asked = said.any(|line| line.unwrap().ends_with(ASKED));
+    first.kill().unwrap();
+    first.wait().unwrap();
+    assert!(asked, "the first process did not get to its question");
+    let left = std::fs::read(root.join("asked.json")).unwrap();
+    let (chat, seen): (String, Vec<Seen>) = serde_json::from_slice(&left).unwrap();
+    let fixture = ModelFixture::new(vec![]);
+    *lock(&fixture.seen) = seen;
     process().block_on(async {
         let core = asking(&root, &fixture, ending);
         then(Asked {
@@ -2848,6 +2870,38 @@ fn asked_then(ending: Ending, intern: bool, then: impl AsyncFnOnce(Asked)) {
             fixture,
         })
         .await;
+    });
+}
+/// The process that asks. Only [`asked_then`] starts it, and kills it.
+#[test]
+fn the_process_that_asked() {
+    let Ok(asking) = std::env::var(ASKING) else {
+        return;
+    };
+    let Asking {
+        root,
+        ending,
+        intern,
+    } = serde_json::from_str(&asking).unwrap();
+    process().block_on(async {
+        let asked = Asked::first(&root, ending, intern).await;
+        let mut carried = None;
+        match ending {
+            Ending::Update => {
+                until("update boundary", || {
+                    carried = asked.core.chat_runtime.try_park_for_update();
+                    carried.is_some()
+                })
+                .await;
+            }
+            Ending::Shutdown => asked.core.shutdown().await,
+            Ending::Death => asked.core.doc_host.flush_all(),
+            Ending::Never => unreachable!(),
+        }
+        let left = serde_json::to_vec(&(&asked.chat, &*lock(&asked.fixture.seen))).unwrap();
+        std::fs::write(root.join("asked.json"), left).unwrap();
+        println!("{ASKED}");
+        std::future::pending::<()>().await;
     });
 }
 /// Every result the model is given for `call`.
