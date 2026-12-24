@@ -19,6 +19,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.*
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
@@ -154,10 +155,15 @@ fun Composer(workspace: WorkspaceViewModel) {
                             session?.providerId.orEmpty(),
                             session?.model.orEmpty(),
                         ),
-                        workspace.synced && workspace.catalog.isNotEmpty(),
                         provider = session?.providerId.orEmpty(),
+                        blocked = workspace.modelsBlocked,
                     ) {
-                        modelMenu = true
+                        val blocked = workspace.modelsBlocked
+                        if (blocked != null) workspace.error = blocked
+                        else {
+                            modelMenu = true
+                            workspace.refreshModels()
+                        }
                     }
                 if (expanded)
                     DictationButton(
@@ -181,6 +187,8 @@ fun Composer(workspace: WorkspaceViewModel) {
             { modelMenu = false },
             options = workspace.selectedModelOptions,
             onOptions = { workspace.selectedModelOptions = it },
+            problem = workspace.modelsProblem,
+            onRetry = workspace::refreshModels,
         ) { agent, model ->
             workspace.changeModel(agent, model)
         }
@@ -329,11 +337,21 @@ fun ComposerSend(
 }
 
 @Composable
-fun ModelTrigger(name: String, enabled: Boolean = true, provider: String = "", onClick: () -> Unit) {
+fun ModelTrigger(
+    name: String,
+    enabled: Boolean = true,
+    provider: String = "",
+    /** Why the model can't be changed now: the button is dimmed, and a tap still says so. */
+    blocked: String? = null,
+    onClick: () -> Unit,
+) {
     TextButton(
         onClick,
         enabled = enabled,
-        modifier = Modifier.height(30.dp),
+        modifier =
+            Modifier.height(30.dp).alpha(if (blocked == null) 1f else .5f).semantics {
+                blocked?.let { stateDescription = it }
+            },
         shape = RoundedCornerShape(15.dp),
         colors = ButtonDefaults.textButtonColors(containerColor = chromeFill, disabledContainerColor = chromeFill),
         contentPadding = PaddingValues(horizontal = 10.dp),

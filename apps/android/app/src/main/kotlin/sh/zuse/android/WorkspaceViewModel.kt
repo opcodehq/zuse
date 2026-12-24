@@ -361,12 +361,20 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
 
     /** The reasoning level picked in the open chat, sent with its next messages. */
     var selectedModelOptions: Map<String, String>
-        get() = selectedSession?.let { sessionModelOptions[archiveKey(it)] }.orEmpty()
+        get() = selectedSession?.let { sessionModelOptions[archiveKey(it)] ?: savedLevel(it) }.orEmpty()
         set(value) {
             selectedSession?.let { sessionModelOptions[archiveKey(it)] = value }
         }
 
     private val sessionModelOptions = mutableStateMapOf<String, Map<String, String>>()
+
+    /** The level a cloud chat is saved with, while it shows the model that level is for. */
+    private fun savedLevel(session: Session): Map<String, String>? {
+        if (source !is Source.Cloud) return null
+        val saved = conversation?.settings?.settings ?: return null
+        if (saved.text("harness") != session.providerId || saved.text("model") != session.model) return null
+        return saved.text("reasoning")?.let { mapOf("reasoning" to it) }
+    }
 
     fun handleLink(uri: Uri) {
         if (uri.host == "fixture" && BuildConfig.DEBUG) {
@@ -2911,7 +2919,11 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         val session = selectedSession ?: return
         val current = sessionGeneration
         if (source is Source.Cloud) {
-            val config = cloudConfig(session) ?: return
+            // Just opened, the chat's settings may still be on their way; its computer isn't needed for them.
+            if (cloudConfig(session) == null) refreshCloudQueue(session.id, current)
+            if (current != sessionGeneration) return
+            val config =
+                cloudConfig(session) ?: throw ClientException("Couldn't change the model. Check your connection and try again.")
             if (current != sessionGeneration) return
             updateCloudChoices {
                 it.pick(CloudChatChoices.Field.Harness, agent, session.id, config.text("harness").orEmpty())
@@ -3068,12 +3080,19 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
     /** What the open cloud chat's next message runs with; null when that is the chat's own to say. */
     private suspend fun cloudSettings(session: Session): JsonElement? =
         try {
-            cloudConfig(session)?.let { cloudChoices.applied(it, session.id) }
+            cloudConfig(session)?.let { withLevel(cloudChoices.applied(it, session.id), session) }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
             null
         }
+
+    /** [config] with the reasoning level picked here, when its model has that level. */
+    private fun withLevel(config: JsonElement, session: Session): JsonElement {
+        val level = sessionModelOptions[archiveKey(session)]?.get("reasoning") ?: return config
+        val model = catalog.firstOrNull { it.id == config.text("harness") }?.models?.firstOrNull { it.id == config.text("model") }
+        return if (model?.reasoning?.options.orEmpty().any { it.id == level }) config.setting("reasoning", level.json()) else config
+    }
 
     /** Takes in what the server says of the open chat's messages and settings. */
     private fun show(fresh: CloudConversation, chat: String) {
@@ -3082,6 +3101,11 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         if (fresh.queue != queue) queue = fresh.queue
         val config = fresh.settings?.takeIf { it != before }?.settings ?: return
         updateCloudChoices { it.settle(chat, config) }
+        // A level picked here stands until the chat is saved with another model or level.
+        fun saved(value: JsonElement?) = listOf("harness", "model", "reasoning").map { value?.text(it) }
+        val known = before?.settings
+        if (known != null && saved(known) != saved(config))
+            selectedSession?.takeIf { it.id == chat }?.let { sessionModelOptions.remove(archiveKey(it)) }
         showNext(config, chat)
     }
 
@@ -3100,11 +3124,21 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
      */
     private fun followCloud(sessionId: String, current: UUID) {
         cloudJob?.cancel()
-        if (source !is Source.Cloud) return
+        val workspaceId = (source as? Source.Cloud)?.chat?.workspaceId ?: return
+        if (catalogOf != workspaceId) {
+            // Another chat's models, or a computer's.
+            modelsJob?.cancel()
+            modelsJob = null
+            catalogOf = null
+            catalog.clear()
+            models.clear()
+            modelsProblem = null
+        }
         cloudJob =
             viewModelScope.launch {
                 while (isActive && current == sessionGeneration) {
                     if (foreground && inputsReady && launches[sessionId] == null) {
+                        if (catalogOf != workspaceId) refreshModels()
                         refreshCloudQueue(sessionId, current)
                     }
                     val lively =
@@ -3273,14 +3307,52 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         )
     }
 
+    /** The cloud chat [catalog] is of; null when it is a connected computer's, or empty. */
+    private var catalogOf: String? = null
+    private var modelsJob: Job? = null
+
+    /** Why the open cloud chat's models can't be listed right now, when they can't. */
+    var modelsProblem by mutableStateOf<String?>(null)
+        private set
+
+    /** Why the open chat's model can't be changed right now; null when it can. */
+    val modelsBlocked: String?
+        get() =
+            when {
+                // The cloud answers for the chat, whatever its computer is doing.
+                source is Source.Cloud -> chatGone
+                !synced -> "This computer isn’t connected. You can change the model once it is back."
+                catalog.isEmpty() -> "This computer hasn’t listed its models yet."
+                else -> null
+            }
+
+    /** Reads the open cloud chat's models again: an agent may have been connected since. */
+    fun refreshModels() {
+        if (source !is Source.Cloud || modelsJob?.isActive == true) return
+        modelsJob = viewModelScope.launch { loadModels() }
+    }
+
     private suspend fun loadModels() {
         val epoch = generation
-        val catalog =
-            rpc?.let {
-                if (it.canonical) CanonicalWorkspace(it).catalog() else it.call("model.catalog")
-            } ?: return
+        val chat = (source as? Source.Cloud)?.chat?.workspaceId
+        val providers =
+            if (chat != null)
+                try {
+                    // One list, awake or asleep: the server holds each message to it.
+                    cloud.models(chat)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    if (epoch == generation && catalogOf != chat) modelsProblem = "Couldn’t load this chat’s models."
+                    return
+                }
+            else
+                ModelProvider.parse(
+                    rpc?.let { if (it.canonical) CanonicalWorkspace(it).catalog() else it.call("model.catalog") } ?: return
+                )
         if (epoch != generation) return
-        val providers = ModelProvider.parse(catalog)
+        catalogOf = chat
+        modelsProblem = null
         this.catalog.clear()
         this.catalog.addAll(providers)
         models.clear()

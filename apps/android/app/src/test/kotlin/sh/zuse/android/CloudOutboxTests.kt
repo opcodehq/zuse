@@ -55,6 +55,8 @@ class CloudOutboxTests {
     @Volatile private var unread: Pair<Int, String>? = null
     private val refusedReads = java.util.concurrent.atomic.AtomicInteger()
     @Volatile private var settings = "null"
+    /** The chat's models as the server lists them; null while that can't be read. */
+    @Volatile private var offered: String? = null
     /** The chat keeps its own settings, for this reason, whatever a message names. */
     @Volatile private var kept: String? = null
     /** Every read says a message still waits, as one that left the server before the cancel does. */
@@ -113,6 +115,7 @@ class CloudOutboxTests {
                     if (verb == "cancel" && states[id] != "started") states[id] = "cancelled"
                     return MockResponse().setBody("""{"messageId":"$id","state":"${states[id]}","attempt":1,"revision":8}""")
                 }
+                if (path.endsWith("/model-catalog")) return offered?.let { MockResponse().setBody(it) } ?: out
                 // The account's lists, which aren't what is tested, are empty.
                 lists[path]?.let { return MockResponse().setBody(it) }
                 unknown += "${request.method} $path"
@@ -361,6 +364,61 @@ class CloudOutboxTests {
         assertNull("unknown=$unknown", model.error)
         takes = true
         until("sends it") { accepted.size == 1 && saved().outbox.isEmpty() }
+    }
+
+    /** The computer sleeps throughout; the choice is the cloud's to offer and the next message's to carry. */
+    @Test
+    fun theModelIsChosenWhileTheComputerSleeps() {
+        settings = """{"settings":{"harness":"claude-code","model":"opus","sandbox":"workspace-write","modelOptions":{}},"revision":3,"fixed":[]}"""
+        offered =
+            """{"workspaceId":"w","policyRevision":1,"catalog":{"providers":[]},"offers":{"offers":[{"id":"claude-code:c1","agent":"claude-code","name":"Claude Code","payer":{"kind":"connection","connectionId":"c1","owner":"personal"},"defaultModel":"opus","models":[{"id":"opus","label":"Opus","reasoningLevels":["low","high"]},{"id":"haiku","label":"Haiku","reasoningLevels":[]}]}]}}"""
+        open()
+        until("lists the chat's models") { model.catalog.flatMap { it.models }.map { it.id } == listOf("opus", "haiku") }
+        assertFalse("its computer is asleep", model.connected || model.synced)
+        // One message is on its way with the old model when another is chosen.
+        takes = false
+        send("First")
+        until("is trying") { bodies.isNotEmpty() }
+        model.changeModel("claude-code", "haiku")
+        until("shows the pick") { model.selectedSession?.model == "haiku" }
+        takes = true
+        until("sends it") { accepted.size == 1 && saved().outbox.isEmpty() }
+        send("Second")
+        until("sends the next") { accepted.size == 2 }
+        fun sent(at: Int) = WireJson.parseToJsonElement(bodies.last { WireJson.parseToJsonElement(it).text("messageId") == accepted[at] }).field("settings")
+        assertEquals("opus", sent(0).text("model"))
+        assertEquals("haiku", sent(1).text("model"))
+        assertNull(model.error)
+    }
+
+    @Test
+    fun theReasoningLevelGoesWithTheNextMessage() {
+        settings = """{"settings":{"harness":"claude-code","model":"opus","reasoning":"low","sandbox":"workspace-write","modelOptions":{}},"revision":3,"fixed":[]}"""
+        offered =
+            """{"catalog":{"providers":[{"id":"claude-code","name":"Claude Code","defaultModel":"opus","models":[{"id":"opus","label":"Opus","reasoningLevels":["low","high"]},{"id":"haiku","label":"Haiku","reasoningLevels":[]}]}]}}"""
+        open()
+        until("lists the chat's models") { model.catalog.isNotEmpty() }
+        until("shows the chat's own level") { model.selectedModelOptions == mapOf("reasoning" to "low") }
+        model.selectedModelOptions = mapOf("reasoning" to "high")
+        send("Think harder")
+        until("sends it") { accepted.size == 1 }
+        assertEquals("high", WireJson.parseToJsonElement(bodies.last()).field("settings").text("reasoning"))
+        // A model without levels gets none.
+        model.changeModel("claude-code", "haiku")
+        until("shows the pick") { model.selectedSession?.model == "haiku" }
+        send("Quickly now")
+        until("sends the next") { accepted.size == 2 }
+        assertNull(WireJson.parseToJsonElement(bodies.last()).field("settings").text("reasoning"))
+    }
+
+    @Test
+    fun modelsThatCannotBeListedSaySoAndAreAskedForAgain() {
+        open()
+        until("says so") { model.modelsProblem != null }
+        assertNull("the picker still opens", model.modelsBlocked)
+        offered = """{"catalog":{"providers":[{"id":"claude-code","name":"Claude Code","defaultModel":"opus","models":[{"id":"opus","label":"Opus"}]}]}}"""
+        model.refreshModels()
+        until("lists them") { model.catalog.isNotEmpty() && model.modelsProblem == null }
     }
 
     @Test
