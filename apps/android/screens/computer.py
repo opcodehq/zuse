@@ -173,6 +173,6 @@ class Computer:
         self.talks[talk.id] = talk
         self.interns.append(made)
         # It speaks first only when asked to, as the real one.
-        if action.get("introduce"):
+        if params.get("introduce"):
             talk.send("zapper-introduction-" + id, "Introduce yourself with your request_user_input tool.", {"origin": "self-started"})
         return made

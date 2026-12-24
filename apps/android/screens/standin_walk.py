@@ -72,7 +72,7 @@ def home():
     p.open()
     p.wait("Needs credits", 40)
     p.shot("chats")
-    need("the chat list", p.find("Fix the login redirect"))
+    need("the chat list", p.find("Computer awake"))
 
 
 def normal():
@@ -243,10 +243,12 @@ def live():
             gone += not (any("half a" in r for r in rows) and "Computer awake" in rows and any("Anything left?" in r for r in rows))
         p.shot(f"live-after-drop-{time_}")
         need(f"live: drop {time_}: the chat, its messages and what was typed stay on screen", not gone)
+        need(f"live: drop {time_}: the keyboard stays open", keyboard())
     log = re.findall(r"^GATEWAY live .*$", open(os.environ["SCREENS"] + "/requests.log").read(), re.M)
     need("live: it came back after each drop", log == ["GATEWAY live OPEN", "GATEWAY live DROPPED", "GATEWAY live CLOSED"] * 2 + ["GATEWAY live OPEN"])
     p.say(f"gateway: {log}")
-    p.back()  # the keyboard
+    if keyboard():
+        p.back()
     p.tap("Chat actions")
     p.shot("live-actions")
     for label in ("Changes", "Ask for approval"):
