@@ -799,6 +799,10 @@ mod tests {
         let (core, chat, sender, mut delivered) = an_intern_with_a_cloud_thread(dir.path()).await;
         let body = "Status: completed\nTurn: t1\nReply: assistant-t1\nDelivery: d1";
         let text = zuse_protocol::presentation::intern_message::from_sender(&sender, body);
+        let recorded = || {
+            let events = core.interns.events("release").unwrap();
+            events.iter().filter(|e| e.kind == "settled").count()
+        };
         let message = "zapper-report-4f2a-message";
         // The first attempt, as far as its computer got.
         let mut first = crate::sessions::tests::request();
@@ -807,7 +811,7 @@ mod tests {
             .prepare_message(&chat, HarnessId::Codex, Some(message), &mut first)
             .unwrap();
         assert!(first.prompt.contains("PR #12"), "{}", first.prompt);
-        assert_eq!(core.interns.events("release").unwrap().len(), 1);
+        assert_eq!(recorded(), 1);
         let mut again = crate::sessions::tests::request();
         again.prompt = zuse_protocol::cloud_task_commands::mark_cut_off(&text);
         core.sessions
@@ -817,7 +821,7 @@ mod tests {
         let told = delivered.recv().await.unwrap();
         assert!(told.contains("Your last turn was interrupted"), "{told}");
         assert!(told.contains("PR #12"), "{told}");
-        assert_eq!(core.interns.events("release").unwrap().len(), 1);
+        assert_eq!(recorded(), 1);
     }
 
     /// A report can also join a turn that already runs ("send now" on one

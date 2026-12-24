@@ -3664,6 +3664,16 @@ for line in sys.stdin:
   print(json.dumps({'type':'result','subtype':'success','result':reply,'usage':{'input_tokens':1,'output_tokens':1},'session_id':'fixture-agent-session'}),flush=True)
   break
 "#;
+    /// The agent's program for the computer whose data is in `directory`.
+    fn stand_in_agent(directory: &std::path::Path) -> std::path::PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let agent = directory.with_extension("agent");
+        if !agent.exists() {
+            std::fs::write(&agent, STAND_IN_AGENT).unwrap();
+            std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        agent
+    }
     fn guest_command(
         api: &GuestApi,
         directory: &std::path::Path,
@@ -3674,14 +3684,8 @@ for line in sys.stdin:
         let binary = std::env::var_os("ZUSE_CLOUD_TEST_GUEST_BIN")
             .expect("Set ZUSE_CLOUD_TEST_GUEST_BIN to the built zuse-cloud-runtime executable");
         let mut command = tokio::process::Command::new(binary);
-        let agent = directory.with_extension("agent");
-        if !agent.exists() {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::write(&agent, STAND_IN_AGENT).unwrap();
-            std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o700)).unwrap();
-        }
         command
-            .env("CLAUDE_CODE_EXECUTABLE", &agent)
+            .env("CLAUDE_CODE_EXECUTABLE", stand_in_agent(directory))
             .env("ANTHROPIC_API_KEY", "fixture-agent-key")
             .args([
                 "--workspace-id",
@@ -3694,7 +3698,6 @@ for line in sys.stdin:
                 "2",
                 "--ipc-port",
                 "0",
-                "--test-harness",
             ])
             .arg("--data-dir")
             .arg(directory)
@@ -3707,6 +3710,10 @@ for line in sys.stdin:
             .kill_on_drop(true)
             .stdout(std::process::Stdio::null())
             .stderr(std::fs::File::create(log).unwrap());
+        // Only a computer launched with the runtime's own test agent.
+        if api.projection_objects.is_none() {
+            command.arg("--test-harness");
+        }
         if let Some(boot) = boot {
             command.arg("--boot-token-file").arg(boot);
         }

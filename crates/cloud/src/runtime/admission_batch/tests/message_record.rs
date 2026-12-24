@@ -882,7 +882,7 @@ pub(super) async fn lease(
     asked(f, now).await.unwrap()
 }
 /// The computer asks for what waits for it; the server may refuse.
-async fn asked(
+pub(super) async fn asked(
     f: &Fixture,
     now: i64,
 ) -> Result<Vec<zuse_protocol::cloud_commands::RuntimeLease>, ApiError> {

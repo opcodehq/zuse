@@ -274,18 +274,20 @@ async fn a_worker_report_finds_the_reply_of_a_computer_that_is_gone() {
 async fn refuse(f: &Fixture, command: &str, now: i64) {
     acknowledge(f, command, "rejected", now).await;
 }
+/// Its computer asks for `command` and answers for it with `state`.
 async fn acknowledge(f: &Fixture, command: &str, state: &str, now: i64) {
-    let fingerprint = attempt(f, command).await["fingerprint"].clone();
-    let fact = serde_json::from_value(json!({
-        "commandId": command, "leaseToken": "", "fingerprint": fingerprint, "state": state
+    let given = super::message_record::lease(f, now).await;
+    assert_eq!(given.len(), 1, "{command} is handed out");
+    assert_eq!(given[0].command.command_id, command);
+    let answer = serde_json::from_value(json!({
+        "commandId": command, "leaseToken": given[0].lease_token,
+        "fingerprint": given[0].command.fingerprint, "state": state
     }))
     .unwrap();
-    let mut tx = f.application.begin().await.unwrap();
     f.control
-        .task_delivery_fact_tx(&mut tx, WS, &fact, now)
+        .command_ack(WS, "runtime-fixture", &answer, now)
         .await
         .unwrap();
-    tx.commit().await.unwrap();
 }
 /// What waits to be told to the Intern: the ended command, how, and why.
 async fn reports(f: &Fixture) -> Vec<(String, Option<String>)> {
@@ -328,7 +330,7 @@ async fn a_thread() -> Fixture {
 #[tokio::test]
 #[ignore = "requires explicit isolated localhost PostgreSQL"]
 async fn an_intern_hears_how_its_threads_turn_ended_whoever_ended_it() {
-    use super::message_record::{drain, lease, progress, restarted};
+    use super::message_record::{asked, drain, lease, progress, restarted};
     const WINDOW: i64 = 600_000;
     let gone = Some("runtime-process-lost");
     let mut wrong = vec![];
@@ -434,7 +436,7 @@ async fn an_intern_hears_how_its_threads_turn_ended_whoever_ended_it() {
         if case != "deleted" {
             let _ = progress(&f, command, 20, E::OutcomeUnknown, gone, now + 5).await;
             restarted(&f, 3, false).await;
-            lease(&f, now + 6).await;
+            let _ = asked(&f, now + 6).await;
             let told = reports(&f).await;
             if told != expected {
                 wrong.push((case, told));
