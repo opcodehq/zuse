@@ -607,6 +607,133 @@ async fn a_join_whose_computer_was_replaced_runs_or_ends_and_holds_up_nobody() {
     }
 }
 
+/// `m1` runs, the computer took `alpha` and `bravo` into its turn but its agent
+/// has not read them, and `charlie`, sent last, has not left the server.
+/// `lifecycle` as in [`a_join_on_its_way`].
+async fn two_taken_and_one_sent_after(lifecycle: bool) -> Fixture {
+    let mut f = idle().await;
+    std::sync::Arc::get_mut(&mut f.control)
+        .unwrap()
+        .creation_accounts = vec!["user-test".to_owned()].into();
+    restarted(&f, 1, lifecycle).await;
+    awake(&f).await;
+    let now = f.now;
+    submit(&f, "m1", "run", fixed(), now).await;
+    runs(&f, "send:m1", now).await;
+    for (at, message) in [(1, "alpha"), (2, "bravo")] {
+        submit(&f, message, JOIN, fixed(), now + at).await;
+        let command = format!("send:{message}");
+        execute(&f.control, &command, &[], now + at).await;
+        // Released software does not say whether its agent acted.
+        let acted = lifecycle.then_some(false);
+        says(&f, &command, 1, E::Starting, None, acted, now + at)
+            .await
+            .unwrap();
+    }
+    submit(&f, "charlie", JOIN, fixed(), now + 3).await;
+    assert_eq!(attempt(&f, "send:charlie").await["state"], "queued");
+    f
+}
+
+/// MSG-57, as two tests found it on 2026-12-24. The computer's program was
+/// killed, starts again, and says that all it had is lost, and only then asks
+/// for work. Or the computer was put to sleep during the task, and says it
+/// before it sleeps. What was sent after the two that run again is not handed
+/// out before them. When they end with Retry instead, it goes on alone.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn what_was_sent_after_a_lost_message_is_not_handed_out_before_it() {
+    let killed = (E::OutcomeUnknown, "runtime-process-lost");
+    let slept = (E::Cancelled, "turn-interrupted");
+    for (task, code) in [(killed, killed.1), (slept, "runtime_lost")] {
+        for (acted, order) in [
+            (false, &["alpha", "bravo", "charlie"][..]),
+            (true, &["charlie"][..]),
+        ] {
+            let f = two_taken_and_one_sent_after(true).await;
+            let now = f.now + 4;
+            progress(&f, "send:m1", 4, task.0, Some(task.1), now)
+                .await
+                .unwrap();
+            for command in ["send:alpha", "send:bravo"] {
+                let end = E::OutcomeUnknown;
+                says(&f, command, 2, end, Some(code), Some(acted), now)
+                    .await
+                    .unwrap();
+                drained(&f, now).await;
+            }
+            let ran = runs_dry(&f, now + 1).await;
+            assert_eq!(ran, order, "{code}, acted: {acted}");
+            for message in ["alpha", "bravo"] {
+                let record = super::message_record::record(&f, message).await;
+                assert_eq!(record.can_retry, acted, "{code}, {message}");
+            }
+            assert_eq!(shown(&f, "charlie").await.0, S::Finished);
+            assert_eq!(open(&f).await, 0, "nothing keeps the chat busy");
+            f.close().await;
+        }
+    }
+}
+
+/// MSG-57 holds nothing up: a computer that asks for work and never says what
+/// became of the two (its reports are refused, or its software is older) is
+/// given what was sent after them, as before.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_computer_that_never_says_what_it_lost_still_gets_work() {
+    for lifecycle in [true, false] {
+        for generation in [1, 2] {
+            let f = two_taken_and_one_sent_after(lifecycle).await;
+            restarted(&f, generation, lifecycle).await;
+            let given = lease(&f, f.now + 4).await;
+            let given: Vec<_> = given.iter().map(|it| &it.command.command_id).collect();
+            assert_eq!(given, ["send:charlie"], "{lifecycle}, {generation}");
+            f.close().await;
+        }
+    }
+}
+
+/// MSG-57: the computer does not come back. Three minutes after its program
+/// could last have been alive the three wait in their order, on no computer,
+/// and the next start runs them in it. Of released software nobody knows
+/// what it did with the two: they end with Retry, and the third runs.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn what_a_dead_computer_had_and_what_was_sent_after_it_wait_in_their_order() {
+    use crate::runtime::lifecycle::backstop::LOST_RUNTIME_GRACE_MS;
+    let expires = "UPDATE api_cloud_workspaces SET request_config=jsonb_set(request_config,'{runtimeCredentialExpiresAtMs}',to_jsonb($2::bigint)) WHERE workspace_id=$1";
+    for (lifecycle, order) in [
+        (true, &["alpha", "bravo", "charlie"][..]),
+        (false, &["charlie"][..]),
+    ] {
+        let f = two_taken_and_one_sent_after(lifecycle).await;
+        let dead = f.now + 900_000;
+        let later = dead + LOST_RUNTIME_GRACE_MS;
+        let died = sqlx::query(expires).bind(WS).bind(dead);
+        died.execute(&f.pool).await.unwrap();
+        assert!(f.control.backstop_sleep_once(later).await.unwrap());
+        if lifecycle {
+            assert_eq!(waiting(&f).await, order);
+        }
+        let pause: String = sqlx::query_scalar("SELECT operation_id FROM zuse_rust_lifecycle_operations WHERE workspace_id=$1 AND action='pause' ORDER BY created_at DESC LIMIT 1")
+            .bind(WS).fetch_one(&f.pool).await.unwrap();
+        sleep(&f, &pause, "paused").await;
+        let mut tx = f.pool.begin().await.unwrap();
+        f.control
+            .wake_when_paused_tx(&mut tx, WS, &pause, later + 1)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        restarted(&f, 2, lifecycle).await;
+        awake(&f).await;
+        let back = sqlx::query(expires).bind(WS).bind(later + 900_000);
+        back.execute(&f.pool).await.unwrap();
+        let ran = runs_dry(&f, later + 2).await;
+        assert_eq!(ran, order, "lifecycle: {lifecycle}");
+        f.close().await;
+    }
+}
+
 /// The computer answers for one command it was given.
 async fn confirms(f: &Fixture, leased: zuse_protocol::cloud_commands::RuntimeLease, now: i64) {
     let ack = zuse_protocol::cloud_commands::RuntimeAcknowledgment {
