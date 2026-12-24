@@ -593,7 +593,7 @@ fn steer(gate: &mut Gate) -> Result<(), String> {
     gate.note(format!(
         "steer shown in the conversation; turn running then: {working}; turn had already replied: {finished_first}"
     ));
-    let reply = gate.replied("the steered turn finishes with a reply", &before)?;
+    let reply = gate.replied("the steered turn finishes with a reply", &code, "")?;
     let reflects = reply.contains(&code);
     gate.note(format!(
         "reply after the steer (has the code word: {reflects}): {:?}",
@@ -621,6 +621,9 @@ fn answer_while_asleep(gate: &mut Gate, id: &str) -> Result<(), String> {
     let shell = gate.shell.clone();
     let state = gate.state.clone();
     everyday::ask(gate)?;
+    // The Intern speaks while its project is still being fetched. Until that
+    // is done its computer is being set up, and cannot go to sleep yet.
+    intern::computer_comes_up(gate, id)?;
     let (workspace, coordinator, key) = gate.cx.update(|_, cx| {
         let state = state.read(cx);
         (
